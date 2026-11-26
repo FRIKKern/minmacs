@@ -17,26 +17,32 @@ static NSString *Real(NSString *path) {
     return realpath(path.fileSystemRepresentation, buf) ? @(buf) : path.stringByStandardizingPath;
 }
 
-/// Issue #54. Real for a subject made from a snapshot, read once per path for that snapshot and for at most 2 seconds.
+/// Issue #54. Real for a subject made from a snapshot, read once per path while the snapshots hold the same worktrees
+/// and for at most 30 seconds, issue #52.
 /// WorkForest plans every merged worktree on each build, and each plan resolved every worktree and finding path,
-/// 155,000 realpath calls a build with 300 worktrees. The check before an action passes no snapshot, so it reads
-/// realpath every time.
+/// 155,000 realpath calls a build with 300 worktrees. The answers were kept for one snapshot only, so with agents at
+/// work every build resolved each again, a third of a Wrap Up plan. A plan on a snapshot only shows on a card: the
+/// check before an action passes no snapshot, so it reads realpath every time.
 static NSString *RealFor(NSString *path, MMSnapshot *s) {
     if (!s || !path.length) return Real(path);
     static NSMutableDictionary<NSString *, NSString *> *memo;
-    static __weak MMSnapshot *memoFor;
+    static __weak NSArray *memoTrees;
     static uint64_t memoAt;
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    NSArray *trees = s.facts.worktrees;
     NSString *hit;
     os_unfair_lock_lock(&lock);
-    if (memoFor != s || now - memoAt > 2 * NSEC_PER_SEC || memo.count > 20000) { memo = [NSMutableDictionary new]; memoFor = s; memoAt = now; }
+    // Kept while the repo index hands out the same worktrees, which a walk replaces, and for at most 30 seconds.
+    if (!memo || memoTrees != trees || now - memoAt > 30 * NSEC_PER_SEC || memo.count > 20000) {
+        memo = [NSMutableDictionary new]; memoTrees = trees; memoAt = now;
+    }
     hit = memo[path];
     os_unfair_lock_unlock(&lock);
     if (hit) return hit;
     NSString *r = Real(path);
     os_unfair_lock_lock(&lock);
-    if (memoFor == s) memo[path] = r;
+    memo[path] = r;
     os_unfair_lock_unlock(&lock);
     return r;
 }

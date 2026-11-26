@@ -100,13 +100,14 @@ clang -O1 -o "$id_dgsleep" "$id_dir/sleeper.c" 2>>"$id_dg/clang.log"
 id_out=$(MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" "$id_dg/digesttool" "$id_dg/fx" "$id_dgsleep" "$ROOT/test/idle/server.py" 2>"$id_dg/err.txt")
 check "idle: the catalog has a cache row and a tool row for the digest checks" True "$(ij 'j["kinds"]')"
 check "idle: the same inputs give the same digests" "True True True True" "$(ij '"%s %s %s %s" % (j["nnSame"], j["wfSame"], j["nnQuiet"], j["wfQuiet"])')"
-for id_k in scan index git sessions sessionBack keep keepAgain mode watched growth dryRun agentAbove agentRuns; do
+for id_k in scan index scanBuild git upstreamGone sessions sessionBack keep keepAgain mode watched growth dryRun agentAbove agentRuns; do
   check "idle: Noo-Noo's digest moves with $id_k" True "$(ij "j['nn.$id_k']")"
 done
 for id_k in index git sessions sessionWrote disk folder protect procIn procGone missing; do
   check "idle: WorkForest's digest moves with $id_k" True "$(ij "j['wf.$id_k']")"
 done
 check "idle: a second process of a name in a checkout, or one outside, moves nothing" "False False" "$(ij '"%s %s" % (j["wf.twin"], j["wf.away"])')"
+check "idle: Noo-Noo's digest holds for the index's new object of the same checkout, git in a checkout with no build folder, and a new HEAD" "False False False" "$(ij '"%s %s %s" % (j["nn.indexSame"], j["nn.gitNoBuild"], j["nn.gitHead"])')"
 check "idle: a transcript write moves Noo-Noo's digest not, nor a session outside the checkouts WorkForest's" "False False" "$(ij '"%s %s" % (j["nn.sessionWrote"], j["wf.sessionAway"])')"
 check "idle: MinMacs's and Insomnia's digests hold for the same input" "True True" "$(ij '"%s %s" % (j["mmSame"], j["inSame"])')"
 for id_k in ports spared agentState newApp rules; do
@@ -121,6 +122,7 @@ check "idle: closed, an app's numbers alone build nothing; open, they build and 
 check "idle: a process that came in a checkout builds, and WorkForest names it" True "$(ij 'j["graphProcIn"]')"
 check "idle: a build for another reason asks both again" True "$(ij 'j["graphForcedAsks"]')"
 check "idle: a new listening server builds within one pass, and the snapshot has its socket" "1 1 1" "$(ij 'j["graphServer"]')"
+check "idle: closed, a busy agent's own port moves LocoHost's digest not; open, it builds at every pass" "1 1 1 1" "$(ij 'j["lhAgentPort"]')"
 rm -f "$id_dgsleep"
 
 # The session index reads its folders only after FSEvents names a change in them.
@@ -134,6 +136,8 @@ check "idle: a new transcript is noticed and read" "True True True" "$(ij '"%s %
 check "idle: a line added to a transcript moves its last activity" "True True" "$(ij '"%s %s" % (j["noted2"], j["lastActiveMoved"])')"
 check "idle: a file outside the session folders asks for nothing" "0 True" "$(ij '"%d %s" % (j["otherNotes"], j["noReadWithoutChange"])')"
 check "idle: refreshAll always reads" True "$(ij 'j["refreshAllReads"]')"
+check "idle: a new status file is read, a rewrite of the same size again, and a transcript's read keeps it" "/w4idle/a /w4idle/b /w4idle/b" "$(ij 'j["statusCwds"]')"
+check "idle: closed, a transcript's change waits for its read; once someone looks it is read; a status file at once" "True True True" "$(ij '"%s %s %s" % (j["closedWaits"], j["lookReads"], j["statusAtOnce"])')"
 # A missing folder right under the home folder is never watched from the home folder, which would wake the app for
 # every change there. The folder named here is never made; the tool only stats it.
 id_out=$(CLAUDE_CONFIG_DIR="$id_cl" CODEX_HOME="$id_dir/codex" PI_CODING_AGENT_SESSION_DIR="$HOME/.w4idle-missing-$$/sessions" it homewatch "$id_cl")
@@ -149,6 +153,8 @@ id_out=$(it rules)
 check "idle: an outside rules edit waits out the cache, then an action reads it" "False True False True" "$(ij '"%s %s %s %s" % (j["before"], j["wrote"], j["cached"], j["after"])')"
 id_out=$(it stamp)
 check "idle: the log's stamp moves on a write and holds after" "True True" "$(ij '"%s %s" % (j["moved"], j["steady"])')"
+check "idle: a table's stamp holds over another table's write, moves on its own and holds after" "True True True" "$(ij '"%s %s %s" % (j["tableKept"], j["tableMoved"], j["tableSteady"])')"
+check "idle: an expert's newest records read down its index are the whole table's grouping" True "$(ij 'j["expertRead"]')"
 
 # Invariant 2: the experts read the graph. The new digests read facts only.
 check "idle: no expert digest samples, scans or runs anything" 0 "$(sed -n '/inputDigestFrom:(MMFacts/,/^}/p' Sources/Experts/*/*.m | grep -cE 'sampleNow|MMRun|NSTask|refresh|sysctl|proc_pid')"

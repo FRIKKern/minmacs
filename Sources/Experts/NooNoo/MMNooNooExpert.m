@@ -31,7 +31,9 @@ static NSString *MergeWord(MMMergeKind k) {
 /// then gone, then an agent session that ended. 0 while it is active.
 static NSInteger FinishedRank(NSString *state) {
     if (!state.length) return 0;
-    NSArray *order = @[@"agent session ended", @"gone", @"worktree gone", @"remote branch deleted", @"merged through a pull request", @"squash-merged", @"merged"];
+    // Made once: the sort of every item asked for it at each compare, an array a compare, issue #52.
+    static NSArray *order; static dispatch_once_t once;
+    dispatch_once(&once, ^{ order = @[@"agent session ended", @"gone", @"worktree gone", @"remote branch deleted", @"merged through a pull request", @"squash-merged", @"merged"]; });
     NSUInteger i = [order indexOfObject:state];
     return i == NSNotFound ? 1 : (NSInteger)i + 1;
 }
@@ -252,7 +254,7 @@ static NSString *WildPart(MMClutterItem *i) {
     if (r) [MMGraph.shared saveReview:r forExpert:kExpert];
 }
 
-static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0 && !NSProcessInfo.processInfo.environment[@"MINMACS_HOME"]; }
+static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0 && !getenv("MINMACS_HOME"); }
 
 - (NSArray<MMFinding *> *)findingsFrom:(MMFacts *)facts {
     NSDictionary *keeps = [self keepsNow];
@@ -405,8 +407,26 @@ static uint64_t NNStr(NSString *s, uint64_t salt) { return NNMix((s ? s.hash ^ (
             if (last) h += NNMix([last[@"at"] doubleValue] * 1000 + 3) ^ NNMix([last[@"exit"] longLongValue] + 4) ^ NNMix([last[@"wouldFree"] longLongValue] + 5);
         }
     }
+    // Of a worktree, what TreeOf, Below, AgentKeeps and OwnerState read, in order, since the first of two entries
+    // of one folder wins: not the object, which the repo index makes anew when it walks the checkout after an edit.
+    // Its git facts count only where a clutter item's owner state reads them, a build folder's or a gone owner's
+    // tree, and only the two that state reads. An edit in a worktree that holds no such item moves nothing here.
     h += NNMix(facts.worktrees.count + 6);
-    for (MMWorktree *w in facts.worktrees) h += NNObj(w, 7) + NNObj([facts gitFor:w], 8);
+    uint64_t trees = NNMix(7);
+    for (MMWorktree *w in facts.worktrees)
+        trees = NNMix(trees ^ NNStr(w.path, 21) ^ NNStr(w.realPath, 22) ^ NNStr(w.makerSession, 23) ^
+                      NNMix(((uint64_t)w.maker << 3 | (uint64_t)w.isMain << 1 | (uint64_t)w.missing) + 24));
+    h += trees;
+    NSMutableSet<MMWorktree *> *owned = [NSMutableSet new];
+    for (MMClutterItem *i in facts.clutter) {
+        if (i.kind.klass != MMClutterBuild && !i.ownerGone) continue;
+        MMWorktree *w = TreeOf(i.ownerPath ?: i.path, facts);
+        if (w && !w.missing && ![owned containsObject:w]) {
+            [owned addObject:w];
+            MMGitFacts *g = [facts gitFor:w];
+            h += NNStr(w.path, 8) ^ NNMix(g ? ((uint64_t)g.merged << 2 | (uint64_t)g.upstreamGone << 1 | 1) + 25 : 26);
+        }
+    }
     // Of a session, only what the owner state and the agent keeps read: not its last activity or title, which an
     // agent at work moves with every append to its transcript.
     h += NNMix(facts.sessions.count + 9);

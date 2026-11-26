@@ -747,6 +747,65 @@ With the window open nearly every pass builds again, since MinMacs's numbers mov
 
 The fixture reads about 0.50 %, over the 0.3 % budget. What builds now is what moved: the fixture's edit every 15 seconds asks git, and a walk of the worktree follows it; a status flips every 20 seconds; and a process starts in a checkout now and then. A build costs about 11 ms: Noo-Noo's findings 3.4 ms, since every git fact is in its digest, WorkForest's prepare step with its 16 Wrap Up plans 1.9, owners 1.3 and the digests 3. A pass costs about 5 ms of facts, most of it the session index, and the digests about 3 ms, WorkForest's and MinMacs's 1.2 each. The undo log is read again whenever any write moves its stamp, 26 ms a read with 2800 rows and no index on the expert.
 
+## What every pass still paid, 2026-11-26
+
+Issue #52, the items left above, base `f693c97`.
+
+### What dominated
+
+- **The installed canary `2.0.0+f693c97`**, read only: 18 hours up, the window closed, one `sample <pid> 30` and its CPU time over 60 seconds, 0.37 %. In the sample the graph queue held 64 ms and Senses 27 ms. Of the graph's: LocoHost's scanner saving its activity file 4 ms, the registry's presence globs 4 ms, every one of them through `NSProcessInfo.environment`, which builds the whole environment anew at each call, the facts 13 ms and WorkForest's prepare step 10 ms.
+- **The fixture**, a `sample` of 60 seconds of the base: the session index's read 25 ms, a sixth of it `NSProcessInfo.environment` for its folders' paths, and the rest the live status files read and parsed at every read; WorkForest's digest 13 ms, all of it `ProcessesIn`, every process's folder matched against every checkout; the undo log 21 ms on the log queue, Noo-Noo's, LocoHost's, MinMacs's and WorkForest's undo reads, each grouping the whole table again after any write to the log; WorkForest's prepare step 18 ms, its Wrap Up plans 7 ms of it.
+- **Why every pass still built.** In the base the fixture built 65 times in 240 seconds and kept 3 to 14 passes. LocoHost's digest matched in none of them: Claude Code agents serve a port of their own, and an agent at work keeps its tree above 10 % CPU, which LocoHost reads as a server that may turn busy, so its digest never matched while any agent worked.
+
+### What changed
+
+- **LocoHost's digest.** A listener the last build left out as macOS's or an app's counts by its pid, start and port alone, and so, while nobody looks, D11, does an agent's own port: no mode stops it, and its numbers move at the heartbeat build. The fixture kept 19 to 21 passes of 75 where the base kept 3 to 14.
+- **Noo-Noo's git dependence.** Its digest reads of a worktree what Noo-Noo reads, its path in both forms, main, missing and maker, in order, not the object the repo index makes anew at each walk. Git facts count only for a checkout that holds a build folder or a gone owner's item, and only whether it is merged and whether its remote branch is gone. An edit in a worktree with caches alone moves nothing. `FinishedRank` no longer makes an array at each compare of the sort.
+- **The undo log.** A new index `rows_expert` on (tbl, expert, row), and `-latest:expert:` reads an expert's newest records down it, a row that no later row of its rid follows, so a bounded read reads about its bound, not the whole table. `MMLogTableStamp(@"undo")` moves only with a row of the undo table, and Undo's kept answers, WorkForest's, MinMacs's and LocoHost's undo reads use it, so a trend point or a run row reads nothing again. The parents that tell which records have parts are kept as a set of ids until the undo table moves.
+- **The session index.** While nobody looks, a change to Claude Code's transcripts alone waits up to 15 seconds for its read: a status file, a Codex or pi session, a dropped event or someone looking reads at the next refresh. The status folder is listed again only when FSEvents named it, and a status file is parsed again only when its inode, size or change time moved. Its folders' paths come from `getenv`. It read 24 times in 240 seconds, the base 66.
+- **WorkForest.** `ProcessesIn` keeps which checkout holds each folder while the checkouts are the same, and walks the sample with one enumeration. Wrap Up's `realpath` answers are kept while the snapshots hold the same worktrees, at most 30 seconds, not one snapshot: the check before an action still reads realpath fresh. The memo of the Wrap Up plans themselves was not made: a plan reads every expert's parts and MustKeep on the facts, and no key short of the snapshot holds all of that.
+- **`NSProcessInfo.environment`** is gone from every path a pass takes: the session index, the registry's presence paths and Noo-Noo's build read `getenv`.
+
+Stories, findings and Wrap Up plans read the same: each skip leaves out only what no output reads, or what only the open window shows. New checks in `./test.sh idle`: Noo-Noo's digest holds for the index's new object of the same checkout, for git in a checkout with no build folder and for a new HEAD, and moves with a merge and a deleted remote branch in a checkout with a build folder; a busy agent's own port moves LocoHost's digest not while closed and builds at every pass while open; a table's stamp holds over another table's write and moves with its own; an expert's newest records read down the index are the whole table's grouping; a new status file is read, a rewrite of the same size again, and a transcript's read keeps it; closed, a transcript's change waits for its read, a look reads it and a status file is read at once.
+
+### Before and after
+
+`tools/bench/field.sh <bench> <home> <out> 240 30`, base `f693c97` and this change alternating, change first, each in a fresh clone of one made home, about 880 processes. The Mac was loaded through the whole series, Spotlight indexing and other agents' test runs, so the Senses pass, which this change does not touch, read 8.7 to 9.0 ms against 3.1 ms at a quiet hour. The numbers are about twice the quiet hour's; the ratio is what holds.
+
+| Closed | Change | Base | Change | Base |
+|---|---|---|---|---|
+| CPU | 0.623 % | 0.781 % | 0.611 % | 0.776 % |
+| Builds in 240 s | 54 | 65 | 51 | 67 |
+| Passes kept with no expert's inputs moved | 19 | 5 | 21 | 3 |
+| Session reads | 24 | 67 | 24 | 66 |
+| Facts, a build | 3.48 ms | 4.68 ms | 3.75 ms | 4.38 ms |
+| Snapshot, a build | 9.91 ms | 12.35 ms | 10.03 ms | 12.06 ms |
+| Senses pass | 8.87 ms | 8.99 ms | 8.69 ms | 8.90 ms |
+| Footprint at the end, peak | 21.1, 43.8 MB | 21.2, 52.2 MB | 20.7, 43.7 MB | 19.9, 52.2 MB |
+
+| Open, `MM_FIELD_LOOKING=1` | Change | Base | Change | Base |
+|---|---|---|---|---|
+| CPU | 0.726 % | 0.809 % | 0.691 % | 0.832 % |
+| Builds in 240 s | 65 | 63 | 66 | 63 |
+| Facts, a build | 5.80 ms | 6.36 ms | 4.82 ms | 6.83 ms |
+| Snapshot, a build | 9.66 ms | 12.32 ms | 9.41 ms | 12.34 ms |
+| Senses pass | 8.53 ms | 8.95 ms | 8.15 ms | 9.45 ms |
+| Footprint at the end, peak | 19.9, 44.5 MB | 20.3, 51.9 MB | 19.6, 43.9 MB | 21.8, 58.3 MB |
+
+With the window open the closed-only skips stand aside, the agent port and the transcripts' wait, and what is left is the cheaper build: 9.4 to 9.7 ms of snapshot against 12.3 ms.
+
+At the quiet hour before the series, 18:48, one pair of the change without the LocoHost and Wrap Up parts read 0.285 % against the base's 0.354 %, Senses 3.06 and 3.43 ms.
+
+`bench idle` in `./test.sh bench`, in a plain home, right after the series on the same loaded Mac: 0.291 % CPU, 10.4 MB, 0.233 wakeups a second, and the gate passed. It read 0.12 % at quiet hours before.
+
+### What is left
+
+- The budget is 0.3 % on a quiet Mac. The change reads 0.29 % at a quiet hour without its last two parts, and 0.61 to 0.62 % on the Mac as loaded as during the series, where the base reads 0.78 %. A build still costs about 10 ms there: Noo-Noo's findings 1.9 ms in the builds that make them again, a status flip moves them, WorkForest's prepare step 1.5 ms, owners 1.4 ms, LocoHost's findings 0.7 ms. A pass costs Senses' 8.7 ms, of it the kernel's per-process reads about a third, which no expert can save.
+- The registry reads the arguments of every new process, 4 a second in the fixture, to find agents.
+- A grown transcript is parsed again at most once a minute, a fifth of the session index's time.
+- LocoHost's scanner writes its activity file every 30 seconds whether it changed or not, 4 ms in 30 s on the canary.
+- Each build still digests every process for WorkForest and MinMacs, about 0.9 ms each.
+
 ## The rest of the memory by category, 2026-11-25
 
 `Core/MMRest.h` puts what no server, agent, app or helper row holds into the categories of "macOS and background", DESIGN rule 18. It is the window's alone: the feed builds it while the window is open, from the sample Senses already took, and nothing on a tick asks for it.

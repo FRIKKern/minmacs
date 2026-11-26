@@ -382,7 +382,7 @@ static NSDictionary *VerdictJSON(MMVerdict *v) {
 static NSArray<NSDictionary *> *ReadStoppedRecords(void);
 static NSArray<NSDictionary *> *StoppedRecords(void) {
     static NSString *stamp; static NSArray *kept; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    NSString *now = MMLogStamp();
+    NSString *now = MMLogTableStamp(@"undo");   // only the undo table: other writes keep it, issue #52
     os_unfair_lock_lock(&lock);
     NSArray *have = kept && [stamp isEqualToString:now] ? kept : nil;
     os_unfair_lock_unlock(&lock);
@@ -453,9 +453,25 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     // Listeners, and the connections to or from a listening port. A browser's connections to the internet change
     // every few seconds and no host reads them.
     NSMutableSet<NSNumber *> *listeners = [NSMutableSet new], *peers = [NSMutableSet new], *ports = [NSMutableSet new];
-    for (NSUInteger i = 0; sv && i < n; i++) if (sv[i].state == MMSocketListen) [ports addObject:@(sv[i].localPort)];
+    // Issue #52. Listeners that count by who they are alone: those of macOS and apps the last build left out, whose
+    // tree, numbers and connections no host reads, and, while nobody looks, D11, an agent's own port, which no mode
+    // stops and whose numbers only its row shows. An agent at work keeps its tree above 10 % CPU, which built at
+    // every pass. Its numbers move at the heartbeat build, at most 30 seconds later, and at every pass once someone looks.
+    NSMutableSet<NSNumber *> *quiet = [NSMutableSet new];
+    for (NSDictionary *x in self.ignored) if (x[@"pid"]) [quiet addObject:x[@"pid"]];
+    if (!MMSomeoneLooks())
+        for (MMAgent *a in facts.agents) {
+            [quiet addObject:@(a.key.pid)];
+            for (MMAgent *x in a.hosted) [quiet addObject:@(x.key.pid)];
+        }
+    for (NSUInteger i = 0; sv && i < n; i++) {
+        if (sv[i].state != MMSocketListen) continue;
+        if ([quiet containsObject:@(sv[i].pid)]) h += LHMix(((uint64_t)(uint32_t)sv[i].pid << 32) ^ LHMix([s proc:sv[i].pid].startSec) ^ LHMix(sv[i].localPort + 0x515));
+        else [ports addObject:@(sv[i].localPort)];
+    }
     for (NSUInteger i = 0; sv && i < n; i++) {
         BOOL listen = sv[i].state == MMSocketListen;
+        if (listen && [quiet containsObject:@(sv[i].pid)]) continue;
         if (!listen && ![ports containsObject:@(sv[i].localPort)] && ![ports containsObject:@(sv[i].remotePort)]) continue;
         const uint8_t *b = (const uint8_t *)(const void *)&sv[i];
         uint64_t x = 0xcbf29ce484222325ull;
@@ -463,10 +479,8 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
         h += LHMix(x);
         [(listen ? listeners : peers) addObject:@(sv[i].pid)];
     }
-    NSMutableSet<NSNumber *> *skipped = [NSMutableSet new];   // listeners of macOS and apps, which are not servers
-    for (NSDictionary *x in self.ignored) if (x[@"pid"]) [skipped addObject:x[@"pid"]];
     for (NSNumber *pid in listeners) {
-        if (![skipped containsObject:pid] && [s treeCPU:pid.intValue] >= 10) return fresh;
+        if ([s treeCPU:pid.intValue] >= 10) return fresh;
         for (NSNumber *t in [s treeOf:pid.intValue limit:500]) {
             MMProc *p = [s proc:t.intValue];
             h += LHMix(((uint64_t)p.pid << 32) ^ LHMix(p.startSec) ^ (LHBand(p.cpuPercent) << 60) ^ LHMix((p.footprint >> 24) + 3));
