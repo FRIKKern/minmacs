@@ -662,6 +662,7 @@ static MMCardSpec *SCard(NSString *fid) {
 #include "render-window-ask.m"
 #include "render-window-menu.m"
 #include "render-window-insides.m"
+#include "render-window-perms.m"
 
 /// The window that opens from the icon, issue #62, in its own folder: it is wider than a menu, and dark glass in every
 /// appearance, so it is drawn in dark and in dark with Increase Contrast. Each PNG is <fixture>-<state>-<appearance>.
@@ -1050,6 +1051,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     Check([settings viewForExpert:@"locohost"] == nil, @"settings: an expert with no prefs has no pane", @"LocoHost has a pane");
     RenderShell(out, appearances, unwritten);
     RenderWindow(out, appearances, unwritten);
+    RenderPerms(out, appearances, unwritten);
     Check(unwritten.count == 0, @"every PNG is written", [unwritten componentsJoinedByString:@", "]);
     // The menus still work after drawing: every card view went back to its item alone.
     NSInteger loose = 0;

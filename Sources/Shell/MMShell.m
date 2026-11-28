@@ -18,6 +18,7 @@
 #import "Shell/MMWindowFeed.h"
 #import "Shell/MMWindowLog.h"
 #import "Shell/MMAsk.h"
+#import "Shell/MMPermsController.h"
 
 NSString *const MMLoginNotice = @"MinMacs opens at login. Settings can turn that off.";
 static NSString *const kLaunchedKey = @"core.launched";          // set on the first launch
@@ -711,6 +712,7 @@ int MMMain(int argc, const char *argv[]) {
     MMAddVerb(MMLogVerbSpec());
     MMAddVerb(MMAskVerbSpec());
     MMAddVerb(MMKeepVerbSpec());
+    MMAddVerb(MMPermsVerbSpec());
     if (MMWantsCLI(argc, argv)) return MMRunCLI(argc, argv);
     NSApplication *app = NSApplication.sharedApplication;
     MMShell *delegate = [MMShell new];

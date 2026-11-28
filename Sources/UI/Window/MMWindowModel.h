@@ -551,6 +551,10 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 /// The badge in the head of "Clean up on its own" while the rules that are on still only watch: "Starts in 23 h".
 /// nil once they may act, or when no rule acts on its own. It stands once, not on every rule.
 @property (copy, nullable) NSString *startsIn;
+/// The Permissions row of "This Mac": a press that opens the permissions panel beside System Settings. NO leaves it out.
+@property BOOL permissions;
+/// Its state line, only when a missing permission holds something back: MMPermsSettingsNote.
+@property (copy, nullable) NSString *permissionsNote;
 @end
 
 /// The words of Settings, written once: the feed in Shell/MMWindowRules.m and the render's fixtures both build their
@@ -624,6 +628,9 @@ extern NSString *const MMWindowNoLidNote;
 @property (copy) NSString *later;                       // "It can be changed later in Settings."
 @property (copy) NSArray<MMWindowFact *> *facts;        // a few calm facts: label is the title, value the sentence
 @property (copy) NSString *start;                       // "Start"
+/// A quiet press under Start, "Set up permissions", that opens the permissions panel beside System Settings and
+/// applies nothing. nil leaves it out.
+@property (copy, nullable) NSString *permissions;
 /// A welcome with the words that never change, the switch on, and these facts.
 + (instancetype)welcomeWithFacts:(NSArray<MMWindowFact *> *)facts;
 @end

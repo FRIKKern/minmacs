@@ -1,0 +1,154 @@
+// Permissions, MMPermissions.h: the ids, the panes, the pure readings and the track of reads. The probes are in
+// MMPermProbe.m and the docking in MMPermDock.m.
+#import "Core/Senses/MMPermissions.h"
+
+NSString *const MMPermFullDisk = @"fullDisk";
+NSString *const MMPermNotifications = @"notifications";
+NSString *const MMPermAutomation = @"automation";
+NSString *const MMNoteSpotAllow = @"allow", *const MMNoteSpotStyle = @"style", *const MMNoteSpotCenter = @"center", *const MMNoteSpotLockScreen = @"lockScreen";
+
+NSString *MMPermStateWord(MMPermState state) {
+    switch (state) {
+        case MMPermNotAdded: return @"notAdded";
+        case MMPermAddedOff: return @"addedOff";
+        case MMPermGranted: return @"granted";
+        case MMPermUnknown: break;
+    }
+    return @"unknown";
+}
+
+NSArray<NSString *> *MMPermIDs(void) { return @[MMPermFullDisk, MMPermNotifications, MMPermAutomation]; }
+BOOL MMPermOptional(NSString *permID) { return [permID isEqualToString:MMPermAutomation]; }
+BOOL MMPermByDrag(NSString *permID) { return [permID isEqualToString:MMPermFullDisk]; }
+
+NSString *MMPermPaneURL(NSString *permID, NSString *bundleID) {
+    if ([permID isEqualToString:MMPermFullDisk]) return @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+    if ([permID isEqualToString:MMPermAutomation]) return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
+    // MinMacs's own page in Notifications, by its bundle id. Without one, the list of every app.
+    if (bundleID.length) return [@"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" stringByAppendingString:bundleID];
+    return @"x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+}
+
+NSArray<NSString *> *MMAutoBrowsers(void) {
+    return @[@"com.google.Chrome", @"com.apple.Safari", @"com.brave.Browser", @"com.microsoft.edgemac", @"com.vivaldi.Vivaldi",
+             @"com.operasoftware.Opera", @"com.google.Chrome.canary", @"org.chromium.Chromium"];
+}
+
+@implementation MMAutoTarget
++ (instancetype)target:(NSString *)bundleID name:(NSString *)name answer:(MMAutoAnswer)answer {
+    MMAutoTarget *t = [self new];
+    t.bundleID = bundleID; t.name = name; t.answer = answer;
+    return t;
+}
+@end
+
+@implementation MMPermStatus
+- (instancetype)init {
+    if ((self = [super init])) { _offSpots = @[]; _waitingOn = @[]; _deniedBy = @[]; }
+    return self;
+}
+- (NSDictionary *)json {
+    NSMutableDictionary *j = [@{@"id": self.permID, @"state": MMPermStateWord(self.state), @"optional": @(MMPermOptional(self.permID)),
+                                @"byDrag": @(MMPermByDrag(self.permID))} mutableCopy];
+    if (self.offSpots.count) j[@"offSpots"] = self.offSpots;
+    if ([self.permID isEqualToString:MMPermFullDisk]) j[@"dropSeen"] = @(self.dropped);
+    if (self.waitingOn.count) j[@"waitingOn"] = self.waitingOn;
+    if (self.deniedBy.count) j[@"deniedBy"] = self.deniedBy;
+    return j;
+}
+@end
+
+static MMPermStatus *Status(NSString *permID, MMPermState state) {
+    MMPermStatus *s = [MMPermStatus new];
+    s.permID = permID; s.state = state;
+    return s;
+}
+
+MMPermStatus *MMPermFromNotes(MMNoteSettings n) {
+    switch (n.auth) {
+        case MMNoteAuthUnknown: return Status(MMPermNotifications, MMPermUnknown);
+        // Not asked yet: MinMacs is not in Notifications' list until it asks once.
+        case MMNoteAuthNotDetermined: return Status(MMPermNotifications, MMPermNotAdded);
+        // Denied, or delivered quietly to Notification Center only: Allow notifications is off.
+        case MMNoteAuthDenied:
+        case MMNoteAuthProvisional: {
+            MMPermStatus *s = Status(MMPermNotifications, MMPermAddedOff);
+            s.offSpots = @[MMNoteSpotAllow];
+            return s;
+        }
+        case MMNoteAuthAuthorized: break;
+    }
+    // Allowed. Granted only when a notification is shown in every spot that matters.
+    NSMutableArray *off = [NSMutableArray new];
+    if (n.style == MMNoteStyleNone) [off addObject:MMNoteSpotStyle];
+    if (n.center == MMNoteSwitchOff) [off addObject:MMNoteSpotCenter];
+    if (n.lockScreen == MMNoteSwitchOff) [off addObject:MMNoteSpotLockScreen];
+    MMPermStatus *s = Status(MMPermNotifications, off.count ? MMPermAddedOff : MMPermGranted);
+    s.offSpots = off;
+    return s;
+}
+
+MMPermStatus *MMPermFromFullDisk(NSInteger probe, BOOL dropped) {
+    MMPermStatus *s = Status(MMPermFullDisk, probe > 0 ? MMPermGranted : probe < 0 ? MMPermUnknown : dropped ? MMPermAddedOff : MMPermNotAdded);
+    s.dropped = dropped;
+    return s;
+}
+
+MMPermStatus *MMPermFromAutomation(NSArray<MMAutoTarget *> *targets) {
+    NSMutableArray *waiting = [NSMutableArray new], *denied = [NSMutableArray new];
+    NSInteger running = 0;
+    for (MMAutoTarget *t in targets) {
+        if (t.answer == MMAutoNotRunning) continue;
+        running++;
+        if (t.answer == MMAutoDenied) [denied addObject:t.name];
+        if (t.answer == MMAutoWouldAsk) [waiting addObject:t.name];
+    }
+    // No browser runs: macOS cannot be asked about one, so nothing is claimed.
+    MMPermState st = !running ? MMPermUnknown : denied.count ? MMPermAddedOff : waiting.count ? MMPermNotAdded : MMPermGranted;
+    MMPermStatus *s = Status(MMPermAutomation, st);
+    s.waitingOn = waiting; s.deniedBy = denied;
+    return s;
+}
+
+NSString *MMPermActive(NSArray<MMPermStatus *> *statuses, NSString *picked) {
+    for (MMPermStatus *s in statuses) if (picked && [s.permID isEqualToString:picked] && s.state != MMPermGranted) return picked;
+    for (MMPermStatus *s in statuses) if (!MMPermOptional(s.permID) && s.state != MMPermGranted) return s.permID;
+    for (MMPermStatus *s in statuses) if (MMPermOptional(s.permID) && s.state != MMPermGranted) return s.permID;
+    return nil;
+}
+
+BOOL MMPermRequiredDone(NSArray<MMPermStatus *> *statuses) {
+    NSInteger required = 0;
+    for (MMPermStatus *s in statuses) {
+        if (MMPermOptional(s.permID)) continue;
+        required++;
+        if (s.state != MMPermGranted) return NO;
+    }
+    return required > 0;
+}
+
+@implementation MMPermTrack {
+    NSArray<MMPermStatus *> *_last;
+    NSArray<NSString *> *_lost;
+}
+- (NSArray<MMPermStatus *> *)last { @synchronized (self) { return _last ?: @[]; } }
+- (NSArray<NSString *> *)lost { @synchronized (self) { return _lost ?: @[]; } }
+- (NSArray<NSString *> *)take:(NSArray<MMPermStatus *> *)now {
+    @synchronized (self) {
+        NSMutableArray *flipped = [NSMutableArray new], *lost = [NSMutableArray new];
+        if (_last) {
+            NSMutableDictionary<NSString *, MMPermStatus *> *was = [NSMutableDictionary new];
+            for (MMPermStatus *s in _last) was[s.permID] = s;
+            for (MMPermStatus *s in now) {
+                MMPermStatus *w = was[s.permID];
+                if (!w) continue;
+                if (s.state == MMPermGranted && w.state != MMPermGranted) [flipped addObject:s.permID];
+                if (s.state != MMPermGranted && w.state == MMPermGranted) [lost addObject:s.permID];
+            }
+        }
+        _last = [now copy];
+        _lost = lost;
+        return flipped;
+    }
+}
+@end

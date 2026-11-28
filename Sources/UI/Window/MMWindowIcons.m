@@ -291,6 +291,12 @@ static void SettingGlyph(NSString *name, NSColor *ink) {
     } else if ([name isEqualToString:@"power"]) {
         MMWindowDrawPower(NSMakeRect(1.6, 1.6, 14.8, 14.8), ink);
         return;
+    } else if ([name isEqualToString:@"lock"]) {
+        // Permissions: a padlock, its shackle over its body.
+        [p appendBezierPathWithRoundedRect:NSMakeRect(4.6, 8.2, 8.8, 6.4) xRadius:1.6 yRadius:1.6];
+        [p moveToPoint:NSMakePoint(6.4, 8.2)]; [p lineToPoint:NSMakePoint(6.4, 6.4)];
+        [p appendBezierPathWithArcWithCenter:NSMakePoint(9, 6.4) radius:2.6 startAngle:180 endAngle:0 clockwise:NO];
+        [p lineToPoint:NSMakePoint(11.6, 8.2)];
     } else if ([name isEqualToString:@"trash"]) {
         [p moveToPoint:NSMakePoint(3.8, 5.4)]; [p lineToPoint:NSMakePoint(14.2, 5.4)];
         [p moveToPoint:NSMakePoint(7.2, 5.4)]; [p lineToPoint:NSMakePoint(7.2, 3.6)]; [p lineToPoint:NSMakePoint(10.8, 3.6)]; [p lineToPoint:NSMakePoint(10.8, 5.4)];

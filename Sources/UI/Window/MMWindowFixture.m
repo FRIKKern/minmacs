@@ -1,5 +1,6 @@
 // Made-up days for the render tool and the checks, in the spirit of 195-a's Quiet, Busy and Peak.
 // Nothing here is measured. Every name is invented, and the numbers only have to look like a working Mac.
+#import "UI/Window/MMPermsModel.h"
 #import "UI/Window/MMWindowFixtureParts.h"
 #import "UI/MMFormat.h"
 
@@ -41,6 +42,8 @@ static MMWindowSettings *SettingsLike(NSArray<NSNumber *> *picked, NSDictionary<
     s.rules = rules;
     s.switches = @[MMWindowAwakeSwitch(NO, nil), MMWindowAgentsSwitch(YES, MMWindowAgentsNote(YES, 2)),
                     MMWindowLidSwitch(YES, NO, @"Working with the lid shut now."), MMWindowLoginSwitch(YES, nil), MMWindowPullsSwitch(YES), MMWindowAskClaudeSwitch(YES)];
+    s.permissions = YES;
+    s.permissionsNote = MMPermsSettingsNote(MMPermsLookNotAdded);
     return s;
 }
 

@@ -673,6 +673,7 @@ NSString *MMWindowLogNote(BOOL empty, NSString *left) {
     w.later = @"It can be changed later in Settings.";
     w.facts = facts ?: @[];
     w.start = @"Start";
+    w.permissions = @"Set up permissions";
     return w;
 }
 @end

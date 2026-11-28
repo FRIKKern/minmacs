@@ -9,6 +9,7 @@
 #import "Core/Senses/MMFolders.h"
 #import "Core/Senses/MMNet.h"
 #import "Core/Senses/MMDisplay.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Core/Know/MMRegistry.h"
 #import "Core/Know/MMSessions.h"
 #import "Core/Know/MMWhere.h"
@@ -73,7 +74,12 @@ __attribute__((unused)) static void MMCheckUse(id<MMExpert> e, MMSnapshot *s, MM
     (void)perf.memory.parts[MMPerformanceOther];
     (void)perf.fixes.firstObject.memoryBack;
     (void)MMPerformanceFold(MMPerformanceServers);
+    MMPermStatus *perm = MMPermFromFullDisk([MMPermProbeNow() fullDiskAccess], NO);
+    (void)MMPermActive(@[perm], nil);
+    CGRect screen = CGRectMake(0, 0, 1440, 900);
+    (void)MMDockPlace(CGSizeMake(420, 640), 640, NO, CGRectZero, &screen, &screen, 1, 10).side;
 #ifdef MM_TESTS
     MMUsePowerSource(nil);
+    MMUsePermProbe(nil);
 #endif
 }

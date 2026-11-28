@@ -19,7 +19,7 @@ __unused static CGFloat Height(NSAttributedString *s, CGFloat width) {
 /// Through the window's own drawing, so the checks read every string of the welcome too.
 __unused static void DrawIn(NSAttributedString *s, NSRect r) { MMWindowDrawIn(s, r); }
 
-typedef NS_ENUM(NSInteger, MMWelcomeKind) { MMWelcomeSwitch = 0, MMWelcomeStart };
+typedef NS_ENUM(NSInteger, MMWelcomeKind) { MMWelcomeSwitch = 0, MMWelcomeStart, MMWelcomePermissions };
 
 /// The switch or Start: a real button that draws itself, so a press, Space and VoiceOver work.
 @interface MMWelcomeControl : NSButton

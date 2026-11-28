@@ -262,9 +262,10 @@ static void WindowPolishChecks(void) {
     MMWindowSettingsView *panel = PolishSettings(sv);
     NSMutableDictionary<NSString *, NSButton *> *switches = [NSMutableDictionary new];
     NSInteger others = 0, tall = 0, noted = 0, helped = 0;
+    NSButton *perms = nil;
     for (NSView *sub in panel.subviews) {
         if (![sub isKindOfClass:NSButton.class] || ![sub respondsToSelector:NSSelectorFromString(@"mark")]) continue;
-        if (![[sub valueForKey:@"isSwitch"] boolValue]) { others++; continue; }
+        if (![[sub valueForKey:@"isSwitch"] boolValue]) { others++; if ([[sub valueForKey:@"ownerID"] isEqualToString:@"permissions"]) perms = (NSButton *)sub; continue; }
         switches[[sub valueForKey:@"ownerID"]] = (NSButton *)sub;
         NSString *note = [sub valueForKey:@"note"];
         if (note.length) noted++;
@@ -273,13 +274,15 @@ static void WindowPolishChecks(void) {
     }
     NSButton *lid = switches[@"lid"], *login = switches[@"login"], *prs = switches[@"prs"], *askClaude = switches[@"askclaude"];
     NSButton *awake = switches[@"awake"], *agents = switches[@"agents"], *servers = switches[@"rule:servers"], *caches = switches[@"rule:caches"];
-    Check(awake && agents && lid && login && servers && caches && switches.count == 10 && others == 0 && sv.model.settings.rules.count == 4 &&
+    Check(awake && agents && lid && login && servers && caches && switches.count == 10 && others == 1 && sv.model.settings.rules.count == 4 &&
           NSMinX(awake.frame) == NSMinX(agents.frame) && NSMinX(agents.frame) == NSMinX(lid.frame) && NSMaxY(awake.frame) <= NSMinY(agents.frame) && NSMaxY(agents.frame) <= NSMinY(lid.frame) &&
           NSMinY(awake.frame) == NSMinY(servers.frame) && NSMinX(awake.frame) < NSMinX(servers.frame) && NSMinX(servers.frame) == NSMinX(caches.frame) &&
           NSMinX(login.frame) == NSMinX(awake.frame) && NSMinY(login.frame) > NSMaxY(lid.frame) + 40 &&
           prs && NSMinX(prs.frame) == NSMinX(login.frame) && NSMaxY(login.frame) <= NSMinY(prs.frame) &&
-          askClaude && NSMinX(askClaude.frame) == NSMinX(prs.frame) && NSMaxY(prs.frame) <= NSMinY(askClaude.frame),
-          @"window settings: Keep this Mac awake stands first with Keep awake now, While agents work and the lid, each rule is one switch beside it, This Mac stands under the first with Open at login, Pull requests and Ask uses Claude, and no removal choice is drawn",
+          askClaude && NSMinX(askClaude.frame) == NSMinX(prs.frame) && NSMaxY(prs.frame) <= NSMinY(askClaude.frame) &&
+          perms && NSMinX(perms.frame) == NSMinX(askClaude.frame) && NSMaxY(askClaude.frame) <= NSMinY(perms.frame) &&
+          [perms.accessibilityRole isEqualToString:NSAccessibilityButtonRole],
+          @"window settings: Keep this Mac awake stands first with Keep awake now, While agents work and the lid, each rule is one switch beside it, This Mac stands under the first with Open at login, Pull requests, Ask uses Claude and the Permissions press, and no removal choice is drawn",
           [NSString stringWithFormat:@"%@, %ld others", [switches.allKeys componentsJoinedByString:@","], (long)others]);
     Check(tall == 0 && noted == 1 && helped == 10 && [[lid valueForKey:@"note"] isEqualToString:MMWindowNoLidNote],
           @"window settings: every row is one line high, a second line only says a state, here that the Mac has no lid, and what each switch does is its tooltip and VoiceOver's help",
@@ -305,7 +308,7 @@ static void WindowPolishChecks(void) {
     NSInteger busyBadges = 0, busyNoted = 0;
     for (id c in [PolishSettings(busySettings) valueForKey:@"cards"]) if ([[c valueForKey:@"badge"] length]) busyBadges++;
     for (NSView *sub in PolishSettings(busySettings).subviews) if ([sub respondsToSelector:NSSelectorFromString(@"mark")] && [[sub valueForKey:@"note"] length]) busyNoted++;
-    Check(busyBadges == 0 && busyNoted == 3, @"window settings: once the rules may act there is no badge, and the busy day's state lines are the agents held, the lid and the app that waits",
+    Check(busyBadges == 0 && busyNoted == 4, @"window settings: once the rules may act there is no badge, and the busy day's state lines are the agents held, the lid, the app that waits and that Full Disk Access is off",
           [NSString stringWithFormat:@"%ld badges, %ld state lines", (long)busyBadges, (long)busyNoted]);
     MMWindowView *asked = PolishView(@"busy");
     asked.showsSettings = YES;
