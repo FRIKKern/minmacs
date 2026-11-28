@@ -123,6 +123,7 @@ check "idle: a process that came in a checkout builds, and WorkForest names it" 
 check "idle: a build for another reason asks both again" True "$(ij 'j["graphForcedAsks"]')"
 check "idle: a new listening server builds within one pass, and the snapshot has its socket" "1 1 1" "$(ij 'j["graphServer"]')"
 check "idle: closed, a busy agent's own port moves LocoHost's digest not; open, it builds at every pass" "1 1 1 1" "$(ij 'j["lhAgentPort"]')"
+[ "$(ij 'j["lhAgentPort"]')" = "1 1 1 1" ] || echo "    LocoHost places still pending: $(ij 'j.get("lhPending")')"
 rm -f "$id_dgsleep"
 
 # The session index reads its folders only after FSEvents names a change in them.

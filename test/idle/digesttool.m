@@ -359,22 +359,38 @@ int main(int argc, const char *argv[]) {
         (void)MMSenses.shared.sampleNow;
         volatile double spin = 0;
         for (uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 < 400 * NSEC_PER_MSEC;) spin += 1;
-        MMSample *busy = MMSenses.shared.sampleNow;
+        MMSample *taken = MMSenses.shared.sampleNow;
+        // Hermetic: the same sample with every process but this tool left out, sockets and all, so no other listener
+        // on the Mac, an agent's or a busy server's, can make the digest fresh.
+        NSMutableArray<NSValue *> *others = [NSMutableArray new];
+        for (MMProc *p in taken.procs.objectEnumerator) {
+            if (p.pid == getpid()) continue;
+            MMProcKey k = { p.pid, p.startSec };
+            [others addObject:[NSValue valueWithBytes:&k objCType:@encode(MMProcKey)]];
+        }
+        MMSample *busy = [MMSenses.shared sampleWithout:others];
         MMAgent *self_ = [MMAgent new];
         MMProcKey key = { getpid(), [busy proc:getpid()].startSec };
         [self_ setValue:[NSValue valueWithBytes:&key objCType:@encode(MMProcKey)] forKey:@"key"];
-        NSArray *lhAgents = [([MMRegistry.shared agentsIn:busy power:nil] ?: @[]) arrayByAddingObject:self_];
+        NSArray *lhAgents = @[self_];
         __block uint64_t lgen = 1000;
         MMFacts *(^lf)(void) = ^MMFacts *{
             return [MMFacts generation:++lgen sample:busy power:nil agents:lhAgents sessions:@[] worktrees:@[] clutter:@[] git:@{}];
         };
         (void)[MMLocoHost.shared findingsFrom:lf()];   // the listeners of macOS and apps it leaves out
-        for (int i = 0; i < 60 && MMLHPlacesPending(); i++) usleep(50000);
+        // A server still waiting for its place makes the digest fresh, LocoHost's rule: wait until each place is
+        // answered or given up, at most the 15 seconds an ask is pending, with the run loop turning for the answers.
+        for (int i = 0; i < 340 && MMLHPlacesPending(); i++) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        out[@"lhPending"] = @(MMLHPlacesPending());   // for a failure's reading: 0 here
         BOOL closedSame = [MMLocoHost.shared inputDigestFrom:lf()] == [MMLocoHost.shared inputDigestFrom:lf()];
         MMSetSomeoneLooks(YES);
         BOOL openBuilds = [MMLocoHost.shared inputDigestFrom:lf()] != [MMLocoHost.shared inputDigestFrom:lf()];
         MMSetSomeoneLooks(NO);
-        out[@"lhAgentPort"] = [NSString stringWithFormat:@"%d %d %d %d", listening, [busy treeCPU:getpid()] >= 10, closedSame, openBuilds];
+        NSUInteger socks = 0, mine = 0;
+        const MMSocket *bs = [busy sockets:&socks];
+        for (NSUInteger i = 0; bs && i < socks; i++) if (bs[i].pid == getpid()) mine++;
+        out[@"lhAgentPort"] = [NSString stringWithFormat:@"%d %d %d %d", listening && busy.procs.count == 1 && mine == socks && mine > 0,
+                               [busy treeCPU:getpid()] >= 10, closedSame, openBuilds];
         if (lfd >= 0) close(lfd);
         NSData *d = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingSortedKeys error:nil];
         printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
