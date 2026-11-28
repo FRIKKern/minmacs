@@ -80,8 +80,9 @@ static BOOL RowMatches(MMAgentRow *row, BOOL rowAbsent, NSArray<NSString *> *arg
 
 /// ~ in a row path names the agent's own home folder, which CLAUDE_CONFIG_DIR and CODEX_HOME move.
 static NSString *AgentPath(NSString *path) {
-    NSDictionary *env = NSProcessInfo.processInfo.environment;
-    NSDictionary *moved = @{ @"~/.claude/": env[@"CLAUDE_CONFIG_DIR"] ?: @"", @"~/.codex/": env[@"CODEX_HOME"] ?: @"" };
+    // getenv, not NSProcessInfo.environment, which builds the whole environment at every call, issue #52.
+    const char *claude = getenv("CLAUDE_CONFIG_DIR"), *codex = getenv("CODEX_HOME");
+    NSDictionary *moved = @{ @"~/.claude/": (claude ? @(claude) : nil) ?: @"", @"~/.codex/": (codex ? @(codex) : nil) ?: @"" };
     for (NSString *prefix in moved) {
         NSString *to = moved[prefix];
         if (to.length && [path hasPrefix:prefix]) return [[to stringByAppendingString:@"/"] stringByAppendingString:[path substringFromIndex:prefix.length]];

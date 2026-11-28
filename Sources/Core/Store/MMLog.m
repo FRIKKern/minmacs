@@ -35,6 +35,8 @@ static const char *kSchema =
     "  expert TEXT, subject TEXT, state TEXT, at REAL NOT NULL, body TEXT);"
     "CREATE INDEX IF NOT EXISTS rows_rid ON rows(rid, row);"
     "CREATE INDEX IF NOT EXISTS rows_tbl ON rows(tbl, row);"
+    // Issue #52: an expert's newest records read from the newest row down, so a bounded read stops at its bound.
+    "CREATE INDEX IF NOT EXISTS rows_expert ON rows(tbl, expert, row);"
     "CREATE TRIGGER IF NOT EXISTS rows_no_update BEFORE UPDATE ON rows BEGIN SELECT RAISE(ABORT, 'the log is append-only'); END;"
     "CREATE TRIGGER IF NOT EXISTS rows_no_delete BEFORE DELETE ON rows BEGIN SELECT RAISE(ABORT, 'the log is append-only'); END;"
     "CREATE TABLE IF NOT EXISTS points ("
@@ -207,10 +209,18 @@ NSUInteger MMLogMainThreadQueries(void) { return gMainQueries; }
 - (NSArray<MMLogEntry *> *)latest:(NSString *)table expert:(NSString *)expert subject:(NSString *)subject
                             since:(NSDate *)since limit:(NSUInteger)limit {
     // The newest row of each rid in the table, then the filters on that row, so a record whose state moved shows once.
-    NSMutableString *sql = [NSMutableString stringWithFormat:
-        @"SELECT %s FROM rows WHERE row IN (SELECT MAX(row) FROM rows WHERE tbl = ? GROUP BY rid)", kColumns];
+    NSMutableString *sql;
     NSMutableArray *args = [NSMutableArray arrayWithObject:table ?: @""];
-    if (expert) { [sql appendString:@" AND expert = ?"]; [args addObject:expert]; }
+    if (expert) {
+        // Issue #52. The same rows, read down the (tbl, expert, row) index: a row of the expert that no later row of
+        // its rid in the table follows is that rid's newest row, and its expert is the expert. The grouping of the
+        // whole table read every row of the log at each ask, 26 ms with 2800 rows; this reads about limit rows.
+        sql = [NSMutableString stringWithFormat:@"SELECT %s FROM rows AS r WHERE r.tbl = ? AND r.expert = ? AND NOT EXISTS "
+                                                 "(SELECT 1 FROM rows AS n WHERE n.rid = r.rid AND n.row > r.row AND n.tbl = r.tbl)", kColumns];
+        [args addObject:expert];
+    } else {
+        sql = [NSMutableString stringWithFormat:@"SELECT %s FROM rows WHERE row IN (SELECT MAX(row) FROM rows WHERE tbl = ? GROUP BY rid)", kColumns];
+    }
     if (subject) { [sql appendString:@" AND subject = ?"]; [args addObject:subject]; }
     if (since) { [sql appendString:@" AND at >= ?"]; [args addObject:@(since.timeIntervalSince1970)]; }
     [sql appendString:@" ORDER BY row DESC"];
@@ -223,6 +233,19 @@ NSUInteger MMLogMainThreadQueries(void) { return gMainQueries; }
     NSString *sql = [NSString stringWithFormat:@"SELECT %s FROM rows WHERE row IN (SELECT MAX(row) FROM rows WHERE tbl = ? GROUP BY rid)"
                                                 " AND instr(body, ?) > 0 ORDER BY row DESC", kColumns];
     return [self select:sql args:@[table ?: @"", text]];
+}
+
+- (int64_t)lastRow:(NSString *)table {
+    if (!_db || !table.length) return 0;
+    __block int64_t row = 0;
+    dispatch_sync(_q, ^{
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(self->_db, "SELECT MAX(row) FROM rows WHERE tbl = ?", -1, &st, NULL) != SQLITE_OK) { row = -1; return; }
+        BindText(st, 1, table);
+        row = sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int64(st, 0) : -1;
+        sqlite3_finalize(st);
+    });
+    return row;
 }
 
 - (NSArray<MMLogEntry *> *)history:(NSString *)rid {
@@ -343,4 +366,29 @@ NSString *MMLogStamp(void) {
         [out appendFormat:@"%lld.%ld:%lld|", (long long)st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec, (long long)st.st_size];
     }
     return out;
+}
+
+NSString *MMLogTableStamp(NSString *table) {
+    // The file's stamp first: while no process wrote to the log, the table's answer stands with two stats.
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static NSMutableDictionary<NSString *, NSArray<NSString *> *> *kept;   // table: [file stamp, table stamp]
+    NSString *file = MMLogStamp();
+    os_unfair_lock_lock(&lock);
+    NSArray<NSString *> *was = kept[table ?: @""];
+    os_unfair_lock_unlock(&lock);
+    if ([was.firstObject isEqualToString:file]) return was.lastObject;
+    MMLog *log = MMLog.shared;
+    int64_t row = log ? [log lastRow:table] : -1;
+    if (row < 0) return file;   // no log, or it could not answer: the file's stamp, which moves with every write
+    // The table's newest row, in this very file: the rows table is append-only and its row numbers only grow, so a
+    // new row of the table moves it, and rows of other tables or trend points do not. The inode tells a log made anew.
+    struct stat st;
+    NSString *base = [MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"];
+    unsigned long long ino = stat(base.fileSystemRepresentation, &st) == 0 ? (unsigned long long)st.st_ino : 0;
+    NSString *stamp = [NSString stringWithFormat:@"%@|%llu|%lld", base, ino, row];
+    os_unfair_lock_lock(&lock);
+    if (!kept) kept = [NSMutableDictionary new];
+    kept[table ?: @""] = @[file, stamp];
+    os_unfair_lock_unlock(&lock);
+    return stamp;
 }

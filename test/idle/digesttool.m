@@ -16,6 +16,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <libproc.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#import "Experts/LocoHost/MMLHScan.h"
 
 extern char **environ;
 
@@ -117,10 +120,11 @@ int main(int argc, const char *argv[]) {
 
         MMNooNooExpert *nn = MMNooNooExpert.shared;
         MMWorkForestExpert *wf = MMWorkForestExpert.shared;
-        MMClutterKind *cache = nil, *tool = nil;
+        MMClutterKind *cache = nil, *tool = nil, *build = nil;
         for (MMClutterKind *k in MMClutterCatalog.shared.kinds) {
             if (!tool && k.cleanupArgs.count && !k.reportOnly) tool = k;
             if (!cache && k.klass == MMClutterCache && !k.cleanupArgs.count) cache = k;
+            if (!build && k.klass == MMClutterBuild && !k.cleanupArgs.count) build = k;
         }
         DGFacts *f = [DGFacts new];
         MMWorktree *w = Tree(repo, @"feat");
@@ -130,7 +134,7 @@ int main(int argc, const char *argv[]) {
         f.sample = MMSenses.shared.sampleNow;
 
         NSMutableDictionary *out = [NSMutableDictionary new];
-        out[@"kinds"] = @((BOOL)(cache && tool));
+        out[@"kinds"] = @((BOOL)(cache && tool && build));
         __block uint64_t n0 = [nn inputDigestFrom:[f facts]], w0 = [wf inputDigestFrom:[f facts]];
         out[@"nnSame"] = @((BOOL)([nn inputDigestFrom:[f facts]] == n0));
         out[@"wfSame"] = @((BOOL)([wf inputDigestFrom:[f facts]] == w0));
@@ -150,8 +154,19 @@ int main(int argc, const char *argv[]) {
 
         // Noo-Noo.
         nnStep(@"scan", ^{ f.clutter = @[Item(cache, [repo stringByAppendingPathComponent:@"node_modules"]), f.clutter[1]]; });
-        nnStep(@"index", ^{ f.trees = @[Tree(repo, @"feat")]; });
-        nnStep(@"git", ^{ f.git = @{repo: Git(@"bbbb")}; });
+        // Issue #52: a worktree counts by what Noo-Noo reads of it, so the index's new object for the same checkout
+        // moves nothing, and one that is no longer the main checkout does.
+        nnStep(@"indexSame", ^{ f.trees = @[Tree(repo, @"feat")]; });
+        nnStep(@"index", ^{ MMWorktree *x = Tree(repo, @"feat"); [x setValue:@NO forKey:@"isMain"]; f.trees = @[x]; });
+        // Git facts count only for a checkout that holds a build folder, and only what its owner state reads: an edit
+        // in a worktree with caches alone moves nothing. With a build folder in it, a merge does, and a new HEAD not.
+        nnStep(@"gitNoBuild", ^{ f.git = @{repo: Git(@"bbbb")}; });
+        nnStep(@"scanBuild", ^{ f.clutter = [f.clutter arrayByAddingObject:Item(build, [repo stringByAppendingPathComponent:@"target"])]; });
+        nnStep(@"git", ^{ MMGitFacts *g = Git(@"bbbb"); [g setValue:@(MMMergedTree) forKey:@"merged"]; f.git = @{repo: g}; });
+        nnStep(@"gitHead", ^{ MMGitFacts *g = Git(@"b2b2"); [g setValue:@(MMMergedTree) forKey:@"merged"]; f.git = @{repo: g}; });
+        nnStep(@"upstreamGone", ^{ MMGitFacts *g = Git(@"b2b2"); [g setValue:@(MMMergedTree) forKey:@"merged"]; [g setValue:@YES forKey:@"upstreamGone"]; f.git = @{repo: g}; });
+        f.clutter = @[f.clutter[0], f.clutter[1]];
+        n0 = [nn inputDigestFrom:[f facts]];
         nnStep(@"sessionWrote", ^{ MMSession *x = Session(other, 0); [x setValue:NSDate.date forKey:@"lastActive"]; f.sessions = @[x]; });
         nnStep(@"sessions", ^{ MMSession *x = Session(other, 0); [x setValue:@"idle" forKey:@"liveStatus"]; f.sessions = @[x]; });
         nnStep(@"sessionBack", ^{ f.sessions = @[Session(other, 0)]; });
@@ -335,6 +350,48 @@ int main(int argc, const char *argv[]) {
         if (launched && srv.running) { [srv terminate]; [srv waitUntilExit]; }
         [g stop];
         mm.inputFrom = nil;
+        // Issue #52. LocoHost: an agent's own port counts by who it is while nobody looks, so an agent at work whose
+        // tree passes 10 % CPU builds nothing then; once someone looks it builds at every pass. The agent is this
+        // tool, with a listener of its own, and busy between two samples.
+        int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in sin = { .sin_len = sizeof sin, .sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        BOOL listening = lfd >= 0 && bind(lfd, (struct sockaddr *)&sin, sizeof sin) == 0 && listen(lfd, 4) == 0;
+        (void)MMSenses.shared.sampleNow;
+        volatile double spin = 0;
+        for (uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 < 400 * NSEC_PER_MSEC;) spin += 1;
+        MMSample *taken = MMSenses.shared.sampleNow;
+        // Hermetic: the same sample with every process but this tool left out, sockets and all, so no other listener
+        // on the Mac, an agent's or a busy server's, can make the digest fresh.
+        NSMutableArray<NSValue *> *others = [NSMutableArray new];
+        for (MMProc *p in taken.procs.objectEnumerator) {
+            if (p.pid == getpid()) continue;
+            MMProcKey k = { p.pid, p.startSec };
+            [others addObject:[NSValue valueWithBytes:&k objCType:@encode(MMProcKey)]];
+        }
+        MMSample *busy = [MMSenses.shared sampleWithout:others];
+        MMAgent *self_ = [MMAgent new];
+        MMProcKey key = { getpid(), [busy proc:getpid()].startSec };
+        [self_ setValue:[NSValue valueWithBytes:&key objCType:@encode(MMProcKey)] forKey:@"key"];
+        NSArray *lhAgents = @[self_];
+        __block uint64_t lgen = 1000;
+        MMFacts *(^lf)(void) = ^MMFacts *{
+            return [MMFacts generation:++lgen sample:busy power:nil agents:lhAgents sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+        };
+        (void)[MMLocoHost.shared findingsFrom:lf()];   // the listeners of macOS and apps it leaves out
+        // A server still waiting for its place makes the digest fresh, LocoHost's rule: wait until each place is
+        // answered or given up, at most the 15 seconds an ask is pending, with the run loop turning for the answers.
+        for (int i = 0; i < 340 && MMLHPlacesPending(); i++) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        out[@"lhPending"] = @(MMLHPlacesPending());   // for a failure's reading: 0 here
+        BOOL closedSame = [MMLocoHost.shared inputDigestFrom:lf()] == [MMLocoHost.shared inputDigestFrom:lf()];
+        MMSetSomeoneLooks(YES);
+        BOOL openBuilds = [MMLocoHost.shared inputDigestFrom:lf()] != [MMLocoHost.shared inputDigestFrom:lf()];
+        MMSetSomeoneLooks(NO);
+        NSUInteger socks = 0, mine = 0;
+        const MMSocket *bs = [busy sockets:&socks];
+        for (NSUInteger i = 0; bs && i < socks; i++) if (bs[i].pid == getpid()) mine++;
+        out[@"lhAgentPort"] = [NSString stringWithFormat:@"%d %d %d %d", listening && busy.procs.count == 1 && mine == socks && mine > 0,
+                               [busy treeCPU:getpid()] >= 10, closedSame, openBuilds];
+        if (lfd >= 0) close(lfd);
         NSData *d = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingSortedKeys error:nil];
         printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
     }

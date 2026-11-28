@@ -38,14 +38,15 @@ static MMUndoState StateFrom(NSString *s) {
 static void LogAppend(NSDictionary *body) {
     [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
 }
-/// Issue #52. What the log said for a question, kept until MMLogStamp() moves, so a list asked again with nothing
+/// Issue #52. What the log said for a question, kept until MMLogTableStamp(kTable) moves, so a list asked again with nothing
 /// written since parses nothing: the stranded and waiting lists each read every record, and Noo-Noo's Undo list read
 /// all 404 of its records, 10 MB of JSON, each minute to keep 50. The bodies are immutable, so callers share them.
 /// An answer goes 30 seconds after it was read, so the whole log that recovery reads at launch is not held after.
 static NSArray *Kept(NSString *question, NSArray *(^ask)(void)) {
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static NSMutableDictionary<NSString *, NSArray *> *kept;   // question to [stamp, answer]
-    NSString *stamp = MMLogStamp();   // read before the query, so a write during it reads again next time
+    // Issue #52: the undo table's own stamp, so a write to another table or a trend point keeps the answers.
+    NSString *stamp = MMLogTableStamp(kTable);   // read before the query, so a write during it reads again next time
     os_unfair_lock_lock(&lock);
     NSArray *hit = [kept[question].firstObject isEqualToString:stamp] ? kept[question].lastObject : nil;
     os_unfair_lock_unlock(&lock);
@@ -73,13 +74,24 @@ static NSArray<NSDictionary *> *LogLatest(NSString *expert, NSUInteger limit) {
         return [out copy];
     });
 }
-/// The bodies that name a parent, which tell which records have parts.
-static NSArray<NSDictionary *> *LogWithParent(void) {
-    return Kept(@"parents", ^NSArray *{
-        NSMutableArray *bodies = [NSMutableArray new];
-        for (MMLogEntry *e in [MMLog.shared latest:kTable holding:@"\"parentRid\""]) if (e.body) [bodies addObject:e.body];
-        return [bodies copy];
-    });
+/// The records that have parts: the parents the newest bodies name. Issue #52: only the ids are kept, until a row is
+/// added to the undo table, with no limit in time, since each ask read every row of the table with its body.
+static NSSet<NSString *> *LogParents(void) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static NSString *keptStamp; static NSSet<NSString *> *kept;
+    NSString *stamp = MMLogTableStamp(kTable);   // read before the query, as Kept reads it
+    os_unfair_lock_lock(&lock);
+    NSSet *hit = [keptStamp isEqualToString:stamp] ? kept : nil;
+    os_unfair_lock_unlock(&lock);
+    if (hit) return hit;
+    NSMutableSet<NSString *> *parents = [NSMutableSet new];
+    for (MMLogEntry *e in [MMLog.shared latest:kTable holding:@"\"parentRid\""])
+        if (MMRecordString(e.body, @"parentRid")) [parents addObject:MMRecordString(e.body, @"parentRid")];
+    NSSet *answer = [parents copy];
+    os_unfair_lock_lock(&lock);
+    keptStamp = stamp; kept = answer;
+    os_unfair_lock_unlock(&lock);
+    return answer;
 }
 static NSDictionary *LogLatestOf(NSString *rid) {
     return rid ? [MMLog.shared history:rid].lastObject.body : nil;
@@ -1017,8 +1029,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     // read, so a bound never gives fewer records than before.
     NSArray *all = LogLatest(expert, limit);
     BOOL whole = !limit;
-    NSMutableSet *parents = [NSMutableSet new];
-    for (NSDictionary *b in LogWithParent()) if (MMRecordString(b, @"parentRid")) [parents addObject:MMRecordString(b, @"parentRid")];
+    NSSet<NSString *> *parents = LogParents();
     while (YES) {
         NSMutableArray *out = [NSMutableArray new];
         for (NSDictionary *b in all) {

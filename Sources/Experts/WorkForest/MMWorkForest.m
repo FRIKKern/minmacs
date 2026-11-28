@@ -131,20 +131,34 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *ProcessesIn(NSArray<NSSt
     // Within, with each tree's "path/" made once rather than once per process and tree.
     NSMutableArray<NSString *> *slashed = [NSMutableArray arrayWithCapacity:sorted.count];
     for (NSString *t in sorted) [slashed addObject:[t stringByAppendingString:@"/"]];
-    uid_t me = getuid(); pid_t self = getpid();
-    for (NSNumber *n in s.procs) {
-        MMProc *p = s.procs[n];
-        if (p.pid <= 1 || p.pid == self || p.uid != me || p.ppid == self) continue;
-        if ([p.name isEqualToString:@"git"]) continue;   // short git commands, ours and the person's
-        NSString *cwd = [s cwdOf:p.pid];
-        if (cwd.length < 2) continue;
-        for (NSUInteger i = 0; i < sorted.count; i++) {
-            NSString *t = sorted[i];
-            if (!t.length || !([cwd isEqualToString:t] || [cwd hasPrefix:slashed[i]])) continue;
+    // Issue #52. Which tree holds each folder, kept while the trees are the same: the digest asks at every pass, and
+    // the 800 processes of a Mac at work sit in a few hundred folders, so a folder is matched against every tree
+    // once, not once a process and pass.
+    static NSObject *lock; static NSArray<NSString *> *memoFor; static NSMutableDictionary<NSString *, id> *memo;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    @synchronized (lock) {
+        if (![memoFor isEqualToArray:sorted] || memo.count > 4096) { memoFor = sorted; memo = [NSMutableDictionary new]; }
+        uid_t me = getuid(); pid_t self = getpid();
+        [s.procs enumerateKeysAndObjectsUsingBlock:^(NSNumber *n, MMProc *p, BOOL *stop) {
+            if (p.pid <= 1 || p.pid == self || p.uid != me || p.ppid == self) return;
+            if ([p.name isEqualToString:@"git"]) return;   // short git commands, ours and the person's
+            NSString *cwd = [s cwdOf:p.pid];
+            if (cwd.length < 2) return;
+            id hit = memo[cwd];
+            if (!hit) {
+                hit = NSNull.null;
+                for (NSUInteger i = 0; i < sorted.count; i++) {
+                    NSString *t = sorted[i];
+                    if (t.length && ([cwd isEqualToString:t] || [cwd hasPrefix:slashed[i]])) { hit = t; break; }
+                }
+                memo[cwd] = hit;
+            }
+            if (hit == NSNull.null) return;
+            NSString *t = hit;
             NSMutableArray *l = out[t] ?: (out[t] = [NSMutableArray new]);
             if (![l containsObject:p.name ?: @"?"]) [l addObject:p.name ?: @"?"];
-            break;
-        }
+        }];
     }
     return out;
 }
@@ -768,13 +782,13 @@ NSInteger MMWFImportLegacy(void) {
     return added;
 }
 
-/// The records MMWFRemoved reads. prepareFor: asks on every build, so a bounded read is kept until MMLogStamp() moves,
+/// The records MMWFRemoved reads. prepareFor: asks on every build, so a bounded read is kept until the undo table moves, MMLogTableStamp,
 /// as MinMacs and LocoHost keep theirs, issue #52. A read with no bound, the CLI's, always goes to the log.
 static NSArray<MMUndoRecord *> *RemoveRecords(NSUInteger n) {
     if (!n) return [MMUndo.shared recent:kExpert limit:0];
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static NSString *keptStamp; static NSArray<MMUndoRecord *> *kept; static NSUInteger keptN;
-    NSString *stamp = MMLogStamp();
+    NSString *stamp = MMLogTableStamp(@"undo");   // only the undo table: other writes keep it, issue #52
     os_unfair_lock_lock(&lock);
     NSArray *hit = keptN == n && [keptStamp isEqualToString:stamp] ? kept : nil;
     os_unfair_lock_unlock(&lock);

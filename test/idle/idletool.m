@@ -335,6 +335,9 @@ static void Line(NSString *path, NSString *sid, NSString *cwd) {
 
 static int Sessions(NSString *dir) {
     MMSessions *x = MMSessions.shared;
+    // The window is open for the checks below, so a transcript's change is read at the next refresh. The closed
+    // window's wait comes last.
+    MMSetSomeoneLooks(YES);
     NSString *p1 = [dir stringByAppendingPathComponent:@"projects/-w4idle-one"];
     [NSFileManager.defaultManager createDirectoryAtPath:p1 withIntermediateDirectories:YES attributes:nil error:nil];
     Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
@@ -384,12 +387,64 @@ static int Sessions(NSString *dir) {
     NSUInteger r3 = x.readCount;
     [x refreshAll];
     NSUInteger r4 = x.readCount;
+    // Issue #52. A live status file: a new one is listed once FSEvents names its folder, a rewrite of the same size
+    // is read again, and a read that only a transcript asked for keeps what the file said.
+    NSString *sdir = [dir stringByAppendingPathComponent:@"sessions"];
+    [NSFileManager.defaultManager createDirectoryAtPath:sdir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *status = [sdir stringByAppendingPathComponent:@"999999.json"];
+    NSString *(^statusText)(NSString *) = ^NSString *(NSString *cwd) {
+        return [NSString stringWithFormat:@"{\"pid\":999999,\"sessionId\":\"w4idle-st\",\"cwd\":\"%@\",\"name\":\"st\"}", cwd];
+    };
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    notes = 0;
+    [statusText(@"/w4idle/a") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    WaitFor(^BOOL { return notes > 0; }, 8);
+    [x refresh];
+    NSString *cwdA = [x withID:@"w4idle-st"].cwd;
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    notes = 0;
+    [statusText(@"/w4idle/b") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    WaitFor(^BOOL { return notes > 0; }, 8);
+    [x refresh];
+    NSString *cwdB = [x withID:@"w4idle-st"].cwd;
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    notes = 0;
+    Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
+    WaitFor(^BOOL { return notes > 0; }, 8);
+    NSUInteger r5 = x.readCount;
+    [x refresh];
+    NSString *cwdKept = r5 + 1 == x.readCount ? [x withID:@"w4idle-st"].cwd : nil;
+    // Issue #52. Closed, a change to transcripts alone waits for its read, up to 15 seconds, and a refresh once
+    // someone looks reads it. A status file is read at once.
+    MMSetSomeoneLooks(NO);
+    [x refresh];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    notes = 0;
+    NSDate *closedBefore = [x withID:@"w4idle-s1"].lastActive;
+    Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
+    WaitFor(^BOOL { return notes > 0; }, 8);
+    NSUInteger r6 = x.readCount;
+    [x refresh];
+    BOOL closedWaits = x.readCount == r6 && [[x withID:@"w4idle-s1"].lastActive isEqualToDate:closedBefore];
+    MMSetSomeoneLooks(YES);
+    [x refresh];
+    BOOL lookReads = x.readCount == r6 + 1 && [[x withID:@"w4idle-s1"].lastActive compare:closedBefore] == NSOrderedDescending;
+    MMSetSomeoneLooks(NO);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    notes = 0;
+    [statusText(@"/w4idle/c") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    WaitFor(^BOOL { return notes > 0; }, 8);
+    [x refresh];
+    BOOL statusAtOnce = [[x withID:@"w4idle-st"].cwd isEqualToString:@"/w4idle/c"];
+    [NSFileManager.defaultManager removeItemAtPath:status error:nil];
     [x stopWatching];
     [NSNotificationCenter.defaultCenter removeObserver:token];
     Print(@{@"unwatchedReads": @(unwatchedReads), @"firstRead": @(r0 == unwatchedReads + 1),
             @"quietSkips": @(r1 == rq && k1 == kq + 2), @"firstSkips": @(k0), @"noted": @(noted), @"newFound": @(found), @"readAfterChange": @(r2 == r1 + 1),
             @"noted2": @(noted2), @"lastActiveMoved": @(after && before && [after compare:before] == NSOrderedDescending),
-            @"otherNotes": @(otherNotes), @"noReadWithoutChange": @(r3 == r2 + 1), @"refreshAllReads": @(r4 == r3 + 1)});
+            @"otherNotes": @(otherNotes), @"noReadWithoutChange": @(r3 == r2 + 1), @"refreshAllReads": @(r4 == r3 + 1),
+            @"statusCwds": [NSString stringWithFormat:@"%@ %@ %@", cwdA ?: @"-", cwdB ?: @"-", cwdKept ?: @"-"],
+            @"closedWaits": @(closedWaits), @"lookReads": @(lookReads), @"statusAtOnce": @(statusAtOnce)});
     return 0;
 }
 
@@ -445,7 +500,34 @@ static int Stamp(void) {
     NSString *a = MMLogStamp();
     [MMLog.shared append:@"usage" rid:nil expert:@"idle" subject:@"stamp" state:@"done" body:@{}];
     NSString *b = MMLogStamp(), *c = MMLogStamp();
-    Print(@{@"moved": @(![a isEqualToString:b]), @"steady": @([b isEqualToString:c])});
+    // Issue #52. One table's stamp: a row of another table leaves it, a row of its own moves it, and it holds after.
+    NSString *tbl = [NSString stringWithFormat:@"idlestamp%d", getpid()];
+    [MMLog.shared append:tbl rid:nil expert:@"idle" subject:@"stamp" state:@"done" body:@{}];
+    NSString *t0 = MMLogTableStamp(tbl);
+    [MMLog.shared append:@"usage" rid:nil expert:@"idle" subject:@"stamp" state:@"done" body:@{}];
+    NSString *t1 = MMLogTableStamp(tbl);
+    [MMLog.shared append:tbl rid:nil expert:@"idle" subject:@"stamp" state:@"done" body:@{}];
+    NSString *t2 = MMLogTableStamp(tbl), *t3 = MMLogTableStamp(tbl);
+    // An expert's newest records, read down its index, are the ones the grouping of the whole table gives: a record
+    // shows once, at its newest row, and a record whose newest row is another expert's shows for that one alone.
+    for (int i = 0; i < 30; i++) {
+        NSString *rid = [NSString stringWithFormat:@"r%d", i];
+        NSString *e = i % 3 ? @"one" : @"two";
+        [MMLog.shared append:tbl rid:rid expert:e subject:@"s" state:@"pending" body:@{@"i": @(i)}];
+        if (i % 2) [MMLog.shared append:tbl rid:rid expert:e subject:@"s" state:@"done" body:@{@"i": @(i)}];
+        if (i % 5 == 0) [MMLog.shared append:tbl rid:rid expert:@"two" subject:@"s" state:@"moved" body:@{@"i": @(i)}];
+    }
+    BOOL same = YES;
+    for (NSString *e in @[@"one", @"two", @"idle"]) for (NSNumber *n in @[@0, @1, @4, @40]) {
+        NSMutableArray *want = [NSMutableArray new];
+        for (MMLogEntry *x in [MMLog.shared latest:tbl expert:nil subject:nil since:nil limit:0])
+            if ([x.expert isEqualToString:e] && (!n.intValue || (int)want.count < n.intValue)) [want addObject:@(x.row)];
+        NSArray *got = [[MMLog.shared latest:tbl expert:e subject:nil since:nil limit:n.unsignedIntegerValue] valueForKey:@"row"];
+        if (![got isEqualToArray:want] || !want.count) same = NO;
+    }
+    Print(@{@"moved": @(![a isEqualToString:b]), @"steady": @([b isEqualToString:c]),
+            @"tableKept": @([t0 isEqualToString:t1]), @"tableMoved": @(![t1 isEqualToString:t2]), @"tableSteady": @([t2 isEqualToString:t3]),
+            @"expertRead": @(same)});
     return 0;
 }
 

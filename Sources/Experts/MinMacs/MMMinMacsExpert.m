@@ -350,7 +350,7 @@ static uint64_t MMPorts(NSArray<NSNumber *> *ports, uint64_t salt) {
 /// The quit requests in the undo log, with the records Restore can bring back. The log is read here on the graph queue,
 /// so the menu and cards never read it on main, and read again only when it moved, issue #52.
 - (NSSet<NSString *> *)quitAskedNow {
-    NSString *stamp = MMLogStamp();
+    NSString *stamp = MMLogTableStamp(@"undo");   // only the undo table: other writes keep it, issue #52
     @synchronized (self) {
         if (_logStamp && [_logStamp isEqualToString:stamp]) return _quitAsked;
     }

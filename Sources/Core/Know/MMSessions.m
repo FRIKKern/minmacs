@@ -39,21 +39,23 @@ static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts 
 
 #pragma mark Helpers
 
-static NSDictionary<NSString *, NSString *> *Env(void) { return NSProcessInfo.processInfo.environment; }
+/// One variable, through getenv: NSProcessInfo.environment builds the whole environment anew at every call, which was a
+/// sixth of a session read, issue #52. getenv sees what setenv set, as the environment does.
+static NSString *EnvVar(const char *name) { const char *v = getenv(name); return v ? @(v) : nil; }
 
 static NSString *ClaudeDir(void) {
-    NSString *d = Env()[@"CLAUDE_CONFIG_DIR"];
+    NSString *d = EnvVar("CLAUDE_CONFIG_DIR");
     return d.length ? d : [NSHomeDirectory() stringByAppendingPathComponent:@".claude"];
 }
 static NSString *CodexDir(void) {
-    NSString *d = Env()[@"CODEX_HOME"];
+    NSString *d = EnvVar("CODEX_HOME");
     return d.length ? d : [NSHomeDirectory() stringByAppendingPathComponent:@".codex"];
 }
 /// pi's own variables: PI_CODING_AGENT_SESSION_DIR, else PI_CODING_AGENT_DIR/sessions, else ~/.pi/agent/sessions.
 static NSString *PiSessionsDir(void) {
-    NSString *s = Env()[@"PI_CODING_AGENT_SESSION_DIR"];
+    NSString *s = EnvVar("PI_CODING_AGENT_SESSION_DIR");
     if (s.length) return s;
-    NSString *a = Env()[@"PI_CODING_AGENT_DIR"];
+    NSString *a = EnvVar("PI_CODING_AGENT_DIR");
     return [a.length ? a : [NSHomeDirectory() stringByAppendingPathComponent:@".pi/agent"] stringByAppendingPathComponent:@"sessions"];
 }
 
@@ -475,6 +477,7 @@ static NSString *Plain(NSString *p);
 
 static const NSTimeInterval kSessionsMaxAge = 60;    // a watched index is read again at least this often
 static const NSTimeInterval kFullReadEvery = 600;    // and every folder is listed again at least this often
+static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to transcripts alone waits while nobody looks
 
 @implementation MMSessions {
     NSArray<MMSession *> *_all;          // replaced whole on each refresh, so a read never sees half of one
@@ -489,6 +492,7 @@ static const NSTimeInterval kFullReadEvery = 600;    // and every folder is list
     NSArray<NSString *> *_unwatched;     // under @synchronized (self): missing folders with no folder to watch from
     BOOL _wantWatch;                     // under @synchronized (self): startWatching ran and stopWatching did not
     _Atomic bool _dirty;
+    BOOL _transcriptsOnly;               // under @synchronized (self): every change since the last read was a transcript's
     NSDate *_readAt;                     // under @synchronized (self): when the folders were last read
     NSDictionary<NSNumber *, NSNumber *> *_liveStarts;   // under @synchronized (self): live status file pid to start
     NSUInteger _reads, _skips;
@@ -502,6 +506,10 @@ static const NSTimeInterval kFullReadEvery = 600;    // and every folder is list
     BOOL _allDirty;                                      // under @synchronized (self)
     NSMutableDictionary<NSString *, NSArray<NSString *> *> *_subdirs;      // a root to its folder names
     NSMutableDictionary<NSString *, NSArray<NSArray *> *> *_listing;       // a folder to [[path, mtime], ...]
+    // Issue #52. The live status folder's names, listed again only when FSEvents named the folder, and each status
+    // file's JSON by its inode, size and change time, so a read that only a transcript asked for reads no status file.
+    NSArray<NSString *> *_statusNames;
+    NSMutableDictionary<NSString *, NSArray *> *_statusRead;               // a path to [inode, size, ctime ns, json]
     NSDate *_fullAt;
     NSLock *_readLock;
 }
@@ -587,6 +595,7 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
     NSString *projects = [dirs[0] stringByAppendingString:@"/"];
     BOOL transcriptsOnly = YES;
     @synchronized (self) {
+        BOOL wasDirty = atomic_load(&_dirty);
         for (size_t i = 0; i < n; i++) {
             NSString *p = Plain(@(paths[i]));
             if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged |
@@ -596,6 +605,7 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
             if (![p hasPrefix:projects] && Matters(p, dirs, missing)) transcriptsOnly = NO;
             [_dirtyDirs addObject:p];
         }
+        _transcriptsOnly = (wasDirty ? _transcriptsOnly : YES) && transcriptsOnly;
     }
     atomic_store(&_dirty, true);
     [NSNotificationCenter.defaultCenter postNotificationName:MMSessionsDidChangeNotification object:self
@@ -660,7 +670,15 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
         if (!_stream || !_readAt || -_readAt.timeIntervalSinceNow >= kSessionsMaxAge) return NO;
         live = _liveStarts;
     }
-    if (atomic_load(&_dirty)) return NO;
+    if (atomic_load(&_dirty)) {
+        // Issue #52. While nobody looks, D11, a change to Claude Code's transcripts alone waits up to 15 seconds for
+        // its read: eight agents at work append about every second, and each such read stats every folder FSEvents
+        // named and makes every session again, for a last write that the closed window shows nobody. A status file,
+        // a new folder elsewhere, a Codex or pi session, or someone looking reads at once.
+        BOOL wait;
+        @synchronized (self) { wait = _transcriptsOnly && -_readAt.timeIntervalSinceNow < kTranscriptsWait; }
+        if (!wait || MMSomeoneLooks()) return NO;
+    }
     for (NSNumber *pid in live) if (StartSec(pid.intValue) != live[pid].unsignedLongLongValue) return NO;
     return YES;
 }
@@ -781,11 +799,28 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
     // P20. Live status files: <config>/sessions/<pid>.json. A file counts for its pid only while that pid runs
     // with the start time the file names, so a file left by a crash, or a reused pid, is never read as live.
     NSString *sdir = [claude stringByAppendingPathComponent:@"sessions"];
-    for (NSString *name in Names(sdir)) {
+    // Listed again when FSEvents named the folder, and at every read while it is empty or missing, so a folder made
+    // since, which FSEvents names by the folder above it, is listed at once.
+    if (everything || !_statusNames.count || [dirty containsObject:Plain(sdir.stringByStandardizingPath)]) _statusNames = Names(sdir);
+    NSMutableDictionary<NSString *, NSArray *> *statusRead = [NSMutableDictionary new];
+    for (NSString *name in _statusNames) {
         if (![name.pathExtension isEqualToString:@"json"]) continue;
-        NSData *d = MMReadPlain([sdir stringByAppendingPathComponent:name], kStatusFileMax, MMPlainWhole);
-        NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        if (![j isKindOfClass:NSDictionary.class]) continue;
+        NSString *path = [sdir stringByAppendingPathComponent:name];
+        // The JSON of the file's last read while it is the same file with the same size and change time: one stat.
+        struct stat st;
+        if (stat(path.fileSystemRepresentation, &st) != 0) continue;
+        uint64_t ctime = (uint64_t)st.st_ctimespec.tv_sec * NSEC_PER_SEC + (uint64_t)st.st_ctimespec.tv_nsec;
+        NSArray *was = everything ? nil : _statusRead[path];
+        NSDictionary *j = nil;
+        if (was && [was[0] unsignedLongLongValue] == (uint64_t)st.st_ino && [was[1] longLongValue] == (long long)st.st_size &&
+            [was[2] unsignedLongLongValue] == ctime) j = was[3];
+        else {
+            NSData *d = MMReadPlain(path, kStatusFileMax, MMPlainWhole);
+            id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+            j = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
+        }
+        if (!j) continue;
+        statusRead[path] = @[@((uint64_t)st.st_ino), @((long long)st.st_size), @(ctime), j];
         pid_t pid = [j[@"pid"] isKindOfClass:NSNumber.class] ? [j[@"pid"] intValue] : name.stringByDeletingPathExtension.intValue;
         NSString *sid = Str(j[@"sessionId"]);
         if (!sid) continue;
@@ -809,6 +844,8 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
         }
         byID[sid] = s;
     }
+
+    _statusRead = statusRead;
 
     // P21. Codex threads and their newest turns.
     for (MMSession *s in CodexSessions(NULL)) byID[s.sessionID] = s;
@@ -882,7 +919,7 @@ static BOOL Inside(NSString *cwd, NSString *folder) {
 
 /// The cmux CLI. MINMACS_CMUX names another one, which tests use for a fake.
 static NSString *CmuxPath(void) {
-    NSString *p = Env()[@"MINMACS_CMUX"];
+    NSString *p = EnvVar("MINMACS_CMUX");
     if (p.length) return p;
     for (NSString *c in @[@"/Applications/cmux.app/Contents/Resources/bin/cmux",
                           [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/cmux.app/Contents/Resources/bin/cmux"]])
@@ -892,14 +929,14 @@ static NSString *CmuxPath(void) {
 
 /// The reader is behind a flag in phase 1: the pref core.cmuxEvents, or MINMACS_CMUX_EVENTS=1.
 static BOOL EventsWanted(void) {
-    if ([Env()[@"MINMACS_CMUX_EVENTS"] isEqualToString:@"1"]) return YES;
+    if ([EnvVar("MINMACS_CMUX_EVENTS") isEqualToString:@"1"]) return YES;
     return MMPrefBool(@"core.cmuxEvents", NO);
 }
 
 /// TESTS.md question 8: no password is needed in cmux's automation mode, its default. Read from cmux's prefs
 /// without running cmux. A fake named by MINMACS_CMUX skips this, so a test never depends on the real cmux.
 static BOOL CmuxModeOK(void) {
-    if (Env()[@"MINMACS_CMUX"].length) return YES;
+    if (EnvVar("MINMACS_CMUX").length) return YES;
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("socketControlMode"), CFSTR("com.cmuxterm.app"));
     BOOL ok = !v || (CFGetTypeID(v) == CFStringGetTypeID() && [(__bridge NSString *)v isEqualToString:@"automation"]);
     if (v) CFRelease(v);

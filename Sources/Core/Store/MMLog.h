@@ -35,6 +35,8 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 - (NSArray<MMLogEntry *> *)latest:(NSString *)table holding:(NSString *)text;
 /// Every row of one record, oldest first, such as an undo record from pending to done to restored.
 - (NSArray<MMLogEntry *> *)history:(NSString *)rid;
+/// The newest row number of the table, 0 when it has none, -1 when the log cannot say. One read of the (tbl, row) index.
+- (int64_t)lastRow:(NSString *)table;
 /// The newest rows of these tables that came before row `before`, newest first, at most `limit`. `before` 0 means
 /// from the newest row. One range read of the (tbl, row) index per table, each of `limit` rows at most, so what it
 /// costs does not grow with the log, unlike -latest:, which groups the whole table. The menu window's log and
@@ -100,3 +102,7 @@ NSUInteger MMLogMainThreadQueries(void);
 /// Issue #52. A short string that changes whenever any process writes to the shared log: the size and change time
 /// of minmacs.sqlite and its WAL file. Two stats and no query, so a rebuild can keep what it read until this moves.
 NSString *MMLogStamp(void);
+/// Issue #52. A short string that changes whenever any process adds a row to one table, such as "undo": its newest
+/// row in this log file. While MMLogStamp() stands it is two stats; when it moved, one read of an index. A write to
+/// another table, or a trend point, leaves it, so what was read from the table is kept across such writes.
+NSString *MMLogTableStamp(NSString *table);
