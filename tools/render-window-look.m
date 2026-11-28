@@ -267,8 +267,9 @@ static void WindowWelcomeGuardChecks(void) {
         key = key.nextValidKeyView;
         if (key == rl) break;
     }
-    Check(key == rl && loop.count == 3 && [loop containsObject:@"Quit MinMacs, Command Q"] && [loop.firstObject hasPrefix:@"Open at login"] && [loop containsObject:@"Start"],
-          @"welcome: Tab goes through the switch, Start and Quit, and around", [loop componentsJoinedByString:@" > "]);
+    Check(key == rl && loop.count == 4 && [loop containsObject:@"Quit MinMacs, Command Q"] && [loop.firstObject hasPrefix:@"Open at login"] && [loop containsObject:@"Start"] &&
+          [loop containsObject:@"Set up permissions"],
+          @"welcome: Tab goes through the switch, Start, Set up permissions and Quit, and around", [loop componentsJoinedByString:@" > "]);
     WelcomePress(WelcomeHit(r, home, rw));
     Check(rh.starts == 1, @"welcome guard: once they have landed, Start starts", @"");
     [rwin close];
@@ -293,7 +294,7 @@ static void WindowWelcomeChecks(void) {
 
     // One centered column, top to bottom, inside the window with room at both ends.
     NSArray<NSValue *> *parts = w.partFrames;
-    BOOL ordered = parts.count == 7, centered = YES, inside = YES;
+    BOOL ordered = parts.count == 8, centered = YES, inside = YES;
     CGFloat last = 0;
     for (NSValue *p in parts) {
         NSRect r = p.rectValue;
@@ -309,14 +310,15 @@ static void WindowWelcomeChecks(void) {
     // The switch and Start are buttons, in that order, each in its place and saying what it is. There is no removal
     // choice to ask: everything MinMacs removes keeps a way back.
     NSArray<NSButton *> *c = w.controls;
-    BOOL two = c.count == 2, labelled = YES, within = YES;
+    BOOL three = c.count == 3, labelled = YES, within = YES;
     for (NSButton *b in c) {
         if (!b.accessibilityLabel.length || ![b isDescendantOf:w] || b.hidden) labelled = NO;
         if (!NSContainsRect(w.bounds, [w convertRect:b.bounds fromView:b])) within = NO;
     }
-    Check(two && labelled && within && NSEqualRects(c.firstObject.frame, parts[3].rectValue) && NSEqualRects(c.lastObject.frame, parts[6].rectValue),
-          @"welcome: the switch and Start are the only buttons, real ones inside the column", @"");
-    if (!two) return;
+    Check(three && labelled && within && NSEqualRects(c.firstObject.frame, parts[3].rectValue) && NSEqualRects(c.lastObject.frame, parts[6].rectValue) &&
+          NSEqualRects(c[1].frame, parts[7].rectValue) && [c[1].accessibilityLabel isEqualToString:@"Set up permissions"],
+          @"welcome: the switch, Start and the quiet Set up permissions under it are the only buttons, real ones inside the column", @"");
+    if (!three) return;
     MMWindowWelcome *words = v.model.welcome;
     Check([c[0].accessibilityRole isEqualToString:NSAccessibilityCheckBoxRole] && [c[0].accessibilityValue isEqual:@1] &&
           [c[0].accessibilityLabel isEqualToString:@"Open at login. MinMacs starts when you sign in."],
@@ -352,9 +354,9 @@ static void WindowWelcomeChecks(void) {
     changed.generation = 2;
     v.model = changed;
     c = w.controls;
-    Check(c.count == 2 && !w.loginOn && [c[0].accessibilityValue isEqual:@0] && changed.welcome.loginOn && [w.accessibilityLabel containsString:@"It has watched a day"],
+    Check(c.count == 3 && !w.loginOn && [c[0].accessibilityValue isEqual:@0] && changed.welcome.loginOn && [w.accessibilityLabel containsString:@"It has watched a day"],
           @"welcome: when a fact changes and the parts are laid out again, the switch the person set stays", [NSString stringWithFormat:@"login %d", w.loginOn]);
-    if (c.count != 2) return;
+    if (c.count != 3) return;
 
     // Start, by Return: the answer goes to the host once, the menu takes the welcome's place, and it stays away.
     NSEvent *enter = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil

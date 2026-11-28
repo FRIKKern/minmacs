@@ -37,7 +37,7 @@
 - (void)mouseEntered:(NSEvent *)e { _hover = YES; self.needsDisplay = YES; }
 - (void)mouseExited:(NSEvent *)e { _hover = NO; self.needsDisplay = YES; }
 
-- (CGFloat)radius { return self.kind == MMWelcomeStart ? self.bounds.size.height / 2 : 14; }
+- (CGFloat)radius { return self.kind == MMWelcomeSwitch ? 14 : self.bounds.size.height / 2; }
 - (void)drawFocusRingMask { [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:self.radius yRadius:self.radius] fill]; }
 - (NSRect)focusRingMaskBounds { return self.bounds; }
 
@@ -75,6 +75,12 @@
             edge.lineWidth = 0.5;
             [[NSColor colorWithWhite:1 alpha:0.4] setStroke]; [edge stroke];
             MMWindowDraw(MMWindowText(self.label, 16, NSFontWeightSemibold, [NSColor colorWithSRGBRed:0.169 green:0.078 blue:0.016 alpha:1]), NSMidX(b), NSMidY(b), 0);
+            return;
+        }
+        case MMWelcomePermissions: {
+            // Quiet type under Start, brighter under the pointer: it opens a panel and applies nothing.
+            NSAttributedString *t = MMWindowText(self.label, 13, NSFontWeightMedium, _hover ? NSColor.whiteColor : Soft(0.62));
+            MMWindowDraw(t, NSMidX(b), NSMidY(b), 0);
             return;
         }
     }

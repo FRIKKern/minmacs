@@ -183,6 +183,7 @@ gate_sections() {
     /^Sources\/Core\/Know\/MMRegistry|^registry\// { s["know"]; s["minmacs"] }
     /^Sources\/Core\/Know\// { s["know"] }
     /^Sources\/Core\/Senses\// { s["senses"] }
+    /MMPerm|^tools\/render-window-perms/ { s["perms"] }
     /^Sources\/Core\/Graph\// { s["graph"]; s["history"] }
     /^Sources\/Core\/Store\// { s["store"] }
     /^Sources\/Core\/.*\.h$|^test\/headers\// { s["headers"] }

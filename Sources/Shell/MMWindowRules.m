@@ -8,6 +8,8 @@
 // holds, once for every rule: the day is one for every expert.
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMFormat.h"
+#import "UI/Window/MMPermsModel.h"
+#import "Core/Senses/MMPermissions.h"
 
 NSString *MMWindowRuleExpert(NSString *ruleID) {
     return @{@"servers": @"locohost", @"apps": @"minmacs", @"worktrees": @"workforest", @"caches": @"noonoo"}[ruleID ?: @""];
@@ -73,6 +75,10 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     [switches addObject:MMWindowPullsSwitch(extras.pullsOn)];
     [switches addObject:MMWindowAskClaudeSwitch(extras.askClaudeOn)];
     st.switches = switches;
+    // Permissions, in This Mac: a press that opens the panel, with a line only when Full Disk Access is off.
+    st.permissions = YES;
+    NSInteger disk = MMPermFullDiskQuick();
+    st.permissionsNote = MMPermsSettingsNote(disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown);
     return st;
 }
 

@@ -152,7 +152,7 @@ void MMWindowDrawDiamond(NSRect rect, NSColor *color);
 void MMWindowDrawGear(NSRect rect, NSColor *color);
 void MMWindowDrawPower(NSRect rect, NSColor *color);
 /// A Settings mark by name: "cup", "sun", "spark", "laptop", "sparkles", "server", "memory", "branch", "layers",
-/// "display", "power", "trash". `solid` fills the tile with the tint and draws the mark dark, for a card's head; else
+/// "display", "power", "trash", "lock". `solid` fills the tile with the tint and draws the mark dark, for a card's head; else
 /// the tile is the tint deepened and the mark is the tint, as a row's icon. `dim` steps a row that changes nothing back.
 void MMWindowDrawSettingMark(NSString *name, NSRect rect, NSColor *tint, BOOL solid, BOOL dim);
 

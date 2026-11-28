@@ -8,21 +8,25 @@
 //        It can be changed later in Settings.
 //      fact        |      fact       |     fact
 //                    [ Start ]
+//               Set up permissions
 //
 // It draws only what an MMWindowWelcome holds. Nothing is applied here: Start hands the answer to onStart.
 // There is no removal choice to ask for: everything MinMacs removes keeps a way back, Core/Act/MMRemoval.h.
+// Set up permissions under Start opens the permissions panel beside System Settings, MMPermsOpener, and applies
+// nothing: the welcome stays until Start.
 // The parts rise in one after the other when the window opens, and stand still under Reduce Motion. A button takes
 // no press before it has landed, MMWindowTakesPresses.
 // An answer the person has not touched follows the model, so a change made elsewhere meanwhile shows. One they
 // touched is theirs and stays, whatever a later model says.
 #import "UI/Window/MMWindowWelcomeParts.h"
+#import "UI/Window/MMPermsModel.h"
 
 static const CGFloat kColumn = 600, kSay = 520, kMark = 60, kFact = 280, kRise = 14;
 // Each part starts 0.05 s after the one above it and takes half a second to land, slowing as it does. The last one,
-// Start, has landed 0.85 s after the window opened, and takes a press from then.
+// Start, with the quiet press under it, has landed 0.85 s after the window opened, and takes a press from then.
 static const NSTimeInterval kStep = 0.05, kPart = 0.5, kArrive = 0.05 + 6 * 0.05 + 0.5;
 const NSTimeInterval MMWindowWelcomeRise = kArrive;
-enum { PartMark = 0, PartTitle, PartSay, PartLogin, PartLater, PartFacts, PartStart, PartCount };
+enum { PartMark = 0, PartTitle, PartSay, PartLogin, PartLater, PartFacts, PartStart, PartPermissions, PartCount };
 
 /// The narrowest width that keeps the same number of lines, so two lines come out about as long as each other and no
 /// word is left alone on the last one.
@@ -41,7 +45,7 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
 #pragma mark The welcome
 
 @implementation MMWindowWelcomeView {
-    MMWelcomeControl *_login, *_start;
+    MMWelcomeControl *_login, *_start, *_permissions;
     NSRect _parts[PartCount];
     NSString *_built;
     BOOL _touchedLogin;                 // the person changed it here: it is theirs, and no later model moves it
@@ -57,6 +61,7 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
         _login.accessibilitySubrole = NSAccessibilitySwitchSubrole;
         // Return presses Start through the window's view, -[MMWindowView keyDown:], so a hidden welcome takes no key.
         _start = [self control:MMWelcomeStart];
+        _permissions = [self control:MMWelcomePermissions];
         self.accessibilityRole = NSAccessibilityGroupRole;
     }
     return self;
@@ -77,7 +82,7 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
     _welcome = w;
     if (!w) return;
     // The parts are laid out again only when the words changed. What the person set stays.
-    NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@|%d;", w.title, w.say, w.loginTitle, w.loginOnNote, w.loginOffNote, w.later, w.start, MMWindowContrast()];
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@|%@|%d;", w.title, w.say, w.loginTitle, w.loginOnNote, w.loginOffNote, w.later, w.start, w.permissions, MMWindowContrast()];
     for (MMWindowFact *f in w.facts) [sig appendFormat:@"%@=%@,", f.label, f.value];
     BOOL on = _touchedLogin ? self.loginOn : w.loginOn;
     if ([sig isEqualToString:_built]) {
@@ -91,6 +96,10 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
     [self sayLogin];
     _start.label = w.start;
     _start.accessibilityLabel = w.start;
+    _permissions.label = w.permissions ?: @"";
+    _permissions.accessibilityLabel = w.permissions;
+    _permissions.accessibilityHelp = @"Opens System Settings with MinMacs's own panel beside it. Nothing here is applied.";
+    _permissions.hidden = !w.permissions.length;
     NSMutableArray *read = [NSMutableArray arrayWithObjects:w.title, w.say, w.later, nil];
     for (MMWindowFact *f in w.facts) [read addObject:[NSString stringWithFormat:@"%@. %@", f.label, f.value]];
     self.accessibilityLabel = [read componentsJoinedByString:@" "];
@@ -109,6 +118,7 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
 
 - (void)pressed:(MMWelcomeControl *)c {
     if (c.kind == MMWelcomeStart) { [self pressStart]; return; }
+    if (c.kind == MMWelcomePermissions) { if (MMPermsOpener) MMPermsOpener(@"welcome"); return; }
     _touchedLogin = YES; c.on = !c.on; [self sayLogin]; [self wake];
 }
 
@@ -130,12 +140,13 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
     CGFloat W = self.bounds.size.width, H = self.bounds.size.height, cx = round(W / 2);
     CGFloat sayH = Height([self sayText], kSay), factsH = 0;
     for (MMWindowFact *f in w.facts) factsH = MAX(factsH, 18 + 4 + Height([self factText:f], kFact - 36));
-    CGFloat heights[PartCount] = {kMark, 36, sayH, 62, 17, factsH, 46};
-    CGFloat gaps[PartCount] = {0, 20, 10, 28, 12, 28, 30};
+    BOOL perms = w.permissions.length > 0;
+    CGFloat heights[PartCount] = {kMark, 36, sayH, 62, 17, factsH, 46, perms ? 25 : 0};
+    CGFloat gaps[PartCount] = {0, 20, 10, 28, 12, 28, 30, perms ? 12 : 0};
     CGFloat total = 0;
     for (NSInteger i = 0; i < PartCount; i++) total += heights[i] + gaps[i];
     CGFloat y = floor((H - total) / 2);
-    CGFloat widths[PartCount] = {kMark, kColumn, kSay, kColumn, kColumn, kFact * MAX(1, (CGFloat)w.facts.count), 200};
+    CGFloat widths[PartCount] = {kMark, kColumn, kSay, kColumn, kColumn, kFact * MAX(1, (CGFloat)w.facts.count), 200, 200};
     for (NSInteger i = 0; i < PartCount; i++) {
         y += gaps[i];
         _parts[i] = NSMakeRect(cx - round(widths[i] / 2), y, widths[i], heights[i]);
@@ -143,16 +154,18 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
     }
     _login.home = _parts[PartLogin];
     _start.home = _parts[PartStart];
+    _permissions.home = _parts[PartPermissions];
     [self settle];
 }
 
 - (NSArray<NSValue *> *)partFrames {
     NSMutableArray *out = [NSMutableArray new];
-    for (NSInteger i = 0; i < PartCount; i++) [out addObject:[NSValue valueWithRect:_parts[i]]];
+    for (NSInteger i = 0; i < PartCount; i++) if (i != PartPermissions || self.welcome.permissions.length) [out addObject:[NSValue valueWithRect:_parts[i]]];
     return out;
 }
 
-- (NSArray<NSButton *> *)controls { return @[_login, _start]; }
+/// The switch, the quiet permissions press when there is one, and Start last.
+- (NSArray<NSButton *> *)controls { return self.welcome.permissions.length ? @[_login, _permissions, _start] : @[_login, _start]; }
 
 #pragma mark Arriving
 
@@ -165,7 +178,7 @@ static void DrawBalanced(NSAttributedString *s, NSRect r) {
 - (void)setArrival:(CGFloat)arrival { _arrival = arrival; [self settle]; }
 
 - (void)settle {
-    for (MMWelcomeControl *c in @[_login, _start]) {
+    for (MMWelcomeControl *c in @[_login, _start, _permissions]) {
         CGFloat e = [self eased:c.kind == MMWelcomeSwitch ? PartLogin : PartStart];
         c.frame = NSOffsetRect(c.home, 0, round(kRise * (1 - e)));
         c.alphaValue = e;

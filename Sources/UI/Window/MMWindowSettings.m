@@ -4,7 +4,9 @@
 // only when it says a state, such as "Awake now for 2 agents". What a switch does is its tooltip and VoiceOver's help,
 // not a sentence under it. That the cleanup rules still only watch is said once, in a badge on their card's head.
 // There is no removal choice: one line says removed things go to the Trash. A press applies at once, through the host.
+// Permissions, in This Mac, is no switch: a press that opens the permissions panel beside System Settings.
 #import "UI/Window/MMWindowParts.h"
+#import "UI/Window/MMPermsModel.h"
 
 static const CGFloat kHead = 48, kRow = 44, kRowWithNote = 54, kTile = 24, kCardPad = 6;
 
@@ -25,7 +27,7 @@ static NSString *CardMark(NSString *card) {
 
 static NSString *RowMark(NSString *ownerID) {
     return @{@"awake": @"sun", @"agents": @"spark", @"lid": @"laptop", @"login": @"power", @"rule:servers": @"server",
-             @"rule:apps": @"memory", @"rule:worktrees": @"branch", @"rule:caches": @"layers", @"prs": @"branch", @"askclaude": @"spark"}[ownerID ?: @""] ?: @"display";
+             @"rule:apps": @"memory", @"rule:worktrees": @"branch", @"rule:caches": @"layers", @"prs": @"branch", @"askclaude": @"spark", @"permissions": @"lock"}[ownerID ?: @""] ?: @"display";
 }
 
 /// One switch row: a real button that draws its tile, its title, its state line when it has one, and the switch.
@@ -64,6 +66,18 @@ static NSString *RowMark(NSString *ownerID) {
     }
     CGFloat mid = floor(NSMidY(b));
     MMWindowDrawSettingMark(self.mark, NSMakeRect(10, mid - kTile / 2, kTile, kTile), self.accent, NO, self.inert);
+    if (!self.isSwitch) {
+        // A press, not a switch: a chevron where the switch would be, as System Settings draws a row that opens more.
+        CGFloat textX = 10 + kTile + 12, textW = NSMaxX(b) - 10 - 14 - 12 - textX;
+        MMWindowDrawBlock(self.label, 13, 11, NSFontWeightMedium, MMWindowColor(MMWindowInkText), textX, self.note.length ? mid - 8 : mid, textW, -1, 0, self.note.length ? 18 : 20);
+        if (self.note.length) MMWindowDrawBlock(self.note, 11.5, 10, NSFontWeightRegular, MMWindowColor(MMWindowInkText2), textX, mid + 9, textW, -1, 0, 16);
+        NSBezierPath *chev = [NSBezierPath bezierPath];
+        CGFloat cx = NSMaxX(b) - 18;
+        [chev moveToPoint:NSMakePoint(cx - 3, mid - 5)]; [chev lineToPoint:NSMakePoint(cx + 2, mid)]; [chev lineToPoint:NSMakePoint(cx - 3, mid + 5)];
+        chev.lineWidth = 1.6; chev.lineCapStyle = NSLineCapStyleRound; chev.lineJoinStyle = NSLineJoinStyleRound;
+        [MMWindowColor(_hover ? MMWindowInkText : MMWindowInkText3) setStroke]; [chev stroke];
+        return;
+    }
     // The switch: the knob sits right and the track fills when it is on, so the state shows in place as well as color.
     NSRect track = NSMakeRect(NSMaxX(b) - 10 - 36, mid - 10, 36, 20);
     CGFloat textX = 10 + kTile + 12, textW = NSMinX(track) - 12 - textX;
@@ -135,7 +149,7 @@ static NSString *RowMark(NSString *ownerID) {
     for (MMWindowRule *r in settings.rules) [sig appendFormat:@"%@|%ld|%@;", r.ruleID, (long)r.picked, r.note ?: @""];
     for (MMWindowSwitch *s in settings.switches)
         [sig appendFormat:@"%@|%@|%@|%d|%d|%@|%@;", s.switchID, s.card, s.title, s.on, s.inert, s.note ?: @"", s.help ?: @""];
-    [sig appendFormat:@"%@|%d", settings.startsIn ?: @"", MMWindowContrast()];
+    [sig appendFormat:@"%@|%d|%d|%@", settings.startsIn ?: @"", MMWindowContrast(), settings.permissions, settings.permissionsNote ?: @""];
     if ([sig isEqualToString:_built]) return;
     _built = sig;
     [self build];
@@ -189,6 +203,13 @@ static NSString *RowMark(NSString *ownerID) {
         MMWindowOption *o = [self option:sw.title note:sw.note picked:sw.on owner:sw.switchID card:cardFor(sw.card ?: MMWindowMacCard)];
         o.inert = sw.inert; o.enabled = !sw.inert;
         [self explain:o help:sw.help];
+    }
+    if (st.permissions) {
+        MMWindowOption *o = [self option:@"Permissions" note:st.permissionsNote picked:NO owner:@"permissions" card:cardFor(MMWindowMacCard)];
+        o.isSwitch = NO;
+        o.accessibilityRole = NSAccessibilityButtonRole;
+        o.accessibilityValue = nil;
+        [self explain:o help:@"Opens System Settings with MinMacs's own panel beside it, to grant Full Disk Access, Notifications and Automation."];
     }
     // Everything MinMacs removes goes to the Trash: one line at the foot of This Mac.
     cardFor(MMWindowMacCard).footer = MMWindowTrashLine;
@@ -244,6 +265,7 @@ static NSString *RowMark(NSString *ownerID) {
 
 /// A press shows at once and goes to the host, which applies it. The next model confirms it.
 - (void)pressed:(MMWindowOption *)o {
+    if (!o.isSwitch) { if (MMPermsOpener) MMPermsOpener(@"settings"); return; }
     if ([o.ownerID hasPrefix:@"rule:"]) {
         // A rule's switch: on turns it to the mode that acts on its own, off to Off.
         NSString *ruleID = [o.ownerID substringFromIndex:5];

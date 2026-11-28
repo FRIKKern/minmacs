@@ -359,6 +359,16 @@ Flags: `--days`, `--json`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
+#### `permissions`
+
+What macOS lets MinMacs do: Full Disk Access, Notifications and Automation, each granted or what is still off. open shows the panel beside System Settings.
+
+```
+permissions [open] [--json]
+```
+
+Flags: `--json`.
+
 ### LocoHost
 
 #### `hosts`
