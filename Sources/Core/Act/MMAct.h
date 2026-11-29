@@ -122,6 +122,9 @@ NSArray<NSValue *> *MMQuitApps(NSArray<NSValue *> *keys, MMStopStep step, NSTime
 + (BOOL)set:(BOOL)on error:(NSString **)error;
 /// YES when the rule lets the write run with no password: `sudo -n -l /usr/bin/pmset -a disablesleep 1`.
 + (BOOL)ruleInstalled;
+/// YES when the rule's file is there: one stat of /etc/sudoers.d/insomnia, and no process. Cheap enough for every pass.
+/// Inside a test home it reads the fake's rule file instead, and NO without a fake.
++ (BOOL)ruleFileExists;
 /// Writes the rule after one administrator prompt, through osascript, and checks it with visudo. Blocks while the
 /// prompt is up, at most two minutes.
 + (BOOL)installRule:(NSString **)error;

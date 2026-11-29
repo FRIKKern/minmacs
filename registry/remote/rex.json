@@ -1,0 +1,10 @@
+{
+  "id": "rex",
+  "name": "Rex Server",
+  "kind": "relay",
+  "confidence": "verified-locally",
+  "evidence": "Seen on this Mac, 2026-11-29: `rex server run --listen unix://...` under ~/Library/Application Support/com.superlogical.rex/RexServer, holding ESTABLISHED TCP connections to relays on port 443. Each Rex shell is a /usr/bin/login child of that process (rex-login), with the shell below it. `rex server logs --follow`, a child of Rex.app, is not the server.",
+  "server": { "names": ["rex"], "args_contain": "server run" },
+  "available": [ { "when": "established", "remote_ports": [443], "how": "connected to its relay" } ],
+  "attached": [ { "children": ["login"] } ]
+}

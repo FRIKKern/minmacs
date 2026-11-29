@@ -587,6 +587,13 @@ extern NSString *const MMWindowAwakeCard, *const MMWindowMacCard, *const MMWindo
 MMWindowSwitch *MMWindowAwakeSwitch(BOOL on, NSString *_Nullable note);
 MMWindowSwitch *MMWindowAgentsSwitch(BOOL on, NSString *_Nullable note);
 MMWindowSwitch *MMWindowLidSwitch(BOOL on, BOOL inert, NSString *_Nullable note);
+/// Server Mode (insomnia.server, off by default), in "Keep this Mac awake" after While agents work: always awake, and
+/// the lid can close, until a guard pauses it. MMWindowServerNote is its state line, in MMWindowServing.m.
+MMWindowSwitch *MMWindowServerSwitch(BOOL on, NSString *_Nullable note);
+/// On: "Always awake. The lid can close." or "Paused: offline for 15 min.". Off with a host available: the one quiet
+/// suggestion, "Rex Server is serving. Turn on to keep it reachable with the lid closed.". nil otherwise.
+NSString *_Nullable MMWindowServerNote(BOOL on, NSString *_Nullable pausedBy, BOOL lidCanClose, NSString *_Nullable available);
+extern NSString *const MMWindowServerHelp;
 /// The switch of the card "This Mac".
 MMWindowSwitch *MMWindowLoginSwitch(BOOL on, NSString *_Nullable note);
 /// Pull requests, in "This Mac": whether the window may ask the person's gh about a worktree's pull request, the pref

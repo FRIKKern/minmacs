@@ -20,6 +20,7 @@
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Know/MMPulls.h"
 #import "Core/Know/MMAppInsides.h"
+#import "Core/Know/MMRemote.h"
 #import "Core/Graph/MMGraph.h"
 #import "Core/Graph/MMHistory.h"
 #import "Core/Graph/MMHistoryWeek.h"
@@ -48,6 +49,8 @@ __attribute__((unused)) static void MMCheckUse(id<MMExpert> e, MMSnapshot *s, MM
     [MMJob run:@"check" expert:e.expertID on:q budget:1 work:^(MMJob *job) { (void)job.pastDeadline; }];
     MMProcKey k = { .pid = 1, .startSec = 0 };
     (void)MMProcAlive(k);
+    for (MMRemoteHost *h in [MMRemoteHosts.shared hostsIn:s.facts.sample]) (void)h.attached;
+    (void)[[s.facts withRemoteHosts:@[]] remoteHosts].count;
     MMSize size = [MMSizer quick:@"/tmp"];
     (void)size.freedIfDeleted;
     MMFactCache<NSString *> *cache = [[MMFactCache alloc] initWithName:@"check" maxAge:60 persist:NO];

@@ -491,7 +491,7 @@ static void WindowModel(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@", st.startsIn ?: @"(nil)", st.rules[0].note ?: @"(nil)", st.rules[2].note ?: @"(nil)", st.rules[3].note ?: @"(nil)"]);
     T(@"window: a rule maps back to its expert", @"locohost minmacs workforest noonoo (null)", [NSString stringWithFormat:@"%@ %@ %@ %@ %@",
       MMWindowRuleExpert(@"servers"), MMWindowRuleExpert(@"apps"), MMWindowRuleExpert(@"worktrees"), MMWindowRuleExpert(@"caches"), MMWindowRuleExpert(@"icons")]);
-    T(@"window: the switches are Keep awake now, While agents work, the lid, Open at login, Pull requests and Ask uses Claude, and no other", @"awake=Keep awake now:0,agents=While agents work:1,lid=Lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1", ({
+    T(@"window: the switches are Keep awake now, While agents work, Server Mode, the lid, Open at login, Pull requests and Ask uses Claude, and no other", @"awake=Keep awake now:0,agents=While agents work:1,server=Server Mode:0,lid=Lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1", ({
         NSMutableArray *a = [NSMutableArray new];
         for (MMWindowSwitch *x in st.switches) [a addObject:[NSString stringWithFormat:@"%@=%@:%d", x.switchID, x.title, x.on]];
         [a componentsJoinedByString:@","]; }));

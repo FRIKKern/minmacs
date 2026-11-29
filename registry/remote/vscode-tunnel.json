@@ -1,0 +1,9 @@
+{
+  "id": "vscode-tunnel",
+  "name": "VS Code tunnel",
+  "kind": "tunnel",
+  "confidence": "documented",
+  "evidence": "`code tunnel`, or `code-tunnel tunnel service internal-run` once installed as a service, keeps a connection to the dev tunnels relay over 443. The VS Code server it starts for a client keeps running after the client leaves, so no session is counted.",
+  "server": { "names": ["code-tunnel", "code", "code-insiders"], "args_word": "tunnel" },
+  "available": [ { "when": "established", "remote_ports": [443], "how": "connected to its relay" } ]
+}

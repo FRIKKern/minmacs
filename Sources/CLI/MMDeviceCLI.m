@@ -128,7 +128,7 @@ static NSDictionary *Awake(BOOL inApp, MMSnapshot *snap, MMPower *p, MMSample *s
     for (MMQuietHolder *h in quiet) quietAwake = quietAwake || h.awake;
     BOOL manual = MMPrefBool(@"insomnia.awake", NO);
     return @{@"held": @((BOOL)(manualHeld || agents.count || holds.count || quietAwake)),
-             @"manual": @(manual), @"manualHeld": @(manualHeld), @"agentsMode": @(MMPrefBool(@"insomnia.agents", YES)),
+             @"manual": @(manual), @"manualHeld": @(manualHeld), @"agentsMode": @(MMPrefBool(@"insomnia.agents", YES)), @"serverMode": @(MMPrefBool(@"insomnia.server", NO)),
              @"agents": agents, @"holds": holds, @"quiet": quietOut, @"others": others,
              @"displaySleepMinutes": Or(DisplaySleepMinutes(p ? p.onAC : YES))};
 }

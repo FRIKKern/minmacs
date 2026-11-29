@@ -1,0 +1,10 @@
+{
+  "id": "tailscale-ssh",
+  "name": "Tailscale SSH",
+  "kind": "listener",
+  "confidence": "documented",
+  "evidence": "Tailscale SSH runs inside tailscaled, the open-source daemon; the App Store and standalone Tailscale apps for macOS do not offer the SSH server. tailscaled runs as root, so whether --ssh is set cannot be read, and the row counts it only while a session is open: tailscaled starts `tailscaled be-child ssh`, which runs login and the shell.",
+  "server": { "names": ["tailscaled"] },
+  "available": [ { "when": "attached", "how": "a Tailscale SSH session is open" } ],
+  "attached": [ { "children": ["login", "tailscaled"] } ]
+}

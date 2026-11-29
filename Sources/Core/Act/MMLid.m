@@ -5,6 +5,7 @@
 #import "Core/Store/MMQuiet.h"
 #import "Core/Know/MMGit.h"
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <spawn.h>
 #include <unistd.h>
 
@@ -59,6 +60,16 @@ static BOOL Run(NSArray<NSString *> *cmd, NSTimeInterval limit, NSString **error
 
 + (BOOL)ruleInstalled {
     return Run(@[@"/usr/bin/sudo", @"-n", @"-l", @"/usr/bin/pmset", @"-a", @"disablesleep", @"1"], kCommandLimit, NULL);
+}
+
++ (BOOL)ruleFileExists {
+    if (Env()[@"MINMACS_HOME"].length) {
+        if (!Fake()) return NO;
+        NSString *f = [Env()[@"MINMACS_HOME"] stringByAppendingPathComponent:@"insomnia-fake/rule"];
+        return [NSFileManager.defaultManager fileExistsAtPath:f];
+    }
+    struct stat st;
+    return stat(kRuleFile.fileSystemRepresentation, &st) == 0;
 }
 
 + (BOOL)installRule:(NSString **)error {

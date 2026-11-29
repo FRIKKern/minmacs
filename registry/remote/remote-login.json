@@ -1,0 +1,9 @@
+{
+  "id": "remote-login",
+  "name": "Remote Login",
+  "kind": "listener",
+  "confidence": "documented",
+  "evidence": "System Settings > General > Sharing > Remote Login enables launchd's com.openssh.sshd, which ships with Disabled true in /System/Library/LaunchDaemons/ssh.plist; turning it on writes false into launchd's override file. launchd listens on port 22 itself and starts one sshd per connection (inetdCompatibility), whose parent is launchd; OpenSSH 9.8 and later re-exec it as sshd-session.",
+  "available": [ { "when": "launchd", "label": "com.openssh.sshd", "default": "disabled", "how": "Remote Login is on" } ],
+  "attached": [ { "processes": { "names": ["sshd-session", "sshd"] }, "parent": "launchd" } ]
+}

@@ -10,13 +10,13 @@ NSString *const MMINLidFindingID = @"insomnia:lid:override";
 @implementation MMINPrefs
 + (instancetype)defaults {
     MMINPrefs *p = [self new];
-    p.manual = NO; p.agents = YES; p.lid = NO; p.screenOff = YES; p.thermalGuard = YES;
+    p.manual = NO; p.agents = YES; p.lid = NO; p.server = NO; p.screenOff = YES; p.thermalGuard = YES;
     p.minBattery = 20; p.graceMinutes = 120; p.offlineMinutes = 15; p.quietMinutes = 10;
     return p;
 }
 - (id)copyWithZone:(NSZone *)zone {
     MMINPrefs *p = [MMINPrefs new];
-    p.manual = self.manual; p.agents = self.agents; p.lid = self.lid; p.screenOff = self.screenOff; p.thermalGuard = self.thermalGuard;
+    p.manual = self.manual; p.agents = self.agents; p.server = self.server; p.lid = self.lid; p.screenOff = self.screenOff; p.thermalGuard = self.thermalGuard;
     p.minBattery = self.minBattery; p.graceMinutes = self.graceMinutes; p.offlineMinutes = self.offlineMinutes; p.quietMinutes = self.quietMinutes;
     return p;
 }
@@ -37,6 +37,8 @@ NSString *const MMINLidFindingID = @"insomnia:lid:override";
 @implementation MMINHolder
 @end
 @implementation MMINState
+@end
+@implementation MMINServer
 @end
 @implementation MMINView
 @end
@@ -83,7 +85,7 @@ static NSString *LidWords(MMINState *st, BOOL brief) {
 
 NSString *MMINHeadline(MMINState *st) {
     NSMutableArray *parts = [NSMutableArray arrayWithObject:PowerWords(st)];
-    if (st.prefs.lid && st.laptop) [parts addObject:LidWords(st, YES)];
+    if ((st.prefs.lid || st.serverLid) && st.laptop) [parts addObject:LidWords(st, YES)];
     if (!st.prefs.agents) [parts addObject:@"agent mode off"];
     return [parts componentsJoinedByString:@" · "];
 }
@@ -91,18 +93,24 @@ NSString *MMINHeadline(MMINState *st) {
 NSString *MMINAccessibilityState(MMINState *st) {
     if (!st) return @"starting";
     if (st.prefs.manual) return @"awake, Keep Mac Awake is on";
+    // Server Mode first: "awake: Server Mode, 3 sessions over Rex Server", or "Server Mode paused: offline for 15 min".
+    NSString *hosts = MMINHostWords(st);
+    if (st.serverLive) return hosts ? [@"awake: Server Mode, " stringByAppendingString:hosts] : @"awake: Server Mode";
     NSInteger n = Agents(st);
-    if (st.holding && n) return [NSString stringWithFormat:@"awake for %@", MMPlural(n, @"agent")];
+    NSString *paused = st.serverPause ? [@"Server Mode paused: " stringByAppendingString:st.serverPause] : nil;
+    if (st.holding && n) return [NSString stringWithFormat:@"awake for %@%@", MMPlural(n, @"agent"), paused ? [@", " stringByAppendingString:paused] : @""];
+    if (paused) return paused;
     if (st.holding) return @"awake for a script";
     return @"Mac may sleep";
 }
 
 #pragma mark - Menu
 
-static MMActionSpec *Act(MMINView *v, NSString *title, NSString *what, NSString *key) {
+MMActionSpec *MMINAct(MMINView *v, NSString *title, NSString *what, NSString *key) {
     void (^act)(NSString *, NSString *) = v.act;
     return [MMActionSpec title:title tail:nil run:^(BOOL option) { if (act) act(what, key); }];
 }
+static MMActionSpec *Act(MMINView *v, NSString *title, NSString *what, NSString *key) { return MMINAct(v, title, what, key); }
 
 /// "for 6 more minutes", "for 1 more minute".
 static NSString *MoreMinutes(NSTimeInterval seconds) {
@@ -114,7 +122,8 @@ static void Header(MMINState *st, MMMenuSpec *m) {
     NSInteger agents = Agents(st), working = Working(st);
     m.headerLine = MMINHeadline(st);
     if (st.prefs.manual) { m.headerBig = @"Awake"; m.headerUnit = @"until you let it sleep"; return; }
-    if (!st.holding) { m.headerBig = @"Sleeps"; m.headerUnit = @"when idle"; return; }
+    if (st.serverLive) { m.headerBig = @"Awake"; m.headerUnit = @"as a server"; return; }
+    if (!st.holding) { m.headerBig = @"Sleeps"; m.headerUnit = st.serverPause ? @"Server Mode paused" : @"when idle"; return; }
     if (working) { m.headerBig = @"Awake"; m.headerUnit = [@"for " stringByAppendingString:MMPlural(agents, @"agent")]; return; }
     if (agents && st.releaseIn > 0) {
         m.headerBig = @"Awake";
@@ -126,6 +135,8 @@ static void Header(MMINState *st, MMMenuSpec *m) {
 
 static NSString *Summary(MMINState *st) {
     NSMutableArray *s = [NSMutableArray new];
+    NSString *serving = MMINServerSummary(st);
+    if (serving && (st.prefs.server || (!st.prefs.manual && !Working(st) && !st.lowBattery && !st.holding))) return serving;
     NSInteger working = Working(st);
     MMINHolder *first = st.holders.firstObject;
     if (st.lowBattery && !st.prefs.manual) {
@@ -153,6 +164,7 @@ static NSString *Summary(MMINState *st) {
     } else {
         [s addObject:@"Awake While Agents Work is off, so the Mac sleeps as usual."];
     }
+    if (serving && !st.prefs.manual) [s addObject:serving];
     return [s componentsJoinedByString:@" "];
 }
 
@@ -175,11 +187,9 @@ MMMenuSpec *MMINMenu(MMINView *v) {
 
     NSMutableArray *actions = [NSMutableArray new];
     [actions addObject:Act(v, st.prefs.manual ? @"Let Mac Sleep" : @"Keep Mac Awake", @"manual", nil)];
-    if (st.laptop) {
-        MMActionSpec *lid = Act(v, st.prefs.lid ? @"Let Mac Sleep When Lid Closes" : @"Keep Awake With Lid Closed…", @"lid", nil);
-        if (st.otherApp) lid.disabledReason = @"Insomnia.app sets it";
-        [actions addObject:lid];
-    }
+    MMActionSpec *server = Act(v, st.prefs.server ? @"Turn Off Server Mode" : @"Turn On Server Mode…", @"server", nil);
+    if (st.otherApp) server.disabledReason = @"Insomnia.app sets the lid";
+    [actions addObject:server];
     m.actions = actions;
 
     NSMutableArray *sections = [NSMutableArray new];
@@ -191,6 +201,7 @@ MMMenuSpec *MMINMenu(MMINView *v) {
         sec.rows = rows;
         [sections addObject:sec];
     }
+    [sections addObjectsFromArray:MMINServerSections(st)];
     if (st.prefs.lid && st.laptop) {
         MMSectionSpec *sec = [MMSectionSpec new];
         sec.title = @"Lid closed";
@@ -205,6 +216,12 @@ MMMenuSpec *MMINMenu(MMINView *v) {
     m.sections = sections;
 
     NSMutableArray *more = [NSMutableArray new];
+    // DESIGN.md allows two actions: Keep Mac Awake and Server Mode. Lid mode, the lid for agents' holds, comes first here.
+    if (st.laptop) {
+        MMActionSpec *lid = Act(v, st.prefs.lid ? @"Let Mac Sleep When Lid Closes" : @"Keep Awake With Lid Closed…", @"lid", nil);
+        if (st.otherApp) lid.disabledReason = @"Insomnia.app sets it";
+        [more addObject:lid];
+    }
     [more addObject:Act(v, st.prefs.agents ? @"Turn Off Awake While Agents Work" : @"Turn On Awake While Agents Work", @"agents", nil)];
     if (st.prefs.lid && st.laptop) {
         [more addObject:Act(v, st.prefs.screenOff ? @"Leave Screen On With Lid Closed" : @"Sleep Screen With Lid Closed", @"screen", nil)];
@@ -296,6 +313,7 @@ static MMCardSpec *HolderCard(MMINView *v, MMINHolder *h) {
 
 MMCardSpec *MMINCard(MMINView *v, NSString *findingID) {
     if ([findingID isEqualToString:MMINLidFindingID]) return LidCard(v);
+    if ([findingID hasPrefix:@"insomnia:serving:"] || [findingID isEqualToString:MMINServerFindingID]) return MMINServerCard(v, findingID);
     for (MMINHolder *h in v.state.holders) if ([h.findingID isEqualToString:findingID]) return HolderCard(v, h);
     return nil;
 }
@@ -338,5 +356,8 @@ NSArray<MMPrefSpec *> *MMINPrefSpecs(MMINPrefs *prefs) {
     MMPrefSpec *quiet = Choice(@"quiet", @"Quiet period", @[@5, @10, @20, @30, @60], p.quietMinutes, minutes,
                                @"An agent that stops keeps the Mac awake this long, unless it exits first.");
     quiet.section = @"Agents";
-    return @[battery, unplugged, offline, heat, quiet];
+    MMPrefSpec *server = [MMPrefSpec toggle:@"server" title:@"Server Mode" switchTitle:@"Server Mode" on:p.server];
+    server.note = @"Always awake, and the lid can close. The guards above pause it, and it resumes on its own.";
+    server.section = @"Server Mode";
+    return @[battery, unplugged, offline, heat, quiet, server];
 }

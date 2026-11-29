@@ -69,6 +69,7 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
         MMWindowSwitch *agents = MMWindowAgentsSwitch(extras.agentsOn, MMWindowAgentsNote(extras.agentsOn, extras.agentsHolding));
         agents.help = MMWindowAgentsHelp(extras.quietMinutes);
         [switches addObject:agents];
+        [switches addObject:MMWindowServerSwitch(extras.serverOn, extras.serverNote)];
     }
     [switches addObject:MMWindowLidSwitch(extras.lidOn, extras.lidInert, extras.lidNote)];
     [switches addObject:MMWindowLoginSwitch(extras.loginOn, extras.loginNote)];
@@ -161,6 +162,7 @@ void MMWindowWelcomeDone(void) {
     @catch (NSException *ex) { st = nil; }
     x.awakeShown = e != nil;
     x.quietMinutes = 10;
+    x.serverOn = MMPrefBool(@"insomnia.server", NO);
     if (!st) {
         // Before the first pass, and in a cold CLI, the prefs are all there is. Their defaults are MMINPrefs's.
         x.lidOn = MMPrefBool(@"insomnia.lid", NO);
@@ -172,6 +174,12 @@ void MMWindowWelcomeDone(void) {
         x.awakeOn = [[st valueForKeyPath:@"prefs.manual"] boolValue];
         x.agentsOn = [[st valueForKeyPath:@"prefs.agents"] boolValue];
         x.quietMinutes = [[st valueForKeyPath:@"prefs.quietMinutes"] integerValue];
+        x.serverOn = [[st valueForKeyPath:@"prefs.server"] boolValue];
+        NSString *available = nil;
+        NSArray *servers = [st valueForKey:@"servers"];
+        if ([servers isKindOfClass:NSArray.class])
+            for (id v in servers) if ([[v valueForKey:@"available"] boolValue]) { available = [v valueForKey:@"name"]; break; }
+        x.serverNote = MMWindowServerNote(x.serverOn, [st valueForKey:@"serverPause"], [[st valueForKey:@"lidLive"] boolValue] && [[st valueForKey:@"serverLid"] boolValue], available);
         // Agents and agent sessions, not a hold a script asked for: the line says "agents".
         NSArray *holders = [st valueForKey:@"holders"];
         if ([holders isKindOfClass:NSArray.class])

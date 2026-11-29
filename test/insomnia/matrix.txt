@@ -324,7 +324,7 @@ expect cli-says "holding" awake --json reports the state
 expect undo-matches yes every lid write that ran has a done undo record
 
 section the Settings pane
-expect pane-keys battery,unplugged,offline,heat,quiet the pane offers the guard numbers, the heat guard and the quiet period
+expect pane-keys battery,unplugged,offline,heat,quiet,server the pane offers the guard numbers, the heat guard, the quiet period and Server Mode
 pane battery 40
 expect pref:insomnia.lid.minBattery 40 a guard set in the pane changes the pref
 expect undo-pane setting_manual_40 through MMRunAction, with a record by manual
@@ -335,3 +335,141 @@ expect pref:insomnia.lid.thermalGuard 0 the heat switch turns the heat guard off
 pane heat on
 pane unplugged never
 expect pref:insomnia.lid.graceMinutes 0 never turns the unplugged guard off
+
+# Server Mode: always awake and the lid can close, until a guard breaks it; it resumes on its own. The remote hosts,
+# found through fixture rows in $IN_ROWS, are information and a nudge. The fixture server is test/insomnia/server.c
+# under a name unique to the run; SIGUSR1 forks a session child, as a client attaching would.
+section remote hosts are information, and a nudge
+pref insomnia.lid.minBattery delete
+pref insomnia.lid.graceMinutes delete
+pref insomnia.lid.offlineMinutes delete
+pref insomnia.lid false
+set manual off
+set agents off
+fake rule on
+fake lid 0
+power onAC=1 battery=80 online=1 lidClosed=0 thermal=nominal
+step
+expect servers 0 with no fixture host running none is listed
+expect pref:insomnia.server none Server Mode is off by default
+host h start
+step
+expect servers 1 the fixture server is found by its row
+expect available:fixture-host yes it is available while it runs
+expect attached:fixture-host 0 and no session is open yet
+expect server off a host never turns Server Mode on
+expect holding no and never keeps the Mac awake by itself
+expect lid paused nor takes the lid
+expect nudge yes one quiet suggestion says Server Mode would keep it reachable
+host h attach
+step
+expect attached:fixture-host 1 a session child of the server is an attached session
+host h attach
+step
+expect attached:fixture-host 2 two sessions count as two
+host h detach
+step
+expect attached:fixture-host 1 a session that ends leaves the count
+
+section Server Mode on
+set server on
+expect set ok insomnia server on runs through MMRunAction
+expect pref:insomnia.server 1 and the pref is on
+expect server live Server Mode holds the Mac
+expect serverhold yes with one pair named Server Mode
+expect types PreventSystemSleep,PreventUserIdleSystemSleep both of Insomnia's assertion types
+expect serverlid yes and wants the lid override with lid mode off
+expect lid live which goes live
+expect nudge no and the suggestion goes
+expect state awake:_Server_Mode,_1_session_over_Fixture_Host the state line names it and who is attached
+expect undo-server 1 the change has a record
+
+section Server Mode breaks on the guards, and resumes
+power onAC=0 battery=60
+step
+expect server live on battery, above the battery guard, it holds
+expect lid live and the lid can close
+power lidClosed=1 battery=15
+step
+expect server paused the battery at the guard with the lid closed breaks it
+expect serverpause battery and names that guard
+expect serverhold no its pair ends
+expect lid paused and the override clears
+expect state Server_Mode_paused:_battery_at_20%_or_less_with_the_lid_closed the state line says why
+expect pref:insomnia.server 1 the setting stays on
+power lidClosed=0
+step
+expect server live with the lid open, a low battery alone does not break it
+power battery=60 lidClosed=1 thermal=serious
+step
+expect server paused hot with the lid closed breaks it
+expect serverpause hot and names that guard
+power onAC=1 lidClosed=1 thermal=serious
+step
+expect server paused hot with the lid closed breaks it on the charger too
+power thermal=nominal lidClosed=0
+step
+expect server live it resumes on its own once it cools and the lid opens
+expect lid live with the override
+power onAC=0
+step
+clock +119
+step
+expect server live inside the unplugged guard it holds
+clock +2
+step
+expect server paused unplugged past the guard breaks it
+expect serverpause unplugged and names that guard
+power onAC=1
+step
+expect server live the charger brings it back
+power online=0
+step
+expect server live offline for a moment still holds
+clock +16
+step
+expect server paused offline past the guard breaks it, also on the charger
+expect serverpause offline and names that guard
+expect state Server_Mode_paused:_offline_for_15_min the state line says why
+expect lid paused and the override clears
+power online=1
+step
+expect server live back online it resumes
+expect lid live and the lid can close again
+
+section Server Mode off and the verbs
+set server off
+expect server off off ends it
+expect serverhold no and its pair
+expect lid paused and the override it took
+cli insomnia server on
+expect cli-status 0 insomnia server on runs in the app
+expect server live and Server Mode holds again
+cli insomnia server maybe
+expect cli-status 2 a word it does not know is a usage error
+cli awake --json
+expect cli-says pausedBy awake --json reports Server Mode
+expect undo-server 3 each change of the switch has a record
+url insomnia://server-off
+expect server off insomnia://server-off turns it off
+url insomnia://server-toggle
+expect server live server-toggle turns it back on
+url insomnia://server-toggle
+expect server off and off again
+url insomnia://server-on
+expect server live insomnia://server-on turns it on
+expect undo-server 7 each link's change has a record too
+host h exit
+step
+expect servers 0 the server's exit ends the host
+expect server live and Server Mode stays on
+
+section a host launchd listens for
+service on
+step
+expect available:fixture-login yes launchd's override on makes it available
+service off
+step
+expect servers 0 turned off, it is gone
+set server off
+expect server off and Server Mode is off at the end

@@ -7,6 +7,7 @@
 #import "Experts/Insomnia/MMInsomnia.h"
 #import "UI/MMFormat.h"
 #import "UI/MMConfirm.h"
+#import "Experts/Insomnia/MMINActions.h"
 #include <sys/sysctl.h>
 
 static NSString *const kExpert = @"insomnia";
@@ -15,25 +16,6 @@ static const NSTimeInterval kRetryAfter = 300;      // a failed lid write waits 
 
 static dispatch_queue_t PowerQueue(void) { return MMQueue(kExpert, @"power", QOS_CLASS_UTILITY); }
 static dispatch_queue_t ActQueue(void) { return MMQueue(kExpert, @"act", QOS_CLASS_USER_INITIATED); }
-
-/// MinMacs' own process, for the hold Keep Mac Awake takes. Read once from the kernel.
-static MMProcKey SelfKey(void) {
-    static MMProcKey k; static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        struct kinfo_proc kp; size_t len = sizeof kp;
-        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
-        k.pid = getpid();
-        if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len == sizeof kp) k.startSec = (uint64_t)kp.kp_proc.p_starttime.tv_sec;
-    });
-    return k;
-}
-
-static MMProcKey KeyFrom(NSString *s) {
-    NSArray *parts = [s componentsSeparatedByString:@":"];
-    MMProcKey k = { 0, 0 };
-    if (parts.count == 2) { k.pid = (pid_t)[parts[0] intValue]; k.startSec = (uint64_t)[parts[1] longLongValue]; }
-    return k;
-}
 
 static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDictionary *facts) {
     return [MMFinding expert:kExpert kind:kind stableKey:key build:^(MMFindingBuilder *b) {
@@ -44,57 +26,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
 
 #pragma mark - Actions
 
-@class MMInsomniaExpert;
-
-/// Writes the lid override. The finding names the value it wants.
-@interface MMINLidAction : NSObject <MMAction>
-@property (strong) MMFinding *finding;
-@property BOOL want;
-@end
-@implementation MMINLidAction
-- (NSString *)kind { return @"lid"; }
-- (NSString *)recheck { return [MMLidOverride unavailableReason]; }
-- (NSString *)dryRun { return [NSString stringWithFormat:@"sudo -n /usr/bin/pmset -a disablesleep %d", self.want]; }
-- (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
-    [MMUndo.shared note:record payload:@{@"lid": @(self.want), @"command": [self dryRun]}];
-    return [MMLidOverride set:self.want error:error];
-}
-@end
-
-/// Holds the Mac awake until one process exits, for `insomnia hold <pid>`. The hold ends on that exit, so the
-/// record cannot be restored: it holds the pid, its start time and the reason, for the history.
-@interface MMINHoldAction : NSObject <MMAction>
-@property (strong) MMFinding *finding;
-@property MMProcKey key;
-@property (copy) NSString *why;
-@end
-@implementation MMINHoldAction
-- (NSString *)kind { return @"hold"; }
-- (NSString *)recheck { return self.key.pid > 1 ? nil : @"no process"; }
-- (NSString *)dryRun { return [NSString stringWithFormat:@"keeps the Mac awake until pid %d exits: %@", self.key.pid, self.why]; }
-- (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
-    [MMUndo.shared note:record payload:@{@"pid": @(self.key.pid), @"process": MMProcKeyString(self.key), @"reason": self.why ?: @""}];
-    [MMGraph.shared holdAwake:self.why pid:self.key];
-    return YES;
-}
-@end
-
-/// Changes one pref, the person's own switch or number.
-@interface MMINSetting : NSObject <MMAction>
-@property (strong) MMFinding *finding;
-@property (copy) NSString *key;
-@property (strong) id value, old;
-@end
-@implementation MMINSetting
-- (NSString *)kind { return @"setting"; }
-- (NSString *)recheck { return self.key.length && self.value ? nil : @"no value"; }
-- (NSString *)dryRun { return [NSString stringWithFormat:@"%@ becomes %@", self.key, self.value]; }
-- (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
-    [MMUndo.shared note:record payload:@{@"key": self.key, @"from": self.old ?: NSNull.null, @"to": self.value}];
-    MMSetPref(self.key, self.value);
-    return YES;
-}
-@end
+// The lid write, the hold and the setting are in MMINActions.m.
 
 /// The keep checks. A lid write that turns the override on is checked on fresh power facts against the guards.
 @interface MMINPolicy : NSObject <MMExpertPolicy>
@@ -126,7 +58,14 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
     if (!p) return @"cannot verify the power facts";
     MMINPrefs *prefs = [MMINPrefs current];
     NSDate *now = e.clock ? e.clock() : NSDate.date;
-    NSString *pause = MMINPauseReason(p, prefs, MMINAdvance([e clocksNow], p, prefs, now), now);
+    MMINClocks *c = MMINAdvance([e clocksNow], p, prefs, now);
+    // Server Mode's own guards decide its override; lid mode's decide lid mode's.
+    // The write may run when Server Mode is on and unbroken, or when lid mode's guards let it.
+    NSString *pause = MMINPauseReason(p, prefs, c, now);
+    if (prefs.server) {
+        NSString *serverPause = MMINServerPause(p, prefs, c, now);
+        pause = !serverPause ? nil : prefs.lid ? pause : serverPause;
+    }
     if (pause) return [@"a guard pauses it: " stringByAppendingString:pause];
     if (p.lidOverride) return @"it is already on";
     return nil;
@@ -194,6 +133,10 @@ static uint64_t INStr(NSString *s, uint64_t salt) { return INMix((s ? s.hash ^ (
     for (MMINWorker *w in workers)   // in order, since the findings keep it
         h = INMix(h + ++i) ^ INMix(((uint64_t)(uint32_t)w.key.pid << 32) ^ w.key.startSec) ^ INStr(w.kind, 2) ^ INStr(w.name, 3) ^
             INStr(w.harness, 4) ^ INStr(w.sessionID, 5) ^ INStr(w.cwd, 6) ^ INStr(w.why, 7) ^ INStr(w.stableKey, 8) ^ INMix((uint64_t)w.working + 9);
+    // The remote hosts: which serve, through what, and how many sessions. A host that stays put leaves it alone.
+    for (MMRemoteHost *r in [self inputFor:facts].hosts)
+        h = INMix(h + ++i) ^ INMix(((uint64_t)(uint32_t)r.key.pid << 32) ^ r.key.startSec) ^ INStr(r.hostID, 10) ^ INStr(r.how, 11) ^
+            INStr(r.sessionWhat, 12) ^ INMix((uint64_t)r.available + 13) ^ INMix((uint64_t)r.attached + 14);
     return h;
 }
 
@@ -210,6 +153,15 @@ static uint64_t INStr(NSString *s, uint64_t salt) { return INMix((s ? s.hash ^ (
             b.fingerprint = [NSString stringWithFormat:@"%@|%d", MMProcKeyString(k), w.working];
             b.facts = @{@"name": w.name ?: @"", @"harness": w.harness ?: @"", @"sessionID": w.sessionID ?: @"", @"cwd": w.cwd ?: @"",
                         @"pid": @(k.pid), @"start": @(k.startSec), @"working": @(w.working), @"why": w.why ?: @""};
+        }]];
+    }
+    for (MMRemoteHost *r in [self inputFor:facts].hosts) {
+        MMProcKey k = r.key;
+        [out addObject:[MMFinding expert:kExpert kind:@"serving" stableKey:r.hostID build:^(MMFindingBuilder *b) {
+            b.title = [r.name stringByAppendingString:@" serving"];
+            if (k.pid > 1) { b.instanceKey = MMProcKeyString(k); b.procs = @[[NSValue valueWithBytes:&k objCType:@encode(MMProcKey)]]; }
+            b.fingerprint = [NSString stringWithFormat:@"%d|%ld", r.available, (long)r.attached];
+            b.facts = @{@"name": r.name ?: @"", @"how": r.how ?: @"", @"available": @(r.available), @"attached": @(r.attached), @"pid": @(k.pid)};
         }]];
     }
     [out addObject:[MMFinding expert:kExpert kind:@"lid" stableKey:@"override" build:^(MMFindingBuilder *b) { b.title = @"Lid override"; }]];
@@ -281,6 +233,7 @@ static MMPower *PowerFor(MMSnapshot *s) {
     MMINPrefs *prefs = [MMINPrefs current];
     MMPower *power = PowerFor(s);
     MMINInput *input = [self inputFor:s.facts];
+    input.lidRule = [MMLidOverride ruleFileExists];
     MMINClocks *clocks = MMINAdvance([self clocksNow], power, prefs, now);
     [self saveClocks:clocks];
 
@@ -299,12 +252,16 @@ static MMPower *PowerFor(MMSnapshot *s) {
 
     // Holds: one pair for Keep Mac Awake, else one pair per holder's pid. MMAwake drops a pair when its pid exits.
     NSMutableDictionary<NSString *, NSString *> *want = [NSMutableDictionary new];
-    if (prefs.manual) want[MMProcKeyString(SelfKey())] = @"Keep Mac Awake is on";
-    else for (MMINHolder *h in st.holders) if (h.held)
-        want[h.keyString] = [h.kind isEqualToString:@"hold"] ? h.why : [NSString stringWithFormat:@"%@ works", h.name];
+    if (prefs.manual) want[MMProcKeyString(MMINSelfKey())] = @"Keep Mac Awake is on";
+    else {
+        for (MMINHolder *h in st.holders) if (h.held)
+            want[h.keyString] = [h.kind isEqualToString:@"hold"] ? h.why : [NSString stringWithFormat:@"%@ works", h.name];
+        // Server Mode: one pair of MinMacs's own, named for it, while no guard pauses it.
+        if (st.serverLive) want[MMProcKeyString(MMINSelfKey())] = @"Server Mode";
+    }
     NSDictionary *held = MMAwake.held;
-    for (NSString *k in held) if (!want[k]) [MMAwake release:KeyFrom(k)];
-    for (NSString *k in want) if (![held[k] isEqualToString:want[k]]) [MMAwake holdFor:KeyFrom(k) reason:want[k]];
+    for (NSString *k in held) if (!want[k]) [MMAwake release:MMINKeyFrom(k)];
+    for (NSString *k in want) if (![held[k] isEqualToString:want[k]]) [MMAwake holdFor:MMINKeyFrom(k) reason:want[k]];
     st.asserted = MMAwake.held.count;
 
     // The lid override. IOKit says what is set; a value written in the last seconds counts until a sample shows it.
@@ -354,7 +311,7 @@ static NSString *const kLidSetup = @"Lid mode needs a one-time setup: run minmac
                                    @"or install /etc/sudoers.d/insomnia. Turn unattended off first with minmacs unattended off.";
 
 static NSString *PrefKey(NSString *what) {
-    return @{@"manual": @"insomnia.awake", @"agents": @"insomnia.agents", @"lid": @"insomnia.lid", @"screen": @"insomnia.lid.screenOff",
+    return @{@"manual": @"insomnia.awake", @"agents": @"insomnia.agents", @"server": @"insomnia.server", @"lid": @"insomnia.lid", @"screen": @"insomnia.lid.screenOff",
              @"heat": @"insomnia.lid.thermalGuard", @"battery": @"insomnia.lid.minBattery", @"unplugged": @"insomnia.lid.graceMinutes",
              @"offline": @"insomnia.lid.offlineMinutes", @"quiet": @"insomnia.agents.quietMinutes"}[what];
 }
@@ -372,6 +329,16 @@ static NSString *PrefKey(NSString *what) {
         }
         NSString *err = nil;
         if (![MMLidOverride installRule:&err]) return [@"the sudoers rule is not in place: " stringByAppendingString:err ?: @"no answer"];
+    }
+    // Server Mode keeps the Mac awake with or without the rule, and needs it only for the lid. On a Mac with a lid and
+    // no rule, the same one-time setup: one prompt for an explicit turn on with a person here, and while unattended
+    // the notice at once, never a prompt. Either way Server Mode turns on, and its card says the lid needs the setup.
+    if ([what isEqualToString:@"server"] && [value boolValue] && (self.state ? self.state.laptop : MMSenses.shared.power.batteryPercent >= 0)
+        && ![MMLidOverride ruleFileExists] && ![MMLidOverride ruleInstalled]) {
+        NSString *err = nil;
+        if (MMUnattended()) MMNotice(kExpert, @"Lid Mode Needs a One-Time Setup", kLidSetup);
+        else if (![MMLidOverride installRule:&err])
+            MMNotice(kExpert, @"Server Mode Cannot Keep the Lid Closed", MMSentence([@"The lid rule is not in place: " stringByAppendingString:err ?: @"no answer"]));
     }
     __block NSString *problem = nil;
     dispatch_sync(PowerQueue(), ^{
@@ -453,7 +420,7 @@ static NSString *PrefKey(NSString *what) {
 
 - (BOOL)fieldEmptyIn:(MMSnapshot *)s {
     MMINState *st = [self stateFor:s];
-    return st.watched == 0 && !st.holding && !st.prefs.lid;
+    return st.watched == 0 && !st.holding && !st.prefs.lid && !st.servers.count;
 }
 
 - (NSArray<MMVerbSpec *> *)verbs { return MMINVerbs(); }
@@ -473,9 +440,16 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
         return;
     }
     MMINPrefs *p = self.state.prefs ?: [MMINPrefs defaults];
-    NSDictionary *now = @{@"manual": @(p.manual), @"agents": @(p.agents), @"lid": @(p.lid), @"screen": @(p.screenOff), @"heat": @(p.thermalGuard)};
+    NSDictionary *now = @{@"manual": @(p.manual), @"agents": @(p.agents), @"server": @(p.server), @"lid": @(p.lid), @"screen": @(p.screenOff), @"heat": @(p.thermalGuard)};
     if (!now[what]) return;
     BOOL to = ![now[what] boolValue];
+    if ([what isEqualToString:@"server"] && to && present) {
+        NSString *text = @"The Mac stays awake, also with the lid shut, so another machine can reach it.\n\n"
+                             "MinMacs pauses it when the network has been gone for a while, when the battery gets low with the "
+                             "lid shut, when the Mac runs hot with the lid shut, or when the charger has been out for a while, and "
+                             "resumes it once that clears. The first time, macOS may ask for your password to allow the lid change.";
+        if (!MMAskPerson(@"Turn on Server Mode?", text, @"Turn On", nil)) return;
+    }
     if ([what isEqualToString:@"lid"] && to && present) {
         NSString *text = @"It keeps running with the lid shut, also inside a bag, and can get warm.\n\n"
                              "On battery, MinMacs pauses this when the battery gets low, the charger has been out for a while, "
@@ -495,7 +469,7 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
 
 /// A change from the Settings pane, on main. It runs on the act queue through -set:value:by:, so it has a record.
 - (void)setPref:(NSString *)key value:(NSNumber *)value {
-    if (![@[@"battery", @"unplugged", @"offline", @"heat", @"quiet"] containsObject:key ?: @""] || !value) return;
+    if (![@[@"battery", @"unplugged", @"offline", @"heat", @"quiet", @"server"] containsObject:key ?: @""] || !value) return;
     dispatch_async(ActQueue(), ^{
         NSString *problem = [self set:key value:value by:@"manual"];
         if (problem && ![problem isEqualToString:kLidSetup]) Notice(@"Could Not Change Keep Awake", MMSentence(problem));
@@ -506,9 +480,10 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
 - (BOOL)openURL:(NSURL *)url {
     NSString *c = url.host.lowercaseString ?: @"";
     NSDictionary *map = @{@"on": @[@"manual", @YES], @"off": @[@"manual", @NO], @"agents-on": @[@"agents", @YES],
-                          @"agents-off": @[@"agents", @NO], @"lid-on": @[@"lid", @YES], @"lid-off": @[@"lid", @NO]};
+                          @"agents-off": @[@"agents", @NO], @"server-on": @[@"server", @YES], @"server-off": @[@"server", @NO], @"lid-on": @[@"lid", @YES], @"lid-off": @[@"lid", @NO]};
     NSArray *m = map[c];
     if ([c isEqualToString:@"toggle"]) m = @[@"manual", @(!self.state.prefs.manual)];
+    if ([c isEqualToString:@"server-toggle"]) m = @[@"server", @(!(self.state.prefs ?: [MMINPrefs current]).server)];
     if (!m) return NO;
     dispatch_async(ActQueue(), ^{ (void)[self set:m[0] value:m[1] by:@"url"]; });
     return YES;

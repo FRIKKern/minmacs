@@ -1,0 +1,9 @@
+{
+  "id": "jump-desktop",
+  "name": "Jump Desktop Connect",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "Jump Desktop Connect is the host side of Jump Desktop and runs only to accept connections. Its p_comm is cut to 16 characters.",
+  "server": { "names": ["Jump Desktop Connect"] },
+  "available": [ { "when": "running", "how": "accepting connections" } ]
+}

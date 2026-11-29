@@ -230,6 +230,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     MMPower *_power;
     NSArray *_agents, *_sessions, *_worktrees, *_clutter;
     NSDictionary<NSString *, MMGitFacts *> *_git;
+    NSArray *_remote;
 }
 
 + (instancetype)generation:(uint64_t)generation sample:(MMSample *)sample power:(MMPower *)power
@@ -256,6 +257,14 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
 - (NSArray<MMWorktree *> *)worktrees { return _worktrees; }
 - (NSArray<MMClutterItem *> *)clutter { return _clutter; }
 - (MMGitFacts *)gitFor:(MMWorktree *)w { return w.path ? _git[w.path] : nil; }
+- (NSArray<MMRemoteHost *> *)remoteHosts { return _remote ?: @[]; }
+
+- (MMFacts *)withRemoteHosts:(NSArray<MMRemoteHost *> *)hosts {
+    MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
+                           worktrees:_worktrees clutter:_clutter git:_git];
+    f->_remote = [hosts copy] ?: @[];
+    return f;
+}
 
 - (MMFacts *)withFreshGit:(MMGitFacts *)g of:(MMWorktree *)w {
     if (!w.path.length) return self;
@@ -268,8 +277,10 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
         if (g) git[x.path] = g; else [git removeObjectForKey:x.path];
     }
     if (g) git[w.path] = g; else [git removeObjectForKey:w.path];
-    return [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
-                     worktrees:listed ? _worktrees : [_worktrees arrayByAddingObject:w] clutter:_clutter git:git];
+    MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
+                           worktrees:listed ? _worktrees : [_worktrees arrayByAddingObject:w] clutter:_clutter git:git];
+    f->_remote = _remote;
+    return f;
 }
 
 @end

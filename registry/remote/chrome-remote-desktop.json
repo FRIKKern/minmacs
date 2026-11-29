@@ -1,0 +1,9 @@
+{
+  "id": "chrome-remote-desktop",
+  "name": "Chrome Remote Desktop",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "The Chrome Remote Desktop host runs remoting_me2me_host from /Library/PrivilegedHelperTools/ChromeRemoteDesktopHost.app only while remote access is turned on for this Mac.",
+  "server": { "names": ["remoting_me2me_host"] },
+  "available": [ { "when": "running", "how": "remote access is on" } ]
+}

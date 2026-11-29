@@ -13,6 +13,7 @@
 @interface MMINPrefs : NSObject <NSCopying>
 @property BOOL manual;                  // insomnia.awake, NO. "Keep Mac Awake": the person's own switch
 @property BOOL agents;                  // insomnia.agents, YES. "Awake While Agents Work"
+@property BOOL server;                  // insomnia.server, NO. "Server Mode": always awake, the lid can close
 @property BOOL lid;                     // insomnia.lid, NO. "Keep Awake With Lid Closed"
 @property BOOL screenOff;               // insomnia.lid.screenOff, YES. Sleep the display when the lid closes
 @property BOOL thermalGuard;            // insomnia.lid.thermalGuard, YES. The bag guard
@@ -65,6 +66,11 @@ BOOL MMINLowBattery(MMPower *p, MMINPrefs *prefs);
 @property (copy) NSArray<MMINWorker *> *workers;
 /// YES while the standalone Insomnia app runs. It owns the lid override then, so this expert never writes it.
 @property BOOL otherApp;
+/// The remote hosts in facts, from MMFacts.remoteHosts: Rex Server, Remote Login and the rest.
+@property (copy) NSArray<MMRemoteHost *> *hosts;
+/// YES when the lid rule's file is there, read by the pass with one stat, never by running sudo.
+/// Server Mode takes the lid override only with it, since without it every write would fail.
+@property BOOL lidRule;
 @end
 
 /// The workers in facts: agents from the registry, then sessions whose live status says a turn runs and whose pid no
@@ -81,6 +87,15 @@ MMINInput *MMINInputFrom(MMFacts *facts);
 @property NSTimeInterval idleFor;       // seconds since it last worked, 0 while it works
 @property BOOL held;                    // YES when it has its own assertion pair. NO when Keep Mac Awake holds for it
 @property (copy) NSString *linkExpert, *linkFindingID, *linkValue;   // the MinMacs card of the agent, when there is one
+@end
+
+/// One remote host in the state: a server that makes this Mac reachable, for rows, cards and --json. Information,
+/// and the nudge toward Server Mode: a host never keeps the Mac awake by itself.
+@interface MMINServer : NSObject
+@property (copy) NSString *findingID, *hostID, *name, *how, *sessionWhat, *keyString;
+@property pid_t pid;                    // the server process, 0 when launchd listens for it
+@property BOOL available;               // a client could reach the Mac through it now
+@property NSInteger attached;           // client sessions live now
 @end
 
 /// What one pass decided and did. Immutable once published. The menu, the cards and the verbs read it.
@@ -104,6 +119,11 @@ MMINInput *MMINInputFrom(MMFacts *facts);
 @property BOOL laptop;                            // a battery exists, so lid mode applies
 @property NSTimeInterval releaseIn;               // seconds until the last quiet hold ends, 0 when none waits
 @property NSInteger asserted;                     // MMAwake holds right now
+@property (copy) NSArray<MMINServer *> *servers;  // the remote hosts, attached and available ones first
+@property BOOL serverLive;                        // Server Mode is on and no guard pauses it: it holds the Mac
+@property (copy) NSString *serverPause;           // the guard that pauses Server Mode, nil when none does or it is off
+@property BOOL serverLid;                         // Server Mode wants the lid override, with lid mode on or off
+@property BOOL lidRule;                           // the lid rule's file is there
 @end
 
 /// The decision of one pass, with no side effects. The engine applies it; the CLI shows it when no app runs.
@@ -113,11 +133,19 @@ MMINState *MMINDecide(MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINCl
                       NSDictionary<NSString *, NSString *> *explicitHolds, MMSnapshot *s, NSDate *now);
 /// The state as JSON, for `minmacs awake --json`.
 NSDictionary *MMINStateJSON(MMINState *st);
+/// Server Mode, in MMINGuards.m. Pure. What breaks it now, or nil: offline past the offline guard, the battery at or
+/// below the battery guard with the lid closed, hot with the lid closed, unplugged past the unplugged guard. Each
+/// clears on its own, and Server Mode resumes. The words name the guard's number, so they hold still while it lasts.
+NSString *MMINServerPause(MMPower *p, MMINPrefs *prefs, MMINClocks *c, NSDate *now);
+/// Sets servers from the input's remote hosts, and serverLive, serverPause, serverLid and lidRule. Pure.
+void MMINDecideServer(MMINState *st, MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINClocks *clocks, NSDate *now);
+/// The server part of `awake --json`: on, live, pausedBy, lid and hosts.
+NSDictionary *MMINServerJSON(MMINState *st);
 
 #pragma mark Menu
 
 /// The menu's view: the state and a block that carries out an action on the expert's queue.
-/// what: manual, lid, agents, screen, heat, skip. key: a holder's findingID for skip.
+/// what: manual, lid, agents, server, screen, heat, skip. key: a holder's findingID for skip.
 @interface MMINView : NSObject
 @property (strong) MMINState *state;
 @property (copy) void (^act)(NSString *what, NSString *key);
@@ -126,6 +154,18 @@ MMMenuSpec *MMINMenu(MMINView *v);
 MMCardSpec *MMINCard(MMINView *v, NSString *findingID);   // a holder's card or the lid card, insomnia:lid
 NSString *MMINAccessibilityState(MMINState *st);
 NSString *MMINHeadline(MMINState *st);
+/// Server Mode's part of the menu, in MMINServing.m: its sections, its sentences for the summary, its cards.
+/// The Server Mode row's finding is MMINServerFindingID; a host's is insomnia:serving:<id>.
+NSArray<MMSectionSpec *> *MMINServerSections(MMINState *st);
+NSString *MMINServerSummary(MMINState *st);
+MMCardSpec *MMINServerCard(MMINView *v, NSString *findingID);
+/// The hosts in a few words: "Rex Server available", "3 sessions over Rex Server, Remote Login available". nil for none.
+NSString *MMINHostWords(MMINState *st);
+/// The one quiet suggestion while a host is available and Server Mode is off, or nil.
+NSString *MMINServerNudge(MMINState *st);
+extern NSString *const MMINServerFindingID;
+/// Builds an action spec that runs v.act(what, key).
+MMActionSpec *MMINAct(MMINView *v, NSString *title, NSString *what, NSString *key);
 /// Insomnia's pane in the Settings window: the lid override guards and the quiet period, from prefs. Pure.
 /// Each key is a word -[MMInsomniaExpert set:value:by:] takes: battery, unplugged, offline, heat, quiet.
 NSArray<MMPrefSpec *> *MMINPrefSpecs(MMINPrefs *prefs);
@@ -145,7 +185,7 @@ extern NSString *const MMINLidFindingID;
 /// One pass on the expert's queue: decide from s and the latest power, hold and release, write the lid override
 /// through MMRunAction when it must change, and publish the state. Waits for the pass. Never on main.
 - (MMINState *)reconcile:(MMSnapshot *)s;
-/// Changes one pref, as the menu and the CLI do, then passes once. what: manual, agents, lid, screen, heat,
+/// Changes one pref, as the menu and the CLI do, then passes once. what: manual, agents, server, lid, screen, heat,
 /// battery, unplugged, offline, quiet. Runs through MMRunAction with by, so it has an undo record. Never on main.
 /// Returns nil, or why it did not change.
 - (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by;
