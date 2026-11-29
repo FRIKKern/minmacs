@@ -176,3 +176,16 @@ PV_BIN="$pv/real/bin/minmacs" pv_run real dev.json --dev --dry-run --json
 unset PV_BIN PV_SOURCE PV_SCRIPT   # a prefix on a function call outlives the call in sh
 check "provision: dev on the built binary has nothing to turn off" "[]" "$(pv_j real/dev.json "[a for a in j['actions'] if 'unattended' in a]")"
 check "provision: sudo was never called by the script, in any case" "" "$(ls "$pv"/*/sudo.log 2>/dev/null | paste -sd' ' -)"
+
+echo "-- canary.sh auto: an hourly LaunchAgent, in folders of the run's own, launchctl never called"
+au="$pv/auto"; mkdir -p "$au"
+au_run() { MINMACS_CANARY_HOME="$au/home" MINMACS_LAUNCHAGENTS="$au/la" MINMACS_NO_LAUNCHCTL=1 sh tools/canary.sh auto "$@" 2>&1; }
+au_run on >/dev/null
+au_pl="$au/la/no.guerrilla.minmacs.canary-update.plist"
+check "canary auto on: the agent runs this script's kept copy with update, every hour and at login" "update 3600 True $au/home/canary.sh" \
+  "$(python3 -I -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); print(p["ProgramArguments"][2], p["StartInterval"], p["RunAtLoad"], p["ProgramArguments"][1])' "$au_pl" 2>&1)"
+check "canary auto on: the kept copy is this script" yes "$(cmp -s tools/canary.sh "$au/home/canary.sh" && echo yes || echo no)"
+check "canary auto status: on" 1 "$(au_run status | grep -c 'Auto-update: on')"
+au_run off >/dev/null
+check "canary auto off: the agent is gone, and status says off" "no 1" "$([ -f "$au_pl" ] && echo yes || echo no) $(au_run status | grep -c 'Auto-update: off')"
+check "canary auto: a wrong word is refused" 1 "$(au_run sometimes >/dev/null; echo $?)"
