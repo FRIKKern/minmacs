@@ -3,6 +3,7 @@
 // the current id at once, so the next watch replays from there. It never passes 0.
 #import "Core/Senses/MMFolders.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Runtime/MMStall.h"
 #import "Core/Store/MMStore.h"
 #import <CoreServices/CoreServices.h>
 
@@ -73,8 +74,13 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     if (!since) { since = kFSEventStreamEventIdSinceNow; [self saveId:FSEventsGetCurrentEventId()]; }
     _replaying = since != kFSEventStreamEventIdSinceNow;
     FSEventStreamContext ctx = { .info = (__bridge void *)self };
+    // FSEvents opens each root here. A root macOS guards with a prompt holds the open() until someone answers, so
+    // the start is marked, and a long one is named in a notice, D3. Callers leave such roots out, MMVolumes.h.
+    MMStall *stall = [MMStall enter:[NSString stringWithFormat:@"The folder watch %@", self.name]];
+    stall.path = self.roots.firstObject;
     _stream = FSEventStreamCreate(NULL, Changed, &ctx, (__bridge CFArrayRef)self.roots, since, kLatency,
                                   kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
+    [stall leave];
     if (!_stream) return NO;
     FSEventStreamSetDispatchQueue(_stream, _q);
     if (!FSEventStreamStart(_stream)) { FSEventStreamInvalidate(_stream); FSEventStreamRelease(_stream); _stream = NULL; return NO; }

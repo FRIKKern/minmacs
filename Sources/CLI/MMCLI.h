@@ -55,8 +55,11 @@ NSArray<MMVerbSpec *> *MMAddedVerbs(void);
 /// so another handler on the socket can answer it. Runs on the socket queue.
 NSDictionary *MMCLIReply(NSDictionary *request);
 
-/// The snapshot a verb reads. In the app, the graph's latest. In the CLI, one built cold from the graph's
-/// fact source when one is set, else from a one-time sample of Senses and Know.
+/// The snapshot a verb reads. In the app, the graph's latest: before the first build it waits for one, at most
+/// 4 seconds, and then raises MMCLIBusyException, which MMCLIReply answers as busy. It never builds cold while Core
+/// runs, so a verb on the socket's line never waits on a read the graph waits on. In the CLI, one built cold from
+/// the graph's fact source when one is set, else from a one-time sample of Senses and Know.
+extern NSExceptionName const MMCLIBusyException;
 MMSnapshot *MMCLISnapshot(BOOL inApp);
 /// The same, after a second sample. Cold, it hands the first sample to every expert's findings, waits a second and
 /// builds from a second one, so CPU and new connections count. In the app, the graph's latest.

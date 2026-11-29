@@ -4,6 +4,7 @@
 #import "Experts/WorkForest/MMWorkForest.h"
 #import "CLI/MMArgs.h"
 #import "Core/Know/MMTreeDisk.h"
+#import "Core/Senses/MMVolumes.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
 
@@ -364,9 +365,15 @@ static int RulesCommand(MMArgs *a) {
     MMWFRules();   // makes the file with its defaults
     NSString *path = [MMExpertDir(kExpert) stringByAppendingPathComponent:@"rules.json"];
     NSArray *roots = MMRepoIndex.shared.roots ?: @[];
-    if (a.json) { [a printJSON:@{@"rules": path, @"roots": roots}]; return 0; }
+    // D3: a root on a removable or network volume, or in Documents and the like, is left alone without Full Disk Access.
+    NSMutableDictionary<NSString *, NSString *> *alone = [NSMutableDictionary new];
+    for (NSString *r in roots) { NSString *why = MMBackgroundReadWhyNot(r); if (why) alone[r] = why; }
+    if (a.json) { [a printJSON:@{@"rules": path, @"roots": roots, @"leftAlone": alone}]; return 0; }
     [a print:@"%@", path];
-    for (NSString *r in roots) [a print:@"  scans %@%@", r.stringByAbbreviatingWithTildeInPath, [NSFileManager.defaultManager fileExistsAtPath:r] ? @"" : @", missing"];
+    for (NSString *r in roots)
+        [a print:@"  %@ %@%@", alone[r] ? @"leaves alone" : @"scans", r.stringByAbbreviatingWithTildeInPath,
+         alone[r] ? [NSString stringWithFormat:@", %@: it needs Full Disk Access", alone[r]]
+                  : [NSFileManager.defaultManager fileExistsAtPath:r] ? @"" : @", missing"];
     return 0;
 }
 

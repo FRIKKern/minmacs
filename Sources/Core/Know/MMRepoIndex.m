@@ -12,6 +12,7 @@
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Senses/MMFolders.h"
+#import "Core/Senses/MMVolumes.h"
 #import "Core/Store/MMStore.h"
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -53,7 +54,10 @@ static BOOL PathIn(NSString *path, NSString *folder) {
 /// With MINMACS_HOME set, as in a test or the bench, git and size walks run only inside MINMACS_HOME or one of
 /// the index's roots. Issue #54 found the bench's real process table led the index to run git in the person's
 /// repos. Its review found 3 more git cache entries outside the fixture roots and outside the home folder.
+/// D3: and never on a removable or network volume, or in Desktop, Documents, Downloads or iCloud Drive, without
+/// Full Disk Access: git's open() there would wait for a privacy prompt nobody answers. Senses/MMVolumes.h.
 static BOOL ReadableAt(NSString *path, NSArray<NSString *> *roots) {
+    if (MMBackgroundReadWhyNot(path)) return NO;
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     if (!home.length) return YES;
     NSString *p = path.stringByStandardizingPath;
@@ -472,14 +476,18 @@ static NSArray<NSString *> *DefaultRoots(void) {
     [self count:@"walks" by:1];
     NSArray *roots = self.roots;
     // Each root resolved once per walk, off main, so a change under a root that is a link maps to its checkouts.
-    NSMutableArray *realRoots = [NSMutableArray new];
+    // A root on a removable or network volume, or in Documents and the like, is neither resolved nor walked without
+    // Full Disk Access, D3: it keeps its own path, so the pairs by index still line up.
+    NSMutableArray *realRoots = [NSMutableArray new], *walkRoots = [NSMutableArray new];
     for (NSString *r in roots) {
+        if (MMBackgroundReadWhyNot(r)) { [realRoots addObject:r]; continue; }
         char real[PATH_MAX];
         [realRoots addObject:realpath(r.fileSystemRepresentation, real) ? @(real) : r];
+        [walkRoots addObject:r];
     }
     @synchronized (self) { _realRoots = realRoots; }
-    if (!roots.count) { [self finish:@[]]; return; }
-    [MMSharedWorker() findWorktrees:roots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSError *error) {
+    if (!walkRoots.count) { [self finish:@[]]; return; }
+    [MMSharedWorker() findWorktrees:walkRoots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSError *error) {
         if (!found) {   // the worker failed: keep what was known
             @synchronized (self) { self->_walking = NO; self->_lastWalk = NSDate.date; }
             [self count:@"walksDone" by:1];
@@ -894,6 +902,7 @@ static size_t UpdateWidth(void) {
     NSMutableArray *watches = [NSMutableArray new];
     __weak MMRepoIndex *weak = self;
     for (NSString *root in self.roots) {
+        if (MMBackgroundReadWhyNot(root)) continue;   // D3: FSEvents opens the root, and macOS would ask first
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
                                          changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;

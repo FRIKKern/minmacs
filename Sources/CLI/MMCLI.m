@@ -279,9 +279,30 @@ static MMSnapshot *ColdSnapshot(id<MMFactSource> src) {
     return [MMSnapshot snapshotFrom:facts experts:MMExperts() reviews:reviews holds:nil];
 }
 
+NSExceptionName const MMCLIBusyException = @"MMCLIBusy";
+static const NSTimeInterval kFirstBuildWait = 4;   // how long a verb in the app waits for the graph's first build
+
+/// The graph's latest snapshot. While Core runs and none is published yet, the verb waits for the first build, at
+/// most kFirstBuildWait, and then raises MMCLIBusyException, which MMCLIReply answers as busy. It never builds a
+/// second snapshot beside the graph's: the field's hang of 2026-11-29 was such a cold build on the socket's line,
+/// waiting on the session read that a privacy prompt held, while every CLI call queued behind it. nil when Core does
+/// not run, as in a check that hands verbs over without it: that one builds cold.
+static MMSnapshot *AppSnapshot(void) {
+    MMSnapshot *s = MMGraph.shared.latest;
+    if (s || !MMCoreRunning()) return s;
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:kFirstBuildWait];
+    while (!(s = MMGraph.shared.latest) && until.timeIntervalSinceNow > 0) [NSThread sleepForTimeInterval:0.05];
+    if (s) return s;
+    NSString *why = @"MinMacs is still making its first picture of this Mac";
+    NSArray<MMStall *> *stuck = MMStallsStuck(1);
+    if (stuck.count) why = [why stringByAppendingFormat:@": %@ waits on macOS%@", stuck.firstObject.what.lowercaseString,
+                            stuck.firstObject.path.length ? [@" at " stringByAppendingString:stuck.firstObject.path.stringByAbbreviatingWithTildeInPath] : @""];
+    @throw [NSException exceptionWithName:MMCLIBusyException reason:why userInfo:nil];
+}
+
 MMSnapshot *MMCLISnapshot(BOOL inApp) {
     if (inApp) {
-        MMSnapshot *s = MMGraph.shared.latest;
+        MMSnapshot *s = AppSnapshot();
         if (s) return s;
     }
     return ColdSnapshot(ColdSource());
@@ -289,7 +310,7 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
 
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
     if (inApp) {
-        MMSnapshot *s = MMGraph.shared.latest;
+        MMSnapshot *s = AppSnapshot();
         if (s) return s;
     }
     id<MMFactSource> src = ColdSource();
@@ -376,7 +397,12 @@ NSDictionary *MMCLIReply(NSDictionary *request) {
         [err appendFormat:@"%@: unknown verb '%@'. Try '%@ help'.\n", program, words.firstObject, program];
         return @{@"status": @(MMExitUsage), @"out": out, @"err": err, @"inApp": @YES, @"unknownVerb": @YES};
     }
-    status = Run(spec, words, program, cwd, YES, noPerson, out, err);
+    @try { status = Run(spec, words, program, cwd, YES, noPerson, out, err); }
+    @catch (NSException *e) {
+        if (![e.name isEqualToString:MMCLIBusyException]) @throw;
+        [err appendFormat:@"%@: %@. Try again in a moment.\n", program, e.reason];
+        return @{@"status": @(MMExitFailed), @"out": out, @"err": err, @"inApp": @YES, @"busy": @YES};
+    }
     return @{@"status": @(status), @"out": out, @"err": err, @"inApp": @YES};
 }
 

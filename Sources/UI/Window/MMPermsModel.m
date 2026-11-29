@@ -40,14 +40,14 @@ static NSString *Title(NSString *p) {
 
 /// What it unlocks, in at most two lines of the row.
 static NSString *Say(NSString *p) {
-    return @{MMPermsFullDisk: @"Lets MinMacs measure the Trash and guarded folders, so its sizes are whole.",
+    return @{MMPermsFullDisk: @"Lets MinMacs measure the Trash and read guarded folders and external drives.",
              MMPermsNotifications: @"Tells you what MinMacs did on its own, with Undo right in the notification.",
              MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chrome or Safari."}[p] ?: @"";
 }
 
 /// What is lost without it, under the instruction.
 static NSString *Without(NSString *p) {
-    return @{MMPermsFullDisk: @"Without it, the Trash and guarded folders go unmeasured, and some disk gains stay unconfirmed.",
+    return @{MMPermsFullDisk: @"Without it, the Trash, guarded folders and external drives go unread, and some disk gains stay unconfirmed.",
              MMPermsNotifications: @"Without it, MinMacs still acts and logs each step, but nothing tells you and no Undo waits there.",
              MMPermsAutomation: @"Without it, Wrap Up leaves those tabs open. Nothing else changes."}[p] ?: @"";
 }
