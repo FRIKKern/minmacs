@@ -28,7 +28,7 @@ echo "-- the checks"
 pm_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2086
 $pm_cc $(find Sources/Core Sources/UI -name '*.m' | LC_ALL=C sort) Sources/Experts/LocoHost/MMLHHost.m Sources/Experts/WorkForest/MMWFTree.m \
-  Sources/Experts/NooNoo/MMNNMenu.m Sources/Experts/Insomnia/MMINMenu.m Sources/Shell/MMPermsController.m test/perms/perms.m \
+  Sources/Experts/NooNoo/MMNNMenu.m Sources/Experts/Insomnia/MMINMenu.m Sources/Experts/Insomnia/MMINServing.m Sources/Shell/MMPermsController.m test/perms/perms.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -framework QuartzCore -lsqlite3 -o "$pm_dir/permstest-$$" >"$pm_dir/build.log" 2>&1
 pm_r=$?
 check "perms: the test binary builds with no warnings" 0 "$pm_r"

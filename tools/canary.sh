@@ -236,7 +236,7 @@ gate_sections() {
     /^Sources\/Experts\/LocoHost\// { s["locohost"] }
     /^Sources\/Experts\/WorkForest\// { s["workforest"] }
     /^Sources\/Experts\/NooNoo\// { s["noonoo"] }
-    /^Sources\/Experts\/Insomnia\// { s["insomnia"] }
+    /^Sources\/Experts\/Insomnia\// { s["insomnia"]; s["perms"] }
     /^install.sh|^uninstall.sh|^release.sh/ { s["release"] }
     /^tools\/canary.sh|^tools\/provision.sh/ { s["provision"] }
     /^test\/[a-z]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); s[k] }
