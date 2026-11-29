@@ -5,7 +5,7 @@
 #import "UI/MMFormat.h"
 
 static NSString *const kUsage =
-    @"insomnia on|off|toggle | agents on|off | lid on|off | screen on|off | heat on|off"
+    @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
      " | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]";
 
 /// The state the verb reads: the app's last pass, or the decision on the snapshot when no app runs.
@@ -14,6 +14,7 @@ static MMINState *StateFor(MMArgs *a) {
     if (a.inApp && e.state) return e.state;
     MMSnapshot *s = a.snapshot;
     MMINInput *in = e.inputFrom ? e.inputFrom(s.facts) : MMINInputFrom(s.facts);
+    in.lidRule = [MMLidOverride ruleFileExists];
     MMINClocks *c = [MMINClocks new];
     id u = MMPref(@"insomnia.unpluggedAt"), o = MMPref(@"insomnia.offlineAt");
     if ([u isKindOfClass:NSNumber.class]) c.unpluggedAt = [NSDate dateWithTimeIntervalSince1970:[u doubleValue]];
@@ -29,6 +30,13 @@ static void PrintState(MMArgs *a, MMINState *st) {
     for (MMINHolder *h in st.holders)
         [a print:@"  %@  %@  %@  pid %d", h.name, h.project.length ? h.project : @"-",
          [h.kind isEqualToString:@"hold"] ? @"until it exits" : h.working ? @"working" : [@"idle " stringByAppendingString:MMShortDuration(h.idleFor)], h.pid];
+    if (st.prefs.server)
+        [a print:@"  Server Mode  %@%@", st.serverPause ? [@"paused, " stringByAppendingString:st.serverPause] : @"always awake",
+         st.serverLive && st.lidLive ? @", lid can close" : st.serverLive && !st.lidRule && st.laptop ? @", the lid needs a one-time setup" : @""];
+    for (MMINServer *v in st.servers)
+        [a print:@"  Reachable through %@  %@", v.name, v.attached ? [MMPlural(v.attached, @"session") stringByAppendingString:@" open"] : v.available ? @"available" : @"not reachable"];
+    NSString *nudge = MMINServerNudge(st);
+    if (nudge) [a print:@"%@", nudge];
     [a print:@"%@", MMINHeadline(st)];
     if (st.prefs.lid && st.pauseReason) [a print:@"Lid override paused, %@", st.pauseReason];
     if (st.prefs.lid && st.lidProblem) [a print:@"Lid override problem: %@", st.lidProblem];
@@ -53,7 +61,7 @@ static int Change(MMArgs *a) {
     MMInsomniaExpert *e = MMInsomniaExpert.shared;
     if ([@[@"on", @"off"] containsObject:cmd ?: @""]) { what = @"manual"; value = @([cmd isEqualToString:@"on"]); }
     else if ([cmd isEqualToString:@"toggle"]) { what = @"manual"; value = @(![MMINPrefs current].manual); }
-    else if ([@[@"agents", @"lid", @"screen", @"heat"] containsObject:cmd ?: @""] && w.count == 2 && [@[@"on", @"off"] containsObject:w[1]]) {
+    else if ([@[@"agents", @"server", @"lid", @"screen", @"heat"] containsObject:cmd ?: @""] && w.count == 2 && [@[@"on", @"off"] containsObject:w[1]]) {
         what = cmd; value = @([w[1] isEqualToString:@"on"]);
     } else if ([cmd isEqualToString:@"set"] && w.count == 3) {
         what = w[1].lowercaseString; value = Number(what, w[2]);
@@ -73,7 +81,7 @@ static int Change(MMArgs *a) {
     if (!what) return [a usageError];
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
-        else [a print:@"would set %@ to %@", what, [value isKindOfClass:NSNumber.class] && [@[@"manual", @"agents", @"lid", @"screen", @"heat"] containsObject:what] ? ([value boolValue] ? @"on" : @"off") : value];
+        else [a print:@"would set %@ to %@", what, [value isKindOfClass:NSNumber.class] && [@[@"manual", @"agents", @"server", @"lid", @"screen", @"heat"] containsObject:what] ? ([value boolValue] ? @"on" : @"off") : value];
         return MMExitOK;
     }
     int need = [a needsApp];

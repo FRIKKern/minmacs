@@ -1,0 +1,9 @@
+{
+  "id": "anydesk",
+  "name": "AnyDesk",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "AnyDesk accepts incoming sessions while it runs. Whether unattended access is set up is kept in its own settings, which the row does not read.",
+  "server": { "names": ["AnyDesk"] },
+  "available": [ { "when": "running", "how": "accepting connections" } ]
+}

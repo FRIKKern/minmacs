@@ -16,6 +16,7 @@
 #import "Core/Know/MMFactCache.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Know/MMClutter.h"
+#import "Core/Know/MMRemote.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Know/MMPulls.h"
 #import "Core/Graph/MMGraph.h"

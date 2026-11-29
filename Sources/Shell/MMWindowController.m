@@ -298,26 +298,26 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         dispatch_async(Queue(), ^{ (void)[e set:setting value:@(on) by:@"manual"]; [self send]; });
         return;
     }
-    if (![switchID isEqualToString:@"lid"]) return;
+    NSString *what = switchID;   // the lid and Server Mode keep the expert's own toggle, below
     id<MMWindowLidExpert> e = (id)MMExpertNamed(@"insomnia");
-    if (!e) return;
+    if (!e || (![what isEqualToString:@"lid"] && ![what isEqualToString:@"server"])) return;
     // D3: read now, at the press, on main. By the time the expert asks, the press is long past.
     BOOL present = MMPersonPresses();
     dispatch_async(Queue(), ^{
         // Read again here, off main, so a press on a switch that already moved does nothing.
-        if ([MMWindowExtras readWithLogin:NO].lidOn == on) { [self send]; return; }
+        MMWindowExtras *x = [MMWindowExtras readWithLogin:NO];
+        if (([what isEqualToString:@"lid"] ? x.lidOn : x.serverOn) == on) { [self send]; return; }
         if ([e respondsToSelector:@selector(act:key:)]) {
-            // The expert's own toggle keeps its confirm for a person who is there, the one administrator prompt, and
-            // its notice on failure.
-            // It changes the setting on its own queue and tells nobody, so the switch is read again a little later.
+            // Its confirm for a person who is there, the one administrator prompt and its notice on failure. It changes
+            // the setting on its own queue and tells nobody, so the switch is read again a little later.
             dispatch_async(dispatch_get_main_queue(), ^{
-                if ([e respondsToSelector:@selector(act:key:present:)]) [e act:@"lid" key:nil present:present];
-                else [e act:@"lid" key:nil];
+                if ([e respondsToSelector:@selector(act:key:present:)]) [e act:what key:nil present:present];
+                else [e act:what key:nil];
                 for (NSNumber *wait in @[@1, @5])
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait.doubleValue * NSEC_PER_SEC)), Queue(), ^{ [self send]; });
             });
         } else if ([e respondsToSelector:@selector(set:value:by:)]) {
-            (void)[e set:@"lid" value:@(on) by:@"manual"];
+            (void)[e set:what value:@(on) by:@"manual"];
             [self send];
         }
     });

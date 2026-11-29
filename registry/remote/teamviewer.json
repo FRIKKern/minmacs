@@ -1,0 +1,9 @@
+{
+  "id": "teamviewer",
+  "name": "TeamViewer",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "TeamViewer_Service, a root daemon installed for unattended access, runs while the Mac can be reached; its p_comm is cut to TeamViewer_Servi.",
+  "server": { "names": ["TeamViewer_Service"] },
+  "available": [ { "when": "running", "how": "unattended access is on" } ]
+}

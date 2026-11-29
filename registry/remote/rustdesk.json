@@ -1,0 +1,10 @@
+{
+  "id": "rustdesk",
+  "name": "RustDesk",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "RustDesk runs `RustDesk --server` in the person's session to accept connections, and starts `RustDesk --cm`, its connection manager, for each incoming connection.",
+  "server": { "names": ["RustDesk", "rustdesk"], "args_word": "--server" },
+  "available": [ { "when": "running", "how": "accepting connections" } ],
+  "attached": [ { "processes": { "names": ["RustDesk", "rustdesk"], "args_word": "--cm" } } ]
+}

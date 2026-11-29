@@ -1,0 +1,9 @@
+{
+  "id": "cursor-tunnel",
+  "name": "Cursor tunnel",
+  "kind": "tunnel",
+  "confidence": "inferred",
+  "evidence": "Cursor ships the VS Code CLI as cursor-tunnel in Cursor.app/Contents/Resources/app/bin; `cursor-tunnel tunnel` works as `code tunnel` does.",
+  "server": { "names": ["cursor-tunnel"], "args_word": "tunnel" },
+  "available": [ { "when": "established", "remote_ports": [443], "how": "connected to its relay" } ]
+}

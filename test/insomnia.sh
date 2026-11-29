@@ -12,6 +12,20 @@ mkdir -p "$in_dir/home" "$in_dir/cli"
 in_dir=$(cd "$in_dir" && pwd -P)
 in_run=$$
 in_sleeper="$in_dir/insleep$in_run"
+# The fixture remote host: its server under a name unique to the run (p_comm keeps 16 characters), a row for it,
+# and a row for a host launchd listens for, under a label unique to the run. Only these rows are read by the matrix.
+in_server="$in_dir/insrv$in_run"
+in_label="test.minmacs.fixture.$in_run"
+in_rows="$in_dir/rows"
+mkdir -p "$in_rows"
+cat >"$in_rows/fixture-host.json" <<EOF
+{ "id": "fixture-host", "name": "Fixture Host", "kind": "relay", "server": { "names": ["insrv$in_run"] },
+  "available": [ { "when": "running", "how": "running" } ], "attached": [ { "children": ["insrv$in_run"] } ] }
+EOF
+cat >"$in_rows/fixture-login.json" <<EOF
+{ "id": "fixture-login", "name": "Fixture Login", "kind": "listener",
+  "available": [ { "when": "launchd", "label": "$in_label", "default": "disabled" } ] }
+EOF
 
 in_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2086
@@ -24,11 +38,13 @@ check "insomnia: the expert has no warnings under -Wextra" 0 "$(grep -c 'warning
 [ "$in_r" = 0 ] || tail -20 "$in_dir/build.log"
 clang -O1 test/insomnia/sleeper.c -o "$in_sleeper" >>"$in_dir/build.log" 2>&1
 check "insomnia: the fixture process builds" 0 "$?"
+clang -O1 test/insomnia/server.c -o "$in_server" >>"$in_dir/build.log" 2>&1
+check "insomnia: the fixture remote host builds" 0 "$?"
 
 # ----- The guard matrix -----
 if [ "$in_r" = 0 ]; then
   MINMACS_HOME="$in_dir/home" MINMACS_INSOMNIA_CMD="$ROOT/test/insomnia/fakecmd.sh" IN_SLEEPER="$in_sleeper" \
-    "$in_dir/tool" matrix test/insomnia/matrix.txt >"$in_dir/matrix.out" 2>"$in_dir/matrix.err"
+    IN_SERVER="$in_server" IN_ROWS="$in_rows" IN_LABEL="$in_label" "$in_dir/tool" matrix test/insomnia/matrix.txt >"$in_dir/matrix.out" 2>"$in_dir/matrix.err"
   check "insomnia: the matrix runs to the end" 0 "$?"
   [ -s "$in_dir/matrix.err" ] && sed 's/^/        /' "$in_dir/matrix.err"
   in_tab=$(printf '\t')
@@ -43,6 +59,21 @@ if [ "$in_r" = 0 ]; then
     "$(grep -cvE '^/usr/bin/sudo -n (-l )?/usr/bin/pmset -a disablesleep [01]$|^/usr/bin/pmset displaysleepnow$|^/usr/bin/osascript -e ' "$in_dir/home/insomnia-fake/log")"
   check "insomnia: no fixture worker is left running" 0 "$(pgrep -f "$in_sleeper" | grep -c .)"
   pkill -f "$in_sleeper" 2>/dev/null
+  check "insomnia: no fixture remote host or session is left running" 0 "$(pgrep -f "$in_server" | grep -c .)"
+  pkill -f "$in_server" 2>/dev/null
+
+  # The remote host rows: every bundled row loads, and a row that breaks the schema is refused with its reason.
+  check "insomnia: every bundled remote host row loads" "$(ls registry/remote/*.json | wc -l | tr -d ' ') 0" \
+    "$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" rows registry/remote | head -1)"
+  check "insomnia: and the app ships them" "$(ls registry/remote/*.json | wc -l | tr -d ' ')" "$(ls "$APP/Contents/Resources/registry/remote/"*.json 2>/dev/null | wc -l | tr -d ' ')"
+  mkdir -p "$in_dir/badrows"
+  printf '%s' '{"id":"bad","name":"Bad","kind":"relay","available":[{"when":"established"}]}' >"$in_dir/badrows/bad.json"
+  check "insomnia: a row whose available needs a server it lacks is refused" "bad.json: established needs a server or a match" \
+    "$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" rows "$in_dir/badrows" | sed -n 2p)"
+  # launchd's override file: a label set false is enabled, one set true is disabled.
+  /usr/libexec/PlistBuddy -c "Add :com.openssh.sshd bool false" -c "Add :com.apple.screensharing bool true" "$in_dir/disabled.plist" >/dev/null
+  check "insomnia: launchd's overrides are read from its file" "com.apple.screensharing=1 com.openssh.sshd=0 " \
+    "$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" launchd "$in_dir/disabled.plist")"
 
   # In a test home with no fake, every lid command refuses, and nothing runs.
   in_nf=$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" nofake)
@@ -61,6 +92,8 @@ check "insomnia: awake --json has the state"           yes "$(in_bin awake --jso
 in_bin insomnia on >/dev/null 2>&1
 check "insomnia: a change needs the app"                3 "$?"
 check "insomnia: --dry-run says what it would do"      "would set lid to on" "$(in_bin insomnia lid on --dry-run 2>/dev/null)"
+check "insomnia: and for Server Mode"                  "would set server to on" "$(in_bin insomnia server on --dry-run 2>/dev/null)"
+check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['server']['on'] is False and j['server']['live'] is False and 'pausedBy' in j['server'] and isinstance(j['server']['hosts'], list) and j['prefs']['server'] is False else 'no'")"
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1
 check "insomnia: a bad guard value is a usage error"   2 "$?"
@@ -84,7 +117,7 @@ BUILD_DIR="$in_dir" tools/render.sh "$in_out" >"$in_dir/render.log" 2>&1
 check "insomnia: the render runs"                       0 "$?"
 check "insomnia: its DESIGN.md checks pass"             0 "$(grep -E '^FAIL' "$in_out/checks.txt" 2>/dev/null | grep -c 'insomnia')"
 grep '^FAIL' "$in_out/checks.txt" 2>/dev/null | sed 's/^/        /'
-check "insomnia: every menu and card PNG is there"     44 "$(ls "$in_out"/insomnia*.png 2>/dev/null | wc -l | tr -d ' ')"
+check "insomnia: every menu and card PNG is there"     92 "$(ls "$in_out"/insomnia*.png 2>/dev/null | wc -l | tr -d ' ')"
 check "insomnia: every PNG has the kit's one width"    "720 " "$(for f in "$in_out"/insomnia*.png; do sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/ {print $2}'; done | sort -u | tr '\n' ' ')"
 check "insomnia: the status label names the expert"    yes "$(grep -q '^ok    Insomnia: the status label names the expert' "$in_out/checks.txt" && echo yes || echo no)"
 # ===== end of Insomnia =====

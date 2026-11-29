@@ -263,6 +263,26 @@ int main(int argc, const char *argv[]) {
         wk.working = NO;
         out[@"in.working"] = @((BOOL)([in inputDigestFrom:[f facts]] != i0));
         in.inputFrom = nil;
+        // A serving host that stays put moves Insomnia's digest not, from one sample to the next; its exit does.
+        NSString *rowsDir = [@(argv[1]) stringByAppendingPathComponent:@"remote-rows"];
+        [fm createDirectoryAtPath:rowsDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *srvName = sleeper.lastPathComponent.length > 16 ? [sleeper.lastPathComponent substringToIndex:16] : sleeper.lastPathComponent;
+        [[NSJSONSerialization dataWithJSONObject:@{@"id": @"dg-host", @"name": @"DG Host", @"kind": @"relay", @"server": @{@"names": @[srvName]},
+                                                   @"available": @[@{@"when": @"running"}], @"attached": @[@{@"children": @[srvName]}]} options:0 error:nil]
+            writeToFile:[rowsDir stringByAppendingPathComponent:@"dg-host.json"] atomically:YES];
+        MMRemoteHosts *rh = [[MMRemoteHosts alloc] initWithRowDirectories:@[rowsDir]];
+        pid_t host = Spawn(sleeper, dir);
+        usleep(200000);
+        MMSample *hs1 = MMSenses.shared.sampleNow;
+        NSArray *hosts1 = [rh hostsIn:hs1 disabled:@{}];
+        uint64_t h0 = [in inputDigestFrom:[[f facts] withRemoteHosts:hosts1]];
+        usleep(300000);
+        MMSample *hs2 = MMSenses.shared.sampleNow;
+        out[@"in.hostFound"] = @((BOOL)(hosts1.count == 1 && [hosts1.firstObject available]));
+        out[@"in.hostSame"] = @((BOOL)([in inputDigestFrom:[[f facts] withRemoteHosts:[rh hostsIn:hs2 disabled:@{}]]] == h0));
+        out[@"in.hostMoves"] = @((BOOL)(h0 != [in inputDigestFrom:[f facts]]));
+        Stop(host);
+        out[@"in.hostGone"] = @((BOOL)([in inputDigestFrom:[[f facts] withRemoteHosts:[rh hostsIn:MMSenses.shared.sampleNow disabled:@{}]]] != h0));
 
         // Through the graph: a new sample in which only a process outside the checkout came builds nothing, and the
         // last snapshot stands, issue #52.

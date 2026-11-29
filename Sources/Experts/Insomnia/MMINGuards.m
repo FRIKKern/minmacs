@@ -18,6 +18,7 @@ static NSInteger Int(NSString *key, NSInteger dflt) {
     MMINPrefs *d = [MMINPrefs defaults], *p = [MMINPrefs new];
     p.manual = Bool(@"insomnia.awake", d.manual);
     p.agents = Bool(@"insomnia.agents", d.agents);
+    p.server = Bool(@"insomnia.server", d.server);
     p.lid = Bool(@"insomnia.lid", d.lid);
     p.screenOff = Bool(@"insomnia.lid.screenOff", d.screenOff);
     p.thermalGuard = Bool(@"insomnia.lid.thermalGuard", d.thermalGuard);
@@ -102,6 +103,7 @@ MMINInput *MMINInputFrom(MMFacts *facts) {
         [pids addObject:@(s.pid)];
     }
     in.workers = workers;
+    in.hosts = facts.remoteHosts;
     uid_t me = getuid();
     for (MMProc *p in facts.sample.procs.objectEnumerator)
         if (p.uid == me && [p.name isEqualToString:@"Insomnia"]) { in.otherApp = YES; break; }
@@ -176,13 +178,69 @@ MMINState *MMINDecide(MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINCl
     for (MMINHolder *h in holders) h.held = agentHolds;
     st.holders = holders;
     st.watched = watched;
-    st.holding = prefs.manual || agentHolds;
-    st.releaseIn = agentHolds && !anyWorking ? releaseIn : 0;
+    // Server Mode: always awake, and the lid can close, until one of its guards breaks it. It resumes on its own.
+    MMINDecideServer(st, input, power, prefs, clocks, now);
+    st.holding = prefs.manual || agentHolds || st.serverLive;
+    st.releaseIn = agentHolds && !anyWorking && !st.serverLive && !prefs.manual ? releaseIn : 0;
     st.pauseReason = MMINPauseReason(power, prefs, clocks, now);
-    st.lidWanted = st.holding && prefs.lid && st.laptop && !st.pauseReason && !st.otherApp;
+    // Lid mode's override follows its own guards. Server Mode's follows Server Mode's, which already paused it.
+    st.lidWanted = ((st.holding && prefs.lid && !st.pauseReason) || st.serverLid) && st.laptop && !st.otherApp;
     st.lidLive = power.lidOverride;
     if (st.otherApp) st.lidProblem = @"Insomnia.app sets it";
     return st;
+}
+
+#pragma mark - Server Mode
+
+/// "15 min", "2 h", "90 min": a guard's number, as the owner says it.
+static NSString *GuardMinutes(NSInteger m) { return m % 60 == 0 ? [NSString stringWithFormat:@"%ld h", (long)(m / 60)] : [NSString stringWithFormat:@"%ld min", (long)m]; }
+
+NSString *MMINServerPause(MMPower *p, MMINPrefs *prefs, MMINClocks *c, NSDate *now) {
+    if (!p) return nil;
+    // A server that is offline serves nobody, on any power.
+    NSTimeInterval offline = c.offlineAt ? [now timeIntervalSinceDate:c.offlineAt] : 0;
+    if (prefs.offlineMinutes > 0 && offline > prefs.offlineMinutes * 60)
+        return [@"offline for " stringByAppendingString:GuardMinutes(prefs.offlineMinutes)];
+    if (!p.onAC && p.lidClosed && p.batteryPercent >= 0 && p.batteryPercent <= prefs.minBattery)
+        return [NSString stringWithFormat:@"battery at %ld%% or less with the lid closed", (long)prefs.minBattery];
+    // Hot with the lid closed, on any power: the bag guard's hold, or serious heat now.
+    if (prefs.thermalGuard && p.lidClosed && (c.thermalHold || p.thermal >= NSProcessInfoThermalStateSerious)) return @"hot with the lid closed";
+    NSTimeInterval unplugged = !p.onAC && c.unpluggedAt ? [now timeIntervalSinceDate:c.unpluggedAt] : 0;
+    if (prefs.graceMinutes > 0 && unplugged > prefs.graceMinutes * 60)
+        return [@"unplugged for " stringByAppendingString:GuardMinutes(prefs.graceMinutes)];
+    return nil;
+}
+
+void MMINDecideServer(MMINState *st, MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINClocks *clocks, NSDate *now) {
+    NSMutableArray<MMINServer *> *servers = [NSMutableArray new];
+    for (MMRemoteHost *h in input.hosts) {
+        MMINServer *v = [MMINServer new];
+        v.hostID = h.hostID; v.name = h.name; v.how = h.how; v.sessionWhat = h.sessionWhat;
+        v.findingID = [@"insomnia:serving:" stringByAppendingString:h.hostID ?: @""];
+        v.pid = h.key.pid; v.keyString = h.key.pid > 1 ? MMProcKeyString(h.key) : nil;
+        v.available = h.available; v.attached = h.attached;
+        [servers addObject:v];
+    }
+    [servers sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(MMINServer *a, MMINServer *b) {
+        if ((a.attached > 0) != (b.attached > 0)) return a.attached ? NSOrderedAscending : NSOrderedDescending;
+        if (a.available != b.available) return a.available ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    st.servers = servers;
+    st.lidRule = input.lidRule;
+    st.serverPause = prefs.server ? MMINServerPause(power, prefs, clocks, now) : nil;
+    st.serverLive = prefs.server && !st.serverPause;
+    st.serverLid = st.serverLive && input.lidRule;
+}
+
+NSDictionary *MMINServerJSON(MMINState *st) {
+    NSMutableArray *a = [NSMutableArray new];
+    for (MMINServer *v in st.servers)
+        [a addObject:@{@"id": v.hostID ?: @"", @"name": v.name ?: @"", @"findingID": v.findingID ?: @"", @"pid": @(v.pid),
+                       @"key": v.keyString ?: NSNull.null, @"available": @(v.available), @"how": v.how ?: @"",
+                       @"attached": @(v.attached), @"sessionWhat": v.sessionWhat ?: NSNull.null}];
+    return @{@"on": @(st.prefs.server), @"live": @(st.serverLive), @"pausedBy": st.serverPause ?: NSNull.null,
+             @"lid": @(st.serverLid && st.lidLive), @"lidRule": @(st.lidRule), @"nudge": MMINServerNudge(st) ?: NSNull.null, @"hosts": a};
 }
 
 static NSString *const kThermal[] = { @"nominal", @"fair", @"serious", @"critical" };
@@ -193,17 +251,22 @@ NSDictionary *MMINStateJSON(MMINState *st) {
         [holders addObject:@{@"findingID": h.findingID ?: @"", @"kind": h.kind ?: @"", @"name": h.name ?: @"", @"project": h.project ?: @"",
                              @"pid": @(h.pid), @"key": h.keyString ?: @"", @"working": @(h.working), @"idleSeconds": @(round(h.idleFor)),
                              @"held": @(h.held), @"why": h.why ?: @""}];
+    // Server Mode is a holder too, of kind server, with no quiet period, so nothing counts down for it.
+    if (st.serverLive)
+        [holders addObject:@{@"findingID": MMINServerFindingID, @"kind": @"server", @"name": @"Server Mode", @"project": @"",
+                             @"pid": @(getpid()), @"key": @"", @"working": @YES, @"idleSeconds": @0,
+                             @"held": @(!st.prefs.manual), @"why": MMINHostWords(st) ?: @"always awake"}];
     MMINPrefs *p = st.prefs;
     NSDate *at = st.at ?: NSDate.date;
     return @{@"holding": @(st.holding), @"state": MMINAccessibilityState(st), @"holders": holders, @"watched": @(st.watched),
-             @"lowBattery": @(st.lowBattery), @"releaseInSeconds": @(round(st.releaseIn)), @"asserted": @(st.asserted),
+             @"server": MMINServerJSON(st), @"lowBattery": @(st.lowBattery), @"releaseInSeconds": @(round(st.releaseIn)), @"asserted": @(st.asserted),
              @"lid": @{@"mode": @(p.lid), @"live": @(st.lidLive), @"wanted": @(st.lidWanted), @"pausedBy": st.pauseReason ?: NSNull.null,
                        @"problem": st.lidProblem ?: NSNull.null, @"otherApp": @(st.otherApp)},
              @"power": @{@"onAC": @(st.onAC), @"battery": @(st.batteryPercent), @"lidClosed": @(st.lidClosed), @"online": @(st.online),
                          @"thermal": st.thermal <= 3 ? kThermal[st.thermal] : @"unknown", @"thermalHold": @(st.clocks.thermalHold),
                          @"unpluggedSeconds": st.clocks.unpluggedAt ? @(round([at timeIntervalSinceDate:st.clocks.unpluggedAt])) : NSNull.null,
                          @"offlineSeconds": st.clocks.offlineAt ? @(round([at timeIntervalSinceDate:st.clocks.offlineAt])) : NSNull.null},
-             @"prefs": @{@"manual": @(p.manual), @"agents": @(p.agents), @"lid": @(p.lid), @"screenOff": @(p.screenOff),
+             @"prefs": @{@"manual": @(p.manual), @"agents": @(p.agents), @"server": @(p.server), @"lid": @(p.lid), @"screenOff": @(p.screenOff),
                          @"thermalGuard": @(p.thermalGuard), @"minBattery": @(p.minBattery), @"graceMinutes": @(p.graceMinutes),
                          @"offlineMinutes": @(p.offlineMinutes), @"quietMinutes": @(p.quietMinutes)}};
 }

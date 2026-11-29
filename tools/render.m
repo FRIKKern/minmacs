@@ -380,8 +380,18 @@ static MMINHolder *Holder(NSString *name, NSString *project, pid_t pid, BOOL wor
     return h;
 }
 
-/// Insomnia's own menu and cards, built by Sources/Experts/Insomnia/MMINMenu.m from a fixture state and drawn by the
-/// shell's Sources/UI/MMSpecMenu, as the app draws them. kind: working, quiet, low or sleeps.
+/// One remote host for the Server Mode subjects.
+static MMINServer *Remote(NSString *hostID, NSString *name, pid_t pid, NSString *how, NSInteger attached, NSString *what) {
+    MMINServer *v = [MMINServer new];
+    v.hostID = hostID; v.name = name; v.pid = pid; v.how = how; v.attached = attached; v.sessionWhat = what; v.available = YES;
+    v.findingID = [@"insomnia:serving:" stringByAppendingString:hostID];
+    v.keyString = pid > 1 ? [NSString stringWithFormat:@"%d:1761000000", pid] : nil;
+    return v;
+}
+
+/// Insomnia's own menu and cards, built by Sources/Experts/Insomnia/MMINMenu.m and MMINServing.m from a fixture state
+/// and drawn by the shell's Sources/UI/MMSpecMenu, as the app draws them. kind: working, quiet, low, sleeps, and for
+/// Server Mode server, attached, paused and nudge.
 static Subject *InsomniaLike(NSString *kind) {
     Subject *s = [Subject new]; s.cards = [NSMutableDictionary new]; s.cardMenus = [NSMutableDictionary new]; s.order = [NSMutableArray new];
     s.name = [kind isEqualToString:@"working"] ? @"insomnia" : [@"insomnia-" stringByAppendingString:kind];
@@ -407,6 +417,30 @@ static Subject *InsomniaLike(NSString *kind) {
         claude.held = NO;
         st.holders = @[claude];
         st.pauseReason = @"low battery";
+    } else if ([kind isEqualToString:@"server"]) {
+        // Server Mode on, on the charger with the lid rule in place: always awake, and the lid can close.
+        st.prefs.lid = NO; st.prefs.server = YES; st.watched = 0; st.lidRule = YES;
+        st.servers = @[Remote(@"rex", @"Rex Server", 81589, @"connected to its relay", 0, nil)];
+        st.serverLive = YES; st.serverLid = YES; st.holding = YES; st.lidLive = YES; st.lidWanted = YES; st.asserted = 1;
+    } else if ([kind isEqualToString:@"attached"]) {
+        // Server Mode on with three Rex sessions open and Remote Login on, on battery, the lid closed.
+        st.prefs.lid = NO; st.prefs.server = YES; st.watched = 0; st.onAC = NO; st.batteryPercent = 64; st.lidClosed = YES; st.lidRule = YES;
+        st.clocks.unpluggedAt = [NSDate dateWithTimeIntervalSinceNow:-25 * 60];
+        st.servers = @[Remote(@"rex", @"Rex Server", 81589, @"connected to its relay", 3, @"zsh"),
+                       Remote(@"remote-login", @"Remote Login", 0, @"Remote Login is on", 0, nil)];
+        st.serverLive = YES; st.serverLid = YES; st.holding = YES; st.lidLive = YES; st.lidWanted = YES; st.asserted = 1;
+    } else if ([kind isEqualToString:@"paused"]) {
+        // Offline past the guard: Server Mode breaks, and resumes on its own once the network is back.
+        st.prefs.lid = NO; st.prefs.server = YES; st.watched = 0; st.online = NO; st.lidRule = YES;
+        st.clocks.offlineAt = [NSDate dateWithTimeIntervalSinceNow:-20 * 60];
+        MMINServer *rex = Remote(@"rex", @"Rex Server", 81589, @"running, not reachable now", 0, nil);
+        rex.available = NO;
+        st.servers = @[rex];
+        st.serverPause = @"offline for 15 min";
+    } else if ([kind isEqualToString:@"nudge"]) {
+        // Server Mode off while Rex Server could serve: one quiet suggestion, and the Mac sleeps as usual.
+        st.prefs.lid = NO; st.watched = 0; st.lidRule = YES;
+        st.servers = @[Remote(@"rex", @"Rex Server", 81589, @"connected to its relay", 1, @"zsh")];
     } else {
         st.prefs.lid = NO; st.watched = 1;
     }
@@ -418,6 +452,8 @@ static Subject *InsomniaLike(NSString *kind) {
     NSMenu *m = MMMenuFromSpec(spec, ^MMCardSpec *(NSString *fid) { return MMINCard(v, fid); }, nil, nil);
     NSMutableArray *fids = [NSMutableArray new];
     for (MMINHolder *h in st.holders) [fids addObject:h.findingID];
+    if (st.prefs.server) [fids addObject:MMINServerFindingID];
+    for (MMINServer *x in st.servers) [fids addObject:x.findingID];
     if (st.prefs.lid) [fids addObject:MMINLidFindingID];
     for (NSMenuItem *i in m.itemArray) {
         if (!i.submenu || i.view) continue;
@@ -893,7 +929,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     gChecks = [NSMutableArray new];
 
     NSArray<Subject *> *subjects = @[LocoHostLike(), WorkForestLike(), MinMacsLike(), NooNooLike(),
-                                     InsomniaLike(@"working"), InsomniaLike(@"quiet"), InsomniaLike(@"low"), InsomniaLike(@"sleeps")];
+                                     InsomniaLike(@"working"), InsomniaLike(@"quiet"), InsomniaLike(@"low"), InsomniaLike(@"sleeps"),
+                                     InsomniaLike(@"server"), InsomniaLike(@"attached"), InsomniaLike(@"paused"), InsomniaLike(@"nudge")];
     NSArray *experts = @[@[@"LocoHost", @"server.rack", @"2 idle servers", @"2"], @[@"WorkForest", @"tree", @"2 worktrees to remove", @""],
                          @[@"MinMacs", @"gauge.with.dots.needle.33percent", @"3 apps to quit", @""],
                          @[@"Noo-Noo", @"trash.square", @"2 finished projects, 17.7 GB to free", @""],

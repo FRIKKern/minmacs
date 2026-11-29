@@ -7,6 +7,7 @@
 #import "Core/Know/MMSessions.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMClutter.h"
+#import "Core/Know/MMRemote.h"
 
 @class MMReview, MMHistoryView;
 @protocol MMExpert;
@@ -148,6 +149,10 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
 /// entry of w's folder, its path or its realPath as text, so each name the index keeps for it reads now; none when
 /// the read gave none, which keeps. w is added when no entry has its path. Issue #125.
 - (MMFacts *)withFreshGit:(MMGitFacts *)g of:(MMWorktree *)w;
+/// The remote hosts this Mac serves through, from MMRemoteHosts on the same sample. Empty unless a source set them.
+@property (readonly) NSArray<MMRemoteHost *> *remoteHosts;
+/// These facts with the remote hosts given. The fact source adds them once per rebuild.
+- (MMFacts *)withRemoteHosts:(NSArray<MMRemoteHost *> *)hosts;
 @end
 
 /// Where the builder gets its facts. The app sets one source that reads Senses and Know.

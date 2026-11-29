@@ -117,6 +117,8 @@ check "idle: an app's memory, CPU and process count move MinMacs's digest not" F
 check "idle: while someone looks they do, an agent's too, and not once nobody does" "True True False" "$(ij '"%s %s %s" % (j["mm.numbersLooking"], j["mm.agentLooking"], j["mm.numbersClosed"])')"
 check "idle: a grown transcript is parsed every minute, and every 15 seconds while someone looks" "60 15" "$(ij 'j["parseEvery"]')"
 check "idle: Insomnia's digest moves when a worker stops working" True "$(ij 'j["in.working"]')"
+check "idle: a serving host is found, holds Insomnia's digest from sample to sample, moves it when it comes and when it exits" "True True True True" \
+  "$(ij '"%s %s %s %s" % (j["in.hostFound"], j["in.hostSame"], j["in.hostMoves"], j["in.hostGone"])')"
 check "idle: a pass where only an unrelated process came builds nothing, and the snapshot stands" "True True" "$(ij '"%s %s" % (j["graphFirst"], j["graphUnrelated"])')"
 check "idle: closed, an app's numbers alone build nothing; open, they build and the row shows them" "1 1 1" "$(ij 'j["graphNumbers"]')"
 check "idle: a process that came in a checkout builds, and WorkForest names it" True "$(ij 'j["graphProcIn"]')"

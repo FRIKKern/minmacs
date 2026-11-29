@@ -1,0 +1,9 @@
+{
+  "id": "parsec",
+  "name": "Parsec",
+  "kind": "app",
+  "confidence": "documented",
+  "evidence": "Parsec's host process is parsecd inside Parsec.app. macOS has its own parsecd in CoreParsec.framework (Spotlight suggestions), so the row needs the path, which only our own processes show.",
+  "server": { "names": ["parsecd"], "path_contains": "/Parsec.app/" },
+  "available": [ { "when": "running", "how": "hosting" } ]
+}

@@ -210,6 +210,7 @@ static MMFacts *ColdFacts(uint64_t generation, MMSample *s, MMWorktree *fresh, M
     // The items of the last scan, the app's or a cold `clutter scan`, as the app's source hands them over. Issue #85.
     MMFacts *f = [MMFacts generation:generation sample:s power:p agents:agents ?: @[] sessions:[MMSessions.shared all] ?: @[]
                            worktrees:trees clutter:MMClutterCatalog.shared.items ?: @[] git:git];
+    if (s) f = [f withRemoteHosts:[MMRemoteHosts.shared hostsIn:s]];
     // Round 2, B4: a pass still running from before, as one WaitForGit gave up on, may write this worktree's facts
     // after the fresh read; the read's own answer is what counts. None: no facts, which keeps. Issue #125: for every
     // name of the folder.

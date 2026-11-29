@@ -1,0 +1,12 @@
+{
+  "id": "screen-sharing",
+  "name": "Screen Sharing",
+  "kind": "screen",
+  "confidence": "verified-locally",
+  "evidence": "Seen on this Mac, 2026-11-29: launchd's override file has com.apple.screensharing false while launchd itself listens on 5900. Remote Management runs ARDAgent in the person's session, listening on 3283. screensharingd starts only for a connection.",
+  "available": [
+    { "when": "launchd", "label": "com.apple.screensharing", "default": "disabled", "how": "Screen Sharing is on" },
+    { "when": "listening", "match": { "names": ["ARDAgent"] }, "how": "Remote Management is on" }
+  ],
+  "attached": [ { "processes": { "names": ["screensharingd"] } } ]
+}

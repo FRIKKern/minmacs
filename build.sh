@@ -52,6 +52,10 @@ done
 # Clutter rows are data too. test/noonoo checks each one against registry/clutter-schema.json.
 mkdir -p "$APP/Contents/Resources/registry/clutter"
 cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
+# Remote host rows: the servers that make this Mac reachable. MMRemoteRow checks each one as it loads, and test/insomnia
+# checks every row here loads.
+mkdir -p "$APP/Contents/Resources/registry/remote"
+cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
 codesign --force --sign - "$APP" 2>/dev/null
 echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/MinMacs"))"
 [ "$INSTALL" = 1 ] || exit 0

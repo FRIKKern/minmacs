@@ -26,10 +26,10 @@ check "tools/render.sh builds and renders" 0 "$ui_r"
 check "the render build has no warnings" 0 "$(grep -c "warning:" "$MINMACS_HOME/ui/render-bin/clang.log" 2>/dev/null)"
 
 # Three subjects with one menu and four cards each, WorkForest with a fifth card, Noo-Noo with one menu and five cards,
-# plus the status icons, in four appearances: 92. Insomnia's four subjects add four menus and seven cards: 44.
+# plus the status icons, in four appearances: 92. Insomnia's eight subjects, four of them Server Mode's, add eight menus and fifteen cards: 92.
 # WorkForest's docs card, which shows Wrap Up, issue #27: 4. The two menus a cross-link opens, LocoHost's and
 # WorkForest's with the linked card first, add 8.
-ui_want=148
+ui_want=196
 check "every PNG is there" "$ui_want" "$(ls "$ui_out"/*.png 2>/dev/null | wc -l | tr -d ' ')"
 for ui_name in locohost-menu locohost-card-checkout locohost-card-orbit locohost-card-docs locohost-card-postgres \
                workforest-menu workforest-card-promo workforest-card-search workforest-card-hooks workforest-card-limits \

@@ -182,6 +182,7 @@ gate_sections() {
     /^Sources\/Core\/Act\// { s["act"] }
     /^Sources\/Core\/Know\/MMRegistry|^registry\// { s["know"]; s["minmacs"] }
     /^Sources\/Core\/Know\// { s["know"] }
+    /^Sources\/Core\/Know\/MMRemote|^registry\/remote|^Sources\/Core\/Act\/MMLid/ { s["insomnia"] }
     /^Sources\/Core\/Senses\// { s["senses"] }
     /MMPerm|^tools\/render-window-perms/ { s["perms"] }
     /^Sources\/Core\/Graph\// { s["graph"]; s["history"] }

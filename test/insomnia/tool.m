@@ -14,6 +14,10 @@
 //   clock +<minutes>           moves the expert's clock
 //   worker <id> start|working|idle|exit
 //   proc <id> start|exit       a plain process that is no agent, for holds a script asks for
+//   host <id> start|attach|detach|exit   the fixture remote host's server, $IN_SERVER, read through the fixture rows
+//                              in $IN_ROWS. attach forks a session child, detach ends the newest
+//   url <link>                 -[MMInsomniaExpert openURL:], as minmacs://insomnia/<command> arrives
+//   service on|off             launchd's override for the fixture row's label, $IN_LABEL
 //   hold <id> <reason> | unhold <id>
 //   mark                       remembers the display and write counts for display-new and writes-new
 //   waitgraph                  waits up to 3 seconds for the graph to carry a hold
@@ -32,6 +36,7 @@
 #include <signal.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
+#include <libproc.h>
 
 extern char **environ;
 
@@ -62,6 +67,8 @@ static NSUInteger Writes(void) {
 #pragma mark Fakes
 
 static NSMutableDictionary *gPower;
+static MMRemoteHosts *gRemote;
+static NSMutableDictionary<NSString *, NSNumber *> *gDisabled;
 static BOOL gOther;
 static NSDate *gBase;
 static NSTimeInterval gOffset;
@@ -82,7 +89,11 @@ static NSTimeInterval gOffset;
 @implementation TSource
 - (MMFacts *)factsFor:(uint64_t)generation {
     MMSample *s = [MMSenses.shared sampleNow];
-    return [MMFacts generation:generation sample:s power:MMSenses.shared.power agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+    MMFacts *f = [MMFacts generation:generation sample:s power:MMSenses.shared.power agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+    // Only the fixture rows, so a real Rex Server or Screen Sharing on this Mac never reaches the checks.
+    NSDictionary *off;
+    @synchronized (gDisabled) { off = [gDisabled copy]; }
+    return gRemote ? [f withRemoteHosts:[gRemote hostsIn:s disabled:off]] : f;
 }
 - (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
 @end
@@ -97,7 +108,7 @@ static NSTimeInterval gOffset;
 @implementation TWorker
 @end
 
-static NSMutableDictionary<NSString *, TWorker *> *gWorkers, *gProcs;
+static NSMutableDictionary<NSString *, TWorker *> *gWorkers, *gProcs, *gHosts;
 static NSMutableDictionary<NSString *, NSString *> *gHolds;
 
 static uint64_t StartOf(pid_t pid) {
@@ -108,7 +119,7 @@ static uint64_t StartOf(pid_t pid) {
 }
 
 static TWorker *Spawn(NSString *id) {
-    NSString *sleeper = Env(@"IN_SLEEPER");
+    NSString *sleeper = [id hasPrefix:@"host:"] ? Env(@"IN_SERVER") : Env(@"IN_SLEEPER");
     char *argv[] = { (char *)sleeper.fileSystemRepresentation, "600", NULL };
     pid_t pid = 0;
     // The tool runs on a dispatch thread, which blocks signals. The child starts with none blocked, so SIGTERM ends it.
@@ -180,7 +191,9 @@ static int RunScript(NSString *path) {
     MMUsePowerSource([TPower new]);
     TSource *src = [TSource new];
     MMGraph.shared.source = src;
-    gWorkers = [NSMutableDictionary new]; gProcs = [NSMutableDictionary new]; gHolds = [NSMutableDictionary new];
+    gWorkers = [NSMutableDictionary new]; gProcs = [NSMutableDictionary new]; gHolds = [NSMutableDictionary new]; gHosts = [NSMutableDictionary new];
+    gDisabled = [NSMutableDictionary new];
+    if (Env(@"IN_ROWS").length) gRemote = [[MMRemoteHosts alloc] initWithRowDirectories:@[Env(@"IN_ROWS")]];
     NSUInteger markDisplay = 0, markWrites = 0;
     gBase = NSDate.date;
     e.clock = ^NSDate *{ return [gBase dateByAddingTimeInterval:gOffset]; };
@@ -195,7 +208,7 @@ static int RunScript(NSString *path) {
             w.stableKey = [@"fixture:" stringByAppendingString:id];
             [ws addObject:w];
         }
-        in.workers = ws; in.otherApp = gOther;
+        in.workers = ws; in.otherApp = gOther; in.hosts = facts.remoteHosts;
         return in;
     };
     MMINState *st = nil;
@@ -258,6 +271,36 @@ static int RunScript(NSString *path) {
                 gProcs[w[1]] = t;
                 printf("pid\t%d\n", t.key.pid);
             } else { Stop(gProcs[w[1]]); [gProcs removeObjectForKey:w[1]]; }
+        } else if ([cmd isEqualToString:@"host"] && w.count == 3) {
+            TWorker *t = gHosts[w[1]];
+            if ([w[2] isEqualToString:@"start"]) {
+                t = Spawn([@"host:" stringByAppendingString:w[1]]);
+                if (!t) { fprintf(stderr, "tool: could not start a host\n"); return 2; }
+                gHosts[w[1]] = t;
+                // Its handlers are in place once it wrote its pid beside itself: a signal before that would end it.
+                NSString *ready = [Env(@"IN_SERVER") stringByAppendingString:@".ready"];
+                for (int i = 0; i < 200; i++) {
+                    NSString *said = [NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:nil];
+                    if (said.intValue == t.key.pid) break;
+                    usleep(50000);
+                }
+                printf("pid\t%d\n", t.key.pid);
+            } else if ([w[2] isEqualToString:@"exit"]) { Stop(t); [gHosts removeObjectForKey:w[1]]; }
+            else if (t && t.key.pid > 1) {
+                // A session comes or goes; the fork or the reap takes a moment.
+                int before = proc_listchildpids(t.key.pid, NULL, 0);
+                kill(t.key.pid, [w[2] isEqualToString:@"attach"] ? SIGUSR1 : SIGUSR2);
+                for (int i = 0; i < 60 && proc_listchildpids(t.key.pid, NULL, 0) == before; i++) usleep(50000);
+                usleep(200000);
+            }
+        } else if ([cmd isEqualToString:@"url"] && w.count == 2) {
+            // A link as the router hands it over; the change runs on the act queue, so this waits for its record.
+            NSUInteger before = [MMUndo.shared recent:@"insomnia" limit:500].count;
+            lastSet = [e openURL:[NSURL URLWithString:w[1]]] ? @"ok" : @"refused";
+            for (int i = 0; i < 60 && [MMUndo.shared recent:@"insomnia" limit:500].count == before; i++) usleep(50000);
+            usleep(100000);
+        } else if ([cmd isEqualToString:@"service"] && w.count == 2) {
+            @synchronized (gDisabled) { gDisabled[Env(@"IN_LABEL") ?: @"none"] = @(![w[1] isEqualToString:@"on"]); }
         } else if ([cmd isEqualToString:@"mark"]) {
             markDisplay = LogCount(@"/usr/bin/pmset displaysleepnow");
             markWrites = Writes();
@@ -310,6 +353,20 @@ static int RunScript(NSString *path) {
             else if ([field isEqualToString:@"set"]) got = [lastSet isEqualToString:@"ok"] ? @"ok" : @"refused";
             else if ([field isEqualToString:@"cli-status"]) got = cliStatus;
             else if ([field isEqualToString:@"cli-says"]) got = [cliOut containsString:[want stringByReplacingOccurrencesOfString:@"_" withString:@" "]] ? want : cliOut;
+            else if ([field isEqualToString:@"server"]) got = st.serverLive ? @"live" : st.serverPause ? @"paused" : @"off";
+            else if ([field isEqualToString:@"serverpause"]) got = st.serverPause ? [st.serverPause componentsSeparatedByString:@" "].firstObject : @"none";
+            else if ([field isEqualToString:@"serverlid"]) got = st.serverLid ? @"yes" : @"no";
+            else if ([field isEqualToString:@"serverhold"]) got = [MMAwake.held.allValues containsObject:@"Server Mode"] ? @"yes" : @"no";
+            else if ([field isEqualToString:@"nudge"]) got = MMINServerNudge(st) ? @"yes" : @"no";
+            else if ([field isEqualToString:@"servers"]) got = @(st.servers.count).stringValue;
+            else if ([field hasPrefix:@"available:"] || [field hasPrefix:@"attached:"]) {
+                NSArray *parts = [field componentsSeparatedByString:@":"];
+                MMINServer *v = nil;
+                for (MMINServer *x in st.servers) if ([x.hostID isEqualToString:parts[1]]) v = x;
+                if (!v) got = @"absent";
+                else if ([parts[0] isEqualToString:@"available"]) got = v.available ? @"yes" : @"no";
+                else got = @(v.attached).stringValue;
+            }
             else if ([field isEqualToString:@"lowbattery"]) got = st.lowBattery ? @"yes" : @"no";
             else if ([field isEqualToString:@"keep"]) got = [keepSays stringByReplacingOccurrencesOfString:@" " withString:@"_"];
             else if ([field isEqualToString:@"undo"] || [field isEqualToString:@"undo-matches"]) {
@@ -328,6 +385,12 @@ static int RunScript(NSString *path) {
             } else if ([field isEqualToString:@"undo-pane"]) {
                 MMUndoRecord *r = [MMUndo.shared recent:@"insomnia" limit:1].firstObject;
                 got = [NSString stringWithFormat:@"%@_%@_%@", r.kind, r.by, r.payload[@"to"]];
+            } else if ([field isEqualToString:@"undo-server"]) {
+                // Records of the Server Mode switch: done, through MMRunAction, naming the pref.
+                NSUInteger n = 0;
+                for (MMUndoRecord *r in [MMUndo.shared recent:@"insomnia" limit:500])
+                    n += [r.kind isEqualToString:@"setting"] && r.state == MMUndoDone && [r.payload[@"key"] isEqualToString:@"insomnia.server"];
+                got = @(n).stringValue;
             } else if ([field isEqualToString:@"undo-hold"]) {
                 // Records of the hold verb: done, by the CLI, naming the pid, and never restorable.
                 NSUInteger n = 0;
@@ -336,7 +399,7 @@ static int RunScript(NSString *path) {
                 got = @(n).stringValue;
             } else if ([field hasPrefix:@"holdfor:"]) {
                 NSString *id = [field substringFromIndex:8];
-                TWorker *t = gWorkers[id] ?: gProcs[id];
+                TWorker *t = gWorkers[id] ?: gProcs[id] ?: gHosts[id];
                 got = t && MMAwake.held[MMProcKeyString(t.key)] ? @"yes" : @"no";
             } else if ([field hasPrefix:@"pref:"]) {
                 id v = MMPref([field substringFromIndex:5]);
@@ -351,6 +414,7 @@ static int RunScript(NSString *path) {
     }
     for (TWorker *t in gWorkers.allValues) Stop(t);
     for (TWorker *t in gProcs.allValues) Stop(t);
+    for (TWorker *t in gHosts.allValues) Stop(t);
     [MMAwake releaseAll];
     return 0;
 }
@@ -373,6 +437,20 @@ int main(int argc, const char *argv[]) {
             dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
             (void)off;
             printf("on main: %s\nran: %s\n", main.UTF8String ?: "", a || b ? "yes" : "no");
+            return 0;
+        }
+        // The rows in a folder: how many load, how many are refused, and why, one line each.
+        if (argc == 3 && !strcmp(argv[1], "rows")) {
+            MMRemoteHosts *h = [[MMRemoteHosts alloc] initWithRowDirectories:@[@(argv[2])]];
+            printf("%lu %lu\n", (unsigned long)h.rows.count, (unsigned long)h.rejected.count);
+            for (NSString *r in h.rejected) printf("%s\n", r.UTF8String);
+            return 0;
+        }
+        // launchd's overrides from a fixture file, as label=0|1 sorted.
+        if (argc == 3 && !strcmp(argv[1], "launchd")) {
+            NSDictionary *d = MMLaunchdDisabledFrom(@[@(argv[2])]);
+            for (NSString *k in [d.allKeys sortedArrayUsingSelector:@selector(compare:)]) printf("%s=%d ", k.UTF8String, [d[k] boolValue]);
+            printf("\n");
             return 0;
         }
         if (argc < 3 || strcmp(argv[1], "matrix") != 0) { fprintf(stderr, "usage: tool matrix <script> | online | nofake\n"); return 2; }

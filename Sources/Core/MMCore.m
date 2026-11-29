@@ -80,8 +80,9 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
         if (g) git[w.path] = g;
     }
     // The clutter items of the last scans. Scans run on their own queue, never in a rebuild.
-    return [MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
-                     worktrees:trees clutter:MMClutterCatalog.shared.items git:git];
+    // The remote hosts this Mac serves through: a set lookup per process, and launchd's override file on a change.
+    return [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
+                      worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
 }
 
 - (void)noteExit:(NSValue *)key {

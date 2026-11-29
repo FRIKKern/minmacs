@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Remote host row",
+  "description": "One server that makes this Mac reachable from another machine, as data: how to find its process, when it is available, and what an attached client session looks like. Sources/Core/Know/MMRemote.m reads it with MMRemoteRow, which refuses a row that breaks these rules. Only facts a Senses sample already holds are used: process names (p_comm, cut to 16 characters), parents and children, args and TCP sockets of our own processes, and launchd's override file.",
+  "type": "object",
+  "required": ["id", "name", "kind", "available"],
+  "$defs": {
+    "match": {
+      "type": "object",
+      "required": ["names"],
+      "properties": {
+        "names": {"type": "array", "items": {"type": "string"}, "description": "p_comm names; a longer name is cut to 16 characters"},
+        "path_contains": {"type": "string", "description": "argv[0] holds this; needs readable args, so our own processes only"},
+        "args_word": {"type": "string", "description": "one argument equals this"},
+        "args_contain": {"type": "string", "description": "the arguments joined by spaces hold this"}
+      }
+    }
+  },
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9-]+$", "description": "equals the file name"},
+    "name": {"type": "string", "description": "the name Insomnia shows: Rex Server is serving"},
+    "kind": {"enum": ["relay", "listener", "screen", "tunnel", "app"]},
+    "confidence": {"enum": ["verified-locally", "documented", "inferred"]},
+    "evidence": {"type": "string"},
+    "server": {"$ref": "#/$defs/match", "description": "the server process. Without one, the row is launchd's or a match's"},
+    "available": {
+      "type": "array", "minItems": 1, "description": "any one entry is enough",
+      "items": {
+        "type": "object", "required": ["when"],
+        "properties": {
+          "when": {"enum": ["running", "established", "listening", "launchd", "attached"]},
+          "match": {"$ref": "#/$defs/match", "description": "for running, established and listening: these processes in place of the server"},
+          "remote_ports": {"type": "array", "items": {"type": "integer"}, "description": "established: only to these remote ports"},
+          "label": {"type": "string", "description": "launchd: the job label in the system domain"},
+          "default": {"enum": ["disabled", "enabled"], "description": "launchd: the job's own Disabled key, when no override names it"},
+          "how": {"type": "string", "description": "the words for this way of being available"}
+        }
+      }
+    },
+    "attached": {
+      "type": "array", "description": "each matching process is one client session",
+      "items": {
+        "type": "object",
+        "properties": {
+          "children": {"type": "array", "items": {"type": "string"}, "description": "direct children of the server with these names"},
+          "processes": {"$ref": "#/$defs/match"},
+          "parent": {"const": "launchd", "description": "processes: only those whose parent is launchd"}
+        }
+      }
+    }
+  }
+}

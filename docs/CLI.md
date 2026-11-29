@@ -660,7 +660,7 @@ Every verb is the same as under `minmacs`.
 #### `insomnia`
 
 ```
-insomnia on|off|toggle | agents on|off | lid on|off | screen on|off | heat on|off | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]
+insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]
 ```
 
 Flags: `--json`, `--dry-run`.

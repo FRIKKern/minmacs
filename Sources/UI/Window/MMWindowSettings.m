@@ -26,7 +26,7 @@ static NSString *CardMark(NSString *card) {
 }
 
 static NSString *RowMark(NSString *ownerID) {
-    return @{@"awake": @"sun", @"agents": @"spark", @"lid": @"laptop", @"login": @"power", @"rule:servers": @"server",
+    return @{@"awake": @"sun", @"agents": @"spark", @"server": @"server", @"lid": @"laptop", @"login": @"power", @"rule:servers": @"server",
              @"rule:apps": @"memory", @"rule:worktrees": @"branch", @"rule:caches": @"layers", @"prs": @"branch", @"askclaude": @"spark", @"permissions": @"lock"}[ownerID ?: @""] ?: @"display";
 }
 
