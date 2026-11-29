@@ -138,6 +138,7 @@ case "${1:-}" in
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>no.guerrilla.minmacs</string></array>
   <key>ProgramArguments</key><array><string>/bin/sh</string><string>$me</string><string>update</string></array>
   <key>StartInterval</key><integer>${MINMACS_CANARY_EVERY:-3600}</integer>
   <key>RunAtLoad</key><true/>
