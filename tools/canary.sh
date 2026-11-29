@@ -9,6 +9,9 @@
 #   canary.sh status            what runs here, and what the newest published canary is
 #   canary.sh rollback          install the build that ran before this one
 #   canary.sh list              the builds kept here, newest first
+#   canary.sh auto on|off|status
+#                               a LaunchAgent runs update every hour (MINMACS_CANARY_EVERY seconds) and at login,
+#                               from a copy of this script it keeps fresh with each canary; log in auto.out
 # In a checkout:
 #   canary.sh                   build this checkout, gate, install here, health check (roll back on failure)
 #   canary.sh publish           the same, then upload the healthy build as the canary everyone's update gets
@@ -121,6 +124,40 @@ case "${1:-}" in
     logline "rollback	$prev	health: $h"
     say "Now running $prev ($h)"
     exit 0 ;;
+  auto)
+    LA="${MINMACS_LAUNCHAGENTS:-$HOME/Library/LaunchAgents}"; LABEL=no.guerrilla.minmacs.canary-update
+    PL="$LA/$LABEL.plist"; me="$HOME_DIR/canary.sh"; dom="gui/$(id -u)"
+    lc() { [ "${MINMACS_NO_LAUNCHCTL:-0}" = 1 ] || launchctl "$@" >/dev/null 2>&1 || true; }
+    case "${2:-status}" in
+      on)
+        if [ -f "$0" ]; then [ "$0" -ef "$me" ] || cp "$0" "$me"   # run through curl | sh, $0 is no file
+        else download canary.sh "$me.new" && sh -n "$me.new" && mv "$me.new" "$me" || die "could not fetch canary.sh"; fi
+        chmod 755 "$me"; mkdir -p "$LA"
+        cat >"$PL" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>$me</string><string>update</string></array>
+  <key>StartInterval</key><integer>${MINMACS_CANARY_EVERY:-3600}</integer>
+  <key>RunAtLoad</key><true/>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>StandardOutPath</key><string>$HOME_DIR/auto.out</string>
+  <key>StandardErrorPath</key><string>$HOME_DIR/auto.out</string>
+</dict></plist>
+PLIST
+        lc bootout "$dom/$LABEL"; lc bootstrap "$dom" "$PL"
+        logline "auto on, every ${MINMACS_CANARY_EVERY:-3600} s"
+        say "Auto-update is on: every ${MINMACS_CANARY_EVERY:-3600} s and at login, log in $HOME_DIR/auto.out" ;;
+      off)
+        lc bootout "$dom/$LABEL"; rm -f "$PL"; logline "auto off"; say "Auto-update is off" ;;
+      status)
+        if [ -f "$PL" ]; then echo "Auto-update: on ($PL)"; else echo "Auto-update: off"; fi ;;
+      *) die "auto takes on, off or status" ;;
+    esac
+    exit 0 ;;
   update)
     t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
     say "Looking for the newest canary of $REPO"
@@ -134,6 +171,8 @@ case "${1:-}" in
     ditto -x -k "$t/MinMacs-canary.zip" "$out" && cp "$t/install.sh" "$out/install.sh"
     [ "$(plist "$out/MinMacs.app" CFBundleVersion)" = "$stamp" ] || die "the zip does not hold $stamp"
     install_checked "$out" "$stamp" "update" || exit 1
+    # The hourly copy updates itself with each canary, so a fix to this script reaches every Mac.
+    [ -f "$HOME_DIR/canary.sh" ] && download canary.sh "$t/canary.sh" && sh -n "$t/canary.sh" && cp "$t/canary.sh" "$HOME_DIR/canary.sh"
     exit 0 ;;
 esac
 
@@ -198,6 +237,7 @@ gate_sections() {
     /^Sources\/Experts\/NooNoo\// { s["noonoo"] }
     /^Sources\/Experts\/Insomnia\// { s["insomnia"] }
     /^install.sh|^uninstall.sh|^release.sh/ { s["release"] }
+    /^tools\/canary.sh|^tools\/provision.sh/ { s["provision"] }
     /^test\/[a-z]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); s[k] }
     END { for (k in s) printf "%s ", k; if (render) printf "+render" }'
 }
