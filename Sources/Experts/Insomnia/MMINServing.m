@@ -44,7 +44,7 @@ static NSString *Lid(MMINState *st, BOOL lng) {
     if (st.otherApp) return lng ? @"is left to Insomnia.app" : @"left to Insomnia.app";
     if (!st.lidRule) return lng ? @"sleeps the Mac until the lid rule is set up once: minmacs insomnia server on, with a person present" : @"needs a one-time setup";
     if (st.serverPause) return lng ? @"sleeps the Mac while Server Mode is paused" : @"sleeps while paused";
-    if (st.lidLive) return lng ? @"can close, and the Mac stays awake" : @"can close";
+    if (st.lidLive) return lng ? @"can close without the Mac sleeping" : @"can close";
     if (st.lidProblem) return lng ? [@"cannot close yet: " stringByAppendingString:st.lidProblem] : @"override off";
     return lng ? @"can close once the override is set" : @"can close";
 }
