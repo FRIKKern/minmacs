@@ -6,6 +6,8 @@
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMFactCache.h"
+#import "Core/Runtime/MMStall.h"
+#import "Core/Senses/MMVolumes.h"
 #import <sqlite3.h>
 #import <sys/sysctl.h>
 #import <time.h>
@@ -256,8 +258,25 @@ static NSString *FileFingerprint(NSString *path, NSDate **mtime) {
     return [NSString stringWithFormat:@"%.0f:%llu", m, size];
 }
 
+/// The read under way, so a stuck one names where it sits. Touched only on the read queue.
+static MMStall *gReadStall;
+#ifdef MM_TESTS
+static void (^gOpenHook)(NSString *);
+void MMSessionsUseOpenHook(void (^hook)(NSString *path)) { gOpenHook = [hook copy]; }
+#endif
+
+/// Called before each folder or file a read opens: the stall's path, and under MM_TESTS the check's hook.
+static void Opening(NSString *path) {
+    gReadStall.path = path;
+#ifdef MM_TESTS
+    void (^hook)(NSString *) = gOpenHook;
+    if (hook) hook(path);
+#endif
+}
+
 /// The names in one folder, with readdir. Hidden names are left out, as contentsOfDirectoryAtPath leaves none.
 static NSArray<NSString *> *Names(NSString *dir) {
+    Opening(dir);
     DIR *d = opendir(dir.fileSystemRepresentation);
     if (!d) return @[];
     NSMutableArray *out = [NSMutableArray new];
@@ -497,11 +516,11 @@ static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to tra
     NSDictionary<NSNumber *, NSNumber *> *_liveStarts;   // under @synchronized (self): live status file pid to start
     NSUInteger _reads, _skips;
     // Issue #52. Each transcript's last parse, path to [inode, size, when, facts], and whether this read parses every
-    // changed file anyway. Under _readLock.
+    // changed file anyway. Touched only on the read queue.
     NSMutableDictionary<NSString *, NSArray *> *_parsed;
     BOOL _parseAll;
     // Issue #52. What each session folder held when it was last listed, so a change lists only its own folder.
-    // Keys are Plain paths. Touched only inside a read, which runs on one queue at a time under _readLock.
+    // Keys are Plain paths. Touched only inside a read, on the read queue.
     NSMutableSet<NSString *> *_dirtyDirs;                // under @synchronized (self): folders FSEvents named
     BOOL _allDirty;                                      // under @synchronized (self)
     NSMutableDictionary<NSString *, NSArray<NSString *> *> *_subdirs;      // a root to its folder names
@@ -511,7 +530,13 @@ static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to tra
     NSArray<NSString *> *_statusNames;
     NSMutableDictionary<NSString *, NSArray *> *_statusRead;               // a path to [inode, size, ctime ns, json]
     NSDate *_fullAt;
-    NSLock *_readLock;
+    // The read runs on its own queue, and a caller waits for it at most MMSessionsReadWait. A read that sits in an
+    // open() macOS holds for a prompt then holds up only itself: the graph builds with the last index, and the
+    // socket's verbs read that build. Under @synchronized (self).
+    dispatch_queue_t _readQ;
+    dispatch_group_t _flight;            // the read under way, nil when none
+    NSDate *_flightAt;
+    BOOL _flightAll, _gaveUp;
 }
 
 /// The .jsonl files in dir's folders written after since. A folder FSEvents did not name keeps its last listing,
@@ -525,6 +550,9 @@ static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to tra
     for (NSString *sub in subs) {
         NSString *d = [dir stringByAppendingPathComponent:sub];
         NSString *key = [root stringByAppendingPathComponent:sub];
+        // A project folder that links to a removable or network volume, or into Documents, is left alone without
+        // Full Disk Access: its open() would wait for a prompt nobody answers, D3. Docs: PRIVACY.md.
+        if (MMBackgroundReadWhyNot(d)) { [_listing removeObjectForKey:key]; continue; }
         NSArray<NSArray *> *files = _listing[key];
         if (all || !files || [dirty containsObject:key]) {
             NSMutableArray *list = [NSMutableArray new];
@@ -696,7 +724,7 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
         _facts.saveEvery = 60;
         _dirtyDirs = [NSMutableSet new]; _allDirty = YES;
         _subdirs = [NSMutableDictionary new]; _listing = [NSMutableDictionary new];
-        _readLock = [NSLock new];
+        _readQ = MMQueue(@"core", @"sessions.read", QOS_CLASS_UTILITY);
     }
     return self;
 }
@@ -724,7 +752,7 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
         (uint64_t)st.st_size >= [last[1] unsignedLongLongValue] &&
         now - [last[2] doubleValue] < MMSessionsGrownParseEvery()) return last[3];
     // "a2": the facts gained what a session did in its last hour, so a value kept by an older MinMacs is read again.
-    NSDictionary *facts = [_facts valueFor:path fingerprint:[fp stringByAppendingString:@":a2"] orCompute:^NSDictionary *{ return reader(path); } wait:YES];
+    NSDictionary *facts = [_facts valueFor:path fingerprint:[fp stringByAppendingString:@":a2"] orCompute:^NSDictionary *{ Opening(path); return reader(path); } wait:YES];
     if (!_parsed) _parsed = [NSMutableDictionary new];
     if (known && facts) _parsed[path] = @[@((uint64_t)st.st_ino), @((uint64_t)st.st_size), @(now), facts];
     else [_parsed removeObjectForKey:path];
@@ -752,10 +780,49 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
 
 - (void)refreshAll { [self read:YES]; }
 
+NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
+
 /// One read. all lists every folder again. Otherwise, while the watch runs, only the folders FSEvents named are.
+/// The read runs on the read queue, and this waits for it at most MMSessionsReadWait from its start. A read already
+/// under way is joined, never queued behind, so a stuck one never piles up more. When the wait ends first, the index
+/// stays as the last read left it, and the late read posts MMSessionsDidChangeNotification once it ends.
 - (void)read:(BOOL)wantAll {
-    [_readLock lock];
-    @try { [self readLocked:wantAll]; } @finally { [_readLock unlock]; }
+    dispatch_group_t g;
+    NSDate *began;
+    BOOL start = NO, flightAll;
+    NSTimeInterval wait;
+    @synchronized (self) {
+        wait = MMSessionsReadWait(_wantWatch);
+        if (_flight) { g = _flight; began = _flightAt; flightAll = _flightAll; }
+        else {
+            g = _flight = dispatch_group_create(); began = _flightAt = NSDate.date; flightAll = _flightAll = wantAll;
+            dispatch_group_enter(g);
+            start = YES;
+        }
+    }
+    if (start) dispatch_async(_readQ, ^{ [self readOnQueue:wantAll group:g]; });
+    NSTimeInterval left = wait + began.timeIntervalSinceNow;
+    if (left <= 0 || dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC))) != 0) {
+        @synchronized (self) { if (_flight == g) _gaveUp = YES; }
+        return;
+    }
+    // The read joined listed only what changed: fresh facts want every folder.
+    if (wantAll && !flightAll) [self read:YES];
+}
+
+- (void)readOnQueue:(BOOL)wantAll group:(dispatch_group_t)g {
+    MMStall *stall = [MMStall enter:@"The agent session read"];
+    gReadStall = stall;
+    @try { [self readLocked:wantAll]; }
+    @finally {
+        gReadStall = nil;
+        [stall leave];
+        BOOL late;
+        @synchronized (self) { _flight = nil; late = _gaveUp; _gaveUp = NO; }
+        dispatch_group_leave(g);
+        if (late) [NSNotificationCenter.defaultCenter postNotificationName:MMSessionsDidChangeNotification object:self
+                                                                   userInfo:@{MMSessionsTranscriptsOnlyKey: @NO}];
+    }
 }
 
 - (void)readLocked:(BOOL)wantAll {
@@ -779,7 +846,10 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
 
     // P19. Claude Code transcripts: <config>/projects/<folder>/<session>.jsonl.
     NSString *claude = ClaudeDir();
-    for (NSString *f in [self jsonlIn:[claude stringByAppendingPathComponent:@"projects"] since:since all:everything dirty:dirty]) {
+    NSString *projects = [claude stringByAppendingPathComponent:@"projects"];
+    // D3: a session folder on a removable or network volume, or in Documents, is left alone without Full Disk Access.
+    NSArray<NSString *> *listed = MMBackgroundReadWhyNot(projects) ? @[] : [self jsonlIn:projects since:since all:everything dirty:dirty];
+    for (NSString *f in listed) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return ClaudeTranscriptFacts(p); } mtime:&m];
         if (!facts[@"id"]) continue;
@@ -801,7 +871,8 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
     NSString *sdir = [claude stringByAppendingPathComponent:@"sessions"];
     // Listed again when FSEvents named the folder, and at every read while it is empty or missing, so a folder made
     // since, which FSEvents names by the folder above it, is listed at once.
-    if (everything || !_statusNames.count || [dirty containsObject:Plain(sdir.stringByStandardizingPath)]) _statusNames = Names(sdir);
+    if (MMBackgroundReadWhyNot(sdir)) _statusNames = @[];
+    else if (everything || !_statusNames.count || [dirty containsObject:Plain(sdir.stringByStandardizingPath)]) _statusNames = Names(sdir);
     NSMutableDictionary<NSString *, NSArray *> *statusRead = [NSMutableDictionary new];
     for (NSString *name in _statusNames) {
         if (![name.pathExtension isEqualToString:@"json"]) continue;
@@ -815,6 +886,7 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
         if (was && [was[0] unsignedLongLongValue] == (uint64_t)st.st_ino && [was[1] longLongValue] == (long long)st.st_size &&
             [was[2] unsignedLongLongValue] == ctime) j = was[3];
         else {
+            Opening(path);
             NSData *d = MMReadPlain(path, kStatusFileMax, MMPlainWhole);
             id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
             j = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
@@ -848,10 +920,11 @@ NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrow
     _statusRead = statusRead;
 
     // P21. Codex threads and their newest turns.
-    for (MMSession *s in CodexSessions(NULL)) byID[s.sessionID] = s;
+    if (!MMBackgroundReadWhyNot(CodexDir())) { Opening(CodexDir()); for (MMSession *s in CodexSessions(NULL)) byID[s.sessionID] = s; }
 
     // pi: <sessions>/--<folder>--/<time>_<id>.jsonl.
-    for (NSString *f in [self jsonlIn:PiSessionsDir() since:since all:everything dirty:dirty]) {
+    NSString *pi = PiSessionsDir();
+    for (NSString *f in MMBackgroundReadWhyNot(pi) ? @[] : [self jsonlIn:pi since:since all:everything dirty:dirty]) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return PiFacts(p); } mtime:&m];
         if (!facts[@"id"]) continue;

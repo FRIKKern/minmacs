@@ -260,6 +260,14 @@ Every line goes through `MMRedact` as a review's facts do, the home folder becom
 
 Each ask is stored locally, as a row of the log's `ask` table, `{question, kind, answer, answeredBy, by}`, with `tokens` and `model` when Claude was asked, so what was asked and answered can be followed. `answeredBy` is `rules` or `claude`. The row stays in `minmacs.sqlite` on this Mac.
 
+## What MinMacs reads without asking
+
+MinMacs never makes macOS ask you anything on its own, decision D3: these Macs run with nobody at them, and a question nobody answers holds the read that caused it for good. macOS asks before an app opens a file on a removable or external drive, on a network volume, or in Desktop, Documents, Downloads, iCloud Drive or another cloud drive's folder. So the passes MinMacs runs by itself, the agent session read, the repo walk, each repo watch and git's reads, leave such a place alone unless MinMacs has Full Disk Access, which covers all of them and lets macOS answer at once. That holds for a default root such as `~/Documents/GitHub`, a root you listed, a Claude Code, Codex or pi folder, and a project folder or root that is a link to such a place.
+
+To find out, MinMacs reads the kernel's mount table and follows the path from the top with `lstat` and `readlink`, stopping at the first part on another volume or in a guarded folder: nothing inside is opened. A volume is guarded when it is not local, or when macOS says it is removable, ejectable or not internal; the boot volume and its system volumes never are. Each answer is kept a minute. `minmacs worktrees rules` names each root left alone and why. Grant Full Disk Access in the permissions panel, `minmacs permissions open`, and the next pass reads them.
+
+Should a read still sit in a call to macOS, the agent session read waits at most 2 seconds before the graph builds without it, a request on `core.sock` that waits 5 seconds for its turn is told busy, and `ping` always answers. After 30 seconds one notice names what waits and where, and `status` on `core.sock` lists it.
+
 ## Where it goes
 
 The log, `minmacs.sqlite` in the support folder, stays on this Mac. It holds each action and its undo record, each review with its verdicts and tokens, each look of Investigate, each setting that changed with who changed it, each keep with the name of what it keeps, each ask with its question and answer, and each quiet hold with the pid, its start time, the reason it was given and when it began and ended, and for the strip's 7 days the whole Mac's memory used and free disk once an hour, the last 8 days. The window's middle and `minmacs log` read it. No review or Investigate call sends it or its sentences. An ask Claude answers sends the newest 20 of its sentences, as "Ask MinMacs" above says.

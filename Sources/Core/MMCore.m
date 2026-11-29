@@ -68,8 +68,31 @@ id<MMExpert> MMExpertNamed(NSString *expertID) {
 /// Everything but the sample and power, which the caller picks. Git facts come from the index's memory with
 /// wait NO, so a rebuild never reads git's files or runs git. A worktree a change marked is brought up to date
 /// on the git queue, which asks for another rebuild when its facts moved.
+/// D3: work that sat in a call to macOS for this long gets one notice that names where, so a privacy prompt nobody
+/// answers shows in the window. The build checks, so this costs no timer.
+static const NSTimeInterval kStallNotice = 30;
+
+static NSTimeInterval StallNoticeAfter(void) {
+#ifdef MM_TESTS
+    const char *t = getenv("MINMACS_TEST_STALL_NOTICE");   // a check's few seconds, in place of 30
+    if (t && atof(t) > 0) return atof(t);
+#endif
+    return kStallNotice;
+}
+
+static void NoticeStalls(void) {
+    for (MMStall *st in MMStallsNewlyStuck(StallNoticeAfter())) {
+        NSString *where = st.path.length ? [NSString stringWithFormat:@", at %@", st.path.stringByAbbreviatingWithTildeInPath] : @"";
+        MMNotice(@"core", @"Waiting on macOS", [NSString stringWithFormat:@"%@ has waited %.0f seconds for macOS%@. macOS may be "
+                 "holding it for a privacy prompt nobody has answered. MinMacs goes on without it, and Full Disk Access in "
+                 "the permissions panel lets it through.", st.what, -st.since.timeIntervalSinceNow, where]);
+        os_log(CoreLog(), "%{public}@ is stuck%{public}@", st.what, where);
+    }
+}
+
 static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power, BOOL fresh) {
     if (!sample) return nil;
+    NoticeStalls();
     // The session index reads its folders only when FSEvents saw a change, issue #52. Fresh facts read them now.
     if (fresh) [MMSessions.shared refreshAll]; else [MMSessions.shared refresh];
     NSArray<MMAgent *> *agents = [MMRegistry.shared agentsIn:sample power:power] ?: @[];
@@ -155,15 +178,20 @@ static void ServeCoreVerbs(void) {
         MMSnapshot *s = MMGraph.shared.latest;
         NSMutableArray *experts = [NSMutableArray new];
         for (id<MMExpert> e in MMExperts()) [experts addObject:e.expertID];
+        // What sits in a call to macOS for more than 5 seconds now, such as a read a privacy prompt holds.
+        NSMutableArray *stuck = [NSMutableArray new];
+        for (MMStall *st in MMStallsStuck(5))
+            [stuck addObject:@{@"what": st.what, @"path": st.path ?: @"", @"seconds": @(round(-st.since.timeIntervalSinceNow))}];
         return @{@"ok": @YES, @"generation": @(s.generation), @"findings": @(s.findings.count),
                  @"workstreams": @(s.workstreams.count), @"workingAgents": @(s.workingAgents),
-                 @"worktrees": @(MMRepoIndex.shared.worktrees.count), @"experts": experts};
+                 @"worktrees": @(MMRepoIndex.shared.worktrees.count), @"experts": experts, @"stuck": stuck};
     });
 }
 
 #pragma mark - Start and stop
 
 static BOOL gStarted;
+static _Atomic bool gRunning;   // gStarted, for any queue
 static id gSensesToken, gGraphToken, gReposToken, gGitToken, gClutterToken, gSessionsToken;
 static dispatch_source_t gReposTimer, gReviewTimer;
 static MMCoreSocket *gSocket;
@@ -265,6 +293,7 @@ void MMCoreStart(void) {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStart(); }); return; }
     if (gStarted) return;
     gStarted = YES;
+    atomic_store(&gRunning, true);
     SetUpTables();
     gWatchedExits = [NSMutableSet new];
 
@@ -367,10 +396,13 @@ void MMCoreStart(void) {
     if (!gSocket) os_log(CoreLog(), "core.sock does not serve: %{public}@", why);
 }
 
+BOOL MMCoreRunning(void) { return atomic_load(&gRunning); }
+
 void MMCoreStop(void) {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStop(); }); return; }
     if (!gStarted) return;
     gStarted = NO;
+    atomic_store(&gRunning, false);
     // The graph first: a build that a sample or a notification started a moment ago publishes nothing after this.
     [MMGraph.shared stop];
     [gSocket stop]; gSocket = nil;

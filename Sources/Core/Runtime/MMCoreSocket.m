@@ -7,6 +7,7 @@
 #import "Core/Store/MMStore.h"
 #import <os/log.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -17,6 +18,7 @@
 
 static const size_t kMaxRequest = 4 << 20;     // a line past 4 MB is refused; a reply can carry a verb's whole output
 static const NSTimeInterval kReadLimit = 2;     // a peer that sends nothing for this long is closed
+NSTimeInterval const MMCoreSocketLineWait = 5;  // a request that waits this long for the handler's line is told busy
 
 NSString *MMCoreSocketPath(void) { return [MMSupportDir() stringByAppendingPathComponent:@"core.sock"]; }
 static NSString *LockPath(void) { return [MMSupportDir() stringByAppendingPathComponent:@"core.lock"]; }
@@ -114,6 +116,11 @@ static NSData *Line(NSDictionary *obj) {
 
 static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_queue_t socketQueue);
 
+NSDictionary *MMCoreSocketBusyReply(NSString *what) {
+    NSString *err = [NSString stringWithFormat:@"minmacs: MinMacs is busy with %@ and did not get to this one; try again in a moment.\n", what ?: @"something"];
+    return @{@"busy": @YES, @"error": err, @"status": @1, @"out": @"", @"err": err};
+}
+
 /// The instance lock this process holds while it serves, or -1. Touched under @synchronized (MMCoreSocket.class).
 static int gLockFd = -1;
 
@@ -159,7 +166,10 @@ static int gLockFd = -1;
         s->_listen = fd;
         s->_handler = [handler copy];
         s->_path = path;
-        dispatch_queue_t q = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
+        // Connections are taken on a queue of their own, never the handler's line: a handler that sits in a call
+        // macOS holds, as the session read once did for a privacy prompt, must not stop the accepts, or the backlog
+        // fills and every CLI call is refused, ping too.
+        dispatch_queue_t q = MMQueue(@"core", @"socket.accept", QOS_CLASS_UTILITY);
         s->_accept = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, q);
         __weak MMCoreSocket *weak = s;
         dispatch_source_set_event_handler(s->_accept, ^{ [weak acceptAll]; });
@@ -169,7 +179,7 @@ static int gLockFd = -1;
     }
 }
 
-/// Runs on the socket queue: takes each waiting connection and hands it on at once.
+/// Runs on the accept queue: takes each waiting connection and hands it on at once.
 /// Reading and writing happen off the socket queue, so a peer that connects and sends nothing never holds up
 /// the next one. Only the handler runs on the socket queue, one request at a time.
 - (void)acceptAll {
@@ -205,7 +215,25 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
             @catch (NSException *e) { reply = @{@"error": e.reason ?: e.name}; }
         };
         // ping skips the line, so a long verb in the app never makes the CLI think no app runs.
-        if ([req[@"verb"] isEqual:@"ping"]) run(); else dispatch_sync(socketQueue, run);
+        if ([req[@"verb"] isEqual:@"ping"]) run();
+        else {
+            // The line waits at most MMCoreSocketLineWait for its turn. A request that has not started by then is told
+            // busy and never runs later, so a change it asks for cannot happen after the CLI gave up on it. One that
+            // started runs to its end: a verb's own wait, such as a review, has its own limit.
+            __block _Atomic int state = 0;   // 0 waiting, 1 started, 2 given up
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            dispatch_async(socketQueue, ^{
+                int waiting = 0;
+                if (!atomic_compare_exchange_strong(&state, &waiting, 1)) return;
+                run();
+                dispatch_semaphore_signal(done);
+            });
+            if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MMCoreSocketLineWait * NSEC_PER_SEC))) != 0) {
+                int waiting = 0;
+                if (atomic_compare_exchange_strong(&state, &waiting, 2)) reply = MMCoreSocketBusyReply(@"another request");
+                else dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+            }
+        }
         if (![reply isKindOfClass:NSDictionary.class]) reply = @{@"error": @"no reply"};
     }
     WriteAll(c, Line(reply), [NSDate dateWithTimeIntervalSinceNow:kReadLimit]);

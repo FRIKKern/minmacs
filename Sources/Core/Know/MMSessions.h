@@ -36,13 +36,27 @@
 /// looks, MMSomeoneLooks, decision D11. Its last write comes from its modification time at every read.
 NSTimeInterval MMSessionsGrownParseEvery(void);
 
+/// How long a refresh waits for its read: 2 seconds once startWatching ran, as in the app, 20 in the CLI.
+NSTimeInterval MMSessionsReadWait(BOOL watching);
+#ifdef MM_TESTS
+/// Compiled only with -DMM_TESTS. hook runs on the read queue before each folder or file a read opens, so a check
+/// can hold one there as macOS holds an open() for a prompt. nil removes it.
+void MMSessionsUseOpenHook(void (^)(NSString *path));
+#endif
+
 @interface MMSessions : NSObject
 + (instancetype)shared;
-/// The graph queue calls this; reads never block. Issue #52: once startWatching ran, it reads the folders again only
+/// The graph queue calls this. Issue #52: once startWatching ran, it reads the folders again only
 /// when FSEvents saw a change under them, when a live status file's process ended, or after a minute.
 /// Before startWatching, as in the CLI and the tools, every call reads them.
+/// The read runs on MMQueue(@"core", @"sessions.read"), and the caller waits for it at most MMSessionsReadWait: an
+/// open() that macOS holds for a privacy prompt holds up only the read, never the graph or the socket, D3. A caller
+/// that comes while a read is under way joins it. A read that ended after its callers stopped waiting posts
+/// MMSessionsDidChangeNotification, so Core builds with what it found.
+/// A folder on a removable or network volume, or in Desktop, Documents, Downloads or iCloud Drive, is read only
+/// with Full Disk Access, MMBackgroundReadWhyNot in Senses/MMVolumes.h.
 - (void)refresh;
-/// Reads every folder and database now, for fresh facts.
+/// Reads every folder and database now, for fresh facts, with the same bounded wait.
 - (void)refreshAll;
 /// One FSEvents stream over Claude Code's, Codex's and pi's folders. A change posts MMSessionsDidChangeNotification.
 /// A missing folder is watched from the nearest folder above it, but never from the home folder or above.

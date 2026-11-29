@@ -5,10 +5,12 @@
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Runtime/MMCoreSocket.h"
 #import "Core/Runtime/MMSelfCost.h"
+#import "Core/Runtime/MMStall.h"
 #import "Core/Senses/MMSenses.h"
 #import "Core/Senses/MMFolders.h"
 #import "Core/Senses/MMNet.h"
 #import "Core/Senses/MMDisplay.h"
+#import "Core/Senses/MMVolumes.h"
 #import "Core/Know/MMRegistry.h"
 #import "Core/Know/MMSessions.h"
 #import "Core/Know/MMWhere.h"
@@ -46,6 +48,8 @@ void MMCoreStart(void);
 void MMRepairedOwnFolders(NSArray<NSString *> *fixed);
 /// Stops the timers, streams and socket that MMCoreStart started.
 void MMCoreStop(void);
+/// YES from MMCoreStart until MMCoreStop. Any queue.
+BOOL MMCoreRunning(void);
 
 /// P63. What the running app answers on core.sock. A request is a JSON object with a "verb" key, such as
 /// {"verb": "ping"}, and the reply is a JSON object. A reply with an "error" key failed.

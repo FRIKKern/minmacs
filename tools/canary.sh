@@ -231,6 +231,7 @@ gate_sections() {
     /^Sources\/Experts\/|^Sources\/Core\/Graph\// { s["idle"] }
     /^Sources\/Shell\/|^Sources\/UI\/Window\// { s["unattended"]; s["log"]; s["ask"] }
     /^Sources\/Core\/Review\// { s["review"] }
+    /^Sources\/Core\/Runtime\/MMCoreSocket|^Sources\/Core\/Runtime\/MMStall|^Sources\/Core\/Senses\/MMVolumes|^Sources\/Core\/Know\/MMSessions|^Sources\/Core\/Know\/MMRepoIndex|^Sources\/Core\/MMCore\.m|^Sources\/CLI\/MMCLI\.m/ { s["stuck"] }
     /^Sources\/CLI\/|^docs\/CLI.md/ { s["docs"] }
     /^Sources\/Experts\/MinMacs\// { s["minmacs"] }
     /^Sources\/Experts\/LocoHost\// { s["locohost"] }

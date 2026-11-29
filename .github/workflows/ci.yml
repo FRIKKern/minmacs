@@ -30,7 +30,7 @@ jobs:
           - shard: 2
             sections: git graph idle links net performance removal fixes headers log
           - shard: 3
-            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms
+            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
           - shard: 4
             sections: docs gains know noonoo senses window wrapup store ui unsized
           - shard: 5

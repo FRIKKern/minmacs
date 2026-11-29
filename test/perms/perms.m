@@ -127,7 +127,7 @@ static void Words(void) {
     m = MMPermsFixture(@"start");
     T(@"model: the drag row says either way works, and where MinMacs lies",
       @"yes yes yes", [NSString stringWithFormat:@"%@ %@ %@", YN([m.step containsString:@"Drag the icon"]), YN([m.step containsString:@"The plus button works as well"]), YN([m.step containsString:@"Applications in your home folder"])]);
-    T(@"model: each row says what is lost without it", @"Without it, the Trash and guarded folders go unmeasured, and some disk gains stay unconfirmed.", m.without);
+    T(@"model: each row says what is lost without it", @"Without it, the Trash, guarded folders and external drives go unread, and some disk gains stay unconfirmed.", m.without);
     T(@"model: done once both required rows are granted, all done only with the optional one too", @"yes no yes yes",
       [NSString stringWithFormat:@"%@ %@ %@ %@", YN(MMPermsFixture(@"optional").done), YN(MMPermsFixture(@"optional").allDone), YN(MMPermsFixture(@"done").done), YN(MMPermsFixture(@"done").allDone)]);
     T(@"folder: the + button's words", @"Applications|Applications in your home folder|the folder build",

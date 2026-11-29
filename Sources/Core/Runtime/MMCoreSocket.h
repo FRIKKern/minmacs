@@ -4,6 +4,11 @@
 #import <Foundation/Foundation.h>
 
 /// <support folder>/core.sock.
+/// How long a request waits for the handler's line before it is told busy: 5 seconds.
+extern NSTimeInterval const MMCoreSocketLineWait;
+/// The reply to a request that did not get its turn: busy YES, an error, and the CLI's status 1 and err, so any CLI
+/// prints why and stops at once, never running cold. what names what holds the line.
+NSDictionary *MMCoreSocketBusyReply(NSString *what);
 NSString *MMCoreSocketPath(void);
 
 /// P63. A Unix socket server for requests from the CLI. One request and one reply per connection, as JSON.
@@ -13,7 +18,9 @@ NSString *MMCoreSocketPath(void);
 @interface MMCoreSocket : NSObject
 /// Takes the instance lock and serves. nil with *error when another MinMacs holds the lock.
 /// handler runs on MMQueue(@"core", @"socket"), one request at a time, and returns the reply.
-/// Each connection is read and answered off that queue, so a peer that sends nothing holds up no other.
+/// Each connection is taken on MMQueue(@"core", @"socket.accept") and read and answered off the handler's queue, so a
+/// peer that sends nothing, or a handler that sits in a call macOS holds, holds up no accept. ping never waits in
+/// the line. Any other request that waits MMCoreSocketLineWait for its turn gets MMCoreSocketBusyReply, at once.
 + (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler error:(NSString **)error;
 /// The client side: sends one request and waits for the reply. nil when no app answers within timeout.
 /// The CLI passes 0.2 seconds.
