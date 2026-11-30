@@ -208,6 +208,7 @@ static NSString *RowMark(NSString *ownerID) {
         MMWindowOption *o = [self option:@"Permissions" note:st.permissionsNote picked:NO owner:@"permissions" card:cardFor(MMWindowMacCard)];
         o.isSwitch = NO;
         o.accessibilityRole = NSAccessibilityButtonRole;
+        o.accessibilitySubrole = nil;
         o.accessibilityValue = nil;
         [self explain:o help:@"Opens System Settings with MinMacs's own panel beside it, to grant Full Disk Access, Notifications and Automation."];
     }
@@ -242,6 +243,7 @@ static NSString *RowMark(NSString *ownerID) {
     o.label = label; o.note = note; o.picked = picked; o.isSwitch = YES; o.ownerID = owner;
     o.accent = card.tint; o.mark = RowMark(owner);
     o.accessibilityRole = NSAccessibilityCheckBoxRole;
+    o.accessibilitySubrole = NSAccessibilitySwitchSubrole;
     o.accessibilityValue = picked ? @1 : @0;
     o.accessibilityLabel = note.length ? [NSString stringWithFormat:@"%@. %@", label, note] : label;
     o.target = self; o.action = @selector(pressed:);
