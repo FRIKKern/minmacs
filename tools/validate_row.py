@@ -33,8 +33,10 @@ for f in sys.argv[1:]:
     check(row, S, "row", errs)
     if isinstance(row, dict):
         if row.get("id") != os.path.splitext(os.path.basename(f))[0]: errs.append("row.id must equal the file name")
-        if row.get("confidence") == "verified-locally" and not any(s.get("kind") == "local-observation" for s in row.get("sources", [])):
+        # check() already reports a sources list or entry of the wrong type; these lines skip it rather than stop the run.
+        srcs = [s for s in row.get("sources", []) if isinstance(s, dict)] if isinstance(row.get("sources"), list) else []
+        if row.get("confidence") == "verified-locally" and not any(s.get("kind") == "local-observation" for s in srcs):
             errs.append("confidence verified-locally needs at least one local-observation source")
-        if any(not s.get("evidence", "").strip() for s in row.get("sources", [])): errs.append("every source needs evidence")
+        if any(not isinstance(s.get("evidence"), str) or not s["evidence"].strip() for s in srcs): errs.append("every source needs evidence")
     print(("FAIL " if errs else "ok   ") + f); [print("     " + e) for e in errs]; bad += bool(errs)
 sys.exit(1 if bad else 0)

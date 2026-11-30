@@ -35,6 +35,15 @@ vout=$(python3 tools/validate_row.py "$K/badrows/a-list.json" "$K/badrows/b-next
 check "the validator prints FAIL for a row that is a list" 1 "$(printf '%s\n' "$vout" | grep -c '^FAIL .*a-list.json')"
 check "the validator goes on to the next row after a list" 1 "$(printf '%s\n' "$vout" | grep -c 'b-next.json')"
 check "the validator exits 1 with no traceback on a list row" "1 0" "$vrc $(printf '%s\n' "$vout" | grep -c Traceback)"
+# A source that is a plain string, or evidence that is a number, must fail without a traceback.
+mkdir -p "$K/badrows/src"
+echo '{"id":"a-strsrc","confidence":"verified-locally","sources":["x",{"kind":"doc","evidence":5}]}' >"$K/badrows/src/a-strsrc.json"
+echo '{}' >"$K/badrows/src/b-next.json"
+sout=$(python3 tools/validate_row.py "$K/badrows/src/a-strsrc.json" "$K/badrows/src/b-next.json" 2>&1); src=$?
+check "the validator prints FAIL for a string source and number evidence" "1 1" \
+  "$(printf '%s\n' "$sout" | grep -c '^FAIL .*a-strsrc.json') $(printf '%s\n' "$sout" | grep -c 'every source needs evidence')"
+check "the validator goes on to the next row after a string source" 1 "$(printf '%s\n' "$sout" | grep -c 'b-next.json')"
+check "the validator exits 1 with no traceback on a string source" "1 0" "$src $(printf '%s\n' "$sout" | grep -c Traceback)"
 # Python counts a bool as an int, so a floor_percent of true must still fail where the schema wants a number.
 mkdir -p "$K/badrows/bool"
 sed 's/"floor_percent": 0/"floor_percent": true/' test/know/rows/cpu/fake-cpu.json >"$K/badrows/bool/fake-cpu.json"
