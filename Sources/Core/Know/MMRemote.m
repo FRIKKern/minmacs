@@ -36,6 +36,13 @@ static NSString *MatchWhy(id m) {
     return nil;
 }
 
+/// YES for a JSON integer that can be a port: an NSNumber, not a boolean or a fraction. Established compares ports as numbers.
+static BOOL IsPort(id n) {
+    if (![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID()) return NO;
+    double d = [n doubleValue];
+    return d >= 0 && d <= 65535 && d == floor(d);
+}
+
 @implementation MMRemoteRow
 + (instancetype)rowFrom:(NSDictionary *)j why:(NSString **)why {
     NSString *problem = nil;
@@ -57,6 +64,8 @@ static NSString *MatchWhy(id m) {
             problem = @"launchd needs a label and a default of disabled or enabled"; break;
         }
         if (a[@"remote_ports"] && ![a[@"remote_ports"] isKindOfClass:NSArray.class]) { problem = @"remote_ports is not a list"; break; }
+        for (id port in a[@"remote_ports"]) if (!IsPort(port)) { problem = @"remote_ports holds a non-number"; break; }
+        if (problem) break;
     }
     if (!problem && j[@"attached"]) {
         if (![j[@"attached"] isKindOfClass:NSArray.class]) problem = @"attached is not a list";
