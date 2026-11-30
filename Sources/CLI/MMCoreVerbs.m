@@ -354,7 +354,7 @@ static int WrapUp(MMArgs *a) {
         [a print:@"Dry run. Nothing was changed."];
         return status;
     }
-    if (rec.state == MMUndoDone) [a print:@"Wrapped up %@ in %lu parts. minmacs restore %@ takes it all back.", name, (unsigned long)plan.parts.count, rec.rid];
+    if (rec.state == MMUndoDone) [a print:@"Wrapped up %@ in %@. minmacs restore %@ takes it all back.", name, MMPlural((NSInteger)plan.parts.count, @"part"), rec.rid];
     else [a print:@"Wrap Up %@ %@. minmacs restore %@ takes back the parts that ran.", name, rec.error ?: err ?: @"failed", rec.rid];
     return status;
 }
