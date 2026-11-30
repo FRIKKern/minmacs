@@ -409,7 +409,8 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     [steps addObject:@"save its ignored files except caches"];
     [steps addObject:@"run git worktree remove with no --force"];
     [steps addObject:t.merged.length && t.branch.length ? [NSString stringWithFormat:@"delete the merged branch %@ with git branch -d", t.branch]
-                                                         : [NSString stringWithFormat:@"keep the branch %@", t.branch ?: @"(detached)"]];
+                                                         : t.branch.length ? [NSString stringWithFormat:@"keep the branch %@", t.branch]
+                                                                           : @"its HEAD is detached, so no branch is touched"];
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
     return [NSString stringWithFormat:@"would remove %@: %@. %@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end];
 }
