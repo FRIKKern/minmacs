@@ -469,8 +469,13 @@ NSDictionary *MMWindowLogEntryJSON(MMWindowLogEntry *e) {
 static int LogVerb(MMArgs *a) {
     if (a.words.count) return [a usageError];
     NSString *lim = [a option:@"--limit"];
-    if ([a has:@"--limit"] && (!lim || lim.integerValue < 1 || lim.integerValue > 100000)) { [a error:@"--limit takes a number from 1"]; return [a usageError]; }
-    NSUInteger most = lim ? (NSUInteger)lim.integerValue : 50;
+    // integerValue reads '5x' as 5, so the scanner must reach the end of the value.
+    NSInteger n = 50;
+    if (lim || [a has:@"--limit"]) {
+        NSScanner *sc = lim ? [NSScanner scannerWithString:lim] : nil;
+        if (!sc || ![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > 100000) { [a error:@"--limit takes a number from 1"]; return [a usageError]; }
+    }
+    NSUInteger most = (NSUInteger)n;
     MMLog *log = MMLog.shared;
     if (!log) { [a error:@"the log cannot be opened"]; return MMExitFailed; }
     // The verb reads the same entries the window shows, as many as asked for and with no limit in days.

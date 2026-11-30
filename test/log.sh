@@ -79,6 +79,8 @@ check "log: --limit 1 gives one entry, the newest" "1 The model reviews ask chan
   "$(lg_bin log --json --limit 1 | json "str(len(j['entries'])) + ' ' + j['entries'][0]['sentence']")"
 lg_bin log --limit 0 >/dev/null 2>&1
 check "log: --limit 0 is a usage error" 2 "$?"
+lg_bin log --limit 5x >/dev/null 2>&1
+check "log: --limit 5x is a usage error" 2 "$?"
 lg_bin log extra >/dev/null 2>&1
 check "log: a word after log is a usage error" 2 "$?"
 lg_text=$(lg_bin log 2>&1)
