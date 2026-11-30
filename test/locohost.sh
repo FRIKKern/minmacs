@@ -337,6 +337,8 @@ if [ "$LH" = "$lh/bin/locohost" ]; then
   # The menu, cards, badge and label on the main thread read what the snapshot holds: no undo log, no keeps file.
   check "the menu on main reads no undo log and no keeps file" "0 0" "$("$lh/bin/MinMacs" _menureads 2>/dev/null | cut -d' ' -f1,2)"
 fi
+"$LH" close 1 --yes --dry-run >/dev/null 2>"$lh/nohost.err"; rc=$?
+check "close with no localhost there exits 1 and names the list command" "1 1" "$rc $(grep -c '^no localhost on 1\. See locohost list\.$' "$lh/nohost.err")"
 "$LH" close "$P" --yes --dry-run >/dev/null;                         check "close --dry-run exits 0" 0 "$?"
 check "and stops nothing" yes "$(lh_listening "$P")"
 "$LH" close "$P" --yes >/dev/null

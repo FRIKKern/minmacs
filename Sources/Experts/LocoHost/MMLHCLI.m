@@ -406,6 +406,15 @@ static NSString *KindWord(MMPlaceKind k) {
     return @"unknown";
 }
 
+/// No localhost on what the person named: say so, and name the command that lists every server, in the words of the
+/// program that ran.
+static int NoHost(NSString *what) {
+    NSString *program = CurrentArgs().program ?: @"minmacs";
+    NSString *list = [program isEqualToString:@"locohost"] ? @"locohost list" : [program stringByAppendingString:@" hosts"];
+    Err([NSString stringWithFormat:@"no localhost on %@. See %@.", what, list]);
+    return 1;
+}
+
 static NSDictionary *PlaceJSON(MMPlace *p) {
     if (!p) return nil;
     NSMutableDictionary *j = [@{@"kind": KindWord(p.kind)} mutableCopy];
@@ -419,7 +428,7 @@ static int Where(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"where <port> [--go] [--json]");
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
-    if (!f) { Err([@"no localhost on " stringByAppendingString:a.arg1]); return 1; }
+    if (!f) return NoHost(a.arg1);
     MMLHHost *h = Host(f);
     MMProcKey k = { h.pid, h.startSec };
     MMPlace *p = MMWhereIs(k, s.facts.sample, YES);
@@ -443,7 +452,7 @@ static int Explain(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"hosts <port> [--json]");
     MMSnapshot *s = Snap(YES);
     MMFinding *f = FindPort(s, a.arg1);
-    if (!f) { Err([@"no localhost on " stringByAppendingString:a.arg1]); return 1; }
+    if (!f) return NoHost(a.arg1);
     MMLHHost *h = Host(f);
     MMLHFillWhere(h, s.facts.sample, YES);
     MMReview *r = [s reviewFor:kExpert];
@@ -698,7 +707,7 @@ static int Close(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost close <port|pid> [--yes] [--force]");
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
-    if (!f) { Err([@"no localhost on " stringByAppendingString:a.arg1]); return 1; }
+    if (!f) return NoHost(a.arg1);
     MMLHHost *h = Host(f);
     if (!a.yes && !a.dry) {
         MMLHAnswer answer = Confirm([NSString stringWithFormat:@"Stop :%ld %@ in %@, pid %d?", (long)h.port, h.framework, h.project, h.pid], a.force);
@@ -806,7 +815,7 @@ static int Keep(MMLHArgs *a) {
     }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
-    if (!f) { Err([@"no localhost on " stringByAppendingString:a.arg1]); return 1; }
+    if (!f) return NoHost(a.arg1);
     MMLHHost *h = Host(f);
     if (!a.dry) [MMKeep keep:f.stableKey expert:kExpert until:hours > 0 ? [NSDate dateWithTimeIntervalSinceNow:hours * 3600] : nil by:@"cli" name:f.title];
     if (a.json) { PrintJSON(@{@"findingID": f.findingID, @"hours": @(hours)}); return 0; }
