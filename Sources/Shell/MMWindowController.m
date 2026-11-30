@@ -53,9 +53,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
 static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED); }
-
 - (BOOL)open { return atomic_load(&_open); }
-
 - (void)setOpen:(BOOL)open {
     if (atomic_exchange(&_open, open) == open) return;
     if (!open) {
@@ -234,7 +232,6 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)windowStopRun { dispatch_async(Queue(), ^{ [self->_runner stop]; }); }
-
 - (void)windowSetRule:(NSString *)ruleID picked:(NSInteger)choice {
     NSString *expert = MMWindowRuleExpert(ruleID);
     if (!expert || choice < MMModeIdle || choice > MMModeEager) return;
@@ -426,7 +423,6 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 /// Stop, while Claude is asked: the call ends, and the answer says nothing came back.
 - (void)windowAskStop { dispatch_async(Queue(), ^{ if (!self->_asking) return; [self stopAsking]; [self send]; }); }
 - (void)windowAskBack { dispatch_async(Queue(), ^{ [self stopAsking]; if (!self->_answer) return; self->_answer = nil; [self send]; }); }
-
 /// A press on an answer's Keep. The keep its row's own menu gives: MMKeep, by the expert's stable key, for 4 hours or
 /// 7 days, with its row in the log, then a rebuild so the rows say it. Read fresh from the snapshot at the press.
 - (void)windowKeep:(NSString *)rowKey {

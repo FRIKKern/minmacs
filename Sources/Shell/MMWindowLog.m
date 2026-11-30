@@ -11,14 +11,11 @@ const NSUInteger MMWindowLogMost = 300;
 const NSTimeInterval MMWindowLogDays = 30 * 86400;
 static const NSUInteger kPage = 600;                 // rows per read
 static const NSUInteger kMostRows = 6000;            // what one read of the window looks at, at the most
-
 NSArray<NSString *> *MMWindowLogTables(void) { return @[@"undo", @"review", @"investigate", MMLogSettingTable, MMLogKeepTable, MMLogQuietTable, MMLogRunTable, MMLogNoticeTable, @"ask"]; }
-
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
 static BOOL IsBool(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID(); }
-
 #pragma mark - Words
 
 /// Who acted, as the quiet line says it. nil for a who the log does not know, so nothing made up stands there.
@@ -47,7 +44,6 @@ static NSString *DayOf(NSDate *d, NSDate *now) {
 }
 
 static NSString *Cap(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
-
 /// A sentence from words that may end on a period of their own.
 static NSString *Sentence(NSString *s) {
     s = [Cap(s) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -66,7 +62,6 @@ static NSString *ModeWord(id v) {
 }
 
 static NSString *OnOff(id v) { return IsBool(v) || [v isKindOfClass:NSNumber.class] ? ([v boolValue] ? @"on" : @"off") : nil; }
-
 /// What a setting's name is in the window, and how its values read. nil names a key the window has no words for.
 static NSString *SettingSentence(NSString *key, id old, id now) {
     if ([key hasSuffix:@".mode"]) {
@@ -439,7 +434,6 @@ MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUIntege
 
 static _Atomic NSUInteger gReads;
 NSUInteger MMWindowLogReads(void) { return atomic_load(&gReads); }
-
 MMWindowLog *MMWindowLogRead(MMLog *log, NSDate *now, NSUInteger most, NSTimeInterval maxAge) {
     atomic_fetch_add(&gReads, 1);
     now = now ?: NSDate.date;
