@@ -787,7 +787,7 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
         NSUInteger answered = 0;
         for (MMFinding *f in send) if (v[f.findingID]) answered++;
         if (!r.error && answered < send.count)
-            r.error = [NSString stringWithFormat:@"the answer covered %lu of %lu findings", (unsigned long)answered, (unsigned long)send.count];
+            r.error = [NSString stringWithFormat:@"the answer covered %lu of %lu finding%@", (unsigned long)answered, (unsigned long)send.count, send.count == 1 ? @"" : @"s"];
     }
     // Opus's call: who looks into which finding before its verdict stands.
     if (dispatches.count && !r.error) {
