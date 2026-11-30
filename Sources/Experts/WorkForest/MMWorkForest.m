@@ -709,7 +709,9 @@ MMReviewRequest *MMWFReviewRequest(NSArray<MMFinding *> *findings, MMSnapshot *s
     q.sharedKeys = @[@"agent_session", @"default_branch", @"repo"];
     q.judge = mode == MMModeEager;
     q.mode = mode;
-    const char *batch = getenv("WORKFOREST_BATCH");   // tests use small batches
+    // Tests use small batches; only a test home (MINMACS_HOME set) reads the switch.
+    const char *home = getenv("MINMACS_HOME");
+    const char *batch = home && *home ? getenv("WORKFOREST_BATCH") : NULL;
     if (batch && atoi(batch) > 0) q.batchSize = (NSUInteger)atoi(batch);
     return q;
 }
