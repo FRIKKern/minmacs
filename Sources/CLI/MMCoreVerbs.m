@@ -23,7 +23,7 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
 #pragma mark - Words
 
-/// The plain name status, review and tidy print for an expert, so text names what it looks after, not an old app.
+/// The plain name status, review, tidy and restore --list print for an expert, so text names what it looks after, not an old app.
 /// JSON keeps the expert's own name.
 static NSString *PlainName(NSString *expertID, NSString *name) {
     static NSDictionary<NSString *, NSString *> *plain;
@@ -589,7 +589,7 @@ static int Restore(MMArgs *a) {
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
         if (!recs.count) { [a print:@"Nothing to restore."]; return 0; }
         for (MMUndoRecord *r in recs)
-            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(r.expert, 11), Pad(r.kind, 8), Pad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
+            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8), Pad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
         return 0;
     }
     // One record by id, or every restorable record of the newest minute of actions: the last run.

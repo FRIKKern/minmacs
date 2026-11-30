@@ -152,6 +152,9 @@ check "tidy stopped the idle server only" "yes no" \
   "$([ -e "$MINMACS_HOME/fx/stopped-3001" ] && echo yes || echo no) $([ -e "$MINMACS_HOME/fx/stopped-3000" ] && echo yes || echo no)"
 sh_rid=$(jq_ '[e["rid"] for e in j["experts"][0]["entries"] if e.get("rid")][0]' <"$sh_dir/tidy.json")
 check "tidy wrote an undo record by the CLI" "cli stop done" "$(fx restore --list --json | jq_ 'j["records"][0]["by"], j["records"][0]["kind"], j["records"][0]["state"]' | tr '\n' ' ' | sed 's/ $//')"
+fx restore --list >"$sh_dir/restore-list.out" 2>&1
+check "restore --list text names the expert Servers, not locohost" "1 0" \
+  "$(grep -c ' Servers ' "$sh_dir/restore-list.out") $(grep -c 'locohost' "$sh_dir/restore-list.out")"
 check "restore --dry-run names what it would restore" "Vite :3001 False" \
   "$(fx restore --dry-run --json | jq_ 'j["restored"][0]["subject"], "restored" in j["restored"][0]' | tr '\n' ' ' | sed 's/ $//')"
 check "restore --dry-run restarted nothing" no "$([ -e "$MINMACS_HOME/fx/restarted-3001" ] && echo yes || echo no)"
