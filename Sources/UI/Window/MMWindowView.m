@@ -142,6 +142,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self layBand];
     _asks.hidden = !_model.asks.length || self.showsWelcome;
     _asks.title = _model.asks ?: @""; _asks.accessibilityLabel = _asks.title;
+    _asks.toolTip = @"Shows the first agent that asks."; _asks.accessibilityHelp = _asks.toolTip;
     _rule.fillColor = MMWindowColor(MMWindowInkLine);
     _rule.hidden = model == nil;
     // The groups with each open row's insides under it, MMWindowTree.m.
