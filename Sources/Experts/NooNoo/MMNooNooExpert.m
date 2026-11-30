@@ -949,6 +949,12 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         MMUndoRecord *r = nil;
         for (MMUndoRecord *x in recs) if ((rid && [x.rid isEqualToString:rid]) || (!rid && x.state == MMUndoDone && x.canRestore)) { r = x; break; }
         if (!r) { [a error:@"minmacs: no clean to undo"]; return MMExitFailed; }
+        // A dry run says what a real undo would refuse: a record restored already, failed, or keeping no way back.
+        if (a.dryRun && !(r.state == MMUndoDone && r.canRestore)) {
+            NSString *word = r.state == MMUndoRestored ? @"restored" : r.state == MMUndoFailed ? @"failed" : r.state == MMUndoPending ? @"pending" : @"done";
+            [a print:@"would not undo %@: its record is %@%@", r.subject, word, r.state == MMUndoDone ? @" and keeps no way back" : @""];
+            return MMExitFailed;
+        }
         if (a.dryRun) { [a print:@"would undo %@, record %@", r.subject, r.rid]; return MMExitOK; }
         int need = [a needsApp];
         if (need) return need;
