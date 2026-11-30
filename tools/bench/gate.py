@@ -3,7 +3,7 @@
 
 Usage: gate.py [--strict] budgets.json result.json ...
 Each result is known by its kind: idle, menus, startup, hangs, scale or history. A budget whose input is not given is skipped.
-A budget with no input reads the idle and menus runs. tools/bench/run.sh gives idle, menus, two startups and hangs.
+A budget with no input reads the idle and menus runs. tools/bench/run.sh gives idle, menus, two startups, hangs and history.
 tools/bench/scale.sh gives two scale runs, a launch with no caches and a later one, issue #54.
 Prints one line per budget, tab separated: a word, the budget's what, the value, the phase 6 budget, the ceiling.
   ok     within the phase 6 budget
