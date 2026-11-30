@@ -55,8 +55,9 @@ check "unsized: work --json gives the same among every workstream" "shop:None:Fa
   "$(printf '%s' "$un_found" | json "$un_f [f for w in j['workstreams'] for f in w['findings']] if f['kind'] == 'worktree')")"
 check "unsized: every other finding keeps its number and says measured" 0 \
   "$(printf '%s' "$un_found" | json "sum(1 for w in j['workstreams'] for f in w['findings'] if f['kind'] != 'worktree' and (f['diskFreed'] is None or f.get('measured') is not True))")"
-check "unsized: trees plan --json holds null diskBytes and freedBytes for a worktree not measured" "None None" \
-  "$(un_cold plan trees plan --json | json "' '.join('%s %s' % (p['diskBytes'], p['freedBytes']) for p in j['plan'] if p['path'].endswith('/feat'))")"
+# trees verbs build their own snapshot with a fresh disk walk (MMWFReadNow in MMWFCLI.m), so the plan has the size.
+check "unsized: trees plan --json walks the worktree itself, so its sizes are numbers, never null" "True True" \
+  "$(un_cold plan trees plan --json | json "' '.join('%s %s' % (isinstance(p['diskBytes'], int) and p['diskBytes'] > 0, isinstance(p['freedBytes'], int)) for p in j['plan'] if p['path'].endswith('/feat'))")"
 
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
