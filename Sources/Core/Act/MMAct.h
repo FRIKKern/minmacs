@@ -70,7 +70,11 @@ NSUInteger MMKeepMainThreadReads(void);
 /// P51 to P53. One action, checked fresh right before it runs.
 @protocol MMAction <NSObject>
 @property (readonly) MMFinding *finding;
-@property (readonly, copy) NSString *kind;              // "stop", "remove", "trash", "tool", "quit"
+/// kind: "stop" (LocoHost's server, MinMacs's Wrap Up part), "remove" (a WorkForest worktree), "trash" (clutter, a stale
+/// WorkForest folder, an old app or LaunchAgent the migration moves), "clean" and "tool" (clutter's own cleanup command,
+/// MMClutterAct.m), "quit" (MinMacs's app), "trim" (MinMacs's noise tabs), "tabs" (a Wrap Up's localhost tabs),
+/// "quiet" (MMQuiet.m's hold), "lid", "hold" and "setting" (Insomnia, MMINActions.m; "lid" also from the migration).
+@property (readonly, copy) NSString *kind;
 /// nil to go ahead, else why it cannot run now. A dimmed menu item shows this as its gray tail.
 - (NSString *)recheck;
 /// What would happen, for --dry-run and the confirm text. A tool command's dry-run output goes here.

@@ -10,7 +10,9 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// and NN's record-first rule and Grave.
 @interface MMUndoRecord : NSObject
 @property (readonly, copy) NSString *rid;               // the log's record id
-@property (readonly, copy) NSString *expert, *kind;     // kind: "stop", "remove", "trash", "tool", "quit"
+/// kind: an action's kind, MMAction in MMAct.h: "stop", "remove", "trash", "clean", "tool", "quit", "trim", "tabs", "quiet",
+/// "lid", "hold" or "setting". A Wrap Up's own record, the parent of its parts, is "wrapup", MMWrapUp.m.
+@property (readonly, copy) NSString *expert, *kind;
 @property (readonly, copy) NSString *findingID, *subject, *why, *by;   // by: "manual", "window", "cli", "url", "proactive", "eager", "migration", "guard"
 /// The record of a Wrap Up that this record is one part of, PLAN.md section 6. nil for a single action.
 @property (readonly, copy) NSString *parentRid;
