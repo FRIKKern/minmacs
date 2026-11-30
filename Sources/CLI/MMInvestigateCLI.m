@@ -3,6 +3,7 @@
 // `minmacs _investigate-tools --folder <path>...` is the MCP server of Review/MMInvestigate.h. claude starts it.
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "UI/MMFormat.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -38,8 +39,8 @@ static void PrintRun(MMArgs *a, MMInvestigation *r, BOOL last) {
     if (r.answer) [a print:@"%@%@", last ? [NSString stringWithFormat:@"Last answer, %@:\n", Ago(r.at)] : @"", r.answer];
     else [a print:@"%@ %@", last ? [NSString stringWithFormat:@"The last run, %@, failed:", Ago(r.at)] : @"It failed:", r.error ?: @"no answer"];
     if (!last && r.usage)
-        [a print:@"Used %ld uncached tokens on %@, with %ld tool calls, %ld refused.", (long)r.usage.uncached, r.model ?: MMInvestigateModel,
-                 (long)r.toolCalls, (long)r.refused];
+        [a print:@"Used %@ on %@, with %@, %ld refused.", MMPlural(r.usage.uncached, @"uncached token"), r.model ?: MMInvestigateModel,
+                 MMPlural(r.toolCalls, @"tool call"), (long)r.refused];
 }
 
 int MMInvestigateVerb(MMArgs *a) {
