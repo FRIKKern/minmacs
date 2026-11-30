@@ -1005,12 +1005,13 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     NSString *sub = plain.firstObject ?: @"list", *arg = plain.count > 1 ? plain[1] : nil, *arg2 = plain.count > 2 ? plain[2] : nil;
     MMMinMacsRules *rules = MMMinMacsRules.shared;
 
-    if ([sub isEqualToString:@"rules"]) { Print(rules.path); return 0; }
+    if ([sub isEqualToString:@"rules"]) { if (json) PrintJSON(@{@"path": rules.path ?: @""}); else Print(rules.path); return 0; }
     if ([sub isEqualToString:@"classify"]) {
         if (!arg) { Err(@"usage: minmacs apps classify <url|host>"); return 2; }
         NSString *h = ([NSURL URLWithString:arg].host ?: arg).lowercaseString;
         if ([h hasPrefix:@"www."]) h = [h substringFromIndex:4];
-        Print([rules tabVerdictForHost:h]);
+        NSString *verdict = [rules tabVerdictForHost:h];
+        if (json) PrintJSON(@{@"host": h, @"verdict": verdict ?: @""}); else Print(verdict);
         return 0;
     }
     NSInteger to = MMMinMacsVerdictFrom(sub);
