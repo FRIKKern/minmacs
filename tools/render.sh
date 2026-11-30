@@ -1,5 +1,5 @@
 #!/bin/sh
-# Renders the menu kit's fixture menus and hover cards to PNG, in light, dark and Increase Contrast.
+# Renders the menu kit's fixture menus and hover cards, the menu window, Settings and the permissions panel to PNG, in light, dark and Increase Contrast.
 # Usage: tools/render.sh [output folder]     default build/render, the folder CI keeps
 #   BUILD_DIR=dir    where the render binary is built, default build. Give each parallel run its own.
 # The render tool links Sources/UI, the specs in Sources/Core/MMSpecs.m and each expert's pure menu code, with Insomnia's MMINServing.m,
@@ -22,5 +22,5 @@ if ! clang -fobjc-arc -O0 -Wall -mmacosx-version-min=14.0 -ISources -framework C
   cat "$LOG" >&2; echo "render build failed" >&2; exit 1
 fi
 if grep -q "warning:" "$LOG"; then cat "$LOG" >&2; echo "render build has warnings; fix them" >&2; exit 1; fi
-rm -f "$OUT"/*.png "$OUT"/shell/*.png "$OUT"/window/*.png "$OUT/checks.txt"
+rm -f "$OUT"/*.png "$OUT"/shell/*.png "$OUT"/window/*.png "$OUT"/settings/*.png "$OUT"/perms/*.png "$OUT/checks.txt"
 "$BIN/render" "$OUT"
