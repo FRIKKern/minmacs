@@ -20,12 +20,17 @@ static NSString *Env(const char *key) {
     const char *v = getenv(key);
     return v && *v ? @(v) : nil;
 }
+/// A LOCOHOST_*_MINUTES switch, honoured only in a test run, with MINMACS_HOME set, issue #132.
+/// Anywhere else the environment never decides when a server is stopped.
+static NSString *TestEnv(const char *key) {
+    return Env("MINMACS_HOME") ? Env(key) : nil;
+}
 static double EnvMinutes(NSString *key, double dflt) {
-    NSString *env = Env(key.UTF8String);
+    NSString *env = TestEnv(key.UTF8String);
     return (env.length ? env.doubleValue : dflt) * 60;
 }
 NSTimeInterval MMLHIdleSeconds(void) {
-    NSString *env = Env("LOCOHOST_IDLE_MINUTES");
+    NSString *env = TestEnv("LOCOHOST_IDLE_MINUTES");
     return (env.length ? env.doubleValue : (double)MMPrefInt(@"locohost.idleMinutes", 30)) * 60;
 }
 NSTimeInterval MMLHMinUptime(void) { return EnvMinutes(@"LOCOHOST_MIN_UPTIME_MINUTES", 30); }
