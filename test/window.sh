@@ -13,7 +13,7 @@ mkdir -p "$wn_dir/home"
 wn_home="$wn_dir/home"
 wn_shell="Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowControllerInsides.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowRules.m Sources/Shell/MMWindowJSON.m Sources/Shell/MMFixRunner.m Sources/Shell/MMWindowLog.m Sources/Shell/MMWindowLogVerb.m Sources/Shell/MMWindowLogRun.m Sources/Shell/MMWindowLogFold.m Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/Shell/MMKeepCLI.m Sources/Shell/MMWindowMenu.m Sources/Shell/MMWindowActs.m"
 wn_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
-$wn_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) $wn_shell Sources/Shell/MMWindowController.m Sources/UI/Window/MMWindowModel.m Sources/UI/Window/MMWindowServing.m Sources/UI/Window/MMWindowAnswer.m Sources/UI/Window/MMWindowFixtureAsk.m Sources/UI/Window/MMWindowCounts.m Sources/UI/Window/MMWindowCollapse.m Sources/UI/Window/MMWindowRest.m Sources/UI/Window/MMWindowFixtureRest.m Sources/UI/Window/MMWindowSelf.m Sources/UI/Window/MMWindowFixture.m Sources/UI/Window/MMWindowFixtureRows.m Sources/UI/Window/MMWindowFixtureMore.m Sources/UI/Window/MMWindowFixtureLog.m Sources/UI/Window/MMWindowFixtureWeek.m Sources/UI/Window/MMPermsModel.m Sources/UI/MMFormat.m test/window/window.m \
+$wn_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) $wn_shell Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerPresses.m Sources/UI/Window/MMWindowModel.m Sources/UI/Window/MMWindowServing.m Sources/UI/Window/MMWindowAnswer.m Sources/UI/Window/MMWindowFixtureAsk.m Sources/UI/Window/MMWindowCounts.m Sources/UI/Window/MMWindowCollapse.m Sources/UI/Window/MMWindowRest.m Sources/UI/Window/MMWindowFixtureRest.m Sources/UI/Window/MMWindowSelf.m Sources/UI/Window/MMWindowFixture.m Sources/UI/Window/MMWindowFixtureRows.m Sources/UI/Window/MMWindowFixtureMore.m Sources/UI/Window/MMWindowFixtureLog.m Sources/UI/Window/MMWindowFixtureWeek.m Sources/UI/Window/MMPermsModel.m Sources/UI/MMFormat.m test/window/window.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$wn_dir/windowtest-$$" >"$wn_dir/build.log" 2>&1
 wn_r=$?
 check "window: the test binary builds with no warnings" 0 "$wn_r"
@@ -122,7 +122,7 @@ check "window: the panel is made with its window, and draws and commits its firs
   "$(grep -c 'backing:NSBackingStoreBuffered defer:NO\]' Sources/UI/Window/MMWindowPanel.m) $(awk '/^- \(void\)openInFrame:/,/^}/' Sources/UI/Window/MMWindowPanel.m | grep -A3 'displayIfNeeded' | grep -c 'CATransaction") flush')"
 
 echo "-- the sources"
-wn_new="Sources/Shell/MMWindowFeed.h Sources/Shell/MMWindowLog.h $wn_shell Sources/Shell/MMWindowJSON.h Sources/Shell/MMFixRunner.h Sources/Shell/MMWindowController.h Sources/Shell/MMWindowController.m Sources/Shell/MMWindowCLI.h Sources/Shell/MMWindowCLI.m"
+wn_new="Sources/Shell/MMWindowFeed.h Sources/Shell/MMWindowLog.h $wn_shell Sources/Shell/MMWindowJSON.h Sources/Shell/MMFixRunner.h Sources/Shell/MMWindowController.h Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerParts.h Sources/Shell/MMWindowControllerPresses.m Sources/Shell/MMWindowCLI.h Sources/Shell/MMWindowCLI.m"
 check "window: the feed, the JSON and the runner import no AppKit" 0 \
   "$(cat Sources/Shell/MMWindowFeed.h $wn_shell Sources/Shell/MMWindowJSON.h Sources/Shell/MMFixRunner.h | grep -cE '#import <(Cocoa|AppKit)')"
 check "window: a press on a row only selects: the list's input names no host and no action" 0 \
@@ -225,7 +225,7 @@ check "window: the keep-awake state still has the keys the lid switch reads" 8 \
 
 # A pull request is asked for on demand only: the controller asks MMPulls for a story that shows, and nothing else asks
 # it. gh runs on its own queue, through MMRun with a time limit, and nowhere else.
-check "window: only the controller asks gh for a pull request, on the prs queue, through MMRun with a time limit" "Sources/Shell/MMWindowController.m 1 1 0" \
+check "window: only the controller asks gh for a pull request, on the prs queue, through MMRun with a time limit" "Sources/Shell/MMWindowControllerPresses.m 1 1 0" \
   "$(grep -rl 'MMPulls.shared want:' Sources | tr '\n' ' ' | sed 's/ $//') $(grep -c 'MMQueue(@"workforest", @"prs", QOS_CLASS_UTILITY)' Sources/Core/Know/MMPulls.m) $(grep -c 'r = MMRun(gh, MMPullArguments(w\[@"branch"\]), nil, GhEnvironment(gh), w\[@"folder"\], self.timeout, &out, &err);' Sources/Core/Know/MMPulls.m) $(grep -rlE 'MMPullArguments\(' Sources | grep -vc 'Core/Know/MMPulls')"
 wn_p1=$(MINMACS_HOME="$wn_home" "$BIN" trees prs off 2>/dev/null)
 wn_p2=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
