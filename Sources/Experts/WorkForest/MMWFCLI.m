@@ -220,7 +220,8 @@ static int Plan(MMArgs *a, BOOL act) {
         if (needs) return needs;
         // A mode acts only when it is the mode set, as MMRunAction checks again right before it removes anything.
         if (mode != MMModeFor(kExpert)) {
-            [a error:@"the mode is %@, so %@ does not act. Set it first with: mode workforest %@", MMModeName(MMModeFor(kExpert)), MMModeName(mode), MMModeName(mode)];
+            [a error:@"the mode is %@, so %@ does not act. Set it first with: %@ %@", MMModeName(MMModeFor(kExpert)), MMModeName(mode),
+                     [a.program isEqualToString:@"workforest"] ? @"workforest mode" : @"minmacs mode workforest", MMModeName(mode)];
             return MMExitUsage;
         }
     }
