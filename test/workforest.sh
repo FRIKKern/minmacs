@@ -101,6 +101,7 @@ check "the agent session is found" "Claude Code" "$(get agent "['session']['agen
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
 r=$("$MM" trees list 2>&1 | grep ' app/loose ')
 r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
+check "trees remove --dry-run --json says dryRun true" True "$("$WF" remove "$W/loose" --dry-run --json | json "j['dryRun']")"
 check "a detached worktree says detached without parentheses" "yes no yes" \
   "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"its HEAD is detached, so no branch is touched"*) echo yes;; (*) echo no;; esac)"
 check "trees prune --dry-run --json names the repo" "True True" \

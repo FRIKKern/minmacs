@@ -281,7 +281,7 @@ static int Remove(MMArgs *a, NSString *arg) {
     id<MMAction> action = MMWFRemoveAction(f);
     if (a.dryRun) {
         NSString *keep = MMMustKeep(f, s.facts, nil, MMWFManualPolicy());
-        if (a.json) [a printJSON:@{@"path": path, @"would": [action dryRun], @"kept": keep ?: NSNull.null}];
+        if (a.json) [a printJSON:@{@"path": path, @"would": [action dryRun], @"kept": keep ?: NSNull.null, @"dryRun": @YES}];
         else [a print:@"%@", keep ? [@"kept: " stringByAppendingString:keep] : [action dryRun]];
         return keep ? MMExitFailed : 0;
     }
@@ -319,7 +319,7 @@ static int Restore(MMArgs *a, NSString *arg) {
         BOOL can = rec && rec.canRestore && rec.state == MMUndoDone;
         static NSString *const states[] = {@"pending", @"done", @"failed", @"restored"};
         NSString *state = rec && rec.state >= MMUndoPending && rec.state <= MMUndoRestored ? states[rec.state] : @"unknown";
-        if (a.json) [a printJSON:@{@"rid": rid, @"subject": rec.subject ?: @"", @"canRestore": @(can), @"state": state}];
+        if (a.json) [a printJSON:@{@"rid": rid, @"subject": rec.subject ?: @"", @"canRestore": @(can), @"state": state, @"dryRun": @YES}];
         else if (can) [a print:@"would restore %@", rec.subject ?: rid];
         else [a print:@"would not restore %@: its record is %@%@", rec.subject ?: rid, state,
                       rec && !rec.canRestore && rec.state == MMUndoDone ? @" and keeps no way back" : @""];
