@@ -65,13 +65,15 @@ static NSDate *Since(void) {
     return s.doubleValue > 0 ? [NSDate dateWithTimeIntervalSince1970:s.doubleValue] : nil;
 }
 void MMStartWatching(void) {
-    if (Since()) return;
+    // A stamp written while the clock ran ahead would make every mode wait past a day; from now it waits one day at most.
+    NSDate *d = Since();
+    if (d && d.timeIntervalSinceNow <= 60) return;
     [[NSString stringWithFormat:@"%.0f\n", NSDate.date.timeIntervalSince1970] writeToFile:SincePath() atomically:YES
                                                                                 encoding:NSUTF8StringEncoding error:nil];
 }
 // The expert is not used yet: every expert starts watching at the app's first launch.
 BOOL MMWatchedLongEnough(NSString *expert) { NSDate *d = Since(); return d && -d.timeIntervalSinceNow >= kWatchDay; }
-NSTimeInterval MMWatchingLeft(NSString *expert) { NSDate *d = Since(); return d ? MAX(0, kWatchDay + d.timeIntervalSinceNow) : kWatchDay; }
+NSTimeInterval MMWatchingLeft(NSString *expert) { NSDate *d = Since(); return d ? MIN(kWatchDay, MAX(0, kWatchDay + d.timeIntervalSinceNow)) : kWatchDay; }
 
 static NSString *WatchingWords(NSString *expert) {
     return Since() ? [NSString stringWithFormat:@"MinMacs watches for %@ more before it acts on its own", Span(MMWatchingLeft(expert))]
