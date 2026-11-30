@@ -239,4 +239,28 @@ static void WindowPressChecks(void) {
     BOOL pressed = heads && [firstEl accessibilityPerformPress] && [k.activeRow isEqualToString:left.rowKeys.firstObject] && [left.accessibilitySelectedChildren.firstObject isAccessibilitySelected];
     Check(selected.count == 1 && [selected.firstObject containsString:[[MMWindowFixture(@"busy") row:last] shownName] ?: @"-"] && pressed,
           @"window rows: VoiceOver reads the active row as selected, no other, and a VoiceOver press picks a row", [selected componentsJoinedByString:@" | "]);
+
+    // A pointed server row with an hour of its own: VoiceOver hears the story's ring as its share of memory, and the
+    // numbers element says the row's hour in words, as the list's rows do.
+    MMWindowView *sv = PolishView(@"busy");
+    NSString *served = nil;
+    NSPoint ps = NSZeroPoint;
+    for (MMWindowListView *l in WindowLists(sv)) for (NSString *key in l.rowKeys) {
+        MMWindowRow *r = [sv.model row:key];
+        if (!served && r.kind == MMWindowServer && MMWindowHourSpan(r.hour, NULL, NULL, NULL) && !NSIsEmptyRect([l frameOfRow:key])) served = key;
+    }
+    MMWindowListView *ls = served ? PressList(sv, served, &ps) : nil;
+    [ls pointAt:ps];
+    BOOL ringSaid = NO, hourSaid = NO;
+    NSMutableArray *heard = [NSMutableArray new];
+    for (id el in PressMiddle(sv).accessibilityChildren) {
+        NSString *label = [el accessibilityLabel];
+        if (!label) continue;
+        [heard addObject:label];
+        if ([label containsString:@"memory in use"]) ringSaid = YES;
+        if ([label containsString:@"over its last"]) hourSaid = YES;
+    }
+    Check(ls && [PressMiddle(sv).row.key isEqualToString:served] && ringSaid && hourSaid,
+          @"window story: VoiceOver hears the ring's share and the row's hour",
+          [NSString stringWithFormat:@"row %@, ring %d, hour %d: %@", served ?: @"none", ringSaid, hourSaid, [heard componentsJoinedByString:@" | "]]);
 }
