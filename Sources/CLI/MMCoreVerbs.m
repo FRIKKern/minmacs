@@ -415,7 +415,13 @@ static int Review(MMArgs *a) {
         else [a print:@"Reviews ask %@.", model];
         return 0;
     }
-    if ([a has:@"--now"] && !a.dryRun) {
+    // A dry run of --now names the reviews it would start and starts none, so it needs no app.
+    if ([a has:@"--now"] && a.dryRun) {
+        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
+        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
+        return 0;
+    }
+    if ([a has:@"--now"]) {
         int r = [a needsApp];
         if (r) return r;
         for (id<MMExpert> e in experts) [MMReviewBroker.shared wake:@"manual" expert:e.expertID];

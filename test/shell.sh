@@ -60,6 +60,10 @@ fx review nosuch >/dev/null 2>&1
 check "review of an unknown expert exits 2" 2 "$?"
 fx review locohost --now >/dev/null 2>&1
 check "review --now needs the app" 3 "$?"
+sh_out=$(fx review locohost --now --dry-run 2>&1)
+check "review --now --dry-run names the review it would start, with no app" "Would start a review for Servers. Dry run. Nothing was changed. 0" "$sh_out $?"
+check "review --now --dry-run --json lists wouldStart" "locohost True" \
+  "$(fx review locohost --now --dry-run --json | jq_ '" ".join(j["wouldStart"]), j["dryRun"]' | tr '\n' ' ' | sed 's/ $//')"
 
 # A day of watching has passed, so Proactive may act on what the review lets go.
 echo $(( $(date +%s) - 200000 )) >"$MINMACS_HOME/watching-since"
