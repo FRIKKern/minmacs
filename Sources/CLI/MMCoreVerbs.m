@@ -540,7 +540,12 @@ static int Where(MMArgs *a) {
 static int Restore(MMArgs *a) {
     MMUndo *u = MMUndo.shared;
     NSString *expert = [a option:@"--expert"];
-    if (expert && MMLegacyNames()[expert.lowercaseString]) expert = MMLegacyNames()[expert.lowercaseString];
+    if (expert) {
+        // An id, a display name or a legacy name, as ExpertsFrom takes them; core stands too, since migration records carry it.
+        NSString *w = expert.lowercaseString;
+        expert = (w.length ? ExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"core"] || [w isEqualToString:@"minmacs"] ? w : nil);
+        if (!expert) { [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()]; return [a usageError]; }
+    }
     if ([a has:@"--list"]) {
         NSArray *recs = [u recent:expert limit:(NSUInteger)MAX(1, [a option:@"--limit"].integerValue ?: 20)];
         NSMutableArray *j = [NSMutableArray new];
