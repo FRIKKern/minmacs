@@ -93,6 +93,21 @@ python3 tools/soak/report.py "$sk/bad" >"$sk/bad/report.md"
 check "soak: the report fails that run" 1 "$?"
 sk_row() { grep "^| $1 |" "$sk/bad/report.md" | cut -d'|' -f3 | tr -d ' '; }
 check "soak: it counts the cycle as MinMacs's and the XPC connection as the system's" "FAIL pass" "$(sk_row 'no leak in MinMacs code') $(sk_row 'system framework leak trees do not grow')"
+# The system leak count is held to the highest earlier count, not the first: 2, 3, 2, 3 swings and passes, 2, 3, 4 climbs and fails.
+sk_swing() {
+  mkdir -p "$1"; : >"$1/samples.jsonl"; sk_n=0
+  for sk_c in $2; do
+    sk_n=$((sk_n + 1))
+    printf '{"n": %d, "elapsed": %d, "leaksExit": 0, "leaks": %d}\n' "$sk_n" "$((sk_n * 10))" "$sk_c" >>"$1/samples.jsonl"
+    { printf 'Process 1: %d leaks\n\n    %d (%d bytes) << TOTAL >>\n' "$sk_c" "$sk_c" "$((sk_c * 16))"
+      sk_i=0; while [ "$sk_i" -lt "$sk_c" ]; do sk_i=$((sk_i + 1)); printf '\n      1 (16 bytes) <NSObject 0x%x>\n' "$((4096 * sk_i))"; done
+    } >"$1/leaks-$sk_n.txt"
+  done
+  python3 tools/soak/report.py "$1" >"$1/report.md"
+  grep "^| system framework leak trees do not grow |" "$1/report.md" | cut -d'|' -f3 | tr -d ' '
+}
+check "soak: a leak count that swings passes and one that climbs fails" "pass FAIL" \
+  "$(sk_swing "$sk/swing" '2 3 2 3') $(sk_swing "$sk/climb" '2 3 4')"
 check "soak: a stall outside a leaks window fails, one inside it is listed apart" "FAIL 1" \
   "$(sk_row 'no pass where main held for over 50 ms') $(grep '^| passes over 50 ms while leaks' "$sk/bad/report.md" | cut -d'|' -f4 | cut -d: -f1 | tr -d ' ')"
 check "soak: a pass in which main waited for a core is listed apart" 1 \
