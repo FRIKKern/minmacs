@@ -78,6 +78,10 @@ check "restore --list is empty at first" "0" "$(fx restore --list --json | jq_ '
 fx restore --list --expert foo >"$sh_dir/restore-foo.out" 2>"$sh_dir/restore-foo.err"
 check "restore --list of an unknown expert exits 2 and names the experts" "2 1 0" "$? $(grep -c 'the experts are .*locohost' "$sh_dir/restore-foo.err") $(grep -c 'Nothing to restore' "$sh_dir/restore-foo.out")"
 check "restore --list takes a display name" 0 "$(fx restore --list --expert LocoHost >/dev/null 2>&1; echo $?)"
+fx gains --days >/dev/null 2>"$sh_dir/gains-days.err"
+check "gains --days with no value exits 2 with the gains usage" "2 1" "$? $(grep -c 'usage: minmacs gains \[--days <n>\]' "$sh_dir/gains-days.err")"
+fx restore --list --expert >/dev/null 2>&1
+check "restore --list --expert with no value exits 2" 2 "$?"
 fx restore nope >/dev/null 2>"$sh_dir/restore-nope.err"
 check "restore of an unknown record exits 1 and names restore --list" "1 1" "$? $(grep -c 'minmacs restore --list' "$sh_dir/restore-nope.err")"
 check "mode locohost shows the mode" proactive "$(fx mode locohost)"

@@ -3,7 +3,7 @@
 #include <stdio.h>
 
 @interface MMArgs ()
-@property (readwrite, copy) NSString *verb, *usage;
+@property (readwrite, copy) NSString *verb, *usage, *missingValue;
 @property (readwrite, copy) NSArray<NSString *> *all, *words;
 @property (strong) NSMutableDictionary<NSString *, NSString *> *values;
 @property (strong) NSMutableSet<NSString *> *flags;
@@ -45,6 +45,7 @@ static NSSet<NSString *> *ValueFlags(NSString *usage) {
             a.values[w] = a.all[++i];
             [a.flags addObject:w];
         } else {
+            if ([takes containsObject:w] && !a.missingValue) a.missingValue = w;
             [a.flags addObject:w];
         }
     }

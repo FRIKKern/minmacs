@@ -23,6 +23,9 @@ enum {
 @property (readonly, copy) NSArray<NSString *> *all;     // every word after the verb, as given
 @property (readonly, copy) NSArray<NSString *> *words;   // the words that are not flags or flag values
 @property (readonly) BOOL json, dryRun;
+/// A flag the usage gives a value, such as "--days <n>", that came last with nothing after it, or nil.
+/// The verb run then answers with the usage and MMExitUsage, so the verb never takes its default for it.
+@property (readonly, copy) NSString *missingValue;
 /// The name the binary ran under: "minmacs", or a legacy name such as "locohost".
 @property (copy) NSString *program;
 /// The folder the person ran the CLI in. In the app this is the CLI's folder, not the app's.

@@ -362,6 +362,8 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     MMArgs *args = [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
     args.program = program; args.inApp = inApp; args.noPerson = noPerson; args.outBuffer = out; args.errBuffer = err;
     if (cwd.length) args.cwd = cwd;
+    // A value flag given last, such as "gains --days", would leave the verb on its default. It is a usage error.
+    if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
     // A verb that changes things runs in the app. With --dry-run it only reads, so it runs anywhere.
     // A verb whose mutatingForms change things checks those forms itself, after its usage checks.
     if (spec.mutates && !args.dryRun && !inApp) return [args needsApp];
