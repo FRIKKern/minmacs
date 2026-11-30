@@ -466,20 +466,20 @@ Flags: `--go`, `--json`.
 Ask the model which localhosts are in use.
 
 ```
-review [--mode name] [--model name] [--port p] [--json]
+review [--mode name] [--model name] [--port p] [--dry-run] [--json]
 ```
 
-Flags: `--mode`, `--model`, `--port`, `--json`.
+Flags: `--mode`, `--model`, `--port`, `--dry-run`, `--json`.
 
 #### `restore`
 
 List the servers MinMacs stopped, or start one again.
 
 ```
-restore [record id|port] [--json]
+restore [record id|port] [--dry-run] [--json]
 ```
 
-Flags: `--json`.
+Flags: `--dry-run`, `--json`.
 
 #### `list`
 
@@ -516,18 +516,20 @@ Flags: `--json`.
 Wait until the port answers; exit 0 ready, 1 timed out.
 
 ```
-locohost ready <port> [--http] [--timeout s]
+locohost ready <port> [--http] [--timeout s] [--json]
 ```
 
-Flags: `--http`, `--timeout`.
+Flags: `--http`, `--timeout`, `--json`.
 
 #### `free`
 
 The first free port at or above port, 3000 by default.
 
 ```
-locohost free [port]
+locohost free [port] [--json]
 ```
+
+Flags: `--json`.
 
 #### `waste`
 
@@ -544,10 +546,10 @@ Flags: `--json`.
 The review's words and what the mode would do.
 
 ```
-locohost summary [--mode name] [--json]
+locohost summary [--mode name] [--port p] [--json]
 ```
 
-Flags: `--mode`, `--json`.
+Flags: `--mode`, `--port`, `--json`.
 
 #### `auto`
 
@@ -654,8 +656,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 Print the rules file path.
 
 ```
-locohost rules
+locohost rules [--json]
 ```
+
+Flags: `--json`.
 
 ### workforest
 

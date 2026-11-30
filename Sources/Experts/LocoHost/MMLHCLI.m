@@ -279,7 +279,7 @@ static BOOL PortOptOK(MMLHArgs *a) {
 
 static int Free(MMLHArgs *a) {
     NSInteger start = 3000;
-    if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port]" stringByAppendingString:kPortRule]);
+    if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port] [--json]" stringByAppendingString:kPortRule]);
     for (NSInteger p = start; p < 65536; p++)
         if (PortFree(p)) { if (a.json) PrintJSON(@{@"port": @(p)}); else Outf("%ld\n", (long)p); return 0; }
     Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
@@ -287,7 +287,7 @@ static int Free(MMLHArgs *a) {
 }
 
 static int Ready(MMLHArgs *a) {
-    NSString *usage = @"locohost ready <port> [--http] [--timeout s]";
+    NSString *usage = @"locohost ready <port> [--http] [--timeout s] [--json]";
     if (!a.arg1) return Usage(usage);
     NSInteger port = 0;
     if (!PortArg(a.arg1, &port)) return Usage([usage stringByAppendingString:kPortRule]);
@@ -580,7 +580,7 @@ static MMReview *RunReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *sco
 }
 
 static int Review(MMLHArgs *a) {
-    NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--json]";
+    NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--dry-run] [--json]";
     if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
     if (ModeOpt(a) < 0) return Usage(usage);
     MMSnapshot *s = Snap(YES);
@@ -712,7 +712,7 @@ static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
 }
 
 static int Idle(MMLHArgs *a, BOOL close) {
-    if (!PortOptOK(a)) return Usage([(close ? @"locohost close-idle [--yes] [--force] [--port p] [--review]" : @"locohost idle [--port p] [--json]") stringByAppendingString:kPortRule]);
+    if (!PortOptOK(a)) return Usage([(close ? @"locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]" : @"locohost idle [--port p] [--json]") stringByAppendingString:kPortRule]);
     if (close && !a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
     MMReview *r = [s reviewFor:kExpert];
@@ -932,16 +932,16 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         // 2.0 verbs.
         add(@"hosts", @"hosts [port] [--json]: every localhost, or what one port is, how it runs and why", NO, ^int(MMLHArgs *a) { return Hosts(a); });
         add(@"where", @"where <port> [--go] [--json]: the cmux tab, tmux pane, terminal tab or app a server runs in", NO, ^int(MMLHArgs *a) { return Where(a); });
-        add(@"review", @"review [--mode name] [--model name] [--port p] [--json]: ask the model which localhosts are in use", NO, ^int(MMLHArgs *a) { return Review(a); });
-        add(@"restore", @"restore [record id|port] [--json]: list the servers MinMacs stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
+        add(@"review", @"review [--mode name] [--model name] [--port p] [--dry-run] [--json]: ask the model which localhosts are in use", NO, ^int(MMLHArgs *a) { return Review(a); });
+        add(@"restore", @"restore [record id|port] [--dry-run] [--json]: list the servers MinMacs stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
         // 1.x verbs, for the locohost name.
         add(@"list", @"locohost list [--all] [--json]: every localhost, its cost, state and who started it", NO, ^int(MMLHArgs *a) { return List(a); });
         add(@"who", @"locohost who <port> [--json]: the process on a port, its folder, branch, command and clients", NO, ^int(MMLHArgs *a) { return Who(a); });
         add(@"explain", @"locohost explain <port> [--json]: what it is, how it runs, why it is there and what it wastes", NO, ^int(MMLHArgs *a) { return Explain(a); });
-        add(@"ready", @"locohost ready <port> [--http] [--timeout s]: wait until the port answers; exit 0 ready, 1 timed out", NO, ^int(MMLHArgs *a) { return Ready(a); });
-        add(@"free", @"locohost free [port]: the first free port at or above port, 3000 by default", NO, ^int(MMLHArgs *a) { return Free(a); });
+        add(@"ready", @"locohost ready <port> [--http] [--timeout s] [--json]: wait until the port answers; exit 0 ready, 1 timed out", NO, ^int(MMLHArgs *a) { return Ready(a); });
+        add(@"free", @"locohost free [port] [--json]: the first free port at or above port, 3000 by default", NO, ^int(MMLHArgs *a) { return Free(a); });
         add(@"waste", @"locohost waste [--json]: what each dev server burned since it was last used", NO, ^int(MMLHArgs *a) { return Waste(a); });
-        add(@"summary", @"locohost summary [--mode name] [--json]: the review's words and what the mode would do", NO, ^int(MMLHArgs *a) { return Auto(a, YES); });
+        add(@"summary", @"locohost summary [--mode name] [--port p] [--json]: the review's words and what the mode would do", NO, ^int(MMLHArgs *a) { return Auto(a, YES); });
         changes(@"auto", @"locohost auto [--mode name] [--port p] [--dry-run] [--review] [--force] [--json]: one round of the mode", ^int(MMLHArgs *a) { return Auto(a, NO); });
         // A mode is a pref, as core's mode verb knows, so it is shown and set without the app.
         add(@"mode", @"locohost mode [idle|proactive|eager] [--dry-run] [--json]: show or set the mode", NO, ^int(MMLHArgs *a) { return Mode(a); });
@@ -952,7 +952,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
         changes(@"restart", @"locohost restart <port> [--dry-run] [--json]: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
-        add(@"rules", @"locohost rules: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
+        add(@"rules", @"locohost rules [--json]: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
         verbs = [v copy];
     });
     return verbs;
