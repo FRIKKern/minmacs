@@ -186,7 +186,7 @@ check "the read form of a verb with mutating forms runs cold too" 0 "$(fx quiet 
 fx quiet hold "$sh_old" >"$sh_dir/old-hold.out" 2>"$sh_dir/old-hold.err"
 check "a mutating form never runs cold, and needs an app that knows it" 3 "$?"
 check "it names the app's build and the verb" 1 \
-  "$(grep -c '^minmacs: the running MinMacs (1.9.0, build 41) does not know quiet; update it\. This minmacs is 2\.0\.0\.$' "$sh_dir/old-hold.err")"
+  "$(grep -c '^minmacs: the running MinMacs is 1.9.0, build 41, and does not know quiet; update it\. This minmacs is 2\.0\.0\.$' "$sh_dir/old-hold.err")"
 check "it held nothing" no "$([ -s "$MINMACS_HOME/quiet/holds.json" ] && grep -q '"pid"' "$MINMACS_HOME/quiet/holds.json" && echo yes || echo no)"
 fx tidy locohost >/dev/null 2>"$sh_dir/old-tidy.err"
 check "a verb that mutates is refused the same way" "3 1" "$? $(grep -c 'does not know tidy; update it' "$sh_dir/old-tidy.err")"

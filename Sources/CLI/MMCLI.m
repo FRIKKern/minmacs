@@ -470,7 +470,7 @@ int MMRunCLI(int argc, const char *argv[]) {
             }
             NSString *app = BuildName(ping[@"version"], ping[@"build"]) ?: @"an older build";
             NSString *mine = BuildName(@MM_VERSION, NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]);
-            fprintf(stderr, "%s: the running MinMacs (%s) does not know %s; update it. This %s is %s.\n", program.UTF8String,
+            fprintf(stderr, "%s: the running MinMacs is %s, and does not know %s; update it. This %s is %s.\n", program.UTF8String,
                     app.UTF8String, spec.verb.UTF8String, program.UTF8String, mine.UTF8String);
             return MMExitNeedsApp;
         }
