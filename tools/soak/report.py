@@ -4,7 +4,8 @@
   report.py <out>
 
 It exits 0 when the run passes: every leaks(1) run worked, found no leak in MinMacs code, and found no more leaks
-trees that only system frameworks made at the last sample than at the first. The soak process lived to the stop and
+trees that only system frameworks made at the last sample than at the highest earlier sample, so 2, 3, 2, 3 passes
+and 2, 3, 4 fails. The soak process lived to the stop and
 exited 0 on SIGTERM, no crash, hang or spin report names its processes, the watchdog saw no pass of main over 50 ms
 apart from those while leaks(1) held the process and those main held for under 50 ms, where the rest of the time it
 was ready to run and had no CPU,
