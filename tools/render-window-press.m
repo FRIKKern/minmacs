@@ -232,8 +232,11 @@ static void WindowPressChecks(void) {
     NSArray *kids = right.accessibilityChildren;
     NSMutableArray *selected = [NSMutableArray new];
     for (NSAccessibilityElement *el in kids) if (el.isAccessibilitySelected) [selected addObject:el.accessibilityLabel ?: @""];
-    NSAccessibilityElement *firstEl = left.accessibilityChildren.firstObject;
-    BOOL pressed = [firstEl accessibilityPerformPress] && [k.activeRow isEqualToString:left.rowKeys.firstObject] && [left.accessibilitySelectedChildren.firstObject isAccessibilitySelected];
+    // A group's header comes first, then its rows: the first row is the first child that names a row.
+    NSAccessibilityElement *firstEl = nil;
+    for (NSAccessibilityElement *el in left.accessibilityChildren) if (!firstEl && [el respondsToSelector:NSSelectorFromString(@"key")]) firstEl = el;
+    BOOL heads = [[left.accessibilityChildren.firstObject accessibilityLabel] hasPrefix:@"Servers"];
+    BOOL pressed = heads && [firstEl accessibilityPerformPress] && [k.activeRow isEqualToString:left.rowKeys.firstObject] && [left.accessibilitySelectedChildren.firstObject isAccessibilitySelected];
     Check(selected.count == 1 && [selected.firstObject containsString:[[MMWindowFixture(@"busy") row:last] shownName] ?: @"-"] && pressed,
           @"window rows: VoiceOver reads the active row as selected, no other, and a VoiceOver press picks a row", [selected componentsJoinedByString:@" | "]);
 }

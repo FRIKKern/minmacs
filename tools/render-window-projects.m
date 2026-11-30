@@ -93,7 +93,9 @@ static void WindowProjectsChecks(void) {
 
     // VoiceOver goes down the list as it is drawn, and a row under a sub-header says its project.
     MMWindowListView *disk = WindowLists(PolishView(@"busy")).lastObject;
-    NSArray *spoken = disk.accessibilityChildren;
+    // Only the rows: the group's header and the side's closing lines are read too, around them.
+    NSMutableArray *spoken = [NSMutableArray new];
+    for (NSAccessibilityElement *el in disk.accessibilityChildren) if ([el respondsToSelector:NSSelectorFromString(@"key")]) [spoken addObject:el];
     NSArray<NSString *> *drawnOrder = [disk drawnOrder:0];
     BOOL inOrder = spoken.count >= drawnOrder.count;
     for (NSUInteger d = 0; inOrder && d < drawnOrder.count; d++) {

@@ -199,6 +199,7 @@ static void WindowInsidesChecks(void) {
     NSDictionary *levels = nil;
     NSMutableDictionary *seen = [NSMutableDictionary new];
     for (NSAccessibilityElement *el in left.accessibilityChildren) {
+        if (![el respondsToSelector:NSSelectorFromString(@"key")]) continue;
         NSString *k = [(id)el valueForKey:@"key"];
         if ([k isEqualToString:kCmuxKey] || [k hasPrefix:@"insides:cmux:ws:AAAA"] || [k isEqualToString:@"insides:cmux:tab:surface:2"])
             seen[k] = [NSString stringWithFormat:@"%@ %ld %@", el.accessibilityRole, (long)el.accessibilityDisclosureLevel, el.isAccessibilityDisclosed ? @"open" : @"closed"];

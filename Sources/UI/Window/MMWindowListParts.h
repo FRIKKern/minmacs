@@ -43,6 +43,8 @@ static const CGFloat MMListSub = 22, MMListMore = 20;
 - (NSRect)rowRect:(NSInteger)r in:(NSInteger)i box:(NSRect)box offset:(CGFloat)off;
 /// The rows of a group that show now. While the group moves under the fingers, rows cut by the box's edges show too.
 - (NSRange)shown:(NSInteger)i moving:(BOOL)moving;
+/// The word at the right of a group's header: how many rows wait above or below, or what the rows are sorted by.
+- (NSString *)headerWord:(NSInteger)i;
 @end
 
 /// A group's rows by project: for each project, in the group's order, the indexes of its rows. MMWindowListProjects.m.

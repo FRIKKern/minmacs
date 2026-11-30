@@ -92,13 +92,26 @@
 
 #pragma mark Accessibility
 
-/// One element per row, made only when asked for.
+/// Static text as drawn, such as a group's header, at its place in the list.
+- (NSAccessibilityElement *)spoken:(NSArray<NSString *> *)say at:(NSRect)rect {
+    NSRect screen = self.window ? NSAccessibilityFrameInView(self, rect) : NSZeroRect;
+    return [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen label:[say componentsJoinedByString:@", "] parent:self];
+}
+
+/// One element per group's header, per row and per empty note, and one for the side's closing lines, made only when
+/// asked for.
 - (NSArray *)accessibilityChildren {
     NSMutableArray *out = [NSMutableArray new];
     for (NSInteger i = 0; i < (NSInteger)_groups.count && i < (NSInteger)_frames.count; i++) {
         MMWindowGroup *g = _groups[i];
-        NSRect box = [self boxOf:i];
+        NSRect box = [self boxOf:i], f = _frames[i].rectValue;
         CGFloat off = _offsets[g.key].doubleValue;
+        // The header as drawn: the title, how many, and how many rows wait or what they are sorted by.
+        NSMutableArray *head = [NSMutableArray arrayWithObjects:g.title, [NSString stringWithFormat:@"%ld", (long)MMWindowTreeTopRows(g)], nil];
+        NSString *word = [self headerWord:i];
+        if (word) [head addObject:word];
+        [out addObject:[self spoken:head at:NSMakeRect(NSMinX(f), NSMinY(f), NSWidth(f), NSMinY(box) - NSMinY(f))]];
+        if (!g.rows.count && g.emptyNote.length && box.size.height > 0) [out addObject:[self spoken:@[g.emptyNote] at:box]];
         // In the order they are drawn, so VoiceOver goes down the list as the eye does. A row under a project's
         // sub-header says its project, which its name there leaves out.
         for (NSInteger r = 0; r < (NSInteger)g.rows.count; r++) {
@@ -130,6 +143,12 @@
             el.accessibilitySelected = [row.key isEqualToString:self.hotKey];
             [out addObject:el];
         }
+    }
+    // The side's closing lines: "This disk", then each label with its value.
+    if (self.showsSum) {
+        NSMutableArray *sum = [NSMutableArray arrayWithObject:_groups.firstObject.side == MMWindowDisk ? @"This disk" : @"Memory"];
+        for (NSArray<NSString *> *line in self.sumLines) [sum addObject:[line componentsJoinedByString:@" "]];
+        [out addObject:[self spoken:sum at:NSMakeRect(0, _sumTop, NSWidth(self.bounds), MAX(NSHeight(self.bounds) - _sumTop, 0))]];
     }
     return out;
 }

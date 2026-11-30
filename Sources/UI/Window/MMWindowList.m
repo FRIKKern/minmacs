@@ -389,11 +389,18 @@ static void Fade(CGContextRef cg, CGFloat from, CGFloat to) {
     return first < 0 ? NSMakeRange(0, 0) : NSMakeRange((NSUInteger)first, (NSUInteger)(last - first + 1));
 }
 
+- (NSString *)headerWord:(NSInteger)i {
+    MMWindowGroup *g = _groups[i];
+    NSRange shown = [self shown:i moving:[_scrolling isEqualToString:g.key]];
+    NSInteger below = (NSInteger)g.rows.count - (NSInteger)NSMaxRange(shown), above = (NSInteger)shown.location;
+    return MMWindowMoreLine(below, above) ?: (g.rows.count ? (g.byProject ? @"by activity" : g.side == MMWindowDisk ? @"by disk" : @"by memory") : nil);
+}
+
 - (void)drawGroup:(NSInteger)i {
     MMWindowGroup *g = _groups[i];
     NSRect f = _frames[i].rectValue, box = [self boxOf:i];
     CGFloat off = _offsets[g.key].doubleValue;
-    BOOL moving = [_scrolling isEqualToString:g.key], disk = g.side == MMWindowDisk;
+    BOOL moving = [_scrolling isEqualToString:g.key];
     NSRange shown = [self shown:i moving:moving];
     NSInteger below = (NSInteger)g.rows.count - (NSInteger)NSMaxRange(shown), above = (NSInteger)shown.location;
     NSColor *t2 = MMWindowColor(MMWindowInkText2), *t3 = MMWindowColor(MMWindowInkText3);
@@ -404,7 +411,7 @@ static void Fade(CGContextRef cg, CGFloat from, CGFloat to) {
     MMWindowDraw(head, 14, f.origin.y + kHead / 2, -1);
     // Rows wait under the fold, or, once the group is scrolled to its end, above it. With all of them in view the
     // header says what they are sorted by.
-    NSString *more = MMWindowMoreLine(below, above) ?: (g.rows.count ? (g.byProject ? @"by activity" : disk ? @"by disk" : @"by memory") : nil);
+    NSString *more = [self headerWord:i];
     if (more) MMWindowDraw(MMWindowText(more, 11, NSFontWeightRegular, below > 0 || above > 0 ? t2 : t3), f.size.width - 14, f.origin.y + kHead / 2, 1);
     if (box.size.height <= 0) return;
     if (!g.rows.count) {
