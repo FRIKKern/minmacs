@@ -175,7 +175,7 @@ def main():
                        t.get("snapshot", ""), t.get("summaries", ""), ", ".join(t.get("made", [])), ", ".join(t.get("deferred", [])) or "none"))
         out.append("")
     if hangs:
-        out.append("Watchdog: %d menu opens and %d card hovers in %d passes of main, %d of them on the live snapshot. %d stalls over %s ms." % (
+        out.append("Watchdog: %d menu opens and %d card hovers in %d passes of main, %d of them on the live snapshot. %d passes where main held for over %s ms." % (
             hangs["opens"] + hangs["liveOpens"], hangs["hovers"], hangs["passes"], hangs["liveOpens"], len(hangs["stalls"]), hangs["limitMs"]))
         if hangs.get("waited"):
             out.append("%d more passes over %s ms that main held for less: the rest of the time it was ready to run and had no CPU." % (len(hangs["waited"]), hangs["limitMs"]))
