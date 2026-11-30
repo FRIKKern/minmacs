@@ -63,6 +63,21 @@ static NSString *Range(NSString *what, NSString *name) {
     return [NSString stringWithFormat:@"%@ takes %@", name, r[what]];
 }
 
+/// A switch's name as the log and Settings say it: Server Mode, not server.
+static NSString *Title(NSString *what) {
+    return @{@"manual": @"Keep Awake", @"lid": @"Keep working with the lid closed", @"agents": @"Keep the Mac awake while agents work",
+             @"server": @"Server Mode", @"screen": @"Sleep the screen with the lid closed", @"heat": @"Pause when hot"}[what];
+}
+
+/// A guard's name as the log says it, and its number as its Settings choice says it: "20 %", "2 hours", "never".
+static NSString *Guard(NSString *what) {
+    return @{@"battery": @"Low battery", @"unplugged": @"Unplugged", @"offline": @"Offline", @"quiet": @"Quiet period"}[what] ?: what;
+}
+static NSString *GuardWord(NSString *what, NSInteger n) {
+    if ([what isEqualToString:@"battery"]) return [NSString stringWithFormat:@"%ld %%", (long)n];
+    return n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour");
+}
+
 static int Change(MMArgs *a) {
     NSArray<NSString *> *w = a.words;
     NSString *cmd = w.firstObject.lowercaseString;
@@ -97,8 +112,8 @@ static int Change(MMArgs *a) {
     if (!what) return [a usageError];
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
-        else if ([what isEqualToString:@"manual"]) [a print:@"would turn Keep Awake %@", [value boolValue] ? @"on" : @"off"];
-        else [a print:@"would set %@ to %@", what, [value isKindOfClass:NSNumber.class] && [@[@"manual", @"agents", @"server", @"lid", @"screen", @"heat"] containsObject:what] ? ([value boolValue] ? @"on" : @"off") : value];
+        else if (Title(what)) [a print:@"would turn %@ %@", Title(what), [value boolValue] ? @"on" : @"off"];
+        else [a print:@"would set %@ to %@", Guard(what), GuardWord(what, [value integerValue])];
         return MMExitOK;
     }
     int need = [a needsApp];
