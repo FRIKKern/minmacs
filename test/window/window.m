@@ -379,7 +379,8 @@ static void WindowModel(void) {
         for (MMWindowFact *f in r.facts) [a addObject:[NSString stringWithFormat:@"%@=%@", f.label, f.value]];
         return [a componentsJoinedByString:@"; "];
     };
-    T(@"window: a server's story", @"Port=:3001; Project=app; Runs in=Ghostty, tab 2; Started by=Claude Code; Idle=1 h; Running=1 d", story(next));
+    // The agent that holds the server is named back last, by its row's name; a server no agent holds, db below, names none.
+    T(@"window: a server's story", @"Port=:3001; Project=app; Runs in=Ghostty, tab 2; Started by=Claude Code; Idle=1 h; Running=1 d; Agent=Tune the ranking", story(next));
     T(@"window: an agent's story names its harness, and leaves the raw why out",
       [NSString stringWithFormat:@"Agent=Claude Code; Project=%@; Last active=just now; Server=:3001 Next.js; Processes=1 process under it · 512 MB; State=waits on you",
        [Dir(@"app") stringByAbbreviatingWithTildeInPath]], story(asks));
