@@ -106,6 +106,9 @@
             NSMutableArray *say = [NSMutableArray arrayWithObjects:g.title, nil];
             if (g.grouped) [say addObject:row.project ?: MMWindowNoProject];
             [say addObject:[self nameOf:row in:g]];
+            // What a tall row reads under its name, such as its changed files and unpushed commits, whole.
+            NSString *second = MMWindowRowSecondLine(row, 10000);
+            if (second) [say addObject:second];
             if (row.state.length) [say addObject:row.stateInFull ?: row.state];
             if (row.showsSize) [say addObject:MMWindowBytes(row.bytes, g.side == MMWindowDisk)];
             else if (row.sizeWord) [say addObject:@"size not measured yet"];
