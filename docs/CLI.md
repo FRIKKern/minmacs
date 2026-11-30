@@ -569,8 +569,6 @@ Show or set the mode.
 locohost mode [idle|proactive|eager]
 ```
 
-It changes things, so it runs only through the running app, unless `--dry-run` is given.
-
 #### `idle`
 
 What Close Idle would stop right now.

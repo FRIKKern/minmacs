@@ -29,6 +29,10 @@ else
   LH="$lh/bin/locohost"
 fi
 
+# A mode is a pref: the minmacs binary shows it with no app running, as minmacs mode does.
+lh_cold=$("$lh/real/locohost" mode 2>&1); lh_rc=$?
+check "cold locohost mode exits 0" 0 "$lh_rc"
+check "cold locohost mode prints the mode" yes "$(case "$lh_cold" in idle|proactive|eager) echo yes;; *) echo "$lh_cold";; esac)"
 export MINMACS_CLAUDE="$ROOT/test/review/fakeclaude.py" MINMACS_CODEX="$ROOT/test/review/fakecodex.py" RV_TEST_SENT="$lh/sent.json"
 export MINMACS_TMUX="$lh/tmux" MINMACS_CMUX="$ROOT/test/locohost/fake-cmux.sh"
 cp test/locohost/fake-tmux.sh "$lh/tmux"

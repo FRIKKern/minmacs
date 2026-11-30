@@ -855,7 +855,8 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"waste", @"locohost waste [--json]: what each dev server burned since it was last used", NO, ^int(MMLHArgs *a) { return Waste(a); });
         add(@"summary", @"locohost summary [--mode name] [--json]: the review's words and what the mode would do", NO, ^int(MMLHArgs *a) { return Auto(a, YES); });
         add(@"auto", @"locohost auto [--mode name] [--port p] [--dry-run] [--review] [--force] [--json]: one round of the mode", YES, ^int(MMLHArgs *a) { return Auto(a, NO); });
-        add(@"mode", @"locohost mode [idle|proactive|eager]: show or set the mode", YES, ^int(MMLHArgs *a) { return Mode(a); });
+        // A mode is a pref, as core's mode verb knows, so it is shown and set without the app.
+        add(@"mode", @"locohost mode [idle|proactive|eager]: show or set the mode", NO, ^int(MMLHArgs *a) { return Mode(a); });
         add(@"idle", @"locohost idle [--port p] [--json]: what Close Idle would stop right now", NO, ^int(MMLHArgs *a) { return Idle(a, NO); });
         add(@"close-idle", @"locohost close-idle [--yes] [--force] [--port p] [--review]: stop every confirmed idle server", YES, ^int(MMLHArgs *a) { return Idle(a, YES); });
         add(@"close", @"locohost close <port|pid> [--yes] [--force]: stop one server, SIGTERM, then SIGKILL on a second request", YES, ^int(MMLHArgs *a) { return Close(a); });
