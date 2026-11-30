@@ -472,7 +472,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     NSRectFillUsingOperation(b, NSCompositingOperationSourceOver);
     NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.25, 0.25) xRadius:12 yRadius:12];
     edge.lineWidth = 0.5;
-    [[NSColor colorWithWhite:1 alpha:0.17] setStroke];
+    [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.45 : 0.17] setStroke];
     [edge stroke];
 
     // The top line: what asks the person, a white diamond and a hairline. Nobody asks: none of them, and no band.
