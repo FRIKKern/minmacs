@@ -396,7 +396,9 @@ static int Review(MMArgs *a) {
         NSString *model = [a option:@"--model"].lowercaseString;
         if (![MMReviewModelNames() containsObject:model ?: @""]) { [a error:@"the models are %@", [MMReviewModelNames() componentsJoinedByString:@", "]]; return [a usageError]; }
         if (!a.dryRun) MMSetSetting(MMReviewModelKey, model, @"cli");
-        if (a.json) [a printJSON:@{@"model": model}]; else [a print:@"Reviews ask %@.", model];
+        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @(a.dryRun)}];
+        else if (a.dryRun) [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
+        else [a print:@"Reviews ask %@.", model];
         return 0;
     }
     if ([a has:@"--now"] && !a.dryRun) {
