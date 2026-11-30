@@ -90,7 +90,7 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
 /// A keep-awake setting, which the keep-awake expert writes as an undo record of kind setting.
 static NSString *AwakeSetting(NSDictionary *p) {
     NSString *key = Str(p[@"key"]);
-    NSString *title = @{@"insomnia.lid": @"Keep working with the lid closed", @"insomnia.agents": @"Keep the Mac awake while agents work"}[key ?: @""];
+    NSString *title = @{@"insomnia.lid": @"Keep working with the lid closed", @"insomnia.agents": @"Keep the Mac awake while agents work", @"insomnia.awake": @"Keep awake now", @"insomnia.server": @"Server Mode"}[key ?: @""];
     NSString *a = OnOff(p[@"from"]), *b = OnOff(p[@"to"]);
     if (title && b) return a ? [NSString stringWithFormat:@"%@ turned %@, from %@.", title, b, a] : [NSString stringWithFormat:@"%@ turned %@.", title, b];
     return @"A keep-awake setting changed.";
