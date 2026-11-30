@@ -78,6 +78,8 @@ P=$("$LH" free $((40000 + $$ % 9000)))   # below 49152, where ports are picked b
 echo "== ports, fixture port $P"
 check "free returns a port nobody listens on" no "$(lh_listening "$P")"
 "$LH" ready "$P" --timeout 1 >/dev/null 2>&1;                      check "ready times out with exit 1" 1 "$?"
+"$LH" ready "$P" --timeout 1 --json 2>/dev/null >"$lh/ready-fail.json"; rc=$?
+check "ready --json that times out exits 1 and prints ready false" "1 False" "$rc $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ready"])' "$lh/ready-fail.json" 2>&1)"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready abc >/dev/null 2>&1;     check "ready abc is a usage error at once" 2 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready 70000 >/dev/null 2>&1;   check "ready refuses a port past 65535" 2 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" free abc 2>&1 >/dev/null | grep -q 'usage: locohost free';   check "free abc is a usage error" 0 "$?"

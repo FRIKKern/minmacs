@@ -283,6 +283,7 @@ static int Free(MMLHArgs *a) {
     for (NSInteger p = start; p < 65536; p++)
         if (PortFree(p)) { if (a.json) PrintJSON(@{@"port": @(p)}); else Outf("%ld\n", (long)p); return 0; }
     Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
+    if (a.json) PrintJSON(@{@"port": NSNull.null, @"from": @(start)});
     return 1;
 }
 
@@ -313,6 +314,7 @@ static int Ready(MMLHArgs *a) {
         [NSThread sleepForTimeInterval:0.25];
     }
     Err([NSString stringWithFormat:@"not ready: nothing %@ on :%ld after %.0fs", http ? @"answered HTTP" : @"accepted a connection", (long)port, timeout]);
+    if (a.json) PrintJSON(@{@"port": @(port), @"ready": @NO, @"seconds": @(-start.timeIntervalSinceNow)});
     return 1;
 }
 
