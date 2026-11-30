@@ -164,6 +164,13 @@ static void AskEngine(void) {
     w.rows = [MMAskWorld rowsOf:MMLog.shared];
     a = MMAskTier0(@"why did you close safari", w);
     T(@"ask why: a Wrap Up part that closed noise tabs says so, not Acted on", @"Closed the noise tabs of Safari, in a Wrap Up.", a.entries.firstObject.sentence ?: @"none");
+
+    // A stop whose only why is Fix Everything, and no review said a word on it: the lead promises no reason.
+    AskUndo(@"r-n", @"locohost", @"stop", @"locohost:server:w9#qzapi", @":4567 Rails qzapi", @"done", @"manual", @"Fix Everything", nil, nil);
+    w.rows = [MMAskWorld rowsOf:MMLog.shared];
+    a = MMAskTier0(@"why did you stop qzapi", w);
+    T(@"ask why: a record with no reason gets no promise of one", @"1 none yes",
+      [NSString stringWithFormat:@"%lu %@ %@", (unsigned long)a.entries.count, a.entries.firstObject.why ?: @"none", YN([a.answer hasSuffix:@"newest first."])]);
 }
 
 /// The window's controller: an ask answers in a later model and writes its row, nothing acts before a press, Keep
