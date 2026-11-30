@@ -155,6 +155,18 @@ static void WindowWeekChecks(void) {
     [seen removeAllObjects];
     LogDraw(m);
     BOOL pressed = host.weeks == 1 && !host.lastWeek && !m.stripWeek && m.hourPress.lit && [seen containsObject:@"the last 12 min"];
+    // Both presses are radio buttons whose help is their tooltip, and after the hour press the hour says 1 and the 7 days 0.
+    BOOL radios = YES;
+    NSMutableArray<NSString *> *spoken = [NSMutableArray new];
+    for (MMWindowButton *b in @[m.hourPress, m.weekPress]) {
+        radios = radios && [b.accessibilityRole isEqualToString:NSAccessibilityRadioButtonRole] && b.toolTip.length
+              && [b.accessibilityHelp isEqualToString:b.toolTip];
+        [spoken addObject:[NSString stringWithFormat:@"%@ role %@ help %@ value %@", b.title, b.accessibilityRole, b.accessibilityHelp ?: @"none", b.accessibilityValue ?: @"none"]];
+    }
+    BOOL values = [m.hourPress.accessibilityValue isEqual:@1] && [m.weekPress.accessibilityValue isEqual:@0];
+    Check(radios && values,
+          @"window week: hour and 7 days are radio buttons whose help is their tooltip, and after the hour press the hour's value is 1 and the 7 days' 0",
+          [spoken componentsJoinedByString:@" | "]);
     // A model built before the press still says the 7 days: the press's choice stands until a model says the hour.
     v.model = MMWindowFixture(@"week");
     BOOL kept = !m.stripWeek;
