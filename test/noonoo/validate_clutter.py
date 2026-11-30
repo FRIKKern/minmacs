@@ -26,6 +26,7 @@ def check(node, schema, path, errs):
     elif t == "number" and (isinstance(node, bool) or not isinstance(node, (int, float))): errs.append(f"{path}: expected number")
 
 bad = 0
+titles = {}   # a title or collapse title -> the id of the row that used it first
 for f in sys.argv[1:]:
     errs = []
     try: row = json.load(open(f))
@@ -59,5 +60,10 @@ for f in sys.argv[1:]:
         for p in row.get("never", []):
             if not isinstance(p, str) or not p.startswith(("~", "/", "${")): errs.append(f"{p!r}: a never entry is a path pattern that starts with ~, / or ${{")
         if row.get("names") and c != "build": errs.append("names are for build rows")
+        co = row.get("collapse")
+        for t in {row.get("title"), co.get("title") if isinstance(co, dict) else None} - {None}:
+            if not isinstance(t, str): continue
+            if t in titles and titles[t] != row.get("id"): errs.append(f"{t!r}: title already used by {titles[t]}")
+            else: titles.setdefault(t, row.get("id"))
     print(("FAIL " if errs else "ok   ") + f); [print("     " + e) for e in errs]; bad += bool(errs)
 sys.exit(1 if bad else 0)
