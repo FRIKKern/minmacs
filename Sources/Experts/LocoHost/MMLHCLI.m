@@ -253,14 +253,23 @@ static NSString *ModelOf(MMReview *r) {
 
 #pragma mark - Verbs
 
+/// YES when the whole of s is a whole number, with nothing skipped before or after it.
+static BOOL WholeNumber(NSString *s, NSInteger *out) {
+    NSScanner *sc = [NSScanner scannerWithString:s ?: @""];
+    sc.charactersToBeSkipped = nil;
+    return [sc scanInteger:out] && sc.isAtEnd;
+}
+
+/// YES when s is a port, a whole number from 1 to 65535.
+static BOOL PortArg(NSString *s, NSInteger *out) {
+    return WholeNumber(s, out) && *out >= 1 && *out <= 65535;
+}
+
+static NSString *const kPortRule = @": port is a number from 1 to 65535";
+
 static int Free(MMLHArgs *a) {
     NSInteger start = 3000;
-    if (a.arg1) {
-        NSScanner *ps = [NSScanner scannerWithString:a.arg1];
-        ps.charactersToBeSkipped = nil;
-        if (![ps scanInteger:&start] || !ps.isAtEnd || start < 1 || start > 65535)
-            return Usage(@"locohost free [port]: port is a number from 1 to 65535");
-    }
+    if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port]" stringByAppendingString:kPortRule]);
     for (NSInteger p = start; p < 65536; p++)
         if (PortFree(p)) { if (a.json) PrintJSON(@{@"port": @(p)}); else Outf("%ld\n", (long)p); return 0; }
     Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
@@ -271,10 +280,7 @@ static int Ready(MMLHArgs *a) {
     NSString *usage = @"locohost ready <port> [--http] [--timeout s]";
     if (!a.arg1) return Usage(usage);
     NSInteger port = 0;
-    NSScanner *ps = [NSScanner scannerWithString:a.arg1];
-    ps.charactersToBeSkipped = nil;
-    if (![ps scanInteger:&port] || !ps.isAtEnd || port < 1 || port > 65535)
-        return Usage([usage stringByAppendingString:@": port is a number from 1 to 65535"]);
+    if (!PortArg(a.arg1, &port)) return Usage([usage stringByAppendingString:kPortRule]);
     double timeout = 60;
     NSString *given = [a opt:@"--timeout"];
     if (given) {
@@ -366,7 +372,10 @@ static int List(MMLHArgs *a) {
 }
 
 static int Who(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"locohost who <port> [--json]");
+    NSString *usage = @"locohost who <port> [--json]";
+    NSInteger n = 0;
+    if (!a.arg1) return Usage(usage);
+    if (!WholeNumber(a.arg1, &n)) return Usage([usage stringByAppendingString:kPortRule]);   // FindPort also takes a pid, so only a value that is no number is refused
     MMSnapshot *s = Snap(YES);
     MMFinding *f = FindPort(s, a.arg1);
     MMReview *r = [s reviewFor:kExpert];
@@ -725,8 +734,10 @@ static int Close(MMLHArgs *a) {
 }
 
 static int Open(MMLHArgs *a) {
+    NSInteger port = 0;
     if (!a.arg1) return Usage(@"locohost open <port>");
-    NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)a.arg1.integerValue]];
+    if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port>" stringByAppendingString:kPortRule]);
+    NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)port]];
     if (a.dry) { Print([@"would open " stringByAppendingString:u.absoluteString]); return 0; }
     return [NSWorkspace.sharedWorkspace openURL:u] ? 0 : 1;
 }
@@ -783,8 +794,10 @@ static int RestartPort(NSInteger port, MMLHArgs *a) {
 }
 
 static int Restart(MMLHArgs *a) {
+    NSInteger port = 0;
     if (!a.arg1) return Usage(@"locohost restart <port>");
-    return RestartPort(a.arg1.integerValue, a);
+    if (!PortArg(a.arg1, &port)) return Usage([@"locohost restart <port>" stringByAppendingString:kPortRule]);
+    return RestartPort(port, a);
 }
 
 /// LocoHost's part of restore: with no argument, the stops that can be undone; with a port or a record id, undo it.
