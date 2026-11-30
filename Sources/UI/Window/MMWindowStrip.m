@@ -100,6 +100,20 @@ typedef struct { NSInteger first, count; BOOL drawn; } MMStripSpan;
     return NSMakeRect(side == 2 ? 14 + w + gap : 14, kSideTop, w, kSideHeight);
 }
 
+/// Each side's tooltip says in words what its line means, its hour's explain: "Higher means more of the 64 GB is in
+/// use". The words are asked for when the tooltip shows, so a side that changes since keeps its own. Away while a
+/// story stands over the middle; placePresses calls this right after it clears every tooltip.
+- (void)placeStripTips {
+    if (self.row) return;
+    for (NSInteger s = 1; s <= 2; s++) [self addToolTipRect:[self sideRect:s] owner:self userData:(void *)(intptr_t)s];
+}
+
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    NSInteger side = (NSInteger)(intptr_t)data;
+    if (self.row || (side != 1 && side != 2)) return @"";
+    return [self sideHour:side].explain ?: @"";
+}
+
 - (MMWindowHour *)sideHour:(NSInteger)side {
     BOOL disk = side == 2;
     if (self.showsWeek) return disk ? self.diskWeek : self.memoryWeek;

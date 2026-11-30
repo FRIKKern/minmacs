@@ -248,6 +248,7 @@ static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat c
     _presses = [NSMutableArray new];
     MMWindowRow *row = self.row;
     [self removeAllToolTips];
+    if (!row) [self placeStripTips];
     if (!row || !self.model) return;
     CGFloat x = 14, w = self.bounds.size.width - 28, bottom = [self storyBottom], y = [self factsTop:row];
     NSArray<MMWindowFact *> *facts = row.storyFacts;

@@ -379,6 +379,8 @@ static const CGFloat MMWindowStripHeight = 92;
 @property (readonly, nullable) NSString *stripReading;
 - (void)makeStripPresses;
 - (void)placeStripPresses;
+/// A tooltip over each side with what its line means, the side's explain. Only while no story shows.
+- (void)placeStripTips;
 - (void)drawStrips;
 /// A model's choice, unless a press asked for the other and no model has said so yet.
 - (void)takeStripWeek:(BOOL)week;
