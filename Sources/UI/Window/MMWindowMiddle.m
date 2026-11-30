@@ -234,6 +234,19 @@ static CGFloat FactColumn(NSArray<MMWindowFact *> *facts) {
 
 static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat column) { return w - column - (HoldsGo(row, f) ? GoWidth() + kGoGap : 0); }
 
+/// What the story's small ring shows, in the dock's words for a pointed row: "1.2 GB of 42.4 GB memory in use", or
+/// the disk's. Nil when the row holds no size to share, and then the ring says nothing more than the numbers do.
+static NSString *RingWords(MMWindowModel *model, MMWindowRow *row) {
+    MMWindowRing *ring = model.ring;
+    if (!ring || !row.showsSize || row.sizeWord) return nil;
+    BOOL disk = row.kind == MMWindowWorktree || row.kind == MMWindowCache;
+    uint64_t used = disk ? (ring.diskTotal > ring.diskFree ? ring.diskTotal - ring.diskFree : 0) : ring.memoryUsed;
+    return [NSString stringWithFormat:@"%@ of %@ %@ in use", MMWindowBytes(row.bytes, disk), MMWindowBytes(used, disk), disk ? @"disk" : @"memory"];
+}
+
+/// Where drawStory draws the small ring: 62 points across at the head's right.
+static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 62, 62); }
+
 /// The presses of a story: Go to beside where an agent runs, and each fact that names another row. Real buttons, so
 /// Tab, Space and VoiceOver reach them. Placed with the same sums the story is drawn with, for the facts that show.
 - (void)placePresses {
@@ -278,6 +291,9 @@ static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat c
     }
     // A category's process lines carry their details as tooltips, laid with the sums its drawing uses.
     if (row.kind == MMWindowSystem) [self placeRestTips:row from:y];
+    // The ring's tooltip after placeRestTips, which clears every tooltip: what share of the Mac the row holds.
+    NSString *ringWords = RingWords(self.model, row);
+    if (ringWords) [self addToolTipRect:RingRect(x, w) owner:ringWords userData:NULL];
     if (self.window) [self.window recalculateKeyViewLoop];
 }
 
@@ -398,6 +414,7 @@ static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat c
         CGFloat top = 72 + [self headMore:row];
         NSString *sub = [self subOf:row];
         say(sub.length ? [NSString stringWithFormat:@"%@, %@", row.shownName, sub] : row.shownName, NSMakeRect(x, 14, w, top - 14));
+        say(RingWords(self.model, row), RingRect(x, w));
         BOOL disk = row.kind == MMWindowWorktree || row.kind == MMWindowCache;
         NSMutableArray<NSString *> *numbers = [NSMutableArray new];
         if (row.sizeWord) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowNotMeasured]];
