@@ -680,7 +680,7 @@ static int RemovalWaiting(MMArgs *a) {
             [a print:@"%lu %@ MinMacs sent to the Trash %@ where no record MinMacs can undo names it:", (unsigned long)inTrash, inTrash == 1 ? @"item" : @"items", inTrash == 1 ? @"lies" : @"lie"];
             inTrash = 0;
         }
-        [a print:@"%@", OneLine([NSString stringWithFormat:@"%@  %@, %@: %@%@.", i.itemID, i.name, MMBytes((uint64_t)i.bytes), i.whyWords, i.detail.length ? [NSString stringWithFormat:@" (%@)", i.detail] : @""])];
+        [a print:@"%@", OneLine([NSString stringWithFormat:@"%@  %@, %@: %@%@.", i.itemID, i.name, MMBytes((uint64_t)i.bytes), i.whyWords, i.detail.length ? [@": " stringByAppendingString:i.detail] : @""])];
         // What MinMacs may not act on is moved by hand: the exact path it waits at, and where it was.
         [a print:@"%@", OneLine([NSString stringWithFormat:@"    %@ %@", i.wasWords,
                  i.canDelete && i.canPutBack ? @"Delete it with --delete, or put it back with --put-back." : i.canDelete ? @"Delete it with --delete."
@@ -690,8 +690,9 @@ static int RemovalWaiting(MMArgs *a) {
     // A Wrap Up whose state cannot be read stays open until the person closes it.
     for (NSDictionary *u in MMRemovalUnreadWrapUps()) {
         NSString *problem = MMRecordString(u, @"problem"), *rid = MMRecordString(u, @"rid"), *subject = MMRecordString(u, @"subject");
-        [a print:@"The Wrap Up %@%@ has a state MinMacs cannot read, so it stays open. %@", rid, subject.length ? [NSString stringWithFormat:@" (%@)", subject] : @"",
-                 problem ? [NSString stringWithFormat:@"It cannot be closed yet: %@.", problem] : [NSString stringWithFormat:@"Nothing of it waits. Close it with --close %@.", rid]];
+        [a print:@"%@", OneLine([NSString stringWithFormat:@"The Wrap Up %@%@ has a state MinMacs cannot read, so it stays open. %@", rid,
+                 subject.length ? [NSString stringWithFormat:@": %@. It", subject] : @"",
+                 problem ? [NSString stringWithFormat:@"It cannot be closed yet: %@.", problem] : [NSString stringWithFormat:@"Nothing of it waits. Close it with --close %@.", rid]])];
     }
     return 0;
 }
