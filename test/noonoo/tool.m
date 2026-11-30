@@ -24,6 +24,11 @@
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
 
+// MMClutterItem reads an item back from JSON in its own file; the dryrun command builds one with several members.
+@interface MMClutterItem (NNTest)
++ (instancetype)fromJSON:(NSDictionary *)j kind:(MMClutterKind *)k;
+@end
+
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
 
 static NSArray<NSString *> *Projects(void) {
@@ -211,6 +216,15 @@ int main(int argc, const char *argv[]) {
                     if (why) printf("%s %s\n", [f.facts[@"kindID"] UTF8String], why.UTF8String);
                 }
             }
+            return 0;
+        }
+        if ([cmd isEqualToString:@"dryrun"] && args.count > 3) {
+            // The dry run of a Trash item of the row args[1] that holds the folders args[2...], as an item read back from JSON.
+            MMClutterItem *i = [MMClutterItem fromJSON:@{@"path": args[2], @"members": [args subarrayWithRange:NSMakeRange(2, args.count - 2)]}
+                                                  kind:[c kind:args[1]]];
+            MMClutterAction *act = i ? [MMClutterAction actionFor:[MMFinding new] item:i catalog:c] : nil;
+            if (!act) return 1;
+            printf("%s\n", act.dryRun.UTF8String);
             return 0;
         }
         if ([cmd isEqualToString:@"freed"] && args.count > 1) {

@@ -319,6 +319,8 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
     "$(nnt verb clean "$nn_wt/node_modules" --dry-run 2>/dev/null | grep -q 'node_modules to the Trash. Undo moves it back' && echo yes || echo no)"
   check "noonoo: a dry run sends a leftover to the Trash" yes \
     "$(nnt verb clean "$nn_scr/$nn_dead" --dry-run 2>/dev/null | grep -q 'to the Trash. Undo moves it back' && echo yes || echo no)"
+  check "noonoo: a dry run of a Trash item of two folders says Undo moves them back" yes \
+    "$(nnt dryrun pip-cache "$nnh/Library/Caches/pip" "$nnh/Library/Caches/random-app" 2>/dev/null | grep -q '2 folders of .* to the Trash. Undo moves them back.$' && echo yes || echo no)"
   # A dry run says what would happen and changes nothing.
   check "noonoo: a dry run says the item goes to the Trash" yes \
     "$(nnt verb clean "$nn_wt/node_modules" --dry-run 2>/dev/null | grep -q 'to the Trash. Undo moves it back' && echo yes || echo no)"

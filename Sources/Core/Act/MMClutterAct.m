@@ -88,7 +88,7 @@ static NSString *MMPluralFolders(NSUInteger n);
                                           : [NSString stringWithFormat:@"%lu folders of %@", (unsigned long)i.members.count, i.path.stringByAbbreviatingWithTildeInPath];
     // Everything keeps a way back, MMRemoval.h: a recovery copy for a tool's cleanup, the Trash for the rest.
     if (self.isTool) return [NSString stringWithFormat:@"would copy %@ to the recovery folder, then run %@. Undo copies back what it removed.", what, i.kind.cleanup];
-    return [NSString stringWithFormat:@"would move %@ to the Trash. Undo moves it back.", what];
+    return [NSString stringWithFormat:@"would move %@ to the Trash. Undo moves %@ back.", what, i.members.count == 1 ? @"it" : @"them"];
 }
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
