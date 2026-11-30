@@ -214,8 +214,8 @@ static id<MMExpertPolicy> WrapPolicy(void) {
         if (left.count) left = MMStop(left, MMStopTerm, kGrace);
     } else left = MMStop(keys, MMStopTerm, kGrace);
     if (!MMProcAlive(Key(h.pid, h.startSec))) return YES;
-    if (error) *error = self.step == MMStopKill ? @"it is still running after SIGKILL"
-                                                : @"it ignored SIGTERM. Force Stop sends SIGKILL, and whatever it held in memory is lost";
+    if (error) *error = self.step == MMStopKill ? @"it is still running, even after Force Stop"
+                                                : @"it did not stop when asked. Force Stop ends it at once, and what it held in memory is lost";
     return NO;
 }
 
@@ -889,8 +889,8 @@ static void Copy(NSString *s) {
         }
         BOOL ok = rec.state == MMUndoDone;
         if (ok) { stopped++; freed += h.memory; lastRid = rec.rid; }
-        else [skipped addObject:MMLogRunSkip(name, @"it ignored SIGTERM and still runs", @"failed")];
-        [lines addObject:[NSString stringWithFormat:@":%ld %@%@", (long)h.port, h.project, ok ? @"" : @" is still running, since it ignored SIGTERM"]];
+        else [skipped addObject:MMLogRunSkip(name, @"it did not stop when asked and still runs", @"failed")];
+        [lines addObject:[NSString stringWithFormat:@":%ld %@%@", (long)h.port, h.project, ok ? @"" : @" is still running, since it did not stop when asked"]];
     }
     // The pass's row in the log: what it planned, what it did and what it skipped, with why.
     MMLogRun(kExpert, MMModeName(mode), (NSInteger)todo.count, stopped, skipped, freed, 0);

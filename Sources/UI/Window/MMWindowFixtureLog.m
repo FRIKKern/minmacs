@@ -104,7 +104,7 @@ MMWindowLog *MMWindowFixtureLog(NSString *kind) {
                         Run(1, 0, 14 * 60 + 2, @"Fix Everything: 5 done, 2 skipped. 2 agents ask you.", @"by you", kFixSkips),
                         Back(2, 0, 12 * 60, 12 * 60 + 5, @"Stopped :5173 Vite site.", @"started again", @"on its own, Careful"),
                         Run(3, 0, 12 * 60, @"Stop idle servers: 2 done, 1 skipped. 1 failed.", @"on its own, Careful",
-                            @"Skipped :4321 Astro docs: it ignored SIGTERM and still runs. It gave back 640 MB memory."),
+                            @"Skipped :4321 Astro docs: it did not stop when asked and still runs. It gave back 640 MB memory."),
                         E(4, 0, 11 * 60 + 40, @"action", @"Wrapped up menu-window-polish-after-the-first-look in 4 steps. Undo brings it all back.", @"by you", 0, YES),
                         undoing,
                         E(6, 0, 10 * 60 + 12, @"action", @"Deleted old build output in atlas. It cannot be brought back.", @"by you", 0, NO),
