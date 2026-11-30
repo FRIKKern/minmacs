@@ -273,8 +273,13 @@ static int Device(MMArgs *a) {
     [a print:@"Agents:  %@ working of %@%@", ag[@"working"], ag[@"total"],
              [ag[@"workingNames"] count] ? [@": " stringByAppendingString:[ag[@"workingNames"] componentsJoinedByString:@", "]] : @""];
     [a print:@"Quiet:   %@", [q[@"active"] boolValue] ? MMQuietWhy() ?: @"active" : @"no hold"];
-    NSArray *needs = j[@"provision"][@"needsPerson"];
-    [a print:@"Setup:   %@", [needs count] ? [@"a person is still needed once for " stringByAppendingString:[needs componentsJoinedByString:@", "]] : @"nothing waits for a person"];
+    NSDictionary *needWords = @{@"lidRule": @"the lid rule", @"notifications": @"notifications", @"loginItem": @"the login item"};
+    NSMutableArray *needs = [NSMutableArray array];
+    for (NSString *k in j[@"provision"][@"needsPerson"]) [needs addObject:needWords[k] ?: k];
+    NSString *needList = needs.count > 1
+        ? [NSString stringWithFormat:@"%@ and %@", [[needs subarrayWithRange:NSMakeRange(0, needs.count - 1)] componentsJoinedByString:@", "], needs.lastObject]
+        : needs.firstObject;
+    [a print:@"Setup:   %@", needs.count ? [@"a person is still needed once for " stringByAppendingString:needList] : @"nothing waits for a person"];
     return MMExitOK;
 }
 
