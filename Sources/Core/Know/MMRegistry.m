@@ -49,6 +49,11 @@
 @end
 
 static NSArray *Strings(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
+/// A support-folder row is not validated, so a number or flag counts only when it is an NSNumber, else the default.
+static NSNumber *Number(id v) {
+    return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() ? v : nil;
+}
+static BOOL Flag(id v) { return [v isKindOfClass:NSNumber.class] && [v boolValue]; }
 
 /// Matching reads the command line only, as tools/agents_probe.py does. names is compared with the base name of
 /// argv[0] and path_contains with argv[0] itself. 0 means no match. Otherwise a score, and the more specific row wins.
@@ -365,10 +370,10 @@ static NSString *StateWord(MMAgentState s) {
                         break;
                     }
             } else if ([kind isEqualToString:@"tree_cpu"]) {
-                double floor = sig[@"floor_percent"] ? [sig[@"floor_percent"] doubleValue] : 3;
+                double floor = Number(sig[@"floor_percent"]) ? Number(sig[@"floor_percent"]).doubleValue : 3;
                 if (cpu >= floor) fire(MMAgentSignalTreeCPU, [NSString stringWithFormat:@"cpu %.0f%%", cpu]);
             } else if ([kind isEqualToString:@"transcript_write"]) {
-                NSInteger within = sig[@"within_seconds"] ? [sig[@"within_seconds"] integerValue] : 30;
+                NSInteger within = Number(sig[@"within_seconds"]) ? Number(sig[@"within_seconds"]).integerValue : 30;
                 NSInteger age = TranscriptAge(c.row.json, c.sid);
                 if (age >= 0 && age <= within) fire(MMAgentSignalTranscript, [NSString stringWithFormat:@"transcript %lds ago", (long)age]);
             } else if ([kind isEqualToString:@"tool_children"]) {
@@ -397,7 +402,7 @@ static NSString *StateWord(MMAgentState s) {
             MMAgentCand *host = nil; pid_t a = procs[@(cur.pid)].ppid;
             for (int d = 0; d < 4096 && a > 1 && procs[@(a)]; d++, a = procs[@(a)].ppid) {
                 MMAgentCand *m = best[@(a)];
-                if (m && ![m.row.harnessID isEqual:cur.row.harnessID] && [m.surface[@"hosts_agents"] boolValue]) { host = m; break; }
+                if (m && ![m.row.harnessID isEqual:cur.row.harnessID] && Flag(m.surface[@"hosts_agents"])) { host = m; break; }
             }
             if (!host) break;
             pid_t topPid = host.pid;
@@ -523,7 +528,7 @@ static NSString *StateWord(MMAgentState s) {
         a.why = [NSString stringWithFormat:@"working %.0fs ago", [now timeIntervalSinceDate:last]];
     } else {
         // No signal fired: idle, unless the row says nothing outside the process can tell.
-        a.state = [c.row.json[@"no_outside_signal"] boolValue] ? MMAgentUnknown : MMAgentIdle;
+        a.state = Flag(c.row.json[@"no_outside_signal"]) ? MMAgentUnknown : MMAgentIdle;
         a.signal = MMAgentSignalNone; a.why = @"";
     }
     return a;
