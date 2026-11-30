@@ -242,7 +242,7 @@ static int Plan(MMArgs *a, BOOL act) {
         MMWFTree *t = MMWFTreeOf(p.finding);
         [actions addObject:@{@"path": t.path ?: @"", @"branch": t.branch ?: @"", @"removed": @(done), @"id": rec.rid ?: NSNull.null,
                              @"error": err ?: rec.error ?: NSNull.null, @"why": p.why ?: @""}];
-        if (!done) status = 3;
+        if (!done) status = MMExitFailed;
     }
     if (a.json) {
         [a printJSON:@{@"mode": MMModeName(mode), @"summary": r.summary ?: NSNull.null, @"plan": PlanJSON(plan), @"actions": actions,
@@ -460,7 +460,7 @@ static int CleanUp(MMArgs *a) {
         MMUndoRecord *rec = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, @"cli", why, &err);
         BOOL done = rec && rec.state == MMUndoDone;
         [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title, done ? @"" : [@": " stringByAppendingString:err ?: rec.error ?: @"it failed"]];
-        if (!done) status = 3;
+        if (!done) status = MMExitFailed;
     }
     return status;
 }
