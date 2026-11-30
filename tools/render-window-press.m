@@ -263,4 +263,17 @@ static void WindowPressChecks(void) {
     Check(ls && [PressMiddle(sv).row.key isEqualToString:served] && ringSaid && hourSaid,
           @"window story: VoiceOver hears the ring's share and the row's hour",
           [NSString stringWithFormat:@"row %@, ring %d, hour %d: %@", served ?: @"none", ringSaid, hourSaid, [heard componentsJoinedByString:@" | "]]);
+
+    // A press on the top line, '2 agents ask you', makes the first agent that asks the active row, and VoiceOver hears
+    // the same help the pointer's tooltip gives.
+    MMWindowView *tv = PolishView(@"busy");
+    MMWindowButton *topLine = nil;
+    for (MMWindowButton *btn in WordViews(tv, MMWindowButton.class)) if (!topLine && tv.model.asks.length && [btn.title isEqualToString:tv.model.asks]) topLine = btn;
+    BOOL helps = topLine.toolTip.length && [topLine.toolTip isEqualToString:topLine.accessibilityHelp];
+    BOOL none = tv.activeRow == nil;
+    [topLine performClick:nil];
+    BOOL asking = tv.activeRow && [tv.model row:tv.activeRow].needsYou;
+    Check(topLine && !topLine.hidden && helps && none && asking,
+          @"window: a press on the top line shows the first agent that asks",
+          [NSString stringWithFormat:@"line %@, tooltip %@, help %@, active %@", topLine.title ?: @"none", topLine.toolTip, topLine.accessibilityHelp, tv.activeRow ?: @"none"]);
 }
