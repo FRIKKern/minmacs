@@ -129,6 +129,9 @@ wf_cm=$("$WF" clean-up --merged --dry-run 2>&1)
 check "clean-up --merged lists the merged worktrees with nothing to lose" "envy merged squash" \
   "$(printf '%s\n' "$wf_cm" | awk '/^  /{sub("^app/", "", $1); print $1}' | sort | tr '\n' ' ' | sed 's/ $//')"
 check "and none that a work keep holds, merged by ancestry as they are" 0 "$(printf '%s\n' "$wf_cm" | grep -cE '^  app/(dirty|untracked|locked|busy|recent|agent|unpushed|loose|judged) ')"
+check "a dry run of clean-up says nothing was changed" 1 "$(printf '%s\n' "$wf_cm" | grep -c '^Dry run. Nothing was changed.$')"
+check "clean-up --merged --dry-run --json lists the candidates with path, title and why" "envy merged squash True True" \
+  "$("$WF" clean-up --merged --dry-run --json | json "' '.join(sorted(c['title'].split('/')[-1] for c in j['candidates'])) + ' %s %s' % (j['merged'], j['dryRun'] and all(c['path'] and c['why'] for c in j['candidates']))")"
 # D3: with no TTY the answer would be yes, so MINMACS_UNATTENDED=0 says a person is here, and then it refuses.
 MINMACS_UNATTENDED=0 "$WF" clean-up --merged </dev/null >/dev/null 2>&1;    check "clean-up --merged without --yes asks for it, exit 2" 2 "$?"
 check "a dry run and a refusal remove nothing" "yes yes yes" "$(wf_has "$W/merged") $(wf_has "$W/squash") $(wf_has "$W/envy")"

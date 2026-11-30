@@ -406,15 +406,26 @@ static int CleanUp(MMArgs *a) {
     MMReview *r = [s reviewFor:kExpert];
     BOOL merged = [a has:@"--merged"];
     NSArray<MMFinding *> *c = merged ? MergedAndFree(Scope(a, s), s.facts) : MMWFCandidates(Scope(a, s), s.facts, r);
-    if (!merged && !r) {
-        [a print:@"No review yet. Run a review first."];
-        NSUInteger n = MergedAndFree(Scope(a, s), s.facts).count;
-        if (n) [a print:@"%@ merged and %@ every keep. clean-up --merged removes %@ with no review.", MMPlural(n, @"worktree"),
-                        n == 1 ? @"passes" : @"pass", n == 1 ? @"it" : @"them"];
+    if (a.json) {
+        NSMutableArray *o = [NSMutableArray new];
+        for (MMFinding *f in c)
+            [o addObject:@{@"path": f.path ?: @"", @"title": f.title ?: @"",
+                           @"why": (merged ? MMWFStateWords(MMWFTreeOf(f)) : r.verdicts[f.findingID].reason) ?: @""}];
+        if (a.dryRun || !c.count) {
+            [a printJSON:@{@"candidates": o, @"merged": @(merged), @"reviewed": @(r != nil), @"dryRun": @(a.dryRun)}];
+            return 0;
+        }
+    } else {
+        if (!merged && !r) {
+            [a print:@"No review yet. Run a review first."];
+            NSUInteger n = MergedAndFree(Scope(a, s), s.facts).count;
+            if (n) [a print:@"%@ merged and %@ every keep. clean-up --merged removes %@ with no review.", MMPlural(n, @"worktree"),
+                            n == 1 ? @"passes" : @"pass", n == 1 ? @"it" : @"them"];
+        }
+        if (!c.count) { [a print:@"Nothing to clean up."]; return 0; }
+        for (MMFinding *f in c) [a print:@"  %@%@", Pad(f.title, 44), merged ? MMWFStateWords(MMWFTreeOf(f)) : r.verdicts[f.findingID].reason ?: @""];
+        if (a.dryRun) { [a print:@"Dry run. Nothing was changed."]; return 0; }
     }
-    if (!c.count) { [a print:@"Nothing to clean up."]; return 0; }
-    for (MMFinding *f in c) [a print:@"  %@%@", Pad(f.title, 44), merged ? MMWFStateWords(MMWFTreeOf(f)) : r.verdicts[f.findingID].reason ?: @""];
-    if (a.dryRun) return 0;
     if (![a yesKeepingAWayBack]) { [a error:@"clean-up asks no questions on the command line. Add --yes to remove %@.", MMPlural(c.count, @"worktree")]; return MMExitUsage; }
     int needs = [a needsApp];
     if (needs) return needs;
