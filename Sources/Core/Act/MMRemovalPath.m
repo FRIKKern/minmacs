@@ -92,9 +92,22 @@ NSString *MMRemovalRealPath(NSString *path) {
     NSString *real = fcntl(fd, F_GETPATH, buf) == 0 ? @(buf) : nil;
     // A folder has one name. A file or a link with more than one may be named here by another of them.
     BOOL names = fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && st.st_nlink != 1);
+    // Not knowing whether the disk folds case counts as not folding, the reading that accepts fewer answers.
+    BOOL fold = fpathconf(fd, _PC_CASE_SENSITIVE) == 0;
     close(fd);
     if (names) return EntryPath(path);
-    return real.length ? real : nil;
+    if (!real.length) return nil;
+    // Issue #98: a rename while the item is open makes the kernel give the new name. The answer counts only when it
+    // names the asked entry: its folder is the asked folder's real path, and its last name is the asked one, letter
+    // for letter, spelled another way, or in another case on a disk that folds case. "." and ".." name a folder
+    // through its path, and the root has no folder, so those answers stand as the kernel gives them.
+    NSString *asked = path.lastPathComponent;
+    if ([path isEqualToString:@"/"] || [asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return real;
+    NSString *folder = MMRemovalRealPath([path.stringByDeletingLastPathComponent stringByAppendingString:@"/."]);
+    NSStringCompareOptions how = fold ? NSCaseInsensitiveSearch : 0;
+    BOOL same = folder && [folder isEqualToString:real.stringByDeletingLastPathComponent]
+        && [real.lastPathComponent compare:asked options:how] == NSOrderedSame;
+    return same ? real : nil;
 }
 
 @implementation MMRemovalPlaces
