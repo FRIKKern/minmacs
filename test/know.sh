@@ -35,6 +35,12 @@ vout=$(python3 tools/validate_row.py "$K/badrows/a-list.json" "$K/badrows/b-next
 check "the validator prints FAIL for a row that is a list" 1 "$(printf '%s\n' "$vout" | grep -c '^FAIL .*a-list.json')"
 check "the validator goes on to the next row after a list" 1 "$(printf '%s\n' "$vout" | grep -c 'b-next.json')"
 check "the validator exits 1 with no traceback on a list row" "1 0" "$vrc $(printf '%s\n' "$vout" | grep -c Traceback)"
+# Python counts a bool as an int, so a floor_percent of true must still fail where the schema wants a number.
+mkdir -p "$K/badrows/bool"
+sed 's/"floor_percent": 0/"floor_percent": true/' test/know/rows/cpu/fake-cpu.json >"$K/badrows/bool/fake-cpu.json"
+bout=$(python3 tools/validate_row.py "$K/badrows/bool/fake-cpu.json" 2>&1); brc=$?
+check "the validator fails a row with true for a number" "1 1" \
+  "$brc $(printf '%s\n' "$bout" | grep -c 'floor_percent: expected number')"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
