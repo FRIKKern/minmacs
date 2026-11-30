@@ -88,4 +88,14 @@ if [ -x "$gn_dir/gainstest-$$" ]; then
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance --json 2>/dev/null | json "'%s %s' % (j['lookBack']['today'].get('diskBackPartial'), j['lookBack']['week'].get('diskBackPartial'))")"
   check "gains: and its text says or more on the Back line" 1 \
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance 2>/dev/null | grep -cE '^Back .*this week memory .*, disk [0-9.,]+ [KMG]B or more; today memory .*, disk [0-9.,]+ [KMG]B or more$')"
+  # Issue #100: the by-day Disk column is as wide as its widest cell, so today's "or more" keeps Actions in line.
+  # Prints the day rows, the partial ones and the rows whose last field does not start under the Actions header.
+  check "gains: --days 7 lines up Actions on every day row, a partial day too" "7 1 0" \
+    "$(MINMACS_HOME="$gn_un" "$BIN" gains --days 7 2>/dev/null | awk '
+      /^Day / { col = index($0, "Actions"); next }
+      /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / {
+        n++; if ($0 ~ / or more /) p++
+        sub(/ +$/, ""); if (!col || length($0) - length($NF) + 1 != col) bad++
+      }
+      END { printf "%d %d %d", n, p, bad }')"
 fi
