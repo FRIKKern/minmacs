@@ -291,6 +291,32 @@ static void WindowPolishChecks(void) {
     Check(tall == 0 && noted == 1 && helped == 11 && [[lid valueForKey:@"note"] isEqualToString:MMWindowNoLidNote],
           @"window settings: every row is one line high, a second line only says a state, here that the Mac has no lid, and what each switch does is its tooltip and VoiceOver's help",
           [NSString stringWithFormat:@"%ld too tall, %ld with a second line, %ld with help", (long)tall, (long)noted, (long)helped]);
+    // VoiceOver hears every switch as a switch, on or off as drawn, and after a press the rebuilt switch says the new state.
+    NSMutableArray<NSString *> *misread = [NSMutableArray new];
+    for (NSString *owner in switches) {
+        NSButton *s = switches[owner];
+        if (![s.accessibilityRole isEqualToString:NSAccessibilityCheckBoxRole] || ![s.accessibilitySubrole isEqualToString:NSAccessibilitySwitchSubrole] ||
+            ![s.accessibilityValue isEqual:@([[s valueForKey:@"picked"] boolValue] ? 1 : 0)]) [misread addObject:owner];
+    }
+    MMWindowView *pressView = PolishView(@"calm");
+    PolishHost *pressHost = [PolishHost new];
+    pressView.host = pressHost;
+    pressView.showsSettings = YES;
+    NSButton *(^switchIn)(NSString *) = ^NSButton *(NSString *owner) {
+        for (NSView *sub in PolishSettings(pressView).subviews)
+            if ([sub respondsToSelector:NSSelectorFromString(@"mark")] && [[sub valueForKey:@"ownerID"] isEqualToString:owner]) return (NSButton *)sub;
+        return nil;
+    };
+    NSButton *loginBefore = switchIn(@"login");
+    BOOL loginWas = [[loginBefore valueForKey:@"picked"] boolValue];
+    [loginBefore performClick:nil];
+    NSButton *loginAfter = switchIn(@"login");
+    Check(switches.count == 11 && misread.count == 0 && loginBefore && loginAfter && loginAfter != loginBefore && pressHost.switches == 1 &&
+          [[loginAfter valueForKey:@"picked"] boolValue] == !loginWas && [loginAfter.accessibilityValue isEqual:@(loginWas ? 0 : 1)] &&
+          [loginAfter.accessibilitySubrole isEqualToString:NSAccessibilitySwitchSubrole],
+          @"window settings: every switch reads as a switch with its state",
+          [NSString stringWithFormat:@"%lu switches, misread: %@, login %@ then %@", (unsigned long)switches.count, [misread componentsJoinedByString:@","],
+                                     loginBefore.accessibilityValue, loginAfter.accessibilityValue]);
     NSArray *cards = [panel valueForKey:@"cards"];
     NSMutableSet *tints = [NSMutableSet new], *marks = [NSMutableSet new];
     NSInteger badges = 0;
