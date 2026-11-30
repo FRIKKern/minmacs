@@ -185,6 +185,8 @@ if [ "$rm_r" = 0 ]; then
   check "removal: a close needs the running app, and the Wrap Up is still named" "3 1" "$rm_x $(rm_cli removal --waiting --json | json "len(j['unread'])")"
   check "removal: a dry run refuses to close a Wrap Up whose state reads" "1 The Wrap Up $rm_reads would not be closed: it has ended already. Dry run. Nothing was changed." \
     "$(rm_out=$(rm_cli removal --waiting --close "$rm_reads" --dry-run); echo "$? $rm_out")"
+  check "removal: a dry run of --close of an unknown id fails and says where the ids are" "1 The Wrap Up nope would not be closed: no record has that id. See minmacs removal --waiting. Dry run. Nothing was changed." \
+    "$(rm_out=$(rm_cli removal --waiting --close nope --dry-run 2>&1); echo "$? $rm_out")"
   rm_cli removal --waiting --close "$rm_unread" --delete "$rm_i1" --dry-run >/dev/null; rm_x=$?
   rm_cli removal --close "$rm_unread" --dry-run >/dev/null; rm_y=$?
   rm_cli removal --waiting --close --dry-run >/dev/null; rm_z=$?

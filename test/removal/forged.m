@@ -268,7 +268,7 @@ static void Closing(void) {
     MMUndoRecord *reads = Unfinished(@"state reads, not to close", tree, GoneOwner());
     MMUndoRecord *mine = Unfinished(@"state unread, still running", tree, MMRemovalOwner());
     RewriteBody(mine, @"state", @"finished");
-    T(@"close: a Wrap Up whose state reads, one that still runs, a part and an unknown id are refused, and none is written", @"its state can be read, so MinMacs settles it by itself the next time it starts|its Wrap Up still runs|it is not a Wrap Up|no record has that id|pending pending",
+    T(@"close: a Wrap Up whose state reads, one that still runs, a part and an unknown id are refused, and none is written", @"its state can be read, so MinMacs settles it by itself the next time it starts|its Wrap Up still runs|it is not a Wrap Up|no record has that id. See minmacs removal --waiting|pending pending",
       [NSString stringWithFormat:@"%@|%@|%@|%@|%@ %@", Or(MMRemovalCloseUnread(reads.rid)), Or(MMRemovalCloseUnread(mine.rid)), Or(MMRemovalCloseUnread(part.rid)), Or(MMRemovalCloseUnread(@"nope")), StateWord(reads), StateWord(mine)]);
     [MMUndo.shared finish:reads ok:NO freed:0 error:@"test"];
     // Left failed too, so the checks after this one find nothing of it.

@@ -376,8 +376,11 @@ static NSArray<NSString *> *StillStaged(MMUndoRecord *r, NSArray<MMUndoRecord *>
     return [at.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 
+/// An id that names no record says where the ids are, as --delete and --put-back do.
+static NSString *const NoRecord = @"no record has that id. See minmacs removal --waiting";
+
 static NSString *CloseWhyNot(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
-    if (!r) return @"no record has that id";
+    if (!r) return NoRecord;
     if (r.parentRid.length || !([r.kind isEqualToString:@"wrapup"] || (!r.kind && parts.count))) return @"it is not a Wrap Up";
     // One whose state reads is settled by MinMacs itself, at its next start, or has ended.
     if (!r.stateUnread) return r.state == MMUndoPending ? @"its state can be read, so MinMacs settles it by itself the next time it starts" : @"it has ended already";
@@ -398,12 +401,12 @@ static NSString *CloseWhyNot(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
 }
 
 NSString *MMRemovalCloseUnreadWhyNot(NSString *rid) {
-    if (!rid.length) return @"no record has that id";
+    if (!rid.length) return NoRecord;
     return CloseWhyNot([MMUndo.shared record:rid], PartsOf(rid));
 }
 
 NSString *MMRemovalCloseUnread(NSString *rid) {
-    if (!rid.length) return @"no record has that id";
+    if (!rid.length) return NoRecord;
     MMUndoRecord *r = [MMUndo.shared record:rid];
     NSArray<MMUndoRecord *> *parts = PartsOf(rid);
     NSString *no = CloseWhyNot(r, parts);
