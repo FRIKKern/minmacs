@@ -369,6 +369,8 @@ r=$("$LH" stopped --json | json "[x['state'] for x in j if x['rid'] == '$rid'][0
 "$LH" restore "$rid" >/dev/null 2>&1;                                check "a second restore of the same record is refused" 1 "$?"
 r=$("$LH" restore "$rid" --dry-run 2>/dev/null); rc=$?
 check "a dry run of a restored record exits 1 and says why" "1 would not restore $rid: its record is restored" "$rc $r"
+r=$("$LH" restore nosuch --dry-run 2>&1); rc=$?
+check "locohost restore nosuch --dry-run names the list command" "1 1" "$rc $(printf '%s\n' "$r" | grep -c 'no stopped server has record nosuch\. locohost restore with no argument lists them\.')"
 r=$(python3 -c "import sqlite3; c=sqlite3.connect('$MINMACS_HOME/minmacs.sqlite'); print(c.execute(\"select count(*) from rows where tbl='undo' and expert='locohost'\").fetchone()[0] > 0)" 2>&1)
 check "stops are undo records in Core's log" True "$r"
 # Legacy #48: no registry row declares socket_activity. LocoHost decides socket activity from Senses' sockets.

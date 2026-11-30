@@ -820,7 +820,11 @@ static int Restore(MMLHArgs *a) {
     if (a.arg1.integerValue > 0 && a.arg1.integerValue < 65536 && [a.arg1 rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound)
         return RestartPort(a.arg1.integerValue, a);
     MMUndoRecord *r = [MMUndo.shared record:a.arg1];
-    if (!r || ![r.expert isEqualToString:kExpert]) { Err([@"no MinMacs record " stringByAppendingString:a.arg1]); return 1; }
+    if (!r || ![r.expert isEqualToString:kExpert]) {
+        Err([NSString stringWithFormat:@"no stopped server has record %@. %@ restore with no argument lists them.", a.arg1,
+                                       CurrentArgs().program ?: @"minmacs"]);
+        return 1;
+    }
     // A dry run says what a real run would refuse: a record restored already, failed, or keeping no way back.
     if (a.dry && !(r.canRestore && r.state == MMUndoDone)) {
         Print([NSString stringWithFormat:@"would not restore %@: its record is %@%@", r.rid, StateWord(r.state),
