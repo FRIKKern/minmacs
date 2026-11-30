@@ -754,7 +754,9 @@ static MMClutterWallPlan *WallPlan(void) {
 }
 
 + (NSArray<NSString *> *)defaultRowDirectories {
-    if (Env(@"MINMACS_CLUTTER_ROWS")) return [Env(@"MINMACS_CLUTTER_ROWS") componentsSeparatedByString:@":"];
+    // MINMACS_CLUTTER_ROWS replaces both row folders only in a test home, as MINMACS_TEST_VOLUME_USED does:
+    // outside one it is ignored, so a stray env var cannot change which clutter rows a person's MinMacs loads.
+    if (Env(@"MINMACS_HOME") && Env(@"MINMACS_CLUTTER_ROWS")) return [Env(@"MINMACS_CLUTTER_ROWS") componentsSeparatedByString:@":"];
     NSMutableArray *dirs = [NSMutableArray new];
     char buf[PATH_MAX]; uint32_t size = sizeof buf; char real[PATH_MAX];
     if (_NSGetExecutablePath(buf, &size) == 0 && realpath(buf, real)) {
