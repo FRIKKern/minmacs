@@ -324,10 +324,13 @@ static int Quiet(MMArgs *a) {
     if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w]) { [a error:@"%@ takes a pid", cmd]; return [a usageError]; }
     if ([cmd isEqualToString:@"release"]) {
         if (a.dryRun) {
-            NSString *would = [NSString stringWithFormat:@"would end the quiet holds of pid %d", pid];
-            if (a.json) [a printJSON:@{@"pid": @(pid), @"dryRun": @YES, @"would": would}];
+            NSUInteger held = 0;
+            for (MMQuietHolder *h in MMQuietHolders()) if (h.key.pid == pid) held++;
+            NSString *would = held ? [NSString stringWithFormat:@"would end the quiet holds of pid %d", pid]
+                                   : [NSString stringWithFormat:@"No quiet hold for pid %d.", pid];
+            if (a.json) [a printJSON:@{@"pid": @(pid), @"dryRun": @YES, @"released": @(held), @"would": would}];
             else [a print:@"%@", would];
-            return MMExitOK;
+            return held ? MMExitOK : MMExitFailed;
         }
         NSString *why = nil;
         NSUInteger n = MMQuietRelease(pid, @"cli", &why);

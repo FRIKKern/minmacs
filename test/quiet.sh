@@ -54,6 +54,8 @@ check "quiet: --dry-run --json prints the pid, reason and dry run" "$qt_s1 $qt_r
   "$(qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" --dry-run --json 2>/dev/null | json "'%s %s %s' % (j['pid'], j['reason'], j['dryRun'])")"
 check "quiet: release --dry-run --json prints JSON too" "$qt_s1 True" \
   "$(qt_env MINMACS_COLD=1 "$BIN" quiet release "$qt_s1" --dry-run --json 2>/dev/null | json "'%s %s' % (j['pid'], j['dryRun'])")"
+qt_env MINMACS_COLD=1 "$BIN" quiet release "$qt_s1" --dry-run >/dev/null 2>&1
+check "quiet: release --dry-run with no hold says so" 1 "$?"
 qt_tool cli quiet hold 1 >/dev/null 2>&1
 check "quiet: pid 1 is never held" 1 "$?"
 qt_tool cli quiet hold abc >/dev/null 2>&1
