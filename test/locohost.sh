@@ -291,7 +291,7 @@ r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candida
 
 echo "== a server that ignores SIGTERM"
 lh_stop_all; lh_serve "$P" stubborn; "$LH" ready "$P" --timeout 10 >/dev/null
-"$LH" close "$P" --yes >/dev/null; rc=$?;                            check "close leaves it running, exit 3" 3 "$rc"
+"$LH" close "$P" --yes >/dev/null; rc=$?;                            check "close leaves it running, exit 1" 1 "$rc"
 check "still listening" yes "$(lh_listening "$P")"
 "$LH" close "$P" --yes --force >/dev/null;                           check "close --force kills it, exit 0" 0 "$?"
 check "and the port is free" no "$(lh_listening "$P")"

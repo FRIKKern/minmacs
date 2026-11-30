@@ -622,12 +622,14 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     for (MMFinding *f in scope) if (Host(f).isDev) [dev addObject:f];
     NSArray<MMPlanEntry *> *plan = MMPlan(dev, s.facts, r, mode, MMLHModePolicy());
     NSMutableArray *actions = [NSMutableArray new];
+    BOOL failed = NO;
     if (!dry) for (MMPlanEntry *e in plan) {
         if (!e.act) continue;
         NSString *err = nil;
         MMUndoRecord *rec = Run(MMLHStopAction(e.finding, a.force ? MMStopKill : MMStopTerm), MMLHModePolicy(), r, MMModeName(mode), e.why, &err);
         [actions addObject:@{@"findingID": e.finding.findingID, @"port": @(Host(e.finding).port), @"project": Host(e.finding).project,
                              @"stopped": @(rec.state == MMUndoDone), @"rid": rec.rid ?: NSNull.null, @"why": e.why ?: @"", @"error": err ?: NSNull.null}];
+        if (rec.state != MMUndoDone) failed = YES;
     }
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
@@ -636,7 +638,7 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
                            @"stop": @(e.act), @"why": e.why ?: @""}];
         PrintJSON(@{@"mode": MMModeName(mode), @"summary": r.summary ?: NSNull.null, @"plan": o, @"actions": actions,
                     @"reviewAt": r ? @(r.at.timeIntervalSince1970) : NSNull.null, @"trigger": r.trigger ?: NSNull.null});
-        return 0;
+        return failed ? MMExitFailed : 0;
     }
     if (summaryOnly) {
         if (r.summary.length) Outf("%s\n\n", r.summary.UTF8String); else Outf("no summary yet: run `%s`\n", ReviewCommand().UTF8String);
@@ -651,7 +653,7 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     if (!plan.count) Print(@"  no dev servers running");
     for (NSDictionary *x in actions)
         Outf("%s :%s %s\n", [x[@"stopped"] boolValue] ? "stopped" : "still running", [x[@"port"] description].UTF8String, [x[@"project"] UTF8String]);
-    return 0;
+    return failed ? MMExitFailed : 0;
 }
 
 static int Mode(MMLHArgs *a) {
@@ -666,7 +668,7 @@ static int Mode(MMLHArgs *a) {
     return 0;
 }
 
-/// Stops each finding: SIGTERM, or SIGKILL with --force as the second request. Exit 0 all stopped, 3 some still run.
+/// Stops each finding: SIGTERM, or SIGKILL with --force as the second request. Exit 0 all stopped, 1 some still run: 3 means only that no app answered.
 static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
     NSInteger left = 0;
     NSMutableArray *out = [NSMutableArray new];
@@ -686,7 +688,7 @@ static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
     if (a.json) PrintJSON(@{@"results": out});
     else if (a.dry) for (NSDictionary *x in out) Print(x[@"dryRun"]);
     else Outf("stopped %lu of %lu\n", (unsigned long)(targets.count - left), (unsigned long)targets.count);
-    return left ? 3 : 0;
+    return left ? MMExitFailed : 0;
 }
 
 static int Idle(MMLHArgs *a, BOOL close) {
