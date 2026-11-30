@@ -124,7 +124,9 @@ running_pid() { ps -axo pid=,ppid=,comm= | awk -v app="$APP/Contents/MacOS/MinMa
 find_bin
 read_device
 HAVE=$(fact identity.minmacs.build); HAVE_V=$(fact identity.minmacs.version)
-[ "$INSTALLED" = true ] && [ -z "$HAVE" ] && HAVE=$("$MM" version 2>/dev/null | awk '{print $2}') && HAVE_V="$HAVE"
+[ "$HAVE" = null ] && HAVE=""; [ "$HAVE_V" = null ] && HAVE_V=""
+# Without a build, the version line says it: "MinMacs 2.0.0, phase 1". The comma after the version is not part of it.
+[ "$INSTALLED" = true ] && [ -z "$HAVE" ] && HAVE=$("$MM" version 2>/dev/null | awk '{ sub(/,$/, "", $2); print $2 }') && HAVE_V="$HAVE"
 CANARY=""; CANARY_V=""
 if canary_get build.json "$TMP/build.json"; then
   CANARY=$(jread "$TMP/build.json" stamp | cut -f2); [ "$CANARY" = null ] && CANARY=""

@@ -6,7 +6,7 @@ kv = dict(w.split("=", 1) for w in words)
 b = lambda k, d: kv.get(k, d) == "true"
 j = {"schema": 1, "at": 1795506021, "inApp": b("inApp", "true"),
      "identity": {"computerName": kv.get("name", "Fleet 07"), "localHostName": "Fleet-07", "model": "Mac17,4", "chip": "Apple M5",
-                  "minmacs": {"version": kv.get("version", "2.0.0"), "build": kv.get("build", "2.0.0+abc1234")}},
+                  "minmacs": {k: v for k, v in (("version", kv.get("version", "2.0.0")), ("build", kv.get("build", "2.0.0+abc1234"))) if v != "none"}},
      "lid": {"closed": False, "insomniaLidMode": b("lidMode", "false"), "insomniaLidLive": False,
              "screenOff": b("screenOff", "true"), "keepsScreenLit": False},
      "awake": {"agentsMode": b("agents", "true"), "displaySleepMinutes": int(kv.get("displaySleep", "0"))},

@@ -136,6 +136,11 @@ pv_mac newer build=2.1.0+fff version=2.1.0
 pv_run newer out.json --fleet --dry-run --json
 check "provision: a build newer than the canary stays, with a note" "0 1" \
   "$(pv_j newer/out.json "'%d %d' % (sum('install' in a for a in j['actions']), sum('newer than the newest canary' in x for x in j['warnings']))")"
+# A MinMacs whose device --json gives no build: provision reads the version from "MinMacs 2.0.0, phase 1", comma and all.
+pv_mac nobuild build=none version=none
+pv_run nobuild out.json --dev --dry-run --json
+check "provision: with no build it reads 2.0.0 from the version line, and leaves it as the same version" "2.0.0 0 0 1" \
+  "$(pv_j nobuild/out.json "'%s %d %d %d' % (j['version'], sum('install' in a for a in j['actions']), sum('newer than the newest canary' in x for x in j['warnings']), sum('not the newest canary' in x for x in j['warnings']))")"
 
 echo "-- no MinMacs, and no mode"
 pv_mac none
