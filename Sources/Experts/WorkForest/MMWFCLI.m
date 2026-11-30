@@ -7,6 +7,7 @@
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
+#import "UI/Window/MMWindowModel.h"
 
 static NSString *const kExpert = @"workforest";
 
@@ -124,10 +125,12 @@ static int List(MMArgs *a) {
     }
     [a print:@"  %@%@%@%@%@", Pad(@"worktree", 44), Pad(@"branch", 30), Pad(@"quiet", 7), Pad(@"frees", 9), @"state"];
     uint64_t freed = 0;
+    BOOL anySized = NO, unsized = NO;
     NSMutableSet *repos = [NSMutableSet new];
     for (MMFinding *f in shown) {
         MMWFTree *t = MMWFTreeOf(f);
         freed += t.freedBytes;
+        if (t.sized) anySized = YES; else unsized = YES;
         if (t.repo) [repos addObject:t.repo];
         NSString *cat = MMWFCategory(t, r.verdicts[f.findingID].word);
         NSString *mark = [cat isEqualToString:@"active"] ? @"●" : [cat isEqualToString:@"merged"] ? @"◆" : [cat isEqualToString:@"stale"] ? @"◇" : @"○";
@@ -135,7 +138,10 @@ static int List(MMArgs *a) {
                  Pad(MMShortDuration(t.quiet), 7), Pad(t.sized ? MMBytes(t.freedBytes) : @"?", 9), MMWFStateWords(t)];
     }
     [a print:@""];
-    [a print:@"%@ in %@, %@ freed if all were removed.", MMPlural(shown.count, @"worktree"), MMPlural(repos.count, @"repo"), MMBytes(freed)];
+    // A tree not measured yet adds 0, so the sum is then no total: the window's words, "or more" or "not measured yet".
+    NSString *back = MMWindowBackText(MMBytes(freed), !anySized, unsized);
+    [a print:anySized ? @"%@ in %@, %@ freed if all were removed." : @"%@ in %@, what removing all frees is %@.",
+             MMPlural(shown.count, @"worktree"), MMPlural(repos.count, @"repo"), back];
     if (r) [a print:@"Last review %@ by %@%@.", MMAgo(r.at), ModelOf(r) ?: @"the model", r.error ? [@", failed: " stringByAppendingString:r.error] : @""];
     return 0;
 }
