@@ -362,6 +362,10 @@ static int Keep(MMArgs *a, NSString *arg) {
         }
         days = n;
     }
+    // A keep is matched by a worktree's own path, so one on any other path holds nothing. --off still clears any path,
+    // so a keep left by a worktree removed since can go.
+    MMFinding *f = off ? nil : FindingAt(Snapshot(a), path);
+    if (!off && (!f || ![f.path isEqualToString:path])) { [a error:@"not kept: no worktree at %@", arg]; return MMExitFailed; }
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"path": path, @"kept": @(!off), @"days": @(off ? 0 : days), @"dryRun": @YES}];
         else [a print:off ? @"would stop keeping %@" : @"would keep %@ for %@", path.stringByAbbreviatingWithTildeInPath, MMPlural(days, @"day")];
