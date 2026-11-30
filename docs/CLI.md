@@ -267,7 +267,7 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
 Peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake.
 
 ```
-quiet [--json] | quiet hold <pid> [--reason <text>] | quiet release <pid> [--dry-run]
+quiet [--json] | quiet hold <pid> [--reason <text>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]
 ```
 
 Flags: `--json`, `--reason`, `--dry-run`.

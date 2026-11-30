@@ -365,7 +365,7 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void) {
                                   mutates:NO run:^int(MMArgs *a) { return Device(a); }];
     device.reads = MMVerbReadsNoWorktrees;
     MMVerbSpec *quiet = [MMVerbSpec verb:@"quiet"
-                                   usage:@"quiet [--json] | quiet hold <pid> [--reason <text>] | quiet release <pid> [--dry-run]   peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake"
+                                   usage:@"quiet [--json] | quiet hold <pid> [--reason <text>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]   peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake"
                                  mutates:NO run:^int(MMArgs *a) { return Quiet(a); }];
     quiet.reads = MMVerbReadsNoWorktrees;
     quiet.mutatingForms = @[@"hold", @"release"];
