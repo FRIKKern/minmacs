@@ -2,16 +2,14 @@
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Know/MMGit.h"
 
-/// git with the caller's environment, as the undo engine runs it, plus no optional locks, no prompts and the C locale.
+/// git through MMGitPath and MMRun, with MMGit's environment, as the undo engine runs it, so $MINMACS_GIT and a
+/// test's git config apply here too. Returns git's status, or -1 when no git is installed, it would not start or ran too long.
 static int Git(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, NSString **output) {
-    NSTask *t = [NSTask new];
-    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/git"];
-    t.arguments = [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args];
-    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"GIT_OPTIONAL_LOCKS"] = @"0"; env[@"GIT_TERMINAL_PROMPT"] = @"0"; env[@"LC_ALL"] = @"C";
-    t.environment = env;
+    NSString *git = MMGitPath();
+    if (!git) { if (output) *output = @"no git is installed"; return -1; }
     NSData *o = nil, *x = nil;
-    MMRunResult r = MMRunTask(t, nil, timeout, &o, &x);
+    MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args], nil, MMGitEnvironment(), nil,
+                          timeout, &o, &x);
     if (output) {
         NSMutableData *all = [o ?: NSData.data mutableCopy];
         if (!o.length) [all appendData:x ?: NSData.data];

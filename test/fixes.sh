@@ -19,7 +19,8 @@ fx_tab=$(printf '\t')
 fx_run() { while IFS="$fx_tab" read -r fx_tag fx_n fx_w fx_g; do [ "$fx_tag" = CHECK ] && check "$fx_n" "$fx_w" "$fx_g"; done; }
 
 echo "-- the Trash of a test home, and git through MMGitPath and MMRun"
-check "fixes: MMUndo names no git binary of its own" 0 "$(grep -c '/usr/bin/git' Sources/Core/Act/MMUndo.m)"
+check "fixes: MMUndo names no git binary of its own" "0 0" \
+  "$(grep -c '/usr/bin/git' Sources/Core/Act/MMUndo.m) $(grep -c '/usr/bin/git' Sources/Core/Act/MMWorktreeAct.m)"
 check "fixes: MMUndo runs git through MMGitPath and MMRun" "1 1" \
   "$(grep -c 'NSString \*git = MMGitPath();' Sources/Core/Act/MMUndo.m) $(grep -c 'MMRun(git, ' Sources/Core/Act/MMUndo.m)"
 fx_git() { GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com GIT_COMMITTER_NAME=fixture \
