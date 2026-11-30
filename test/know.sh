@@ -30,6 +30,11 @@ for src in glob.glob("tools/fixtures/*.json") + glob.glob("tools/fixtures/*/*.js
 PYEOF
 R="$K/rows"
 check "the renamed fixture rows pass the validator" 0 "$(python3 tools/validate_row.py "$R"/*.json "$R"/*/*.json >/dev/null; echo $?)"
+mkdir -p "$K/badrows"; echo '[]' >"$K/badrows/a-list.json"; echo '{}' >"$K/badrows/b-next.json"
+vout=$(python3 tools/validate_row.py "$K/badrows/a-list.json" "$K/badrows/b-next.json" 2>&1); vrc=$?
+check "the validator prints FAIL for a row that is a list" 1 "$(printf '%s\n' "$vout" | grep -c '^FAIL .*a-list.json')"
+check "the validator goes on to the next row after a list" 1 "$(printf '%s\n' "$vout" | grep -c 'b-next.json')"
+check "the validator exits 1 with no traceback on a list row" "1 0" "$vrc $(printf '%s\n' "$vout" | grep -c Traceback)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }

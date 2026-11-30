@@ -30,9 +30,10 @@ for f in sys.argv[1:]:
     try: row = json.load(open(f))
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
-    if row.get("id") != os.path.splitext(os.path.basename(f))[0]: errs.append("row.id must equal the file name")
-    if row.get("confidence") == "verified-locally" and not any(s.get("kind") == "local-observation" for s in row.get("sources", [])):
-        errs.append("confidence verified-locally needs at least one local-observation source")
-    if any(not s.get("evidence", "").strip() for s in row.get("sources", [])): errs.append("every source needs evidence")
+    if isinstance(row, dict):
+        if row.get("id") != os.path.splitext(os.path.basename(f))[0]: errs.append("row.id must equal the file name")
+        if row.get("confidence") == "verified-locally" and not any(s.get("kind") == "local-observation" for s in row.get("sources", [])):
+            errs.append("confidence verified-locally needs at least one local-observation source")
+        if any(not s.get("evidence", "").strip() for s in row.get("sources", [])): errs.append("every source needs evidence")
     print(("FAIL " if errs else "ok   ") + f); [print("     " + e) for e in errs]; bad += bool(errs)
 sys.exit(1 if bad else 0)
