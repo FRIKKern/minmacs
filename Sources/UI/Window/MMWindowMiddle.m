@@ -399,6 +399,59 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
     else if (row.members.count) [self drawMembers:row from:y in:NSMakeRect(x, 0, w, bottom) disk:disk];
 }
 
+/// What tells a member from the others: its name, or, where every member has the row's own name, as the scratch of
+/// one session has, the project or session it is for, then its folder's name.
+static NSString *MemberName(MMWindowRow *m, MMWindowRow *row) {
+    if (![m.shownName isEqualToString:row.name]) return m.shownName;
+    for (NSString *label in @[@"Project", @"Folder"])
+        for (MMWindowFact *f in m.facts) if ([f.label isEqualToString:label] && f.value.length) return [label isEqualToString:@"Folder"] ? f.value.lastPathComponent : f.value;
+    return m.shownName;
+}
+
+/// The biggest members of a row that stands for several, five at most and as many as fit whole under y: each line's
+/// name, its size or nil, its height and the room its name has. outer counts the members not inside another.
+static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, CGFloat bottom, BOOL disk, NSInteger *outer) {
+    NSColor *t2 = MMWindowColor(MMWindowInkText2);
+    NSMutableArray<NSArray *> *lines = [NSMutableArray new];   // name, size, height, room
+    *outer = 0;
+    if (y + 12 + 26 + 21 > bottom) return lines;
+    CGFloat at = y + 6 + 28;
+    for (MMWindowRow *m in row.members) if (!m.kin.within) (*outer)++;
+    for (MMWindowRow *m in row.members) {
+        // A member inside another is part of that one: it is not listed beside it.
+        if (m.kin.within) continue;
+        NSString *name = m.state.length ? [NSString stringWithFormat:@"%@ · %@", MemberName(m, row), m.state] : MemberName(m, row);
+        NSAttributedString *size = m.showsSize ? MMWindowText(MMWindowBytes(m.bytes, disk), 11.5, NSFontWeightRegular, t2)
+                                 : m.sizeWord ? MMWindowText(m.sizeWord, 11.5, NSFontWeightRegular, t2) : nil;
+        CGFloat room = w - (size ? MMWindowWidth(size) + 12 : 0), h = MAX(21, MMWindowBlockHeight(name, 12.5, 12.5, NSFontWeightRegular, room) + 4);
+        if (lines.count >= 5 || at + h > bottom) break;
+        [lines addObject:@[name, size ?: (id)NSNull.null, @(h), @(room)]];
+        at += h;
+    }
+    return lines;
+}
+
+/// The biggest members of a row that stands for several, as MemberLines lays them, under a line that says how many
+/// of how many they are.
+- (void)drawMembers:(MMWindowRow *)row from:(CGFloat)y in:(NSRect)r disk:(BOOL)disk {
+    NSColor *text = MMWindowColor(MMWindowInkText), *t2 = MMWindowColor(MMWindowInkText2);
+    CGFloat x = r.origin.x, w = r.size.width;
+    NSInteger outer = 0;
+    NSArray<NSArray *> *lines = MemberLines(row, y, w, NSMaxY(r), disk, &outer);
+    if (!lines.count) return;
+    y += 6;
+    [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.3 : 0.07] setFill];
+    NSRectFillUsingOperation(NSMakeRect(x, y, w, 1), NSCompositingOperationSourceOver);
+    MMWindowKin *kin = row.kin;
+    MMWindowDraw(MMWindowText(MMWindowMembersLine((NSInteger)lines.count, outer, kin.one, kin.many), 11, NSFontWeightRegular, t2), x, y + 17, -1);
+    y += 28;
+    for (NSArray *l in lines) {
+        MMWindowDrawBlock(l[0], 12.5, 12.5, NSFontWeightRegular, text, x, y + 2, [l[3] doubleValue], -1, -1, 0);
+        if (l[1] != NSNull.null) MMWindowDraw(l[1], x + w, y + 10.5, 1);
+        y += [l[2] doubleValue];
+    }
+}
+
 #pragma mark Accessibility
 
 /// VoiceOver hears what the middle draws as text. A story: the name and its group, the number, the one line, a pull request and each
@@ -454,12 +507,28 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
         NSArray<MMWindowFact *> *facts = row.storyFacts;
         CGFloat column = FactColumn(facts), bottom = [self storyBottom];
         y = [self factsTop:row];
+        BOOL whole = YES;
         for (MMWindowFact *f in facts) {
             CGFloat room = ValueRoom(row, f, w, column);
             CGFloat h = MAX(ceil([[self value:f] boundingRectWithSize:NSMakeSize(room, 400) options:NSStringDrawingUsesLineFragmentOrigin].size.height), 16);
-            if (y + h > bottom) break;
+            if (y + h > bottom) { whole = NO; break; }
             say([NSString stringWithFormat:@"%@, %@", f.label, f.value ?: @""], NSMakeRect(x, y, w, h));
             y += h + 6;
+        }
+        // Under the facts, as drawStory: draws them: a category's processes, or a row's biggest members with their sizes.
+        if (whole && row.kind == MMWindowSystem && row.members.count) [self sayRest:row from:y to:say];
+        else if (whole && row.members.count) {
+            NSInteger outer = 0;
+            NSArray<NSArray *> *lines = MemberLines(row, y, w, bottom, disk, &outer);
+            if (lines.count) {
+                say(MMWindowMembersLine((NSInteger)lines.count, outer, row.kin.one, row.kin.many), NSMakeRect(x, y + 6, w, 28));
+                CGFloat at = y + 6 + 28;
+                for (NSArray *l in lines) {
+                    NSString *size = l[1] != NSNull.null ? [l[1] string] : nil;
+                    say(size ? [NSString stringWithFormat:@"%@, %@", l[0], size] : l[0], NSMakeRect(x, at, w, [l[2] doubleValue]));
+                    at += [l[2] doubleValue];
+                }
+            }
         }
         [out addObjectsFromArray:self.storyPresses];
     } else {
@@ -467,50 +536,6 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
     }
     for (id kid in [super accessibilityChildren] ?: @[]) if (![out containsObject:kid]) [out addObject:kid];
     return out;
-}
-
-/// What tells a member from the others: its name, or, where every member has the row's own name, as the scratch of
-/// one session has, the project or session it is for, then its folder's name.
-static NSString *MemberName(MMWindowRow *m, MMWindowRow *row) {
-    if (![m.shownName isEqualToString:row.name]) return m.shownName;
-    for (NSString *label in @[@"Project", @"Folder"])
-        for (MMWindowFact *f in m.facts) if ([f.label isEqualToString:label] && f.value.length) return [label isEqualToString:@"Folder"] ? f.value.lastPathComponent : f.value;
-    return m.shownName;
-}
-
-/// The biggest members of a row that stands for several, five at most and as many as fit whole: each name with its
-/// quiet word and its size, under a line that says how many of how many they are.
-- (void)drawMembers:(MMWindowRow *)row from:(CGFloat)y in:(NSRect)r disk:(BOOL)disk {
-    NSColor *text = MMWindowColor(MMWindowInkText), *t2 = MMWindowColor(MMWindowInkText2);
-    CGFloat x = r.origin.x, w = r.size.width, bottom = NSMaxY(r);
-    if (y + 12 + 26 + 21 > bottom) return;
-    NSMutableArray<NSArray *> *lines = [NSMutableArray new];   // name, size, height
-    CGFloat at = y + 6 + 28;
-    NSInteger outer = 0;
-    for (MMWindowRow *m in row.members) if (!m.kin.within) outer++;
-    for (MMWindowRow *m in row.members) {
-        // A member inside another is part of that one: it is not listed beside it.
-        if (m.kin.within) continue;
-        NSString *name = m.state.length ? [NSString stringWithFormat:@"%@ · %@", MemberName(m, row), m.state] : MemberName(m, row);
-        NSAttributedString *size = m.showsSize ? MMWindowText(MMWindowBytes(m.bytes, disk), 11.5, NSFontWeightRegular, t2)
-                                 : m.sizeWord ? MMWindowText(m.sizeWord, 11.5, NSFontWeightRegular, t2) : nil;
-        CGFloat room = w - (size ? MMWindowWidth(size) + 12 : 0), h = MAX(21, MMWindowBlockHeight(name, 12.5, 12.5, NSFontWeightRegular, room) + 4);
-        if (lines.count >= 5 || at + h > bottom) break;
-        [lines addObject:@[name, size ?: (id)NSNull.null, @(h), @(room)]];
-        at += h;
-    }
-    if (!lines.count) return;
-    y += 6;
-    [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.3 : 0.07] setFill];
-    NSRectFillUsingOperation(NSMakeRect(x, y, w, 1), NSCompositingOperationSourceOver);
-    MMWindowKin *kin = row.kin;
-    MMWindowDraw(MMWindowText(MMWindowMembersLine((NSInteger)lines.count, outer, kin.one, kin.many), 11, NSFontWeightRegular, t2), x, y + 17, -1);
-    y += 28;
-    for (NSArray *l in lines) {
-        MMWindowDrawBlock(l[0], 12.5, 12.5, NSFontWeightRegular, text, x, y + 2, [l[3] doubleValue], -1, -1, 0);
-        if (l[1] != NSNull.null) MMWindowDraw(l[1], x + w, y + 10.5, 1);
-        y += [l[2] doubleValue];
-    }
 }
 
 @end

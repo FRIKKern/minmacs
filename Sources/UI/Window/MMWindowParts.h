@@ -355,6 +355,8 @@ static const CGFloat MMWindowStripHeight = 92;
 @interface MMWindowMiddleView (Rest)
 - (void)drawRest:(MMWindowRow *)row from:(CGFloat)y;
 - (void)placeRestTips:(MMWindowRow *)row from:(CGFloat)y;
+/// What drawRest: draws, by the same sums, for VoiceOver: the head line, each process line and the tail.
+- (void)sayRest:(MMWindowRow *)row from:(CGFloat)y to:(void (^)(NSString *label, NSRect rect))say;
 @end
 
 @class MMWindowStripState;

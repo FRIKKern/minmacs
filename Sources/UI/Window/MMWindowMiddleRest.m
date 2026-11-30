@@ -34,6 +34,12 @@ static NSString *TipOf(MMWindowRow *line) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
+/// The line over a category's processes.
+static NSString *HeadOf(MMWindowRow *row) {
+    NSInteger n = MMWindowRestProcessCount(row);
+    return n == 1 ? @"Its one process" : [NSString stringWithFormat:@"Its %ld processes, biggest first", (long)n];
+}
+
 @implementation MMWindowMiddleView (Rest)
 
 /// The lines that fit from y to bottom, and the words of what is left. The view draws and places with these sums.
@@ -66,8 +72,7 @@ static NSString *TipOf(MMWindowRow *line) {
     y += 6;
     [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.3 : 0.07] setFill];
     NSRectFillUsingOperation(NSMakeRect(x, y, w, 1), NSCompositingOperationSourceOver);
-    NSInteger n = MMWindowRestProcessCount(row);
-    NSString *head = n == 1 ? @"Its one process" : [NSString stringWithFormat:@"Its %ld processes, biggest first", (long)n];
+    NSString *head = HeadOf(row);
     MMWindowDraw(MMWindowText(head, 11, NSFontWeightRegular, t2), x, y + 17, -1);
     NSColor *tint = [MMWindowRestTint(row.key) colorWithAlphaComponent:1];
     for (MMWindowRestPlaced *p in lines) {
@@ -97,6 +102,29 @@ static NSString *TipOf(MMWindowRow *line) {
     for (NSString *t in tail) {
         if (at + kTail > bottom) break;
         MMWindowDraw(MMWindowText(t, 11, NSFontWeightRegular, t3), x + 14, at + 9, -1);
+        at += kTail;
+    }
+}
+
+- (void)sayRest:(MMWindowRow *)row from:(CGFloat)y to:(void (^)(NSString *, NSRect))say {
+    CGFloat x = 14, w = self.bounds.size.width - 28, bottom = [self storyBottom];
+    if (y + kHead + kLine > bottom) return;
+    NSArray<NSString *> *tail = nil;
+    NSArray<MMWindowRestPlaced *> *lines = [self restLines:row from:y width:w bottom:bottom tail:&tail];
+    say(HeadOf(row), NSMakeRect(x, y + 6, w, kHead - 6));
+    for (MMWindowRestPlaced *p in lines) {
+        MMWindowRow *line = p.row;
+        NSMutableArray<NSString *> *words = [NSMutableArray arrayWithObject:line.name ?: @""];
+        NSString *owner = OwnerOf(line), *cpu = MMWindowCPU(line.cpuPercent);
+        if (owner.length) [words addObject:owner];
+        if (cpu) [words addObject:[NSString stringWithFormat:@"CPU %@%%", cpu]];
+        [words addObject:MMWindowBytes(line.bytes, NO)];
+        say([words componentsJoinedByString:@", "], p.rect);
+    }
+    CGFloat at = y + kHead + kLine * lines.count + 4;
+    for (NSString *t in tail) {
+        if (at + kTail > bottom) break;
+        say(t, NSMakeRect(x + 14, at, w - 14, kTail));
         at += kTail;
     }
 }
