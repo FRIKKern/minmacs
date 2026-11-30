@@ -42,6 +42,7 @@ typedef struct { NSInteger first, count; BOOL drawn; } MMStripSpan;
     st.week = week;
     st.hourPress.lit = !week; st.weekPress.lit = week;
     st.hourPress.accessibilitySelected = !week; st.weekPress.accessibilitySelected = week;
+    st.hourPress.accessibilityValue = week ? @0 : @1; st.weekPress.accessibilityValue = week ? @1 : @0;
     self.needsDisplay = YES;
 }
 - (MMWindowButton *)hourPress { return self.stripState.hourPress; }
