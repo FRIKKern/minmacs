@@ -12,9 +12,11 @@
 @property (readonly, copy) NSString *name;
 /// A persisted cache writes its file at most this often, 0 for a write 0.2 s after each burst of changes.
 @property NSTimeInterval saveEvery;
-/// Writes the file soon, once per burst of changes and at most every saveEvery.
+/// Writes the file soon, once per burst of changes and at most every saveEvery. A failed write queues its own retry,
+/// 5 s after one failure, doubling with each failure in a row up to 600 s, and back to normal after a write succeeds.
 - (void)saveSoon;
 /// Writes the file now when it changed and the last write is at least saveEvery old, or there was none, else soon.
+/// After a failed write it never writes now: the retry keeps its longer wait.
 - (void)saveIfDue;
 /// Writes the file now when it changed since the last write, and returns once it is written. A process that exits
 /// before a write saveSoon queued loses what it learned, so a cold CLI run calls this before it ends. Not on the
