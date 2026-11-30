@@ -384,6 +384,8 @@ static int List(MMLHArgs *a) {
     return 0;
 }
 
+static int NoHost(NSString *what);
+
 static int Who(MMLHArgs *a) {
     NSString *usage = @"locohost who <port> [--json]";
     NSInteger n = 0;
@@ -395,6 +397,7 @@ static int Who(MMLHArgs *a) {
     if (!f) {
         for (NSDictionary *i in MMLocoHost.shared.ignored)
             if ([i[@"ports"] containsObject:@(a.arg1.integerValue)]) { Outf(":%s is held by %s, pid %d, which MinMacs ignores\n", a.arg1.UTF8String, [i[@"name"] UTF8String], [i[@"pid"] intValue]); return 0; }
+        if (n < 1 || n > 65535) return NoHost(a.arg1);   // no server has it as pid, and no port is outside 1-65535, so nothing is probed
         Outf(":%s is %s\n", a.arg1.UTF8String, Listening(a.arg1.integerValue) ? "taken by a process MinMacs cannot read, of another user or root" : "free");
         return 1;
     }
