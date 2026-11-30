@@ -1,7 +1,7 @@
 # The soak, issue #56, in a short run. Sourced by test.sh after core.
 # tools/soak/run.sh runs Core headless with every built-in expert, every mode Idle, the watchdog on and every menu
-# opened on the live snapshot, beside fixture churn: worktrees made and removed in a fixture repo, Python servers on
-# high ports, fake agents with session files and transcripts. It samples the process with procstat and leaks(1).
+# opened on the live snapshot, beside fixture churn: worktrees made and removed in a fixture repo, fixture HTTP
+# servers (tools/soak/server.c, run as mmsoak-srv) on high ports, fake agents with session files and transcripts. It samples the process with procstat and leaks(1).
 # Here it runs 30 seconds, a sample every 8, a churn step every 5 and two of each fixture alive at once, with its home under this run's MINMACS_HOME.
 # So each server and agent lives about 10 seconds, two Senses passes, and the graph holds it when the soak reads it.
 # Every fixture carries a tag unique to the run, and run.sh stops each by its pid after ps shows that tag.
