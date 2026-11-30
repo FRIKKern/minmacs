@@ -232,6 +232,12 @@ wn_p2=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['p
 MINMACS_HOME="$wn_home" "$BIN" trees prs on >/dev/null 2>&1
 wn_p3=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
 check "window: trees prs off and on set the pref, and --json says it" "off: MinMacs asks GitHub nothing about pull requests|False|True" "$wn_p1|$wn_p2|$wn_p3"
+MINMACS_HOME="$wn_home" "$BIN" trees prs off >/dev/null 2>&1
+wn_p4=$(MINMACS_HOME="$wn_home" "$BIN" trees prs on --dry-run 2>/dev/null)
+wn_p5=$(MINMACS_HOME="$wn_home" "$BIN" trees prs on --dry-run --json 2>/dev/null | json "j['dryRun']")
+wn_p6=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
+check "window: trees prs on --dry-run says it would turn on, carries dryRun and changes nothing" "Pull requests would turn on. Dry run. Nothing was changed.|True|False" "$wn_p4|$wn_p5|$wn_p6"
+MINMACS_HOME="$wn_home" "$BIN" trees prs on >/dev/null 2>&1
 MINMACS_HOME="$wn_home" "$BIN" trees prs maybe >/dev/null 2>&1
 check "window: trees prs takes on or off only" 2 "$?"
 

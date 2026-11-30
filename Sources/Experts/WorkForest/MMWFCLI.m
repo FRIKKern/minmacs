@@ -487,7 +487,9 @@ static int Prs(MMArgs *a) {
     if (w && ![w isEqualToString:@"on"] && ![w isEqualToString:@"off"]) return [a usageError];
     if (w && !a.dryRun) MMSetSetting(MMPullsPrefKey, @([w isEqualToString:@"on"]), @"cli");
     BOOL on = w && a.dryRun ? [w isEqualToString:@"on"] : [MMPulls enabled];
-    if (a.json) { [a printJSON:@{@"pullRequests": @(on)}]; return 0; }
+    if (a.json) { [a printJSON:@{@"pullRequests": @(on), @"dryRun": @(a.dryRun)}]; return 0; }
+    // A dry run sets nothing, so it says what would happen, not that it happened.
+    if (w && a.dryRun) { [a print:@"Pull requests would turn %@. Dry run. Nothing was changed.", w]; return 0; }
     [a print:@"%@", on ? @"on: pointing at a worktree in the window asks GitHub about its pull request through your own gh login, which sends the repo and the branch name"
                        : @"off: MinMacs asks GitHub nothing about pull requests"];
     return 0;
