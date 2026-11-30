@@ -435,6 +435,8 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 
 #### `awake`
 
+What keeps the Mac awake now, and why.
+
 ```
 awake [--json]
 ```
@@ -660,6 +662,8 @@ Every verb is the same as under `minmacs`.
 ### insomnia
 
 #### `insomnia`
+
+Turn keeping the Mac awake on or off, and set its guards.
 
 ```
 insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]

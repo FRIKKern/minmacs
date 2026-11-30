@@ -6,7 +6,8 @@
 
 static NSString *const kUsage =
     @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
-     " | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]";
+     " | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]"
+     "   turn keeping the Mac awake on or off, and set its guards";
 
 /// The state the verb reads: the app's last pass, or the decision on the snapshot when no app runs.
 static MMINState *StateFor(MMArgs *a) {
@@ -95,7 +96,7 @@ static int Change(MMArgs *a) {
 }
 
 NSArray<MMVerbSpec *> *MMINVerbs(void) {
-    MMVerbSpec *awake = [MMVerbSpec verb:@"awake" usage:@"awake [--json]" mutates:NO run:^int(MMArgs *a) {
+    MMVerbSpec *awake = [MMVerbSpec verb:@"awake" usage:@"awake [--json]   what keeps the Mac awake now, and why" mutates:NO run:^int(MMArgs *a) {
         MMINState *st = StateFor(a);
         if (a.json) {
             NSMutableDictionary *j = [MMINStateJSON(st) mutableCopy];
