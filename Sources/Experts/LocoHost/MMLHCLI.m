@@ -797,6 +797,8 @@ static int Restore(MMLHArgs *a) {
                if (!o.count) Print(@"nothing to restore"); }
         return 0;
     }
+    // The list above only reads the undo log, so it runs cold. Starting a server again runs in the app, or as --dry-run.
+    if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     if (a.arg1.integerValue > 0 && a.arg1.integerValue < 65536 && [a.arg1 rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound)
         return RestartPort(a.arg1.integerValue, a);
     MMUndoRecord *r = [MMUndo.shared record:a.arg1];
@@ -862,7 +864,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"hosts", @"hosts [port] [--json]: every localhost, or what one port is, how it runs and why", NO, ^int(MMLHArgs *a) { return Hosts(a); });
         add(@"where", @"where <port> [--go] [--json]: the cmux tab, tmux pane, terminal tab or app a server runs in", NO, ^int(MMLHArgs *a) { return Where(a); });
         add(@"review", @"review [--mode name] [--model name] [--port p] [--json]: ask the model which localhosts are in use", NO, ^int(MMLHArgs *a) { return Review(a); });
-        add(@"restore", @"restore [record id|port] [--json]: list the servers LocoHost stopped, or start one again", YES, ^int(MMLHArgs *a) { return Restore(a); });
+        add(@"restore", @"restore [record id|port] [--json]: list the servers LocoHost stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
         // 1.x verbs, for the locohost name.
         add(@"list", @"locohost list [--all] [--json]: every localhost, its cost, state and who started it", NO, ^int(MMLHArgs *a) { return List(a); });
         add(@"who", @"locohost who <port> [--json]: the process on a port, its folder, branch, command and clients", NO, ^int(MMLHArgs *a) { return Who(a); });

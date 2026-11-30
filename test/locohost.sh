@@ -347,6 +347,11 @@ check "and stops nothing" yes "$(lh_listening "$P")"
 "$LH" close "$P" --yes >/dev/null
 rid=$("$LH" restore --json | json "[x['rid'] for x in j if x['port'] == $P][0]")
 check "restore lists the stop with its record id" yes "$([ -n "$rid" ] && echo yes || echo no)"
+# The list only reads the undo log, so it runs with no app; starting one again still needs the app.
+MINMACS_COLD=1 "$lh/real/locohost" restore --json >"$lh/coldrestore.json" 2>/dev/null; rc=$?
+r=$(json "any(x['rid'] == '$rid' for x in j)" <"$lh/coldrestore.json" 2>/dev/null)
+check "cold, restore with no argument exits 0 and lists the stop" "0 True" "$rc $r"
+MINMACS_COLD=1 "$lh/real/locohost" restore "$P" >/dev/null 2>&1;     check "cold, restore <port> needs the app" 3 "$?"
 "$LH" restore "$rid" >/dev/null;                                     check "restore <record id> starts it again" 0 "$?"
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
 r=$("$LH" stopped --json | json "[x['state'] for x in j if x['rid'] == '$rid'][0]"); check "the record reads restored" restored "$r"

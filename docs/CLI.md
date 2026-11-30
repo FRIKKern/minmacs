@@ -481,8 +481,6 @@ restore [record id|port] [--json]
 
 Flags: `--json`.
 
-It changes things, so it runs only through the running app, unless `--dry-run` is given.
-
 #### `list`
 
 Every localhost, its cost, state and who started it.
