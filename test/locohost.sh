@@ -201,9 +201,9 @@ check "and the port is free" no "$(lh_listening "$P")"
 r="$("$LH" mode eager --dry-run 2>&1) / $("$LH" mode 2>&1)"
                                                                      check "mode --dry-run prints the mode it would set and keeps proactive" "eager / proactive" "$r"
 r="$("$LH" mode eager --dry-run --json | json "j['expert'], j['mode'], j['dryRun']") / $("$LH" mode --json | json "j['mode'], j['dryRun']")"
-                                                                     check "mode --dry-run --json says expert, mode and dryRun, and keeps proactive" "('locohost', 'eager', True) / ('proactive', False)" "$r"
+                                                                     check "mode --dry-run --json says expert, mode and dryRun, and keeps proactive" "locohost eager True / proactive False" "$r"
 r=$("$LH" open "$P" --dry-run --json | json "j['url'], j['opened'], j['dryRun']")
-                                                                     check "open --dry-run --json says the URL and opens nothing" "('http://localhost:$P', False, True)" "$r"
+                                                                     check "open --dry-run --json says the URL and opens nothing" "http://localhost:$P False True" "$r"
 
 lh_fresh
 RV_TEST_UNSURE=":$P" RV_TEST_KEEP=":$P" "$LH" review --mode eager --port "$P" >/dev/null 2>&1
