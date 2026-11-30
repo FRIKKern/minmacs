@@ -97,11 +97,12 @@ MMVerbSpec *MMMinMacsVerb(NSString *verb, NSString *usage, BOOL mutates, int (^r
     return v;
 }
 
-/// The words after the verb. MMArgs is declared in Sources/CLI, which lands in parallel, so its words are read
-/// by the first array accessor it answers, and else from the process's own arguments after the verb.
+/// The words after the verb, flags included. MMArgs's `all` keeps every word as typed, while its `words` drops
+/// the flags, so `all` is read first: else apps, status and restore never see --json, --dry-run, --force or --all.
+/// Without either, the words come from the process's own arguments after the verb.
 NSArray<NSString *> *MMMinMacsWords(MMArgs *args, NSString *verb) {
     id a = args;
-    for (NSString *name in @[@"words", @"arguments", @"argv", @"all"]) {
+    for (NSString *name in @[@"all", @"arguments", @"argv", @"words"]) {
         SEL sel = NSSelectorFromString(name);
         if (![a respondsToSelector:sel]) continue;
         id v = ((id (*)(id, SEL))[a methodForSelector:sel])(a, sel);

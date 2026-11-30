@@ -37,7 +37,7 @@ Performance: apps, agents, RAM, CPU, energy and heat. Issue #21. Ported from Min
 
 - `main.m` registers `MMMinMacsExpert.shared` through `MMRegisterBuiltInExperts`.
 - The spec classes of `Core/MMExpert.h` have no implementation on this branch. `MMMinMacsSpecs.m` uses them when they link and value objects with the same properties when they do not.
-- `MMArgs` has no interface yet. `MMMinMacsWords` reads its words through `words`, `arguments` or `argv`, and else from the process arguments after the verb.
+- `MMMinMacsWords` reads `MMArgs`'s `all`, every word after the verb as typed with its flags, never `words`, which drops them.
 - `status` and `restore` are shared verbs. This expert registers its own `MMVerbSpec` for each, and `statusJSON:`, `statusLine:` and `restore:dryRun:` are there for a registry that merges the parts.
 
 ## Checks
