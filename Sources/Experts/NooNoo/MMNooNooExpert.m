@@ -959,8 +959,14 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     if ([a has:@"--command"]) return [self commandVerb:a];
+    BOOL finished = [a has:@"--finished"], leftovers = [a has:@"--leftovers"];
+    if (!a.words.count && !finished && !leftovers) return [a usageError];
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
+    if (!ts.count && !a.words.count) {
+        [a error:@"noonoo: %@ has nothing to clean", finished && leftovers ? @"finished projects and leftovers" : finished ? @"finished projects" : @"leftovers"];
+        return MMExitFailed;
+    }
     if (!ts.count) {
         // A path no finding names still gets the walls' answer, so a refusal always says why.
         NSString *p = [a word:0];
