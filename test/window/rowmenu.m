@@ -125,8 +125,8 @@ static void RowMenu(void) {
     T(@"row menu: a cache in use does not, and a tool's own cleanup is not offered", @"Show in Finder / Keep for 7 Days | Show in Finder / Keep for 7 Days",
       [NSString stringWithFormat:@"%@ | %@", MenuSaid([m row:@"noonoo:clutter:sims"]), MenuSaid([m row:@"noonoo:clutter:pnpm-store"])]);
 
-    // Words: title case, no ellipsis, no parentheses, no old name, and an alternate always under the item it stands for.
-    NSRegularExpression *bad = [NSRegularExpression regularExpressionWithPattern:@"\\.\\.\\.|…|\\(|locohost|workforest|noo-?noo|insomnia|for good|permanently"
+    // Words: title case, no ellipsis, no parentheses, no old name, no signal name, and an alternate always under the item it stands for.
+    NSRegularExpression *bad = [NSRegularExpression regularExpressionWithPattern:@"\\.\\.\\.|…|\\(|locohost|workforest|noo-?noo|insomnia|for good|permanently|sigkill|sigterm"
                                                                          options:NSRegularExpressionCaseInsensitive error:nil];
     NSMutableArray *wrong = [NSMutableArray new];
     for (MMWindowRow *r in Rows(m)) for (NSUInteger i = 0; i < r.menu.count; i++) {
