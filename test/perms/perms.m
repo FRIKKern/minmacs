@@ -307,7 +307,7 @@ static void Motion(void) {
     MMPermsModel *m = MMPermsFixture(@"notifications");
     m.flipped = @[MMPermsFullDisk];
     v.model = m;
-    T(@"motion: a flipped row's press is granted, takes no press, and VoiceOver says so", @"yes no Granted",
+    T(@"motion: a flipped row's press is granted, takes no press, and VoiceOver says so", @"yes no Full Disk Access, granted",
       [NSString stringWithFormat:@"%@ %@ %@", YN([v buttonFor:MMPermsFullDisk].granted), YN([v buttonFor:MMPermsFullDisk].enabled), [v buttonFor:MMPermsFullDisk].accessibilityLabel]);
 }
 

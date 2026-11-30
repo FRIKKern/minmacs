@@ -96,6 +96,7 @@ static NSString *TileMark(NSString *row) {
             p.rowID = r.rowID; p.target = self; p.action = @selector(paned:);
             _panes[r.rowID] = p; [self addSubview:p];
         }
+        g.rowTitle = r.title;
         // A row that became granted with this read turns its press into the green pill, animated. Any other just is.
         [g setGranted:r.look == MMPermsLookGranted animated:[model.flipped containsObject:r.rowID]];
         g.accessibilityHelp = r.status ?: r.say;

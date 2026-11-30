@@ -89,7 +89,10 @@ void MMPermsDrawSymbol(NSString *name, NSRect r, CGFloat pt, NSFontWeight weight
 /// What VoiceOver reads, and the tooltip.
 - (void)say {
     switch (self.kind) {
-        case MMPermsButtonGrant: self.accessibilityLabel = self.granted ? @"Granted" : @"Grant"; self.enabled = !self.granted; break;
+        case MMPermsButtonGrant:
+            self.accessibilityLabel = !self.rowTitle.length ? (self.granted ? @"Granted" : @"Grant")
+                : self.granted ? [NSString stringWithFormat:@"%@, granted", self.rowTitle] : [NSString stringWithFormat:@"Grant %@", self.rowTitle];
+            self.enabled = !self.granted; break;
         case MMPermsButtonDone: self.accessibilityLabel = @"Done"; break;
         case MMPermsButtonClose: self.accessibilityLabel = @"Close"; self.toolTip = @"Close"; break;
         case MMPermsButtonPane: break;

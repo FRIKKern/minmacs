@@ -46,6 +46,8 @@ typedef NS_ENUM(NSInteger, MMPermsButtonKind) { MMPermsButtonGrant = 0, MMPermsB
 @interface MMPermsButton : NSButton
 @property MMPermsButtonKind kind;
 @property (copy, nullable) NSString *rowID;
+/// The row's title, such as "Full Disk Access", so VoiceOver names the permission a Grant press is for.
+@property (copy, nullable) NSString *rowTitle;
 @property (nonatomic) BOOL granted;
 - (void)setGranted:(BOOL)granted animated:(BOOL)animated;
 + (instancetype)kind:(MMPermsButtonKind)kind;
