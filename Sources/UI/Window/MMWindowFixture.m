@@ -60,7 +60,7 @@ static MMWindowWelcome *Welcome(BOOL login, BOOL watched) {
         // "welcome-watched": a person who used MinMacs for more than a day before the welcome, with every rule on Careful.
         watched ? [MMWindowFact label:@"It has watched a day" value:@"MinMacs may now stop servers, remove worktrees and clean up leftovers on its own."]
                 : [MMWindowFact label:@"It waits a day" value:@"For its first day MinMacs stops, quits and removes nothing on its own."],
-        [MMWindowFact label:@"You set every rule" value:@"Each rule can be Off, Careful or Eager. Each starts on Careful."],
+        [MMWindowFact label:@"You set every rule" value:@"Each rule is a switch in Settings, Clean up on its own. All but apps start on."],
         [MMWindowFact label:@"It starts quietly" value:@"No permission is asked at launch. The Mac stays awake while agents work."]]];
     w.loginOn = login;
     return w;

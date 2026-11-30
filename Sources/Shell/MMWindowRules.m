@@ -120,9 +120,10 @@ MMWindowWelcome *MMWindowWelcomeNow(BOOL loginNow) {
     else if (may.count) [facts addObject:[MMWindowFact label:@"It has watched a day" value:[NSString stringWithFormat:@"MinMacs may now %@ on its own.", Listed(may)]]];
     else [facts addObject:[MMWindowFact label:@"It has watched a day" value:@"As the rules stand, MinMacs stops, quits and removes nothing on its own."]];
     // MMModeFor: a mode with no value is Proactive, which the window calls Careful. Rules brought over from the old
-    // apps may stand elsewhere, and then the welcome does not say where they start.
-    [facts addObject:[MMWindowFact label:@"You set every rule" value:careful ? @"Each rule can be Off, Careful or Eager. Each starts on Careful."
-                                                                           : @"Each rule can be Off, Careful or Eager. Settings shows where each stands."]];
+    // apps may stand elsewhere, and then the welcome does not say where they start. Careful shows as an on switch in
+    // Settings, but for apps, where Careful quits nothing and the switch is off, MMWindowRuleIsOn.
+    [facts addObject:[MMWindowFact label:@"You set every rule" value:careful ? @"Each rule is a switch in Settings, Clean up on its own. All but apps start on."
+                                                                           : @"Each rule is a switch in Settings, Clean up on its own. Look there to see where each stands."]];
     // AGENTS.md invariant 6: no permission is asked for at launch; the notifier asks at its first notice. PLAN.md
     // decision 4: awake while an agent works starts on, the pref insomnia.agents of MMINPrefs in Experts/Insomnia.
     // With that pref off, or no keep-awake expert in this binary, the welcome does not say it.

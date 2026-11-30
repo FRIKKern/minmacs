@@ -57,7 +57,7 @@ static void Welcome(void) {
         return [out componentsJoinedByString:@" | "];
     };
     T(@"welcome: three facts for a new person", @"It waits a day: For its first day MinMacs stops, quits and removes nothing on its own. | "
-      @"You set every rule: Each rule can be Off, Careful or Eager. Each starts on Careful. | "
+      @"You set every rule: Each rule is a switch in Settings, Clean up on its own. All but apps start on. | "
       @"It starts quietly: No permission is asked at launch. The Mac stays awake while agents work.", facts(w));
     // Each fact is read from the code that makes it true, so it changes when that does.
     T(@"welcome: the first fact holds: no mode acts yet, and every rule is on Careful", @"no proactive,proactive,proactive,proactive", [NSString stringWithFormat:@"%@ %@",
@@ -70,7 +70,7 @@ static void Welcome(void) {
       @"It has watched a day: MinMacs may now stop servers, remove worktrees and clean up leftovers on its own.", first());
     MMSetMode(@"noonoo", MMModeEager, @"test"); MMSetMode(@"minmacs", MMModeEager, @"test"); MMSetMode(@"workforest", MMModeIdle, @"test");
     T(@"welcome: with rules moved it follows them, and no longer says where rules start",
-      @"It has watched a day: MinMacs may now stop servers, quit apps and clean up caches on its own. | You set every rule: Each rule can be Off, Careful or Eager. Settings shows where each stands.",
+      @"It has watched a day: MinMacs may now stop servers, quit apps and clean up caches on its own. | You set every rule: Each rule is a switch in Settings, Clean up on its own. Look there to see where each stands.",
       [[facts(MMWindowWelcomeNow(NO)) componentsSeparatedByString:@" | It starts quietly"] firstObject]);
     MMSetMode(@"locohost", MMModeIdle, @"test"); MMSetMode(@"noonoo", MMModeIdle, @"test"); MMSetMode(@"minmacs", MMModeProactive, @"test");
     T(@"welcome: with nothing left that acts, apps on Careful among them, it says so", @"It has watched a day: As the rules stand, MinMacs stops, quits and removes nothing on its own.", first());

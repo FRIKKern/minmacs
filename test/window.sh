@@ -206,7 +206,7 @@ check "window: a first launch that leaves the login item alone says so, and any 
 check "window: SMAppService is registered in MMShell.m only" 0 "$(grep -lE 'registerAndReturnError|unregisterAndReturnError' $(find Sources -name '*.m') | grep -vc '^Sources/Shell/MMShell.m$')"
 # The render's welcome cannot link Core or the feed, so it holds the facts as its own strings.
 check "window: the render's welcome says the feed's three facts for a new person" "1 1 1 1 1 1" \
-  "$(for wn_s in '@"It waits a day" value:@"For its first day MinMacs stops, quits and removes nothing on its own."' '@"You set every rule" value:' '@"Each rule can be Off, Careful or Eager. Each starts on Careful."' '@"No permission is asked at launch. The Mac stays awake while agents work."'; do
+  "$(for wn_s in '@"It waits a day" value:@"For its first day MinMacs stops, quits and removes nothing on its own."' '@"You set every rule" value:' '@"Each rule is a switch in Settings, Clean up on its own. All but apps start on."' '@"No permission is asked at launch. The Mac stays awake while agents work."'; do
        grep -qF -- "$wn_s" Sources/Shell/MMWindowRules.m && grep -qF -- "$wn_s" Sources/UI/Window/MMWindowFixture.m && printf '1 ' || printf '0 '; done
      grep -qF 'MMWindowRemovalTitle' Sources/UI/Window/MMWindowModel.m Sources/UI/Window/MMWindowModel.h && printf '0 ' || printf '1 '
      grep -qF 'c requestAuthorizationWithOptions' Sources/Core/Act/MMAct.m && [ "$(grep -rl 'requestAuthorization' Sources | grep -v '^Sources/Shell/MMPermsController.m$' | grep -c .)" = 1 ] && [ "$(grep -c 'requestAuthorization' Sources/Shell/MMPermsController.m)" = 1 ] && printf '1' || printf '0')"
