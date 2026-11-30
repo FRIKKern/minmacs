@@ -70,6 +70,10 @@ if [ "$in_r" = 0 ]; then
   printf '%s' '{"id":"bad","name":"Bad","kind":"relay","available":[{"when":"established"}]}' >"$in_dir/badrows/bad.json"
   check "insomnia: a row whose available needs a server it lacks is refused" "bad.json: established needs a server or a match" \
     "$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" rows "$in_dir/badrows" | sed -n 2p)"
+  mkdir -p "$in_dir/portrows"
+  printf '%s' '{"id":"ports","name":"Ports","kind":"relay","available":[{"when":"listening","match":{"names":["x"]},"remote_ports":["443"]}]}' >"$in_dir/portrows/ports.json"
+  check "insomnia: a row whose remote_ports holds a string is refused" "ports.json: remote_ports holds a non-number" \
+    "$(MINMACS_HOME="$in_dir/cli" "$in_dir/tool" rows "$in_dir/portrows" | sed -n 2p)"
   # launchd's override file: a label set false is enabled, one set true is disabled.
   /usr/libexec/PlistBuddy -c "Add :com.openssh.sshd bool false" -c "Add :com.apple.screensharing bool true" "$in_dir/disabled.plist" >/dev/null
   check "insomnia: launchd's overrides are read from its file" "com.apple.screensharing=1 com.openssh.sshd=0 " \
