@@ -162,7 +162,9 @@ static NSArray<NSString *> *Unnamed(MMUndoRecord *r, NSArray<MMUndoRecord *> *pa
 
 /// Only for a record with no owner: one this old, in seconds, does not run any more.
 static NSTimeInterval OldAfter(void) {
+#ifdef MM_TESTS
     if (MMRemovalTestHome() && getenv("MINMACS_STAGE_RECOVER_AFTER")) return atof(getenv("MINMACS_STAGE_RECOVER_AFTER"));
+#endif
     return 15 * 60;
 }
 

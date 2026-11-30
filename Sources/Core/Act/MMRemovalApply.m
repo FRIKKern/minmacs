@@ -245,7 +245,10 @@ static NSString *StagingFolder(NSString *real, MMUndoRecord *record, NSString **
     NSString *rid = record.parentRid, *folder = nil;
     NSString *support = MMRemovalRealPath(MMSupportDir());
     // A check may ask for the folder beside the worktree, which a Mac with one volume would never use.
-    BOOL beside = MMRemovalTestHome() && getenv("MINMACS_STAGE_BESIDE") != NULL;
+    BOOL beside = NO;
+#ifdef MM_TESTS
+    beside = MMRemovalTestHome() && getenv("MINMACS_STAGE_BESIDE") != NULL;
+#endif
     if (!beside && support && stat(support.fileSystemRepresentation, &s) == 0 && s.st_dev == item.st_dev)
         folder = [[support stringByAppendingPathComponent:@"staged"] stringByAppendingPathComponent:rid];
     else {

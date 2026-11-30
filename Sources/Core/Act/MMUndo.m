@@ -145,8 +145,10 @@ NSArray<NSDictionary *> *MMRecordTrashed(id payload) {
 /// The UUID of the volume that holds the folder of path, or nil when it has none. The folder is asked, not the item,
 /// so a symlink is never followed to another volume.
 static NSString *VolumeOf(NSString *path) {
+#ifdef MM_TESTS
     // A check can make the UUID unreadable, as on a volume that has none. Only with MINMACS_HOME set.
     if (getenv("MINMACS_TEST_NO_VOLUME_UUID") && NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length) return nil;
+#endif
     NSString *uuid = nil;
     [[NSURL fileURLWithPath:path.stringByDeletingLastPathComponent] getResourceValue:&uuid forKey:NSURLVolumeUUIDStringKey error:nil];
     return [uuid isKindOfClass:NSString.class] && uuid.length ? uuid : nil;
