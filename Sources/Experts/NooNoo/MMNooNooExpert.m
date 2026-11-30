@@ -948,15 +948,15 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSArray *recs = [MMUndo.shared recent:kExpert limit:50];
         MMUndoRecord *r = nil;
         for (MMUndoRecord *x in recs) if ((rid && [x.rid isEqualToString:rid]) || (!rid && x.state == MMUndoDone && x.canRestore)) { r = x; break; }
-        if (!r) { [a error:@"noonoo: no clean to undo"]; return MMExitFailed; }
+        if (!r) { [a error:@"minmacs: no clean to undo"]; return MMExitFailed; }
         if (a.dryRun) { [a print:@"would undo %@, record %@", r.subject, r.rid]; return MMExitOK; }
         int need = [a needsApp];
         if (need) return need;
         __block NSString *problem = nil;
         RunOffMain(^{ problem = [MMUndo.shared restore:r.rid]; });
         [self forgetUndo];
-        if (problem) { [a error:@"noonoo: %@: %@", r.subject, problem]; return MMExitFailed; }
-        if (a.json) [a printJSON:@{@"rid": r.rid, @"restored": @YES}]; else [a print:@"Noo-Noo put back %@", r.subject];
+        if (problem) { [a error:@"minmacs: %@: %@", r.subject, problem]; return MMExitFailed; }
+        if (a.json) [a printJSON:@{@"rid": r.rid, @"restored": @YES}]; else [a print:@"Put back %@", r.subject];
         return MMExitOK;
     }
     if ([a has:@"--command"]) return [self commandVerb:a];
@@ -980,7 +980,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         for (MMFinding *f in ts) {
             id<MMAction> act = [self actionFor:f step:MMStopTerm];
             __block NSString *why = nil;
-            RunOffMain(^{ why = act ? [act recheck] : @"Noo-Noo only reports it"; });
+            RunOffMain(^{ why = act ? [act recheck] : @"its row only reports it"; });
             NSString *keep = why ?: f.keepReasons.firstObject;
             NSString *line = keep ? [NSString stringWithFormat:@"keeps %@: %@", f.title, keep] : [act dryRun];
             [j addObject:@{@"id": f.findingID, @"would": line, @"ok": @(keep == nil)}];
