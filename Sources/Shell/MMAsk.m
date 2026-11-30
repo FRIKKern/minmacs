@@ -235,9 +235,12 @@ static MMWindowAnswer *Why(NSArray<NSString *> *words, MMAskWorld *w, MMWindowAn
         [out addObject:x];
     }
     a.entries = out;
+    // The lead promises a reason only when every entry shown says one: a record with no reason but Fix Everything,
+    // and no word from the review, shows none.
     NSString *what = Quoted(asked);
     if (!found) a.answer = [NSString stringWithFormat:@"The log holds nothing MinMacs did to %@.", what];
-    else a.answer = [NSString stringWithFormat:@"The log holds %@ on %@, newest first, each with its own reason.%@", MMWindowCount(found, @"action", @"actions"), what,
+    else a.answer = [NSString stringWithFormat:@"The log holds %@ on %@, newest first%@.%@", MMWindowCount(found, @"action", @"actions"), what,
+                     [out indexOfObjectPassingTest:^BOOL(MMWindowAnswerEntry *x, NSUInteger i, BOOL *stop) { return !x.why.length; }] == NSNotFound ? @", each with its own reason" : @"",
                      found > (NSInteger)out.count ? [NSString stringWithFormat:@" The newest %lu are here.", (unsigned long)out.count] : @""];
     return a;
 }
