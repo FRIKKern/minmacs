@@ -16,7 +16,8 @@ static const NSUInteger kAnswerMost = 700;        // the longest answer shown, i
 BOOL MMAskUsesClaude(void) { return MMPrefBool(MMAskClaudeKey, YES); }
 
 NSTimeInterval MMAskClaudeTimeout(void) {
-    double t = [NSProcessInfo.processInfo.environment[@"MINMACS_ASK_TIMEOUT"] doubleValue];
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    double t = env[@"MINMACS_HOME"] ? [env[@"MINMACS_ASK_TIMEOUT"] doubleValue] : 0;   // a test's switch, in a test home only
     return t > 0 && t < 30 ? t : 30;
 }
 

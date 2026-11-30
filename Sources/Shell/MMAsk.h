@@ -70,7 +70,8 @@ NSArray<NSString *> *MMAskNear(NSString *question, MMAskWorld *world);
 BOOL MMAskUsesClaude(void);
 /// The most bytes of plain text sent to Claude for one ask: the question, the summary and the near matches.
 extern const NSUInteger MMAskContextMost;                // 8192
-/// How long Claude may take, 30 seconds. $MINMACS_ASK_TIMEOUT may make it shorter, for a test, never longer.
+/// How long Claude may take, 30 seconds. $MINMACS_ASK_TIMEOUT may make it shorter, for a test, never longer,
+/// and only while $MINMACS_HOME is set, so a stray value never cuts the shipped app's asks short.
 NSTimeInterval MMAskClaudeTimeout(void);
 /// "Asking Claude", what the answer says while Claude is asked. It ends on no ellipsis, DESIGN.md rule 8.
 extern NSString *const MMAskAskingLine;
