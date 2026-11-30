@@ -77,7 +77,9 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (NSString *)bundle:(NSString *)worktree record:(MMUndoRecord *)record error:(NSString **)error;
 /// The recovery folder. Copies each file, a path relative to root, into <expert>/recovery/<rid>/ and notes them.
 /// For files an action would lose that the Trash does not hold, such as a worktree's ignored .env.local.
-/// A file over 20 MB, or past 100 MB in all, is skipped and named in the payload. Returns the folder, or nil with *error.
+/// A file over 20 MB, or past 100 MB in all, is skipped and named in the payload. A folder that holds a pipe, a socket
+/// or a device, or whose whole copy failed, is copied one entry at a time: each plain file and symlink is saved by
+/// itself, and the payload names each entry that was not saved by its own path. Returns the folder, or nil with *error.
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record
                 error:(NSString **)error;
 /// Undoes a done record: restarts, moves back from the Trash, recreates a worktree from its bundle,
