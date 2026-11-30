@@ -973,6 +973,13 @@ void MMBenchBusyOnPurpose(double ms) {
 /// How long main held a pass: its wall time less the time main was ready to run and had no CPU, as the watchdog
 /// reads it. That time is the Mac's load and nothing main did, issue #84.
 static double HeldMs(NSDictionary *stall) { return [stall[@"ms"] doubleValue] - [stall[@"readyMs"] doubleValue]; }
+/// The first stall the watchdog recorded whose stack names the function, or nil. A load pass can be recorded before
+/// the one made on purpose, issue #102.
+static NSDictionary *StallNaming(NSString *function) {
+    for (NSDictionary *s in MMWatchdogStalls())
+        if ([[s[@"stack"] componentsJoinedByString:@"\n"] containsString:function]) return s;
+    return nil;
+}
 
 static void RunUntil(BOOL (^done)(void), double seconds) {
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -1010,17 +1017,17 @@ static int Hangs(NSArray<NSString *> *args) {
     // The watchdog itself: a pass that sleeps 120 ms on purpose is caught, with this function in its stack. Up to
     // three tries, since the first block on main can run before the run loop's observer marks a pass begun.
     int tries = 0;
-    while (tries < 3 && !MMWatchdogStalls().count) {
+    while (tries < 3 && !StallNaming(@"MMBenchStallOnPurpose")) {
         tries++;
         dispatch_async(dispatch_get_main_queue(), ^{ MMBenchStallOnPurpose(120); fflush(stderr); });
-        RunUntil(^BOOL { return MMWatchdogStalls().count > 0; }, 5);
+        RunUntil(^BOOL { return StallNaming(@"MMBenchStallOnPurpose") != nil; }, 5);
     }
-    NSDictionary *caught = MMWatchdogStalls().firstObject ?: @{};
+    NSDictionary *caught = StallNaming(@"MMBenchStallOnPurpose") ?: MMWatchdogStalls().firstObject ?: @{};
     MMWatchdogReset();
     // And a pass that works for 120 ms of CPU time: its stall has that CPU, so none of it can count as ready.
     dispatch_async(dispatch_get_main_queue(), ^{ MMBenchBusyOnPurpose(120); });
-    RunUntil(^BOOL { return MMWatchdogStalls().count > 0; }, 5);
-    NSDictionary *busy = MMWatchdogStalls().firstObject ?: @{};
+    RunUntil(^BOOL { return StallNaming(@"MMBenchBusyOnPurpose") != nil; }, 5);
+    NSDictionary *busy = StallNaming(@"MMBenchBusyOnPurpose") ?: MMWatchdogStalls().firstObject ?: @{};
     MMWatchdogReset();
 
     MMCoreStart();
