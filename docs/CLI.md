@@ -72,10 +72,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 The last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku.
 
 ```
-review [expert] [--now] [--model <model>] [--json]
+review [expert] [--now] [--model <model>] [--dry-run] [--json]
 ```
 
-Flags: `--now`, `--model`, `--json`.
+Flags: `--now`, `--model`, `--dry-run`, `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
@@ -158,10 +158,10 @@ Flags: `--json`.
 Show or set an expert's mode.
 
 ```
-mode <expert> [idle|proactive|eager] [--json]
+mode <expert> [idle|proactive|eager] [--dry-run] [--json]
 ```
 
-Flags: `--json`.
+Flags: `--dry-run`, `--json`.
 
 #### `removal`
 
@@ -288,14 +288,14 @@ A quiet hold gives one task peace while its process runs, such as a screen recor
 Show or set whether this Mac runs with nobody at it: then nothing waits for a person, no confirm is shown and the welcome is skipped; MINMACS_UNATTENDED=1 or 0 decides over it for one process.
 
 ```
-unattended [on|off] [--json]
+unattended [on|off] [--dry-run] [--json]
 ```
 
-Flags: `--json`.
+Flags: `--dry-run`, `--json`.
 
 `on` is for a Mac that runs with nobody at it, driven by an agent such as BarkBot. Then no confirm is shown, even for a press in the window or a menu, a failure is a notice in the log with at most one notification, and the welcome is skipped, at once when the app runs and else at its next launch: Open at login is turned on and the log says the welcome was skipped. The pref is `core.unattended`, and each change is a row of the log by `cli`.
 
-`MINMACS_UNATTENDED=1` in a process's environment makes that process unattended whatever the pref holds, and `MINMACS_UNATTENDED=0` makes it attended. `--json` prints `{"unattended", "pref", "env"}`: what holds now, the pref, and the environment's word or null.
+`MINMACS_UNATTENDED=1` in a process's environment makes that process unattended whatever the pref holds, and `MINMACS_UNATTENDED=0` makes it attended. `--json` prints `{"unattended", "pref", "env", "dryRun"}`: what holds now, the pref, the environment's word or null, and whether it was a dry run.
 
 The one prompt MinMacs cannot take away is macOS's own: the administrator password for the lid rule, the first time lid mode is turned on, and only on that explicit turn with a person here, such as `insomnia lid on`. Unattended, lid on without the rule is refused at once with a notice. A fleet Mac takes it once at setup, and `device --json` names what is still missing in `provision.needsPerson`. A link that acts, such as `workforest://clean-up`, asks a person who is here first, and runs unasked only while unattended.
 
