@@ -347,6 +347,13 @@ static void Status(MMWFTree *t, MMWFView *v, MMCardSpec *c, NSString *category) 
     if ([why hasPrefix:@"would act ("]) {
         NSRange end = [why rangeOfString:@"), but " options:NSBackwardsSearch];
         NSString *inner = end.location != NSNotFound ? [why substringWithRange:NSMakeRange(11, end.location - 11)] : why;
+        NSString *held = end.location != NSNotFound ? [why substringFromIndex:NSMaxRange(end)] : @"";
+        // MMPlan writes the same lead when a quiet hold holds the entry back, with MMQuietWhy's words after "but".
+        if ([held hasPrefix:@"a quiet hold is active"]) {
+            c.statusWord = @"Waits for a quiet hold.";
+            c.statusText = [NSString stringWithFormat:@"%@ %@ No mode acts while it holds.", MMSentence(MMCut(WithoutQuietLead(inner), 90)), MMSentence(MMCut(held, 90))];
+            return;
+        }
         c.statusWord = @"Goes after the first day.";
         c.statusText = [MMSentence(MMCut(WithoutQuietLead(inner), 120)) stringByAppendingString:@" No mode acts on it before a day of watching."];
         return;
