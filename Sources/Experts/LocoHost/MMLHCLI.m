@@ -433,6 +433,12 @@ static int Where(MMLHArgs *a) {
     return 0;
 }
 
+/// The command that runs a review now, in the words of the program that ran: locohost's own, or minmacs's.
+static NSString *ReviewCommand(void) {
+    NSString *program = CurrentArgs().program ?: @"minmacs";
+    return [program isEqualToString:@"locohost"] ? @"locohost review" : [program stringByAppendingString:@" review locohost --now"];
+}
+
 static int Explain(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"hosts <port> [--json]");
     MMSnapshot *s = Snap(YES);
@@ -457,8 +463,8 @@ static int Explain(MMLHArgs *a) {
     if (h.isDev) Outf("  Why       %s\n", MMLHSessionWords(h.session).UTF8String);
     Outf("  Waste     %s\n", MMLHWasteWords(h).UTF8String);
     if (v) Outf("  Verdict   %s says %s, %.0f%%, %s: %s\n", ModelOf(r).UTF8String, v.word.UTF8String, v.confidence * 100, MMAgo(r.at).UTF8String, (v.reason ?: @"").UTF8String);
-    else Outf("            no review yet: run `locohost review`\n");
-    Outf("\nWhat LocoHost found\n");
+    else Outf("            no review yet: run `%s`\n", ReviewCommand().UTF8String);
+    Outf("\nWhat MinMacs found\n");
     if (p[@"name"] || p[@"description"]) Outf("  project   %s%s\n", [p[@"name"] ?: h.project UTF8String], p[@"description"] ? [@": " stringByAppendingString:p[@"description"]].UTF8String : "");
     if (p[@"script"]) Outf("  script    %s\n", [p[@"script"] UTF8String]);
     if (p[@"app"]) Outf("  mix app   %s\n", [p[@"app"] UTF8String]);

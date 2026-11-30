@@ -309,6 +309,7 @@ check "the legacy name is locohost" locohost "$(awk -F'\t' '$1=="legacyName" {pr
 check "LocoHost registers itself with Core" yes "$(awk -F'\t' '$1=="registered" {print $2}' "$lh/verbs.txt")"
 lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout 10 >/dev/null
 r=$("$LH" hosts "$P" --json | json "j['framework']");                check "hosts <port> explains one port" "Python http.server" "$r"
+check "hosts <port> names no LocoHost" 0 "$("$LH" hosts "$P" | grep -c LocoHost)"
 r=$("$LH" hosts "$P" --json | json "'SUPERSECRET123' in json.dumps(j['reviewFacts'])")
                                                                      check "and what the review would get is redacted" False "$r"
 r=$("$LH" hosts --json | json "any($P in h['ports'] for h in j['hosts'])"); check "hosts lists every localhost" True "$r"
