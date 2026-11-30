@@ -297,6 +297,11 @@ static void WindowModel(void) {
     T(@"window: an agent by its session's title on one line, else by its project folder, never all by the harness, and a worktree by its branch",
       @"Tune the ranking | app | fix-auth-redirect",
       [NSString stringWithFormat:@"%@ | %@ | %@", m.memoryGroups[1].rows[0].name, m.memoryGroups[1].rows[1].name, [m row:[@"workforest:worktree:" stringByAppendingString:Dir(@"trees/fix-auth-redirect")]].name]);
+    MMWindowRow *leftHelper = [m row:[NSString stringWithFormat:@"minmacs:helper:%@#chrome-headless", Dir(@"trees/fix-auth-redirect")]];
+    MMWindowFact *leftBy = nil;
+    for (MMWindowFact *fact in leftHelper.facts) if ([fact.label isEqualToString:@"Left by"]) leftBy = fact;
+    T(@"window: a helper's Left by is a press to the row of the worktree that left it", @"fix-auth-redirect yes",
+      [NSString stringWithFormat:@"%@ %@", leftBy.value, YN([leftBy.link isEqualToString:[@"workforest:worktree:" stringByAppendingString:Dir(@"trees/fix-auth-redirect")]])]);
     // The words of an empty group. This test home has no folder to look in and no clutter root, so neither disk
     // group may say "found": nothing looked.
     NSString *(^notes)(MMWindowModel *) = ^(MMWindowModel *x) {

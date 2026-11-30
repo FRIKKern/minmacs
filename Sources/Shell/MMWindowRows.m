@@ -266,6 +266,16 @@ static MMWindowKin *KinOf(MMFinding *f, MMWindowRow *row) {
 
 #pragma mark - The row
 
+/// The key of WorkForest's worktree at path, the row a helper's or tabs row's Left by is a press to. nil when no
+/// worktree finding has that path.
+static NSString *WorktreeKeyAt(NSString *path, MMSnapshot *s) {
+    NSString *want = path.stringByStandardizingPath;
+    if (!want.length) return nil;
+    for (MMFinding *w in [s findingsFor:@"workforest"])
+        if ([w.kind isEqualToString:@"worktree"] && [(w.path ?: Str(w.facts[@"path"])).stringByStandardizingPath isEqualToString:want]) return w.findingID;
+    return nil;
+}
+
 MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
     MMFinding *f = r.finding ?: [s finding:r.findingID];
     MMWindowRow *row = [MMWindowRow new];
@@ -314,6 +324,12 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
         row.workedAt = [Num(x[@"lastWorkAt"]) doubleValue] > 0 ? [x[@"lastWorkAt"] doubleValue] : 0;
     }
     row.facts = FactsOf(f, row.kind);
+    if (row.kind == MMWindowHelper || row.kind == MMWindowTabs) {
+        // Left by names the worktree that left it, a press to that worktree's row. MMWindowResolveLinks drops it there
+        // when the window does not show that row.
+        NSString *tree = WorktreeKeyAt(Str(x[@"worktree"]), s);
+        for (MMWindowFact *fact in row.facts) if ([fact.label isEqualToString:@"Left by"]) fact.link = tree;
+    }
     if (row.kind == MMWindowWorktree) row.pull = MMWindowPullOf(x);
     if (row.kind == MMWindowAgent) {
         NSString *goTo = nil;
