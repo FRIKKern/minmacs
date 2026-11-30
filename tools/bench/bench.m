@@ -11,7 +11,13 @@
 //   bench startup [--wait N]              the app's launch headless: Core, the items without the status bar, and
 //                                         each expert's first summary line, timed from where MMMain starts
 //   bench apps                            the old apps that run now, read once with proc_pid_rusage
+//   bench scale [--expect N] [--warm N] [--review N] [--clutter] [--idle N]
+//                                         a launch over MINMACS_ROOTS, warm walks, the clutter scans and a review
+//                                         of N worktrees, issue #54
 //   bench history [--trees N]             the last hour of Graph/MMHistory.h at its caps: footprint, fill and copy
+//   bench seed [--undo N] [--notes N] [--scan]
+//                                         the undo log of the field written into MINMACS_HOME before a bench idle
+//                                         there; --scan also writes the last clutter scan
 //   bench rest [--iterations N]           the rest of the memory by category on the real process table: cold, warm
 //                                         and a story's details, bench-rest.m
 //
