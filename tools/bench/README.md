@@ -4,10 +4,13 @@ Issues #23, #51, #52, #53, #54 and #55. docs/2.0/MEASUREMENTS.md has the method 
 
 | File | What it does |
 |---|---|
-| `bench.m` | `idle`, `menus`, `hangs`, `startup`, `scale`, `history` and `apps`. Each prints one JSON object. `_walk` is the worker child. |
+| `bench.m` | `idle`, `menus`, `hangs`, `startup`, `scale`, `history`, `apps`, `seed` and `rest`. Each prints one JSON object. `_walk` is the worker child. `seed` writes an undo log of about 400 records into the home, and with `--scan` the clutter scan the app reads at launch. |
+| `bench-rest.m` | `rest`: what the rest of the memory by category costs, `Core/MMRest.h`, on this Mac's real process table, cold and warm, and the details of the biggest category. `bench.m` includes it; it is not built on its own. |
 | `build.sh` | Builds `bench` from every `.m` under `Sources` except `main.m`, at -O2, eight files at a time. |
-| `run.sh` | A full run: idle with the old apps over the same window, menus, startup twice, the watchdog run, the gate and `report.md`. |
+| `run.sh` | A full run: idle with the old apps over the same window, menus, startup twice, the watchdog run, the history run, the gate over all of them and `report.md`. |
 | `scale.sh` | Issue #54: 300 fixture checkouts, a 20 GB clutter tree, two `scale` launches, the gate and `report.md`. |
+| `field.sh` | Issue #52: the field's idle. `bench idle` in a fresh APFS clone of a home `fieldfix.py make` wrote, after `bench seed`, while `fieldfix.py run` plays agents at work, with every CLI a fake. `MM_FIELD_LOOKING=1` runs it as while the menu window is open. |
+| `fieldfix.py` | Issue #52: `make` writes the field's home, repos with linked worktrees, Claude Code transcripts and scratch folders; `run` plays the agents for a while and stops only the processes it started. |
 | `clutterfix.py` | The clutter tree of APFS clones and sparse files. It makes nothing when the volume has under 50 GB free. |
 | `gate.py` | Checks a run against `budgets.json`: ok, over, FAIL or skip per budget. Each result is known by its kind. |
 | `budgets.json` | The phase 6 budgets of PLAN.md section 9, and today's ceilings. |
