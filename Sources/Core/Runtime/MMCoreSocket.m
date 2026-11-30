@@ -16,7 +16,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-static const size_t kMaxRequest = 4 << 20;     // a line past 4 MB is refused; a reply can carry a verb's whole output
+static const size_t kMaxRequest = 4 << 20;     // a request line past 4 MB is refused
+static const size_t kMaxReply = 64 << 20;      // a reply carries a verb's whole output, so it may run to 64 MB
 static const NSTimeInterval kReadLimit = 2;     // a peer that sends nothing for this long is closed
 NSTimeInterval const MMCoreSocketLineWait = 5;  // a request that waits this long for the handler's line is told busy
 
@@ -77,8 +78,8 @@ static BOOL WaitFor(int fd, short events, NSDate *deadline) {
     }
 }
 
-/// Reads one line, or everything until the peer closes. nil on timeout, error or a line past kMaxRequest.
-static NSData *ReadLine(int fd, NSDate *deadline) {
+/// Reads one line, or everything until the peer closes. nil on timeout, error or a line past max bytes.
+static NSData *ReadLine(int fd, NSDate *deadline, size_t max) {
     NSMutableData *d = [NSMutableData new];
     char buf[16384];
     for (;;) {
@@ -90,7 +91,7 @@ static NSData *ReadLine(int fd, NSDate *deadline) {
         char *nl = memchr(buf, '\n', (size_t)n);
         [d appendBytes:buf length:nl ? (size_t)(nl - buf) : (size_t)n];
         if (nl) return d;
-        if (d.length > kMaxRequest) return nil;
+        if (d.length > max) return nil;
     }
 }
 
@@ -205,7 +206,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
         os_log(SocketLog(), "closed a core.sock peer with uid %d", (int)uid);
         return;   // closed without a reply
     }
-    NSData *line = ReadLine(c, [NSDate dateWithTimeIntervalSinceNow:kReadLimit]);
+    NSData *line = ReadLine(c, [NSDate dateWithTimeIntervalSinceNow:kReadLimit], kMaxRequest);
     id req = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
     __block NSDictionary *reply;
     if (![req isKindOfClass:NSDictionary.class]) reply = @{@"error": @"the request is not a JSON object"};
@@ -269,7 +270,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
         int soerr = 0; socklen_t len = sizeof soerr;
         if (r != 0) getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len);
         if (soerr == 0 && WriteAll(fd, Line(request ?: @{}), deadline)) {
-            NSData *line = ReadLine(fd, deadline);
+            NSData *line = ReadLine(fd, deadline, kMaxReply);
             id j = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
             if ([j isKindOfClass:NSDictionary.class]) reply = j;
         }
