@@ -310,6 +310,9 @@ check "the worktree is gone, and the one outside --path stays" "no yes" "$(wf_ha
 check "it says what it removed" 1 "$(grep -c '^removed app/cm1' "$wf/cm.out")"
 check "the record says who removed it and why" "cli merged, removed by clean-up --merged" "$("$WF" removed --json | json "'%s %s' % (j[0]['by'], j[0]['why'])")"
 "$WF" restore "$W/cm1" >/dev/null 2>&1;                                    check "and restore brings it back" "0 yes" "$? $(wf_has "$W/cm1")"
+check "clean-up --merged --yes --json answers in JSON, with the worktree removed and why" "cm1 True merged, removed by clean-up --merged" \
+  "$("$WF" clean-up --merged --path "$W/cm1" --yes --json 2>/dev/null | json "' '.join('%s %s %s' % (x['title'].split('/')[-1], x['removed'], x['why']) for x in j['results'])")"
+"$WF" restore "$W/cm1" >/dev/null 2>&1;                                    check "and restore brings it back again" "0 yes" "$? $(wf_has "$W/cm1")"
 # D3: nobody at the terminal. A removal keeps a way back, so it goes ahead as --yes would, and nothing waits.
 # script gives a command a TTY of its own, so a check can tell a person at a terminal from none. Its input stays
 # open a few seconds with nothing in it, since script ends its command when its own input ends.

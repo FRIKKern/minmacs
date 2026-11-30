@@ -459,14 +459,19 @@ static int CleanUp(MMArgs *a) {
     int needs = [a needsApp];
     if (needs) return needs;
     int status = 0;
+    NSMutableArray *results = [NSMutableArray new];
     for (MMFinding *f in c) {
         NSString *err = nil;
         NSString *why = merged ? @"merged, removed by clean-up --merged" : r.verdicts[f.findingID].reason ?: @"Clean Up";
         MMUndoRecord *rec = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, @"cli", why, &err);
         BOOL done = rec && rec.state == MMUndoDone;
-        [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title, done ? @"" : [@": " stringByAppendingString:err ?: rec.error ?: @"it failed"]];
+        NSString *kept = done ? @"" : err ?: rec.error ?: @"it failed";
+        if (a.json) [results addObject:@{@"path": f.path ?: @"", @"title": f.title ?: @"", @"removed": @(done), @"why": done ? why : kept}];
+        else [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title, done ? @"" : [@": " stringByAppendingString:kept]];
         if (!done) status = MMExitFailed;
     }
+    // A caller that asked for JSON gets one object: each worktree, whether it went, and why.
+    if (a.json) [a printJSON:@{@"results": results, @"merged": @(merged), @"reviewed": @(r != nil), @"dryRun": @NO}];
     return status;
 }
 
