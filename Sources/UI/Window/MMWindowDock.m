@@ -77,8 +77,8 @@ static NSBitmapImageRep *RestGlow(BOOL hot, int part);
     [self refresh];
 }
 - (void)setProgress:(double)v { if (_progress == v) return; _progress = v; self.needsDisplay = YES; }
-- (void)setMemoryShown:(double)v { if (_memoryShown == v) return; _memoryShown = v; self.needsDisplay = YES; }
-- (void)setDiskShown:(double)v { if (_diskShown == v) return; _diskShown = v; self.needsDisplay = YES; }
+- (void)setMemoryShown:(double)v { if (_memoryShown == v) return; _memoryShown = v; [self syncHelp]; self.needsDisplay = YES; }
+- (void)setDiskShown:(double)v { if (_diskShown == v) return; _diskShown = v; [self syncHelp]; self.needsDisplay = YES; }
 - (void)setGlow:(double)v { if (_glow == v) return; _glow = v; self.needsDisplay = YES; }
 - (void)setStepIn:(double)v { if (_stepIn == v) return; _stepIn = v; self.needsDisplay = YES; }
 - (void)setPointed:(MMWindowRow *)row { if (_pointed == row) return; _pointed = row; self.needsDisplay = YES; }
@@ -105,6 +105,18 @@ static NSString *const kRingTip = @"Inner ring: memory by group. Thin outer trac
     return nil;
 }
 
+/// What is drawn on and beside the button is said too, the gains in every phase with their word: at rest what a press
+/// gives back and which fix runs first, while a run plays what came back so far, once ended what came back and the
+/// whole end note, which its place may show shortened, and with nothing to run what came back today.
+- (void)syncHelp {
+    NSMutableArray<NSString *> *help = [NSMutableArray new];
+    NSString *gains = [self.gainLines componentsJoinedByString:@", "], *word = self.gainWord;
+    if (gains.length) [help addObject:[word isEqualToString:@"today"] ? [@"today " stringByAppendingString:gains] : word.length ? [NSString stringWithFormat:@"%@ %@", gains, word] : gains];
+    if (self.phase == MMWindowDockEnded) { if (self.model.run.endNote.length) [help addObject:self.model.run.endNote]; }
+    else if (self.phase == MMWindowDockCalm && !self.stillAtRest && self.firstFix.title.length) [help addObject:[self.firstFix.title stringByAppendingString:@" first"]];
+    self.fix.accessibilityHelp = help.count ? [help componentsJoinedByString:@", "] : nil;
+}
+
 /// The button says what a press does now, to VoiceOver too.
 - (void)refresh {
     MMWindowRun *run = self.model.run;
@@ -113,15 +125,7 @@ static NSString *const kRingTip = @"Inner ring: memory by group. Thin outer trac
     else if (self.phase == MMWindowDockEnded) self.fix.accessibilityLabel = run.endTitle ?: @"Fix Everything";
     else if (self.stillAtRest) self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:[kNoFixes lowercaseString]];
     else self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:MMWindowFixes(self.model.fixCount)];
-    // What is drawn right of the button is said too: at rest what a press gives back and which fix runs first, once
-    // ended the whole end note, which its place may show shortened.
-    NSMutableArray<NSString *> *help = [NSMutableArray new];
-    if (self.phase == MMWindowDockEnded) { if (run.endNote.length) [help addObject:run.endNote]; }
-    else if (!running && !self.stillAtRest) {
-        [help addObjectsFromArray:self.gainLines];
-        if (self.firstFix.title.length) [help addObject:[self.firstFix.title stringByAppendingString:@" first"]];
-    }
-    self.fix.accessibilityHelp = help.count ? [help componentsJoinedByString:@", "] : nil;
+    [self syncHelp];
     [self removeAllToolTips];
     if (self.phase == MMWindowDockEnded && run.endNote.length) [self addToolTipRect:NSMakeRect(kRightX, 0, kRightWidth, 2 * kDockMid) owner:self userData:NULL];
     if (self.model.ring) [self addToolTipRect:NSMakeRect(38 - 23, kDockMid - 23, 46, 46) owner:self userData:(void *)&kRingTip];
