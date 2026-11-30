@@ -22,7 +22,7 @@ MMRunResult MMRunTask(NSTask *task, NSData *input, NSTimeInterval timeout, NSDat
 /// HOME, XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, _SYSTEM and _NOSYSTEM pass through from our environment, so git reads
 /// the files MMGitOutside.m reads, and a test keeps the person's config out.
 NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, int *status);
-/// nil when no real git is installed, so the Xcode stub never prompts. $MINMACS_GIT names another git.
+/// nil when no real git is installed, so the Xcode stub never prompts. $MINMACS_GIT names another git, only with $MINMACS_HOME set.
 NSString *MMGitPath(void);
 /// What every git child gets on top of MMRun's clean environment: LC_ALL=C, GIT_OPTIONAL_LOCKS=0, no prompts,
 /// no pager, and XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, _SYSTEM and _NOSYSTEM from ours; MMRun passes HOME. For a

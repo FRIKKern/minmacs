@@ -3,7 +3,10 @@
 #import "Core/Know/MMGit.h"
 
 NSString *MMGitPath(void) {
-    NSString *forced = NSProcessInfo.processInfo.environment[@"MINMACS_GIT"];
+    // $MINMACS_GIT names another git only in a test home, as MINMACS_CLUTTER_ROWS does: outside one it is ignored,
+    // so a stray env var cannot swap or disable the git that removes and restores a person's worktrees.
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *forced = [env[@"MINMACS_HOME"] length] ? env[@"MINMACS_GIT"] : nil;
     if (forced.length) return [NSFileManager.defaultManager isExecutableFileAtPath:forced] ? forced : nil;
     static NSString *found; static dispatch_once_t once;
     dispatch_once(&once, ^{
