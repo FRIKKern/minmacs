@@ -267,6 +267,8 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
     "$(nnt verb clutter check "$nnh/Library/Application Support/Cursor/User" 2>/dev/null)"
   check "noonoo: a listed cache may go" "may go: the pip cache row lists it" "$(nnt verb clutter check "$nnh/Library/Caches/pip" 2>/dev/null)"
   check "noonoo: clutter show with no id prints the usage" 2 "$(nnt verb clutter show >/dev/null 2>&1; echo $?)"
+  check "noonoo: clean and clutter show errors do not name the old app" "1 0 1 0" \
+    "$(nnt verb clean /nope --dry-run >/dev/null 2>"$nn/e1.txt"; echo $?) $(grep -c 'noonoo:\|Noo-Noo' "$nn/e1.txt") $(nnt verb clutter show nope >/dev/null 2>"$nn/e2.txt"; echo $?) $(grep -c 'noonoo:\|Noo-Noo' "$nn/e2.txt")"
   # Every path in the fixture tree that the walls let through is one of the listed leaves, and nothing else.
   nnt walls "$nnr" | LC_ALL=C sort >"$nn/allowed.txt"
   nnt walls "$nn/code" | LC_ALL=C sort >>"$nn/allowed.txt"

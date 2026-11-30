@@ -499,7 +499,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 - (MMUndoRecord *)clean:(MMFinding *)f by:(NSString *)by error:(NSString **)error {
     id<MMAction> a = [self actionFor:f step:MMStopTerm];
-    if (!a) { if (error) *error = f.proposal ? @"it is gone from the last scan" : @"Noo-Noo only reports it"; return nil; }
+    if (!a) { if (error) *error = f.proposal ? @"it is gone from the last scan" : @"its row only reports it"; return nil; }
     __block MMUndoRecord *r = nil;
     __block NSString *err = nil;
     RunOffMain(^{ r = MMRunAction(a, self.policy, nil, by, [@"asked from the " stringByAppendingString:[by isEqualToString:@"cli"] ? @"CLI" : @"menu"], &err); });
@@ -914,7 +914,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     if ([sub isEqualToString:@"show"]) {
         if (![a word:1].length) return [a usageError];
         NSArray *ts = [self targets:[a.words subarrayWithRange:NSMakeRange(1, a.words.count - 1)] args:a in:s];
-        if (!ts.count) { [a error:@"noonoo: nothing matches %@", [a word:1] ?: @""]; return MMExitFailed; }
+        if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:1] ?: @""]; return MMExitFailed; }
         if (a.json) { NSMutableArray *j = [NSMutableArray new]; for (MMFinding *f in ts) [j addObject:ItemJSON(f)]; [a printJSON:j]; return MMExitOK; }
         for (MMFinding *f in ts) {
             MMCardSpec *card = [self cardFor:f snapshot:s];   // pure: the card reads only the finding
@@ -965,14 +965,14 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
     if (!ts.count && !a.words.count) {
-        [a error:@"noonoo: %@ has nothing to clean", finished && leftovers ? @"finished projects and leftovers" : finished ? @"finished projects" : @"leftovers"];
+        [a error:@"minmacs: %@ has nothing to clean", finished && leftovers ? @"finished projects and leftovers" : finished ? @"finished projects" : @"leftovers"];
         return MMExitFailed;
     }
     if (!ts.count) {
         // A path no finding names still gets the walls' answer, so a refusal always says why.
         NSString *p = [a word:0];
         NSString *why = p.length ? [self.catalog whyNot:[p hasPrefix:@"~"] ? p.stringByExpandingTildeInPath : p kind:nil] : nil;
-        [a error:@"noonoo: nothing to clean matches %@%@", p ?: @"", why ? [@": " stringByAppendingString:why] : @""];
+        [a error:@"minmacs: nothing to clean matches %@%@", p ?: @"", why ? [@": " stringByAppendingString:why] : @""];
         return MMExitFailed;
     }
     if (a.dryRun) {
@@ -1014,7 +1014,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 - (int)commandVerb:(MMArgs *)a {
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
-    if (!ts.count) { [a error:@"noonoo: nothing matches %@", [a word:0] ?: @""]; return MMExitFailed; }
+    if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:0] ?: @""]; return MMExitFailed; }
     NSMutableArray *j = [NSMutableArray new];
     NSInteger bad = 0;
     if (a.dryRun) {
