@@ -14,6 +14,7 @@ def check(node, schema, path, errs):
             if k not in node: errs.append(f"{path}: missing {k}")
         for k, v in node.items():
             if k in schema.get("properties", {}): check(v, schema["properties"][k], f"{path}.{k}", errs)
+            elif schema.get("additionalProperties") is False: errs.append(f"{path}: unknown key {k}")
     elif t == "array":
         if not isinstance(node, list): errs.append(f"{path}: expected array"); return
         if len(node) < schema.get("minItems", 0): errs.append(f"{path}: needs at least {schema['minItems']} item(s)")
