@@ -258,6 +258,9 @@ check "at its commit" "squash part two" "$(G -C "$W/squash" log -1 --format=%s 2
 r=$(python3 -c "import sqlite3; c=sqlite3.connect('$MINMACS_HOME/minmacs.sqlite'); print(c.execute(\"select count(distinct rid) from rows where tbl='undo' and expert='workforest'\").fetchone()[0])" 2>&1)
 check "the four removals are undo records in Core's log" 4 "$r"
 "$WF" restore "$(echo "$REC" | json "j[0]['id']")" >/dev/null 2>&1;      check "a second restore of the same record is refused" 1 "$?"
+"$WF" restore "$(echo "$REC" | json "j[0]['id']")" --dry-run >/dev/null 2>&1; check "a dry run of a restored record says it would not, exit 1" 1 "$?"
+r=$("$WF" restore nope 2>&1);                                             check "restore of an unknown id exits 1" 1 "$?"
+check "and names trees removed" yes "$(echo "$r" | grep -q 'minmacs trees removed' && echo yes || echo no)"
 MINMACS_UNATTENDED=0 "$WF" remove "$W/recent" </dev/null >/dev/null 2>&1;  check "remove without --yes asks for it, exit 2" 2 "$?"
 "$WF" remove "$W/merged" --dry-run >/dev/null 2>&1;                       check "remove --dry-run of a protected worktree says kept, exit 1" 1 "$?"
 check "and changes nothing" yes "$(wf_has "$W/merged")"

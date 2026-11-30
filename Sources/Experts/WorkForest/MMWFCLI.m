@@ -287,12 +287,20 @@ static int Restore(MMArgs *a, NSString *arg) {
     if (!arg) return [a usageError];
     MMWFImportLegacy();
     NSString *rid = MMWFRecordFor(arg, a.cwd);
-    if (!rid) { [a error:@"restore failed: no removed worktree with that id or path"]; return MMExitFailed; }
+    if (!rid) {
+        [a error:@"restore failed: no removed worktree with id or path %@. See what can be restored with: minmacs trees removed", arg];
+        return MMExitFailed;
+    }
     MMUndoRecord *rec = [MMUndo.shared record:rid];
     if (a.dryRun) {
-        if (a.json) [a printJSON:@{@"rid": rid, @"subject": rec.subject ?: @"", @"canRestore": @(rec.canRestore && rec.state == MMUndoDone)}];
-        else [a print:@"would restore %@", rec.subject ?: rid];
-        return 0;
+        BOOL can = rec && rec.canRestore && rec.state == MMUndoDone;
+        static NSString *const states[] = {@"pending", @"done", @"failed", @"restored"};
+        NSString *state = rec && rec.state >= MMUndoPending && rec.state <= MMUndoRestored ? states[rec.state] : @"unknown";
+        if (a.json) [a printJSON:@{@"rid": rid, @"subject": rec.subject ?: @"", @"canRestore": @(can), @"state": state}];
+        else if (can) [a print:@"would restore %@", rec.subject ?: rid];
+        else [a print:@"would not restore %@: its record is %@%@", rec.subject ?: rid, state,
+                      rec && !rec.canRestore && rec.state == MMUndoDone ? @" and keeps no way back" : @""];
+        return can ? 0 : MMExitFailed;
     }
     int needs = [a needsApp];
     if (needs) return needs;
