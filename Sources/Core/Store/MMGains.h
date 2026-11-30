@@ -48,7 +48,7 @@ extern const NSInteger MMGainsKeepDays;     // 30
 @property (readonly, copy) NSString *kind;              // MMGainServer and the rest; a Wrap Up's parts are workstream
 @property (readonly, copy, nullable) NSString *part;    // for a part of a run, what the part itself was, such as server
 @property (readonly, copy) NSString *who;               // MMGainByYou, MMGainByAuto or MMGainByRun
-@property (readonly, copy) NSString *by;                // the record's own by: manual, cli, proactive, eager, guard
+@property (readonly, copy) NSString *by;                // the record's own by: manual, window, cli, url, proactive, eager, migration, guard
 @property (readonly, copy) NSString *expert, *subject;
 /// The workstream it belonged to when known: the owner id of its workstream, or of its worktree when the session
 /// had ended, as a Wrap Up's is. nil when the finding had no such owner.
