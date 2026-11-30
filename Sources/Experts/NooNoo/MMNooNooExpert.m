@@ -1012,6 +1012,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 /// clean <id|path|row> --command: the row's own cleanup command, for good. --dry-run runs only its dry-run form and
 /// says what it would free. Without it the command runs in the app, by "cli", after the dry run.
 - (int)commandVerb:(MMArgs *)a {
+    if (!a.words.count && ![a has:@"--finished"] && ![a has:@"--leftovers"]) return [a usageError];
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
     if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:0] ?: @""]; return MMExitFailed; }

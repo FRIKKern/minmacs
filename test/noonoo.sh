@@ -197,6 +197,7 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
     "$(nn_item "$nn_pg" section) $(nn_item "$nn_pg" class) $(nn_item "$nn_pg" why | grep -q dropdb && echo yes || echo no)"
   check "noonoo: clean with no target is a usage error" "2 yes" \
     "$(nnt verb clean --dry-run 2>"$nn/u.txt" >/dev/null; echo $?) $(grep -q '^usage: minmacs clean' "$nn/u.txt" && echo yes || echo no)"
+  check "noonoo: clean --command with no target is a usage error" 2 "$(nnt verb clean --command --dry-run >/dev/null 2>&1; echo $?)"
   check "noonoo: clean refuses it and leaves every file" "1 16" "$(nnt verb clean "$nn_pg" >/dev/null 2>&1; echo $?) $(cat "$nn_pg/PG_VERSION" 2>/dev/null)"
   check "noonoo: the Trash is reported and never acted on" "kept  yes" \
     "$(nn_item "$nnh/.Trash" section) $(nn_item "$nnh/.Trash" action) $(printf '%s' "$nn_list" | json '"yes" if j["trashBytes"] > 0 else "no"')"
