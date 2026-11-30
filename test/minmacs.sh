@@ -293,6 +293,9 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
 ], "closed": [], "opened": []}
 EOF
   check "minmacs: a browser is trimmed, not quit"     trim "$(mx_group "$mx_pid_browse")"
+  check "minmacs: --only-host with a flag after it is a usage error" 2 "$(mxt cli apps trim "$mx_pid_browse" --only-host --dry-run >/dev/null 2>&1; echo $?)"
+  check "minmacs: a trailing --only-host is a usage error" 2 "$(mxt verb apps trim "$mx_pid_browse" --only-host >/dev/null 2>&1; echo $?)"
+  check "minmacs: --only-host with no host closes no tab" "" "$(python3 -c "import json,sys; print(' '.join(json.load(open(sys.argv[1]))['closed']))" "$mx/tabs.json")"
   check "minmacs: --dry-run names the noise tabs"     "would close 2 of 4 tabs in $mx_browse: youtube.com, vimeo.com" \
     "$(mxt verb apps trim "$mx_pid_browse" --dry-run)"
   MMM_MOVE_HOST=vimeo.com mxt verb apps trim "$mx_pid_browse" >"$mx/trim.txt"; mx_rc=$?

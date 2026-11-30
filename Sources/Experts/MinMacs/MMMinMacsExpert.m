@@ -1038,6 +1038,12 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
              "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]");
         return 2;
     }
+    // A trailing --only-host has no value, and one followed by a flag takes that flag: the trim would then close every noise host.
+    NSString *only = Opt(w, @"--only-host");
+    if ([w containsObject:@"--only-host"] && (!only.length || [only hasPrefix:@"--"])) {
+        Err(@"usage: minmacs apps trim [<bundle-id>] [--only-host <host>]: --only-host takes a host");
+        return 2;
+    }
     MMSnapshot *s = [self snapshotNow];
     if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
 
