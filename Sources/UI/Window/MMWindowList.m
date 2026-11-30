@@ -169,6 +169,9 @@ static BOOL HasHour(MMWindowGroup *g) {
             for (NSUInteger p = 0; p < byProject.count; p++) if (shown[p] < 1) every = NO;
             if (every) { all = k; break; }
         }
+        // The Agents group shows at least 6 rows, or every agent when there are fewer, before another group shows more.
+        if (!byProject && [g.key isEqualToString:@"agents"] && g.rows.count)
+            all = MIN(MIN((NSUInteger)6, g.rows.count) - 1, steps.count - 1);
         [least addObject:@(all)];
         total += steps.lastObject.doubleValue;
     }
