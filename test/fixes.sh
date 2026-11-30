@@ -84,7 +84,10 @@ check "fixes: MMCoreStart opens the log off main before anything else" 1 \
   "$(awk '/^void MMCoreStart/,/^}/' Sources/Core/MMCore.m | grep -c '^    MMLogOpenOffMain();')"
 
 echo "-- WorkForest's keep and protect change state, so they need the app"
-fx_tree="$fx_dir/cli-tree"; mkdir -p "$fx_tree" "$fx_dir/cli"
+# A keep holds only a real worktree (6a891b5), so the tree is a linked worktree of a repo under the roots.
+fx_g() { git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
+fx_tree="$fx_dir/cli/app.worktrees/cli-tree"; mkdir -p "$fx_dir/cli/app" "$fx_dir/cli/app.worktrees"
+( cd "$fx_dir/cli/app" && fx_g init -q && echo one > a.txt && fx_g add -A && fx_g commit -qm first && fx_g worktree add -q -b cli-tree "$fx_tree" main ) >/dev/null 2>&1
 fx_wf() { MINMACS_HOME="$fx_dir/cli" MINMACS_COLD=1 MINMACS_ROOTS="$fx_dir/cli" "$BIN" "$@"; }
 fx_wf trees keep "$fx_tree" >/dev/null 2>&1
 check "fixes: trees keep without the app exits 3" 3 "$?"
