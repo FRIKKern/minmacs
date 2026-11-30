@@ -334,7 +334,9 @@ int main(int argc, const char *argv[]) {
         MMSetSomeoneLooks(YES);
         app.memory = 6ull << 30;
         f.sample = MMSenses.shared.sampleNow;
-        [g rebuild:@"sample"];
+        // The Shell asks for a build when the window opens (MMShell.m, "window open"); a "sample" pass whose facts did not
+        // move stops before any expert's digest, and the app's numbers here are not in the facts.
+        [g rebuild:@"window open"];
         BOOL openBuilt = waitBuilds(bm + 1);
         uint64_t shown = 0;
         for (MMFinding *x in [g.latest findingsFor:@"minmacs"]) if ([x.stableKey isEqualToString:@"com.example.dg"]) shown = x.cost.ramBytes;
