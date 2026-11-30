@@ -155,7 +155,9 @@ NSString *MMRemovalStagedItemWhyNot(MMUndoRecord *r, NSString *stagedAt) {
     if (!parent) return @"its Wrap Up has no record";
     if (!stagedAt.length || !Spelled(stagedAt)) return @"its path is not a real path";
     NSString *t = MMRemovalRealPath(stagedAt), *in = MMRecordString(r.payload, @"stagedIn");
-    if (!t) return @"it is gone from the staging folder";
+    struct stat st;
+    // A nil real path may also mean its folder cannot be listed: then it is there, and nothing says where.
+    if (!t) return lstat(stagedAt.fileSystemRepresentation, &st) == 0 ? @"cannot verify where it lies" : @"it is gone from the staging folder";
     // A record whose "stagedIn" cannot be read: the folder that holds the item now is asked the same questions.
     NSString *f = in ? MMRemovalRealPath(in) : t.stringByDeletingLastPathComponent;
     if (!f) return @"the record does not say where it was staged";
@@ -214,7 +216,7 @@ static NSString *StagedWhyNot(NSDictionary *x, MMUndoRecord *r, NSString **real)
     NSString *why = MMRemovalStagedItemWhyNot(r, to);
     if (why) return why;
     NSString *t = MMRemovalRealPath(to);
-    if (!t) return @"it is gone";
+    if (!t) return lstat(to.fileSystemRepresentation, &st) == 0 ? @"MinMacs never deletes it: cannot verify where it lies" : @"it is gone";
     return WhyNot(t, r, @[t], real);
 }
 
