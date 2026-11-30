@@ -879,7 +879,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"hosts", @"hosts [port] [--json]: every localhost, or what one port is, how it runs and why", NO, ^int(MMLHArgs *a) { return Hosts(a); });
         add(@"where", @"where <port> [--go] [--json]: the cmux tab, tmux pane, terminal tab or app a server runs in", NO, ^int(MMLHArgs *a) { return Where(a); });
         add(@"review", @"review [--mode name] [--model name] [--port p] [--json]: ask the model which localhosts are in use", NO, ^int(MMLHArgs *a) { return Review(a); });
-        add(@"restore", @"restore [record id|port] [--json]: list the servers LocoHost stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
+        add(@"restore", @"restore [record id|port] [--json]: list the servers MinMacs stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
         // 1.x verbs, for the locohost name.
         add(@"list", @"locohost list [--all] [--json]: every localhost, its cost, state and who started it", NO, ^int(MMLHArgs *a) { return List(a); });
         add(@"who", @"locohost who <port> [--json]: the process on a port, its folder, branch, command and clients", NO, ^int(MMLHArgs *a) { return Who(a); });
@@ -890,14 +890,14 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"summary", @"locohost summary [--mode name] [--json]: the review's words and what the mode would do", NO, ^int(MMLHArgs *a) { return Auto(a, YES); });
         add(@"auto", @"locohost auto [--mode name] [--port p] [--dry-run] [--review] [--force] [--json]: one round of the mode", YES, ^int(MMLHArgs *a) { return Auto(a, NO); });
         // A mode is a pref, as core's mode verb knows, so it is shown and set without the app.
-        add(@"mode", @"locohost mode [idle|proactive|eager]: show or set the mode", NO, ^int(MMLHArgs *a) { return Mode(a); });
+        add(@"mode", @"locohost mode [idle|proactive|eager] [--dry-run] [--json]: show or set the mode", NO, ^int(MMLHArgs *a) { return Mode(a); });
         add(@"idle", @"locohost idle [--port p] [--json]: what Close Idle would stop right now", NO, ^int(MMLHArgs *a) { return Idle(a, NO); });
         add(@"close-idle", @"locohost close-idle [--yes] [--force] [--port p] [--review]: stop every confirmed idle server", YES, ^int(MMLHArgs *a) { return Idle(a, YES); });
         add(@"close", @"locohost close <port|pid> [--yes] [--force]: stop one server, SIGTERM, then SIGKILL on a second request", YES, ^int(MMLHArgs *a) { return Close(a); });
         add(@"open", @"locohost open <port>: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
-        add(@"stopped", @"locohost stopped [--json]: what LocoHost stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
-        add(@"restart", @"locohost restart <port>: start the server LocoHost last stopped on that port again", YES, ^int(MMLHArgs *a) { return Restart(a); });
-        add(@"keep", @"locohost keep <port> [hours]: no mode stops it for this many hours, 4 by default, 0 clears", YES, ^int(MMLHArgs *a) { return Keep(a); });
+        add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
+        add(@"restart", @"locohost restart <port>: start the server MinMacs last stopped on that port again", YES, ^int(MMLHArgs *a) { return Restart(a); });
+        add(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", YES, ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
         verbs = [v copy];
     });

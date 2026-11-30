@@ -473,7 +473,7 @@ Flags: `--mode`, `--model`, `--port`, `--json`.
 
 #### `restore`
 
-List the servers LocoHost stopped, or start one again.
+List the servers MinMacs stopped, or start one again.
 
 ```
 restore [record id|port] [--json]
@@ -566,8 +566,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 Show or set the mode.
 
 ```
-locohost mode [idle|proactive|eager]
+locohost mode [idle|proactive|eager] [--dry-run] [--json]
 ```
+
+Flags: `--dry-run`, `--json`.
 
 #### `idle`
 
@@ -613,7 +615,7 @@ locohost open <port>
 
 #### `stopped`
 
-What LocoHost stopped, with the command to start each again.
+What MinMacs stopped, with the command to start each again.
 
 ```
 locohost stopped [--json]
@@ -623,7 +625,7 @@ Flags: `--json`.
 
 #### `restart`
 
-Start the server LocoHost last stopped on that port again.
+Start the server MinMacs last stopped on that port again.
 
 ```
 locohost restart <port>
@@ -636,8 +638,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 No mode stops it for this many hours, 4 by default, 0 clears.
 
 ```
-locohost keep <port> [hours]
+locohost keep <port> [hours|--hours n] [--dry-run] [--json]
 ```
+
+Flags: `--hours`, `--dry-run`, `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
