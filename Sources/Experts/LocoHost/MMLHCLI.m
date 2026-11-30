@@ -254,8 +254,16 @@ static NSString *ModelOf(MMReview *r) {
 #pragma mark - Verbs
 
 static int Free(MMLHArgs *a) {
-    for (NSInteger p = a.arg1 ? a.arg1.integerValue : 3000; p > 0 && p < 65536; p++)
+    NSInteger start = 3000;
+    if (a.arg1) {
+        NSScanner *ps = [NSScanner scannerWithString:a.arg1];
+        ps.charactersToBeSkipped = nil;
+        if (![ps scanInteger:&start] || !ps.isAtEnd || start < 1 || start > 65535)
+            return Usage(@"locohost free [port]: port is a number from 1 to 65535");
+    }
+    for (NSInteger p = start; p < 65536; p++)
         if (PortFree(p)) { if (a.json) PrintJSON(@{@"port": @(p)}); else Outf("%ld\n", (long)p); return 0; }
+    Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
     return 1;
 }
 
