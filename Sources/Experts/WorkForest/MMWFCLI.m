@@ -391,12 +391,17 @@ static int Prune(MMArgs *a, NSString *arg) {
     if (!arg) return [a usageError];
     MMWorktree *w = [MMRepoIndex.shared worktreeAt:Absolute(arg, a)];
     if (!w.repo.length) { [a error:@"not in a git repo"]; return MMExitFailed; }
-    if (a.dryRun) { [a print:@"would run git worktree prune in %@", w.repo.stringByAbbreviatingWithTildeInPath]; return 0; }
+    if (a.dryRun) {
+        if (a.json) [a printJSON:@{@"repo": w.repo, @"dryRun": @YES, @"ok": @YES, @"would": @"git worktree prune"}];
+        else [a print:@"would run git worktree prune in %@", w.repo.stringByAbbreviatingWithTildeInPath];
+        return 0;
+    }
     int needs = [a needsApp];
     if (needs) return needs;
     NSString *out = nil;
     BOOL ok = MMWorktreePrune(w.repo, &out);
-    [a print:@"%@", out.length ? out : @"nothing to prune"];
+    if (a.json) [a printJSON:@{@"repo": w.repo, @"dryRun": @NO, @"ok": @(ok), @"output": out ?: @""}];
+    else [a print:@"%@", out.length ? out : @"nothing to prune"];
     return ok ? 0 : MMExitFailed;
 }
 

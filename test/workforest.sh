@@ -99,6 +99,8 @@ check "the ignored cache counts as cache" True "$(get envy "['cacheBytes'] > 0")
 check "a process inside is found" True "$(get busy "['processes'] != []")"
 check "the agent session is found" "Claude Code" "$(get agent "['session']['agent']")"
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
+check "trees prune --dry-run --json names the repo" "True True" \
+  "$("$MM" trees prune "$A" --dry-run --json | json "'%s %s' % (bool(j['repo']), j['dryRun'])")"
 r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
 check "trees list with no roots says no folder is watched" yes "$(case "$r" in *"No folder is watched for worktrees"*core/rules.json*) echo yes;; *) echo no;; esac)"
 check "trees list with no roots never prints under ." no "$(case "$r" in *"under ."*) echo yes;; *) echo no;; esac)"
