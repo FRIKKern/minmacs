@@ -60,6 +60,8 @@ NSArray<MMWindowGroup *> *MMWindowTreeGroups(NSArray<MMWindowGroup *> *groups, C
     NSMutableArray<MMWindowGroup *> *out = [NSMutableArray new];
     for (MMWindowGroup *g in groups) {
         NSMutableArray<MMWindowRow *> *rows = [NSMutableArray new];
+        // In Agents the tree leaves room for the 6 agents the group always shows, MMWindowList.m's floor.
+        NSInteger mine = [g.key isEqualToString:@"agents"] ? MAX(room - (NSInteger)MIN(g.rows.count, (NSUInteger)6), 3) : room;
         for (MMWindowRow *r in g.rows) {
             [rows addObject:r];
             if (!MMWindowTreeIsOpen(r.key)) continue;
@@ -68,7 +70,7 @@ NSArray<MMWindowGroup *> *MMWindowTreeGroups(NSArray<MMWindowGroup *> *groups, C
             for (NSInteger most = Deepest(r); most >= 1; most--) {
                 [tree removeAllObjects]; [gCut removeAllObjects];
                 Under(r, most, tree);
-                if ((NSInteger)tree.count <= room) break;
+                if ((NSInteger)tree.count <= mine) break;
             }
             [rows addObjectsFromArray:tree];
         }

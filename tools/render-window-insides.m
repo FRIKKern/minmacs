@@ -246,6 +246,36 @@ static void WindowInsidesChecks(void) {
     MMWindowView *l = InsidesView(@"looking");
     InsidesShotState(l, @"looking");
     Check([[CachesDrawn(l) componentsJoinedByString:@" | "] containsString:@"Looking at cmux"], @"window insides: while cmux is asked, one quiet line says Looking at cmux", @"");
+
+    // The busy day, its long Servers and Apps groups and 16 agents, with the first agent open onto 3 tabs of 2 panes:
+    // the tabs and panes count with their agent, and the Agents group still draws at least 6 agents.
+    MMWindowTreeCloseAll();
+    MMWindowView *busy = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    busy.model = MMWindowFixture(@"busy");
+    NSInteger ag = -1;
+    for (NSUInteger i = 0; i < busy.model.memoryGroups.count; i++) if ([busy.model.memoryGroups[i].key isEqualToString:@"agents"]) ag = (NSInteger)i;
+    MMWindowRow *busyAgent = ag >= 0 ? busy.model.memoryGroups[ag].rows.firstObject : nil;
+    NSMutableArray<MMWindowRow *> *tabs = [NSMutableArray new];
+    for (NSInteger t = 1; busyAgent && t <= 3; t++) {
+        NSString *tk = [NSString stringWithFormat:@"insides:busy:tab:%ld", (long)t];
+        MMWindowRow *tab = MMWindowInsidesRow(tk, MMWindowHelper, [NSString stringWithFormat:@"tab %ld", (long)t], @"idle", 0, 4 * kInsMB, 1, busyAgent.key);
+        MMWindowRowSetInsides(tab, @[MMWindowInsidesRow([tk stringByAppendingString:@":pane:1"], MMWindowHelper, @"pane 1", @"zsh", 0, 2 * kInsMB, 2, tk),
+                                     MMWindowInsidesRow([tk stringByAppendingString:@":pane:2"], MMWindowHelper, @"pane 2", @"zsh", 0, 2 * kInsMB, 2, tk)]);
+        MMWindowTreeSetOpen(tk, YES);
+        [tabs addObject:tab];
+    }
+    if (busyAgent) { MMWindowRowSetInsides(busyAgent, tabs); MMWindowTreeSetOpen(busyAgent.key, YES); }
+    [busy treeShow];
+    MMWindowListView *busyLeft = WindowLists(busy).firstObject;
+    NSInteger agents = 0, inside = 0, total = 0;
+    NSMutableSet<NSString *> *tops = [NSMutableSet new];
+    if (ag >= 0 && ag < (NSInteger)busyLeft.groups.count) {
+        total = (NSInteger)busyLeft.groups[ag].rows.count;
+        for (MMWindowRow *r in busyLeft.groups[ag].rows) if (MMWindowRowDepth(r) == 0) [tops addObject:r.key];
+        for (NSString *k in [busyLeft shownKeys:ag]) { if ([tops containsObject:k]) agents++; else inside++; }
+    }
+    Check(tops.count >= 12 && inside > 0 && agents >= 6, @"window agents: with long Servers and Apps groups and one agent open, the Agents group draws at least 6 agents, its tabs and panes besides",
+          [NSString stringWithFormat:@"%ld agents and %ld rows inside drawn, of %lu agents and %ld rows", (long)agents, (long)inside, (unsigned long)tops.count, (long)total]);
     MMWindowTreeCloseAll();
 }
 
