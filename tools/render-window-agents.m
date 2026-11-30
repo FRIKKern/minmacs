@@ -3,6 +3,11 @@
 // fact, its Go to press and its links, and one with almost none, whose story says only what is known.
 // tools/render.m includes this file after render-window-caches.m, whose CachesDrawn it uses. It is not built on its own.
 
+/// The value a story fact is drawn with, MMWindowMiddle.m, for the check of its underline in Increase Contrast.
+@interface MMWindowMiddleView (AgentChecks)
+- (NSAttributedString *)value:(MMWindowFact *)f;
+@end
+
 static void WindowAgentChecks(void) {
     MMWindowView *v = PolishView(@"agents");
     MMWindowMiddleView *middle = WordViews(v, MMWindowMiddleView.class).firstObject;
@@ -30,6 +35,17 @@ static void WindowAgentChecks(void) {
     Check(presses.count == 4 && [names containsObject:@"Go to cmux"] && [names containsObject:@"Worktree barkbot · lane-c"] && [names containsObject:@"Server :5175 Vite"]
           && [names containsObject:@"Cache Claude Code scratch · 112 MB"] && inside && apart,
           @"window agents: Go to and a press for its worktree, server and cache, inside the middle and apart", [names componentsJoinedByString:@", "]);
+
+    // In Increase Contrast a fact that links to another row is underlined, since its color alone does not mark it.
+    MMWindowFact *linked = nil;
+    for (MMWindowFact *f in middle.row.storyFacts) if ([f.link isEqualToString:@"worktree:lane-c"]) linked = f;
+    MMWindowForceContrast(YES);
+    id under = linked ? [[middle value:linked] attribute:NSUnderlineStyleAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    MMWindowForceContrast(NO);
+    id plain = linked ? [[middle value:linked] attribute:NSUnderlineStyleAttributeName atIndex:0 effectiveRange:NULL] : nil;
+    Check(linked.value.length && [under integerValue] == NSUnderlineStyleSingle && plain == nil,
+          @"window agents: a linked fact is underlined only in Increase Contrast",
+          [NSString stringWithFormat:@"fact %@, contrast %@, plain %@", linked.value ?: @"none", under ?: @"none", plain ?: @"none"]);
 
     // A press on the worktree makes that row the active one, and the middle tells its story.
     MMWindowButton *tree = nil;
