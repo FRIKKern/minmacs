@@ -77,10 +77,15 @@ static int Change(MMArgs *a) {
         if (!value) { [a error:@"%@", Range(what, w[1])]; return MMExitUsage; }
     } else if ([cmd isEqualToString:@"hold"] && w.count >= 2) {
         pid_t pid = (pid_t)w[1].intValue;
+        if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w[1]]) { [a error:@"hold takes a pid"]; return MMExitUsage; }
         MMProc *p = pid > 1 ? [a.snapshot.facts.sample proc:pid] : nil;
         if (!p) { [a error:@"no process with pid %@", w[1]]; return MMExitFailed; }
         NSString *why = w.count > 2 ? [[w subarrayWithRange:NSMakeRange(2, w.count - 2)] componentsJoinedByString:@" "] : @"held by request";
-        if (a.dryRun) { [a print:@"would keep the Mac awake until pid %d exits: %@", pid, why]; return MMExitOK; }
+        if (a.dryRun) {
+            if (a.json) [a printJSON:@{@"pid": @(pid), @"reason": why, @"dryRun": @YES}];
+            else [a print:@"would keep the Mac awake until pid %d exits: %@", pid, why];
+            return MMExitOK;
+        }
         NSString *rid = nil, *problem = [e hold:p.key reason:why by:@"cli" rid:&rid];
         if (problem) { [a error:@"insomnia: %@", problem]; return MMExitFailed; }
         if (a.json) [a printJSON:@{@"held": MMProcKeyString(p.key), @"reason": why, @"rid": rid ?: @""}];
