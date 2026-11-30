@@ -609,8 +609,11 @@ static int Mode(MMArgs *a) {
         if (m < 0) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
         if (!a.dryRun) MMSetMode(expert, (MMMode)m, @"cli");
     }
-    NSString *now = name && a.dryRun ? name.lowercaseString : MMModeName(MMModeFor(expert));
-    if (a.json) [a printJSON:@{@"expert": expert, @"mode": now}]; else [a print:@"%@", now];
+    BOOL would = name && a.dryRun;
+    NSString *now = would ? name.lowercaseString : MMModeName(MMModeFor(expert));
+    if (a.json) [a printJSON:@{@"expert": expert, @"mode": now, @"dryRun": @(a.dryRun)}];
+    else if (would) [a print:@"%@ would be set to %@. Dry run. Nothing was changed.", expert, now];
+    else [a print:@"%@", now];
     return 0;
 }
 

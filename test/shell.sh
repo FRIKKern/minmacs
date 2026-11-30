@@ -74,7 +74,7 @@ check "an expert verb that mutates refuses cold" 3 "$?"
 check "an expert verb that mutates runs with --dry-run" "closed 3001" "$(fx close 3001 --dry-run)"
 check "restore --list is empty at first" "0" "$(fx restore --list --json | jq_ 'len(j["records"])')"
 check "mode locohost shows the mode" proactive "$(fx mode locohost)"
-check "mode locohost eager --dry-run changes nothing" "eager proactive" "$(fx mode locohost eager --dry-run) $(fx mode locohost)"
+check "mode locohost eager --dry-run changes nothing" "locohost would be set to eager. Dry run. Nothing was changed. proactive" "$(fx mode locohost eager --dry-run) $(fx mode locohost)"
 check "mode locohost eager sets it" "eager" "$(fx mode locohost eager >/dev/null; fx mode locohost)"
 fx mode locohost proactive >/dev/null
 fx mode locohost loud >/dev/null 2>&1
