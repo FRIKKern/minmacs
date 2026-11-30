@@ -154,6 +154,8 @@ PY
   check "minmacs: a file URL has no port"           "no 0" "$(mxt localtab file:///tmp/x.html)"
   check "minmacs: work wins when both match"       work "$(mxt verb apps classify https://aws.amazon.com/console)"
   check "minmacs: apps rules --json gives the path" yes "$(mxt verb apps rules --json | python3 -c "import json,os,sys; print('yes' if os.path.realpath(json.load(sys.stdin)['path']) == os.path.realpath(sys.argv[1]) else 'no')" "$mx_rules")"
+  check "minmacs: apps keep --dry-run --json gives id, verdict and dryRun" "com.example.mmdry keep True" "$(mxt verb apps keep com.example.mmdry --dry-run --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['bundleID'], j['verdict'], j['dryRun'])")"
+  check "minmacs: apps serving --dry-run --json gives id, serving and dryRun" "com.example.mmdry False True" "$(mxt verb apps serving off com.example.mmdry --dry-run --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['bundleID'], j['serving'], j['dryRun'])")"
   check "minmacs: apps classify --json gives host and verdict" "youtube.com noise" "$(mxt verb apps classify https://www.youtube.com/ --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['host'], j['verdict'])")"
   # The fixtures go on the close list. Everything else keeps the defaults.
   for b in "$mx_pid_polite" "$mx_pid_stub" "$mx_pid_browse" "$mx_pid_spare"; do mxt verb apps close "$b" >/dev/null; done

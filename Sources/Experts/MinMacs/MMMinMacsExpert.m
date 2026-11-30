@@ -1017,16 +1017,20 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     NSInteger to = MMMinMacsVerdictFrom(sub);
     if (to >= 0) {
         if (!arg) { Err([NSString stringWithFormat:@"usage: minmacs apps %@ <bundle-id>", sub]); return 2; }
-        if (dry) { Print([NSString stringWithFormat:@"would set %@ to %@", arg, sub]); return 0; }
-        [rules setVerdict:(MMMinMacsVerdict)to forBundleID:arg];
-        Print([NSString stringWithFormat:@"%@: %@", arg, MMMinMacsVerdictName([rules verdictFor:arg])]);
+        if (!dry) [rules setVerdict:(MMMinMacsVerdict)to forBundleID:arg];
+        NSString *verdict = dry ? sub : MMMinMacsVerdictName([rules verdictFor:arg]);
+        if (json) PrintJSON(@{@"bundleID": arg, @"verdict": verdict ?: @"", @"dryRun": @(dry)});
+        else if (dry) Print([NSString stringWithFormat:@"would set %@ to %@", arg, sub]);
+        else Print([NSString stringWithFormat:@"%@: %@", arg, verdict]);
         return 0;
     }
     if ([sub isEqualToString:@"serving"]) {
         if (!arg2 || !([arg isEqualToString:@"on"] || [arg isEqualToString:@"off"])) { Err(@"usage: minmacs apps serving on|off <bundle-id>"); return 2; }
-        if (dry) { Print([NSString stringWithFormat:@"would turn serving %@ for %@", arg, arg2]); return 0; }
-        [rules setIgnoresServing:[arg isEqualToString:@"off"] forBundleID:arg2];
-        Print([NSString stringWithFormat:@"%@: serving %@", arg2, [rules ignoresServing:arg2] ? @"off" : @"on"]);
+        if (!dry) [rules setIgnoresServing:[arg isEqualToString:@"off"] forBundleID:arg2];
+        BOOL serving = dry ? [arg isEqualToString:@"on"] : ![rules ignoresServing:arg2];
+        if (json) PrintJSON(@{@"bundleID": arg2, @"serving": @(serving), @"dryRun": @(dry)});
+        else if (dry) Print([NSString stringWithFormat:@"would turn serving %@ for %@", arg, arg2]);
+        else Print([NSString stringWithFormat:@"%@: serving %@", arg2, serving ? @"on" : @"off"]);
         return 0;
     }
     if (![@[@"list", @"plan", @"quit", @"trim"] containsObject:sub]) {
