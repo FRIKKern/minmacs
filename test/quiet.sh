@@ -143,6 +143,31 @@ check "quiet: each hold has an undo record of kind quiet" 2 \
   "$(qt_tool cli restore --list --json 2>/dev/null | json "len([r for r in (j if isinstance(j, list) else j.get('records', [])) if r.get('kind') == 'quiet'])")"
 check "quiet: holds.json is empty again" "{\"holds\":{}}" "$(tr -d ' \n' <"$qt/quiet/holds.json")"
 
+echo "-- a holds file that cannot be written"
+# The quiet folder read-only: holds.json cannot be replaced, so a hold would not outlast its process and a release would
+# come back. Both refuse with exit 1. The folder's own mode goes back before each check reads on.
+qt_mode=$(stat -f %Lp "$qt/quiet")
+chmod 0500 "$qt/quiet"
+qt_tool cli quiet hold "$qt_s1" --reason "$qt_reason" >/dev/null 2>"$qt/ro-hold.err"; qt_rc=$?
+chmod "$qt_mode" "$qt/quiet"
+check "quiet: a hold whose file cannot be written exits 1" "1 1" "$qt_rc $(grep -c 'could not write' "$qt/ro-hold.err")"
+check "quiet: and no hold is active" False "$(qt_quiet "j['active']")"
+(exec env MINMACS_HOME="$qt" "$DQ" hold "$qt_s1" "$qt_reason" 60 >"$qt/hold3.out" 2>"$qt/hold3.err") &
+qt_h3=$!; procs="$procs $qt_h3"
+qt_until "j['active'] and j['holders'][0]['pid'] == $qt_s1"
+check "quiet: a hold taken before is active" 0 "$?"
+chmod 0500 "$qt/quiet"
+qt_tool cli quiet release "$qt_s1" >/dev/null 2>"$qt/ro-release.err"; qt_rc=$?
+qt_still=$(qt_quiet "j['active'] and j['holders'][0]['pid'] == $qt_s1")
+chmod "$qt_mode" "$qt/quiet"
+check "quiet: a release that cannot write keeps the hold and exits 1" "1 1 True" \
+  "$qt_rc $(grep -c 'could not write' "$qt/ro-release.err") $qt_still"
+qt_tool cli quiet release "$qt_s1" >/dev/null 2>&1
+check "quiet: once the file can be written the release goes through" 0 "$?"
+qi=0; while kill -0 "$qt_h3" 2>/dev/null && [ $qi -lt 50 ]; do qi=$((qi+1)); sleep 0.1; done
+check "quiet: and its keeper let go" ended "$(tail -1 "$qt/hold3.out")"
+qt_unproc "$qt_h3"
+
 echo "-- invariants in the source"
 check "quiet: the check sits in the shared plan and run, not in an expert" "1 1" \
   "$(grep -c 'if (act && quiet)' Sources/Core/Act/MMAct.m) $(grep -c 'problem = \[@"kept: " stringByAppendingString:quiet\]' Sources/Core/Act/MMAct.m)"
