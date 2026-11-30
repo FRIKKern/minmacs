@@ -84,6 +84,14 @@ static NSArray<MMWindowMenuItem *> *AppMenu(MMFinding *f, BOOL helper) {
     return out;
 }
 
+/// Show Agent, a press that makes the row of the agent that holds this one the active row.
+static void ShowAgent(NSMutableArray *out, NSString *agent) {
+    if (!agent.length) return;
+    MMWindowMenuItem *a = Item(@"show-row", @"Show Agent", nil);
+    a.link = agent;
+    [out addObject:a];
+}
+
 /// A server: Open in Browser and Copy URL, then Stop with Force Stop under Option and Keep for 4 Hours, then its agent
 /// and its folder.
 static NSArray<MMWindowMenuItem *> *ServerMenu(MMFinding *f, NSString *agent) {
@@ -99,11 +107,7 @@ static NSArray<MMWindowMenuItem *> *ServerMenu(MMFinding *f, NSString *agent) {
     }
     if (!protect) Keep(out, f, YES);
     NSUInteger third = out.count;
-    if (agent) {
-        MMWindowMenuItem *a = Item(@"show-row", @"Show Agent", nil);
-        a.link = agent;
-        [out addObject:a];
-    }
+    ShowAgent(out, agent);
     Reveal(out, Str(f.facts[@"cwd"]) ?: f.path);
     Starts(out, second); Starts(out, third);
     return out;
@@ -128,13 +132,14 @@ static NSArray<MMWindowMenuItem *> *AgentMenu(MMFinding *f, MMWindowRow *row, NS
     return out;
 }
 
-/// A worktree: Open in Finder, Open in Terminal, its pull request and Copy Branch Name, then Keep, Wrap Up and Remove.
+/// A worktree: Show Agent where an agent works in it, Open in Finder, Open in Terminal, its pull request and Copy Branch Name, then Keep, Wrap Up and Remove.
 /// Wrap Up stands only where Fix Everything's plan has it ready, and Remove only where the expert proposes it.
-static NSArray<MMWindowMenuItem *> *WorktreeMenu(MMFinding *f, MMWindowRow *row, MMPerformance *p) {
+static NSArray<MMWindowMenuItem *> *WorktreeMenu(MMFinding *f, MMWindowRow *row, MMPerformance *p, NSString *agent) {
     NSMutableArray *out = [NSMutableArray new];
     NSDictionary *x = f.facts;
     NSString *path = f.path ?: Str(x[@"path"]);
     if ([Num(x[@"missing"]) boolValue] || !path.length) return out;
+    ShowAgent(out, agent);
     [out addObject:Item(@"open-folder", @"Open in Finder", nil)];
     [out addObject:Item(@"terminal", @"Open in Terminal", nil)];
     if (row.pull.opens) [out addObject:Item(@"open-pr", @"Open Pull Request", nil)];
@@ -156,9 +161,10 @@ static NSArray<MMWindowMenuItem *> *WorktreeMenu(MMFinding *f, MMWindowRow *row,
     return out;
 }
 
-/// A cache: Show in Finder, then Move to Trash where it is free to go, and Keep.
-static NSArray<MMWindowMenuItem *> *CacheMenu(MMFinding *f) {
+/// A cache: Show Agent where an agent's session holds it, Show in Finder, then Move to Trash where it is free to go, and Keep.
+static NSArray<MMWindowMenuItem *> *CacheMenu(MMFinding *f, NSString *agent) {
     NSMutableArray *out = [NSMutableArray new];
+    ShowAgent(out, agent);
     Reveal(out, f.path ?: Str(f.facts[@"path"]));
     NSUInteger second = out.count;
     BOOL free = [Str(f.facts[@"state"]) isEqualToString:@"free"] && !f.keepReasons.count && !Kept(f);
@@ -170,14 +176,14 @@ static NSArray<MMWindowMenuItem *> *CacheMenu(MMFinding *f) {
 
 void MMWindowMenusOn(MMWindowModel *m, MMSnapshot *s, MMPerformance *p) {
     NSArray<MMWindowGroup *> *groups = [m.memoryGroups ?: @[] arrayByAddingObjectsFromArray:m.diskGroups ?: @[]];
-    // An agent's story links its worktree and its servers, so each server knows its agent from there.
+    // An agent's story links its worktree, its servers and its caches, so each of them knows its agent from there.
     NSMutableDictionary<NSString *, NSString *> *agentOf = [NSMutableDictionary new], *treeOf = [NSMutableDictionary new];
     for (MMWindowGroup *g in groups) for (MMWindowRow *r in g.rows) {
         if (r.kind != MMWindowAgent) continue;
         for (MMWindowFact *fact in r.facts) {
             MMWindowRow *to = fact.link.length ? [m row:fact.link] : nil;
             if (!to.key.length) continue;
-            if (to.kind == MMWindowServer && !agentOf[to.key]) agentOf[to.key] = r.key;
+            if ((to.kind == MMWindowServer || to.kind == MMWindowWorktree || to.kind == MMWindowCache) && !agentOf[to.key]) agentOf[to.key] = r.key;
             if (to.kind == MMWindowWorktree && !treeOf[r.key]) treeOf[r.key] = to.key;
         }
     }
@@ -193,8 +199,8 @@ void MMWindowMenusOn(MMWindowModel *m, MMSnapshot *s, MMPerformance *p) {
             case MMWindowHelper: items = AppMenu(f, YES); break;
             case MMWindowServer: items = ServerMenu(f, agentOf[r.key]); break;
             case MMWindowAgent: items = AgentMenu(f, r, treeOf[r.key]); break;
-            case MMWindowWorktree: items = WorktreeMenu(f, r, p); break;
-            case MMWindowCache: items = CacheMenu(f); break;
+            case MMWindowWorktree: items = WorktreeMenu(f, r, p, agentOf[r.key]); break;
+            case MMWindowCache: items = CacheMenu(f, agentOf[r.key]); break;
             case MMWindowTabs: case MMWindowSystem: break;   // the rest of the memory has no menu: macOS's processes are not MinMacs's to act on
         }
         r.menu = items.count ? items : nil;
