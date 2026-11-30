@@ -543,6 +543,9 @@ static int Where(MMArgs *a) {
                                 @"app": Or(place.app), @"label": Or(place.label), @"tab": Or(place.tab), @"tty": Or(place.tty),
                                 @"target": Or(place.target)} mutableCopy];
     if (portArg) j[@"port"] = @(port);
+    // A dry run moves no focus, but says where --go would have gone, so it shows --go was understood.
+    BOOL wouldGo = [a has:@"--go"] && a.dryRun && place;
+    if (wouldGo) { j[@"wouldGo"] = @YES; j[@"dryRun"] = @YES; }
     if ([a has:@"--go"] && !a.dryRun && place) {
         BOOL went = NO; NSString *err = nil;
         // MMGoTo can block for seconds. A verb runs off main in the app, on core.sock's queue, so it runs right here.
@@ -554,6 +557,7 @@ static int Where(MMArgs *a) {
     [a print:@"%@%d %@, %@", portArg ? [NSString stringWithFormat:@":%ld, pid ", (long)port] : @"pid ", pid, p.name,
              place.label.length ? place.label : @"no terminal or app found"];
     if (j[@"error"]) [a print:@"Could not go there: %@", j[@"error"]];
+    if (wouldGo) [a print:@"Would go to %@. Dry run. Nothing was changed.", place.label.length ? place.label : @"its terminal or app"];
     return 0;
 }
 
@@ -806,7 +810,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
             [MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }],
             Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
                   MMVerbReadsAll, @[@"!--dry-run"]),
-            Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
+            Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--dry-run] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],
                   MMVerbReadsNoWorktrees, @[@"!--list"]),

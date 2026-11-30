@@ -106,10 +106,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 The terminal tab, pane or app it runs in.
 
 ```
-where <pid> | where --port <port> [--go] [--json]
+where <pid> | where --port <port> [--go] [--dry-run] [--json]
 ```
 
-Flags: `--port`, `--go`, `--json`.
+Flags: `--port`, `--go`, `--dry-run`, `--json`.
 
 #### `restore`
 
