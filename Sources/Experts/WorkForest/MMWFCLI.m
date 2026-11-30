@@ -232,7 +232,11 @@ static int Plan(MMArgs *a, BOOL act) {
     if (act && [a has:@"--review"]) {
         MMReviewRequest *q = MMWFReviewRequest(Findings(s), s, @"manual", mode, [a option:@"--model"]);
         if (q && dry) wouldReview = q;
-        else if (q) r = [MMReviewBroker.shared run:q];
+        else if (q) {
+            r = [MMReviewBroker.shared run:q];
+            // As locohost auto: a failed review stops the round before any removal, and says so.
+            if (r.error) { [a error:@"review failed: %@", r.error]; return MMExitFailed; }
+        }
     }
     NSArray *scope = Scope(a, s);
     NSArray<MMPlanEntry *> *plan = MMPlan(scope, s.facts, r, mode, MMWFModePolicy());
