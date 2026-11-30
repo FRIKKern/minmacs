@@ -144,6 +144,10 @@ MINMACS_COLD=1 "$BIN" trees keep "$W/one" >/dev/null 2>&1; r1=$?
 MINMACS_COLD=1 "$BIN" trees protect "$W/one" >/dev/null 2>&1; r2=$?
 MINMACS_COLD=1 "$BIN" restore --list --json >/dev/null 2>&1; r3=$?
 check "polish: cold, keep and protect need the app and restore --list runs" "3 3 0" "$r1 $r2 $r3"
+MINMACS_COLD=1 "$BIN" restore --list --limit x >/dev/null 2>&1; r1=$?
+MINMACS_COLD=1 "$BIN" restore --list --limit -3 >/dev/null 2>&1; r2=$?
+MINMACS_COLD=1 "$BIN" restore --list --limit 3 >/dev/null 2>&1; r3=$?
+check "polish: restore --list --limit takes only a whole number from 1" "2 2 0" "$r1 $r2 $r3"
 
 echo "-- the cold CLI walks and runs git only for verbs that read worktrees"
 # MINMACS_GIT names a wrapper that logs each git call, then runs this Mac's git.

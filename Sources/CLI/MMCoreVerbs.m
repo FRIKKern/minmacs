@@ -561,7 +561,19 @@ static int Restore(MMArgs *a) {
         if (!expert) { [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()]; return [a usageError]; }
     }
     if ([a has:@"--list"]) {
-        NSArray *recs = [u recent:expert limit:(NSUInteger)MAX(1, [a option:@"--limit"].integerValue ?: 20)];
+        // integerValue reads 'x' as 0 and '5x' as 5, so a typo quietly listed some other count.
+        NSInteger limit = 20;
+        NSString *lim = [a option:@"--limit"];
+        if (lim || [a has:@"--limit"]) {
+            NSScanner *sc = lim ? [NSScanner scannerWithString:lim] : nil;
+            NSInteger n = 0;
+            if (!sc || ![sc scanInteger:&n] || !sc.isAtEnd || n < 1) {
+                [a error:@"--limit takes a whole number from 1 up"];
+                return [a usageError];
+            }
+            limit = n;
+        }
+        NSArray *recs = [u recent:expert limit:(NSUInteger)limit];
         NSMutableArray *j = [NSMutableArray new];
         for (MMUndoRecord *r in recs) [j addObject:RecordJSON(r)];
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
