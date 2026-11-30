@@ -579,6 +579,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
     "$(nnc_bin clutter check "$nnc_repo/node_modules" >"$nnc/check.txt" 2>&1; echo $?) $(grep -q 'the node_modules row lists it' "$nnc/check.txt" && echo yes || echo no)"
   check "noonoo: cold, a folder outside every checkout is on no row" "1 yes" \
     "$(mkdir -p "$nnc/loose/node_modules"; nnc_bin clutter check "$nnc/loose/node_modules" >"$nnc/loose.txt" 2>&1; echo $?) $(grep -q 'no clutter row lists it' "$nnc/loose.txt" && echo yes || echo no)"
+  check "noonoo: cold, clutter scan --dry-run --json prints JSON with dryRun true" "0 True" \
+    "$(nnc_bin clutter scan --dry-run --json >"$nnc/scandry.json" 2>/dev/null; echo $?) $(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['dryRun'])" "$nnc/scandry.json" 2>/dev/null)"
   nnc_bin clutter scan >/dev/null 2>&1
   check "noonoo: cold, the scan finds the checkout's build folders" "next-build node-modules" "$(nnc_kinds)"
   check "noonoo: cold, status counts the items of the last scan" yes \

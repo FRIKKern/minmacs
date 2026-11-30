@@ -856,11 +856,16 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return why ? MMExitFailed : MMExitOK;
     }
     if ([sub isEqualToString:@"scan"]) {
-        if (a.dryRun) { [a print:@"would scan every clutter row now"]; return MMExitOK; }
+        if (a.dryRun) {
+            if (a.json) [a printJSON:@{@"dryRun": @YES, @"would": @"scan every clutter row now"}];
+            else [a print:@"would scan every clutter row now"];
+            return MMExitOK;
+        }
         [c forgetScanTimes];
         if (a.inApp && MMGraph.shared.latest) {
             dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scanDue]; });
-            [a print:@"Scan of every row started"];
+            if (a.json) [a printJSON:@{@"started": @YES}];
+            else [a print:@"Scan of every row started"];
             return MMExitOK;
         }
         [c scanDue];
