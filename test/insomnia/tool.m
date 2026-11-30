@@ -385,6 +385,11 @@ static int RunScript(NSString *path) {
             } else if ([field isEqualToString:@"undo-pane"]) {
                 MMUndoRecord *r = [MMUndo.shared recent:@"insomnia" limit:1].firstObject;
                 got = [NSString stringWithFormat:@"%@_%@_%@", r.kind, r.by, r.payload[@"to"]];
+            } else if ([field isEqualToString:@"undo-setting"]) {
+                // The newest setting record's subject and why, spaces as _: "Pause_when_hot|Pause_when_hot_turned_off".
+                MMUndoRecord *last = nil;
+                for (MMUndoRecord *r in [MMUndo.shared recent:@"insomnia" limit:500]) if ([r.kind isEqualToString:@"setting"]) { last = r; break; }
+                got = [[NSString stringWithFormat:@"%@|%@", last.subject, last.why] stringByReplacingOccurrencesOfString:@" " withString:@"_"];
             } else if ([field isEqualToString:@"undo-server"]) {
                 // Records of the Server Mode switch: done, through MMRunAction, naming the pref.
                 NSUInteger n = 0;

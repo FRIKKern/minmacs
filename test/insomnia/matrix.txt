@@ -202,6 +202,7 @@ expect lid live AC clears hold
 power onAC=0 battery=70 lidClosed=1 thermal=serious
 set heat off
 expect lid live thermal guard disabled
+expect undo-setting Pause_when_hot|Pause_when_hot_turned_off the heat record names Pause when hot, never heat
 set heat on
 power onAC=1 lidClosed=0 thermal=nominal
 step

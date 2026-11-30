@@ -316,6 +316,23 @@ static NSString *PrefKey(NSString *what) {
              @"offline": @"insomnia.lid.offlineMinutes", @"quiet": @"insomnia.agents.quietMinutes"}[what];
 }
 
+/// A setting's name as Settings and the log say it, for its undo record: Pause when hot, not heat.
+static NSString *SettingName(NSString *what) {
+    return @{@"manual": @"Keep Awake", @"lid": @"Keep working with the lid closed", @"agents": @"Keep the Mac awake while agents work",
+             @"server": @"Server Mode", @"screen": @"Sleep the screen with the lid closed", @"heat": @"Pause when hot",
+             @"battery": @"Low battery", @"unplugged": @"Unplugged", @"offline": @"Offline", @"quiet": @"Quiet period"}[what] ?: what;
+}
+
+/// What the record says the change did: "Pause when hot turned off", "Low battery set to 20 %", "Offline set to never".
+static NSString *SettingWhy(NSString *what, id value) {
+    NSString *name = SettingName(what);
+    if ([@[@"manual", @"lid", @"agents", @"server", @"screen", @"heat"] containsObject:what])
+        return [NSString stringWithFormat:@"%@ turned %@", name, [value boolValue] ? @"on" : @"off"];
+    NSInteger n = [value integerValue];
+    if ([what isEqualToString:@"battery"]) return [NSString stringWithFormat:@"%@ set to %ld %%", name, (long)n];
+    return [NSString stringWithFormat:@"%@ set to %@", name, n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour")];
+}
+
 - (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by {
     if (NSThread.isMainThread) return @"it never runs on the main thread";
     NSString *key = PrefKey(what);
@@ -344,9 +361,9 @@ static NSString *PrefKey(NSString *what) {
     dispatch_sync(PowerQueue(), ^{
         MMINSetting *a = [MMINSetting new];
         a.key = key; a.value = value; a.old = MMPref(key);
-        a.finding = Subject(@"setting", what, [NSString stringWithFormat:@"Keep Awake %@", what], @{@"key": key});
+        a.finding = Subject(@"setting", what, SettingName(what), @{@"key": key});
         NSString *err = nil;
-        MMUndoRecord *r = MMRunAction(a, self->_policy, nil, by, [NSString stringWithFormat:@"%@ set to %@", what, value], &err);
+        MMUndoRecord *r = MMRunAction(a, self->_policy, nil, by, SettingWhy(what, value), &err);
         if (!r || r.state != MMUndoDone) problem = err ?: r.error ?: @"it did not change";
         if ([what isEqualToString:@"lid"]) { self->_failed = nil; self->_failure = nil; }
         if ([what isEqualToString:@"agents"] && ![value boolValue]) [self->_last removeAllObjects];
