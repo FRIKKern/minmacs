@@ -285,8 +285,14 @@ static int Remove(MMArgs *a, NSString *arg) {
     BOOL deleted = [rec.payload[@"branchDeleted"] boolValue];
     if (a.json) [a printJSON:@{@"id": rec.rid, @"path": path, @"branchDeleted": @(deleted), @"saved": rec.payload[@"recovery"][@"saved"] ?: @[],
                                @"canRestore": @(rec.canRestore), @"deleted": @(rec.deletedNow)}];
-    else [a print:@"removed %@, id %@, %@%@", path.stringByAbbreviatingWithTildeInPath, rec.rid, deleted ? @"merged branch deleted" : @"branch kept",
-                  rec.canRestore ? @"" : @". You chose Delete, so it cannot be brought back"];
+    else {
+        // There is no Delete choice: say where the worktree went and how it comes back, or the record's own error.
+        NSString *dir = rec.payload[@"recovery"][@"dir"];
+        NSString *back = rec.canRestore ? [NSString stringWithFormat:@". Git keeps its commits%@; minmacs trees restore %@ brings it back",
+                                           dir.length ? [@", its ignored files are in " stringByAppendingString:dir.stringByAbbreviatingWithTildeInPath] : @"", rec.rid]
+                                        : [NSString stringWithFormat:@". Restore is not offered: %@", rec.error.length ? rec.error : @"the record holds no way back"];
+        [a print:@"removed %@, id %@, %@%@", path.stringByAbbreviatingWithTildeInPath, rec.rid, deleted ? @"merged branch deleted" : @"branch kept", back];
+    }
     return 0;
 }
 
