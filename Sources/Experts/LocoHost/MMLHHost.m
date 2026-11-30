@@ -228,7 +228,7 @@ NSString *MMLHStateWords(MMLHHost *h) {
 
 NSString *MMLHWasteWords(MMLHHost *h) {
     NSDate *since = h.lastActive ?: h.firstSeen ?: h.started;
-    return [NSString stringWithFormat:@"%@ %@: %@ CPU, holds %@", h.lastActive ? @"since last use" : @"since LocoHost first saw it",
+    return [NSString stringWithFormat:@"%@ %@: %@ CPU, holds %@", h.lastActive ? @"since last use" : @"since MinMacs first saw it",
             MMDuration(-since.timeIntervalSinceNow), MMDuration(h.idleCPUSeconds), MMBytes(h.memory)];
 }
 
@@ -315,7 +315,7 @@ static MMSectionSpec *Section(NSString *title, NSArray<MMLHHost *> *hosts, MMLHV
 static NSString *Summary(MMLHView *v, NSInteger servers) {
     if (v.reviewError.length && !v.summaryWords.length) return MMSentence([@"The last review failed: " stringByAppendingString:v.reviewError]);
     if (v.summaryWords.length) return v.summaryWords;
-    if (!servers) return @"No localhost runs right now. LocoHost shows each one as it starts.";
+    if (!servers) return @"No localhost runs right now. MinMacs shows each one as it starts.";
     if (v.watchingLeft > 0)
         return [NSString stringWithFormat:@"Watching %@. Acts on nothing for %@.", MMPlural(servers, @"server"), MMDuration(v.watchingLeft)];
     return [NSString stringWithFormat:@"Watching %@. The first review runs within the hour.", MMPlural(servers, @"server")];
@@ -405,7 +405,7 @@ static void Status(MMLHHost *h, MMLHView *v, MMCardSpec *c) {
         return;
     }
     if (!h.isDev) {
-        c.statusWord = @"Stays."; c.statusText = @"LocoHost lists high-port listeners and no mode stops them.";
+        c.statusWord = @"Stays."; c.statusText = @"MinMacs lists high-port listeners and no mode stops them.";
         return;
     }
     NSString *why = Str(p[@"why"]) ?: @"";
