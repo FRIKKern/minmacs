@@ -45,12 +45,14 @@ static void LogUndoWords(void) {
       Said(MMWindowLogFrom(night, now, 300, MMWindowLogDays, 0).entries));
     // A keep-awake guard names itself and its numbers; Unplugged at 0 is never.
     NSMutableArray *guards = [NSMutableArray new];
-    for (NSArray *g in @[@[@"insomnia.lid.minBattery", @30, @20], @[@"insomnia.lid.graceMinutes", @120, @0], @[@"insomnia.lid.thermalGuard", @YES, @NO]]) {
+    for (NSArray *g in @[@[@"insomnia.lid.minBattery", @30, @20], @[@"insomnia.lid.graceMinutes", @120, @0], @[@"insomnia.lid.thermalGuard", @YES, @NO],
+                          @[@"insomnia.server", @NO, @YES], @[@"insomnia.awake", @YES, @NO]]) {
         NSDictionary *b = UndoBody(@"r-g", @"setting", @"insomnia", @"done", @"manual", nil, @{@"key": g[0], @"from": g[1], @"to": g[2]}, nil, nil);
         [guards addObject:[MMWindowLogFrom(@[FakeRow(60, @"undo", @"r-g", @"done", Today(12 * 60), b)], now, 300, MMWindowLogDays, 0).entries.firstObject.sentence
                               stringByReplacingOccurrencesOfString:@" Undo sets it back." withString:@""] ?: @"none"];
     }
-    T(@"log undo: a keep-awake guard or switch names itself and its new value", @"Low battery set to 20 %, from 30 %. | Unplugged set to never, from 2 hours. | Pause when hot turned off, from on.",
+    T(@"log undo: a keep-awake guard or switch names itself and its new value", @"Low battery set to 20 %, from 30 %. | Unplugged set to never, from 2 hours. | Pause when hot turned off, from on. | "
+      @"Server Mode turned on, from off. | Keep awake now turned off, from on.",
       [guards componentsJoinedByString:@" | "]);
 
     // Three quiet reviews in one minute say one time. Two an hour apart say from and to.
