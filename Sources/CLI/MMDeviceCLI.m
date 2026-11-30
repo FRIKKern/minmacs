@@ -343,6 +343,12 @@ static int Quiet(MMArgs *a) {
     if ([a has:@"--reason"] && !reason.length) { [a error:@"--reason takes a text"]; return [a usageError]; }
     if (pid == 1 || pid == getpid()) { [a error:@"quiet: pid %d is never held", pid]; return MMExitFailed; }
     if (a.dryRun) {
+        // The same check MMQuietHold makes: a pid that runs no process, or a zombie, is refused.
+        struct kinfo_proc kp; size_t len = sizeof kp;
+        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+        if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp || kp.kp_proc.p_stat == SZOMB) {
+            [a error:@"quiet: no process with pid %d", pid]; return MMExitFailed;
+        }
         NSString *would = [NSString stringWithFormat:@"would keep quiet, and the Mac and display awake, until pid %d exits: %@", pid, reason ?: @"a task"];
         if (a.json) [a printJSON:@{@"pid": @(pid), @"reason": reason ?: @"a task", @"dryRun": @YES, @"would": would}];
         else [a print:@"%@", would];
