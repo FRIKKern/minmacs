@@ -154,6 +154,19 @@ static void RowMenu(void) {
     for (NSDictionary *g in j[@"memory"]) for (NSDictionary *r in g[@"rows"]) if ([r[@"key"] isEqual:@"minmacs:app:com.example.chat"])
         menu = [[r[@"menu"] valueForKey:@"action"] componentsJoinedByString:@","];
     T(@"row menu: --json gives each row its menu", @"show,hide,quit,force-quit,reveal,keep,copy-pid", menu);
+
+    // The same agent holds a worktree, whose facts name its session, and an app it started, under its pid as the server.
+    NSString *w1 = Dir(@"trees/fix-auth-redirect");
+    NSMutableArray *trees = [NSMutableArray new];
+    for (MMFinding *f in gFindings[@"workforest"]) [trees addObject:[f.path isEqualToString:w1] ? With(f, @{@"session": @{@"id": @"s-71010"}}) : f];
+    gFindings[@"workforest"] = trees;
+    gChildren[@71010] = @[@71002, @71021];
+    MMSnapshot *hs = WorldSnapshot();
+    MMWindowModel *held = MMWindowModelFrom(hs, Build(hs), nil);
+    T(@"row menu: a worktree an agent works in shows that agent", [NSString stringWithFormat:@"Show Agent -> %@ | Open in Finder | Open in Terminal | Copy Branch Name / Keep for 7 Days | Wrap Up | Remove", agent],
+      MenuSaid([held row:[@"workforest:worktree:" stringByAppendingString:w1]]));
+    T(@"row menu: an app an agent started shows that agent", [NSString stringWithFormat:@"Show | Hide / Quit / Show Agent -> %@ | Keep for 7 Days | Copy PID", agent],
+      MenuSaid([held row:@"minmacs:app:com.example.editor"]));
 }
 
 /// What the controller does with a pick: each item through the action paths by "window", or the desk.
