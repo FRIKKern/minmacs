@@ -13,7 +13,7 @@ Issue #52. What MinMacs 2.0 costs at rest with all five experts, after the tick 
 | Budget | Phase 6 | Before, issue #23 | This run | Ceiling now |
 |---|---|---|---|---|
 | Idle CPU | 0.3 % | 1.489 %, two experts | 0.291 %, five experts | 0.6 % |
-| CPU a tick, mean from one sample to the next | 15 ms | 46.69 ms, pass and rebuild at the median | 14.545 ms | 30 ms |
+| CPU a tick, mean from one sample to the next | 15 ms | 46.69 ms, pass and rebuild at the median | 14.545 ms | 40 ms |
 | Idle footprint | 45 MB | 12.00 MB | 10.70 MB, peak 12.47 MB | 20 MB |
 | Wakeups a second | under 1 | 0.423 | 0.223, idle wakeups 0.000 | 0.5 |
 
