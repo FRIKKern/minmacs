@@ -113,6 +113,19 @@ check "ask: minmacs keep with nothing to keep, days below 0 or days not a number
 ak_bin keep 3000 --days x >/dev/null 2>&1; ak_k1=$?
 ak_bin keep 3000 --days 2 >/dev/null 2>&1; ak_k2=$?
 check "ask: with no app, keep names a bad --days with 2 before saying the app is needed with 3" "2 3" "$ak_k1 $ak_k2"
+# The words of a dry run, on a repo of this home's own that the cold CLI finds through MINMACS_ROOTS and nothing else:
+# one day reads 'for 1 day', not '1 days', and --days 0 says it would end the keep, not that the thing is no longer kept.
+ak_repo="$ak_dir/code/keepme"
+git -c init.defaultBranch=main init -q "$ak_repo"
+printf 'x\n' >"$ak_repo/a.txt"
+git -C "$ak_repo" add a.txt && git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false -C "$ak_repo" commit -qm first
+ak_keep() { MINMACS_COLD=1 MINMACS_ROOTS="$ak_dir/code" ak_bin keep "$ak_repo" "$@" --dry-run 2>&1; }
+ak_text=$(ak_keep --days 1)
+check "ask: keep --days 1 --dry-run says it would keep it for 1 day" "yes no" \
+  "$(printf '%s\n' "$ak_text" | grep -q '^would keep: no rule acts on .* for 1 day$' && echo yes || echo "$ak_text") $(printf '%s\n' "$ak_text" | grep -q 'days' && echo yes || echo no)"
+ak_text=$(ak_keep --days 0)
+check "ask: keep --days 0 --dry-run says it would end the keep" "yes no" \
+  "$(printf '%s\n' "$ak_text" | grep -q '^would end the keep of ' && echo yes || echo "$ak_text") $(printf '%s\n' "$ak_text" | grep -q 'no longer kept' && echo yes || echo no)"
 check "ask: help lists keep, as a verb that changes things" "1 True" \
   "$(ak_bin help --json | json "str(sum(1 for v in j['verbs'] if v['verb'] == 'keep')) + ' ' + str([v['mutates'] for v in j['verbs'] if v['verb'] == 'keep'][0])")"
 
