@@ -35,12 +35,18 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
         _field.placeholderAttributedString = MMWindowText(MMWindowAskTitle, 12.5, NSFontWeightRegular, MMWindowColor(MMWindowInkText3));
         _field.delegate = self;
         _field.accessibilityLabel = MMWindowAskTitle;
-        _field.accessibilityHelp = @"Type a question and press Return. MinMacs answers from what it knows, asks Claude what it cannot, and acts on nothing.";
+        self.asksClaude = YES;
         _field.toolTip = @"Ask what MinMacs did, would do or knows. Return asks, Escape clears.";
         [self addSubview:_field];
         [self layField];
     }
     return self;
+}
+
+- (void)setAsksClaude:(BOOL)on {
+    _asksClaude = on;
+    _field.accessibilityHelp = on ? @"Type a question and press Return. MinMacs answers from what it knows, asks Claude what it cannot, and acts on nothing."
+                                  : @"Type a question and press Return. MinMacs answers from what it knows and acts on nothing.";
 }
 
 - (NSRect)pill { return NSMakeRect(kSide, 8, self.bounds.size.width - 2 * kSide, kPill); }

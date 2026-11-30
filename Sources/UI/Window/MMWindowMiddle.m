@@ -32,7 +32,11 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; _logView.frame = [self logFrame]; [self placeAsk]; [self placePull]; [self placePresses]; [self placeStripPresses]; }
 
 - (void)setModel:(MMWindowModel *)model {
-    _model = model; _logView.log = model.log; [self showAnswer]; [self placePull]; self.needsDisplay = YES; [self placePresses];
+    _model = model; _logView.log = model.log; [self showAnswer];
+    // Ask uses Claude, on unless the model's switch says off: the field's help promises Claude only while it is on.
+    BOOL claude = YES;
+    for (MMWindowSwitch *s in model.settings.switches) if ([s.switchID isEqualToString:@"askclaude"]) claude = s.on;
+    _askBar.asksClaude = claude; [self placePull]; self.needsDisplay = YES; [self placePresses];
     [self takeStripWeek:model.stripWeek];
 }
 - (void)setMemoryHour:(MMWindowHour *)h { _memoryHour = h; self.needsDisplay = YES; }

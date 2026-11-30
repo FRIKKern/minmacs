@@ -281,6 +281,8 @@ static const CGFloat MMWindowAskBand = 44;
 @property (copy, nullable) void (^onEscape)(void);
 /// YES while the keyboard is in the field.
 @property (readonly) BOOL focused;
+/// The Settings switch Ask uses Claude, askclaude: the field's VoiceOver help says Claude is asked only while it is on.
+@property (nonatomic) BOOL asksClaude;
 /// The keyboard goes to the field with the caret at its end, and the key is typed there, through the input method.
 - (void)typeKey:(NSEvent *)key;
 - (void)rest;                                                        // the window closed: an empty field

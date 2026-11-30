@@ -73,6 +73,16 @@ static void WindowAskChecks(void) {
     empty.pointedRow = @"server:6006";
     Check(!mid.askBar.hidden && mid.logView.hidden && NSEqualRects(mid.askBar.frame, bar), @"window ask: a row's story replaces the log, and the field stays", @"");
     empty.pointedRow = nil;
+    // The field's VoiceOver help names Claude only while the Settings switch Ask uses Claude is on.
+    MMWindowModel *helpModel = MMWindowFixture(@"main");
+    if (!helpModel.settings) helpModel.settings = [MMWindowSettings new];
+    helpModel.settings.switches = @[MMWindowAskClaudeSwitch(YES)];
+    mid.model = helpModel;
+    BOOL helpOn = [mid.askBar.field.accessibilityHelp containsString:@"Claude"];
+    helpModel.settings.switches = @[MMWindowAskClaudeSwitch(NO)];
+    mid.model = helpModel;
+    BOOL helpOff = [mid.askBar.field.accessibilityHelp containsString:@"Claude"];
+    Check(helpOn && !helpOff, @"window ask: the field's help says it asks Claude with Ask uses Claude on, and not with it off", mid.askBar.field.accessibilityHelp);
 
     // An answer with entries: in the log's place, with Back to the log, each entry a press to its row or its log entry.
     AskHost *host = [AskHost new];
