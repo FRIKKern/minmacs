@@ -821,6 +821,12 @@ static int Restore(MMLHArgs *a) {
         return RestartPort(a.arg1.integerValue, a);
     MMUndoRecord *r = [MMUndo.shared record:a.arg1];
     if (!r || ![r.expert isEqualToString:kExpert]) { Err([@"no MinMacs record " stringByAppendingString:a.arg1]); return 1; }
+    // A dry run says what a real run would refuse: a record restored already, failed, or keeping no way back.
+    if (a.dry && !(r.canRestore && r.state == MMUndoDone)) {
+        Print([NSString stringWithFormat:@"would not restore %@: its record is %@%@", r.rid, StateWord(r.state),
+                                         r.state == MMUndoDone ? @" and keeps no way back" : @""]);
+        return 1;
+    }
     NSInteger port = MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue;
     if (port && Listening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
     if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }

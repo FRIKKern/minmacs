@@ -362,6 +362,8 @@ MINMACS_COLD=1 "$lh/real/locohost" restore "$P" >/dev/null 2>&1;     check "cold
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
 r=$("$LH" stopped --json | json "[x['state'] for x in j if x['rid'] == '$rid'][0]"); check "the record reads restored" restored "$r"
 "$LH" restore "$rid" >/dev/null 2>&1;                                check "a second restore of the same record is refused" 1 "$?"
+r=$("$LH" restore "$rid" --dry-run 2>/dev/null); rc=$?
+check "a dry run of a restored record exits 1 and says why" "1 would not restore $rid: its record is restored" "$rc $r"
 r=$(python3 -c "import sqlite3; c=sqlite3.connect('$MINMACS_HOME/minmacs.sqlite'); print(c.execute(\"select count(*) from rows where tbl='undo' and expert='locohost'\").fetchone()[0] > 0)" 2>&1)
 check "stops are undo records in Core's log" True "$r"
 # Legacy #48: no registry row declares socket_activity. LocoHost decides socket activity from Senses' sockets.
