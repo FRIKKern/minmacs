@@ -50,6 +50,13 @@ check "noonoo: the validator refuses a row that is a list, with no traceback, an
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["dryRun"]="--dry-run"; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/go-mod-cache.json "$nn/prose/go-mod-cache.json"
 python3 test/noonoo/validate_clutter.py "$nn/prose/go-mod-cache.json" >"$nn/dryrun-string.log" 2>&1
 check "noonoo: the validator refuses a tool row whose dryRun is a string, not a list" "1 1" "$? $(grep -c '^FAIL' "$nn/dryrun-string.log")"
+mkdir -p "$nn/prose/type"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["every"]="3600"; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/go-mod-cache.json "$nn/prose/type/go-mod-cache.json"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["paths"]=[5]; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/dist-build.json "$nn/prose/type/dist-build.json"
+cp registry/clutter/private-tmp.json "$nn/prose/type/private-tmp.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/type/go-mod-cache.json" "$nn/prose/type/dist-build.json" "$nn/prose/type/private-tmp.json" >"$nn/wrong-type.log" 2>&1
+check "noonoo: the validator refuses every as a string and paths [5], with no traceback, and goes on to the next row" "1 2 0 1" \
+  "$? $(grep -c '^FAIL' "$nn/wrong-type.log") $(grep -c 'Traceback' "$nn/wrong-type.log") $(grep -c '^ok .*private-tmp.json' "$nn/wrong-type.log")"
 check "noonoo: the app bundle ships every clutter row" "$nn_rows" "$(ls "$APP/Contents/Resources/registry/clutter" 2>/dev/null | wc -l | tr -d ' ')"
 check "noonoo: the research rows are all in the catalog" 0 "$(python3 - <<'PY'
 import json, os

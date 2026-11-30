@@ -46,14 +46,16 @@ for f in sys.argv[1:]:
             errs.append("dryRun is the command's dry-run argv as a list of strings, or null when it has none")
         if c == "leak" and not row.get("signature"): errs.append("a leak row needs a signature")
         if c in ("data", "report") and not row.get("ownerSetting") and c == "data": errs.append("a data row says who keeps it in ownerSetting")
+        paths = [p for p in row["paths"] if isinstance(p, str)] if isinstance(row.get("paths"), list) else []   # check() reports a wrong type
         if row.get("rebuilt"):
             if c not in ("cache", "build", "tool"): errs.append("rebuilt is for cache, build and tool rows: a leftover or data is never deleted as rebuildable")
-            if not row.get("rebuild") or row["rebuild"].lower().startswith(("none", "lost", "cannot")): errs.append("a rebuilt row says in rebuild what brings it back")
-            if any("log" in p.lower() for p in row.get("paths", [])): errs.append("a row that holds logs is not rebuilt: no tool writes old logs again")
+            if not row.get("rebuild") or (isinstance(row["rebuild"], str) and row["rebuild"].lower().startswith(("none", "lost", "cannot"))): errs.append("a rebuilt row says in rebuild what brings it back")
+            if any("log" in p.lower() for p in paths): errs.append("a row that holds logs is not rebuilt: no tool writes old logs again")
             if row.get("names") and not row.get("rebuiltFrom"): errs.append("a rebuilt row with names says in rebuiltFrom which file beside the folder its tool rebuilds it from")
         if "rebuiltFrom" in row and not row.get("rebuilt"): errs.append("rebuiltFrom is for a rebuilt row")
-        if row.get("every", 0) < 600: errs.append("every must be at least 600 seconds")
-        for p in row.get("paths", []):
+        e = row.get("every", 0)
+        if isinstance(e, (int, float)) and not isinstance(e, bool) and e < 600: errs.append("every must be at least 600 seconds")
+        for p in paths:
             if p in ("~", "/", "~/") or (not p.startswith("${") and p.rstrip("/").count("/") < 1): errs.append(f"{p}: a row never names the home folder or /")
             acts = c in ("cache", "build", "leak", "tool")
             if acts and p.startswith(WALLS) and row.get("reportOnlyWhen") != "root-owned":
