@@ -252,8 +252,15 @@ static int Device(MMArgs *a) {
     NSDictionary *j = DeviceReport(a.inApp);
     if (a.json) { [a printJSON:j]; return MMExitOK; }
     NSDictionary *idn = j[@"identity"], *pw = j[@"power"], *lid = j[@"lid"], *disp = j[@"display"], *load = j[@"load"], *ag = j[@"agents"], *q = j[@"quiet"];
-    [a print:@"%@, %@ %@, macOS %@, MinMacs %@ (%@)", idn[@"computerName"] != NSNull.null ? idn[@"computerName"] : @"This Mac", idn[@"model"], idn[@"chip"],
-             idn[@"macOS"][@"version"], idn[@"minmacs"][@"version"], idn[@"minmacs"][@"build"]];
+    NSMutableArray *first = [NSMutableArray arrayWithObject:idn[@"computerName"] != NSNull.null ? idn[@"computerName"] : @"This Mac"];
+    NSMutableArray *hw = [NSMutableArray array];
+    if (idn[@"model"] != NSNull.null) [hw addObject:idn[@"model"]];
+    if (idn[@"chip"] != NSNull.null) [hw addObject:idn[@"chip"]];
+    if (hw.count) [first addObject:[hw componentsJoinedByString:@" "]];
+    [first addObject:[@"macOS " stringByAppendingString:idn[@"macOS"][@"version"]]];
+    [first addObject:[@"MinMacs " stringByAppendingString:idn[@"minmacs"][@"version"]]];
+    if (idn[@"minmacs"][@"build"] != NSNull.null) [first addObject:[NSString stringWithFormat:@"build %@", idn[@"minmacs"][@"build"]]];
+    [a print:@"%@", [first componentsJoinedByString:@", "]];
     [a print:@"Power:   %@%@, thermal %@%@", [pw[@"onAC"] boolValue] ? @"on AC" : @"on battery",
              pw[@"batteryPercent"] != NSNull.null ? [NSString stringWithFormat:@", battery %@%%", pw[@"batteryPercent"]] : @"", pw[@"thermal"],
              [pw[@"lowPowerMode"] boolValue] ? @", Low Power Mode" : @""];

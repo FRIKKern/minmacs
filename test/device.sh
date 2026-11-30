@@ -21,6 +21,8 @@ check "device: the lid is IOKit's" "$(ioreg -r -k AppleClamshellState -d 1 2>/de
 check "device: no quiet hold in a fresh home" False "$(json "j['quiet']['active']" <"$dv/real.json")"
 MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device >"$dv/real.txt" 2>&1
 check "device: the plain form exits 0 and names the display" yes "$(grep -q '^Display: ' "$dv/real.txt" && echo yes || echo no)"
+check "device: the first line has no parentheses and no <null>" yes "$(head -1 "$dv/real.txt" | grep -q '[(<]' && echo no || echo yes)"
+check "device: the first line ends with the build" yes "$(head -1 "$dv/real.txt" | grep -q ", build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)\$" && echo yes || echo no)"
 MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device extra >/dev/null 2>&1
 check "device: an extra word is a usage error" 2 "$?"
 
