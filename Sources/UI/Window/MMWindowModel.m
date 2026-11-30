@@ -596,7 +596,7 @@ MMWindowSwitch *MMWindowAgentsSwitch(BOOL on, NSString *note) {
 }
 
 MMWindowSwitch *MMWindowLidSwitch(BOOL on, BOOL inert, NSString *note) {
-    MMWindowSwitch *s = Switch(@"lid", @"Lid closed", MMWindowAwakeCard, on, note,
+    MMWindowSwitch *s = Switch(@"lid", @"Keep working with the lid closed", MMWindowAwakeCard, on, note,
                                @"Keeps the Mac working with the lid shut, while something keeps it awake.");
     s.inert = inert;
     return s;

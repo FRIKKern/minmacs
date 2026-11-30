@@ -537,7 +537,7 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 
 /// One switch, such as the lid or Open at login.
 @interface MMWindowSwitch : NSObject
-@property (copy) NSString *switchID, *title;            // "lid", "Lid closed"
+@property (copy) NSString *switchID, *title;            // "lid", "Keep working with the lid closed"
 @property (copy) NSString *card;                        // the card it stands in: MMWindowAwakeCard or MMWindowMacCard
 @property BOOL on;
 /// The one short line under the title, only when it says a state: "Awake now for 2 agents". nil for most switches.
@@ -587,7 +587,7 @@ extern NSString *const MMWindowTrashLine;
 /// The cards of switches. "Keep this Mac awake" stands first in Settings, so keeping the Mac awake is never hunted for.
 extern NSString *const MMWindowAwakeCard, *const MMWindowMacCard, *const MMWindowCleanupCard;
 /// The three switches of "Keep this Mac awake": Keep awake now (insomnia.awake, as caffeinate does), While agents work
-/// (insomnia.agents) and Lid closed (insomnia.lid). `note` is the state line under the title, or nil. An inert lid switch is the one of a Mac with no lid.
+/// (insomnia.agents) and Keep working with the lid closed (insomnia.lid). `note` is the state line under the title, or nil. An inert lid switch is the one of a Mac with no lid.
 MMWindowSwitch *MMWindowAwakeSwitch(BOOL on, NSString *_Nullable note);
 MMWindowSwitch *MMWindowAgentsSwitch(BOOL on, NSString *_Nullable note);
 MMWindowSwitch *MMWindowLidSwitch(BOOL on, BOOL inert, NSString *_Nullable note);
