@@ -46,9 +46,13 @@ static int KeepVerb(MMArgs *a) {
         [MMGraph.shared rebuild:@"cli keep"];
     }
     if (a.json) { [a printJSON:j]; return 0; }
-    NSString *how = until ? [NSString stringWithFormat:@"no rule acts on %@ for %@", t.name, span < 86400 ? [NSString stringWithFormat:@"%g hours", span / 3600] : [NSString stringWithFormat:@"%g days", span / 86400]]
+    // A span can be a part of a day, so the count reads with %g, and only exactly 1 reads as one.
+    double n = span < 86400 ? span / 3600 : span / 86400;
+    NSString *unit = span < 86400 ? (n == 1 ? @"hour" : @"hours") : (n == 1 ? @"day" : @"days");
+    NSString *how = until ? [NSString stringWithFormat:@"no rule acts on %@ for %g %@", t.name, n, unit]
                           : [NSString stringWithFormat:@"%@ is no longer kept", t.name];
-    [a print:@"%@%@", a.dryRun ? @"would keep: " : @"", how];
+    if (a.dryRun && !until) [a print:@"would end the keep of %@", t.name];
+    else [a print:@"%@%@", a.dryRun ? @"would keep: " : @"", how];
     return 0;
 }
 
