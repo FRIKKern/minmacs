@@ -1029,7 +1029,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
         return 0;
     }
     if (![@[@"list", @"plan", @"quit", @"trim"] containsObject:sub]) {
-        Err(@"usage: minmacs apps [list | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] |\n"
+        Err(@"usage: minmacs apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] |\n"
              "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]");
         return 2;
     }
@@ -1131,7 +1131,9 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 - (NSArray<MMVerbSpec *> *)verbs {
     __weak MMMinMacsExpert *me = self;
     return @[
-        MMMinMacsVerb(@"apps", @"apps [list | quit <bundle-id|pid> [--force] | trim [<bundle-id>] | keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url>] [--json] [--dry-run]",
+        MMMinMacsVerb(@"apps", @"apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] | "
+                                            "keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]"
+                                            "   the apps MinMacs would quit or trim, and quits, trims or sorts them",
                       YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:MMMinMacsWords(a, @"apps")]; }); }),
         MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me status:MMMinMacsWords(a, @"status")]; }); }),
         MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me restoreVerb:MMMinMacsWords(a, @"restore")]; }); }),

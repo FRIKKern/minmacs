@@ -25,11 +25,13 @@ No verb ever waits for a person, decision D3. When stdin is not a TTY, or `MINMA
 
 #### `apps`
 
+The apps MinMacs would quit or trim, and quits, trims or sorts them.
+
 ```
-apps [list | quit <bundle-id|pid> [--force] | trim [<bundle-id>] | keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url>] [--json] [--dry-run]
+apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] | keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]
 ```
 
-Flags: `--force`, `--json`, `--dry-run`.
+Flags: `--force`, `--all`, `--only-host`, `--json`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
