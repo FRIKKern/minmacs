@@ -72,7 +72,8 @@ static NSArray *PlanJSON(NSArray<MMPlanEntry *> *plan) {
     for (MMPlanEntry *p in plan) {
         MMWFTree *t = MMWFTreeOf(p.finding);
         [o addObject:@{@"path": t.path ?: @"", @"branch": t.branch ?: NSNull.null, @"remove": @(p.act), @"why": p.why ?: @"",
-                       @"diskBytes": @(t.diskBytes), @"freedBytes": @(t.freedBytes), @"id": p.finding.findingID}];
+                       @"diskBytes": t.sized ? @(t.diskBytes) : NSNull.null,
+                       @"freedBytes": t.sized ? @(t.freedBytes) : NSNull.null, @"id": p.finding.findingID}];
     }
     return o;
 }
