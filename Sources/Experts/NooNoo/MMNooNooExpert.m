@@ -665,7 +665,7 @@ static void RunOffMain(dispatch_block_t block) {
         NSString *title = [NSString stringWithFormat:@"Cleaned Up %@", MMPlural((NSInteger)done.count, @"Item").capitalizedString];
         NSString *body = [NSString stringWithFormat:@"%@ cleaned up %@, about %@. %@ %@",
                           MMCapitalized(MMModeName(mode)), [done componentsJoinedByString:@", "], MMBytes(freed), MMRemovalWhereWords(recs) ?: @"",
-                          lastRid ? @"Undo moves the last one in the Trash back." : @"What was deleted cannot be brought back."];
+                          lastRid ? @"Undo moves the last one in the Trash back." : @"minmacs restore --list shows what can come back."];
         MMNotify(kExpert, title, body, lastRid);
         [MMGraph.shared rebuild:@"noonoo.mode"];
     });

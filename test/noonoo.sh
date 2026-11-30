@@ -80,6 +80,9 @@ check "noonoo: the scan timer runs on Core's labeled clutter queue" "1 1" \
 check "noonoo: Scan Now in the menu hands the scan to that queue" 2 \
   "$(grep -c 'dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY)' Sources/Experts/NooNoo/MMNooNooExpert.m)"
 
+check "noonoo: the mode's Cleaned Up notification never says a thing was deleted" "0 1" \
+  "$(sed -n '/Cleaned Up %@/,/MMNotify(kExpert, title, body/p' Sources/Experts/NooNoo/MMNooNooExpert.m | grep -v '^ *//' | grep -ci 'deleted') $(sed -n '/Cleaned Up %@/,/MMNotify(kExpert, title, body/p' Sources/Experts/NooNoo/MMNooNooExpert.m | grep -c 'restore --list')"
+
 echo "-- fixtures"
 nn_git() { GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com GIT_COMMITTER_NAME=fixture \
   GIT_COMMITTER_EMAIL=fixture@example.com git "$@" >/dev/null 2>&1; }
