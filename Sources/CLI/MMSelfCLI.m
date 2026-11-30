@@ -39,10 +39,10 @@ int MMSelfVerb(MMArgs *a) {
     double wakeNow = [now[@"idleWakeupsPerSecond"] doubleValue], wakeAll = [all[@"idleWakeupsPerSecond"] doubleValue];
     [a print:@"MinMacs %@%@, pid %d, running for %@", version, build.length ? [@", build " stringByAppendingString:build] : @"", pid, MMDuration(second.running) ?: @"a few seconds"];
     [a print:@"Now, over %g s:  CPU %@, %.2f idle wakeups a second", window, Pct(cpuNow), wakeNow];
-    [a print:@"Since launch:   CPU %@ (%@ of %g %%), %.2f idle wakeups a second (%@ of %g)", Pct(cpuAll), Mark(cpuAll, MMSelfBudgetCPU), MMSelfBudgetCPU,
+    [a print:@"Since launch:   CPU %@, %@ of %g %%; %.2f idle wakeups a second, %@ of %g", Pct(cpuAll), Mark(cpuAll, MMSelfBudgetCPU), MMSelfBudgetCPU,
              wakeAll, Mark(wakeAll, MMSelfBudgetWakeups), MMSelfBudgetWakeups];
     [a print:@"Tools it ran:   %@ CPU, %.1f s in all, counted once each has ended", Pct([all[@"childCpuPercent"] doubleValue]), second.childCPU];
-    [a print:@"Memory:         %.1f MB now (%@ of %llu MB), %.1f MB at most", second.footprint / 1048576.0,
+    [a print:@"Memory:         %.1f MB now, %@ of %llu MB; %.1f MB at most", second.footprint / 1048576.0,
              second.footprint > MMSelfBudgetMemory ? @"over the budget" : @"within the budget", MMSelfBudgetMemory / 1048576, second.peak / 1048576.0];
     [a print:@"Disk:           %.1f MB written, %.1f MB read since launch", second.written / 1e6, second.read / 1e6];
     return 0;
