@@ -134,7 +134,7 @@ static int List(MMArgs *a) {
         if (t.repo) [repos addObject:t.repo];
         NSString *cat = MMWFCategory(t, r.verdicts[f.findingID].word);
         NSString *mark = [cat isEqualToString:@"active"] ? @"●" : [cat isEqualToString:@"merged"] ? @"◆" : [cat isEqualToString:@"stale"] ? @"◇" : @"○";
-        [a print:@"%@ %@%@%@%@%@", mark, Pad([NSString stringWithFormat:@"%@/%@", t.repoName, t.isMain ? @"" : t.name], 44), Pad(t.branch ?: @"(detached)", 30),
+        [a print:@"%@ %@%@%@%@%@", mark, Pad([NSString stringWithFormat:@"%@/%@", t.repoName, t.isMain ? @"" : t.name], 44), Pad(t.branch ?: @"detached", 30),
                  Pad(MMShortDuration(t.quiet), 7), Pad(t.sized ? MMBytes(t.freedBytes) : @"?", 9), MMWFStateWords(t)];
     }
     [a print:@""];
