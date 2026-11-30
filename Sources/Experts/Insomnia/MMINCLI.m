@@ -86,6 +86,8 @@ static int Change(MMArgs *a) {
             else [a print:@"would keep the Mac awake until pid %d exits: %@", pid, why];
             return MMExitOK;
         }
+        int need = [a needsApp];
+        if (need) return need;
         NSString *rid = nil, *problem = [e hold:p.key reason:why by:@"cli" rid:&rid];
         if (problem) { [a error:@"insomnia: %@", problem]; return MMExitFailed; }
         if (a.json) [a printJSON:@{@"held": MMProcKeyString(p.key), @"reason": why, @"rid": rid ?: @""}];
@@ -120,6 +122,8 @@ NSArray<MMVerbSpec *> *MMINVerbs(void) {
         } else PrintState(a, st);
         return MMExitOK;
     }];
-    MMVerbSpec *change = [MMVerbSpec verb:@"insomnia" usage:kUsage mutates:YES run:^int(MMArgs *a) { return Change(a); }];
+    // Change checks its words and ranges first and asks for the app itself, so a bad value says why even with no app.
+    MMVerbSpec *change = [MMVerbSpec verb:@"insomnia" usage:kUsage mutates:NO run:^int(MMArgs *a) { return Change(a); }];
+    change.mutatingForms = @[@"!--dry-run"];
     return @[awake, change];
 }

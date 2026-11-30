@@ -102,6 +102,9 @@ check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awa
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1
 check "insomnia: a bad guard value is a usage error"   2 "$?"
+in_out=$(in_bin insomnia set battery 200 2>&1); in_rc=$?
+check "insomnia: set battery 200 with no app exits 2"  2 "$in_rc"
+check "insomnia: and says battery's range with no app" yes "$(printf '%s' "$in_out" | grep -q 'battery takes a percent from 5 to 95' && echo yes || echo no)"
 in_bin insomnia hold abc --dry-run >/dev/null 2>&1
 check "insomnia: hold with a word for a pid is a usage error" 2 "$?"
 check "insomnia: hold's dry run gives JSON with --json" yes "$(in_bin insomnia hold $$ --dry-run --json 2>/dev/null | json "'yes' if j.get('pid') == $$ and j.get('dryRun') is True else 'no'" 2>/dev/null)"
