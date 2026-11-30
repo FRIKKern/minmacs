@@ -31,6 +31,7 @@
       "description": "Each way the harness runs: a terminal UI, a desktop app, an IDE extension, a background daemon.",
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
           "kind"
         ],
