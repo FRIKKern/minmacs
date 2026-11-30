@@ -43,7 +43,7 @@ check "noonoo: the old members left, the fresh and the held one stayed" "4 3 yes
 check "noonoo: they are one folder in the test home's Trash, holding all 2,000" "1 2000" \
   "$(nf_count "$nf/Trash" '*') $(find "$nf/Trash" -mindepth 2 -maxdepth 2 | wc -l | tr -d ' ')"
 check "noonoo: the Trash folder names the family and that it was MinMacs" yes \
-  "$(ls "$nf/Trash" | grep -q '^ccbuild (2000 folders old, MinMacs [0-9-]* [0-9.]*)$' && echo yes || echo no)"
+  "$(ls "$nf/Trash" | grep -q '^ccbuild (2000 old folders, MinMacs [0-9-]* [0-9.]*)$' && echo yes || echo no)"
 check "noonoo: one record for the family, not 2,000" "1 trash 0 2000" \
   "$(nf_undo 'len(j), j[0]["kind"], len(j[0]["payload"].get("trashed", [])), len(j[0]["payload"]["held"]["members"])' | tr -d '(),'"'")"
 check "noonoo: MinMacs's own Trash list names the one folder" 1 \

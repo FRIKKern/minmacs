@@ -139,7 +139,8 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
     NSDateFormatter *f = [NSDateFormatter new];
     f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     f.dateFormat = @"yyyy-MM-dd HH.mm";
-    return [NSString stringWithFormat:@"%@ (%@ old, MinMacs %@)", base, MMPluralFolders(n), [f stringFromDate:NSDate.date]];
+    return [NSString stringWithFormat:@"%@ (%lu old folder%@, MinMacs %@)", base, (unsigned long)n, n == 1 ? @"" : @"s",
+            [f stringFromDate:NSDate.date]];
 }
 
 /// A temp-folder family: its leftovers, read a moment ago, go to the Trash as one folder through MMRemovalApplyHeld,
