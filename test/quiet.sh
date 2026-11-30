@@ -50,6 +50,10 @@ qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" >/dev/nul
 check "quiet: a hold needs the app" 3 "$?"
 check "quiet: --dry-run says what it would do" "would keep quiet, and the Mac and display awake, until pid $qt_s1 exits: $qt_reason" \
   "$(qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" --dry-run 2>/dev/null)"
+check "quiet: --dry-run --json prints the pid, reason and dry run" "$qt_s1 $qt_reason True" \
+  "$(qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" --dry-run --json 2>/dev/null | json "'%s %s %s' % (j['pid'], j['reason'], j['dryRun'])")"
+check "quiet: release --dry-run --json prints JSON too" "$qt_s1 True" \
+  "$(qt_env MINMACS_COLD=1 "$BIN" quiet release "$qt_s1" --dry-run --json 2>/dev/null | json "'%s %s' % (j['pid'], j['dryRun'])")"
 qt_tool cli quiet hold 1 >/dev/null 2>&1
 check "quiet: pid 1 is never held" 1 "$?"
 qt_tool cli quiet hold abc >/dev/null 2>&1

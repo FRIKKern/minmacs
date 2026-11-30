@@ -302,7 +302,12 @@ static int Quiet(MMArgs *a) {
     pid_t pid = (pid_t)w.intValue;
     if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w]) { [a error:@"%@ takes a pid", cmd]; return [a usageError]; }
     if ([cmd isEqualToString:@"release"]) {
-        if (a.dryRun) { [a print:@"would end the quiet holds of pid %d", pid]; return MMExitOK; }
+        if (a.dryRun) {
+            NSString *would = [NSString stringWithFormat:@"would end the quiet holds of pid %d", pid];
+            if (a.json) [a printJSON:@{@"pid": @(pid), @"dryRun": @YES, @"would": would}];
+            else [a print:@"%@", would];
+            return MMExitOK;
+        }
         NSUInteger n = MMQuietRelease(pid, @"cli");
         if (a.json) [a printJSON:@{@"released": @(n), @"pid": @(pid)}];
         else [a print:n ? @"Quiet for pid %d ended." : @"No quiet hold for pid %d.", pid];
@@ -311,7 +316,12 @@ static int Quiet(MMArgs *a) {
     NSString *reason = [a option:@"--reason"];
     if ([a has:@"--reason"] && !reason.length) { [a error:@"--reason takes a text"]; return [a usageError]; }
     if (pid == 1 || pid == getpid()) { [a error:@"quiet: pid %d is never held", pid]; return MMExitFailed; }
-    if (a.dryRun) { [a print:@"would keep quiet, and the Mac and display awake, until pid %d exits: %@", pid, reason ?: @"a task"]; return MMExitOK; }
+    if (a.dryRun) {
+        NSString *would = [NSString stringWithFormat:@"would keep quiet, and the Mac and display awake, until pid %d exits: %@", pid, reason ?: @"a task"];
+        if (a.json) [a printJSON:@{@"pid": @(pid), @"reason": reason ?: @"a task", @"dryRun": @YES, @"would": would}];
+        else [a print:@"%@", would];
+        return MMExitOK;
+    }
     // The assertions live in the process that takes them, so the hold runs in the app.
     int need = [a needsApp];
     if (need) return need;
