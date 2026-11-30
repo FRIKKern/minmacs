@@ -106,6 +106,37 @@ static void WindowProjectsChecks(void) {
     Check(inOrder && [[spoken.firstObject accessibilityLabel] hasPrefix:@"Worktrees, minmacs, dogfood, changed"],
           @"window projects: VoiceOver reads the rows in the order they are drawn, each with its project", [spoken.firstObject accessibilityLabel] ?: @"none");
 
+    // VoiceOver reads each project's sub-header, "barkbot, 4 worktrees", right before that project's first row, and each
+    // line of rows that wait, "3 more in barkbot".
+    NSArray *read = disk.accessibilityChildren;
+    NSRegularExpression *head = [NSRegularExpression regularExpressionWithPattern:@"^(.+), [0-9]+ worktrees?$" options:0 error:nil];
+    NSInteger heads = 0, plural = 0, mores = 0;
+    NSMutableSet<NSString *> *headed = [NSMutableSet new];
+    NSMutableArray<NSString *> *wrong = [NSMutableArray new];
+    for (NSUInteger k = 0; k < read.count; k++) {
+        NSString *label = [read[k] accessibilityLabel] ?: @"";
+        BOOL isRow = [read[k] respondsToSelector:NSSelectorFromString(@"key")];
+        if (isRow) {
+            MMWindowRow *r = [busy row:[read[k] valueForKey:@"key"]];
+            if (r.project && ![headed containsObject:r.project]) [wrong addObject:[@"no sub-header before " stringByAppendingString:label]];
+            if (r.project) [headed addObject:r.project];
+            continue;
+        }
+        if ([label containsString:@" more in "]) mores++;
+        NSTextCheckingResult *m = [head firstMatchInString:label options:0 range:NSMakeRange(0, label.length)];
+        if (!m) continue;
+        heads++;
+        if ([label hasSuffix:@" worktrees"]) plural++;
+        NSString *p = [label substringWithRange:[m rangeAtIndex:1]];
+        BOOL next = k + 1 < read.count && [read[k + 1] respondsToSelector:NSSelectorFromString(@"key")] &&
+                    [[read[k + 1] accessibilityLabel] hasPrefix:[NSString stringWithFormat:@"Worktrees, %@, ", p]];
+        if (!next) [wrong addObject:[@"no row of its project after " stringByAppendingString:label]];
+        [headed addObject:p];
+    }
+    Check(heads >= 2 && plural >= 1 && mores >= 1 && wrong.count == 0,
+          @"window projects: VoiceOver reads each sub-header and more-in line",
+          [NSString stringWithFormat:@"%ld sub-headers, %ld more-in lines. %@", (long)heads, (long)mores, [wrong componentsJoinedByString:@" | "]]);
+
     // One project: the list is flat, as before.
     MMWindowListView *quiet = WindowLists(PolishView(@"quiet")).lastObject;
     MMWindowGroup *one = quiet.groups.firstObject;
