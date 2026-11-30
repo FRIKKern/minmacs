@@ -288,6 +288,10 @@ if [ "$LH" = "$lh/bin/locohost" ]; then
   rm -f "$lh/tmux.slow"
   check "Go To from the menu returns to main at once" yes "$([ -n "$r" ] && [ "$r" -lt 10 ] && echo yes || echo no)"
   check "  and still selects the pane, off main" 1 "$(grep -c '^select-pane' "$lh/tmux.goto")"
+  : >"$lh/tmux.goto"
+  r=$("$LH" where "$W" --go --json | json "j.get('went')")
+  check "where --go --json says it went" True "$r"
+  check "  and selects the pane" 1 "$(grep -c '^select-pane' "$lh/tmux.goto")"
 fi
 kill "$(cat "$lh/pane.pid")" 2>/dev/null
 lh_stop_all

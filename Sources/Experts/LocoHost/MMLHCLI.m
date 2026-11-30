@@ -465,13 +465,18 @@ static int Where(MMLHArgs *a) {
     MMLHHost *h = Host(f);
     MMProcKey k = { h.pid, h.startSec };
     MMPlace *p = MMWhereIs(k, s.facts.sample, YES);
-    if (a.json) { PrintJSON(PlaceJSON(p) ?: @{}); return p ? 0 : 1; }
+    BOOL go = [a has:@"--go"] && p, went = NO;
+    NSString *e = nil;
+    if (go && !a.dry) went = MMGoTo(p, &e);   // with --json too, so a script that asks to go gets there and learns how it went
+    if (a.json) {
+        if (!p) { PrintJSON(@{}); return 1; }
+        NSMutableDictionary *j = [PlaceJSON(p) mutableCopy];
+        if (go) { j[@"went"] = @(went); if (a.dry) j[@"dryRun"] = @YES; if (e) j[@"error"] = e; }
+        PrintJSON(j); return e ? 1 : 0;
+    }
     if (!p) { Outf(":%ld: no terminal or app found\n", (long)h.port); return 1; }
     Outf(":%ld  %s\n", (long)h.port, p.label.UTF8String);
-    if ([a has:@"--go"] && !a.dry) {
-        NSString *e = nil;
-        if (!MMGoTo(p, &e) && e) { Err(e); return 1; }
-    }
+    if (e) { Err(e); return 1; }
     return 0;
 }
 
