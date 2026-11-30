@@ -639,7 +639,7 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
         return 0;
     }
     if (summaryOnly) {
-        if (r.summary.length) Outf("%s\n\n", r.summary.UTF8String); else Print(@"no summary yet: run `locohost review`\n");
+        if (r.summary.length) Outf("%s\n\n", r.summary.UTF8String); else Outf("no summary yet: run `%s`\n", ReviewCommand().UTF8String);
         if (r) Outf("review %s by %s%s\n", MMAgo(r.at).UTF8String, ModelOf(r).UTF8String, r.trigger ? [@", woken by " stringByAppendingString:r.trigger].UTF8String : "");
     }
     Outf("%s mode%s:\n", MMLHModeLabel(MMModeName(mode)).UTF8String, dry && !summaryOnly ? ", dry run" : "");
@@ -704,7 +704,7 @@ static int Idle(MMLHArgs *a, BOOL close) {
         PrintJSON(@{@"candidates": o, @"reviewAt": r ? @(r.at.timeIntervalSince1970) : NSNull.null});
         return 0;
     }
-    if (!r && !a.json) Print(@"no review yet: run `locohost review` or wait for the scheduled one");
+    if (!r && !a.json) Print([NSString stringWithFormat:@"no review yet: run `%@` or wait for the scheduled one", ReviewCommand()]);
     uint64_t mem = 0;
     for (MMFinding *f in c) {
         MMLHHost *h = Host(f);
