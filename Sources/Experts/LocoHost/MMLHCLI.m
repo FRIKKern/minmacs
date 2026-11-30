@@ -662,7 +662,7 @@ static int Mode(MMLHArgs *a) {
         if (!a.dry) MMSetMode(kExpert, (MMMode)m, @"cli");
         now = a.dry ? (MMMode)m : MMModeFor(kExpert);
     }
-    if (a.json) PrintJSON(@{@"mode": MMModeName(now)}); else Print(MMModeName(now));
+    if (a.json) PrintJSON(@{@"expert": kExpert, @"mode": MMModeName(now), @"dryRun": @(a.dry)}); else Print(MMModeName(now));
     return 0;
 }
 
