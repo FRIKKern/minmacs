@@ -309,14 +309,17 @@ static void WindowPolishChecks(void) {
           @"window settings: the watching note stands once, as a badge on the cleanup card's head, and not on each rule", [NSString stringWithFormat:@"%ld badges", (long)badges]);
     NSMutableArray<NSString *> *settingsHeard = [NSMutableArray new];
     NSArray *macKids = nil;
+    NSString *cleanupHelp = nil;
     for (id el in panel.accessibilityChildren) {
         [settingsHeard addObject:[el accessibilityLabel] ?: @"?"];
         if ([[el accessibilityLabel] isEqualToString:MMWindowMacCard]) macKids = [el accessibilityChildren];
+        if ([[el accessibilityLabel] hasPrefix:MMWindowCleanupCard]) cleanupHelp = [el accessibilityHelp];
     }
+    NSString *cleanupHeard = [NSString stringWithFormat:@"%@, %@", MMWindowCleanupCard, [cards[1] valueForKey:@"badge"]];
     Check(settingsHeard.count == 5 && [settingsHeard[0] hasSuffix:@"Each change applies at once."] && [settingsHeard[1] isEqualToString:MMWindowAwakeCard] &&
-          [settingsHeard[2] isEqualToString:MMWindowCleanupCard] && macKids.count >= 2 && [macKids containsObject:login] &&
+          [settingsHeard[2] isEqualToString:cleanupHeard] && [cleanupHelp isEqualToString:[cards[1] valueForKey:@"badgeHelp"]] && macKids.count >= 2 && [macKids containsObject:login] &&
           [[macKids.lastObject accessibilityLabel] isEqualToString:MMWindowTrashLine] && [[login.accessibilityParent accessibilityLabel] isEqualToString:MMWindowMacCard],
-          @"window settings: VoiceOver hears the heading, then each card by its title holding its switches, and This Mac's line that removed things go to the Trash",
+          @"window settings: VoiceOver hears the heading, then each card by its title holding its switches, the cleanup card's badge with its title and the badge's help as its help, and This Mac's line that removed things go to the Trash",
           [settingsHeard componentsJoinedByString:@" | "]);
     MMWindowView *busySettings = PolishView(@"busy");
     busySettings.showsSettings = YES;
