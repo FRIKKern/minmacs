@@ -326,8 +326,10 @@ wf_t() { perl -e 'alarm shift; exec @ARGV' 60 "$@"; }
 wf_t "$WF" clean-up --merged --path "$W/cm3" </dev/null >"$wf/cm3.out" 2>&1
 check "D3: clean-up --merged with no TTY and no --yes removes as --yes does, within a minute" "0 no" "$? $(wf_has "$W/cm3")"
 check "D3: and its record says the command line removed it" cli "$("$WF" removed --json | json "j[0]['by']")"
-sleep 5 | wf_t env MINMACS_UNATTENDED=1 script -q /dev/null "$WF" remove "$W/cm4" >/dev/null 2>&1
+sleep 5 | wf_t env MINMACS_UNATTENDED=1 script -q /dev/null "$WF" remove "$W/cm4" >"$wf/cm4.out" 2>&1
 check "D3: remove with a TTY and MINMACS_UNATTENDED=1 removes as --yes does" "0 no" "$? $(wf_has "$W/cm4")"
+check "remove names the restore command" "1 0 0" \
+  "$(grep -c 'minmacs trees restore' "$wf/cm4.out") $(grep -c 'You chose' "$wf/cm4.out") $(grep -c 'cannot be brought back' "$wf/cm4.out")"
 sleep 5 | wf_t script -q /dev/null "$WF" remove "$W/cm5" >"$wf/cm5.out" 2>&1
 check "D3: with a person at the TTY, remove still wants --yes, exit 2, and removes nothing" "2 yes" "$? $(wf_has "$W/cm5")"
 check "D3: and says to add --yes" 1 "$(grep -c 'Add --yes to remove' "$wf/cm5.out")"
