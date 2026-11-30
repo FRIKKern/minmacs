@@ -1049,7 +1049,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 
 - (NSArray<MMVerbSpec *> *)verbs {
     __weak MMNooNooExpert *me = self;
-    MMVerbSpec *clutter = [MMVerbSpec verb:@"clutter" usage:@"clutter [list | show <id|path> | trends | check <path> | scan] [--json] [--dry-run]" mutates:NO
+    MMVerbSpec *clutter = [MMVerbSpec verb:@"clutter" usage:@"clutter [list | show <id|path> | trends | check <path> | scan] [--json] [--dry-run]   the caches, build output and leftovers on disk, who owns each and what deleting it frees" mutates:NO
                                        run:^int(MMArgs *a) { return [me clutter:a]; }];
     // Issue #85. With no app it walks the roots for the checkouts and takes the git facts the cache holds, as the menu does.
     clutter.reads = MMVerbReadsCachedGit;
