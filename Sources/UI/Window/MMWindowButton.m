@@ -41,8 +41,13 @@
         case MMWindowButtonGear:
         case MMWindowButtonPower: {
             if (on) {
-                [[NSColor colorWithWhite:1 alpha:self.lit ? 0.16 : 0.09] setFill];
+                BOOL contrast = MMWindowContrast();
+                [[NSColor colorWithWhite:1 alpha:self.lit ? (contrast ? 0.24 : 0.16) : (contrast ? 0.14 : 0.09)] setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:b xRadius:6 yRadius:6] fill];
+                if (contrast) {
+                    NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:5.5 yRadius:5.5];
+                    [[NSColor colorWithWhite:1 alpha:0.5] setStroke]; edge.lineWidth = 1; [edge stroke];
+                }
             }
             NSColor *ink = on ? NSColor.whiteColor : MMWindowColor(MMWindowInkText2);
             NSRect icon = NSMakeRect(NSMidX(b) - 7.5, NSMidY(b) - 7.5, 15, 15);
@@ -76,8 +81,13 @@
             return;
         }
         case MMWindowButtonPill: {
-            [[NSColor colorWithWhite:1 alpha:on ? 0.14 : 0.07] setFill];
+            BOOL contrast = MMWindowContrast();
+            [[NSColor colorWithWhite:1 alpha:on ? (contrast ? 0.22 : 0.14) : (contrast ? 0.12 : 0.07)] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:b xRadius:b.size.height / 2 yRadius:b.size.height / 2] fill];
+            if (contrast) {
+                NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:b.size.height / 2 - 0.5 yRadius:b.size.height / 2 - 0.5];
+                [[NSColor colorWithWhite:1 alpha:0.5] setStroke]; edge.lineWidth = 1; [edge stroke];
+            }
             MMWindowDraw(MMWindowText(self.title, 12, NSFontWeightRegular, on ? NSColor.whiteColor : MMWindowColor(MMWindowInkText)), NSMidX(b), NSMidY(b), 0);
             return;
         }
