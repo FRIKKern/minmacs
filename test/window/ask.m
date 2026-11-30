@@ -120,7 +120,7 @@ static void AskEngine(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@", byPort.findingID, byColon.findingID, YN([byPath.findingID isEqualToString:gAskSpike]), byName.findingID,
        MMKeepFind(s, @"Chat").findingID ?: @"none", MMKeepFind(s, @"9999").findingID ?: @"none"]);
     a = MMAskTier0(@"keep chat", w);
-    T(@"ask keep: an app is not kept here, and the answer says why", @"no MinMacs keeps servers, worktrees and caches. Chat is none of them.", [NSString stringWithFormat:@"%@ %@", YN(a.suggest != nil), a.answer]);
+    T(@"ask keep: an app is not kept here, and the answer points to its row's menu", @"no Keep Chat from its row's menu, with Keep for 7 Days. Nothing is kept here.", [NSString stringWithFormat:@"%@ %@", YN(a.suggest != nil), a.answer]);
     w.row = @"locohost:server:app#dev";
     a = MMAskTier0(@"keep this", w);
     T(@"ask keep: keep this means the row whose story shows", @"locohost:server:app#dev", a.suggest.target ?: @"none");

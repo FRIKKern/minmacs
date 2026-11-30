@@ -335,8 +335,11 @@ static MMWindowAnswer *Keep(NSArray<NSString *> *words, MMAskWorld *w, MMWindowA
     a.entries = @[x];
     BOOL kind = r.kind == MMWindowServer || r.kind == MMWindowWorktree || r.kind == MMWindowCache;
     if (!kind || r.members.count) {
-        a.answer = r.members.count ? [NSString stringWithFormat:@"%@ stands for several. Keep one of them from its own story.", r.shownName]
-                                   : [NSString stringWithFormat:@"MinMacs keeps servers, worktrees and caches. %@ is none of them.", r.shownName];
+        // An app's and a helper's row menu has Keep for 7 Days; members are kept one at a time by minmacs keep.
+        BOOL menu = r.kind == MMWindowApp || r.kind == MMWindowHelper;
+        a.answer = r.members.count ? [NSString stringWithFormat:@"%@ stands for several. Keep them one at a time from the command line, with minmacs keep and its path.", r.shownName]
+                 : menu ? [NSString stringWithFormat:@"Keep %@ from its row's menu, with Keep for 7 Days. Nothing is kept here.", r.shownName]
+                        : [NSString stringWithFormat:@"MinMacs keeps servers, worktrees and caches. %@ is none of them.", r.shownName];
         return a;
     }
     NSString *expert = r.kind == MMWindowServer ? @"locohost" : r.kind == MMWindowWorktree ? @"workforest" : @"noonoo";
