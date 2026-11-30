@@ -5,6 +5,7 @@
 // or is "measuring" with none, and a fix gives back that much "or more", or is "not measured yet".
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 
 static NSString *Bytes(uint64_t n, BOOL memory) {
@@ -42,8 +43,8 @@ int MMPerformanceVerb(MMArgs *a) {
     if (p.needsYou) [a print:@"Needs you  %ld", (long)p.needsYou];
     NSInteger i = 0;
     for (MMPerformanceFix *f in p.fixes)
-        [a print:@"%2ld  %-7@ memory %@, disk %@, %lu rows%@", (long)++i, f.kind, Bytes(f.memoryBack, YES),
-                 DiskBack(f.diskBack, f.diskPartial), (unsigned long)f.rows.count, f.needsYou ? @", needs you" : @""];
+        [a print:@"%2ld  %-7@ memory %@, disk %@, %@%@", (long)++i, f.kind, Bytes(f.memoryBack, YES),
+                 DiskBack(f.diskBack, f.diskPartial), MMPlural((NSInteger)f.rows.count, @"row"), f.needsYou ? @", needs you" : @""];
     // A removal the gains log could not measure makes the look-back's disk that much or more, issue #83.
     MMPerformanceLookBack *b = p.lookBack;
     [a print:@"Back    this week memory %@, disk %@; today memory %@, disk %@", Bytes(b.weekMemory, YES), DiskBack(b.weekDisk, b.weekDiskPartial),
