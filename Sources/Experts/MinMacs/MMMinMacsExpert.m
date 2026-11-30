@@ -9,6 +9,7 @@
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "Experts/MinMacs/MMMinMacsSpecs.h"
 #import "UI/MMFormat.h"
+#import "CLI/MMArgs.h"
 
 static NSString *const kExpert = @"minmacs";
 
@@ -931,7 +932,27 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
 
 #pragma mark Verbs
 
-static void Print(NSString *s) { printf("%s\n", s.UTF8String); }
+/// The MMArgs of the verb that runs on this thread. In the app a verb runs on core.sock's queue, and its lines must
+/// go back through MMArgs to the person's terminal, not to the app's own stdout. With no MMArgs, plain stdout and stderr.
+static NSString *const kArgsKey = @"no.guerrilla.minmacs.minmacs.args";
+static void Emit(NSString *s, BOOL err) {
+    MMArgs *a = NSThread.currentThread.threadDictionary[kArgsKey];
+    if ([s hasSuffix:@"\n"]) s = [s substringToIndex:s.length - 1];
+    if (a && err) [a error:@"%@", s];
+    else if (a) [a print:@"%@", s];
+    else fputs([s stringByAppendingString:@"\n"].UTF8String, err ? stderr : stdout);
+}
+static void Print(NSString *s) { Emit(s ?: @"", NO); }
+static void Err(NSString *s) { Emit(s ?: @"", YES); }
+/// Runs a verb with its MMArgs on the thread, so Print and Err reach the CLI that asked.
+static int WithArgs(MMArgs *a, int (^run)(void)) {
+    NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
+    id before = td[kArgsKey];
+    if (a) td[kArgsKey] = a;
+    int rc = run();
+    if (before) td[kArgsKey] = before; else [td removeObjectForKey:kArgsKey];
+    return rc;
+}
 static void PrintJSON(id j) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     Print([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"{}");
@@ -986,7 +1007,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 
     if ([sub isEqualToString:@"rules"]) { Print(rules.path); return 0; }
     if ([sub isEqualToString:@"classify"]) {
-        if (!arg) { fprintf(stderr, "usage: minmacs apps classify <url|host>\n"); return 2; }
+        if (!arg) { Err(@"usage: minmacs apps classify <url|host>"); return 2; }
         NSString *h = ([NSURL URLWithString:arg].host ?: arg).lowercaseString;
         if ([h hasPrefix:@"www."]) h = [h substringFromIndex:4];
         Print([rules tabVerdictForHost:h]);
@@ -994,26 +1015,26 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     }
     NSInteger to = MMMinMacsVerdictFrom(sub);
     if (to >= 0) {
-        if (!arg) { fprintf(stderr, "usage: minmacs apps %s <bundle-id>\n", sub.UTF8String); return 2; }
+        if (!arg) { Err([NSString stringWithFormat:@"usage: minmacs apps %@ <bundle-id>", sub]); return 2; }
         if (dry) { Print([NSString stringWithFormat:@"would set %@ to %@", arg, sub]); return 0; }
         [rules setVerdict:(MMMinMacsVerdict)to forBundleID:arg];
         Print([NSString stringWithFormat:@"%@: %@", arg, MMMinMacsVerdictName([rules verdictFor:arg])]);
         return 0;
     }
     if ([sub isEqualToString:@"serving"]) {
-        if (!arg2 || !([arg isEqualToString:@"on"] || [arg isEqualToString:@"off"])) { fprintf(stderr, "usage: minmacs apps serving on|off <bundle-id>\n"); return 2; }
+        if (!arg2 || !([arg isEqualToString:@"on"] || [arg isEqualToString:@"off"])) { Err(@"usage: minmacs apps serving on|off <bundle-id>"); return 2; }
         if (dry) { Print([NSString stringWithFormat:@"would turn serving %@ for %@", arg, arg2]); return 0; }
         [rules setIgnoresServing:[arg isEqualToString:@"off"] forBundleID:arg2];
         Print([NSString stringWithFormat:@"%@: serving %@", arg2, [rules ignoresServing:arg2] ? @"off" : @"on"]);
         return 0;
     }
     if (![@[@"list", @"plan", @"quit", @"trim"] containsObject:sub]) {
-        fprintf(stderr, "usage: minmacs apps [list | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] |\n"
-                        "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]\n");
+        Err(@"usage: minmacs apps [list | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] |\n"
+             "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]");
         return 2;
     }
     MMSnapshot *s = [self snapshotNow];
-    if (!s) { fprintf(stderr, "minmacs: Core is not running, so there are no facts to read\n"); return 1; }
+    if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
 
     if ([sub isEqualToString:@"list"] || [sub isEqualToString:@"plan"]) {
         NSArray *quit = AppsIn(s, MMGroupQuit);
@@ -1039,7 +1060,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     }
 
     BOOL trim = [sub isEqualToString:@"trim"];
-    if (!arg && !all && !trim) { fprintf(stderr, "minmacs: name an app by bundle id or pid, or pass --all\n"); return 2; }
+    if (!arg && !all && !trim) { Err(@"minmacs: name an app by bundle id or pid, or pass --all"); return 2; }
     NSArray<MMFinding *> *targets = Targets(s, arg, all || (trim && !arg), trim);
     if (!targets.count) {
         if (json) PrintJSON(@{@"results": @[]}); else Print(trim ? @"no browser to trim" : @"nothing to quit");
@@ -1084,7 +1105,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 
 - (int)status:(NSArray<NSString *> *)w {
     MMSnapshot *s = [self snapshotNow];
-    if (!s) { fprintf(stderr, "minmacs: Core is not running, so there are no facts to read\n"); return 1; }
+    if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
     if ([w containsObject:@"--json"]) PrintJSON([self statusJSON:s]); else Print([self statusLine:s]);
     return 0;
 }
@@ -1111,9 +1132,9 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     __weak MMMinMacsExpert *me = self;
     return @[
         MMMinMacsVerb(@"apps", @"apps [list | quit <bundle-id|pid> [--force] | trim [<bundle-id>] | keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url>] [--json] [--dry-run]",
-                      YES, ^int(MMArgs *a) { return [me apps:MMMinMacsWords(a, @"apps")]; }),
-        MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return [me status:MMMinMacsWords(a, @"status")]; }),
-        MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return [me restoreVerb:MMMinMacsWords(a, @"restore")]; }),
+                      YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:MMMinMacsWords(a, @"apps")]; }); }),
+        MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me status:MMMinMacsWords(a, @"status")]; }); }),
+        MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me restoreVerb:MMMinMacsWords(a, @"restore")]; }); }),
     ];
 }
 
