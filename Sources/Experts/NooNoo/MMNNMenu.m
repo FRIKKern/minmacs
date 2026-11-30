@@ -111,8 +111,8 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
     NSMutableArray *summary = [NSMutableArray new];
     if (v.growthLine.length) [summary addObject:v.growthLine];
     if (v.watchingLeft > 0)
-        [summary addObject:[NSString stringWithFormat:@"Watching %@. Acts on nothing until %@.", MMPlural((NSInteger)v.rows.count, @"item"),
-                            v.watchingLeft > 12 * 3600 ? @"tomorrow" : [@"in " stringByAppendingString:MMShortDuration(v.watchingLeft)]]];
+        [summary addObject:[NSString stringWithFormat:@"Watching %@. First acts in %@.", MMPlural((NSInteger)v.rows.count, @"item"),
+                            MMShortDuration(v.watchingLeft)]];
     else if (finished.count)
         [summary addObject:@"Build output of merged worktrees goes first."];
     else if (!v.rows.count) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
