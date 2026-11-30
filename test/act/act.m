@@ -251,6 +251,14 @@ static void Modes(void) {
     MMStartWatching();
     T(@"a later launch does not restart the day", @"yes", YN(MMWatchedLongEnough(gExpert)));
     T(@"after a day nothing is left to wait", @"0", @((NSInteger)MMWatchingLeft(gExpert)).stringValue);
+    // A stamp written while the clock ran ahead must not make every mode wait past a day.
+    SetSince(-3 * 86400);
+    T(@"a stamp in the future waits a day at most", @"86400", @((NSInteger)MMWatchingLeft(gExpert)).stringValue);
+    MMStartWatching();
+    double stamp = [[NSString stringWithContentsOfFile:[MMSupportDir() stringByAppendingPathComponent:@"watching-since"]
+                                              encoding:NSUTF8StringEncoding error:nil] doubleValue];
+    T(@"a later launch rewrites it", @"yes", YN(stamp > 0 && fabs(stamp - NSDate.date.timeIntervalSince1970) <= 60));
+    SetSince(25 * 3600);
 }
 
 static void MustKeep(void) {
