@@ -98,7 +98,7 @@ static int AskVerb(MMArgs *a) {
         if (e.detail) [a print:@"    %@", e.detail];
     }
     // The answer never acts. What it offers is the verb to run, by whoever asked.
-    if (answer.suggest) [a print:answer.suggest.command ? @"To do it: %@" : @"%@ from its story in the window.", answer.suggest.command ?: answer.suggest.title];
+    if (answer.suggest) [a print:answer.suggest.command ? @"To do it: %@" : @"%@ from its row's menu in the window.", answer.suggest.command ?: answer.suggest.title];
     for (NSString *e in answer.examples) [a print:@"  %@", e];
     return 0;
 }
