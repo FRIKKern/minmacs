@@ -558,6 +558,13 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   check "noonoo: cold, status counts the items of the last scan" yes \
     "$(nnc_bin status 2>/dev/null | grep '^Disk ' | grep -q ' 2 items' && echo yes || echo no)"
   check "noonoo: cold, the scan left both folders in place" yes "$([ -f "$nnc_repo/node_modules/left-pad/index.js" ] && [ -f "$nnc_repo/.next/cache/page.html" ] && echo yes || echo no)"
+  # A support-folder row whose numbers and flags are the wrong type is read with the defaults, never a crash.
+  mkdir -p "$nnc/badrows"
+  printf '{"id":"nn-bad-types","class":"leak","paths":["%s/none-*"],"signature":"aged","minAge":[1],"every":true,"walk":"no","reportOnly":{},"skipWhenTracked":[0],"family":{"minMembers":"x"},"session":{"deadAfter":[2]}}\n' "$nnc/root" >"$nnc/badrows/nn-bad-types.json"
+  check "noonoo: cold, a scan with a row holding minAge [1] and walk \"no\" exits 0" 0 \
+    "$(MINMACS_HOME="$nnc" MINMACS_COLD=1 MINMACS_ROOTS="$nnc/code" MINMACS_CLUTTER_ROOT="$nnc/root" MINMACS_CLUTTER_ROWS="$nnc/badrows" \
+       MINMACS_TOOLS="$nn/tools" CLAUDE_CONFIG_DIR="$nnc/claude" CODEX_HOME="$nnc/codex" GIT_CONFIG_NOSYSTEM=1 \
+       "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
 
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh

@@ -266,6 +266,12 @@ static NSArray<NSString *> *Strings(id v) {
     return out;
 }
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
+/// A row's number, only from an NSNumber that is no JSON true or false; anything else, such as [1], gives the default.
+static double Num(id v, double dflt) {
+    return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() ? [v doubleValue] : dflt;
+}
+/// A row's flag, only from an NSNumber; anything else, such as "no", gives the default.
+static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v boolValue] : dflt; }
 
 @implementation MMClutterKind
 + (instancetype)fromJSON:(NSDictionary *)j {
@@ -284,14 +290,14 @@ static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v lengt
     k.ownerSetting = Str(j[@"ownerSetting"]); k.owner = Str(j[@"owner"]); k.rebuild = Str(j[@"rebuild"]);
     k.advice = Str(j[@"advice"]); k.workaround = Str(j[@"workaround"]); k.signature = Str(j[@"signature"]);
     k.reportOnlyWhen = Str(j[@"reportOnlyWhen"]);
-    k.reportOnly = k.klass == MMClutterReport || k.klass == MMClutterData || [j[@"reportOnly"] boolValue];
-    k.skipWhenTracked = [j[@"skipWhenTracked"] boolValue];
+    k.reportOnly = k.klass == MMClutterReport || k.klass == MMClutterData || Flag(j[@"reportOnly"], NO);
+    k.skipWhenTracked = Flag(j[@"skipWhenTracked"], NO);
     k.rebuiltFrom = Strings(j[@"rebuiltFrom"]).count ? Strings(j[@"rebuiltFrom"]) : k.beside;
     // Only a row that acts may say a tool rebuilds it, and only with YES written out. A leftover never does.
     k.rebuilt = j[@"rebuilt"] == (id)kCFBooleanTrue && (k.klass == MMClutterCache || k.klass == MMClutterBuild || k.klass == MMClutterTool);
-    k.walk = j[@"walk"] ? [j[@"walk"] boolValue] : YES;
-    k.minAge = MAX(0, [j[@"minAge"] doubleValue]);
-    k.every = MAX(kMinEvery, [j[@"every"] doubleValue]);
+    k.walk = Flag(j[@"walk"], YES);
+    k.minAge = MAX(0, Num(j[@"minAge"], 0));
+    k.every = MAX(kMinEvery, Num(j[@"every"], 0));
     k.session = [j[@"session"] isKindOfClass:NSDictionary.class] ? j[@"session"] : nil;
     k.family = [j[@"family"] isKindOfClass:NSDictionary.class] ? j[@"family"] : nil;
     return k;
@@ -1071,7 +1077,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     for (MMClutterKind *k in kinds) {
         if (k.names.count) continue;
         if (k.isFamily) {
-            NSInteger minMembers = MAX(2, [k.family[@"minMembers"] integerValue] ?: 5);
+            NSInteger minMembers = MAX(2, (NSInteger)Num(k.family[@"minMembers"], 0) ?: 5);
             for (NSString *pat in k.leafPatterns)
                 for (NSString *root in Glob(pat)) {
                     NSMutableDictionary<NSString *, NSMutableArray *> *byKey = [NSMutableDictionary new];
@@ -1249,14 +1255,14 @@ static BOOL IsUUID(NSString *s) {
         BOOL entry = scratch && [parent.lastPathComponent isEqualToString:scratch] && IsUUID(parent.stringByDeletingLastPathComponent.lastPathComponent);
         NSString *uuid = entry ? parent.stringByDeletingLastPathComponent.lastPathComponent : IsUUID(last) ? last : nil;
         if (uuid) {
-            NSString *alive = [self sessionAlive:uuid window:MAX(60, [s[@"transcriptWindow"] doubleValue]) sample:sample];
+            NSString *alive = [self sessionAlive:uuid window:MAX(60, Num(s[@"transcriptWindow"], 0)) sample:sample];
             if (entry) {
                 if (!alive) { i.state = MMClutterLive; i.why = kWholeSession; return; }
-                NSTimeInterval idle = MAX(3600, [s[@"entryIdle"] doubleValue]);
+                NSTimeInterval idle = MAX(3600, Num(s[@"entryIdle"], 0));
                 if (age < idle) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"its session is alive and it was written %@ ago", Span(age)]; return; }
             } else {
                 if (alive) { i.state = MMClutterLive; i.why = alive; return; }
-                NSTimeInterval dead = MAX(600, [s[@"deadAfter"] doubleValue]);
+                NSTimeInterval dead = MAX(600, Num(s[@"deadAfter"], 0));
                 if (age < dead) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
             }
         } else if (age < k.minAge) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
@@ -1296,7 +1302,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 /// why says the split. lastUsed is the newest change of any member, as before.
 - (void)judgeFamily:(MMClutterItem *)i open:(NSSet<NSString *> *)open now:(NSTimeInterval)now {
     MMClutterKind *k = i.kind;
-    NSInteger minMembers = MAX(2, [k.family[@"minMembers"] integerValue] ?: 5);
+    NSInteger minMembers = MAX(2, (NSInteger)Num(k.family[@"minMembers"], 0) ?: 5);
     NSTimeInterval emptyQuiet = EmptyQuiet(k);
     NSSet *held = open ?: MMOpenUnder(i.members);
     NSMutableArray<NSString *> *left = [NSMutableArray new];
