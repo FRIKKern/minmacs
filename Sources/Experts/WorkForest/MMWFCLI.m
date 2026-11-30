@@ -227,9 +227,12 @@ static int Plan(MMArgs *a, BOOL act) {
     }
     MMSnapshot *s = Snapshot(a);
     MMReview *r = [s reviewFor:kExpert];
+    // A dry run asks no model and logs no review: it says it would review first and plans on the last review.
+    MMReviewRequest *wouldReview = nil;
     if (act && [a has:@"--review"]) {
         MMReviewRequest *q = MMWFReviewRequest(Findings(s), s, @"manual", mode, [a option:@"--model"]);
-        if (q) r = [MMReviewBroker.shared run:q];
+        if (q && dry) wouldReview = q;
+        else if (q) r = [MMReviewBroker.shared run:q];
     }
     NSArray *scope = Scope(a, s);
     NSArray<MMPlanEntry *> *plan = MMPlan(scope, s.facts, r, mode, MMWFModePolicy());
@@ -247,10 +250,12 @@ static int Plan(MMArgs *a, BOOL act) {
     }
     if (a.json) {
         [a printJSON:@{@"mode": MMModeName(mode), @"summary": r.summary ?: NSNull.null, @"plan": PlanJSON(plan), @"actions": actions,
-                       @"reviewAt": r.at ?: NSNull.null, @"dryRun": @(dry)}];
+                       @"reviewAt": r.at ?: NSNull.null, @"dryRun": @(dry),
+                       @"wouldReview": wouldReview ? @{@"worktrees": @(wouldReview.findings.count), @"model": wouldReview.model ?: @"auto"} : NSNull.null}];
         return status;
     }
     if (!act) { [a print:@"%@", r.summary.length ? r.summary : [NSString stringWithFormat:@"No summary yet. Run %@ review.", [a.program isEqualToString:@"workforest"] ? @"workforest" : @"minmacs trees"]]; [a print:@""]; }
+    if (wouldReview) [a print:@"Would review %@ with %@ first. This plan uses the last review.", MMPlural(wouldReview.findings.count, @"worktree"), wouldReview.model ?: @"auto"];
     [a print:@"%@ mode%@:", MMWFModeLabel(MMModeName(mode)), act && dry ? @", dry run" : @""];
     for (MMPlanEntry *p in plan) {
         MMWFTree *t = MMWFTreeOf(p.finding);
