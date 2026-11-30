@@ -214,6 +214,11 @@ check "minmacs status lists the linked experts" "$sh_experts" "$("$BIN" status -
 check "minmacs status --json is JSON" False "$("$BIN" status --json | jq_ 'j["app"]')"
 check "minmacs work --json is JSON" yes "$("$BIN" work --json | jq_ '"yes" if "workstreams" in j else "no"')"
 check "minmacs restore --list reads the undo log the fixture wrote" "restored" "$("$BIN" restore --list --json | jq_ 'j["records"][0]["state"]')"
+# A dry run of a record already restored would not restore it: it says why and exits 1, as locohost restore does.
+sh_rid=$("$BIN" restore --list --json | jq_ 'j["records"][0]["rid"]')
+sh_name=$("$BIN" restore --list --json | jq_ 'j["records"][0]["rid"] if j["records"][0]["subject"] is None else j["records"][0]["subject"]')
+sh_out=$("$BIN" restore "$sh_rid" --dry-run 2>/dev/null); sh_rc=$?
+check "restore --dry-run of a restored record exits 1 and says why" "1 would not restore $sh_name: its record is restored" "$sh_rc $sh_out"
 check "minmacs tidy --dry-run changes nothing" "Dry run. Nothing was changed." "$("$BIN" tidy --dry-run | tail -1)"
 "$BIN" hosts >/dev/null 2>&1
 check "hosts runs with the LocoHost expert linked" 0 "$?"
