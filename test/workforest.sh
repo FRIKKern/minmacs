@@ -99,6 +99,9 @@ check "the ignored cache counts as cache" True "$(get envy "['cacheBytes'] > 0")
 check "a process inside is found" True "$(get busy "['processes'] != []")"
 check "the agent session is found" "Claude Code" "$(get agent "['session']['agent']")"
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
+r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
+check "trees list with no roots says no folder is watched" yes "$(case "$r" in *"No folder is watched for worktrees"*core/rules.json*) echo yes;; *) echo no;; esac)"
+check "trees list with no roots never prints under ." no "$(case "$r" in *"under ."*) echo yes;; *) echo no;; esac)"
 
 echo "== a worktree's story: its last commit, where it stands against main, and its pull request"
 check "the last commit's subject is read in the same git run as its time" "squash part two|try a thing" "$(get squash "['subject']")|$(get judged "['subject']")"

@@ -111,7 +111,14 @@ static int List(MMArgs *a) {
         return 0;
     }
     if (!shown.count) {
-        [a print:@"No worktrees found under %@.", [[MMRepoIndex.shared.roots valueForKey:@"lastPathComponent"] componentsJoinedByString:@", "]];
+        NSArray<NSString *> *roots = MMRepoIndex.shared.roots;
+        if (!roots.count) {
+            // No root folder exists, so nothing is watched: say so, and name the file whose roots list takes one.
+            [a print:@"No folder is watched for worktrees. Add one to the roots list in %@.",
+                     [MMStateFile fileNamed:@"rules" expert:@"core"].path.stringByAbbreviatingWithTildeInPath];
+            return 0;
+        }
+        [a print:@"No worktrees found under %@.", [[roots valueForKey:@"lastPathComponent"] componentsJoinedByString:@", "]];
         return 0;
     }
     [a print:@"  %@%@%@%@%@", Pad(@"worktree", 44), Pad(@"branch", 30), Pad(@"quiet", 7), Pad(@"frees", 9), @"state"];
