@@ -157,6 +157,13 @@ static void AskEngine(void) {
     MMWindowLog *log = MMWindowLogRead(MMLog.shared, NSDate.date, 10, 0);
     T(@"ask row: the log tells each ask, with who asked and that no model answered", @"ask Asked “is it going to rain”. It had no answer without the model. by you in the window | ask Asked “why did you stop :3000”. Answered from what MinMacs knows, with no model. from the command line",
       [NSString stringWithFormat:@"%@ %@ %@ | %@ %@ %@", log.entries[0].kind, log.entries[0].sentence, log.entries[0].who, log.entries[1].kind, log.entries[1].sentence, log.entries[1].who]);
+
+    // A Wrap Up part that closed a browser's noise tabs says so in plain words, not "Acted on".
+    AskUndo(@"r-t", @"core", @"wrapup", nil, @"Wrap Up Safari", @"done", @"manual", @"too many tabs", nil, nil);
+    AskUndo(@"r-t1", @"minmacs", @"trim", @"minmacs:app:com.apple.Safari", @"Safari", @"done", @"run", nil, nil, @"r-t");
+    w.rows = [MMAskWorld rowsOf:MMLog.shared];
+    a = MMAskTier0(@"why did you close safari", w);
+    T(@"ask why: a Wrap Up part that closed noise tabs says so, not Acted on", @"Closed the noise tabs of Safari, in a Wrap Up.", a.entries.firstObject.sentence ?: @"none");
 }
 
 /// The window's controller: an ask answers in a later model and writes its row, nothing acts before a press, Keep

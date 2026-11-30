@@ -154,6 +154,7 @@ static NSArray<NSString *> *ActionKinds(void) { return @[@"stop", @"quit", @"tra
 static NSString *PartSentence(MMUndoRecord *r) {
     NSString *s = r.subject.length ? r.subject : @"something";
     NSString *verb = @{@"stop": @"Stopped", @"quit": @"Quit", @"remove": @"Removed the worktree", @"tabs": @"Closed",
+                       @"trim": @"Closed the noise tabs of",
                        @"clean": @"Ran the cleanup of", @"tool": @"Ran the cleanup of"}[r.kind ?: @""];
     if ([r.kind isEqualToString:@"trash"]) return [NSString stringWithFormat:@"Moved %@ to the Trash, in a Wrap Up.", s];
     return [NSString stringWithFormat:@"%@ %@, in a Wrap Up.", verb ?: @"Acted on", s];
