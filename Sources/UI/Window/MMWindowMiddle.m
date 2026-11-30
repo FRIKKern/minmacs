@@ -475,7 +475,7 @@ static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, C
         NSMutableArray<NSString *> *numbers = [NSMutableArray new];
         if (row.sizeWord) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowNotMeasured]];
         else if (row.showsSize) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowBytes(row.bytes, disk)]];
-        else [numbers addObject:[NSString stringWithFormat:@"%ld tabs", (long)row.tabs]];
+        else [numbers addObject:MMWindowCount(row.tabs, @"tab", @"tabs")];
         if (row.cpuPercent >= 0) [numbers addObject:[NSString stringWithFormat:@"CPU %@%%", MMWindowCPU(row.cpuPercent) ?: @"0"]];
         // The row's own hour, which the story draws as a small graph: the same words the list's rows say.
         NSString *hour = MMWindowHourSpan(row.hour, NULL, NULL, NULL) ? MMWindowHourWords(row.hour, disk) : nil;
