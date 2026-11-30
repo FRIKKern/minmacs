@@ -97,6 +97,7 @@ in_bin insomnia on >/dev/null 2>&1
 check "insomnia: a change needs the app"                3 "$?"
 check "insomnia: --dry-run says what it would do"      "would set lid to on" "$(in_bin insomnia lid on --dry-run 2>/dev/null)"
 check "insomnia: and for Server Mode"                  "would set server to on" "$(in_bin insomnia server on --dry-run 2>/dev/null)"
+check "insomnia: insomnia on --dry-run names Keep Awake" "would turn Keep Awake on" "$(in_bin insomnia on --dry-run 2>/dev/null)"
 check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['server']['on'] is False and j['server']['live'] is False and 'pausedBy' in j['server'] and isinstance(j['server']['hosts'], list) and j['prefs']['server'] is False else 'no'")"
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1

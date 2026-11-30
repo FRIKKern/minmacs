@@ -95,6 +95,7 @@ static int Change(MMArgs *a) {
     if (!what) return [a usageError];
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
+        else if ([what isEqualToString:@"manual"]) [a print:@"would turn Keep Awake %@", [value boolValue] ? @"on" : @"off"];
         else [a print:@"would set %@ to %@", what, [value isKindOfClass:NSNumber.class] && [@[@"manual", @"agents", @"server", @"lid", @"screen", @"heat"] containsObject:what] ? ([value boolValue] ? @"on" : @"off") : value];
         return MMExitOK;
     }
