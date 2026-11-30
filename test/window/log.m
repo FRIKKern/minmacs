@@ -3,6 +3,8 @@
 // row goes to the log of this tool's own MINMACS_HOME. Nothing here acts: the undo rows are written as Act writes
 // them, and no action runs.
 
+#import "Core/Know/MMPulls.h"
+
 /// A body as -[MMUndo begin:] and -finish: write them, with the payload that says how restore takes it back.
 static NSDictionary *UndoBody(NSString *rid, NSString *kind, NSString *subject, NSString *state, NSString *by, NSString *why,
                               NSDictionary *payload, NSString *parent, NSString *error) {
@@ -51,6 +53,8 @@ static void LogWords(void) {
     MMLogSetting(MMReviewModelKey, nil, @"opus", @"settings");
     MMLogSetting(MMWindowLoginKey, @NO, @YES, @"welcome");
     MMLogSetting(MMWindowWelcomedKey, @NO, @YES, @"welcome");
+    MMLogSetting(MMPullsPrefKey, @NO, @YES, @"window");
+    MMLogSetting(MMAskClaudeKey, @YES, @NO, @"window");
     [MMKeep keep:@"atlas#dev" expert:@"locohost" until:[NSDate dateWithTimeIntervalSinceNow:4 * 3600 + 30] by:@"manual" name:@":3000 Next.js atlas"];
     [MMKeep keep:@"atlas#dev" expert:@"locohost" until:nil by:@"cli" name:@":3000 Next.js atlas"];
     Undo(log, @"r-back", @"trash", @"leftovers in atlas", @"restored", @"cli", nil, @{@"trashed": @[@{@"from": @"/a", @"to": @"/b"}]}, nil, nil);
@@ -63,6 +67,8 @@ static void LogWords(void) {
         @"Began to stop :5173 Vite site. No end is written yet. [on its own, Careful]",
         @":3000 Next.js atlas is no longer kept. The rules decide for it again. [from the command line]",
         @"Kept :3000 Next.js atlas for 4 h. No rule acts on it until then. [by you in a menu]",
+        @"Ask uses Claude turned off. [by you in the window]",
+        @"Pull requests turned on. [by you in the window]",
         @"Start was pressed in the welcome. The welcome does not come back. [by you in the welcome]",
         @"Open at login turned on. [by you in the welcome]",
         @"The model reviews ask changed from auto to opus. [by you in Settings]",
@@ -83,9 +89,9 @@ static void LogWords(void) {
     for (MMWindowLogEntry *e in es) if (e.canUndo) [can addObject:[e.sentence componentsSeparatedByString:@"."].firstObject];
     T(@"log words: only records that can still be taken back say Undo", [@[@"Wrapped up fix-auth in 2 steps", @"Quit Chat", @"Stopped :3000 Next"] componentsJoinedByString:@" | "],
       [can componentsJoinedByString:@" | "]);
-    MMWindowLogEntry *folded = es.count > 8 ? es[8] : nil, *review = es.count > 9 ? es[9] : nil, *look = es.count > 7 ? es[7] : nil;
+    MMWindowLogEntry *folded = es.count > 10 ? es[10] : nil, *review = es.count > 11 ? es[11] : nil, *look = es.count > 9 ? es[9] : nil;
     T(@"log words: the tokens of a review, of folded reviews and of a look", @"1200 300 34000", [NSString stringWithFormat:@"%ld %ld %ld", (long)review.tokens, (long)folded.tokens, (long)look.tokens]);
-    MMWindowLogEntry *moved = es.count > 13 ? es[13] : nil;
+    MMWindowLogEntry *moved = es.count > 15 ? es[15] : nil;
     T(@"log words: the restore of leftovers is told in its action's entry, with both times", @"restored yes no",
       [NSString stringWithFormat:@"%@ %@ %@", moved.kind, YN([moved.time containsString:@", moved back "]), YN(moved.canUndo)]);
     T(@"log words: the quiet line says the time, who and the tokens", @"yes yes", [NSString stringWithFormat:@"%@ %@",
