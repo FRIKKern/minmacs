@@ -556,7 +556,7 @@ static MMReview *RunReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *sco
         r.expert = kExpert; r.at = NSDate.date; r.verdicts = @{}; r.calls = @[]; r.actions = @[]; r.summary = @"Nothing to review.";
         return r;
     }
-    if (!a.json) Err([NSString stringWithFormat:@"reviewing %@ with %@…", MMPlural(scope.count, @"localhost"), q.model]);
+    if (!a.json) Err([NSString stringWithFormat:@"Reviewing %@ with %@.", MMPlural(scope.count, @"localhost"), q.model]);
     __block MMReview *r = nil;
     OffMain(^{ r = [MMReviewBroker.shared run:q]; });   // the model calls block, so they stay off main
     [MMGraph.shared saveReview:r forExpert:kExpert];

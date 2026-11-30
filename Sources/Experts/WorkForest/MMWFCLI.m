@@ -190,7 +190,7 @@ static int Review(MMArgs *a) {
         else [a print:@"Would review %@ with %@.", MMPlural(q.findings.count, @"worktree"), q.model ?: @"auto"];
         return 0;
     }
-    if (!a.json) [a error:@"reviewing %@ with %@…", MMPlural(q.findings.count, @"worktree"), q.model ?: @"auto"];
+    if (!a.json) [a error:@"Reviewing %@ with %@.", MMPlural(q.findings.count, @"worktree"), q.model ?: @"auto"];
     MMReview *r = [MMReviewBroker.shared run:q];
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
