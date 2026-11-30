@@ -43,6 +43,7 @@ check "gains: --json by who" "3 1 1" \
   "$(printf '%s' "$gn_json" | json "'%d %d %d' % (j['byWho']['you']['actions'], j['byWho']['auto']['actions'], j['byWho']['run']['actions'])")"
 check "gains: --json lists no undone row" 0 "$(printf '%s' "$gn_json" | json "sum(1 for g in j['gains'] if g['undone'])")"
 check "gains: --days 30 gives 30 days" 30 "$("$BIN" gains --days 30 --json 2>/dev/null | json "len(j['byDay'])")"
+check "gains: --days 1 says 1 day, not 1 days" 1 "$("$BIN" gains --days 1 2>/dev/null | grep -c '^1 day ')"
 "$BIN" gains --days 31 >/dev/null 2>&1
 check "gains: --days 31 is a usage error" 2 "$?"
 "$BIN" gains --days x >/dev/null 2>&1

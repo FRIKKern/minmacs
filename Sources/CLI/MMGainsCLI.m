@@ -46,7 +46,7 @@ int MMGainsVerb(MMArgs *a) {
     if (a.json) { [a printJSON:j]; return 0; }
     [a print:@"What came back. Memory and disk are two numbers and are never added together."];
     [a print:@"%@", Line(@"Today", j[@"today"])];
-    [a print:@"%@", Line([NSString stringWithFormat:@"%ld days", (long)days], j[@"total"])];
+    [a print:@"%@", Line([NSString stringWithFormat:@"%ld day%@", (long)days, days == 1 ? @"" : @"s"], j[@"total"])];
     if (days > 1) {
         [a print:@""];
         // The Disk column is as wide as its widest cell and a space, at least 12, so "2.9 MB or more" on a
