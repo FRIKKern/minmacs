@@ -12,7 +12,7 @@
     dispatch_queue_t _queue;
     BOOL _saveQueued;
     uint64_t _savedAt;                                          // CLOCK_UPTIME_RAW ns of the last write
-    BOOL _saveFailed;                                           // the last write failed, so the next waits longer
+    NSUInteger _saveFailures;                                   // writes in a row that failed; each doubles the next wait
 }
 
 - (instancetype)initWithName:(NSString *)name maxAge:(NSTimeInterval)maxAge persist:(BOOL)persist {
@@ -49,7 +49,8 @@
         _saveQueued = YES;
         double since = _savedAt ? (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _savedAt) / 1e9 : 1e9;
         if (self.saveEvery > 0) wait = MAX(wait, self.saveEvery - since);
-        if (_saveFailed) wait = MAX(wait, 5);
+        // 5 s after one failed write, doubling with each failure in a row, at most 10 minutes.
+        if (_saveFailures) wait = MAX(wait, MIN(5.0 * (double)(1ULL << MIN(_saveFailures - 1, (NSUInteger)7)), 600.0));
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), _queue, ^{ [self save]; });
 }
@@ -57,7 +58,8 @@
 - (void)saveIfDue {
     BOOL now;
     @synchronized (self) {
-        now = !_savedAt || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _savedAt >= (uint64_t)(self.saveEvery * NSEC_PER_SEC);
+        // After a failed write the retry saveSoon queued keeps its longer wait.
+        now = !_saveFailures && (!_savedAt || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _savedAt >= (uint64_t)(self.saveEvery * NSEC_PER_SEC));
     }
     if (now) [self save]; else [self saveSoon];
 }
@@ -81,7 +83,7 @@
         }
     }
     BOOL ok = [[NSJSONSerialization dataWithJSONObject:out options:0 error:nil] writeToFile:self.path atomically:YES];
-    @synchronized (self) { _saveFailed = !ok; }
+    @synchronized (self) { _saveFailures = ok ? 0 : _saveFailures + 1; }
     // A failed write is tried again, so the changes do not wait for the next one to reach the disk.
     if (!ok) [self saveSoon];
 }
