@@ -104,6 +104,8 @@ check "D3: investigate with nobody there runs no model, and says --yes runs it" 
 
 echo "-- minmacs unattended on|off"
 check "D3: unattended is off on a new Mac" "False False" "$(un_bin unattended --json </dev/null | json "'%s %s' % (j['unattended'], j['pref'])")"
+check "D3: unattended on --dry-run says it would turn on and changes nothing" "Unattended would turn on. Dry run. Nothing was changed. False" \
+  "$(un_bin unattended on --dry-run </dev/null) $(un_bin unattended --json </dev/null | json "j['pref']")"
 un_bin unattended on </dev/null >/dev/null 2>&1
 check "D3: unattended on sets the pref" "0 True" "$? $(un_bin unattended --json </dev/null | json "j['unattended']")"
 check "D3: MINMACS_UNATTENDED=0 decides over the pref for one process" "False True 0" \

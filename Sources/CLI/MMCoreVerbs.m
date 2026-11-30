@@ -730,7 +730,9 @@ static int Unattended(MMArgs *a) {
     BOOL pref = w && a.dryRun ? [w isEqualToString:@"on"] : MMPrefBool(MMUnattendedKey, NO);
     NSString *env = NSProcessInfo.processInfo.environment[@"MINMACS_UNATTENDED"];
     BOOL now = [env isEqualToString:@"1"] ? YES : [env isEqualToString:@"0"] ? NO : pref;
-    if (a.json) { [a printJSON:@{@"unattended": @(now), @"pref": @(pref), @"env": env.length ? env : NSNull.null}]; return 0; }
+    if (a.json) { [a printJSON:@{@"unattended": @(now), @"pref": @(pref), @"env": env.length ? env : NSNull.null, @"dryRun": @(a.dryRun)}]; return 0; }
+    // A dry run sets nothing, so it says what would happen, not that it happened.
+    if (w && a.dryRun) { [a print:@"Unattended would turn %@. Dry run. Nothing was changed.", w]; return 0; }
     [a print:@"%@", now ? @"on: nothing waits for a person, no confirm is shown and the welcome is skipped"
                         : @"off: a person's own press in the window or a menu may still be confirmed"];
     if (env.length && ([env isEqualToString:@"1"] || [env isEqualToString:@"0"]) && now != pref)
