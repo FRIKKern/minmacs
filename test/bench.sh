@@ -136,7 +136,7 @@ check "bench: a pass asleep on purpose is a stall with the time main had no CPU 
 check "bench: the watchdog opens every expert's menu" "$bn_linked" "$(bh 'sum(1 for v in j["opensBy"].values() if v >= 4)')"
 check "bench: the watchdog hovers every expert's cards" "$bn_linked" "$(bh 'sum(1 for v in j["hoversBy"].values() if v >= 4)')"
 check "bench: the menus opened on Core's live snapshots too" yes "$(bh '"yes" if j["liveOpens"] >= 4 * len(j["opensBy"]) else j["liveOpens"]')"
-check "bench: no pass of main over 50 ms in menu opens and card hovers" 0 "$(bh 'len(j["stalls"])')"
+check "bench: no pass where main held for over 50 ms in menu opens and card hovers" 0 "$(bh 'len(j["stalls"])')"
 [ "$(bh 'len(j["stalls"])')" = 0 ] || bh '"\n".join("    stall %s ms, %s ms CPU, %s ms ready with no CPU, %s, in %s" % (s["ms"], s["cpuMs"], s["readyMs"], s["state"], s["what"]) for s in j["stalls"])'
 # A pass over 50 ms that main held for less: the rest of it main was ready to run and the Mac gave it no CPU.
 echo "  info  $(bh 'len(j["waited"])') passes over 50 ms that main held for less$(bh '"".join(", %s ms with %s ms ready and no CPU in %s" % (s["ms"], s["readyMs"], s["what"]) for s in j["waited"])')"
