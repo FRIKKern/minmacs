@@ -47,7 +47,8 @@ NSString *MMQuietWhy(void);
 NSString *MMQuietHold(pid_t pid, NSString *reason, NSString *by, NSString **rid);
 /// Ends every quiet hold of this pid, whatever its start time, and writes a row of the quiet table for each.
 /// Returns how many ended. Any process may release: the keeper's watch drops its assertions.
-NSUInteger MMQuietRelease(pid_t pid, NSString *by);
+/// When holds.json cannot be written nothing ends: it returns 0 and sets why, else why is nil.
+NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why);
 /// At the app's start: takes over each hold in holds.json whose process still runs, with this process as its keeper,
 /// and ends with a row of kind "gone" each one whose process ended while no MinMacs kept it. MMCoreStart calls it.
 void MMQuietResume(void);

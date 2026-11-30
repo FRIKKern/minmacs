@@ -308,7 +308,9 @@ static int Quiet(MMArgs *a) {
             else [a print:@"%@", would];
             return MMExitOK;
         }
-        NSUInteger n = MMQuietRelease(pid, @"cli");
+        NSString *why = nil;
+        NSUInteger n = MMQuietRelease(pid, @"cli", &why);
+        if (why) { [a error:@"quiet: pid %d still held: %@", pid, why]; return MMExitFailed; }
         if (a.json) [a printJSON:@{@"released": @(n), @"pid": @(pid)}];
         else [a print:n ? @"Quiet for pid %d ended." : @"No quiet hold for pid %d.", pid];
         return n ? MMExitOK : MMExitFailed;

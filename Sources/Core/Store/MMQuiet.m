@@ -314,14 +314,20 @@ NSString *MMQuietHold(pid_t pid, NSString *reason, NSString *by, NSString **rid)
     return nil;
 }
 
-NSUInteger MMQuietRelease(pid_t pid, NSString *by) {
+NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
+    if (why) *why = nil;
     int fd = LockFile();
     BOOL changed = NO;
     NSMutableDictionary *holds = Prune([ReadHolds() mutableCopy], &changed);
     NSMutableArray *ended = [NSMutableArray new];
     for (NSString *ks in holds.allKeys) if (KeyFrom(ks).pid == pid) { [ended addObject:@[ks, holds[ks]]]; [holds removeObjectForKey:ks]; }
-    if (ended.count || changed) WriteHolds(holds);
+    BOOL wrote = (ended.count || changed) ? WriteHolds(holds) : YES;
     UnlockFile(fd);
+    if (!wrote && ended.count) {
+        // holds.json still lists them, so the next MMQuietResume would take them again: nothing ended.
+        if (why) *why = [NSString stringWithFormat:@"could not write %@, so the hold would come back", HoldsPath()];
+        return 0;
+    }
     for (NSArray *x in ended) { LogEnd(x[0], x[1], @"released", by); Drop(x[0]); }
     return ended.count;
 }
