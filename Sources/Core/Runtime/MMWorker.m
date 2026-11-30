@@ -1,5 +1,6 @@
 // The out-of-process worker for disk walks. Pattern P4.
-// The settling test proved the XPC service on macOS 27 only, so this is the other kind PLAN.md names:
+// The settling test proved the XPC service on macOS 14.8.9 and on macOS 27, TESTS.md question 3, but
+// the XPC kind is its own change and not built yet. Until it is, this is the other kind PLAN.md names:
 // a child of the same binary, started as `minmacs _walk`, as track H recommends first.
 // Requests and replies are one JSON object per line. The child exits when its stdin closes,
 // and the client closes it after kIdle seconds with nothing in flight, so the child's memory goes back to the OS.
