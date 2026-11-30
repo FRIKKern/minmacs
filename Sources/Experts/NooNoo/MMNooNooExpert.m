@@ -912,6 +912,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     if ([sub isEqualToString:@"show"]) {
+        if (![a word:1].length) return [a usageError];
         NSArray *ts = [self targets:[a.words subarrayWithRange:NSMakeRange(1, a.words.count - 1)] args:a in:s];
         if (!ts.count) { [a error:@"noonoo: nothing matches %@", [a word:1] ?: @""]; return MMExitFailed; }
         if (a.json) { NSMutableArray *j = [NSMutableArray new]; for (MMFinding *f in ts) [j addObject:ItemJSON(f)]; [a printJSON:j]; return MMExitOK; }

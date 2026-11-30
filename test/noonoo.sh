@@ -266,6 +266,7 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   check "noonoo: a folder holding a never path is refused" "never: its owner keeps it, and the row says never" \
     "$(nnt verb clutter check "$nnh/Library/Application Support/Cursor/User" 2>/dev/null)"
   check "noonoo: a listed cache may go" "may go: the pip cache row lists it" "$(nnt verb clutter check "$nnh/Library/Caches/pip" 2>/dev/null)"
+  check "noonoo: clutter show with no id prints the usage" 2 "$(nnt verb clutter show >/dev/null 2>&1; echo $?)"
   # Every path in the fixture tree that the walls let through is one of the listed leaves, and nothing else.
   nnt walls "$nnr" | LC_ALL=C sort >"$nn/allowed.txt"
   nnt walls "$nn/code" | LC_ALL=C sort >>"$nn/allowed.txt"
