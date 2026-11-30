@@ -122,8 +122,15 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 - (void)setAnswer:(MMWindowAnswer *)answer {
     if (_answer == answer) return;
     if (answer.serial != _answer.serial) _first = 0;
+    // VoiceOver hears Claude's words when they take the place of "Asking Claude", not only sees them drawn, as the
+    // dock says "Fix 3 of 7". Focus stays where it is.
+    NSString *said = answer.answer;
+    BOOL changed = said.length && ![said isEqualToString:_answer.answer ?: @""];
     _answer = answer;
     [self moved];
+    if (changed && !self.isHiddenOrHasHiddenAncestor && self.window.isVisible)
+        NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+            @{NSAccessibilityAnnouncementKey: said, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
 }
 - (void)setFirst:(NSInteger)first {
     NSInteger f = MIN(MAX(first, 0), MAX((NSInteger)self.answer.entries.count - 1, 0));
