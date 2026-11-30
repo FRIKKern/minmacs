@@ -94,13 +94,13 @@ check "soak: the report fails that run" 1 "$?"
 sk_row() { grep "^| $1 |" "$sk/bad/report.md" | cut -d'|' -f3 | tr -d ' '; }
 check "soak: it counts the cycle as MinMacs's and the XPC connection as the system's" "FAIL pass" "$(sk_row 'no leak in MinMacs code') $(sk_row 'system framework leak trees do not grow')"
 check "soak: a stall outside a leaks window fails, one inside it is listed apart" "FAIL 1" \
-  "$(sk_row 'no pass of main over 50 ms') $(grep '^| passes over 50 ms while leaks' "$sk/bad/report.md" | cut -d'|' -f4 | cut -d: -f1 | tr -d ' ')"
+  "$(sk_row 'no pass where main held for over 50 ms') $(grep '^| passes over 50 ms while leaks' "$sk/bad/report.md" | cut -d'|' -f4 | cut -d: -f1 | tr -d ' ')"
 check "soak: a pass in which main waited for a core is listed apart" 1 \
   "$(grep '^| passes over 50 ms in which main waited' "$sk/bad/report.md" | cut -d'|' -f4 | cut -d: -f1 | tr -d ' ')"
 # Issue #84: only the time the watchdog read main as ready with no CPU comes off. A pass main still held for 50 ms
 # fails, and so does one with little CPU and no such reading.
 check "soak: a pass main held for 100 ms beside its wait for a core fails, and so does one with no reading" "1 1" \
-  "$(grep '^| no pass of main over 50 ms |' "$sk/bad/report.md" | grep -c 'in held') $(grep '^| no pass of main over 50 ms |' "$sk/bad/report.md" | grep -c 'in unread')"
+  "$(grep '^| no pass where main held for over 50 ms |' "$sk/bad/report.md" | grep -c 'in held') $(grep '^| no pass where main held for over 50 ms |' "$sk/bad/report.md" | grep -c 'in unread')"
 check "soak: a crash report and a fixture left fail" "FAIL FAIL" "$(sk_row 'no crash, hang or spin report') $(sk_row 'no fixture left running')"
 printf '    soak: %s\n' "$(ss '"; ".join("%d s %.2f MB %d threads %d fds %s leaks" % (s["elapsed"], s["proc"]["footprintBytes"] / 1048576, s["proc"]["threads"], s["proc"]["fds"], s["leaks"]) for s in j)')"
 printf '    soak: the section took %s s\n' "$(( $(date +%s) - sk_t0 ))"

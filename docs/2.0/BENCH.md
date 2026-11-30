@@ -329,7 +329,7 @@ Issue #56. Whether MinMacs 2.0 holds up over hours: no leak, no growth, no crash
 | No leak | Every `leaks(1)` run worked and found no leaked block in a tree that names a MinMacs class or a function of the soak binary. Trees that only system frameworks made are counted apart, and the count at the last sample must be at most the highest count of the samples before it: 2, 3, 2, 3 passes and 2, 3, 4 fails. |
 | Footprint growth under 5 MB a day | The least-squares slope of the footprint over the samples, judged on a run of 6 hours or more |
 | No crash | The soak lived to the stop, exited 0 on SIGTERM, and no crash, hang or spin report names a process of the run |
-| No hang | No pass of main over 50 ms. Passes while `leaks(1)` held the process suspended are listed apart, and so are passes main held for under 50 ms, where the rest of the time it was ready to run and had no CPU as the watchdog reads it, which is the Mac's load and not a wait of MinMacs |
+| No hang | No pass where main held for over 50 ms. Passes while `leaks(1)` held the process suspended are listed apart, and so are passes main held for under 50 ms, where the rest of the time it was ready to run and had no CPU as the watchdog reads it, which is the Mac's load and not a wait of MinMacs |
 | Nothing acted | Every mode stayed Idle, the undo log is empty, no awake hold was taken and no fixture is left running |
 
 ### What the first runs found

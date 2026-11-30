@@ -6,7 +6,7 @@
 It exits 0 when the run passes: every leaks(1) run worked, found no leak in MinMacs code, and found no more leaks
 trees that only system frameworks made at the last sample than at the highest earlier sample, so 2, 3, 2, 3 passes
 and 2, 3, 4 fails. The soak process lived to the stop and
-exited 0 on SIGTERM, no crash, hang or spin report names its processes, the watchdog saw no pass of main over 50 ms
+exited 0 on SIGTERM, no crash, hang or spin report names its processes, the watchdog saw no pass where main held for over 50 ms
 apart from those while leaks(1) held the process and those main held for under 50 ms, where the rest of the time it
 was ready to run and had no CPU,
 every mode stayed Idle with no undo record and no awake hold, and no fixture was left running. Footprint growth is
@@ -113,7 +113,7 @@ def main(out):
     sampler = [st for st in summary.get("stalls", []) if during_leaks(st)]
     waited = [st for st in summary.get("stalls", []) if not during_leaks(st) and starved(st)]
     words = lambda xs: "; ".join("%s ms, %s ms CPU, %s ms ready with no CPU, in %s" % (st.get("ms"), st.get("cpuMs"), st.get("readyMs", 0), st.get("what")) for st in xs)
-    check("no pass of main over 50 ms", bool(summary) and not stalls, words(stalls) or "none")
+    check("no pass where main held for over 50 ms", bool(summary) and not stalls, words(stalls) or "none")
     checks.append(("passes over 50 ms while leaks(1) held the process", None, "%d%s" % (len(sampler), ": " + words(sampler) if sampler else "")))
     checks.append(("passes over 50 ms in which main waited for a core", None, "%d%s" % (len(waited), ": " + words(waited) if waited else "")))
     check("every mode Idle and nothing acted", bool(summary) and summary.get("notIdle") == [] and summary.get("undoRecords") == 0,
