@@ -556,7 +556,7 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   nnc_bin clutter scan >/dev/null 2>&1
   check "noonoo: cold, the scan finds the checkout's build folders" "next-build node-modules" "$(nnc_kinds)"
   check "noonoo: cold, status counts the items of the last scan" yes \
-    "$(nnc_bin status 2>/dev/null | grep 'Noo-Noo' | grep -q ' 2 items' && echo yes || echo no)"
+    "$(nnc_bin status 2>/dev/null | grep '^Disk ' | grep -q ' 2 items' && echo yes || echo no)"
   check "noonoo: cold, the scan left both folders in place" yes "$([ -f "$nnc_repo/node_modules/left-pad/index.js" ] && [ -f "$nnc_repo/.next/cache/page.html" ] && echo yes || echo no)"
 
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.

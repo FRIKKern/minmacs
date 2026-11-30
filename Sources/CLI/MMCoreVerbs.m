@@ -23,6 +23,18 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
 #pragma mark - Words
 
+/// The plain name status, review and tidy print for an expert, so text names what it looks after, not an old app.
+/// JSON keeps the expert's own name.
+static NSString *PlainName(NSString *expertID, NSString *name) {
+    static NSDictionary<NSString *, NSString *> *plain;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        plain = @{@"minmacs": @"Apps", @"locohost": @"Servers", @"workforest": @"Worktrees",
+                  @"noonoo": @"Disk", @"insomnia": @"Keep Awake"};
+    });
+    return (expertID ? plain[expertID] : nil) ?: name ?: expertID;
+}
+
 static NSString *Pad(NSString *s, NSUInteger n) {
     s = s ?: @"";
     return s.length >= n ? [s stringByAppendingString:@" "] : [s stringByPaddingToLength:n withString:@" " startingAtIndex:0];
@@ -225,7 +237,7 @@ static int Status(MMArgs *a) {
         if (x[@"line"] != NSNull.null && [x[@"line"] length]) [parts addObject:x[@"line"]];
         if (x[@"badge"] != NSNull.null) [parts addObject:[NSString stringWithFormat:@"%@ to act on", x[@"badge"]]];
         if (![x[@"iconVisible"] boolValue]) [parts addObject:@"icon hidden"];
-        [a print:@"%@%@", Pad(x[@"name"], 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
+        [a print:@"%@%@", Pad(PlainName(x[@"expert"], x[@"name"]), 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
     }
     return 0;
 }
@@ -407,7 +419,7 @@ static int Review(MMArgs *a) {
         if (r) return r;
         for (id<MMExpert> e in experts) [MMReviewBroker.shared wake:@"manual" expert:e.expertID];
         if (a.json) { [a printJSON:@{@"started": [experts valueForKey:@"expertID"]}]; return 0; }
-        for (id<MMExpert> e in experts) [a print:@"Review started for %@.", e.name];
+        for (id<MMExpert> e in experts) [a print:@"Review started for %@.", PlainName(e.expertID, e.name)];
         return 0;
     }
     MMSnapshot *s = a.snapshot;
@@ -429,11 +441,11 @@ static int Review(MMArgs *a) {
     }
     if (a.json) { [a printJSON:@{@"reviews": out}]; return 0; }
     for (NSDictionary *j in out) {
-        if (!j[@"at"]) { [a print:@"%@no review yet", Pad(j[@"name"], 12)]; continue; }
+        if (!j[@"at"]) { [a print:@"%@no review yet", Pad(PlainName(j[@"expert"], j[@"name"]), 12)]; continue; }
         NSString *when = j[@"at"] == NSNull.null ? @"" : [NSDateFormatter localizedStringFromDate:j[@"at"] dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
         NSMutableArray *c = [NSMutableArray new];
         for (NSString *k in [[j[@"verdicts"] allKeys] sortedArrayUsingSelector:@selector(compare:)]) [c addObject:[NSString stringWithFormat:@"%@ %@", j[@"verdicts"][k], k]];
-        [a print:@"%@%@, %@%@", Pad(j[@"name"], 12), when, j[@"mode"], c.count ? [@", " stringByAppendingString:[c componentsJoinedByString:@", "]] : @""];
+        [a print:@"%@%@, %@%@", Pad(PlainName(j[@"expert"], j[@"name"]), 12), when, j[@"mode"], c.count ? [@", " stringByAppendingString:[c componentsJoinedByString:@", "]] : @""];
         if (j[@"summary"] != NSNull.null && [j[@"summary"] length]) [a print:@"  %@", j[@"summary"]];
         if (j[@"error"] != NSNull.null && [j[@"error"] length]) [a print:@"  The review failed: %@", j[@"error"]];
     }
@@ -479,7 +491,7 @@ static int Tidy(MMArgs *a) {
     if (a.json) { [a printJSON:@{@"dryRun": @(a.dryRun), @"experts": out}]; return status; }
     for (NSDictionary *x in out) {
         NSArray *acts = [x[@"entries"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"act == YES"]];
-        [a print:@"%@, %@: %lu to act on, %lu stay", x[@"name"], x[@"mode"], (unsigned long)acts.count,
+        [a print:@"%@, %@: %lu to act on, %lu stay", PlainName(x[@"expert"], x[@"name"]), x[@"mode"], (unsigned long)acts.count,
                  (unsigned long)([x[@"entries"] count] - acts.count)];
         for (NSDictionary *j in x[@"entries"]) {
             NSString *word = [j[@"act"] boolValue] ? (j[@"verb"] != NSNull.null ? j[@"verb"] : @"act") : @"stays";
