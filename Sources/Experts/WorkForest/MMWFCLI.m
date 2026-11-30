@@ -331,7 +331,18 @@ static int Keep(MMArgs *a, NSString *arg) {
     if (!arg) return [a usageError];
     NSString *path = Absolute(arg, a);
     BOOL off = [a has:@"--off"];
-    NSInteger days = [a option:@"--days"] ? [a option:@"--days"].integerValue : 7;
+    NSInteger days = 7;
+    NSString *d = [a option:@"--days"];
+    if (d) {
+        // integerValue reads 'x' as 0 and takes '-3', a keep that has already ended.
+        NSScanner *sc = [NSScanner scannerWithString:d];
+        NSInteger n = 0;
+        if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1) {
+            [a error:@"--days takes a whole number from 1 up"];
+            return [a usageError];
+        }
+        days = n;
+    }
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"path": path, @"kept": @(!off), @"days": @(off ? 0 : days), @"dryRun": @YES}];
         else [a print:off ? @"would stop keeping %@" : @"would keep %@ for %ld days", path.stringByAbbreviatingWithTildeInPath, (long)days];
