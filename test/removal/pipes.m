@@ -192,6 +192,19 @@ static int PipeChild(NSString *which, NSString *dir) {
         Said([NSString stringWithFormat:@"%@ %@ %@", YN(ok), KindAt(in), e.localizedDescription ?: @"no error"]);
         (void)Done(r);
         chmod(locked.fileSystemRepresentation, 0700);
+        // A staged pipe whose staging folder cannot be listed: lstat finds it, so it is not called gone.
+        NSString *waits = [tree stringByAppendingPathComponent:@".env.staged"];
+        MakePipe(waits);
+        MMUndoRecord *wrapUp = Unfinished(@"pipes: staged in a folder that cannot be listed", tree, nil);
+        MMUndoRecord *part = StageMany(wrapUp, @"pipes: staged, its folder unlisted", @[waits], YES);
+        NSString *to = StagedTo(part), *folder = MMRecordString(part.payload, @"stagedIn");
+        chmod(folder.fileSystemRepresentation, 0300);
+        NSString *why = to ? MMRemovalStagedItemWhyNot(part, to) : @"not staged";
+        NSString *kind = KindAt(to);
+        chmod(folder.fileSystemRepresentation, 0700);
+        Said([NSString stringWithFormat:@"%@: %@", kind, Or(why)]);
+        (void)MMRemovalPutBack(@[part]);
+        [MMUndo.shared finish:wrapUp ok:NO freed:0 error:@"test"];
     } else if ([which isEqualToString:@"kept"]) {
         // Under the Trash choice it goes to the Trash by its name and comes back from there.
         MakePipe(pipe);
@@ -274,7 +287,11 @@ static void PipeCase(NSString *which, NSArray<NSArray<NSString *> *> *checks) {
     // The case stopped partway, so a pipe of its own may wait in the test home's Trash or in a staging folder. Only
     // this file makes a pipe or a socket there.
     DropPipesIn(MMTrashFolder());
-    for (NSString *rid in [fm contentsOfDirectoryAtPath:StagedRoot() error:nil]) DropPipesIn([StagedRoot() stringByAppendingPathComponent:rid]);
+    for (NSString *rid in [fm contentsOfDirectoryAtPath:StagedRoot() error:nil]) {
+        NSString *f = [StagedRoot() stringByAppendingPathComponent:rid];
+        chmod(f.fileSystemRepresentation, 0700);   // the "names" case may have stopped while it could not be listed
+        DropPipesIn(f);
+    }
 }
 
 static void Pipes(void) {
@@ -300,7 +317,8 @@ static void Pipes(void) {
         @[@"second name: a socket that has another name elsewhere is deleted by the name that was asked, and the other name stays", @"yes gone socket yes"],
         @[@"second name: as a part of a Wrap Up that socket is staged from the asked name and deleted, and the other name stays", @"gone socket yes socket gone"],
         @[@"second name: a plain file's real path is never its other name while that name is asked for, and only the asked name goes", @"0 yes gone KEEP=1"],
-        @[@"second name: a pipe in a folder that cannot be listed is left, and the reason is plain", @"no pipe MinMacs never deletes it: cannot verify where it lies"]]);
+        @[@"second name: a pipe in a folder that cannot be listed is left, and the reason is plain", @"no pipe MinMacs never deletes it: cannot verify where it lies"],
+        @[@"a staged pipe in a folder that cannot be listed is not called gone", @"pipe: cannot verify where it lies"]]);
     PipeCase(@"kept", @[
         @[@"pipe, Trash: under the Trash choice it goes to the Trash by its name", @"yes gone pipe yes"],
         @[@"pipe, Trash: a put-back brings the same pipe back from the Trash", @"nil pipe yes"],
