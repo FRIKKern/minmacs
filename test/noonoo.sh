@@ -35,6 +35,9 @@ check "noonoo: the validator refuses a never entry that is prose, not a path" 1 
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["id"]="dup-title"; r["title"]=json.load(open(sys.argv[2]))["title"]; r.pop("collapse",None); json.dump(r,open(sys.argv[3],"w"))' registry/clutter/dist-build.json registry/clutter/private-tmp.json "$nn/prose/dup-title.json"
 python3 test/noonoo/validate_clutter.py registry/clutter/private-tmp.json "$nn/prose/dup-title.json" >"$nn/dup-title.log" 2>&1
 check "noonoo: the validator refuses two rows with one title" 1 "$?"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["minAge"]=True; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/dist-build.json "$nn/prose/dist-build.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/dist-build.json" >"$nn/bool-number.log" 2>&1
+check "noonoo: the validator refuses true for minAge" "1 1" "$? $(grep -c 'row.minAge: expected number' "$nn/bool-number.log")"
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["family"]={"minMember":3}; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/dist-build.json "$nn/prose/dist-build.json"
 python3 test/noonoo/validate_clutter.py "$nn/prose/dist-build.json" >"$nn/family-typo.log" 2>&1
 check "noonoo: the validator refuses a family key it does not know, such as minMember" "1 1" "$? $(grep -c '^FAIL' "$nn/family-typo.log")"
