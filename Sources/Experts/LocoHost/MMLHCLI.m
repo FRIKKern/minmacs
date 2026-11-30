@@ -42,11 +42,14 @@ static NSArray<NSString *> *Words(MMArgs *a) {
 }
 @end
 
+/// The flags that take the word after them as their value.
+static NSSet<NSString *> *Valued(void) { return [NSSet setWithArray:@[@"--port", @"--mode", @"--model", @"--timeout", @"--hours"]]; }
+
 static MMLHArgs *Parse(MMArgs *raw) {
     MMLHArgs *a = [MMLHArgs new];
     a.words = Words(raw);
     NSMutableArray *pos = [NSMutableArray new];
-    NSSet *valued = [NSSet setWithArray:@[@"--port", @"--mode", @"--model", @"--timeout", @"--hours"]];
+    NSSet *valued = Valued();
     for (NSUInteger i = 0; i < a.words.count; i++) {
         NSString *w = a.words[i];
         if ([valued containsObject:w]) { i++; continue; }
@@ -904,7 +907,16 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
                 NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
                 id before = td[kArgsKey];
                 td[kArgsKey] = args;
-                int status = body(Parse(args));
+                // A valued flag given last, such as "ready 3000 --timeout", would leave the verb on its default.
+                // It is a usage error, as PortOptOK makes a --port with no value; --port keeps its own port rule.
+                MMLHArgs *a = Parse(args);
+                NSString *last = a.words.lastObject;
+                int status;
+                if (last && ![last isEqualToString:@"--port"] && [Valued() containsObject:last]) {
+                    NSRange colon = [usage rangeOfString:@": "];
+                    Err([last stringByAppendingString:@" takes a value"]);
+                    status = Usage(colon.location == NSNotFound ? usage : [usage substringToIndex:colon.location]);
+                } else status = body(a);
                 if (before) td[kArgsKey] = before; else [td removeObjectForKey:kArgsKey];
                 return status;
             } }]];

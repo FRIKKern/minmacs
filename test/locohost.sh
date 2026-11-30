@@ -100,6 +100,7 @@ done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                    check "ready --http waits for the server" 0 "$?"
+perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"
 "$LH" who "$P" | grep -q "Python http.server";                       check "who names the framework" 0 "$?"
 r=$("$LH" list --json | json "[h['kind'] for h in j['hosts'] if $P in h['ports']][0]")
                                                                      check "list --json lists it as a dev server" dev "$r"
@@ -222,6 +223,7 @@ r=$("$LH" stopped --json | json "j[0]['by']");                       check "stop
 RV_TEST_GO=":$P" "$LH" review --mode eager --port "$P" >/dev/null 2>&1
 "$LH" keep "$P" four --dry-run >/dev/null 2>&1;                       check "keep refuses hours that are not a number" 2 "$?"
 "$LH" keep "$P" --hours x --dry-run >/dev/null 2>&1;                 check "keep refuses --hours that is not a number" 2 "$?"
+"$LH" keep "$P" --dry-run --hours >/dev/null 2>&1;                   check "keep with --hours last and no value exits 2" 2 "$?"
 r=$("$LH" keep "$P" 1 --dry-run | cut -c1-5);                         check "keep --dry-run says what it would do" would "$r"
 r=$(lh_plan eager --dry-run);                                        check "and keeps nothing" True "$r"
 "$LH" keep "$P" 1 >/dev/null
