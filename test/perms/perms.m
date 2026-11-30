@@ -201,6 +201,8 @@ static void Drag(void) {
 #pragma mark controller
 
 static void Controller(void) {
+    // Motion is pinned on: a runner may read the system's Reduce Motion as on, and then no ghost is wanted at all.
+    MMPermsForceReduceMotion(0);
     FakeProbe *probe = [FakeProbe new];
     probe.disk = 0; probe.notes = N(MMNoteAuthNotDetermined, 0, 0, 0);
     MMUsePermProbe(probe);
@@ -236,7 +238,7 @@ static void Controller(void) {
     MMPermsForceReduceMotion(1);
     [c dockTo:YES frame:cg];
     T(@"Reduce Motion: no ghost, the still arrow instead", @"no yes", [NSString stringWithFormat:@"%@ %@", YN(c.ghostWanted), YN(c.view.showsStillHint)]);
-    MMPermsForceReduceMotion(-1);
+    MMPermsForceReduceMotion(0);
     // Full Disk Access turns on: the read that sees it flips the row, its press turns green, and the ghost goes.
     probe.disk = 1;
     __block NSArray *flips = nil;
@@ -288,6 +290,7 @@ static void Controller(void) {
     Spin(4.4);
     T(@"all granted: the panel closes itself and stops its timer", @"no no", [NSString stringWithFormat:@"%@ %@", YN(c.isOpen), YN(c.ticking)]);
     MMUsePermProbe(nil);
+    MMPermsForceReduceMotion(-1);
 }
 
 #pragma mark motion
