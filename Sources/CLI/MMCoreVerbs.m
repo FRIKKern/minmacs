@@ -637,7 +637,7 @@ static int Mode(MMArgs *a) {
     BOOL would = name && a.dryRun;
     NSString *now = would ? name.lowercaseString : MMModeName(MMModeFor(expert));
     if (a.json) [a printJSON:@{@"expert": expert, @"mode": now, @"dryRun": @(a.dryRun)}];
-    else if (would) [a print:@"%@ would be set to %@. Dry run. Nothing was changed.", expert, now];
+    else if (would) [a print:@"%@ would be set to %@. Dry run. Nothing was changed.", PlainName(expert, nil), now];
     else [a print:@"%@", now];
     return 0;
 }
