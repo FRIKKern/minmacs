@@ -1061,11 +1061,12 @@ static NSDictionary *ItemJSON(MMFinding *f) {
                                        run:^int(MMArgs *a) { return [me clutter:a]; }];
     // Issue #85. With no app it walks the roots for the checkouts and takes the git facts the cache holds, as the menu does.
     clutter.reads = MMVerbReadsCachedGit;
-    return @[
-        clutter,
-        [MMVerbSpec verb:@"clean" usage:@"clean <id|path|row> ... [--command] | --finished | --leftovers | --undo [rid] [--json] [--dry-run]   removes clutter to the Trash with undo, or with --command runs the row's own cleanup, which cannot be undone" mutates:YES
-                     run:^int(MMArgs *a) { return [me cleanVerb:a]; }],
-    ];
+    // clean checks its usage first and asks for the app itself before each change, so a bare clean is a usage
+    // error with no app too. Every run without --dry-run runs in the app.
+    MMVerbSpec *clean = [MMVerbSpec verb:@"clean" usage:@"clean <id|path|row> ... [--command] | --finished | --leftovers | --undo [rid] [--json] [--dry-run]   removes clutter to the Trash with undo, or with --command runs the row's own cleanup, which cannot be undone" mutates:NO
+                                     run:^int(MMArgs *a) { return [me cleanVerb:a]; }];
+    clean.mutatingForms = @[@"!--dry-run"];
+    return @[clutter, clean];
 }
 
 @end
