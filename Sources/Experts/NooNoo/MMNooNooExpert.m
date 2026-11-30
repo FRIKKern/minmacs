@@ -860,12 +860,12 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         [c forgetScanTimes];
         if (a.inApp && MMGraph.shared.latest) {
             dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scanDue]; });
-            [a print:@"Noo-Noo started a scan of every row"];
+            [a print:@"Scan of every row started"];
             return MMExitOK;
         }
         [c scanDue];
         if (a.json) [a printJSON:@{@"items": @(c.items.count)}];
-        else [a print:@"Noo-Noo scanned every row and found %@", MMPlural((NSInteger)c.items.count, @"item")];
+        else [a print:@"Scanned every row and found %@", MMPlural((NSInteger)c.items.count, @"item")];
         return MMExitOK;
     }
     MMSnapshot *s = [self snapshotFor:a];
@@ -899,7 +899,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             [a print:@"  %-28@ %@%@ a day over %@, now %@", MMCut(x[@"title"], 28), rate < 0 ? @"-" : @"+", MMBytes((uint64_t)fabs(rate)),
                      MMPlural([t[@"windowDays"] integerValue], @"day"), MMBytes((uint64_t)[t[@"lastBytes"] doubleValue])];
         }
-        if (!out.count) [a print:@"Noo-Noo has fewer than two days of sizes for every row"];
+        if (!out.count) [a print:@"Fewer than two days of sizes for every row"];
         if (vt.ok) {
             [a print:@"  %-28@ %@%@ a day over %@, now %@ used", @"The whole disk", vt.bytesPerDay < 0 ? @"-" : @"+", MMBytes((uint64_t)fabs(vt.bytesPerDay)),
                      MMPlural(vt.windowDays, @"day"), MMBytes((uint64_t)vt.lastBytes)];
@@ -933,7 +933,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     MMMenuSpec *m = MMNNMenuFor(v, nil);
-    [a print:@"Noo-Noo: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
+    [a print:@"Disk: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
     if (m.summary.length) [a print:@"%@", m.summary];
     for (MMSectionSpec *sec in m.sections) {
         [a print:@"%@", sec.title];
