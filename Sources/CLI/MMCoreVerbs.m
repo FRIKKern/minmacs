@@ -116,6 +116,11 @@ static NSArray<id<MMExpert>> *ExpertsFrom(NSString *word) {
     return nil;
 }
 
+// The ids a word may name, for the error a word that names none gets.
+static NSString *ExpertIDs(void) {
+    return [[MMExperts() valueForKey:@"expertID"] componentsJoinedByString:@", "];
+}
+
 #pragma mark - The verbs
 
 static int Version(MMArgs *a) {
@@ -385,7 +390,7 @@ static int Work(MMArgs *a) {
 
 static int Review(MMArgs *a) {
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@", [a word:0]]; return [a usageError]; }
+    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     // The model every review asks, the pref review.model. A pref, as mode and removal are, so it needs no app.
     if ([a has:@"--model"]) {
         NSString *model = [a option:@"--model"].lowercaseString;
@@ -434,7 +439,7 @@ static int Review(MMArgs *a) {
 
 static int Tidy(MMArgs *a) {
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@", [a word:0]]; return [a usageError]; }
+    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     NSInteger forced = [a option:@"--mode"] ? MMModeFrom([a option:@"--mode"]) : -2;
     if (forced == -1) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     MMSnapshot *s = a.snapshot;
