@@ -344,7 +344,7 @@ static NSString *PrefKey(NSString *what) {
     dispatch_sync(PowerQueue(), ^{
         MMINSetting *a = [MMINSetting new];
         a.key = key; a.value = value; a.old = MMPref(key);
-        a.finding = Subject(@"setting", what, [NSString stringWithFormat:@"Insomnia %@", what], @{@"key": key});
+        a.finding = Subject(@"setting", what, [NSString stringWithFormat:@"Keep Awake %@", what], @{@"key": key});
         NSString *err = nil;
         MMUndoRecord *r = MMRunAction(a, self->_policy, nil, by, [NSString stringWithFormat:@"%@ set to %@", what, value], &err);
         if (!r || r.state != MMUndoDone) problem = err ?: r.error ?: @"it did not change";

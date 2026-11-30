@@ -160,7 +160,7 @@ static NSString *Summary(MMINState *st) {
         [s addObject:@"A script asked MinMacs to keep the Mac awake until its process exits."];
     } else if (st.prefs.agents) {
         [s addObject:st.watched ? @"No agent works now, so the Mac sleeps as usual." : @"No agent runs now, so the Mac sleeps as usual."];
-        [s addObject:@"Insomnia keeps it awake while an agent works."];
+        [s addObject:@"MinMacs keeps it awake while an agent works."];
     } else {
         [s addObject:@"Awake While Agents Work is off, so the Mac sleeps as usual."];
     }
