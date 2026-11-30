@@ -598,9 +598,10 @@ static int Restore(MMArgs *a) {
 
 static int Mode(MMArgs *a) {
     NSString *w = [a word:0].lowercaseString;
-    NSString *expert = MMLegacyNames()[w] ?: ([w isEqualToString:@"minmacs"] ? w : nil);
-    for (id<MMExpert> e in MMExperts()) if ([e.expertID isEqualToString:w]) expert = w;
-    if (!expert) return [a usageError];
+    if (!w.length) return [a usageError];
+    // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
+    NSString *expert = ExpertsFrom(w).firstObject.expertID ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"minmacs"] ? w : nil);
+    if (!expert) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     NSString *name = [a word:1];
     if (name) {
         NSInteger m = MMModeFrom(name.lowercaseString);
