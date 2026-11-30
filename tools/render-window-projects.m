@@ -103,7 +103,7 @@ static void WindowProjectsChecks(void) {
         NSString *label = [spoken[d] accessibilityLabel];
         if (![label hasPrefix:[NSString stringWithFormat:@"Worktrees, %@, %@", r.project, r.nameInProject]]) inOrder = NO;
     }
-    Check(inOrder && [[spoken.firstObject accessibilityLabel] hasPrefix:@"Worktrees, minmacs, dogfood, changed"],
+    Check(inOrder && [[spoken.firstObject accessibilityLabel] hasPrefix:@"Worktrees, minmacs, dogfood, 2 files changed"] && [[spoken.firstObject accessibilityLabel] containsString:@", changed, "],
           @"window projects: VoiceOver reads the rows in the order they are drawn, each with its project", [spoken.firstObject accessibilityLabel] ?: @"none");
 
     // VoiceOver reads each project's sub-header, "barkbot, 4 worktrees", right before that project's first row, and each

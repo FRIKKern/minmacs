@@ -75,6 +75,6 @@ static void WindowSelfChecks(void) {
     NSString *said = nil;
     for (MMWindowListView *l in WindowLists(v)) for (NSAccessibilityElement *el in l.accessibilityChildren)
         if ([el.accessibilityLabel containsString:@"MinMacs"]) said = el.accessibilityLabel;
-    Check([said hasPrefix:@"Apps and helpers, MinMacs, over budget, 38 MB"] && [said containsString:@"CPU 1.4 percent"],
+    Check([said hasPrefix:@"Apps and helpers, MinMacs, "] && [said containsString:@", over budget, 38 MB"] && [said containsString:@"CPU 1.4 percent"],
           @"window self: VoiceOver reads MinMacs as it reads any row", said ?: @"not read");
 }
