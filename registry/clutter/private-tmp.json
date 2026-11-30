@@ -1,6 +1,6 @@
 {
   "id": "private-tmp",
-  "title": "Temp folder families",
+  "title": "Temp folders in /tmp",
   "group": "system",
   "class": "leak",
   "paths": [
@@ -15,6 +15,13 @@
     ]
   },
   "ownerNote": "family prefix",
+  "collapse": {
+    "title": "Temp folders in /tmp left by tools",
+    "one": "group",
+    "many": "groups",
+    "innerOne": "folder",
+    "innerMany": "folders"
+  },
   "every": 3600,
   "rebuild": "none",
   "measured_gib": 3.61,
