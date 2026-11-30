@@ -250,7 +250,7 @@ static int Plan(MMArgs *a, BOOL act) {
                        @"reviewAt": r.at ?: NSNull.null, @"dryRun": @(dry)}];
         return status;
     }
-    if (!act) { [a print:@"%@", r.summary.length ? r.summary : @"No summary yet. Run a review first."]; [a print:@""]; }
+    if (!act) { [a print:@"%@", r.summary.length ? r.summary : [NSString stringWithFormat:@"No summary yet. Run %@ review.", [a.program isEqualToString:@"workforest"] ? @"workforest" : @"minmacs trees"]]; [a print:@""]; }
     [a print:@"%@ mode%@:", MMWFModeLabel(MMModeName(mode)), act && dry ? @", dry run" : @""];
     for (MMPlanEntry *p in plan) {
         MMWFTree *t = MMWFTreeOf(p.finding);
@@ -447,7 +447,7 @@ static int CleanUp(MMArgs *a) {
         }
     } else {
         if (!merged && !r) {
-            [a print:@"No review yet. Run a review first."];
+            [a print:@"No review yet. Run %@ review.", [a.program isEqualToString:@"workforest"] ? @"workforest" : @"minmacs trees"];
             NSUInteger n = MergedAndFree(Scope(a, s), s.facts).count;
             if (n) [a print:@"%@ merged and %@ every keep. clean-up --merged removes %@ with no review.", MMPlural(n, @"worktree"),
                             n == 1 ? @"passes" : @"pass", n == 1 ? @"it" : @"them"];
