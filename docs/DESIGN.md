@@ -63,7 +63,7 @@ A press applies at once. There is no Save.
 What the Settings window of before held, and where it is with the menu window:
 
 - **Keep Mac Awake, Awake While Agents Work and Keep Awake With Lid Closed** are three of the switches of Keep this Mac awake: Keep awake now, While agents work and Keep working with the lid closed. Server Mode is the fourth.
-- **The model reviews ask** has no place in the window. `minmacs review --model auto|haiku|sonnet|opus|luna` sets it.
+- **The model reviews ask** has no place in the window. `minmacs review --model auto|opus|sol|sonnet|haiku` sets it.
 - **Showing and hiding an icon, and One Icon,** mean nothing with one icon and one window, and are not there. The one icon is shown at every start, whatever was hidden before, since nothing in the window could bring it back.
 - **An expert's own pane,** such as the keep-awake timings, is not in the window. Those prefs keep their values, and the Settings window of before still edits them when `core.window` is off.
 
