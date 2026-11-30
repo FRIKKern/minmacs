@@ -81,6 +81,8 @@ perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready abc >/dev/null 2>&1;     check "
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready 70000 >/dev/null 2>&1;   check "ready refuses a port past 65535" 2 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" free abc 2>&1 >/dev/null | grep -q 'usage: locohost free';   check "free abc is a usage error" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" free abc >/dev/null 2>&1;     check "free abc exits 2" 2 "$?"
+perl -e 'alarm shift; exec @ARGV' 5 "$LH" explain >"$lh/explain.out" 2>&1; rc=$?
+grep -q 'usage: locohost explain <port> \[--json\]' "$lh/explain.out"; check "locohost explain with no port prints usage: locohost explain" "2 0" "$rc $?"
 for v in "who abc" "open abc --dry-run" "restart abc"; do
     perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/notnum.out" 2>&1; rc=$?
     grep -q 'port is a number from 1 to 65535' "$lh/notnum.out";      check "$v is a usage error, exit 2" "2 0" "$rc $?"

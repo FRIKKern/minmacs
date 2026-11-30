@@ -442,7 +442,7 @@ static NSDictionary *PlaceJSON(MMPlace *p) {
 }
 
 static int Where(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"where <port> [--go] [--json]");
+    if (!a.arg1) return Usage(@"locohost where <port> [--go] [--json]");
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) return NoHost(a.arg1);
@@ -466,7 +466,7 @@ static NSString *ReviewCommand(void) {
 }
 
 static int Explain(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"hosts <port> [--json]");
+    if (!a.arg1) return Usage(@"locohost explain <port> [--json]");
     MMSnapshot *s = Snap(YES);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) return NoHost(a.arg1);
@@ -564,7 +564,7 @@ static MMReview *RunReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *sco
 }
 
 static int Review(MMLHArgs *a) {
-    if (ModeOpt(a) < 0) return Usage(@"review [--mode idle|proactive|eager] [--model name] [--port p] [--json]");
+    if (ModeOpt(a) < 0) return Usage(@"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--json]");
     MMSnapshot *s = Snap(YES);
     NSArray<MMFinding *> *scope = Scoped(Findings(s), a);
     if (a.dry) {
