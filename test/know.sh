@@ -41,6 +41,13 @@ sed 's/"floor_percent": 0/"floor_percent": true/' test/know/rows/cpu/fake-cpu.js
 bout=$(python3 tools/validate_row.py "$K/badrows/bool/fake-cpu.json" 2>&1); brc=$?
 check "the validator fails a row with true for a number" "1 1" \
   "$brc $(printf '%s\n' "$bout" | grep -c 'floor_percent: expected number')"
+# A typo in a working signal must fail, or the registry quietly falls back to its defaults.
+mkdir -p "$K/badrows/typo"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_second']=5; json.dump(r, open(sys.argv[2],'w'))" \
+  "$R/fake-agent.json" "$K/badrows/typo/fake-agent.json"
+tout=$(python3 tools/validate_row.py "$K/badrows/typo/fake-agent.json" 2>&1); trc=$?
+check "the validator fails a working signal with an unknown key" "1 1" \
+  "$trc $(printf '%s\n' "$tout" | grep -c 'unknown key within_second')"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
