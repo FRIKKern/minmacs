@@ -56,6 +56,7 @@ check "noonoo: after the clean its 4 left are too few to be a family" absent "$(
 
 nff verb clean --undo "$(nf_undo 'j[0]["rid"]')" >"$nf/undo.txt" 2>&1
 check "noonoo: undo of the family goes through" 0 "$?"
+check "noonoo: undo says Put back" yes "$(head -n 1 "$nf/undo.txt" | grep -q '^Put back ' && echo yes || echo no)"
 check "noonoo: undo brings every member back to its old name" "2004 restored" \
   "$(nf_count "$nf_T" 'ccbuild-*') $(nf_undo 'j[0]["state"]')"
 check "noonoo: the members are the very folders that left" yes \
@@ -64,7 +65,9 @@ check "noonoo: the folder in the Trash is left empty, and nothing was deleted" "
   "$(nf_count "$nf/Trash" '*') $(find "$nf/Trash" -mindepth 2 | wc -l | tr -d ' ')"
 check "noonoo: and MinMacs's list no longer names it" 0 \
   "$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['items']))" "$nf/core/trashed/$(nf_undo 'j[0]["rid"]').json" 2>/dev/null)"
-check "noonoo: a second undo is refused" 1 "$(nff verb clean --undo "$(nf_undo 'j[0]["rid"]')" >/dev/null 2>&1; echo $?)"
+check "noonoo: a second undo is refused" 1 "$(nff verb clean --undo "$(nf_undo 'j[0]["rid"]')" >/dev/null 2>"$nf/undo2.txt"; echo $?)"
+check "noonoo: a refused undo names no old app" yes \
+  "$(grep -q 'noonoo:\|Noo-Noo' "$nf/undo2.txt" && echo no || echo yes)"
 kill "$nf_holder" 2>/dev/null; wait "$nf_holder" 2>/dev/null
 procs=$(printf '%s' "$procs" | sed "s/ $nf_holder//")
 
