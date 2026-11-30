@@ -1,6 +1,5 @@
 // The middle of the window: a strip with memory in use and disk free over the last hour or the last 7 days, small,
-// MMWindowStrip.m, the log under it and Ask MinMacs at its foot, MMWindowAsk.m, whose answer stands in the log's
-// place. Or the story of the row the pointer rests on, over all of it but the field.
+// MMWindowStrip.m, the log under it and Ask MinMacs at its foot, MMWindowAsk.m, whose answer stands in the log's place. Or the story of the row the pointer rests on, over all of it but the field.
 #import "UI/Window/MMWindowParts.h"
 #import "UI/MMFormat.h"
 
@@ -13,7 +12,6 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
     NSMutableArray<MMWindowButton *> *_presses;       // the story's Go to and its links, placePresses
     NSTrackingArea *_tracking;                       // the pointer coming onto the middle and leaving it
 }
-
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _logView = [[MMWindowLogView alloc] initWithFrame:[self logFrame]];
@@ -26,11 +24,9 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
     }
     return self;
 }
-
 - (CGFloat)stripHeight { return kStrip; }
 - (NSRect)logFrame { return NSMakeRect(0, kStrip + 1, self.bounds.size.width, MAX(self.bounds.size.height - kStrip - 1 - MMWindowAskBand, 0)); }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; _logView.frame = [self logFrame]; [self placeAsk]; [self placePull]; [self placePresses]; [self placeStripPresses]; }
-
 - (void)setModel:(MMWindowModel *)model {
     _model = model; _logView.log = model.log; [self showAnswer];
     // Ask uses Claude, on unless the model's switch says off: the field's help promises Claude only while it is on.
@@ -56,12 +52,10 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
     _storyKey = [key copy];
     if (self.onStory) self.onStory(key);
 }
-
 /// The press opens the pull request's page in the default browser. Only a web address the model holds.
 - (void)pressPull:(id)sender {
     NSURL *url = self.row.pull.opens ? [NSURL URLWithString:self.row.pull.url] : nil; if ([url.scheme isEqualToString:@"https"]) [NSWorkspace.sharedWorkspace openURL:url];
 }
-
 /// A press on the middle keeps the active row: its story is what the person reads there. Only the log's own presses
 /// take a press here. The pointer on the middle keeps the story that shows: the window hears when it comes and goes.
 - (void)mouseDown:(NSEvent *)e {}
@@ -73,7 +67,6 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
 - (void)mouseExited:(NSEvent *)e { [self pointStripAt:NSMakePoint(-1, -1)]; if (self.onPointer) self.onPointer(NO); }
 /// The pointer over the strip shows the reading under it: a redraw of the strip, nothing read.
 - (void)mouseMoved:(NSEvent *)e { [self pointStripAt:[self convertPoint:e.locationInWindow fromView:nil]]; }
-
 - (void)drawRect:(NSRect)dirty {
     MMWindowCrisp();
     if (self.row) { [self drawStory:self.row]; return; }
@@ -81,7 +74,6 @@ static const CGFloat kPullButton = 24;               // the Open pull request pr
     [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.3 : 0.07] setFill];
     NSRectFillUsingOperation(NSMakeRect(14, kStrip, self.bounds.size.width - 28, 1), NSCompositingOperationSourceOver);
 }
-
 /// How long ago the minute at this index was, as an end of a line says it. The newest minute is "now".
 NSString *MMWindowAgo(NSInteger index, NSInteger count) {
     NSInteger minutes = count - 1 - index;
@@ -89,9 +81,7 @@ NSString *MMWindowAgo(NSInteger index, NSInteger count) {
     if (minutes >= 59) return @"an hour ago";
     return [NSString stringWithFormat:@"%ld min ago", (long)minutes];
 }
-
 #pragma mark A row's story
-
 static NSString *GroupKey(MMWindowKind kind) {
     switch (kind) {
         case MMWindowServer: return @"servers";
@@ -103,13 +93,11 @@ static NSString *GroupKey(MMWindowKind kind) {
     }
     return @"";
 }
-
 - (MMWindowGroup *)groupOf:(MMWindowRow *)row {
     for (NSArray<MMWindowGroup *> *side in @[self.model.memoryGroups ?: @[], self.model.diskGroups ?: @[]])
         for (MMWindowGroup *g in side) if ([g.rows containsObject:row]) return g;
     return nil;
 }
-
 /// Under the name: the group it is listed in, and its quiet word.
 - (NSString *)subOf:(MMWindowRow *)row {
     NSString *sub = [self groupOf:row].title ?: @"";
@@ -117,7 +105,6 @@ static NSString *GroupKey(MMWindowKind kind) {
     if (state.length) sub = sub.length ? [NSString stringWithFormat:@"%@ · %@", sub, state] : state;
     return sub;
 }
-
 /// How much lower than one line each the name and the line under it reach, so everything under them moves down.
 - (CGFloat)headMore:(MMWindowRow *)row {
     CGFloat w = self.bounds.size.width - 28, nameRoom = w - 46 - 72;
@@ -125,13 +112,11 @@ static NSString *GroupKey(MMWindowKind kind) {
     CGFloat nameHeight = MMWindowLineHeight(15) * nameLines, subHeight = MMWindowBlockHeight([self subOf:row], 11.5, 11.5, NSFontWeightRegular, nameRoom);
     return nameHeight + subHeight - MMWindowLineHeight(15) - MMWindowLineHeight(11.5);
 }
-
 static NSParagraphStyle *Wrapping(void) {
     NSMutableParagraphStyle *wrap = [NSMutableParagraphStyle new];
     wrap.lineBreakMode = NSLineBreakByWordWrapping;
     return wrap;
 }
-
 /// The one line: the lead in bold and the sentence after it, in the color of what it says, and how high it stands.
 static NSAttributedString *FateLine(MMWindowFate *fate, NSColor *ink, CGFloat width, CGFloat *height) {
     NSMutableAttributedString *line = [NSMutableAttributedString new];
@@ -141,17 +126,14 @@ static NSAttributedString *FateLine(MMWindowFate *fate, NSColor *ink, CGFloat wi
     if (height) *height = MAX(ceil([line boundingRectWithSize:NSMakeSize(width, 200) options:NSStringDrawingUsesLineFragmentOrigin].size.height), 15);
     return line;
 }
-
 /// Where the part under the numbers starts: the fate line, then a worktree's pull request.
 - (CGFloat)afterNumbers:(MMWindowRow *)row { return 72 + [self headMore:row] + 66; }
-
 /// Where a worktree's pull request starts: under the fate line, or in its place when there is none.
 - (CGFloat)pullTop:(MMWindowRow *)row {
     CGFloat y = [self afterNumbers:row], h = 0, w = self.bounds.size.width - 28;
     if (row.fate) { FateLine(row.fate, NSColor.whiteColor, w - 19, &h); y += h + 9; }
     return y;
 }
-
 /// The pull request's part of the story, DESIGN rule 2: its line, its title and, when it has a page, the press under
 /// them. Drawn when draw is YES; either way it says how high it is and where the press goes.
 static CGFloat PullBlock(MMWindowPull *pull, CGFloat x, CGFloat y, CGFloat w, BOOL draw, NSRect *press) {
@@ -183,7 +165,6 @@ static CGFloat PullBlock(MMWindowPull *pull, CGFloat x, CGFloat y, CGFloat w, BO
     } else if (press) *press = NSZeroRect;
     return at - y;
 }
-
 /// The press stands under the pull request's title, where drawStory draws the part, and only while it shows whole.
 - (void)placePull {
     MMWindowRow *row = self.row;
@@ -200,15 +181,11 @@ static CGFloat PullBlock(MMWindowPull *pull, CGFloat x, CGFloat y, CGFloat w, BO
     _pullButton.toolTip = shows ? row.pull.url : nil;
     _pullButton.accessibilityLabel = shows ? [NSString stringWithFormat:@"%@, #%ld", MMWindowOpenPull, (long)row.pull.number] : MMWindowOpenPull;
 }
-
 static const CGFloat kGoPad = 8, kGoHigh = 18, kGoGap = 8;
-
 /// The width of the Go to press beside where an agent runs.
 static CGFloat GoWidth(void) { return ceil(MMWindowWidth(MMWindowText(@"Go to", 10.5, NSFontWeightSemibold, NSColor.whiteColor))) + 2 * kGoPad; }
-
 /// The fact beside which the Go to press stands: where the agent runs.
 static BOOL HoldsGo(MMWindowRow *row, MMWindowFact *f) { return row.goTo.length && [f.label isEqualToString:@"Runs in"]; }
-
 /// Where the story's facts start: under its one line and a worktree's pull request, the same sums drawStory: makes.
 - (CGFloat)factsTop:(MMWindowRow *)row {
     CGFloat y = [self pullTop:row], w = self.bounds.size.width - 28;
@@ -218,14 +195,12 @@ static BOOL HoldsGo(MMWindowRow *row, MMWindowFact *f) { return row.goTo.length 
     }
     return y;
 }
-
 /// The label column of the facts, and one fact's value with the room it has and its height.
 static CGFloat FactColumn(NSArray<MMWindowFact *> *facts) {
     CGFloat column = 0;
     for (MMWindowFact *f in facts) column = MAX(column, MMWindowWidth(MMWindowText(f.label, 12, NSFontWeightRegular, NSColor.whiteColor)));
     return MIN(MAX(column + 16, 100), 150);
 }
-
 - (NSAttributedString *)value:(MMWindowFact *)f {
     NSMutableParagraphStyle *wrap = [NSMutableParagraphStyle new];
     wrap.lineBreakMode = NSLineBreakByWordWrapping;
@@ -238,9 +213,7 @@ static CGFloat FactColumn(NSArray<MMWindowFact *> *facts) {
     if (to && MMWindowContrast()) look[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
     return [[NSAttributedString alloc] initWithString:f.value ?: @"" attributes:look];
 }
-
 static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat column) { return w - column - (HoldsGo(row, f) ? GoWidth() + kGoGap : 0); }
-
 /// What the story's small ring shows, in the dock's words for a pointed row: "1.2 GB of 42.4 GB memory in use", or
 /// the disk's. Nil when the row holds no size to share, and then the ring says nothing more than the numbers do.
 static NSString *RingWords(MMWindowModel *model, MMWindowRow *row) {
@@ -250,10 +223,8 @@ static NSString *RingWords(MMWindowModel *model, MMWindowRow *row) {
     uint64_t used = disk ? (ring.diskTotal > ring.diskFree ? ring.diskTotal - ring.diskFree : 0) : ring.memoryUsed;
     return [NSString stringWithFormat:@"%@ of %@ %@ in use", MMWindowBytes(row.bytes, disk), MMWindowBytes(used, disk), disk ? @"disk" : @"memory"];
 }
-
 /// Where drawStory draws the small ring: 62 points across at the head's right.
 static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 62, 62); }
-
 /// The presses of a story: Go to beside where an agent runs, and each fact that names another row. Real buttons, so
 /// Tab, Space and VoiceOver reach them. Placed with the same sums the story is drawn with, for the facts that show.
 - (void)placePresses {
@@ -303,11 +274,9 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
     if (ringWords) [self addToolTipRect:RingRect(x, w) owner:ringWords userData:NULL];
     if (self.window) [self.window recalculateKeyViewLoop];
 }
-
 - (NSArray<MMWindowButton *> *)storyPresses { return [_presses copy] ?: @[]; }
 - (void)pressGo:(MMWindowButton *)b { if (b.identifier.length && self.onGoTo) self.onGoTo(b.identifier); }
 - (void)pressLink:(MMWindowButton *)b { if (b.identifier.length && self.onLink) self.onLink(b.identifier); }
-
 /// A row's story, 195-a's: its icon, name and group with the Mac's ring small beside them; its number large, CPU and
 /// its own hour; the one line on whether it stays, goes or asks; a worktree's pull request; its facts; and, for a row that
 /// stands for several, its biggest members.
@@ -316,7 +285,6 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
     CGFloat x = 14, w = self.bounds.size.width - 28, bottom = [self storyBottom];
     BOOL disk = row.kind == MMWindowWorktree || row.kind == MMWindowCache;
     NSColor *backing = [NSColor colorWithSRGBRed:0.12 green:0.115 blue:0.16 alpha:1];
-
     // The whole name, on as many lines as it needs. Everything under it moves down by those lines.
     NSString *name = row.shownName;
     CGFloat nameLeft = x + 46, nameRoom = w - 46 - 72;
@@ -329,11 +297,9 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
     MMWindowDrawBlock(sub, 11.5, 11.5, NSFontWeightRegular, t2, nameLeft, 17 + nameHeight + 0.5, nameRoom, -1, -1, 0);
     // The Mac's ring, small, with this row's arc lit: its share at a glance.
     MMWindowDrawRing(self.model, NSMakePoint(x + w - 31, 37), YES, row, NO);
-
     // The numbers: memory or disk, CPU when known, and the row's own hour to the right.
     CGFloat top = 72 + more, at = x;
-    // Tabs that hold no bytes of their own show their count where the size would stand.
-    // A size not measured yet is said in words, smaller and quieter than a number.
+    // Tabs that hold no bytes of their own show their count where the size would stand. A size not measured yet is said in words, smaller and quieter than a number.
     NSAttributedString *big = row.sizeWord ? MMWindowText(MMWindowNotMeasured, 15, NSFontWeightRegular, t2)
                             : row.showsSize ? MMWindowNumber(row.bytes, disk, 24, NSFontWeightMedium, text, 12)
                                             : MMWindowText(@(row.tabs).stringValue, 24, NSFontWeightMedium, text);
@@ -356,7 +322,6 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
         if (MMWindowLines(began, 10, NSFontWeightRegular, x + w - at).count == 1) MMWindowDrawBlock(began, 10.5, 10, NSFontWeightRegular, t3, at, top + 44, x + w - at, -1, -1, 14);
     }
     CGFloat y = top + 66;
-
     // The one line: a mark, the lead in bold and the sentence after it, in the color of what it says.
     MMWindowFate *fate = row.fate;
     if (fate) {
@@ -373,14 +338,11 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
         MMWindowDrawIn(line, NSMakeRect(x + 19, y, w - 19, h));
         y += h + 9;
     }
-
-    // A worktree's pull request, as the person's gh told it: its line, its title and the press, under a hairline.
-    // While gh is asked it says so on one line, and the answer takes its place.
+    // A worktree's pull request, as the person's gh told it: its line, its title and the press, under a hairline. While gh is asked it says so on one line, and the answer takes its place.
     if (row.pull) {
         CGFloat need = PullBlock(row.pull, x, y, w, NO, NULL);
         if (y + need <= bottom) { y += PullBlock(row.pull, x, y, w, YES, NULL) + 12; }
     }
-
     // The facts, labels in one column. A long value wraps and is never cut. Where an agent runs has its Go to press
     // at the right, and a fact that names another row is a press to it: placePresses lays both with these sums.
     NSArray<MMWindowFact *> *facts = row.storyFacts;
@@ -395,14 +357,11 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
         MMWindowDrawIn(value, NSMakeRect(x + column, y, room, h));
         y += h + 6;
     }
-
     // A row that stands for several lists its biggest members under a hairline, DESIGN rule 16: what it holds is what
-    // the person wants to see. A row's place among the others of its group is not told: it said nothing worth reading.
-    // A category of the rest of the memory lists its processes, MMWindowMiddleRest.m.
+    // the person wants to see. A row's place among the others of its group is not told: it said nothing worth reading. A category of the rest of the memory lists its processes, MMWindowMiddleRest.m.
     if (row.kind == MMWindowSystem && row.members.count) [self drawRest:row from:y];
     else if (row.members.count) [self drawMembers:row from:y in:NSMakeRect(x, 0, w, bottom) disk:disk];
 }
-
 /// What tells a member from the others: its name, or, where every member has the row's own name, as the scratch of
 /// one session has, the project or session it is for, then its folder's name.
 static NSString *MemberName(MMWindowRow *m, MMWindowRow *row) {
@@ -411,7 +370,6 @@ static NSString *MemberName(MMWindowRow *m, MMWindowRow *row) {
         for (MMWindowFact *f in m.facts) if ([f.label isEqualToString:label] && f.value.length) return [label isEqualToString:@"Folder"] ? f.value.lastPathComponent : f.value;
     return m.shownName;
 }
-
 /// The biggest members of a row that stands for several, five at most and as many as fit whole under y: each line's
 /// name, its size or nil, its height and the room its name has. outer counts the members not inside another.
 static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, CGFloat bottom, BOOL disk, NSInteger *outer) {
@@ -434,7 +392,6 @@ static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, C
     }
     return lines;
 }
-
 /// The biggest members of a row that stands for several, as MemberLines lays them, under a line that says how many
 /// of how many they are.
 - (void)drawMembers:(MMWindowRow *)row from:(CGFloat)y in:(NSRect)r disk:(BOOL)disk {
@@ -455,9 +412,7 @@ static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, C
         y += [l[2] doubleValue];
     }
 }
-
 #pragma mark Accessibility
-
 /// VoiceOver hears what the middle draws as text. A story: the name and its group, the number, the one line, a pull request and each
 /// fact that shows, then its presses and the rest of the subviews. Else one element for each side of the strip, then
 /// the subviews: the two words, the log and Ask MinMacs.
@@ -541,5 +496,4 @@ static NSArray<NSArray *> *MemberLines(MMWindowRow *row, CGFloat y, CGFloat w, C
     for (id kid in [super accessibilityChildren] ?: @[]) if (![out containsObject:kid]) [out addObject:kid];
     return out;
 }
-
 @end
