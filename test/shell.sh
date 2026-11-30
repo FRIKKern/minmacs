@@ -209,7 +209,7 @@ check "it held nothing" no "$([ -s "$MINMACS_HOME/quiet/holds.json" ] && grep -q
 fx tidy locohost >/dev/null 2>"$sh_dir/old-tidy.err"
 check "a verb that mutates is refused the same way" "3 1" "$? $(grep -c 'does not know tidy; update it' "$sh_dir/old-tidy.err")"
 fx tidy locohost --dry-run >/dev/null 2>&1
-check "with --dry-run too, since only mutates: NO runs cold" 3 "$?"
+check "tidy --dry-run only reads (since 892954e6), so it runs cold against an older app" 0 "$?"
 check "the refusals stopped nothing" no "$([ -e "$MINMACS_HOME/fx/stopped-3000" ] && echo yes || echo no)"
 fx nosuch >/dev/null 2>&1
 check "a verb this CLI does not know is still unknown here" 2 "$?"
