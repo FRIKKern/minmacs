@@ -77,9 +77,10 @@ static NSDictionary<NSString *, NSDictionary *> *ReadHolds(void) {
     @synchronized (CacheLock()) { gStamp = stamp; gParsed = [out copy]; }
     return out;
 }
-static void WriteHolds(NSDictionary *holds) {
+/// NO when holds.json could not be written, so the hold would live only in this process.
+static BOOL WriteHolds(NSDictionary *holds) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:@{@"holds": holds ?: @{}} options:NSJSONWritingSortedKeys error:nil];
-    [d writeToFile:HoldsPath() atomically:YES];
+    return d && [d writeToFile:HoldsPath() atomically:YES];
 }
 
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
@@ -265,8 +266,12 @@ static NSMutableDictionary *Prune(NSMutableDictionary *holds, BOOL *changed) {
     NSMutableDictionary *holds = Prune([ReadHolds() mutableCopy], &changed);
     holds[ks] = @{@"pid": @(self.key.pid), @"start": @(self.key.startSec), @"reason": self.reason ?: @"", @"by": self.by ?: @"",
                   @"since": @(round(NSDate.date.timeIntervalSince1970)), @"rid": record.rid ?: @"", @"keeper": MMProcKeyString(SelfKey())};
-    WriteHolds(holds);
+    BOOL wrote = WriteHolds(holds);
     UnlockFile(fd);
+    if (!wrote) {
+        if (error) *error = [NSString stringWithFormat:@"could not write %@, so the hold would not outlast this process", HoldsPath()];
+        return NO;
+    }
     Keep(self.key, self.reason);
     return YES;
 }
