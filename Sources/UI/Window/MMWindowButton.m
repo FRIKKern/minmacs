@@ -57,8 +57,9 @@
         case MMWindowButtonOutline: {
             // A small outlined pill, such as Stop beside the run's count while a run plays.
             NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:b.size.height / 2 - 0.5 yRadius:b.size.height / 2 - 0.5];
-            if (on) { [[NSColor colorWithWhite:1 alpha:0.14] setFill]; [pill fill]; }
-            [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.5 : 0.2] setStroke]; pill.lineWidth = 1; [pill stroke];
+            BOOL contrast = MMWindowContrast();
+            if (on) { [[NSColor colorWithWhite:1 alpha:contrast ? 0.24 : 0.14] setFill]; [pill fill]; }
+            [[NSColor colorWithWhite:1 alpha:contrast ? 0.5 : 0.2] setStroke]; pill.lineWidth = 1; [pill stroke];
             MMWindowDraw(MMWindowText(self.title, 12, NSFontWeightRegular, [NSColor colorWithWhite:1 alpha:on ? 1 : 0.82]), NSMidX(b), NSMidY(b), 0);
             return;
         }
@@ -74,8 +75,8 @@
             // One word of a choice of two: the chosen one bright on a quiet pill, the other quiet until the pointer is on it.
             NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:b.size.height / 2 - 0.5 yRadius:b.size.height / 2 - 0.5];
             BOOL contrast = MMWindowContrast();
-            if (self.lit || self.hovered) { [[NSColor colorWithWhite:1 alpha:self.lit ? (contrast ? 0.24 : 0.14) : 0.06] setFill]; [pill fill]; }
-            if (self.lit && contrast) { [[NSColor colorWithWhite:1 alpha:0.6] setStroke]; pill.lineWidth = 1; [pill stroke]; }
+            if (self.lit || self.hovered) { [[NSColor colorWithWhite:1 alpha:self.lit ? (contrast ? 0.24 : 0.14) : (contrast ? 0.12 : 0.06)] setFill]; [pill fill]; }
+            if ((self.lit || self.hovered) && contrast) { [[NSColor colorWithWhite:1 alpha:self.lit ? 0.6 : 0.4] setStroke]; pill.lineWidth = 1; [pill stroke]; }
             NSColor *ink = self.lit ? NSColor.whiteColor : MMWindowColor(self.hovered ? MMWindowInkText : MMWindowInkText2);
             MMWindowDraw(MMWindowText(self.title, 10.5, self.lit ? NSFontWeightSemibold : NSFontWeightRegular, ink), NSMidX(b), NSMidY(b), 0);
             return;
