@@ -225,11 +225,14 @@ static CGFloat FactColumn(NSArray<MMWindowFact *> *facts) {
 - (NSAttributedString *)value:(MMWindowFact *)f {
     NSMutableParagraphStyle *wrap = [NSMutableParagraphStyle new];
     wrap.lineBreakMode = NSLineBreakByWordWrapping;
-    // A fact that names another row is a press to it, in the color of that row's group.
+    // A fact that names another row is a press to it, in the color of that row's group. In Increase Contrast color
+    // alone does not mark it, so it is underlined too; an underline keeps the measured size, so the frames hold.
     MMWindowRow *to = f.link ? [self.model row:f.link] : nil;
     NSColor *ink = to ? MMWindowGroupColor(GroupKey(to.kind)) : MMWindowColor(MMWindowInkText);
-    return [[NSAttributedString alloc] initWithString:f.value ?: @"" attributes:@{
-        NSFontAttributeName: MMWindowFont(12.5, to ? NSFontWeightMedium : NSFontWeightRegular), NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: wrap}];
+    NSMutableDictionary *look = [@{NSFontAttributeName: MMWindowFont(12.5, to ? NSFontWeightMedium : NSFontWeightRegular),
+                                   NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: wrap} mutableCopy];
+    if (to && MMWindowContrast()) look[NSUnderlineStyleAttributeName] = @(NSUnderlineStyleSingle);
+    return [[NSAttributedString alloc] initWithString:f.value ?: @"" attributes:look];
 }
 
 static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat column) { return w - column - (HoldsGo(row, f) ? GoWidth() + kGoGap : 0); }
