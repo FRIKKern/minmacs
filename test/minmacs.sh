@@ -231,7 +231,7 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   check "minmacs: and says why"                       yes "$(grep -q 'Force Quit comes only after Quit' "$mx/force1.txt" && echo yes || echo no)"
   check "minmacs: and the app still runs"             yes "$(mx_running "$mx_stub")"
   mxt verb apps quit "$mx_pid_stub" >"$mx/quit2.txt"; mx_rc=$?
-  check "minmacs: a normal Quit it refuses exits 3"   3 "$mx_rc"
+  check "minmacs: a normal Quit it refuses exits 1"   1 "$mx_rc"
   check "minmacs: it still runs"                      yes "$(mx_running "$mx_stub")"
   check "minmacs: the record failed"                  failed "$(mx_undo "j[0]['state']")"
   mxt verb apps quit "$mx_pid_stub" --force >"$mx/force2.txt"; mx_rc=$?

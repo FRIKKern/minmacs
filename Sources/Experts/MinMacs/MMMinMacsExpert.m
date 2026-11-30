@@ -1108,8 +1108,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
         if (!ok) res[@"problem"] = err ?: r.error ?: @"it failed";
         if ([r.payload[@"closed"] isKindOfClass:NSArray.class]) res[@"closed"] = r.payload[@"closed"];
         [results addObject:res];
-        // 1.2's exit codes: 3 when an app ignored Quit, 1 when MinMacs kept it.
-        status = MAX(status, r ? (ok ? 0 : 3) : 1);
+        status = MAX(status, ok ? 0 : MMExitFailed);
     }
     if (json) PrintJSON(@{@"results": results});
     else for (NSDictionary *res in results) {
