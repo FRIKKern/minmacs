@@ -548,7 +548,7 @@ static int Restore(MMArgs *a) {
     NSString *rid = [a word:0];
     if (rid) {
         MMUndoRecord *r = [u record:rid];
-        if (!r) { [a error:@"no undo record %@", rid]; return MMExitFailed; }
+        if (!r) { [a error:@"no undo record %@. See minmacs restore --list.", rid]; return MMExitFailed; }
         [targets addObject:r];
     } else {
         NSArray<MMUndoRecord *> *recent = [u recent:expert limit:200];
