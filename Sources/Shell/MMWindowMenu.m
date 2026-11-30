@@ -103,7 +103,7 @@ static NSArray<MMWindowMenuItem *> *ServerMenu(MMFinding *f, NSString *agent) {
     BOOL protect = [Num(f.facts[@"protected"]) boolValue];
     if (!protect && !Kept(f) && Offers(f, @"stop", MMStopTerm)) {
         [out addObject:Item(@"stop", @"Stop", @"Undo starts it again.")];
-        MMWindowMenuItem *k = Item(@"force-stop", @"Force Stop", @"SIGKILL ends it at once, and what it held in memory is lost. Undo starts it again.");
+        MMWindowMenuItem *k = Item(@"force-stop", @"Force Stop", @"It ends at once without the chance to save, and what it held in memory is lost. Undo starts it again.");
         k.alternate = YES;
         [out addObject:k];
     }
