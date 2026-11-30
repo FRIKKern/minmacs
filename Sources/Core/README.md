@@ -23,6 +23,7 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 | P1, P2, P3, P5 | `Runtime/MMRuntime.h` | `MMQueue`, `MMTimer`, `MMJob`, breadcrumbs |
 | P4 | `Runtime/MMWorker.h` | The `MMWorker` protocol for walks out of process |
 | P63 | `Runtime/MMCoreSocket.h` | `core.sock`, the instance lock and the same-uid check. The CLI side lives in `Sources/CLI` |
+| New | `Runtime/MMSelfCost.h` | What a MinMacs app costs this Mac, from `proc_pid_rusage` of its process, judged by PLAN.md section 9's budgets: `minmacs self` and the window's row of MinMacs itself make one report here |
 | P6 to P14, P66 | `Senses/MMSenses.h` | `MMProcKey`, `MMProc`, `MMSample`, `MMSocket`, `MMPower`, `MMSignal`, `MMSenses`, the test `MMPowerSource` |
 | P15 | `Senses/MMFolders.h` | `MMFolderWatch` on FSEvents |
 | P13 | `Senses/MMNet.h` | `MMNet` and `MMNetInterface`: the whole Mac's bytes and rates, and the route out with its kind. `MMPower.net` holds the latest |
@@ -32,20 +33,25 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 | P19 to P22, P64 | `Know/MMSessions.h` | `MMSession`, `MMSessions`, `MMAgentEvents`, `MMHookIngest` |
 | none | `Know/MMWhere.h` | `MMPlace`, `MMWhereIs`, `MMGoTo`, from LocoHost's Where |
 | none | `Know/MMAppInsides.h` | `MMAppInsides`, `MMInsidesNode` and the reader seam of an app that knows its insides; `MMCmuxInsides` reads cmux |
+| New | `Know/MMPulls.h` | `MMPull`, `MMPulls`: a worktree's pull request from the person's own `gh`, asked only while the window shows its story, kept five minutes per repo and branch |
+| New | `Know/MMRemote.h` | `MMRemoteRow`, `MMRemoteHost`, `MMRemoteHosts`: the remote hosts that make this Mac reachable, such as Rex Server, Remote Login or Screen Sharing, and their live sessions, from the rows in `registry/remote/` and one Senses sample |
 | P23 to P26 | `Know/MMGit.h` | `MMRun`, `MMGit`, `MMWorktree`, `MMGitFacts`, `MMRepoIndex` |
 | P27 | `Know/MMFactCache.h` | `MMFactCache` for git facts, sizes and review fingerprints |
 | P28 to P30 | `Know/MMClutter.h` | `MMClutterKind`, `MMClutterItem`, `MMClutterCatalog`, `MMCachePathOf` |
 | P31 to P33 | `Graph/MMGraph.h` | `MMOwner`, `MMCost`, `MMEvidence`, `MMProposal`, `MMFinding`, `MMFacts`, `MMWorkstream`, `MMSnapshot`, `MMGraph` and its fresh facts |
 | none | `Graph/MMHistory.h` | The last hour in memory: `MMHistory`, its fixed rings and the read-only `MMHistoryView` each snapshot carries |
+| New | `Graph/MMHistoryWeek.h` | The last 7 days, one point an hour: each hour `MMHistory` hands over goes to the log's points table off main, for the window's strip and `minmacs history --days 7` |
 | P34 to P37 | `Store/MMStore.h` | The support folder, prefs on `no.guerrilla.minmacs`, `MMRules`, `MMStateFile` |
 | P38 | `Store/MMLog.h` | The SQLite log for undo, restore, review history and trends, per decision 5 |
 | New | `Store/MMGains.h` | The kept log of what came back: memory and disk back per finished action, 30 days, `minmacs gains` |
+| New | `Store/MMMigrate.h` | The import from the five old apps, PLAN.md section 8 and issue #37: `MMLegacyPlan`, `MMImportLegacy` and the follow-up, reading the old prefs and files and never writing them |
 | P39 to P47 | `Review/MMReview.h` | `MMUsage`, `MMModel`, `MMVerdictWords`, `MMVerdict`, `MMReview`, `MMRule`, `MMBudget`, `MMReviewRequest`, `MMReviewBroker` |
 | none | `Review/MMInvestigate.h` | Investigate, issue #35: `MMInvestigateScoped`, `MMInvestigateFolders`, `MMInvestigation`, `MMInvestigateEstimate`, `MMInvestigateSubject`, `MMInvestigations` and the tool server |
 | New | `Act/MMRemoval.h` | Removal, issue #62 and D2: `MMRemovalDecide`, the one answer every removal path asks for, which always keeps a way back, and `MMRemovalApply`, the only place Act deletes a file |
 | P51 to P53 | `Act/MMClutterAct.h` | `MMClutterAction`: clutter to the Trash, or a tool's command after an APFS recovery copy, with an audit. `MMClutterCommandAction`: a row's own command for good, only when pressed, with no undo |
 | P52, P53 | `Act/MMUndo.h` | `MMUndoRecord`, `MMUndo` with the Trash, git bundles and Wrap Up records, `MMToolCommand` with its dry run |
 | P52 | `Act/MMWorktreeAct.h` | `MMWorktreeIgnoredFiles`, `MMWorktreeRemove` with no `--force` and `git branch -d`, and `MMWorktreePrune` |
+| New, D3 | `Act/MMNotice.h` | Nothing waits for a person: `MMNotice`, a failure as a row of the log's notice table with at most one notification, `MMUnattended`, `MMNoPersonAtTerminal` and `MMPersonPresses` |
 | New, D9 | `Store/MMQuiet.h` | Quiet holds: `MMQuietHold`, `MMQuietRelease`, `MMQuietHolders` and `MMQuietWhy`, which `MMPlan` and `MMRunAction` read so no mode acts while a held process runs. The holds live in `quiet/holds.json`, the keeper holds the Mac and display awake, and each end is a row of the log's `quiet` table |
 | New | `Senses/MMVolumes.h` | Where a pass nobody started may read, D3: `MMBackgroundReadWhyNot` leaves a path on a removable, external or network volume, or in Desktop, Documents, Downloads or iCloud Drive, alone without Full Disk Access, since macOS holds the open() there for a prompt. The mount table and top-down `lstat`, kept a minute per path; `MMVolumesUseClassifier` fakes a volume under `MM_TESTS` |
 | New | `Runtime/MMStall.h` | Work that may sit in a call macOS holds, marked as it goes: the session read and each folder watch's start. The graph's build names one stuck for 30 seconds in one `MMNotice`, and `status` on core.sock lists what is stuck now. No timer |
@@ -53,6 +59,7 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 | New, D9 | `Senses/MMDisplay.h` | `MMDisplaysNow`, the online displays read on demand from CoreGraphics, and `MMDisplayStateFrom`, whether a screen task can run. `minmacs device` reads them; no tick does. `MMUseDisplays` fakes them under `MM_TESTS` |
 | P48 to P51, P54, P55 | `Act/MMAct.h` | Modes, `MMExpertPolicy`, `MMMustKeep`, `MMPlan`, `MMKeep`, `MMAction`, `MMStop`, `MMAwake`, `MMLidOverride`, `MMNotify`, and Wrap Up: `MMWrapUpPlan`, `MMRunWrapUp` and `MMRunActionPart` |
 | none | `MMPerformance.h` | The Performance tab of design 132-a as a model: the ring, the two sides, the fixes and the look-back, built on demand from one snapshot |
+| none | `MMRest.h` | The rest of the memory by kind: each process no group claimed gets a category from `MMRestTable.m`, so the ring's other slice reads as a few calm categories, built only for the window and `minmacs window` |
 | P56 to P62 | `MMExpert.h` | The `MMExpert` protocol, `MMRowMark`, and the menu, card and verb specs it returns. The kit, render tool, formatters, verb registry and URL router themselves live in `Sources/UI` and `Sources/CLI` |
 | P65 | none | build.sh, test.sh and the CI workflow. `MMCore.h` notes it |
 
