@@ -266,6 +266,8 @@ static void Controller(void) {
     Spin(0.1);
     probe.autos = @[[MMAutoTarget target:@"com.google.Chrome" name:@"Google Chrome" answer:MMAutoDenied]];
     Spin(1.1);
+    // The model reads the probe on its own beat: on a busy runner 1.1 s can pass before it has, so wait for the refusal, 5 s at most.
+    for (NSInteger i = 0; i < 40 && ![[c.model row:MMPermsAutomation].status isEqualToString:@"Switched off for Google Chrome"]; i++) Spin(0.1);
     T(@"automation: the browser that said no is named", @"Switched off for Google Chrome", [c.model row:MMPermsAutomation].status);
     [c grant:MMPermAutomation];
     [c pane:MMPermFullDisk];
