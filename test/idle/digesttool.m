@@ -310,11 +310,27 @@ int main(int argc, const char *argv[]) {
         out[@"graphUnrelated"] = @((BOOL)(kept && cost(@"builds") == b0 && g.latest == snap0));
         // D11: with the window closed, an app's numbers alone build nothing; while it is open they build, and the
         // snapshot's MinMacs row holds the new memory.
-        NSInteger k1 = cost(@"skipped.inputs"), bm = cost(@"builds");
-        app.memory = 5ull << 30;
-        f.sample = MMSenses.shared.sampleNow;
-        [g rebuild:@"sample"];
-        BOOL closedKept = waitCost(@"skipped.inputs", k1 + 1) && cost(@"builds") == bm;
+        // On a CI runner a fresh sample may move another input at any pass, such as a disk walk Know finishes in the
+        // background, and that pass builds whatever the app does. So each try first waits for a pass that builds
+        // nothing, then moves the app's numbers alone. Numbers that build would build at every try.
+        NSInteger (^passes)(void) = ^NSInteger { return cost(@"skipped") + cost(@"builds"); };
+        BOOL closedKept = NO;
+        NSInteger bm = cost(@"builds");
+        for (int t = 0; t < 4 && !closedKept; t++) {
+            NSInteger p0 = passes(), b0s = cost(@"builds");
+            f.sample = MMSenses.shared.sampleNow;
+            [g rebuild:@"sample"];
+            for (int i = 0; i < 100 && passes() == p0; i++) usleep(50000);
+            usleep(100000);
+            if (cost(@"builds") != b0s) continue;
+            NSInteger k1 = cost(@"skipped.inputs");
+            bm = cost(@"builds");
+            app.memory = (5ull << 30) + ((uint64_t)t << 27);
+            f.sample = MMSenses.shared.sampleNow;
+            [g rebuild:@"sample"];
+            closedKept = waitCost(@"skipped.inputs", k1 + 1) && cost(@"builds") == bm;
+            bm = cost(@"builds");
+        }
         MMSetSomeoneLooks(YES);
         app.memory = 6ull << 30;
         f.sample = MMSenses.shared.sampleNow;
