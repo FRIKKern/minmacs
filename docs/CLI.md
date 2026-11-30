@@ -612,10 +612,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 Open it in the browser.
 
 ```
-locohost open <port> [--dry-run]
+locohost open <port> [--dry-run] [--json]
 ```
 
-Flags: `--dry-run`.
+Flags: `--dry-run`, `--json`.
 
 #### `stopped`
 

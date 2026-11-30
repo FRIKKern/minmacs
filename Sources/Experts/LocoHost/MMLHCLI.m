@@ -776,11 +776,13 @@ static int Close(MMLHArgs *a) {
 
 static int Open(MMLHArgs *a) {
     NSInteger port = 0;
-    if (!a.arg1) return Usage(@"locohost open <port> [--dry-run]");
-    if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port> [--dry-run]" stringByAppendingString:kPortRule]);
+    if (!a.arg1) return Usage(@"locohost open <port> [--dry-run] [--json]");
+    if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port> [--dry-run] [--json]" stringByAppendingString:kPortRule]);
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)port]];
-    if (a.dry) { Print([@"would open " stringByAppendingString:u.absoluteString]); return 0; }
-    return [NSWorkspace.sharedWorkspace openURL:u] ? 0 : 1;
+    BOOL opened = !a.dry && [NSWorkspace.sharedWorkspace openURL:u];
+    if (a.json) PrintJSON(@{@"url": u.absoluteString, @"opened": @(opened), @"dryRun": @(a.dry)});
+    else if (a.dry) Print([@"would open " stringByAppendingString:u.absoluteString]);
+    return a.dry || opened ? 0 : 1;
 }
 
 /// Every stop LocoHost recorded, newest first, with the command that starts it again.
@@ -962,7 +964,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"idle", @"locohost idle [--port p] [--json]: what Close Idle would stop right now", NO, ^int(MMLHArgs *a) { return Idle(a, NO); });
         changes(@"close-idle", @"locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]: stop every confirmed idle server", ^int(MMLHArgs *a) { return Idle(a, YES); });
         changes(@"close", @"locohost close <port|pid> [--yes] [--force] [--dry-run] [--json]: stop one server, SIGTERM, then SIGKILL on a second request", ^int(MMLHArgs *a) { return Close(a); });
-        add(@"open", @"locohost open <port> [--dry-run]: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
+        add(@"open", @"locohost open <port> [--dry-run] [--json]: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
         add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
         changes(@"restart", @"locohost restart <port> [--dry-run] [--json]: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
