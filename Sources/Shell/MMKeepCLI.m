@@ -27,11 +27,16 @@ MMFinding *MMKeepFind(MMSnapshot *s, NSString *arg) {
 static int KeepVerb(MMArgs *a) {
     if (a.words.count != 1) return [a usageError];
     NSString *daysOpt = [a option:@"--days"];
-    if ([a has:@"--days"] && (!daysOpt.length || daysOpt.doubleValue < 0)) { [a error:@"--days takes a number from 0"]; return [a usageError]; }
+    // doubleValue reads 'x' as 0 and '3x' as 3, and 0 ends a keep, so a typo would quietly end one.
+    double days = 0;
+    if ([a has:@"--days"]) {
+        NSScanner *sc = daysOpt.length ? [NSScanner scannerWithString:daysOpt] : nil;
+        if (!sc || ![sc scanDouble:&days] || !sc.isAtEnd || !(days >= 0)) { [a error:@"--days takes a number from 0"]; return [a usageError]; }
+    }
     MMFinding *f = MMKeepFind(a.snapshot, a.words.firstObject);
     MMAskTarget *t = MMAskTargetOf(f);
     if (!t) { [a error:@"no server, worktree or cache is %@", a.words.firstObject]; return MMExitFailed; }
-    NSTimeInterval span = daysOpt ? daysOpt.doubleValue * 86400 : MMAskKeepFor(t.expert);
+    NSTimeInterval span = daysOpt ? days * 86400 : MMAskKeepFor(t.expert);
     NSDate *until = span > 0 ? [NSDate dateWithTimeIntervalSinceNow:span] : nil;
     NSDictionary *j = @{@"expert": t.expert, @"key": t.stableKey, @"name": t.name, @"until": until ? @(until.timeIntervalSince1970) : NSNull.null, @"dryRun": @(a.dryRun)};
     if (!a.dryRun) {
