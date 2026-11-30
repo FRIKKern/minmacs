@@ -11,9 +11,6 @@
   "beside": [
     "package.json"
   ],
-  "never": [
-    "tracked by git (git ls-files)"
-  ],
   "skipWhenTracked": true,
   "owner": "project",
   "advice": "project clean script",

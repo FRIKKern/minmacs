@@ -7,9 +7,6 @@
     "${cache:yarn}",
     "~/.yarn/berry/cache"
   ],
-  "never": [
-    "<project>/.yarn/cache when tracked by git"
-  ],
   "advice": "yarn cache clean --mirror",
   "ownerNote": ".yarnrc.yml",
   "every": 21600,

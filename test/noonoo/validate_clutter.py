@@ -50,6 +50,8 @@ for f in sys.argv[1:]:
         acts = c in ("cache", "build", "leak", "tool")
         if acts and p.startswith(WALLS) and row.get("reportOnlyWhen") != "root-owned":
             errs.append(f"{p}: a path under a wall is never acted on")
+    for p in row.get("never", []):
+        if not isinstance(p, str) or not p.startswith(("~", "/", "${")): errs.append(f"{p!r}: a never entry is a path pattern that starts with ~, / or ${{")
     if row.get("names") and c != "build": errs.append("names are for build rows")
     print(("FAIL " if errs else "ok   ") + f); [print("     " + e) for e in errs]; bad += bool(errs)
 sys.exit(1 if bad else 0)

@@ -28,6 +28,10 @@ nn_rows=$(ls registry/clutter/*.json | wc -l | tr -d ' ')
 check "noonoo: the catalog ships the 52 research rows and NN's extra signatures" yes "$([ "$nn_rows" -ge 52 ] && echo yes || echo no)"
 python3 test/noonoo/validate_clutter.py registry/clutter/*.json >"$nn/validate.log" 2>&1
 check "noonoo: every clutter row passes the schema and the catalog rules" 0 "$?"
+mkdir -p "$nn/prose"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["never"]=["tracked by git"]; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/dist-build.json "$nn/prose/dist-build.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/dist-build.json" >"$nn/prose.log" 2>&1
+check "noonoo: the validator refuses a never entry that is prose, not a path" 1 "$?"
 check "noonoo: the app bundle ships every clutter row" "$nn_rows" "$(ls "$APP/Contents/Resources/registry/clutter" 2>/dev/null | wc -l | tr -d ' ')"
 check "noonoo: the research rows are all in the catalog" 0 "$(python3 - <<'PY'
 import json, os
