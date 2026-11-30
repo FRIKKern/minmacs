@@ -424,6 +424,9 @@ static NSRect RingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6, 
         else if (row.showsSize) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowBytes(row.bytes, disk)]];
         else [numbers addObject:[NSString stringWithFormat:@"%ld tabs", (long)row.tabs]];
         if (row.cpuPercent >= 0) [numbers addObject:[NSString stringWithFormat:@"CPU %@%%", MMWindowCPU(row.cpuPercent) ?: @"0"]];
+        // The row's own hour, which the story draws as a small graph: the same words the list's rows say.
+        NSString *hour = MMWindowHourSpan(row.hour, NULL, NULL, NULL) ? MMWindowHourWords(row.hour, disk) : nil;
+        if (hour) [numbers addObject:hour];
         say([numbers componentsJoinedByString:@", "], NSMakeRect(x, top, w, 60));
         CGFloat y = [self afterNumbers:row];
         if (row.fate) {
