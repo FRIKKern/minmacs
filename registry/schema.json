@@ -94,6 +94,14 @@
           "hosts_agents": {
             "type": "boolean",
             "description": "This surface runs agents of other rows as its children (an orchestrator or host app: Emdash, Conductor, T3 Code). A process of another row that has a matched process of this surface above it is folded into that ancestor: only the ancestor is reported, and it reads working while the hosted agent does. Set it only where the row's evidence says the host launches claude, codex or the like itself. Leave it off for a multiplexer or terminal host where the user starts agents by hand (herdr, agent-deck, claude-squad, superset): those sessions keep their own row. Not to be confused with host, which says one process holds many sessions."
+          },
+          "host": {
+            "type": "boolean",
+            "description": "This surface is a host process, not a session: one process holds many sessions or serves the harness's sessions (a desktop app, a server or listener daemon). The detector does not read it yet."
+          },
+          "oneshot": {
+            "type": "boolean",
+            "description": "This surface runs one instruction and exits (a print mode, exec or run subcommand): alive means working, and it has no idle state of its own. The detector does not read it yet."
           }
         }
       }
