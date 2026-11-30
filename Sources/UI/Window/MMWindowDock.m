@@ -96,6 +96,9 @@ static NSBitmapImageRep *RestGlow(BOOL hot, int part);
 /// never claims a result.
 static NSString *const kNoFixes = @"No fixes to run";
 
+/// What the ring beside the Mac's numbers shows, as its tooltip.
+static NSString *const kRingTip = @"Inner ring: memory by group. Thin outer track: the disk.";
+
 /// The fix a press runs first: the first that does not ask you.
 - (MMWindowFix *)firstFix {
     for (MMWindowFix *f in self.model.fixes) if (!f.needsYou) return f;
@@ -121,6 +124,7 @@ static NSString *const kNoFixes = @"No fixes to run";
     self.fix.accessibilityHelp = help.count ? [help componentsJoinedByString:@", "] : nil;
     [self removeAllToolTips];
     if (self.phase == MMWindowDockEnded && run.endNote.length) [self addToolTipRect:NSMakeRect(kRightX, 0, kRightWidth, 2 * kDockMid) owner:self userData:NULL];
+    if (self.model.ring) [self addToolTipRect:NSMakeRect(38 - 23, kDockMid - 23, 46, 46) owner:self userData:(void *)&kRingTip];
     // VoiceOver hears the run move on: "Fix 3 of 7" is said when the count changes, not only drawn.
     NSString *said = running ? self.count : nil;
     if (said.length && ![said isEqualToString:_said] && self.window.isVisible)
@@ -380,8 +384,10 @@ static void Face(NSRect b, NSColor *top, NSColor *bottom, BOOL bright) {
     MMWindowDrawIn(note, NSMakeRect(x, top, width, h));
 }
 
-/// The end note's place holds the whole note as its tooltip, also when it is drawn shortened.
+/// The end note's place holds the whole note as its tooltip, also when it is drawn shortened. The ring's says what
+/// its two tracks are.
 - (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    if (data == &kRingTip) return kRingTip;
     return self.model.run.endNote ?: @"";
 }
 

@@ -61,6 +61,19 @@
     return out;
 }
 
+/// VoiceOver reads the ring and the lines beside it as one text, "Memory and disk" and the lines, before the buttons.
+- (NSArray *)accessibilityChildren {
+    NSMutableArray *out = [NSMutableArray new];
+    if (self.model.ring) {
+        NSRect rect = NSMakeRect(38 - 23, 0, kMacX + kMacWidth - (38 - 23), 2 * kDockMid);
+        NSRect screen = self.window ? NSAccessibilityFrameInView(self, rect) : NSZeroRect;
+        NSString *label = [[@[@"Memory and disk"] arrayByAddingObjectsFromArray:self.macLines] componentsJoinedByString:@", "];
+        [out addObject:[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen label:label parent:self]];
+    }
+    [out addObjectsFromArray:[super accessibilityChildren] ?: @[]];
+    return out;
+}
+
 /// The lines as drawn: a name of its own, wrapped whole; the number with its unit and the label after it on one line,
 /// and CPU after them while it fits, else on a line under; the disk on a line of its own. They stand as one block in
 /// the middle of the dock.
