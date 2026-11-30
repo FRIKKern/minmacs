@@ -107,6 +107,7 @@ grep -q "ENVSECRET999" "$RV_TEST_SENT";                              check ".env
 grep -q "Fixture session" "$RV_TEST_SENT";                           check "the agent session title is sent" 0 "$?"
 grep -q "HUNTER77" "$RV_TEST_SENT";                                  check "a secret in the session prompt is never sent" 1 "$?"
 LOCOHOST_IDLE_MINUTES=0 "$LH" explain "$P" | grep -q "fixture says so"; check "explain shows the model's reason" 0 "$?"
+"$LH" explain "${P}x" >/dev/null 2>&1;                                check "explain of a port with letters after it finds no server" 1 "$?"
 r=$("$LH" list --json | json "sorted(k for k in [h for h in j['hosts'] if $P in h['ports']][0] if k.startswith('idle') or k == 'energyRank')")
                                                                      check "list --json has the waste counters" "['energyRank', 'idleCPUSeconds']" "$r"
 r=$("$LH" waste --json | json "[h['port'] for h in j['hosts']].count($P)")

@@ -182,10 +182,17 @@ static NSArray<MMFinding *> *Findings(MMSnapshot *s) { return [s findingsFor:kEx
 
 static MMLHHost *Host(MMFinding *f) { return [MMLHHost fromJSON:f.facts]; }
 
-/// The finding on this port, or of this pid.
+/// YES when the whole of s is a whole number, with nothing skipped before or after it.
+static BOOL WholeNumber(NSString *s, NSInteger *out) {
+    NSScanner *sc = [NSScanner scannerWithString:s ?: @""];
+    sc.charactersToBeSkipped = nil;
+    return [sc scanInteger:out] && sc.isAtEnd;
+}
+
+/// The finding on this port, or of this pid. An argument with anything around the number, such as 3000x, finds none.
 static MMFinding *FindPort(MMSnapshot *s, NSString *arg) {
-    NSInteger n = arg.integerValue;
-    if (n <= 0) return nil;
+    NSInteger n = 0;
+    if (!WholeNumber(arg, &n) || n <= 0) return nil;
     for (MMFinding *f in Findings(s)) if ([Host(f).ports containsObject:@(n)]) return f;
     for (MMFinding *f in Findings(s)) if (Host(f).pid == n) return f;
     return nil;
@@ -252,13 +259,6 @@ static NSString *ModelOf(MMReview *r) {
 }
 
 #pragma mark - Verbs
-
-/// YES when the whole of s is a whole number, with nothing skipped before or after it.
-static BOOL WholeNumber(NSString *s, NSInteger *out) {
-    NSScanner *sc = [NSScanner scannerWithString:s ?: @""];
-    sc.charactersToBeSkipped = nil;
-    return [sc scanInteger:out] && sc.isAtEnd;
-}
 
 /// YES when s is a port, a whole number from 1 to 65535.
 static BOOL PortArg(NSString *s, NSInteger *out) {
