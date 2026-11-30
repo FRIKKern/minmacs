@@ -80,6 +80,9 @@ static void AgentStory(void) {
        @"Pull request=#142 · open · milestone: Phase 6; Serves=port 49210; Server=:5175 Vite -> locohost:server:story#dev; "
        @"Cache=Claude Code scratch · 112 MB -> noonoo:clutter:claude-code-scratch:%@; Processes=1 process under it · 30 MB; State=working", home, wt, Dir(scratch)],
       StoryOf(agent));
+    MMWindowFact *back = [[m row:@"locohost:server:story#dev"] factLabelled:@"Agent"];
+    T(@"agent story: the server it holds names it back, a press to its row", [NSString stringWithFormat:@"%@ -> %@", agent.shownName, agent.key],
+      [NSString stringWithFormat:@"%@ -> %@", back.value, back.link]);
     T(@"agent story: its name is the session's title, so no Session line repeats it; its first line says when it was last active",
       @"Give the agent row a story | Working. Last active 3 min ago.", [NSString stringWithFormat:@"%@ | %@ %@", agent.name, agent.fate.lead, agent.fate.note]);
     T(@"agent story: Go to names the app, and --json carries it and each link", @"cmux cmux 3",

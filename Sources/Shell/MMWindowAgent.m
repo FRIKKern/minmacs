@@ -170,6 +170,30 @@ void MMWindowResolveLinks(MMWindowModel *m) {
     NSArray<MMWindowGroup *> *groups = [m.memoryGroups ?: @[] arrayByAddingObjectsFromArray:m.diskGroups ?: @[]];
     for (MMWindowGroup *g in groups)
         for (MMWindowRow *r in g.rows) { [top addObject:r.key]; for (MMWindowRow *member in r.members) shownAs[member.key] = r.key; }
+    // The rows an agent's story names name it back: its server, worktree and cache each get an Agent press to its row,
+    // as a cmux tab's does. Their own Agent fact, a harness alone, gives way to it.
+    NSMutableDictionary<NSString *, MMWindowRow *> *byKey = [NSMutableDictionary new];
+    for (MMWindowGroup *g in groups)
+        for (MMWindowRow *r in g.rows) { byKey[r.key] = r; for (MMWindowRow *member in r.members) if (!byKey[member.key]) byKey[member.key] = member; }
+    for (MMWindowRow *agent in byKey.allValues.copy) {
+        if (agent.kind != MMWindowAgent) continue;
+        for (MMWindowFact *f in agent.facts) {
+            if (!f.link || !([f.label isEqualToString:@"Server"] || [f.label isEqualToString:@"Worktree"] || [f.label isEqualToString:@"Cache"])) continue;
+            MMWindowRow *held = byKey[f.link];
+            if (!held || held == agent) continue;
+            BOOL named = NO;
+            for (MMWindowFact *o in held.facts) if ([o.label isEqualToString:@"Agent"] && [o.link isEqualToString:agent.key]) named = YES;
+            if (named || !agent.shownName.length) continue;
+            // No phrase of its own, so the row's second line stays as it was; one that took the harness's keeps it.
+            MMWindowFact *back = [MMWindowFact label:@"Agent" value:agent.shownName];
+            back.link = agent.key;
+            NSMutableArray<MMWindowFact *> *facts = [held.facts ?: @[] mutableCopy];
+            NSUInteger at = [facts indexOfObjectPassingTest:^BOOL(MMWindowFact *o, NSUInteger i, BOOL *stop) { return [o.label isEqualToString:@"Agent"] && !o.link; }];
+            if (at == NSNotFound) [facts addObject:back];
+            else { back.phrase = facts[at].phrase; facts[at] = back; }
+            held.facts = facts;
+        }
+    }
     // A link names the row the window shows: a member of a row that stands for several is that row, DESIGN rule 16,
     // and a row the window does not show is named without a press.
     for (MMWindowGroup *g in groups)
