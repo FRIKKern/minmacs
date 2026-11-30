@@ -180,7 +180,7 @@ def main():
         if hangs.get("waited"):
             out.append("%d more passes over %s ms that main held for less: the rest of the time it was ready to run and had no CPU." % (len(hangs["waited"]), hangs["limitMs"]))
         for st in hangs["stalls"]:
-            out.append("- %s ms, %s ms CPU, %s, in %s" % (st["ms"], st["cpuMs"], st["state"], st["what"]))
+            out.append("- %s ms, %s ms CPU, %s ms ready, %s, in %s" % (st["ms"], st["cpuMs"], st.get("readyMs", 0), st["state"], st["what"]))
         out.append("")
     out.append("Nothing acted: %d undo records, every mode %s. Child process CPU in the window: %s s." % (idle["undoRecords"], idle["modes"], idle["childCPUSeconds"]))
     print("\n".join(out))
