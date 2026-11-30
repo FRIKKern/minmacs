@@ -183,6 +183,11 @@ static void WindowLogChecks(void) {
         if ([k isKindOfClass:NSAccessibilityElement.class]) sides = [sides stringByAppendingFormat:@"%@ | ", [k accessibilityLabel]];
     Check([sides hasPrefix:@"Memory in use, "] && [sides containsString:@"| Disk free, "] && [sides containsString:@"the last hour"],
           @"window log: the busy middle's accessibilityChildren hold Memory in use and Disk free with their numbers", sides);
+    // The dock's ring and the Mac's lines beside it are one text VoiceOver reads before the dock's buttons.
+    NSArray *dockKids = PolishDock(PolishView(@"busy")).accessibilityChildren;
+    NSString *ring = dockKids.count ? [dockKids.firstObject accessibilityLabel] : nil;
+    Check([ring hasPrefix:@"Memory and disk"] && [ring containsString:@"memory in use"] && [ring containsString:@"disk free"],
+          @"window log: the busy dock's ring reads memory and disk to VoiceOver", ring ?: @"no children");
     // Its own word watch, so after the one above.
     WindowLogUndoChecks();
 }
