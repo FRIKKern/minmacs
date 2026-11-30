@@ -3,6 +3,7 @@
 // `minmacs history --days 7`: the hourly points of Graph/MMHistoryWeek.h, read from the log, so a cold CLI has them too.
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "UI/MMFormat.h"
 
 static NSString *Last(MMHistoryRing *r, BOOL cpu) {
     if (!r) return nil;
@@ -72,12 +73,12 @@ int MMHistoryVerb(MMArgs *a) {
         if (r.kind == MMHistoryAgent) agents++; else servers++;
         if (r.goneAt > 0) gone++;
     }
-    [a print:@"The last hour: %lu of %d minutes filled, %lu rings of %d.", (unsigned long)Filled(v.mac), MMHistoryMinutes,
-             (unsigned long)v.rings, MMHistoryMaxRings];
+    [a print:@"The last hour: %lu of %d minutes filled, %@ of %d.", (unsigned long)Filled(v.mac), MMHistoryMinutes,
+             MMPlural((NSInteger)v.rings, @"ring"), MMHistoryMaxRings];
     NSString *cpu = Last(v.mac, YES), *mem = Last(v.mac, NO), *disk = Last(v.disk, NO);
     if (cpu) [a print:@"Mac: CPU %@, memory used %@.", cpu, mem];
     if (disk) [a print:@"Disk: %@ free.", disk];
-    [a print:@"%lu agents and %lu servers, %lu of them gone. %lu subagents started.", (unsigned long)agents,
-             (unsigned long)servers, (unsigned long)gone, (unsigned long)v.subagentStarts.count];
+    [a print:@"%@ and %@, %lu of them gone. %@ started.", MMPlural((NSInteger)agents, @"agent"),
+             MMPlural((NSInteger)servers, @"server"), (unsigned long)gone, MMPlural((NSInteger)v.subagentStarts.count, @"subagent")];
     return 0;
 }
