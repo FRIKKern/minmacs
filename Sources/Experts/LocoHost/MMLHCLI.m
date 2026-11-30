@@ -828,8 +828,10 @@ static int Keep(MMLHArgs *a) {
     if (!f) return NoHost(a.arg1);
     MMLHHost *h = Host(f);
     if (!a.dry) [MMKeep keep:f.stableKey expert:kExpert until:hours > 0 ? [NSDate dateWithTimeIntervalSinceNow:hours * 3600] : nil by:@"cli" name:f.title];
-    if (a.json) { PrintJSON(@{@"findingID": f.findingID, @"hours": @(hours)}); return 0; }
-    if (hours > 0) Outf("no mode stops :%ld %s for %s\n", (long)h.port, h.framework.UTF8String, MMDuration(hours * 3600).UTF8String);
+    if (a.json) { PrintJSON(@{@"findingID": f.findingID, @"hours": @(hours), @"dryRun": @(a.dry)}); return 0; }
+    if (a.dry && hours > 0) Outf("would keep :%ld %s from every mode for %s\n", (long)h.port, h.framework.UTF8String, MMDuration(hours * 3600).UTF8String);
+    else if (a.dry) Outf("would let the mode decide :%ld %s again\n", (long)h.port, h.framework.UTF8String);
+    else if (hours > 0) Outf("no mode stops :%ld %s for %s\n", (long)h.port, h.framework.UTF8String, MMDuration(hours * 3600).UTF8String);
     else Outf(":%ld %s is up to the mode again\n", (long)h.port, h.framework.UTF8String);
     return 0;
 }

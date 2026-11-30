@@ -201,6 +201,8 @@ r=$("$LH" stopped --json | json "j[0]['by']");                       check "stop
 RV_TEST_GO=":$P" "$LH" review --mode eager --port "$P" >/dev/null 2>&1
 "$LH" keep "$P" four --dry-run >/dev/null 2>&1;                       check "keep refuses hours that are not a number" 2 "$?"
 "$LH" keep "$P" --hours x --dry-run >/dev/null 2>&1;                 check "keep refuses --hours that is not a number" 2 "$?"
+r=$("$LH" keep "$P" 1 --dry-run | cut -c1-5);                         check "keep --dry-run says what it would do" would "$r"
+r=$(lh_plan eager --dry-run);                                        check "and keeps nothing" True "$r"
 "$LH" keep "$P" 1 >/dev/null
 "$LH" keep "$P" four >/dev/null 2>&1;                                check "a typo in hours exits 2" 2 "$?"
 r=$("$LH" auto --mode eager --port "$P" --json | json "j['plan'][0]['why'].startswith('kept by you')")
