@@ -61,8 +61,15 @@ static NSString *RowMark(NSString *ownerID) {
     MMWindowCrisp();
     NSRect b = self.bounds;
     if (_hover && !self.inert) {
-        [[NSColor colorWithWhite:1 alpha:0.04] setFill];
+        [MMWindowColor(MMWindowInkHover) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:b xRadius:8 yRadius:8] fill];
+        // Increase Contrast: an edge as well, as a row has, so the row under the pointer reads without color.
+        if (MMWindowContrast()) {
+            NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:7.5 yRadius:7.5];
+            edge.lineWidth = 1;
+            [[NSColor colorWithWhite:1 alpha:0.42] setStroke];
+            [edge stroke];
+        }
     }
     CGFloat mid = floor(NSMidY(b));
     MMWindowDrawSettingMark(self.mark, NSMakeRect(10, mid - kTile / 2, kTile, kTile), self.accent, NO, self.inert);
