@@ -104,6 +104,8 @@ check "trees prune --dry-run --json names the repo" "True True" \
 r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
 check "trees list with no roots says no folder is watched" yes "$(case "$r" in *"No folder is watched for worktrees"*core/rules.json*) echo yes;; *) echo no;; esac)"
 check "trees list with no roots never prints under ." no "$(case "$r" in *"under ."*) echo yes;; *) echo no;; esac)"
+r=$(env -u MINMACS_ROOTS "$MM" trees rules 2>&1)
+check "trees rules with no roots says no folder is watched" yes "$(case "$r" in *"No folder is watched for worktrees"*core/rules.json*) echo yes;; *) echo no;; esac)"
 
 echo "== a worktree's story: its last commit, where it stands against main, and its pull request"
 check "the last commit's subject is read in the same git run as its time" "squash part two|try a thing" "$(get squash "['subject']")|$(get judged "['subject']")"

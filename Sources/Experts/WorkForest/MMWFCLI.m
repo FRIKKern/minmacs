@@ -415,6 +415,10 @@ static int RulesCommand(MMArgs *a) {
     for (NSString *r in roots) { NSString *why = MMBackgroundReadWhyNot(r); if (why) alone[r] = why; }
     if (a.json) { [a printJSON:@{@"rules": path, @"roots": roots, @"leftAlone": alone}]; return 0; }
     [a print:@"%@", path];
+    // With no root, name the file whose roots list takes one, as trees list does; that is core's rules, not this one.
+    if (!roots.count)
+        [a print:@"No folder is watched for worktrees. Add one to the roots list in %@.",
+                 [MMStateFile fileNamed:@"rules" expert:@"core"].path.stringByAbbreviatingWithTildeInPath];
     for (NSString *r in roots)
         [a print:@"  %@ %@%@", alone[r] ? @"leaves alone" : @"scans", r.stringByAbbreviatingWithTildeInPath,
          alone[r] ? [NSString stringWithFormat:@", %@: it needs Full Disk Access", alone[r]]
