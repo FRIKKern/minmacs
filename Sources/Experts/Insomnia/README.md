@@ -70,7 +70,7 @@ Settings has a pane for Insomnia, between Experts and General. It shows the batt
 ## Verbs
 
 - `awake [--json]` reads the app's last pass, or decides on a cold snapshot when no app runs.
-- `insomnia on|off|toggle`, `insomnia agents|server|lid|screen|heat on|off`, `insomnia set battery|unplugged|offline|quiet <n|never>` and `insomnia hold <pid> [reason]` change things, so they run in the app. `--dry-run` says what they would do.
+- `insomnia on|off|toggle`, `insomnia agents|server|lid|screen|heat on|off`, `insomnia set battery <percent>`, `insomnia set unplugged|offline <minutes|never>`, `insomnia set quiet <minutes>` and `insomnia hold <pid> [reason]` change things, so they run in the app. `--dry-run` says what they would do.
 - `minmacs://insomnia/on`, `off`, `toggle`, `agents-on`, `agents-off`, `server-on`, `server-off`, `server-toggle`, `lid-on` and `lid-off` reach `openURL:`. The binary run as `insomnia` runs these verbs.
 
 ## Checks

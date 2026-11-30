@@ -668,7 +668,7 @@ Every verb is the same as under `minmacs`.
 Turn keeping the Mac awake on or off, and set its guards.
 
 ```
-insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]
+insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]
 ```
 
 Flags: `--json`, `--dry-run`.

@@ -6,7 +6,7 @@
 
 static NSString *const kUsage =
     @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
-     " | set battery|unplugged|offline|quiet <minutes or percent|never> | hold <pid> [reason] [--json] [--dry-run]"
+     " | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]"
      "   turn keeping the Mac awake on or off, and set its guards";
 
 /// The state the verb reads: the app's last pass, or the decision on the snapshot when no app runs.
