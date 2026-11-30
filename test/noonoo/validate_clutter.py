@@ -36,6 +36,11 @@ for f in sys.argv[1:]:
     if not row.get("paths") and not row.get("names"): errs.append("a row needs paths or names")
     if c == "tool" and not row.get("cleanup"): errs.append("a tool row needs its own cleanup command")
     if c != "tool" and "cleanup" in row: errs.append("only a tool row runs a command")
+    for k in ("quitFirst", "dryRun"):
+        if c != "tool" and k in row: errs.append(f"{k} is for a tool row")
+    d = row.get("dryRun")
+    if d is not None and not (isinstance(d, list) and d and all(isinstance(a, str) and a for a in d)):
+        errs.append("dryRun is the command's dry-run argv as a list of strings, or null when it has none")
     if c == "leak" and not row.get("signature"): errs.append("a leak row needs a signature")
     if c in ("data", "report") and not row.get("ownerSetting") and c == "data": errs.append("a data row says who keeps it in ownerSetting")
     if row.get("rebuilt"):
