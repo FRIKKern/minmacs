@@ -22,6 +22,7 @@
     "family": {"type": "object", "description": "family: minMembers, exclude name prefixes, emptyMinAge, the quiet period in seconds of an empty member (1 hour when absent, at least 600, never past minAge). Members are judged one by one, and a member that is not empty needs minAge"},
     "cleanup": {"type": "array", "items": {"type": "string"}, "description": "a tool row's own command as argv"},
     "dryRun": {"description": "the command's dry-run argv, or null when it has none"},
+    "quitFirst": {"type": "array", "items": {"type": "string"}, "description": "for a tool row: the bundle ids of apps that must be quit before its command runs. While one of them runs, the command and its dry run are refused"},
     "owner": {"enum": ["project", "session", "derived-data", "playwright-links", "pnpm-store", "simulator-device"]},
     "ownerSetting": {"type": "string", "description": "for data and report rows: who keeps it and where the setting lives"},
     "ownerNote": {"type": "string"},
