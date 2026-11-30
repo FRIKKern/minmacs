@@ -58,7 +58,7 @@ lh_fresh() { [ "$(lh_listening "$P")" = yes ] && "$LH" close "$P" --yes --force 
 
 # The project folder: a package.json, a README, a secret .env and an agent session that started just before the server.
 APPDIR=$(cd "$lh/app" && pwd -P)
-printf '{"name": "fixture-app", "description": "Fixture project for LocoHost tests", "scripts": {"dev": "python3 -m http.server"}}' > "$lh/app/package.json"
+printf '{"name": "fixture-app", "description": "Fixture project for the localhost tests", "scripts": {"dev": "python3 -m http.server"}}' > "$lh/app/package.json"
 printf '# Fixture\n\nA small server that test.sh starts and stops.\n' > "$lh/app/README.md"
 printf 'API_TOKEN=ENVSECRET999\n' > "$lh/app/.env"
 LH_SESS="$CLAUDE_CONFIG_DIR/projects/$(printf %s "$APPDIR" | tr '/.' '--')"
