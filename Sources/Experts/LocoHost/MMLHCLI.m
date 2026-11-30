@@ -267,6 +267,13 @@ static BOOL PortArg(NSString *s, NSInteger *out) {
 
 static NSString *const kPortRule = @": port is a number from 1 to 65535";
 
+/// YES when --port is absent or holds a port. opt gives nil for a --port with no value after it, and Scoped
+/// takes nil as every server, so each verb that scopes checks this first.
+static BOOL PortOptOK(MMLHArgs *a) {
+    NSInteger port = 0;
+    return ![a has:@"--port"] || PortArg([a opt:@"--port"], &port);
+}
+
 static int Free(MMLHArgs *a) {
     NSInteger start = 3000;
     if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port]" stringByAppendingString:kPortRule]);
@@ -564,7 +571,9 @@ static MMReview *RunReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *sco
 }
 
 static int Review(MMLHArgs *a) {
-    if (ModeOpt(a) < 0) return Usage(@"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--json]");
+    NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--json]";
+    if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
+    if (ModeOpt(a) < 0) return Usage(usage);
     MMSnapshot *s = Snap(YES);
     NSArray<MMFinding *> *scope = Scoped(Findings(s), a);
     if (a.dry) {
@@ -606,7 +615,9 @@ static int Review(MMLHArgs *a) {
 
 static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     NSInteger modeN = ModeOpt(a);
-    if (modeN < 0) return Usage(@"locohost auto [--mode idle|proactive|eager] [--port p] [--dry-run] [--review] [--force] [--json]");
+    NSString *usage = @"locohost auto [--mode idle|proactive|eager] [--port p] [--dry-run] [--review] [--force] [--json]";
+    if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
+    if (modeN < 0) return Usage(usage);
     MMMode mode = (MMMode)modeN;
     BOOL dry = summaryOnly || a.dry;
     // Its words are checked above, so a wrong one gets its usage, cold or not. A round that stops servers runs in the app.
@@ -692,6 +703,7 @@ static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
 }
 
 static int Idle(MMLHArgs *a, BOOL close) {
+    if (!PortOptOK(a)) return Usage([(close ? @"locohost close-idle [--yes] [--force] [--port p] [--review]" : @"locohost idle [--port p] [--json]") stringByAppendingString:kPortRule]);
     if (close && !a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
     MMReview *r = [s reviewFor:kExpert];

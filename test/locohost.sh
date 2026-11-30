@@ -88,6 +88,10 @@ for v in "who abc" "open abc --dry-run" "restart abc"; do
     perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/notnum.out" 2>&1; rc=$?
     grep -q 'port is a number from 1 to 65535' "$lh/notnum.out";      check "$v is a usage error, exit 2" "2 0" "$rc $?"
 done
+for v in "idle --json --port" "idle --port abc" "idle --port 3000x" "close-idle --dry-run --port abc" "review --dry-run --port 0" "auto --dry-run --port" "summary --port 70000"; do
+    perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/badport.out" 2>&1; rc=$?
+    grep -q 'port is a number from 1 to 65535' "$lh/badport.out";     check "$v is a usage error, exit 2" "2 0" "$rc $?"
+done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" free 70000 >/dev/null 2>&1;   check "free refuses a port past 65535" 2 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_serve "$P" plain 1
