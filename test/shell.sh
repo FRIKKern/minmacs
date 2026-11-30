@@ -120,8 +120,6 @@ check "locohost idle lists the confirmed idle server in Idle mode too, as 1.x di
 fx mode locohost proactive >/dev/null
 "$sh_dir/bin/locohost" close-idle >/dev/null 2>&1
 check "locohost close-idle needs the app, as tidy does" 3 "$?"
-"$sh_dir/bin/locohost" close >/dev/null 2>"$sh_dir/close.err"
-check "locohost close with no port exits 2" "2 1" "$? $(grep -c '^usage: locohost close' "$sh_dir/close.err")"
 check "locohost mode is LocoHost's mode" proactive "$("$sh_dir/bin/locohost" mode)"
 check "locohost stopped lists LocoHost's undo records" 0 "$("$sh_dir/bin/locohost" stopped --json | jq_ 'len(j["records"])')"
 check "locohost help names the program" 1 "$("$sh_dir/bin/locohost" help | grep -c '^usage: locohost')"

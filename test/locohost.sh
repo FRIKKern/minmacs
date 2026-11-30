@@ -389,6 +389,8 @@ MINMACS_COLD=1 "$lh/real/locohost" restore --json >"$lh/coldrestore.json" 2>/dev
 r=$(json "any(x['rid'] == '$rid' for x in j)" <"$lh/coldrestore.json" 2>/dev/null)
 check "cold, restore with no argument exits 0 and lists the stop" "0 True" "$rc $r"
 MINMACS_COLD=1 "$lh/real/locohost" restore "$P" >/dev/null 2>&1;     check "cold, restore <port> needs the app" 3 "$?"
+# close checks its words before it asks for the app (a39cdafa4); the shell fixture's fake close cannot show that.
+MINMACS_COLD=1 "$lh/real/locohost" close >/dev/null 2>"$lh/close.err"; check "cold, locohost close with no port exits 2 with its usage" "2 1" "$? $(grep -c '^usage: locohost close' "$lh/close.err")"
 "$LH" restore "$rid" >/dev/null;                                     check "restore <record id> starts it again" 0 "$?"
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
 r=$("$LH" stopped --json | json "[x['state'] for x in j if x['rid'] == '$rid'][0]"); check "the record reads restored" restored "$r"
