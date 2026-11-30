@@ -227,6 +227,8 @@ check "a locohost symlink to the bundle runs as locohost" 1 "$("$sh_dir/bin/loco
 # minmacs help lists what minmacs runs: no LocoHost 1.x verb, and no LocoHost verb a Core verb of the same name hides.
 check "minmacs help lists no locohost 1.x verb" 0 "$("$BIN" help | grep -c '^  locohost ')"
 check "minmacs help lists hosts once and where once" "1 1" "$("$BIN" help | grep -c '^  hosts ') $("$BIN" help | grep -c '^  where ')"
+check "minmacs help heads sections with plain names, not LocoHost, WorkForest, Noo-Noo or Insomnia" "0 yes" \
+  "$("$BIN" help | grep -cxE 'LocoHost|WorkForest|Noo-Noo|Insomnia') $("$BIN" help | grep -qx 'Servers' && echo yes || echo no)"
 check "locohost help lists the 1.x verbs" 1 "$("$sh_dir/bin/locohost" help | grep -c '^  locohost list ')"
 rm -f "$sh_dir/bin/locohost" "$sh_dir/bin/locohost-real"
 # A fixture listener on a high port this run picks. where finds its pid by the socket table of one cold sample.

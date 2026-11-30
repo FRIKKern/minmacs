@@ -153,7 +153,7 @@ static BOOL IsLegacyVerb(id<MMExpert> e, MMVerbSpec *v) {
 static NSArray<NSArray *> *HelpSections(NSString *program) {
     NSMutableArray *sections = [NSMutableArray new];
     NSMutableSet *shown = [NSMutableSet new];
-    void (^add)(NSString *, NSArray<MMVerbSpec *> *, BOOL (^)(MMVerbSpec *)) = ^(NSString *title, NSArray *verbs, BOOL (^keep)(MMVerbSpec *)) {
+    void (^add)(id<MMExpert>, NSArray<MMVerbSpec *> *, BOOL (^)(MMVerbSpec *)) = ^(id<MMExpert> e, NSArray *verbs, BOOL (^keep)(MMVerbSpec *)) {
         NSMutableArray *out = [NSMutableArray new];
         for (MMVerbSpec *v in verbs) {
             if ([v.verb hasPrefix:@"_"] || [shown containsObject:v.verb] || !keep(v)) continue;
@@ -164,16 +164,17 @@ static NSArray<NSArray *> *HelpSections(NSString *program) {
             [shown addObject:v.verb];
             [out addObject:v];
         }
-        if (out.count) [sections addObject:@[title ?: @"", out]];
+        // Each section holds its title, its verbs and its expert ID, which text help maps to the plain name.
+        if (out.count) [sections addObject:@[e.name ?: @"", out, e.expertID ?: @""]];
     };
     id<MMExpert> own = nil;
     for (id<MMExpert> e in MMExperts())
         if ([e respondsToSelector:@selector(legacyName)] && [e.legacyName.lowercaseString isEqualToString:program]) own = e;
-    if (own) add(own.name, [own verbs], ^BOOL(MMVerbSpec *v) { return YES; });
+    if (own) add(own, [own verbs], ^BOOL(MMVerbSpec *v) { return YES; });
     add(nil, [MMCoreVerbs() arrayByAddingObjectsFromArray:MMAddedVerbs()], ^BOOL(MMVerbSpec *v) { return YES; });
     for (id<MMExpert> e in MMExperts()) {
         if (e == own) continue;
-        add(e.name, [e verbs], ^BOOL(MMVerbSpec *v) { return !IsLegacyVerb(e, v); });
+        add(e, [e verbs], ^BOOL(MMVerbSpec *v) { return !IsLegacyVerb(e, v); });
     }
     return sections;
 }
@@ -191,7 +192,7 @@ static int Help(MMArgs *a) {
     }
     [a print:@"usage: %@ <verb> [--json] [--dry-run]", program];
     for (NSArray *sec in sections) {
-        if ([sec[0] length]) [a print:@"%@", sec[0]];
+        if ([sec[0] length]) [a print:@"%@", PlainName([sec[2] length] ? sec[2] : nil, sec[0])];
         for (MMVerbSpec *s in sec[1]) [a print:@"  %@", s.usage];
     }
     return 0;
