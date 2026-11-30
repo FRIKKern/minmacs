@@ -11,7 +11,7 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 - A few Core `.m` files will need `NSWorkspace` and `NSRunningApplication` from AppKit, for app events, owning apps and quitting apps. They use those classes only and never draw.
 - `MMRowMark` in `MMExpert.h` follows `MMMark` in `Sources/UI/MMMenuKit.h` member for member, so the kit casts one to the other. Change both together.
 - Every action is checked on `-[MMGraph freshFactsFor:]`, never on the snapshot. `MMRunAction` does this for every expert.
-- Nothing is lost unless the person chose so. A path that removes something asks `MMRemovalDecide` where it goes and never decides by itself, and only `MMRemovalApply` deletes a file. test/removal.sh checks both with grep.
+- Nothing MinMacs removes is deleted at once: everything it removes keeps a way back. A path that removes something asks `MMRemovalDecide` where it goes and never decides by itself, and only `MMRemovalApply` deletes a file. test/removal.sh checks both with grep.
 - AppKit runs on main. Everything else runs on an `MMQueue`, labeled `no.guerrilla.minmacs.<expert>.<job>`. Core's own knowers use `core` as the expert.
 - An expert reads `MMFacts` and `MMSnapshot` only. It never samples, scans or asks the model on its own.
 - Core stores keep, go and unsure. Each expert keeps its own words through `MMVerdictWords`, per decision 9.
@@ -165,7 +165,7 @@ Noo-Noo, issues #28 to #30, adds `MMClutter.m` and `Act/MMClutterAct.{h,m}`: the
 - A rebuilt row of folders inside projects is proven per item: `-[MMClutterItem unproven]` is why not, read on the scan and again by `inspect:`. One `rebuiltFrom` file must sit beside the folder and `git ls-files` must list nothing in it.
 - An item whose folder holds another item's folder counts only the rest, issue #87. `-[MMClutterCatalog countedOnce:]` runs when a scan's items join the others, so sums over `MMFacts.clutter` count no byte twice. `core/clutter.json` keeps the measured size of such an item as `whole`. `inspect:` returns the whole folder's size, since a removal takes all of it.
 - `-[MMUndoRecord deletedNow]` reads the record. `canRestore` is NO for every removal an older MinMacs ran under Delete, and for a deleted thing whose record holds nothing to bring back. A merged worktree an older MinMacs deleted under Smart still restores, since git holds it. `-[MMUndo restore:]` answers "it was deleted and cannot be brought back" and names the git bundle when one was taken. A Wrap Up restores the parts that can come back and leaves the deleted ones.
-- git removes a worktree's folder in every choice, so for a worktree the choice changes what is saved first and whether the record restores. The migration's move of the old apps goes to the Trash and stays there in every choice.
+- git removes a worktree's folder whatever an older MinMacs's choice was, so for a worktree that old choice changed only what was saved first and whether the record restores. The migration's move of the old apps goes to the Trash and stays there.
 - `MMRemovalWhereWords` counts finished records by where their thing went, for Fix Everything's end note and Noo-Noo's notification: "Deleted 3, moved 2 to the Trash."
 
 ## Store
