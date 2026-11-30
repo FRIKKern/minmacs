@@ -17,7 +17,7 @@ mx_lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServ
 
 mx_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2046
-$mx_cc $(find Sources/Core Sources/UI Sources/Experts/MinMacs -name '*.m' | LC_ALL=C sort) test/minmacs/tool.m \
+$mx_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/MinMacs -name '*.m' | LC_ALL=C sort) test/minmacs/tool.m \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   -o "$mx/tool" >"$mx/build.log" 2>&1
 mx_r=$?

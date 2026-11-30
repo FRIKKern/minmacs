@@ -11,6 +11,7 @@
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
 #import "Experts/MinMacs/MMMinMacs.h"
+#import "CLI/MMArgs.h"
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
 
@@ -247,7 +248,11 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "tool: quit and trim run only on a fixture bundle id that starts with $MMM_ONLY\n");
                 return 9;
             }
-            for (MMVerbSpec *v in e.verbs) if ([v.verb isEqualToString:args[1]]) return v.run(nil);
+            for (MMVerbSpec *v in e.verbs) if ([v.verb isEqualToString:args[1]]) {
+                MMArgs *a = [MMArgs verb:v.verb words:words usage:v.usage];
+                a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
+                return v.run(a);
+            }
             fprintf(stderr, "tool: no verb %s\n", args[1].UTF8String);
             return 2;
         }
