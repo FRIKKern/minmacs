@@ -445,6 +445,8 @@ static int Tidy(MMArgs *a) {
     if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     NSInteger forced = [a option:@"--mode"] ? MMModeFrom([a option:@"--mode"]) : -2;
     if (forced == -1) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
+    // Its words are checked first, so a wrong expert or mode is named even with no app; only then is the app needed.
+    if (!a.dryRun) { int r = [a needsApp]; if (r) return r; }
     MMSnapshot *s = a.snapshot;
     NSMutableArray *out = [NSMutableArray new];
     int status = 0;
@@ -772,7 +774,8 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
             Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
                   MMVerbReadsCachedGit, @[@"--now"]),
             [MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }],
-            [MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:YES run:^(MMArgs *a) { return Tidy(a); }],
+            Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
+                  MMVerbReadsAll, @[@"!--dry-run"]),
             Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],

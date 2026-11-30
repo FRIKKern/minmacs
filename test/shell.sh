@@ -68,6 +68,8 @@ check "tidy --dry-run keeps the server an agent uses" "an agent works here" \
 fx tidy locohost >"$sh_dir/tidy.out" 2>"$sh_dir/tidy.err"
 check "tidy without the app refuses with 3" 3 "$?"
 check "the refusal says what to do" 1 "$(grep -c 'add --dry-run' "$sh_dir/tidy.err")"
+fx tidy nosuch >/dev/null 2>"$sh_dir/tidy-nosuch.err"
+check "tidy nosuch exits 2 with no app" "2 1" "$? $(grep -c 'the experts are' "$sh_dir/tidy-nosuch.err")"
 check "the refusal stopped nothing" no "$([ -e "$MINMACS_HOME/fx/stopped-3001" ] && echo yes || echo no)"
 fx close 3001 >/dev/null 2>&1
 check "an expert verb that mutates refuses cold" 3 "$?"
