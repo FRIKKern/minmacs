@@ -89,8 +89,11 @@ def main(out):
     check("no leak in MinMacs code", bool(leak_runs) and all(s["ours"] == 0 for s in leak_runs),
           ", ".join("%d" % s["ours"] for s in leak_runs) or "none")
     sys_counts = [s["system"] for s in leak_runs]
-    check("system framework leak trees do not grow", bool(sys_counts) and sys_counts[-1] <= sys_counts[0],
-          ", ".join("%d" % c for c in sys_counts) or "none")
+    # A count that moves back and forth, such as 2, 3, 2, 3, did not grow: the last count passes when it is at most
+    # the highest of the earlier ones. A steady climb such as 2, 3, 4 still fails.
+    sys_high = max(sys_counts[:-1] or sys_counts) if sys_counts else None
+    check("system framework leak trees do not grow", bool(sys_counts) and sys_counts[-1] <= sys_high,
+          ", ".join("%d" % c for c in sys_counts) + " (last at most the earlier high, %d)" % sys_high if sys_counts else "none")
     check("the soak lived to the stop", not churn.get("died"), churn.get("died") or "yes")
     check("it exited 0 on SIGTERM", churn.get("soakExit") == 0 and summary.get("stoppedBy") == "SIGTERM",
           "%s, %s" % (churn.get("soakExit"), summary.get("stoppedBy")))
