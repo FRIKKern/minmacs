@@ -237,9 +237,15 @@ static const CGFloat kUndoGap = 8, kUndoPad = 7, kUndoHigh = 17;
 #pragma mark Accessibility
 
 - (BOOL)isAccessibilityElement { return NO; }
-/// Each shown entry's words, with its Undo press right after it, then the foot.
+/// The log's own note first, then each shown entry's words, with its Undo press right after it, then the foot.
 - (NSArray *)accessibilityChildren {
     NSMutableArray *out = [NSMutableArray new];
+    NSString *note = self.log.note;
+    if (note.length) {
+        NSRect rect = NSMakeRect(kSide, kTop, self.width, MAX(0, [self entriesTop] - 14 - kTop));
+        NSRect screen = self.window ? NSAccessibilityFrameInView(self, rect) : NSZeroRect;
+        [out addObject:[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen label:note parent:self]];
+    }
     NSArray<MMWindowLogPlace *> *places = [self places];
     for (NSUInteger i = 0; i < _spoken.count; i++) {
         NSArray *s = _spoken[i];

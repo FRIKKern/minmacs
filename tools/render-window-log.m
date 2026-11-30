@@ -150,6 +150,9 @@ static void WindowLogChecks(void) {
         BOOL says = [[seen componentsJoinedByString:@" "] containsString:note ?: @"-"] && [note containsString:@"MinMacs watches your servers, agents, apps, worktrees and caches."]
                  && [note containsString:@"For its first day it stops, quits and removes nothing on its own."];
         Check(says, [NSString stringWithFormat:@"window log %@: the note says what MinMacs watches and that it acts on nothing in its first day", name], note ?: @"no note");
+        NSArray *kids = LogViewOf(v).accessibilityChildren;
+        Check(note.length && kids.count && [[kids.firstObject accessibilityLabel] isEqualToString:note],
+              [NSString stringWithFormat:@"window log %@: VoiceOver reads the note first", name], [NSString stringWithFormat:@"%lu children", (unsigned long)kids.count]);
     }
     MMWindowView *empty = PolishView(@"log-empty");
     LogDraw(empty);
