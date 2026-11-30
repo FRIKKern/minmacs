@@ -49,9 +49,13 @@ int MMGainsVerb(MMArgs *a) {
     [a print:@"%@", Line([NSString stringWithFormat:@"%ld days", (long)days], j[@"total"])];
     if (days > 1) {
         [a print:@""];
-        [a print:@"%@%@%@%@", Pad(@"Day", 13), Pad(@"Memory", 12), Pad(@"Disk", 12), @"Actions"];
+        // The Disk column is as wide as its widest cell and a space, at least 12, so "2.9 MB or more" on a
+        // partial day does not push that row's Actions out of line.
+        NSUInteger disk = 12;
+        for (NSDictionary *x in j[@"byDay"]) disk = MAX(disk, Disk(x, @"diskBack").length + 1);
+        [a print:@"%@%@%@%@", Pad(@"Day", 13), Pad(@"Memory", 12), Pad(@"Disk", disk), @"Actions"];
         for (NSDictionary *x in j[@"byDay"])
-            [a print:@"%@%@%@%@", Pad(x[@"day"], 13), Pad(Bytes(x[@"memoryBack"]), 12), Pad(Disk(x, @"diskBack"), 12), x[@"actions"]];
+            [a print:@"%@%@%@%@", Pad(x[@"day"], 13), Pad(Bytes(x[@"memoryBack"]), 12), Pad(Disk(x, @"diskBack"), disk), x[@"actions"]];
     }
     NSDictionary *kinds = j[@"byKind"], *who = j[@"byWho"];
     NSMutableArray *k = [NSMutableArray new];
