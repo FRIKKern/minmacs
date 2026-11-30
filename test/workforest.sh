@@ -205,9 +205,9 @@ check "a protected path stays" protected "$(why merged)"
 "$WF" keep "$W/envy" --days -3 --dry-run >/dev/null 2>&1;                  check "keep --days -3 is a usage error, exit 2" 2 "$?"
 "$WF" keep "$W/nosuch" --dry-run >/dev/null 2>&1;                          check "keep on a path with no worktree is refused, exit 1" 1 "$?"
 "$WF" keep "$W/nosuch" --off --dry-run >/dev/null 2>&1;                    check "but --off clears a keep on any path" 0 "$?"
-"$WF" plan --path --json >/dev/null 2>&1;                                   check "plan --path with no value is a usage error, exit 2" 2 "$?"
+"$MM" trees plan --path --json >/dev/null 2>&1;                             check "plan --path with no value is a usage error, exit 2" 2 "$?"
 "$WF" auto --mode proactive --dry-run --path >/dev/null 2>&1;               check "auto --path with no value is a usage error, exit 2" 2 "$?"
-"$WF" plan --path "$W/nosuch" >"$wf/nosuch.out" 2>&1;                       check "plan --path with no worktree there exits 1" 1 "$?"
+"$MM" trees plan --path "$W/nosuch" >"$wf/nosuch.out" 2>&1;                   check "plan --path with no worktree there exits 1" 1 "$?"
 check "and names the path" 1 "$(grep -c "no linked worktree at $W/nosuch" "$wf/nosuch.out")"
 "$WF" keep "$W/envy" >/dev/null
 P=$("$WF" auto --mode proactive --dry-run --json)
