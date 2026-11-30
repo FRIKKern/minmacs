@@ -84,6 +84,12 @@ static void WindowLookChecks(void) {
     calm.diskBackTodayPartial = NO;
     Check([today isEqualToString:@"today: +250 MB memory | +3.2 GB disk"] && [todayOrMore isEqualToString:@"today: +250 MB memory | +3.2 GB or more disk"],
           @"window gains: nothing to fix shows what came back today", [NSString stringWithFormat:@"%@ / %@", today, todayOrMore]);
+    // VoiceOver hears today's gains too, not only the gains of a press at rest with fixes.
+    MMWindowDockView *calmDock = [[MMWindowDockView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width - 70, 64)];
+    calmDock.model = calm; calmDock.phase = MMWindowDockCalm;
+    calmDock.memoryShown = calm.run.memoryBack; calmDock.diskShown = calm.run.diskBack;
+    NSString *calmHelp = calmDock.fix.accessibilityHelp;
+    Check([calmHelp hasPrefix:@"today +250 MB memory"], @"window gains: with nothing to fix VoiceOver help reads today's gains", calmHelp ?: @"no help");
     // A run that set out to give back memory only, and one that ended with nothing on one side.
     MMWindowRun *run = [MMWindowRun new];
     run.running = YES; run.total = memoryOnly.fixCount; run.memoryPlanned = memoryOnly.memoryBack;
