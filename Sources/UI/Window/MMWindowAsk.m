@@ -296,15 +296,33 @@ static CGFloat BackWidth(void) { return Width(MMWindowAskBack, 10.5, NSFontWeigh
 }
 
 - (BOOL)isAccessibilityElement { return NO; }
-/// The question and the answer as text, then each press in the order it is read.
+/// The question and the answer as text, the presses above the entries, then every shown entry in order, as its press
+/// or, for one with none such as a skipped fix, as text, and last the foot that says how many more there are.
 - (NSArray *)accessibilityChildren {
     NSMutableArray *out = [NSMutableArray new];
-    if (!self.answer) return out;
-    NSString *said = [NSString stringWithFormat:@"You asked %@. %@", self.answer.question, self.answer.answer];
-    if (self.answer.byline.length) said = [NSString stringWithFormat:@"%@ %@.", said, self.answer.byline];
-    if (self.answer.suggest.note.length) said = [NSString stringWithFormat:@"%@ %@", said, self.answer.suggest.note];
+    MMWindowAnswer *a = self.answer;
+    if (!a) return out;
+    NSString *said = [NSString stringWithFormat:@"You asked %@. %@", a.question, a.answer];
+    if (a.byline.length) said = [NSString stringWithFormat:@"%@ %@.", said, a.byline];
+    if (a.suggest.note.length) said = [NSString stringWithFormat:@"%@ %@", said, a.suggest.note];
     [out addObject:[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:NSZeroRect label:said parent:self]];
-    [out addObjectsFromArray:_buttons];
+    NSMutableDictionary<NSNumber *, MMWindowButton *> *entryPress = [NSMutableDictionary new];
+    for (MMWindowButton *b in _buttons) {
+        if (b.kind == MMWindowButtonClear) entryPress[@(b.tag)] = b;
+        else [out addObject:b];
+    }
+    NSArray<MMWindowAnswerPlace *> *places = [self places];
+    for (MMWindowAnswerPlace *p in places) {
+        MMWindowButton *b = entryPress[@(p.index)];
+        if (b) { [out addObject:b]; continue; }
+        MMWindowAnswerEntry *e = a.entries[(NSUInteger)p.index];
+        NSString *label = [@[e.sentence ?: @"", e.why ?: @"", e.detail ?: @""] componentsJoinedByString:@" "];
+        label = [label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        [out addObject:[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:NSZeroRect label:label parent:self]];
+    }
+    NSInteger first = MIN(_first, (NSInteger)a.entries.count);
+    NSString *foot = MMWindowMoreLine((NSInteger)a.entries.count - first - (NSInteger)places.count, first);
+    if (foot) [out addObject:[NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:NSZeroRect label:foot parent:self]];
     return out;
 }
 
