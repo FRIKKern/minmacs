@@ -27,6 +27,9 @@ check "device: a chip with parentheses is said in plain words" "Apple M1, virtua
 check "device: a plain chip stays as it is" "Apple M4 Pro" "$(MINMACS_HOME="$dv/cli" "$DQ" chip 'Apple M4 Pro')"
 MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device extra >/dev/null 2>&1
 check "device: an extra word is a usage error" 2 "$?"
+dv_setup="$(grep -m1 '^Setup:' "$dv/real.txt")"
+check "device: the Setup line names what is needed in words, no JSON key" yes \
+  "$(case "$dv_setup" in *lidRule*|*loginItem*) echo no ;; 'Setup:   a person is still needed once for '?*|'Setup:   nothing waits for a person') echo yes ;; *) echo no ;; esac)"
 
 echo "-- what it reads: no process, no pmset, nothing on a tick"
 check "device: the verb and the display sense run no process" 0 \
