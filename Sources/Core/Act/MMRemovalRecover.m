@@ -383,7 +383,12 @@ static NSString *CloseWhyNot(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
     if (!r.stateUnread) return r.state == MMUndoPending ? @"its state can be read, so MinMacs settles it by itself the next time it starts" : @"it has ended already";
     int alive = MMRemovalOwnerAlive(r);
     if (alive == 1) return @"its Wrap Up still runs";
-    if (alive < 0 && -r.at.timeIntervalSinceNow < OldAfter()) return @"its Wrap Up may still run. Try again in 15 minutes";
+    NSTimeInterval left = OldAfter() + r.at.timeIntervalSinceNow;
+    if (alive < 0 && left > 0) {
+        // The time left, rounded up to whole minutes, so a retry at the named time finds it old enough.
+        long m = MAX(1L, (long)ceil(left / 60));
+        return [NSString stringWithFormat:@"its Wrap Up may still run. Try again in %ld minute%@", m, m == 1 ? @"" : @"s"];
+    }
     // Each path is named here, since --waiting lists only what a record names.
     NSArray<NSString *> *at = StillStaged(r, parts);
     NSUInteger n = at.count;
