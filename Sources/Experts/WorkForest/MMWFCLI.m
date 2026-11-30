@@ -79,12 +79,19 @@ static NSArray *PlanJSON(NSArray<MMPlanEntry *> *plan) {
     return o;
 }
 
+/// Every linked worktree, or the one --path names. Nil when --path names no linked worktree, so a typo is not an empty list.
 static NSArray<MMFinding *> *Scope(MMArgs *a, MMSnapshot *s) {
     NSArray *linked = MMWFReviewable(Findings(s));
     NSString *p = [a option:@"--path"];
     if (!p) return linked;
     MMFinding *f = FindingAt(s, Absolute(p, a));
-    return f && [linked containsObject:f] ? @[f] : @[];
+    return f && [linked containsObject:f] ? @[f] : nil;
+}
+
+/// As remove does: a --path with no linked worktree there says so and exits 1.
+static int NoTreeAt(MMArgs *a) {
+    [a error:@"no linked worktree at %@", [a option:@"--path"]];
+    return MMExitFailed;
 }
 
 static NSString *ModelOf(MMReview *r) {
@@ -180,6 +187,7 @@ static int Review(MMArgs *a) {
     if (m < 0) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     MMSnapshot *s = Snapshot(a);
     NSArray *scope = Scope(a, s);
+    if (!scope) return NoTreeAt(a);
     MMReviewRequest *q = MMWFReviewRequest(scope, s, @"manual", (MMMode)m, [a option:@"--model"]);
     if (!q) { [a print:@"No linked worktrees to review."]; return 0; }
     q.ignoreCache = [a has:@"--fresh"];
@@ -226,6 +234,8 @@ static int Plan(MMArgs *a, BOOL act) {
         }
     }
     MMSnapshot *s = Snapshot(a);
+    NSArray *scope = Scope(a, s);
+    if (!scope) return NoTreeAt(a);
     MMReview *r = [s reviewFor:kExpert];
     // A dry run asks no model and logs no review: it says it would review first and plans on the last review.
     MMReviewRequest *wouldReview = nil;
@@ -238,7 +248,6 @@ static int Plan(MMArgs *a, BOOL act) {
             if (r.error) { [a error:@"review failed: %@", r.error]; return MMExitFailed; }
         }
     }
-    NSArray *scope = Scope(a, s);
     NSArray<MMPlanEntry *> *plan = MMPlan(scope, s.facts, r, mode, MMWFModePolicy());
     NSMutableArray *actions = [NSMutableArray new];
     int status = 0;
@@ -452,7 +461,9 @@ static int CleanUp(MMArgs *a) {
     MMSnapshot *s = Snapshot(a);
     MMReview *r = [s reviewFor:kExpert];
     BOOL merged = [a has:@"--merged"];
-    NSArray<MMFinding *> *c = merged ? MergedAndFree(Scope(a, s), s.facts) : MMWFCandidates(Scope(a, s), s.facts, r);
+    NSArray<MMFinding *> *scope = Scope(a, s);
+    if (!scope) return NoTreeAt(a);
+    NSArray<MMFinding *> *c = merged ? MergedAndFree(scope, s.facts) : MMWFCandidates(scope, s.facts, r);
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
         for (MMFinding *f in c)
@@ -465,7 +476,7 @@ static int CleanUp(MMArgs *a) {
     } else {
         if (!merged && !r) {
             [a print:@"No review yet. Run %@ review.", [a.program isEqualToString:@"workforest"] ? @"workforest" : @"minmacs trees"];
-            NSUInteger n = MergedAndFree(Scope(a, s), s.facts).count;
+            NSUInteger n = MergedAndFree(scope, s.facts).count;
             if (n) [a print:@"%@ merged and %@ every keep. clean-up --merged removes %@ with no review.", MMPlural(n, @"worktree"),
                             n == 1 ? @"passes" : @"pass", n == 1 ? @"it" : @"them"];
         }
