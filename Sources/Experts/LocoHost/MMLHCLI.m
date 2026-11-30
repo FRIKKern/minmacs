@@ -609,12 +609,14 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
 }
 
 static int Mode(MMLHArgs *a) {
+    MMMode now = MMModeFor(kExpert);
     if (a.arg1) {
         NSInteger m = MMModeFrom(a.arg1);
         if (m < 0) return Usage(@"locohost mode [idle|proactive|eager]");
         if (!a.dry) MMSetMode(kExpert, (MMMode)m, @"cli");
+        now = a.dry ? (MMMode)m : MMModeFor(kExpert);
     }
-    if (a.json) PrintJSON(@{@"mode": MMModeName(MMModeFor(kExpert))}); else Print(MMModeName(MMModeFor(kExpert)));
+    if (a.json) PrintJSON(@{@"mode": MMModeName(now)}); else Print(MMModeName(now));
     return 0;
 }
 
