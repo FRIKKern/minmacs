@@ -988,18 +988,21 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitFailed;
     }
     if (a.dryRun) {
+        // A kept target exits 1, as the real run would refuse it.
         NSMutableArray *j = [NSMutableArray new];
+        NSInteger kept = 0;
         for (MMFinding *f in ts) {
             id<MMAction> act = [self actionFor:f step:MMStopTerm];
             __block NSString *why = nil;
             RunOffMain(^{ why = act ? [act recheck] : @"its row only reports it"; });
             NSString *keep = why ?: f.keepReasons.firstObject;
             NSString *line = keep ? [NSString stringWithFormat:@"keeps %@: %@", f.title, keep] : [act dryRun];
+            kept += keep != nil;
             [j addObject:@{@"id": f.findingID, @"would": line, @"ok": @(keep == nil)}];
             if (!a.json) [a print:@"%@", line];
         }
         if (a.json) [a printJSON:j];
-        return MMExitOK;
+        return kept ? MMExitFailed : MMExitOK;
     }
     int need = [a needsApp];
     if (need) return need;

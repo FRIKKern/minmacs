@@ -264,6 +264,8 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   check "noonoo: a clone a running process holds open stays" "kept a running process has a file open in it" \
     "$(nn_item "$nn_clone" section) $(nn_item "$nn_clone" why)"
   check "noonoo: clean refuses it while the file is open" 1 "$(nnt verb clean "$nn_clone" >/dev/null 2>&1; echo $?)"
+  check "noonoo: a dry run of it says keeps and exits 1, as the real run would" "1 yes" \
+    "$(nnt verb clean "$nn_clone" --dry-run >"$nn/k.txt" 2>/dev/null; echo $?) $(grep -q '^keeps ' "$nn/k.txt" && echo yes || echo no)"
   kill "$nn_holder" 2>/dev/null; wait "$nn_holder" 2>/dev/null
   nnt scan >/dev/null 2>&1
   check "noonoo: once the process ends the clone is a leftover again" leftovers "$(nn_item "$nn_clone" section)"
