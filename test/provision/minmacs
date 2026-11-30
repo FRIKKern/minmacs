@@ -3,7 +3,7 @@
 # so a check sees which verbs provision ran. It changes nothing but files in $PV_MAC.
 printf '%s\n' "$*" >>"$PV_MAC/calls.log"
 case "$1" in
-  version) echo "MinMacs $(cat "$PV_MAC/version" 2>/dev/null || echo 2.0.0) (phase 1)" ;;
+  version) echo "MinMacs $(cat "$PV_MAC/version" 2>/dev/null || echo 2.0.0), phase 1" ;;
   device) cat "$PV_MAC/device.json" ;;
   unattended) case "${2:-}" in
                 on|off) printf '{"unattended": %s, "pref": %s, "env": null}\n' "$([ "$2" = on ] && echo true || echo false)" "$([ "$2" = on ] && echo true || echo false)" >"$PV_MAC/unattended.json" ;;

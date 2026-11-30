@@ -202,7 +202,7 @@ rm -f "$MINMACS_HOME/core.sock"
 echo "  -- the real binary, cold"
 # Where asks cmux and tmux through their CLIs. Fakes that answer nothing keep this Mac's own sessions out.
 export MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false
-check "minmacs version through the bundle" "MinMacs 2.0.0 (phase 1)" "$("$BIN" version)"
+check "minmacs version through the bundle" "MinMacs 2.0.0, phase 1" "$("$BIN" version)"
 # One expert per folder under Sources/Experts that holds code, so a new expert needs no change here.
 sh_experts=$(ls Sources/Experts/*/*.m 2>/dev/null | xargs -n1 dirname | sort -u | wc -l | tr -d ' ')
 check "minmacs status lists the linked experts" "$sh_experts" "$("$BIN" status --json | jq_ 'len(j["experts"])')"

@@ -137,7 +137,7 @@ static NSString *ExpertIDs(void) {
 
 static int Version(MMArgs *a) {
     if (a.json) { [a printJSON:@{@"version": @MM_VERSION, @"phase": MMPhase}]; return 0; }
-    [a print:@"MinMacs %s (%@)", MM_VERSION, MMPhase];
+    [a print:@"MinMacs %s, %@", MM_VERSION, MMPhase];
     return 0;
 }
 
