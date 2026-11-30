@@ -359,7 +359,7 @@ static int Keep(MMArgs *a, NSString *arg) {
     }
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"path": path, @"kept": @(!off), @"days": @(off ? 0 : days), @"dryRun": @YES}];
-        else [a print:off ? @"would stop keeping %@" : @"would keep %@ for %ld days", path.stringByAbbreviatingWithTildeInPath, (long)days];
+        else [a print:off ? @"would stop keeping %@" : @"would keep %@ for %@", path.stringByAbbreviatingWithTildeInPath, MMPlural(days, @"day")];
         return 0;
     }
     // A keep changes what the modes may remove, so it runs in the app, as remove and restore do.
@@ -367,7 +367,7 @@ static int Keep(MMArgs *a, NSString *arg) {
     if (needs) return needs;
     [MMKeep keep:path expert:kExpert until:off ? nil : [NSDate dateWithTimeIntervalSinceNow:days * 86400] by:@"cli" name:path.lastPathComponent];
     if (a.json) [a printJSON:@{@"path": path, @"kept": @(!off), @"days": @(off ? 0 : days)}];
-    else [a print:off ? @"%@ is no longer kept" : @"%@ is kept for %ld days", path.stringByAbbreviatingWithTildeInPath, (long)days];
+    else [a print:off ? @"%@ is no longer kept" : @"%@ is kept for %@", path.stringByAbbreviatingWithTildeInPath, MMPlural(days, @"day")];
     return 0;
 }
 
