@@ -11,11 +11,14 @@ const NSUInteger MMWindowLogMost = 300;
 const NSTimeInterval MMWindowLogDays = 30 * 86400;
 static const NSUInteger kPage = 600;                 // rows per read
 static const NSUInteger kMostRows = 6000;            // what one read of the window looks at, at the most
+
 NSArray<NSString *> *MMWindowLogTables(void) { return @[@"undo", @"review", @"investigate", MMLogSettingTable, MMLogKeepTable, MMLogQuietTable, MMLogRunTable, MMLogNoticeTable, @"ask"]; }
+
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
 static BOOL IsBool(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID(); }
+
 #pragma mark - Words
 
 /// Who acted, as the quiet line says it. nil for a who the log does not know, so nothing made up stands there.
@@ -44,6 +47,7 @@ static NSString *DayOf(NSDate *d, NSDate *now) {
 }
 
 static NSString *Cap(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
+
 /// A sentence from words that may end on a period of their own.
 static NSString *Sentence(NSString *s) {
     s = [Cap(s) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -62,6 +66,7 @@ static NSString *ModeWord(id v) {
 }
 
 static NSString *OnOff(id v) { return IsBool(v) || [v isKindOfClass:NSNumber.class] ? ([v boolValue] ? @"on" : @"off") : nil; }
+
 /// What a setting's name is in the window, and how its values read. nil names a key the window has no words for.
 static NSString *SettingSentence(NSString *key, id old, id now) {
     if ([key hasSuffix:@".mode"]) {
@@ -434,6 +439,7 @@ MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUIntege
 
 static _Atomic NSUInteger gReads;
 NSUInteger MMWindowLogReads(void) { return atomic_load(&gReads); }
+
 MMWindowLog *MMWindowLogRead(MMLog *log, NSDate *now, NSUInteger most, NSTimeInterval maxAge) {
     atomic_fetch_add(&gReads, 1);
     now = now ?: NSDate.date;
@@ -456,44 +462,4 @@ NSDictionary *MMWindowLogEntryJSON(MMWindowLogEntry *e) {
     return @{@"key": e.key ?: @"", @"kind": e.kind ?: @"", @"sentence": e.sentence ?: @"", @"time": e.time ?: @"", @"day": e.day ?: @"",
              @"who": e.who ?: NSNull.null, @"tokens": @(e.tokens), @"at": @(e.at), @"row": @(e.row), @"canUndo": @(e.canUndo), @"detail": e.detail,
              @"rid": e.undoRid ?: NSNull.null, @"more": e.more ?: NSNull.null, @"skipped": e.skipped};
-}
-
-#pragma mark - The verb
-
-static int LogVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
-    NSString *lim = [a option:@"--limit"];
-    // integerValue reads '5x' as 5, so the scanner must reach the end of the value.
-    NSInteger n = 50;
-    if (lim || [a has:@"--limit"]) {
-        NSScanner *sc = lim ? [NSScanner scannerWithString:lim] : nil;
-        if (!sc || ![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > 100000) { [a error:@"--limit takes a number from 1"]; return [a usageError]; }
-    }
-    NSUInteger most = (NSUInteger)n;
-    MMLog *log = MMLog.shared;
-    if (!log) { [a error:@"the log cannot be opened"]; return MMExitFailed; }
-    // The verb reads the same entries the window shows, as many as asked for and with no limit in days.
-    MMWindowLog *l = MMWindowLogRead(log, NSDate.date, most, 0);
-    if (a.json) {
-        NSMutableArray *j = [NSMutableArray new];
-        for (MMWindowLogEntry *e in l.entries) [j addObject:MMWindowLogEntryJSON(e)];
-        [a printJSON:@{@"entries": j, @"note": l.note ?: NSNull.null, @"limit": @(most)}];
-        return 0;
-    }
-    if (l.note) [a print:@"%@", l.note];
-    NSString *day = nil;
-    for (MMWindowLogEntry *e in l.entries) {
-        if (![e.day isEqualToString:day]) { day = e.day; [a print:@"%@", day]; }
-        [a print:@"  %@", e.sentence];
-        [a print:@"    %@", e.detail];
-        if (e.more) [a print:@"    %@", e.more];
-    }
-    return 0;
-}
-
-MMVerbSpec *MMLogVerbSpec(void) {
-    MMVerbSpec *v = [MMVerbSpec verb:@"log" usage:@"log [--limit <n>] [--json]   what MinMacs did and decided, and each setting that changed, newest first, 50 entries unless --limit says"
-                             mutates:NO run:^int(MMArgs *a) { return LogVerb(a); }];
-    v.reads = MMVerbReadsNoWorktrees;
-    return v;
 }
