@@ -260,9 +260,21 @@ static int Free(MMLHArgs *a) {
 }
 
 static int Ready(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"locohost ready <port> [--http] [--timeout s]");
-    NSInteger port = a.arg1.integerValue;
-    double timeout = [a opt:@"--timeout"] ? [a opt:@"--timeout"].doubleValue : 60;
+    NSString *usage = @"locohost ready <port> [--http] [--timeout s]";
+    if (!a.arg1) return Usage(usage);
+    NSInteger port = 0;
+    NSScanner *ps = [NSScanner scannerWithString:a.arg1];
+    ps.charactersToBeSkipped = nil;
+    if (![ps scanInteger:&port] || !ps.isAtEnd || port < 1 || port > 65535)
+        return Usage([usage stringByAppendingString:@": port is a number from 1 to 65535"]);
+    double timeout = 60;
+    NSString *given = [a opt:@"--timeout"];
+    if (given) {
+        NSScanner *ts = [NSScanner scannerWithString:given];
+        ts.charactersToBeSkipped = nil;
+        if (![ts scanDouble:&timeout] || !ts.isAtEnd || !isfinite(timeout) || timeout <= 0)
+            return Usage([usage stringByAppendingString:@": the timeout is a number of seconds above 0"]);
+    }
     BOOL http = [a has:@"--http"];
     NSDate *start = NSDate.date;
     while (-start.timeIntervalSinceNow < timeout) {

@@ -73,6 +73,9 @@ P=$("$LH" free $((40000 + $$ % 9000)))   # below 49152, where ports are picked b
 echo "== ports, fixture port $P"
 check "free returns a port nobody listens on" no "$(lh_listening "$P")"
 "$LH" ready "$P" --timeout 1 >/dev/null 2>&1;                      check "ready times out with exit 1" 1 "$?"
+perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready abc >/dev/null 2>&1;     check "ready abc is a usage error at once" 2 "$?"
+perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready 70000 >/dev/null 2>&1;   check "ready refuses a port past 65535" 2 "$?"
+perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 "$LH" who "$P" | grep -q "Python http.server";                       check "who names the framework" 0 "$?"
