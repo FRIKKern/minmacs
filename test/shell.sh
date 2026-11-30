@@ -84,6 +84,9 @@ check "mode locohost eager sets it" "eager" "$(fx mode locohost eager >/dev/null
 fx mode locohost proactive >/dev/null
 fx mode locohost loud >/dev/null 2>&1
 check "mode with a bad name exits 2" 2 "$?"
+fx mode nosuch >/dev/null 2>"$sh_dir/mode-nosuch.err"
+check "mode of an unknown expert exits 2 and names the experts" "2 1" "$? $(grep -c 'the experts are' "$sh_dir/mode-nosuch.err")"
+check "mode takes a display name" "$(fx mode locohost)" "$(fx mode LocoHost)"
 check "help lists Core and expert verbs, none hidden" "yes no" \
   "$(fx help >"$sh_dir/help.txt"; grep -q '  hosts \[port\]' "$sh_dir/help.txt" && grep -q '  tidy ' "$sh_dir/help.txt" && echo yes || echo no) $(grep -c '_serve\|_walk\|_review' "$sh_dir/help.txt" | sed 's/^0$/no/')"
 check "help --json lists every verb" "yes" "$(fx help --json | jq_ '"yes" if {"status","work","hosts","apps","review","tidy","where","restore"} <= {v["verb"] for v in j["verbs"]} else "no"')"
