@@ -96,6 +96,12 @@ static NSBitmapImageRep *RestGlow(BOOL hot, int part);
 /// never claims a result.
 static NSString *const kNoFixes = @"No fixes to run";
 
+/// The fix a press runs first: the first that does not ask you.
+- (MMWindowFix *)firstFix {
+    for (MMWindowFix *f in self.model.fixes) if (!f.needsYou) return f;
+    return nil;
+}
+
 /// The button says what a press does now, to VoiceOver too.
 - (void)refresh {
     MMWindowRun *run = self.model.run;
@@ -104,6 +110,17 @@ static NSString *const kNoFixes = @"No fixes to run";
     else if (self.phase == MMWindowDockEnded) self.fix.accessibilityLabel = run.endTitle ?: @"Fix Everything";
     else if (self.stillAtRest) self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:[kNoFixes lowercaseString]];
     else self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:MMWindowFixes(self.model.fixCount)];
+    // What is drawn right of the button is said too: at rest what a press gives back and which fix runs first, once
+    // ended the whole end note, which its place may show shortened.
+    NSMutableArray<NSString *> *help = [NSMutableArray new];
+    if (self.phase == MMWindowDockEnded) { if (run.endNote.length) [help addObject:run.endNote]; }
+    else if (!running && !self.stillAtRest) {
+        [help addObjectsFromArray:self.gainLines];
+        if (self.firstFix.title.length) [help addObject:[self.firstFix.title stringByAppendingString:@" first"]];
+    }
+    self.fix.accessibilityHelp = help.count ? [help componentsJoinedByString:@", "] : nil;
+    [self removeAllToolTips];
+    if (self.phase == MMWindowDockEnded && run.endNote.length) [self addToolTipRect:NSMakeRect(kRightX, 0, kRightWidth, 2 * kDockMid) owner:self userData:NULL];
     // VoiceOver hears the run move on: "Fix 3 of 7" is said when the count changes, not only drawn.
     NSString *said = running ? self.count : nil;
     if (said.length && ![said isEqualToString:_said] && self.window.isVisible)
@@ -345,8 +362,7 @@ static void Face(NSRect b, NSColor *top, NSColor *bottom, BOOL bright) {
         return;
     }
     // What a press runs first. One line as a rule; a long fix's name wraps under it, whole, in type stepped down.
-    MMWindowFix *first = nil;
-    for (MMWindowFix *f in self.model.fixes) if (!f.needsYou) { first = f; break; }
+    MMWindowFix *first = self.firstFix;
     NSInteger n = self.model.fixCount;
     CGFloat room = self.bounds.size.height - 10 - (gains ? 16 + 4 : 0), size = 11.5, h = 0;
     NSAttributedString *note = nil;
@@ -362,6 +378,11 @@ static void Face(NSRect b, NSColor *top, NSColor *bottom, BOOL bright) {
     CGFloat total = (gains ? 16 + 4 : 0) + h, top = round(kDockMid - total / 2);
     if (gains) { MMWindowDraw(gains, x, top + 8, -1); top += 16 + 4; }
     MMWindowDrawIn(note, NSMakeRect(x, top, width, h));
+}
+
+/// The end note's place holds the whole note as its tooltip, also when it is drawn shortened.
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    return self.model.run.endNote ?: @"";
 }
 
 /// Words for the place right of the button: left aligned, wrapped at spaces.
