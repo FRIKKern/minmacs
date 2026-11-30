@@ -13,7 +13,8 @@ if sent:
     open(sent, "a").write(data + "\n=====\n")
     open(sent + ".calls", "a").write(json.dumps({"model": args[args.index("--model") + 1], "tools": args[args.index("--tools") + 1],
                                                  "effort": args[args.index("--effort") + 1] if "--effort" in args else "",
-                                                 "cwd": os.getcwd(), "bytes": len(data.encode())}) + "\n")
+                                                 "cwd": os.getcwd(), "bytes": len(data.encode()),
+                                                 "system": args[args.index("--system-prompt") + 1] if "--system-prompt" in args else ""}) + "\n")
 def fail(msg, code=1):
     print(json.dumps({"type": "result", "is_error": True, "result": msg, "total_cost_usd": 0.0, "usage": {}}))
     sys.exit(code)

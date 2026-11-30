@@ -69,6 +69,11 @@ static void AskClaude(void) {
     T(@"ask claude: the call is the reviews' claude -p with every tool off, at low effort, on the reviews' model, in a fresh folder of its own",
       @"tools: effort:low model:opus folder:yes", [NSString stringWithFormat:@"tools:%@ effort:%@ model:%@ folder:%@", call[@"tools"], call[@"effort"], call[@"model"],
                                                   YN([call[@"cwd"] containsString:@"/review/calls/call."])]);
+    T(@"ask claude: the prompt states the window's word rules: no exclamation marks, no asides, no claimed result",
+      @"yes yes yes", [NSString stringWithFormat:@"%@ %@ %@", YN([call[@"system"] containsString:@"no exclamation marks"]),
+                       YN([call[@"system"] containsString:@"no asides in parentheses"]), YN([call[@"system"] containsString:@"Never claim a result"])]);
+    T(@"ask claude: an exclamation mark in Claude's words shows as a full stop", @"Hi. All good. Done.",
+      MMAskFromClaude(rules, w, @"Hi! All good. Done!!", nil, 1, @"opus").answer);
 
     // What is sent.
     NSString *ctx = MMAskContext(@"Hey!", w, rules, nil);

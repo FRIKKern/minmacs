@@ -139,6 +139,8 @@ static NSString *System(void) {
            @"git worktrees and caches on this Mac, and stops, quits, removes or cleans them, always with a way back. "
            @"You get the question and a short plain summary of what MinMacs knows now. "
            @"Answer in plain text: one to three short sentences, with no markdown, no list, no heading and no emoji. "
+           @"Use no exclamation marks, not even in a greeting, and no asides in parentheses. Never claim a result such as "
+           @"that the Mac is clean or that all is well; say what the summary shows. "
            @"Say only what the summary supports, and say so when it does not hold the answer. A greeting gets a short greeting "
            @"and one thing you can help with. You cannot act, and never say that you did. "
            @"Only when one existing action would plainly help, end with one last line in exactly this form: "
@@ -174,7 +176,7 @@ MMWindowAnswer *MMAskStopped(MMWindowAnswer *rules) {
     return a;
 }
 
-/// Words as the middle shows them: one paragraph, no markdown marks and no ellipsis, at most kAnswerMost characters
+/// Words as the middle shows them: one paragraph, no markdown marks, no ellipsis and no exclamation mark, at most kAnswerMost characters
 /// of whole sentences.
 static NSString *Shown(NSString *text) {
     NSMutableArray *words = [NSMutableArray new];
@@ -183,6 +185,10 @@ static NSString *Shown(NSString *text) {
     for (NSString *mark in @[@"**", @"__", @"`", @"# "]) s = [s stringByReplacingOccurrencesOfString:mark withString:@""];
     s = [s stringByReplacingOccurrencesOfString:@"…" withString:@"."];
     while ([s containsString:@"..."]) s = [s stringByReplacingOccurrencesOfString:@"..." withString:@"."];
+    // The window's words never exclaim: "Hi!" shows as "Hi.", and "Done!!" as "Done.".
+    while ([s containsString:@"!!"]) s = [s stringByReplacingOccurrencesOfString:@"!!" withString:@"!"];
+    s = [s stringByReplacingOccurrencesOfString:@"?!" withString:@"?"];
+    s = [s stringByReplacingOccurrencesOfString:@"!" withString:@"."];
     if (s.length > kAnswerMost) {
         NSString *head = [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:kAnswerMost].location];
         NSRange end = [head rangeOfString:@". " options:NSBackwardsSearch];
