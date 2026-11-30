@@ -47,8 +47,10 @@
     switch (self.kind) {
         case MMWelcomeSwitch: {
             NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:14 yRadius:14];
-            [[NSColor colorWithWhite:1 alpha:_hover ? 0.08 : 0.055] setFill]; [card fill];
-            [[NSColor colorWithWhite:1 alpha:contrast ? 0.4 : 0.12] setStroke]; card.lineWidth = 0.5; [card stroke];
+            // Increase Contrast: the window's hover ink and a full edge under the pointer, as Settings rows have.
+            [[NSColor colorWithWhite:1 alpha:_hover ? (contrast ? 0.15 : 0.08) : 0.055] setFill]; [card fill];
+            [[NSColor colorWithWhite:1 alpha:contrast ? (_hover ? 0.6 : 0.4) : 0.12] setStroke];
+            card.lineWidth = contrast && _hover ? 1 : 0.5; [card stroke];
             DrawIn(Para(self.label, 14.5, NSFontWeightMedium, NSColor.whiteColor, 19, NSTextAlignmentLeft), NSMakeRect(18, 12, b.size.width - 100, 19));
             DrawIn(Para(self.explain, 12.5, NSFontWeightRegular, Soft(0.62), 17, NSTextAlignmentLeft), NSMakeRect(18, 33, b.size.width - 100, 17));
             // The knob sits right and the track fills when it is on, so the state shows in place as well as in color.
