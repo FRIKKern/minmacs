@@ -23,7 +23,7 @@ def check(node, schema, path, errs):
         if not isinstance(node, str): errs.append(f"{path}: expected string")
         elif "pattern" in schema and not re.match(schema["pattern"], node): errs.append(f"{path}: {node!r} does not match {schema['pattern']}")
     elif t == "boolean" and not isinstance(node, bool): errs.append(f"{path}: expected boolean")
-    elif t == "number" and not isinstance(node, (int, float)): errs.append(f"{path}: expected number")
+    elif t == "number" and (isinstance(node, bool) or not isinstance(node, (int, float))): errs.append(f"{path}: expected number")
 
 bad = 0
 for f in sys.argv[1:]:
