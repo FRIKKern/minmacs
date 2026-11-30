@@ -379,7 +379,7 @@ static int Work(MMArgs *a) {
         NSUInteger n = [j[@"findings"] count];
         [a print:@"%@%@%@", Pad(j[@"name"], 24), Pad(j[@"agentState"], 9), n ? [NSString stringWithFormat:@"%lu found", (unsigned long)n] : @""];
     }
-    [a print:@"%lu workstreams, %ld agents working", (unsigned long)all.count, (long)[s workingAgents]];
+    [a print:@"%@, %@ working", MMPlural((NSInteger)all.count, @"workstream"), MMPlural([s workingAgents], @"agent")];
     return 0;
 }
 
