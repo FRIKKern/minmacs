@@ -264,6 +264,13 @@ static CGFloat BackWidth(void) { return Width(MMWindowAskBack, 10.5, NSFontWeigh
         for (MMWindowButton *b in _buttons) if (b.kind == MMWindowButtonClear && b.tag == p.index && b.hovered) {
             [[NSColor colorWithWhite:1 alpha:MMWindowContrast() ? 0.15 : 0.07] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:b.frame xRadius:6 yRadius:6] fill];
+            // Increase Contrast: the row's edge too, so the entry under the pointer reads without color.
+            if (MMWindowContrast()) {
+                NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b.frame, 0.5, 0.5) xRadius:5.5 yRadius:5.5];
+                edge.lineWidth = 1;
+                [[NSColor colorWithWhite:1 alpha:0.42] setStroke];
+                [edge stroke];
+            }
         }
         CGFloat y = p.top;
         y += MMWindowDrawBlock(e.sentence, 12, 12, NSFontWeightRegular, text, x, y, w, -1, -1, 0);
