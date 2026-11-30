@@ -125,9 +125,14 @@ NSArray<NSArray<NSNumber *> *> *MMWindowListProjectsOf(MMWindowGroup *g) {
 }
 /// A project's sub-header in a group with projects: its name and how many worktrees it has, in the quiet type of a
 /// group's header, a step smaller, so it reads as part of the group.
-- (void)drawProjectOf:(MMWindowRow *)row in:(MMWindowGroup *)g top:(CGFloat)top {
+- (NSInteger)projectCountOf:(MMWindowRow *)row in:(MMWindowGroup *)g {
     NSInteger count = 0;
     for (MMWindowRow *r in g.rows) if ([(r.project ?: @"") isEqualToString:row.project ?: @""]) count++;
+    return count;
+}
+
+- (void)drawProjectOf:(MMWindowRow *)row in:(MMWindowGroup *)g top:(CGFloat)top {
+    NSInteger count = [self projectCountOf:row in:g];
     NSColor *t2 = MMWindowColor(MMWindowInkText2), *t3 = MMWindowColor(MMWindowInkText3);
     NSAttributedString *head = MMWindowJoin(@[MMWindowText(row.project ?: MMWindowNoProject, 11, NSFontWeightMedium, t2),
                                               MMWindowText([NSString stringWithFormat:@"   %ld", (long)count], 11, NSFontWeightRegular, t3)]);

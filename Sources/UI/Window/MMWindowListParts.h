@@ -63,6 +63,8 @@ NSArray<NSArray<NSNumber *> *> *MMWindowListProjectsOf(MMWindowGroup *g);
 - (void)arrange:(NSInteger)i plan:(NSData *)plan projects:(NSArray<NSArray<NSNumber *> *> *)projects heights:(NSArray<NSNumber *> *)rowH;
 /// Where a row is drawn in its group, counted as drawn, or -1.
 - (NSInteger)drawnIndexOf:(NSString *)key in:(NSInteger)i;
+/// How many rows of a group belong to `row`'s project, as its sub-header says.
+- (NSInteger)projectCountOf:(MMWindowRow *)row in:(MMWindowGroup *)g;
 /// A project's sub-header, its top at `top`.
 - (void)drawProjectOf:(MMWindowRow *)row in:(MMWindowGroup *)g top:(CGFloat)top;
 @end

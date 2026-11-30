@@ -98,8 +98,8 @@
     return [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen label:[say componentsJoinedByString:@", "] parent:self];
 }
 
-/// One element per group's header, per row and per empty note, and one for the side's closing lines, made only when
-/// asked for.
+/// One element per group's header, per project's sub-header, per row, per line of rows that wait and per empty note, and one
+/// for the side's closing lines, made only when asked for.
 - (NSArray *)accessibilityChildren {
     NSMutableArray *out = [NSMutableArray new];
     for (NSInteger i = 0; i < (NSInteger)_groups.count && i < (NSInteger)_frames.count; i++) {
@@ -116,6 +116,12 @@
         // sub-header says its project, which its name there leaves out.
         for (NSInteger r = 0; r < (NSInteger)g.rows.count; r++) {
             MMWindowRow *row = [self drawn:r in:i];
+            NSRect at = [self rowRect:r in:i box:box offset:off], rr = NSIntersectionRect(at, box);
+            // A project's sub-header above its row, as drawn: its name and how many worktrees it has.
+            CGFloat lead = _leads[i][r].doubleValue;
+            if (lead > 0)
+                [out addObject:[self spoken:@[row.project ?: MMWindowNoProject, MMWindowCount([self projectCountOf:row in:g], @"worktree", @"worktrees")]
+                                         at:NSIntersectionRect(NSMakeRect(NSMinX(at), NSMinY(at) - lead, NSWidth(at), lead), box)]];
             NSMutableArray *say = [NSMutableArray arrayWithObjects:g.title, nil];
             if (g.grouped) [say addObject:row.project ?: MMWindowNoProject];
             [say addObject:[self nameOf:row in:g]];
@@ -134,7 +140,6 @@
             if (cpu) [say addObject:[NSString stringWithFormat:@"CPU %@ percent", cpu]];
             NSString *hour = MMWindowHourWords(row.hour, g.side == MMWindowDisk);
             if (hour) [say addObject:hour];
-            NSRect rr = NSIntersectionRect([self rowRect:r in:i box:box offset:off], box);
             NSRect screen = self.window ? NSAccessibilityFrameInView(self, rr) : NSZeroRect;
             MMWindowRowElement *el = [MMWindowRowElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen
                                                                                 label:[say componentsJoinedByString:@", "] parent:self];
@@ -142,6 +147,9 @@
             MMWindowTreeAccessibility(el, row);
             el.accessibilitySelected = [row.key isEqualToString:self.hotKey];
             [out addObject:el];
+            // The line under it of how many rows wait, such as "3 more in barkbot".
+            if (_trails[i][r] != NSNull.null)
+                [out addObject:[self spoken:@[_trails[i][r]] at:NSIntersectionRect(NSMakeRect(NSMinX(at), NSMaxY(at), NSWidth(at), MMListMore), box)]];
         }
     }
     // The side's closing lines: "This disk", then each label with its value.
