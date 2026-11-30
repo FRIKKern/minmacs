@@ -132,6 +132,13 @@ statusfile "$FA" idle "Thu Jan  1 01:00:00 2015"
 check "a status file whose procStart is another process is ignored" tree_cpu "$(cpu signal)"
 check "the session takes its id from the status file" "sess-$FA" "$(statusfile "$FA" busy; cpu session)"
 rm -f "$CLAUDE_CONFIG_DIR/sessions/$FA.json"
+# MMRegistry reads a signal's numbers only from an NSNumber, so a wrong-typed one falls back to the default.
+mkdir -p "$K/badrows/wrongtype"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0].update(floor_percent=[3], within_seconds='x'); json.dump(r, open(sys.argv[2],'w'))" \
+  "$R/cpu/fake-cpu.json" "$K/badrows/wrongtype/fake-cpu.json"
+wout=$("$KT" agents --rows "$K/badrows/wrongtype" 2>/dev/null); wrc=$?
+check "an agent row with a list for floor_percent does not crash detection" "0 fake-cpu" \
+  "$wrc $(printf '%s' "$wout" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)['agents'] if x['pid']==$FA]; print(a[0]['id'] if a else 'absent')" 2>/dev/null)"
 
 echo "-- sessions"
 TS=$(date -u -v-10M +%Y-%m-%dT%H:%M:%S.000Z)
