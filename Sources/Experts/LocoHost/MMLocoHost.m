@@ -276,7 +276,7 @@ static NSString *const kSystem =
     @"- a live agent started it, so agent is set and parent_exited is false, and the repo was touched in the last hour: in_use or unsure, never idle.\n"
     @"- parent_exited true, no activity while watched, and the repo untouched for hours: idle.\n"
     @"- two servers for the same folder and branch in duplicates: the one without activity is likely idle.\n"
-    @"- watched_minutes small means LocoHost has not watched long enough: prefer unsure unless parent_exited is true and uptime is days.\n"
+    @"- watched_minutes small means MinMacs has not watched long enough: prefer unsure unless parent_exited is true and uptime is days.\n"
     @"- project holds the package.json name, description and script, the README's first lines and the names of config files. "
     @"agent_session is the coding agent session that was open when the server started. When it is missing, no session was found, and you must not invent one. "
     @"waste is what the server burned since it was last used.\n\n"
@@ -312,7 +312,7 @@ static NSDictionary *ReviewFacts(MMFinding *f) {
     x[@"repo_touched_minutes_ago"] = Minutes(j[@"repoTouched"]);
     x[@"protected"] = @(h.isProtected); x[@"duplicates"] = h.duplicates ?: @[];
     x[@"quiet_after_minutes"] = @((long)(MMLHIdleSeconds() / 60));
-    x[@"waste"] = @{@"since": h.lastActive ? @"last activity" : @"LocoHost first saw it",
+    x[@"waste"] = @{@"since": h.lastActive ? @"last activity" : @"MinMacs first saw it",
                     @"cpu_minutes_since": @(round(h.idleCPUSeconds / 6) / 10), @"energy_rank_now": @(round(h.energyRank * 100) / 100),
                     @"memory_mb_held": @(h.memory >> 20)};
     if (h.isDev) {

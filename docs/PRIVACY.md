@@ -87,13 +87,13 @@ A summary call runs only when a review needed more than one batch. A judge call 
 | `clients_now` | The names of the apps connected to it now |
 | `cpu_busy_now` | Whether it was busy in the last two samples |
 | `minutes_since_activity` | Minutes since its last activity |
-| `watched_minutes` | Minutes since LocoHost first saw it |
+| `watched_minutes` | Minutes since MinMacs first saw it |
 | `repo_touched_minutes_ago` | Minutes since the last commit of its checkout |
 | `protected` | Whether the person's protect list names it |
 | `duplicates` | Ports of other dev servers on the same folder and branch |
 | `quiet_after_minutes` | The person's quiet threshold in minutes |
 | `waste` | What it held while quiet, the four keys below |
-| `since`, in `waste` | "last activity", or "LocoHost first saw it" when no activity was seen |
+| `since`, in `waste` | "last activity", or "MinMacs first saw it" when no activity was seen |
 | `cpu_minutes_since`, in `waste` | CPU minutes since then |
 | `energy_rank_now`, in `waste` | Its energy rank in this sample |
 | `memory_mb_held`, in `waste` | Memory in MB it holds |
