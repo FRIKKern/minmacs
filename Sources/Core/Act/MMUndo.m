@@ -7,6 +7,9 @@
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <copyfile.h>
 #include <stdio.h>
 #include <os/lock.h>
 #import "Core/Store/MMStore.h"
@@ -563,6 +566,50 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
     return [NSString stringWithFormat:@"%@; and %lu more", [[all subarrayWithRange:NSMakeRange(0, 3)] componentsJoinedByString:@"; "], (unsigned long)(all.count - 3)];
 }
 
+/// One plain file or symlink of a folder, by itself. A file is opened without following a link and without waiting,
+/// and copied only when it is still a plain file, so a pipe, a socket or a device put in its place is never read.
+static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
+    if (S_ISLNK(st->st_mode)) {
+        char target[PATH_MAX + 1], had[PATH_MAX + 1];
+        ssize_t n = readlink(from.fileSystemRepresentation, target, PATH_MAX);
+        if (n < 0) return NO;
+        target[n] = 0;
+        if (symlink(target, to.fileSystemRepresentation) == 0) return YES;
+        ssize_t m = errno == EEXIST ? readlink(to.fileSystemRepresentation, had, PATH_MAX) : -1;
+        return m == n && memcmp(had, target, (size_t)n) == 0;
+    }
+    int in = open(from.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (in < 0) return NO;
+    struct stat now;
+    BOOL ok = NO;
+    if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {
+        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; close(out); }
+    }
+    close(in);
+    return ok;
+}
+
+/// A folder entry by entry, when it holds a pipe, a socket or a device or its whole copy failed, issue #97: each plain
+/// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
+static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:rel]; return; }
+    NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
+    for (NSString *sub in e) @autoreleasepool {
+        NSString *from = [src stringByAppendingPathComponent:sub], *to = [dst stringByAppendingPathComponent:sub];
+        NSString *name = [rel stringByAppendingPathComponent:sub];
+        struct stat st;
+        if (lstat(from.fileSystemRepresentation, &st) != 0) { [skipped addObject:name]; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:name]; [e skipDescendants]; }
+            continue;
+        }
+        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
+        else [skipped addObject:name];
+    }
+}
+
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
@@ -576,16 +623,23 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
         if (!rel.length || [rel hasPrefix:@"/"] || [rel.pathComponents containsObject:@".."]) { [skipped addObject:rel ?: @""]; continue; }
         NSString *src = [root stringByAppendingPathComponent:rel];
         uint64_t size = 0;
-        BOOL isDir = NO;
+        BOOL isDir = NO, odd = NO;
         if (![fm fileExistsAtPath:src isDirectory:&isDir]) { [skipped addObject:rel]; continue; }
         if (isDir) {
             NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
-            while ([e nextObject]) { size += e.fileAttributes.fileSize; if (size > kRecoverTotalMax) break; }
+            while ([e nextObject]) {
+                NSString *type = e.fileAttributes.fileType;
+                odd = odd || !([type isEqualToString:NSFileTypeRegular] || [type isEqualToString:NSFileTypeDirectory] || [type isEqualToString:NSFileTypeSymbolicLink]);
+                size += e.fileAttributes.fileSize; if (size > kRecoverTotalMax) break;
+            }
         } else size = [fm attributesOfItemAtPath:src error:nil].fileSize;
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
         [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-        if ([fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
+        struct stat own;
+        BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
+        if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
+        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
         else [skipped addObject:rel];
     }
     [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": root ?: @"", @"saved": saved, @"skipped": skipped}}];

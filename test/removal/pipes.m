@@ -149,6 +149,15 @@ static int PipeChild(NSString *which, NSString *dir) {
         Said([NSString stringWithFormat:@"%@ %@ %@ %@", Read([saved stringByAppendingPathComponent:@".env"]), [MMRecordStrings(copy, @"saved") componentsJoinedByString:@","],
               [MMRecordStrings(copy, @"skipped") componentsJoinedByString:@","], KindAt([saved stringByAppendingPathComponent:@".env.pipe"])]);
         (void)Done(r);
+        // Issue #97: an ignored folder with a pipe inside still has its plain files saved, and only the pipe is skipped.
+        Write([tree stringByAppendingPathComponent:@".cache/a.txt"], @"KEEP=2");
+        MakePipe([tree stringByAppendingPathComponent:@".cache/deep/b.pipe"]);
+        r = Begin(@"trash", @"pipes: an ignored folder with a pipe inside");
+        saved = [MMUndo.shared recover:@[@".cache"] from:tree record:r error:nil];
+        copy = MMRecordDict(r.payload, @"recovery");
+        Said([NSString stringWithFormat:@"%@ %@ %@ %@", Read([saved stringByAppendingPathComponent:@".cache/a.txt"]), [MMRecordStrings(copy, @"saved") componentsJoinedByString:@","],
+              [MMRecordStrings(copy, @"skipped") componentsJoinedByString:@","], KindAt([saved stringByAppendingPathComponent:@".cache/deep/b.pipe"])]);
+        (void)Done(r);
     } else if ([which isEqualToString:@"names"]) {
         // A second name of a pipe or a socket that lies elsewhere, as an agent's control pipe would.
         NSString *agent = [tree.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"else/agent"];
@@ -283,7 +292,8 @@ static void Pipes(void) {
         @[@"holds a pipe: a folder with a pipe inside is staged whole, the pipe with it", @"gone pipe 1 0"],
         @[@"holds a pipe: a put-back brings the folder back, the pipe inside it", @"nil pipe yes no"],
         @[@"holds a pipe: after the last part the folder is deleted, the pipe with it", @"gone gone yes no"],
-        @[@"holds a pipe: the copy of a worktree's ignored files saves the file, skips the pipe and says so", @"KEEP=1 .env .env.pipe gone"]]);
+        @[@"holds a pipe: the copy of a worktree's ignored files saves the file, skips the pipe and says so", @"KEEP=1 .env .env.pipe gone"],
+        @[@"holds a pipe: an ignored folder with a pipe inside saves its plain file and skips only the pipe", @"KEEP=2 .cache/a.txt .cache/deep/b.pipe gone"]]);
     PipeCase(@"names", @[
         @[@"second name: a pipe that has another name elsewhere is deleted by the name that was asked, and the other name stays", @"yes gone pipe yes"],
         @[@"second name: as a part of a Wrap Up that pipe is staged from the asked name and deleted, and the other name stays", @"gone pipe yes pipe gone"],
