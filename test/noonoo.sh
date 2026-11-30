@@ -35,6 +35,18 @@ check "noonoo: the validator refuses a never entry that is prose, not a path" 1 
 python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["id"]="dup-title"; r["title"]=json.load(open(sys.argv[2]))["title"]; r.pop("collapse",None); json.dump(r,open(sys.argv[3],"w"))' registry/clutter/dist-build.json registry/clutter/private-tmp.json "$nn/prose/dup-title.json"
 python3 test/noonoo/validate_clutter.py registry/clutter/private-tmp.json "$nn/prose/dup-title.json" >"$nn/dup-title.log" 2>&1
 check "noonoo: the validator refuses two rows with one title" 1 "$?"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["family"]={"minMember":3}; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/dist-build.json "$nn/prose/dist-build.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/dist-build.json" >"$nn/family-typo.log" 2>&1
+check "noonoo: the validator refuses a family key it does not know, such as minMember" "1 1" "$? $(grep -c '^FAIL' "$nn/family-typo.log")"
+mkdir -p "$nn/prose/list"
+printf '[]\n' >"$nn/prose/list/empty-list.json"
+cp registry/clutter/dist-build.json "$nn/prose/list/dist-build.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/list/empty-list.json" "$nn/prose/list/dist-build.json" >"$nn/list-row.log" 2>&1
+check "noonoo: the validator refuses a row that is a list, with no traceback, and goes on to the next row" "1 1 0 1" \
+  "$? $(grep -c '^FAIL .*empty-list.json' "$nn/list-row.log") $(grep -c 'Traceback' "$nn/list-row.log") $(grep -c '^ok .*dist-build.json' "$nn/list-row.log")"
+python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); r["dryRun"]="--dry-run"; json.dump(r,open(sys.argv[2],"w"))' registry/clutter/go-mod-cache.json "$nn/prose/go-mod-cache.json"
+python3 test/noonoo/validate_clutter.py "$nn/prose/go-mod-cache.json" >"$nn/dryrun-string.log" 2>&1
+check "noonoo: the validator refuses a tool row whose dryRun is a string, not a list" "1 1" "$? $(grep -c '^FAIL' "$nn/dryrun-string.log")"
 check "noonoo: the app bundle ships every clutter row" "$nn_rows" "$(ls "$APP/Contents/Resources/registry/clutter" 2>/dev/null | wc -l | tr -d ' ')"
 check "noonoo: the research rows are all in the catalog" 0 "$(python3 - <<'PY'
 import json, os
