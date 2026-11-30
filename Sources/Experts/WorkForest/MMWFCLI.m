@@ -496,6 +496,12 @@ static int Prs(MMArgs *a) {
 static int Trees(MMArgs *a) {
     NSString *cmd = [a word:0] ?: @"list";
     NSString *arg = [a word:1];
+    // A trailing --path has no value, and one followed by a flag takes that flag. Scope would then take every worktree.
+    NSString *path = [a option:@"--path"];
+    if ([a has:@"--path"] && (!path.length || [path hasPrefix:@"--"])) {
+        [a error:@"--path takes a worktree path"];
+        return [a usageError];
+    }
     if ([cmd isEqualToString:@"list"]) return List(a);
     if ([cmd isEqualToString:@"explain"]) return Explain(a, arg);
     if ([cmd isEqualToString:@"review"]) return Review(a);

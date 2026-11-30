@@ -198,6 +198,8 @@ P=$("$WF" auto --mode proactive --dry-run --json)
 check "a protected path stays" protected "$(why merged)"
 "$WF" keep "$W/envy" --days x --dry-run >/dev/null 2>&1;                   check "keep --days x is a usage error, exit 2" 2 "$?"
 "$WF" keep "$W/envy" --days -3 --dry-run >/dev/null 2>&1;                  check "keep --days -3 is a usage error, exit 2" 2 "$?"
+"$WF" plan --path --json >/dev/null 2>&1;                                   check "plan --path with no value is a usage error, exit 2" 2 "$?"
+"$WF" auto --mode proactive --dry-run --path >/dev/null 2>&1;               check "auto --path with no value is a usage error, exit 2" 2 "$?"
 "$WF" keep "$W/envy" >/dev/null
 P=$("$WF" auto --mode proactive --dry-run --json)
 case "$(why envy)" in "kept by you"*) r=kept;; *) r="$(why envy)";; esac;  check "a worktree you keep stays" kept "$r"
