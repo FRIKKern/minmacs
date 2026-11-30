@@ -44,6 +44,8 @@ check "apps --json lists the fixture app" "Notes" "$(fx apps --json | jq_ 'j["ap
 check "work --json finds the one workstream" "1 working" "$(fx work --json | jq_ 'len(j["workstreams"]), j["workstreams"][0]["agentState"]' | tr '\n' ' ' | sed 's/ $//')"
 check "work --here inside the worktree answers for that server" "Vite :3000" \
   "$(cd "$MINMACS_HOME/fx/app" && "$sh_fx" work --here --json | jq_ '",".join(f["title"] for f in j["workstream"]["findings"])')"
+check "work <path> names a finding's expert by its plain name, not its id" "Servers    Vite :3000" \
+  "$(fx work "$MINMACS_HOME/fx/app" | tail -1 | sed 's/^ *//')"
 check "work --here outside every workstream says null" "None" "$(cd "$MINMACS_HOME/fx" && "$sh_fx" work --here --json | jq_ 'j["workstream"]')"
 check "review before any review says so" "Servers     no review yet" "$(fx review locohost)"
 check "_review saves a fixture review" saved "$(fx _review)"

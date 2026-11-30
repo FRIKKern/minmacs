@@ -387,7 +387,7 @@ static int Work(MMArgs *a) {
         if (!w) { [a print:@"No workstream holds %@.", path]; return 0; }
         NSDictionary *j = WorkstreamJSON(w);
         [a print:@"%@, agent %@", j[@"name"], j[@"agentState"]];
-        for (NSDictionary *f in j[@"findings"]) [a print:@"  %@%@", Pad(f[@"expert"], 11), f[@"title"]];
+        for (NSDictionary *f in j[@"findings"]) [a print:@"  %@%@", Pad(PlainName(f[@"expert"], nil), 11), f[@"title"]];
         return 0;
     }
     NSMutableArray *all = [NSMutableArray new];
