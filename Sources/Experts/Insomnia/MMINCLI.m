@@ -104,7 +104,7 @@ static int Change(MMArgs *a) {
         int need = [a needsApp];
         if (need) return need;
         NSString *rid = nil, *problem = [e hold:p.key reason:why by:@"cli" rid:&rid];
-        if (problem) { [a error:@"insomnia: %@", problem]; return MMExitFailed; }
+        if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
         if (a.json) [a printJSON:@{@"held": MMProcKeyString(p.key), @"reason": why, @"rid": rid ?: @""}];
         else [a print:@"Keeps the Mac awake until pid %d exits.", pid];
         return MMExitOK;
@@ -119,7 +119,7 @@ static int Change(MMArgs *a) {
     int need = [a needsApp];
     if (need) return need;
     NSString *problem = [e set:what value:value by:@"cli"];
-    if (problem) { [a error:@"insomnia: %@", problem]; return MMExitFailed; }
+    if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
     MMINState *st = e.state ?: StateFor(a);
     if (a.json) [a printJSON:MMINStateJSON(st)];
     else PrintState(a, st);
