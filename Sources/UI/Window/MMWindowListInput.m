@@ -77,6 +77,7 @@
     _scrolling = g.key;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideScroller) object:nil];
     [self performSelector:@selector(hideScroller) withObject:nil afterDelay:0.8 inModes:@[NSRunLoopCommonModes]];
+    [self placeHourTips];
     [self setNeedsDisplayInRect:_frames[i].rectValue];
     [self pointAt:p];
 }
@@ -115,6 +116,8 @@
             if (row.inFix) [say addObject:@"in Fix Everything"];
             NSString *cpu = MMWindowCPU(row.cpuPercent);
             if (cpu) [say addObject:[NSString stringWithFormat:@"CPU %@ percent", cpu]];
+            NSString *hour = MMWindowHourWords(row.hour, g.side == MMWindowDisk);
+            if (hour) [say addObject:hour];
             NSRect rr = NSIntersectionRect([self rowRect:r in:i box:box offset:off], box);
             NSRect screen = self.window ? NSAccessibilityFrameInView(self, rr) : NSZeroRect;
             MMWindowRowElement *el = [MMWindowRowElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:screen

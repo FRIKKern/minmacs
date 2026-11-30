@@ -9,7 +9,21 @@ static NSString *Held(NSArray *v) {
     return s;
 }
 
+/// A row's small hour line in words, for its tooltip and VoiceOver: a rising hour, a flat young one, and none.
+static void HourWords(void) {
+    NSMutableArray *rising = [NSMutableArray new], *flat = [NSMutableArray new], *empty = [NSMutableArray new];
+    for (NSInteger i = 0; i < 60; i++) {
+        [rising addObject:@((1ull << 30) + (uint64_t)i * (120ull << 20) / 59)];
+        [flat addObject:i < 50 ? NSNull.null : @(2ull << 30)];
+        [empty addObject:i < 57 ? NSNull.null : @(1ull << 30)];
+    }
+    T(@"hour words: a rising hour says by how much, a flat one says about the same, too few minutes say nothing",
+      @"Memory over its last hour, up 120 MB | Memory over its last 10 min, about the same | none",
+      [NSString stringWithFormat:@"%@ | %@ | %@", MMWindowHourWords(rising, NO), MMWindowHourWords(flat, NO), MMWindowHourWords(empty, NO) ?: @"none"]);
+}
+
 static void WeekWords(void) {
+    HourWords();
     NSString *words = [@[MMWindowWeekSpanWords(168), MMWindowWeekSpanWords(160), MMWindowWeekSpanWords(72), MMWindowWeekSpanWords(48),
                          MMWindowWeekSpanWords(40), MMWindowWeekSpanWords(30), MMWindowWeekSpanWords(5), MMWindowWeekSpanWords(1)] componentsJoinedByString:@" | "];
     T(@"week: the strip says how long its line is, and never more than it holds",

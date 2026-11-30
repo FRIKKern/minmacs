@@ -48,6 +48,23 @@ NSArray *MMWindowWeekSpan(NSArray *values, NSInteger *first, NSInteger *filled) 
     return n >= 2 ? [values subarrayWithRange:NSMakeRange((NSUInteger)a, values.count - (NSUInteger)a)] : nil;
 }
 
+NSString *MMWindowHourWords(NSArray *hour, BOOL disk) {
+    NSInteger a = -1, b = -1, n = 0;
+    for (NSInteger i = 0; i < (NSInteger)hour.count; i++) {
+        if (![hour[i] isKindOfClass:NSNumber.class]) continue;
+        if (a < 0) a = i;
+        b = i; n++;
+    }
+    if (n < 5) return nil;
+    double first = [hour[a] doubleValue], last = [hour[b] doubleValue], moved = last - first;
+    uint64_t by = (uint64_t)fabs(moved);
+    NSString *move = by < (1 << 20) || by < MAX(first, last) * 0.002 ? @"about the same"
+        : [NSString stringWithFormat:@"%@ %@", moved > 0 ? @"up" : @"down", MMWindowSizeText(by, disk)];
+    NSInteger minutes = b - a + 1;
+    NSString *span = minutes >= 60 ? @"hour" : [NSString stringWithFormat:@"%ld min", (long)minutes];
+    return [NSString stringWithFormat:@"%@ over its last %@, %@", disk ? @"Disk" : @"Memory", span, move];
+}
+
 NSString *MMWindowWeekSpanWords(NSInteger hours) {
     if (hours <= 1) return @"the last hour";
     if (hours < 24) return [NSString stringWithFormat:@"the last %ld h", (long)hours];

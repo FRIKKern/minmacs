@@ -29,6 +29,8 @@ static const CGFloat MMListSub = 22, MMListMore = 20;
 }
 /// Lays the groups out again: each group's height, its rows' tops and where each scrolled group rests.
 - (void)place;
+/// Lays the tooltip of each drawn hour line where it shows now.
+- (void)placeHourTips;
 /// The group under a point, or -1.
 - (NSInteger)groupAt:(NSPoint)p;
 /// Where a group's rows show, under its header.

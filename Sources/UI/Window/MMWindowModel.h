@@ -85,6 +85,10 @@ NSArray *_Nullable MMWindowWeekSpan(NSArray *_Nullable values, NSInteger *_Nulla
 /// How long the drawn part of a week is, as the strip says it: "the last 7 days", "the last 3 days", "the last day",
 /// "the last 5 h" or "the last hour". Days are rounded, so a span never reads as longer than half a day more than it is.
 NSString *MMWindowWeekSpanWords(NSInteger hours);
+/// What a row's small hour line shows, in words, for its tooltip and VoiceOver: "Memory over its last hour, up 120 MB",
+/// "Disk over its last 12 min, about the same". A move too small for the unit to show reads as about the same, as the
+/// strip says it. nil where the row draws no line: fewer than 5 filled minutes, MMWindowHourLeast.
+NSString *_Nullable MMWindowHourWords(NSArray *_Nullable hour, BOOL disk);
 
 #pragma mark - Rows
 

@@ -249,6 +249,31 @@ static BOOL HasHour(MMWindowGroup *g) {
     // The closing lines stand right under the last group, so the side reads as one compact block with no blank
     // between its rows and what it holds in all.
     if (self.ring && H - (y - gap) > MAX(kSumLeast, sum + 8)) _sumTop = y - gap + 10;
+    [self placeHourTips];
+}
+
+/// Each drawn hour line says in words what it shows when the pointer rests on it, MMWindowHourWords. Laid again
+/// wherever the rows move: a new layout, a scroll, a reveal.
+- (void)placeHourTips {
+    [self removeAllToolTips];
+    for (NSInteger i = 0; i < (NSInteger)_groups.count && i < (NSInteger)_frames.count; i++) {
+        MMWindowGroup *g = _groups[i];
+        if (!HasHour(g)) continue;
+        NSRect box = [self boxOf:i];
+        CGFloat off = _offsets[g.key].doubleValue;
+        NSRange shown = [self shown:i moving:[_scrolling isEqualToString:g.key]];
+        CGFloat stretch = [self stretch:i shown:shown box:box offset:off];
+        for (NSUInteger r = shown.location; r < NSMaxRange(shown); r++) {
+            MMWindowRow *row = [self drawn:(NSInteger)r in:i];
+            NSString *words = MMWindowHourWords(row.hour, g.side == MMWindowDisk);
+            if (!words) continue;
+            NSRect at = [self rowRect:(NSInteger)r in:i box:box offset:off shown:shown stretch:stretch];
+            MMWindowRowColumns col;
+            MMWindowRowNameAs(row, [self nameOf:row in:g], g.side, YES, MMWindowRowDepth(row) > 0 ? MMWindowTreeContent(row, at) : at, &col);
+            NSRect cell = NSIntersectionRect(NSMakeRect(NSMinX(col.hour), NSMinY(at), NSWidth(col.hour), NSHeight(at)), box);
+            if (!NSIsEmptyRect(cell)) [self addToolTipRect:cell owner:words userData:NULL];
+        }
+    }
 }
 
 /// What closes a side that has room left: what it holds in all. Only numbers that are true as they stand: what the
@@ -306,6 +331,7 @@ static BOOL HasHour(MMWindowGroup *g) {
         if (need > off + boxH) for (NSNumber *t in tops) if (need - t.doubleValue <= boxH) { off = t.doubleValue; break; }
         _offsets[g.key] = @(MIN(MAX(off, 0), [self maxOffset:i box:boxH]));
         [self anchor:i at:_offsets[g.key].doubleValue];
+        [self placeHourTips];
         self.needsDisplay = YES;
         return;
     }
