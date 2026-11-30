@@ -297,7 +297,9 @@ static void WindowModel(void) {
     T(@"window: an agent by its session's title on one line, else by its project folder, never all by the harness, and a worktree by its branch",
       @"Tune the ranking | app | fix-auth-redirect",
       [NSString stringWithFormat:@"%@ | %@ | %@", m.memoryGroups[1].rows[0].name, m.memoryGroups[1].rows[1].name, [m row:[@"workforest:worktree:" stringByAppendingString:Dir(@"trees/fix-auth-redirect")]].name]);
-    MMWindowRow *leftHelper = [m row:[NSString stringWithFormat:@"minmacs:helper:%@#chrome-headless", Dir(@"trees/fix-auth-redirect")]];
+    // A helper's row key carries its instance after a '|', so the check finds the helper by its kind, as the tabs check below does.
+    MMWindowRow *leftHelper = nil;
+    for (MMWindowRow *r in m.memoryGroups[2].rows) if (r.kind == MMWindowHelper) leftHelper = r;
     MMWindowFact *leftBy = nil;
     for (MMWindowFact *fact in leftHelper.facts) if ([fact.label isEqualToString:@"Left by"]) leftBy = fact;
     T(@"window: a helper's Left by is a press to the row of the worktree that left it", @"fix-auth-redirect yes",
