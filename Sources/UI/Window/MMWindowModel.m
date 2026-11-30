@@ -616,12 +616,12 @@ NSString *MMWindowRuleSwitchNote(NSString *ruleID, NSInteger picked) {
     // The same rules as MMWindowRuleExplains, said short: Careful's and Eager's, by the mode it is in or would turn on to.
     NSInteger mode = MMWindowRuleIsOn(ruleID, picked) ? picked : MMWindowRuleOnChoice(ruleID);
     NSDictionary *careful = @{@"servers": @"After a review, stops a dev server quiet for 6 hours that no agent uses.",
-                              @"worktrees": @"After a review, removes a worktree that is merged or whose remote is gone, and quiet for 7 days.",
-                              @"caches": @"After a review, cleans up the build output of finished projects, and leftovers."};
+                              @"worktrees": @"After a review, removes a worktree that is merged or whose remote is gone, and quiet for 7 days. git can bring it back, and its ignored files are saved first.",
+                              @"caches": @"After a review, moves the build output of finished projects, and leftovers, to the Trash."};
     NSDictionary *eager = @{@"servers": @"After a review, stops each idle dev server the review finds no use for.",
                             @"apps": @"Quits only apps on your close list, and only while memory pressure or heat is high.",
-                            @"worktrees": @"After a review, removes each worktree the review finds no use for.",
-                            @"caches": @"After a review, cleans up caches too. A tool's own cleanup waits for your press."};
+                            @"worktrees": @"After a review, removes each worktree the review finds no use for. git can bring it back, and its ignored files are saved first.",
+                            @"caches": @"After a review, moves caches to the Trash too. A tool's own cleanup waits for your press."};
     return (mode == 2 ? eager : careful)[ruleID ?: @""];
 }
 
