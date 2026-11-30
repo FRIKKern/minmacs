@@ -346,8 +346,9 @@ static int WrapUp(MMArgs *a) {
         // A part not measured yet has no number: the sum is that much or more, or with nothing measured it has none.
         uint64_t freed = plan.freedBytes;
         NSString *back = MMWindowBackText(Bytes(freed), freed == 0, plan.freedPartial);
-        [a print:plan.freedPartial && !freed ? @"Wrap Up %@ would run %lu parts, disk back %@:" : @"Wrap Up %@ would run %lu parts and free %@:",
-                 name, (unsigned long)plan.parts.count, back];
+        NSString *parts = MMPlural((NSInteger)plan.parts.count, @"part");
+        [a print:plan.freedPartial && !freed ? @"Wrap Up %@ would run %@, disk back %@:" : @"Wrap Up %@ would run %@ and free %@:",
+                 name, parts, back];
         for (NSDictionary *p in j[@"parts"])
             [a print:@"  %@%@%@", Pad(p[@"step"], 10), p[@"title"], p[@"dryRun"] != NSNull.null ? [@": " stringByAppendingString:p[@"dryRun"]] : @""];
         [a print:@"Dry run. Nothing was changed."];

@@ -42,7 +42,7 @@ check "unsized: --json holds null for what it frees and marks it as no total, ne
   "$(printf '%s' "$un_json" | json "'%s %s' % (j['freedBytes'], j.get('freedBytesPartial'))")"
 un_text=$(un_cold text work wrap-up "$un_tree" --dry-run)
 check "unsized: the dry run prints no size of 0 for a worktree not measured" "0 1" \
-  "$(printf '%s\n' "$un_text" | grep -ciE 'free (zero|0)|[^0-9.](zero|0) ?(bytes|kb|mb|gb)') $(printf '%s\n' "$un_text" | grep -c '^Wrap Up feat would run 1 parts, disk back not measured yet:$')"
+  "$(printf '%s\n' "$un_text" | grep -ciE 'free (zero|0)|[^0-9.](zero|0) ?(bytes|kb|mb|gb)') $(printf '%s\n' "$un_text" | grep -c '^Wrap Up feat would run 1 part, disk back not measured yet:$')"
 check "unsized: it still says what each part would do, and that nothing changed" "1 1 yes" \
   "$(printf '%s\n' "$un_text" | grep -c '^  worktree  Remove the worktree feat: would remove ') $(printf '%s\n' "$un_text" | grep -c '^Dry run. Nothing was changed.$') $([ -e "$un_tree/b.txt" ] && echo yes || echo no)"
 
