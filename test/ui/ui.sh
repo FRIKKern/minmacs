@@ -115,7 +115,7 @@ check "the young hour, the folded band and the look-back change the picture" "ye
   "$([ "$(ui_md young-main-dark)" != "$(ui_md empty-main-dark)" ] && echo yes || echo no) $([ "$(ui_md calm-main-dark)" != "$(ui_md quiet-main-dark)" ] && echo yes || echo no) $([ "$(ui_md long-main-dark)" != "$(ui_md busy-main-dark)" ] && echo yes || echo no)"
 
 # The dock's gains: a side that gives nothing back is not shown as "0 KB back".
-check "the dock shows only the sides above zero, before a press, in a run and at its end" "5 0" "$(ui_look ' gains: ') $(grep -c '^FAIL  window gains' "$ui_out/checks.txt" 2>/dev/null)"
+check "the dock shows only the sides above zero, before a press, in a run and at its end" "6 0" "$(ui_look ' gains: ') $(grep -c '^FAIL  window gains' "$ui_out/checks.txt" 2>/dev/null)"
 check "a day with one side to fix marks only the rows of its fixes" 2 "$(ui_look ' .*-only: only rows of the fixes that are left say they go')"
 check "one side alone changes the picture" "yes yes" \
   "$([ "$(ui_md memory-only-main-dark)" != "$(ui_md busy-main-dark)" ] && echo yes || echo no) $([ "$(ui_md memory-only-main-dark)" != "$(ui_md disk-only-main-dark)" ] && echo yes || echo no)"
@@ -125,7 +125,7 @@ check "one side alone changes the picture" "yes yes" \
 # and the slim dock with its filled running button.
 # 44: the counted phrases at 0, 1 and 2 came with the plurals fix. 49: Settings at a glance checks its rows, cards and
 # badge, the busy day's state lines and a rule turned on, and the slim dock has its own check.
-check "the second look's checks are there and pass" "49 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
+check "the second look's checks are there and pass" "52 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
 # No drawn string holds an ellipsis or is cut, on every made-up day, the real-shaped one and the day of extremes among them.
 check "no drawn string holds an ellipsis or leaves its box, and the made-up rows speak the feed's words" "1 1" \
   "$(ui_look ' words: on every day and in every state no drawn string holds an ellipsis') $(ui_look ' words: every made-up row has a state word, fact labels and a fix title the feed can make')"
