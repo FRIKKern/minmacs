@@ -118,8 +118,10 @@ NSString *MMWFModeLabel(NSString *mode) { return mode.length ? mode.capitalizedS
 
 #pragma mark - Keeps
 
+// Only a test home (MINMACS_HOME set) reads the switch, so the shipped app's keeps never depend on its environment.
 static NSTimeInterval EnvHours(const char *key, double hours) {
-    const char *v = getenv(key);
+    const char *home = getenv("MINMACS_HOME");
+    const char *v = home && *home ? getenv(key) : NULL;
     return (v && *v ? atof(v) : hours) * 3600;
 }
 NSTimeInterval MMWFRecent(void) { return EnvHours("WORKFOREST_RECENT_HOURS", 24); }

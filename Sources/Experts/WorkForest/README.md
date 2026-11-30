@@ -24,7 +24,7 @@ The fingerprint holds HEAD, the merge state, the upstream, the dirty, untracked 
 - **Proactive.** Not merged with the remote branch still there, or quiet for less than a week. A judged keep with evidence stays in every mode.
 - **Manual.** Remove from the CLI or the menu runs the work keeps and Core's keeps, with no review needed. `trees clean-up --merged` is that remove for every merged worktree that passes those keeps, issue #88. With no review, plain `clean-up` says how many there are.
 
-`WORKFOREST_RECENT_HOURS` and `WORKFOREST_PROACTIVE_HOURS` change the day and the week, for tests.
+`WORKFOREST_RECENT_HOURS` and `WORKFOREST_PROACTIVE_HOURS` change the day and the week, for tests; they are read only when `MINMACS_HOME` is set.
 
 ## Removing and restoring
 
