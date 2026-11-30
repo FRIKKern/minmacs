@@ -5,6 +5,7 @@
 #import "Shell/MMWindowFeed.h"
 #import "Core/MMCore.h"
 #import "CLI/MMCLI.h"
+#import "UI/MMFormat.h"
 
 const NSUInteger MMWindowLogMost = 300;
 const NSTimeInterval MMWindowLogDays = 30 * 86400;
@@ -87,11 +88,22 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
     return nil;
 }
 
+/// A guard's number as its Settings choice says it: "20 %", "2 hours", "never".
+static NSString *GuardWord(NSString *key, id v) {
+    NSInteger n = [v isKindOfClass:NSNumber.class] ? [v integerValue] : -1;
+    if (n < 0 || [key hasSuffix:@"minBattery"]) return n < 0 ? nil : [NSString stringWithFormat:@"%ld %%", (long)n];
+    return n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour");
+}
+
 /// A keep-awake setting, which the keep-awake expert writes as an undo record of kind setting.
 static NSString *AwakeSetting(NSDictionary *p) {
     NSString *key = Str(p[@"key"]);
-    NSString *title = @{@"insomnia.lid": @"Keep working with the lid closed", @"insomnia.agents": @"Keep the Mac awake while agents work", @"insomnia.awake": @"Keep awake now", @"insomnia.server": @"Server Mode"}[key ?: @""];
-    NSString *a = OnOff(p[@"from"]), *b = OnOff(p[@"to"]);
+    NSString *title = @{@"insomnia.lid": @"Keep working with the lid closed", @"insomnia.agents": @"Keep the Mac awake while agents work", @"insomnia.awake": @"Keep awake now",
+                        @"insomnia.server": @"Server Mode", @"insomnia.lid.screenOff": @"Sleep the screen with the lid closed", @"insomnia.lid.thermalGuard": @"Pause when hot"}[key ?: @""];
+    NSString *guard = @{@"insomnia.lid.minBattery": @"Low battery", @"insomnia.lid.graceMinutes": @"Unplugged", @"insomnia.lid.offlineMinutes": @"Offline",
+                        @"insomnia.agents.quietMinutes": @"Quiet period"}[key ?: @""];
+    NSString *a = guard ? GuardWord(key, p[@"from"]) : OnOff(p[@"from"]), *b = guard ? GuardWord(key, p[@"to"]) : OnOff(p[@"to"]);
+    if (guard && b) return a ? [NSString stringWithFormat:@"%@ set to %@, from %@.", guard, b, a] : [NSString stringWithFormat:@"%@ set to %@.", guard, b];
     if (title && b) return a ? [NSString stringWithFormat:@"%@ turned %@, from %@.", title, b, a] : [NSString stringWithFormat:@"%@ turned %@.", title, b];
     return @"A keep-awake setting changed.";
 }

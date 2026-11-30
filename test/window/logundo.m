@@ -43,6 +43,15 @@ static void LogUndoWords(void) {
                        FakeRow(31, @"undo", @"r-n", @"done", Today(-10), UndoBody(@"r-n", @"trash", @"leftovers in atlas", @"done", @"cli", nil, @{@"trashed": @[@{@"from": @"/a", @"to": @"/b"}]}, nil, nil))];
     T(@"log undo: a restore on the next day says which day", @"Moved leftovers in atlas to the Trash. [23:50, moved back today at 00:10] restored",
       Said(MMWindowLogFrom(night, now, 300, MMWindowLogDays, 0).entries));
+    // A keep-awake guard names itself and its numbers; Unplugged at 0 is never.
+    NSMutableArray *guards = [NSMutableArray new];
+    for (NSArray *g in @[@[@"insomnia.lid.minBattery", @30, @20], @[@"insomnia.lid.graceMinutes", @120, @0], @[@"insomnia.lid.thermalGuard", @YES, @NO]]) {
+        NSDictionary *b = UndoBody(@"r-g", @"setting", @"insomnia", @"done", @"manual", nil, @{@"key": g[0], @"from": g[1], @"to": g[2]}, nil, nil);
+        [guards addObject:[MMWindowLogFrom(@[FakeRow(60, @"undo", @"r-g", @"done", Today(12 * 60), b)], now, 300, MMWindowLogDays, 0).entries.firstObject.sentence
+                              stringByReplacingOccurrencesOfString:@" Undo sets it back." withString:@""] ?: @"none"];
+    }
+    T(@"log undo: a keep-awake guard or switch names itself and its new value", @"Low battery set to 20 %, from 30 %. | Unplugged set to never, from 2 hours. | Pause when hot turned off, from on.",
+      [guards componentsJoinedByString:@" | "]);
 
     // Three quiet reviews in one minute say one time. Two an hour apart say from and to.
     NSDictionary *q = Review(@"workforest", @"schedule", 4, 0, 0, 100);
