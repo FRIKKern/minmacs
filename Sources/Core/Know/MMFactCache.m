@@ -12,6 +12,7 @@
     dispatch_queue_t _queue;
     BOOL _saveQueued;
     uint64_t _savedAt;                                          // CLOCK_UPTIME_RAW ns of the last write
+    BOOL _saveFailed;                                           // the last write failed, so the next waits longer
 }
 
 - (instancetype)initWithName:(NSString *)name maxAge:(NSTimeInterval)maxAge persist:(BOOL)persist {
@@ -48,6 +49,7 @@
         _saveQueued = YES;
         double since = _savedAt ? (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _savedAt) / 1e9 : 1e9;
         if (self.saveEvery > 0) wait = MAX(wait, self.saveEvery - since);
+        if (_saveFailed) wait = MAX(wait, 5);
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), _queue, ^{ [self save]; });
 }
@@ -78,7 +80,10 @@
             out[k] = @{ @"fp": e[@"fp"], @"at": @([e[@"at"] timeIntervalSince1970]), @"value": e[@"value"] };
         }
     }
-    [[NSJSONSerialization dataWithJSONObject:out options:0 error:nil] writeToFile:self.path atomically:YES];
+    BOOL ok = [[NSJSONSerialization dataWithJSONObject:out options:0 error:nil] writeToFile:self.path atomically:YES];
+    @synchronized (self) { _saveFailed = !ok; }
+    // A failed write is tried again, so the changes do not wait for the next one to reach the disk.
+    if (!ok) [self saveSoon];
 }
 
 - (void)store:(id)value key:(NSString *)key fingerprint:(NSString *)fp {
