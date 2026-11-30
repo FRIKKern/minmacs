@@ -240,8 +240,10 @@ static NSString *RowMark(NSString *ownerID) {
             y += o.wanted;
         }
         if (c.badge.length) [self addToolTipRect:[self badgeRect:c] owner:c.badgeHelp userData:NULL];
-        // VoiceOver hears the card's title as a group around its rows, and its foot line as text inside it.
-        c.group = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityGroupRole frame:NSZeroRect label:c.title parent:self];
+        // VoiceOver hears the card's title, and its badge when there is one, as a group around its rows, and its foot line as text inside it.
+        NSString *groupLabel = c.badge.length ? [NSString stringWithFormat:@"%@, %@", c.title, c.badge] : c.title;
+        c.group = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityGroupRole frame:NSZeroRect label:groupLabel parent:self];
+        if (c.badge.length) c.group.accessibilityHelp = c.badgeHelp;
         NSMutableArray *kids = [NSMutableArray arrayWithArray:c.rows];
         for (MMWindowOption *o in c.rows) o.accessibilityParent = c.group;
         if (c.footer.length) {
