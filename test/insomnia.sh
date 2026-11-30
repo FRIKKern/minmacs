@@ -97,6 +97,10 @@ check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awa
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1
 check "insomnia: a bad guard value is a usage error"   2 "$?"
+in_out=$(in_bin insomnia set quiet never --dry-run 2>&1); in_rc=$?
+check "insomnia: quiet never is a usage error"          2 "$in_rc"
+check "insomnia: and says quiet's own range"            yes "$(printf '%s' "$in_out" | grep -q 'quiet takes 1 to 240 minutes' && echo yes || echo no)"
+check "insomnia: an unknown guard names the four"       yes "$(in_bin insomnia set foo 5 --dry-run 2>&1 | grep -q 'battery, unplugged, offline and quiet' && echo yes || echo no)"
 ln -sf "$BIN" "$in_dir/insomnia"
 MINMACS_HOME="$in_dir/cli" "$in_dir/insomnia" awake >/dev/null 2>&1
 check "insomnia: the old name runs its verbs"           0 "$?"

@@ -55,6 +55,14 @@ static NSNumber *Number(NSString *what, NSString *word) {
     return nil;
 }
 
+/// What a bad set value is told: each guard's own range, or the guards there are for a name that is none.
+static NSString *Range(NSString *what, NSString *name) {
+    NSDictionary<NSString *, NSString *> *r = @{@"battery": @"a percent from 5 to 95", @"quiet": @"1 to 240 minutes",
+                                                @"unplugged": @"1 to 1440 minutes, or never", @"offline": @"1 to 1440 minutes, or never"};
+    if (!r[what]) return [NSString stringWithFormat:@"no guard named %@; the guards are battery, unplugged, offline and quiet", name];
+    return [NSString stringWithFormat:@"%@ takes %@", name, r[what]];
+}
+
 static int Change(MMArgs *a) {
     NSArray<NSString *> *w = a.words;
     NSString *cmd = w.firstObject.lowercaseString;
@@ -66,7 +74,7 @@ static int Change(MMArgs *a) {
         what = cmd; value = @([w[1] isEqualToString:@"on"]);
     } else if ([cmd isEqualToString:@"set"] && w.count == 3) {
         what = w[1].lowercaseString; value = Number(what, w[2]);
-        if (!value) { [a error:@"%@ takes %@", w[1], [what isEqualToString:@"battery"] ? @"a percent from 5 to 95" : @"minutes, or never"]; return MMExitUsage; }
+        if (!value) { [a error:@"%@", Range(what, w[1])]; return MMExitUsage; }
     } else if ([cmd isEqualToString:@"hold"] && w.count >= 2) {
         pid_t pid = (pid_t)w[1].intValue;
         MMProc *p = pid > 1 ? [a.snapshot.facts.sample proc:pid] : nil;
