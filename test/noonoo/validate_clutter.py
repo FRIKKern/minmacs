@@ -16,6 +16,7 @@ def check(node, schema, path, errs):
         for k, v in node.items():
             if k not in schema.get("properties", {}) and path == "row": errs.append(f"{path}: unknown field {k}")
             elif k in schema.get("properties", {}): check(v, schema["properties"][k], f"{path}.{k}", errs)
+            elif schema.get("additionalProperties") is False: errs.append(f"{path}: unknown key {k}")
     elif t == "array":
         if not isinstance(node, list): errs.append(f"{path}: expected array"); return
         for i, v in enumerate(node): check(v, schema.get("items", {}), f"{path}[{i}]", errs)
