@@ -952,10 +952,16 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         // A dry run says what a real undo would refuse: a record restored already, failed, or keeping no way back.
         if (a.dryRun && !(r.state == MMUndoDone && r.canRestore)) {
             NSString *word = r.state == MMUndoRestored ? @"restored" : r.state == MMUndoFailed ? @"failed" : r.state == MMUndoPending ? @"pending" : @"done";
-            [a print:@"would not undo %@: its record is %@%@", r.subject, word, r.state == MMUndoDone ? @" and keeps no way back" : @""];
+            NSString *problem = [NSString stringWithFormat:@"its record is %@%@", word, r.state == MMUndoDone ? @" and keeps no way back" : @""];
+            if (a.json) [a printJSON:@{@"rid": r.rid ?: @"", @"subject": r.subject ?: @"", @"dryRun": @YES, @"canUndo": @NO, @"problem": problem}];
+            else [a print:@"would not undo %@: %@", r.subject, problem];
             return MMExitFailed;
         }
-        if (a.dryRun) { [a print:@"would undo %@, record %@", r.subject, r.rid]; return MMExitOK; }
+        if (a.dryRun) {
+            if (a.json) [a printJSON:@{@"rid": r.rid ?: @"", @"subject": r.subject ?: @"", @"dryRun": @YES, @"canUndo": @YES, @"problem": NSNull.null}];
+            else [a print:@"would undo %@, record %@", r.subject, r.rid];
+            return MMExitOK;
+        }
         int need = [a needsApp];
         if (need) return need;
         __block NSString *problem = nil;
