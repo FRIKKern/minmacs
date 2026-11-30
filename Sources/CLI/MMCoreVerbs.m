@@ -581,6 +581,12 @@ static int Restore(MMArgs *a) {
     int status = 0;
     for (MMUndoRecord *r in targets) {
         NSMutableDictionary *x = [RecordJSON(r) mutableCopy];
+        if (a.dryRun && !(r.canRestore && r.state == MMUndoDone)) {
+            // A record already restored, failed or keeping no way back would not be restored, as trees restore says.
+            x[@"canRestore"] = @NO;
+            x[@"problem"] = [NSString stringWithFormat:@"its record is %@%@", UndoStateWord(r.state), r.state == MMUndoDone ? @" and keeps no way back" : @""];
+            status = MMExitFailed;
+        }
         if (!a.dryRun) {
             NSString *problem = [u restore:r.rid];
             x[@"restored"] = problem ? @NO : @YES;
@@ -594,7 +600,7 @@ static int Restore(MMArgs *a) {
     }
     if (a.json) { [a printJSON:@{@"restored": j, @"dryRun": @(a.dryRun)}]; return status; }
     for (NSDictionary *x in j) {
-        NSString *word = a.dryRun ? @"would restore" : [x[@"restored"] boolValue] ? @"restored" : @"could not restore";
+        NSString *word = a.dryRun ? (x[@"problem"] ? @"would not restore" : @"would restore") : [x[@"restored"] boolValue] ? @"restored" : @"could not restore";
         NSInteger gone = [x[@"deletedParts"] integerValue];
         [a print:@"%@ %@%@%@", word, x[@"subject"] != NSNull.null ? x[@"subject"] : x[@"rid"], x[@"problem"] ? [@": " stringByAppendingString:x[@"problem"]] : @"",
                  gone ? [NSString stringWithFormat:@". %ld part%@ deleted and cannot be brought back", (long)gone, gone == 1 ? @" was" : @"s were"] : @""];
