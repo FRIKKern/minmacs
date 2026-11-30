@@ -100,8 +100,23 @@ static void WindowPullsChecks(void) {
           [bad componentsJoinedByString:@"; "]);
     Check([told isEqualToArray:@[@"PR #142 · open · checks passing · review requested", @"PR #98 · merged 2 d ago", @"No pull request for this branch", @"Looking for a pull request"]],
           @"window pull requests: open with checks passing, merged with when, none and looking, in plain words", [told componentsJoinedByString:@" | "]);
-    // The press is for the active row's story too, and the story asks the host once a row, not at every model.
+    // VoiceOver hears the pull request block in the order it is drawn: its line, its title, its milestone, then the facts.
     NSString *key = nil;
+    MMWindowView *sv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    MMWindowModel *sm = PullsModel(@"open", &key);
+    sv.model = sm;
+    sv.pointedRow = key;
+    NSMutableArray<NSString *> *said = [NSMutableArray new];
+    for (id k in PullsMiddle(sv).accessibilityChildren)
+        if ([k isKindOfClass:NSAccessibilityElement.class]) [said addObject:[k accessibilityLabel] ?: @""];
+    MMWindowRow *srow = [sm row:key];
+    NSString *firstFact = srow.storyFacts.count ? [srow.storyFacts.firstObject.label stringByAppendingString:@", "] : @"";
+    NSUInteger pr = [said indexOfObjectPassingTest:^BOOL(NSString *s, NSUInteger i, BOOL *stop) { return [s hasPrefix:@"PR #142"]; }];
+    NSUInteger fact = firstFact.length ? [said indexOfObjectPassingTest:^BOOL(NSString *s, NSUInteger i, BOOL *stop) { return [s hasPrefix:firstFact]; }] : NSNotFound;
+    BOOL inOrder = pr != NSNotFound && pr + 2 < said.count && [said[pr + 1] isEqualToString:srow.pull.title]
+        && [said[pr + 2] isEqualToString:@"Milestone, Phase 6: Bench and polish"] && fact != NSNotFound && fact > pr + 2;
+    Check(inOrder, @"pulls: VoiceOver reads the pull request line, title and milestone in order", [said componentsJoinedByString:@" | "]);
+    // The press is for the active row's story too, and the story asks the host once a row, not at every model.
     MMWindowView *v = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
     v.model = PullsModel(@"open", &key);
     MMWindowMiddleView *middle = PullsMiddle(v);
