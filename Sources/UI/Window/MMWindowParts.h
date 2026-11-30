@@ -382,6 +382,10 @@ static const CGFloat MMWindowStripHeight = 92;
 /// A tooltip over each side with what its line means, the side's explain. Only while no story shows.
 - (void)placeStripTips;
 - (void)drawStrips;
+/// What VoiceOver reads for side 1, memory, or 2, disk: its title, newest value, move and span. nil when it draws nothing.
+- (nullable NSString *)stripSpoken:(NSInteger)side;
+/// Where side 1, memory, or 2, disk, stands in the middle.
+- (NSRect)sideRect:(NSInteger)side;
 /// A model's choice, unless a press asked for the other and no model has said so yet.
 - (void)takeStripWeek:(BOOL)week;
 /// The pointer at p, in the middle's points: over a side's line it shows the reading there. Off the lines it shows none.

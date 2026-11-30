@@ -193,6 +193,38 @@ static CGFloat XOf(NSRect g, NSInteger i, NSInteger count) { return NSMinX(g) + 
         MMWindowDraw(MMWindowText(@"·", 10.5, NSFontWeightRegular, MMWindowColor(MMWindowInkText3)), (NSMaxX(hour.frame) + NSMinX(days.frame)) / 2, kWordsMid, 0);
 }
 
+/// How far a side's line moved from its first value to its newest. A move too small for the unit to show reads as no move.
+static NSString *MoveWords(double first, double last, BOOL disk) {
+    double moved = last - first;
+    uint64_t by = (uint64_t)fabs(moved);
+    return by < (1 << 20) || by < MAX(first, last) * 0.002 ? @"about the same"
+        : [NSString stringWithFormat:@"%@ %@", moved > 0 ? @"up" : @"down", MMWindowBytes(by, disk)];
+}
+
+/// What VoiceOver reads for one side, the words drawSide: draws: "Memory in use, 23.2 GB, up 1.2 GB, the last 4 min",
+/// then the reading under the pointer when there is one. nil when the side draws nothing.
+- (NSString *)stripSpoken:(NSInteger)side {
+    MMWindowHour *hour = [self sideHour:side];
+    if (!hour.title) return nil;
+    BOOL week = self.showsWeek, disk = hour.side == MMWindowDisk;
+    NSInteger a, b = -1, count = (NSInteger)hour.values.count;
+    NSArray *span;
+    if (week) {
+        span = MMWindowWeekSpan(hour.values, &a, NULL);
+        for (NSInteger i = count - 1; i >= 0 && b < 0; i--) if ([hour.values[i] isKindOfClass:NSNumber.class]) b = i;
+    } else span = MMWindowHourSpanAtLeast(hour.values, MMWindowHourGraphLeast, &a, &b, NULL);
+    NSMutableArray<NSString *> *say = [NSMutableArray arrayWithObject:hour.title];
+    MMWindowRing *ring = self.model.ring;
+    if (b >= 0 || ring) [say addObject:MMWindowBytes(b >= 0 ? [hour.values[b] unsignedLongLongValue] : disk ? ring.diskFree : ring.memoryUsed, disk)];
+    if (span) {
+        [say addObject:MoveWords([hour.values[a] doubleValue], [hour.values[b] doubleValue], disk)];
+        [say addObject:week ? MMWindowWeekSpanWords(count - a) : MMWindowHourSpanWords(b - a + 1)];
+    } else [say addObject:week ? @"fills in as the days pass" : @"fills in as the hour passes"];
+    MMWindowStripState *st = self.stripState;
+    if (st.side == side && st.reading) [say addObject:[@"pointed at " stringByAppendingString:st.reading]];
+    return [say componentsJoinedByString:@", "];
+}
+
 /// One side: its title and how much it holds, MMWindowHourSpanWords or MMWindowWeekSpanWords, the newest value and how
 /// far it moved, and the filled line small under them. With the pointer on the line, the value there and when. Before
 /// two values are kept, the newest number over an empty track, with words for what will come. No value is made up.
@@ -227,11 +259,7 @@ static CGFloat XOf(NSRect g, NSInteger i, NSInteger count) { return NSMinX(g) + 
     uint64_t newest = b >= 0 ? [hour.values[b] unsignedLongLongValue] : disk ? ring.diskFree : ring.memoryUsed;
     if (known) MMWindowDraw(MMWindowNumber(newest, disk, 15, NSFontWeightMedium, text, 10.5), r.origin.x, r.origin.y + 27, -1);
     if (span) {
-        double first = [hour.values[a] doubleValue], last = [hour.values[b] doubleValue], moved = last - first;
-        // A move too small for the unit to show reads as no move.
-        uint64_t by = (uint64_t)fabs(moved);
-        NSString *move = by < (1 << 20) || by < MAX(first, last) * 0.002 ? @"about the same"
-            : [NSString stringWithFormat:@"%@ %@", moved > 0 ? @"up" : @"down", MMWindowBytes(by, disk)];
+        NSString *move = MoveWords([hour.values[a] doubleValue], [hour.values[b] doubleValue], disk);
         MMWindowDraw(MMWindowText(move, 10.5, NSFontWeightRegular, t2), NSMaxX(r), r.origin.y + 27, 1);
         MMWindowDrawHour(hour.values, g, ink, week ? MMWindowHourWeek : MMWindowHourStrip);
         return;
