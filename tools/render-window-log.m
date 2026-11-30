@@ -179,7 +179,7 @@ static void WindowLogChecks(void) {
     MMWindowWatchDraws(nil);
     // VoiceOver reads the strip's two sides, each with its title and newest value, before the middle's presses.
     NSString *sides = @"";
-    for (id k in WordViews(PolishView(@"busy"), MMWindowMiddleView.class).firstObject.accessibilityChildren)
+    for (id k in ((NSView *)WordViews(PolishView(@"busy"), MMWindowMiddleView.class).firstObject).accessibilityChildren)
         if ([k isKindOfClass:NSAccessibilityElement.class]) sides = [sides stringByAppendingFormat:@"%@ | ", [k accessibilityLabel]];
     Check([sides hasPrefix:@"Memory in use, "] && [sides containsString:@"| Disk free, "] && [sides containsString:@"the last hour"],
           @"window log: the busy middle's accessibilityChildren hold Memory in use and Disk free with their numbers", sides);
