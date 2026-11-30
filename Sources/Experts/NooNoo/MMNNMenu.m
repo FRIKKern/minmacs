@@ -115,7 +115,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
                             v.watchingLeft > 12 * 3600 ? @"tomorrow" : [@"in " stringByAppendingString:MMShortDuration(v.watchingLeft)]]];
     else if (finished.count)
         [summary addObject:@"Build output of merged worktrees goes first."];
-    else if (!v.rows.count) [summary addObject:@"Nothing to clean. Noo-Noo looks again on its own."];
+    else if (!v.rows.count) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
     m.summary = [summary componentsJoinedByString:@" "];
 
     NSMutableArray *actions = [NSMutableArray new];
@@ -167,7 +167,7 @@ MMCardSpec *MMNNCardFor(MMNNRow *r, MMNNView *v, MMNNHandlers *h) {
     c.mark = MarkOf(r);
     if (r.live) {
         c.statusWord = @"Stays.";
-        c.statusText = [MMSentence(r.why ?: @"it is in use") stringByAppendingString:@" Noo-Noo looks again at the next scan."];
+        c.statusText = [MMSentence(r.why ?: @"it is in use") stringByAppendingString:@" MinMacs looks again at the next scan."];
     } else if (r.kept) {
         c.statusWord = @"Stays.";
         c.statusText = MMSentence(r.ownerSetting ?: r.why ?: @"its row only reports it");
