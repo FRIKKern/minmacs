@@ -726,7 +726,7 @@ static int Idle(MMLHArgs *a, BOOL close) {
 }
 
 static int Close(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"locohost close <port|pid> [--yes] [--force]");
+    if (!a.arg1) return Usage(@"locohost close <port|pid> [--yes] [--force] [--dry-run] [--json]");
     if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
@@ -741,8 +741,8 @@ static int Close(MMLHArgs *a) {
 
 static int Open(MMLHArgs *a) {
     NSInteger port = 0;
-    if (!a.arg1) return Usage(@"locohost open <port>");
-    if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port>" stringByAppendingString:kPortRule]);
+    if (!a.arg1) return Usage(@"locohost open <port> [--dry-run]");
+    if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port> [--dry-run]" stringByAppendingString:kPortRule]);
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)port]];
     if (a.dry) { Print([@"would open " stringByAppendingString:u.absoluteString]); return 0; }
     return [NSWorkspace.sharedWorkspace openURL:u] ? 0 : 1;
@@ -801,8 +801,8 @@ static int RestartPort(NSInteger port, MMLHArgs *a) {
 
 static int Restart(MMLHArgs *a) {
     NSInteger port = 0;
-    if (!a.arg1) return Usage(@"locohost restart <port>");
-    if (!PortArg(a.arg1, &port)) return Usage([@"locohost restart <port>" stringByAppendingString:kPortRule]);
+    if (!a.arg1) return Usage(@"locohost restart <port> [--dry-run] [--json]");
+    if (!PortArg(a.arg1, &port)) return Usage([@"locohost restart <port> [--dry-run] [--json]" stringByAppendingString:kPortRule]);
     if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     return RestartPort(port, a);
 }
@@ -916,11 +916,11 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         // A mode is a pref, as core's mode verb knows, so it is shown and set without the app.
         add(@"mode", @"locohost mode [idle|proactive|eager] [--dry-run] [--json]: show or set the mode", NO, ^int(MMLHArgs *a) { return Mode(a); });
         add(@"idle", @"locohost idle [--port p] [--json]: what Close Idle would stop right now", NO, ^int(MMLHArgs *a) { return Idle(a, NO); });
-        changes(@"close-idle", @"locohost close-idle [--yes] [--force] [--port p] [--review]: stop every confirmed idle server", ^int(MMLHArgs *a) { return Idle(a, YES); });
-        changes(@"close", @"locohost close <port|pid> [--yes] [--force]: stop one server, SIGTERM, then SIGKILL on a second request", ^int(MMLHArgs *a) { return Close(a); });
-        add(@"open", @"locohost open <port>: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
+        changes(@"close-idle", @"locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]: stop every confirmed idle server", ^int(MMLHArgs *a) { return Idle(a, YES); });
+        changes(@"close", @"locohost close <port|pid> [--yes] [--force] [--dry-run] [--json]: stop one server, SIGTERM, then SIGKILL on a second request", ^int(MMLHArgs *a) { return Close(a); });
+        add(@"open", @"locohost open <port> [--dry-run]: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
         add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
-        changes(@"restart", @"locohost restart <port>: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
+        changes(@"restart", @"locohost restart <port> [--dry-run] [--json]: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
         verbs = [v copy];

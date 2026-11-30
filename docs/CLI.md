@@ -586,10 +586,10 @@ Flags: `--port`, `--json`.
 Stop every confirmed idle server.
 
 ```
-locohost close-idle [--yes] [--force] [--port p] [--review]
+locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]
 ```
 
-Flags: `--yes`, `--force`, `--port`, `--review`.
+Flags: `--yes`, `--force`, `--port`, `--review`, `--dry-run`, `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
@@ -598,10 +598,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 Stop one server, SIGTERM, then SIGKILL on a second request.
 
 ```
-locohost close <port|pid> [--yes] [--force]
+locohost close <port|pid> [--yes] [--force] [--dry-run] [--json]
 ```
 
-Flags: `--yes`, `--force`.
+Flags: `--yes`, `--force`, `--dry-run`, `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
@@ -610,8 +610,10 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 Open it in the browser.
 
 ```
-locohost open <port>
+locohost open <port> [--dry-run]
 ```
+
+Flags: `--dry-run`.
 
 #### `stopped`
 
@@ -628,8 +630,10 @@ Flags: `--json`.
 Start the server MinMacs last stopped on that port again.
 
 ```
-locohost restart <port>
+locohost restart <port> [--dry-run] [--json]
 ```
+
+Flags: `--dry-run`, `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
