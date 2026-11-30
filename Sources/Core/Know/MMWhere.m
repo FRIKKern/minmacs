@@ -29,6 +29,8 @@ static const NSTimeInterval kCLILimit = 3;      // and each call gets at most th
 #pragma mark Processes
 
 static NSDictionary<NSString *, NSString *> *Env(void) { return NSProcessInfo.processInfo.environment; }
+/// A fake CLI named by MINMACS_CMUX or MINMACS_TMUX counts only in a test home (MINMACS_HOME set), so the shipped app never runs one.
+static NSString *FakeCLI(NSString *key) { return Env()[@"MINMACS_HOME"].length && Env()[key].length ? Env()[key] : nil; }
 
 /// Runs a CLI through MMRun. Returns its output, or nil when it failed or took too long.
 static NSString *Run(NSString *path, NSArray<NSString *> *args) {
@@ -99,9 +101,9 @@ static NSString *LastWord(NSString *s) { return [s componentsSeparatedByString:@
 
 #pragma mark cmux
 
-/// The cmux CLI. MINMACS_CMUX names another one, which tests use for a fake.
+/// The cmux CLI. MINMACS_CMUX names another one in a test home, which tests use for a fake.
 static NSString *CmuxPath(void) {
-    if (Env()[@"MINMACS_CMUX"].length) return Env()[@"MINMACS_CMUX"];
+    if (FakeCLI(@"MINMACS_CMUX")) return FakeCLI(@"MINMACS_CMUX");
     NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.cmuxterm.app"];
     NSString *p = [u.path stringByAppendingPathComponent:@"Contents/Resources/bin/cmux"];
     return p && [NSFileManager.defaultManager isExecutableFileAtPath:p] ? p : nil;
@@ -116,7 +118,7 @@ static NSDictionary *CmuxSnapshot(void) {
     @synchronized (NSRunningApplication.class) {
         if (snap && -at.timeIntervalSinceNow < kSnapshotAge) return snap;
         NSMutableDictionary *procs = [NSMutableDictionary new], *objs = [NSMutableDictionary new];
-        BOOL running = Env()[@"MINMACS_CMUX"].length || CmuxApp();
+        BOOL running = FakeCLI(@"MINMACS_CMUX") || CmuxApp();
         NSString *out = running ? Run(CmuxPath(), @[@"top", @"--all", @"--processes", @"--format", @"tsv", @"--id-format", @"both"]) : nil;
         for (NSString *line in [out componentsSeparatedByString:@"\n"]) {
             NSArray *c = [line componentsSeparatedByString:@"\t"];
@@ -150,7 +152,7 @@ static MMPlace *InCmux(NSArray<NSNumber *> *chain) {
         w.label = tab.length ? [@"cmux, " stringByAppendingString:tab] : @"cmux";
         w.tab = tab ?: @"";
         w.workspace = LastWord(workspace[0]); w.surface = LastWord(surface[0]); w.window = window ? LastWord(window[0]) : @"";
-        w.appPid = Env()[@"MINMACS_CMUX"].length ? 0 : CmuxApp().processIdentifier;   // a fake cmux has no app to bring forward
+        w.appPid = FakeCLI(@"MINMACS_CMUX") ? 0 : CmuxApp().processIdentifier;   // a fake cmux has no app to bring forward
         return w;
     }
     return nil;
@@ -161,15 +163,15 @@ MMPlace *MMPlaceInCmux(NSString *window, NSString *workspace, NSString *surface,
     w.kind = MMPlaceCmux; w.app = @"cmux";
     w.label = label.length ? [@"cmux, " stringByAppendingString:label] : @"cmux";
     w.tab = label ?: @""; w.window = window ?: @""; w.workspace = workspace ?: @""; w.surface = surface ?: @"";
-    w.appPid = Env()[@"MINMACS_CMUX"].length ? 0 : CmuxApp().processIdentifier;   // a fake cmux has no app to bring forward
+    w.appPid = FakeCLI(@"MINMACS_CMUX") ? 0 : CmuxApp().processIdentifier;   // a fake cmux has no app to bring forward
     return w;
 }
 
 #pragma mark tmux
 
-/// The tmux CLI. MINMACS_TMUX names another one, which tests use for a fake.
+/// The tmux CLI. MINMACS_TMUX names another one in a test home, which tests use for a fake.
 static NSString *TmuxPath(void) {
-    if (Env()[@"MINMACS_TMUX"].length) return Env()[@"MINMACS_TMUX"];
+    if (FakeCLI(@"MINMACS_TMUX")) return FakeCLI(@"MINMACS_TMUX");
     for (NSString *p in @[@"/opt/homebrew/bin/tmux", @"/usr/local/bin/tmux", @"/usr/bin/tmux"])
         if ([NSFileManager.defaultManager isExecutableFileAtPath:p]) return p;
     return nil;

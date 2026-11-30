@@ -44,6 +44,8 @@ static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts 
 /// One variable, through getenv: NSProcessInfo.environment builds the whole environment anew at every call, which was a
 /// sixth of a session read, issue #52. getenv sees what setenv set, as the environment does.
 static NSString *EnvVar(const char *name) { const char *v = getenv(name); return v ? @(v) : nil; }
+/// MINMACS_CMUX counts only in a test home (MINMACS_HOME set), so the shipped app never runs a stray program for cmux.
+static NSString *FakeCmux(void) { return EnvVar("MINMACS_HOME").length && EnvVar("MINMACS_CMUX").length ? EnvVar("MINMACS_CMUX") : nil; }
 
 static NSString *ClaudeDir(void) {
     NSString *d = EnvVar("CLAUDE_CONFIG_DIR");
@@ -990,10 +992,10 @@ static BOOL Inside(NSString *cwd, NSString *folder) {
 @implementation MMAgentEvent
 @end
 
-/// The cmux CLI. MINMACS_CMUX names another one, which tests use for a fake.
+/// The cmux CLI. MINMACS_CMUX names another one in a test home, which tests use for a fake.
 static NSString *CmuxPath(void) {
-    NSString *p = EnvVar("MINMACS_CMUX");
-    if (p.length) return p;
+    NSString *p = FakeCmux();
+    if (p) return p;
     for (NSString *c in @[@"/Applications/cmux.app/Contents/Resources/bin/cmux",
                           [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/cmux.app/Contents/Resources/bin/cmux"]])
         if ([NSFileManager.defaultManager isExecutableFileAtPath:c]) return c;
@@ -1009,7 +1011,7 @@ static BOOL EventsWanted(void) {
 /// TESTS.md question 8: no password is needed in cmux's automation mode, its default. Read from cmux's prefs
 /// without running cmux. A fake named by MINMACS_CMUX skips this, so a test never depends on the real cmux.
 static BOOL CmuxModeOK(void) {
-    if (EnvVar("MINMACS_CMUX").length) return YES;
+    if (FakeCmux()) return YES;
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("socketControlMode"), CFSTR("com.cmuxterm.app"));
     BOOL ok = !v || (CFGetTypeID(v) == CFStringGetTypeID() && [(__bridge NSString *)v isEqualToString:@"automation"]);
     if (v) CFRelease(v);

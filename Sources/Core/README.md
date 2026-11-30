@@ -89,7 +89,7 @@ Noo-Noo, issues #28 to #30, adds `MMClutter.m` and `Act/MMClutterAct.{h,m}`: the
 - `MMPlaceGoable` says whether `MMGoTo` has somewhere to go, from the place alone.
 - `MMAppInsides` asks an app what is inside it only when the window asks, on `core.insides`, one read at a time with a limit of 1 second and at most once in 5 seconds, and keeps the one answer in memory until the window closes, D11. `knownFor:` reads memory and asks nothing. `MMPlaceInCmux` makes the place of a cmux tab from cmux's own handles, for Go to.
 - A Claude Code session also holds what it did in the hour before its newest line, `toolUseTimes` and `edits`, read from the same 512 KB tail as its title, only on the lines that hold a tool use, and kept in the same fact cache. Nothing older than that hour is kept.
-- The cmux events reader is behind the pref `core.cmuxEvents` or `MINMACS_CMUX_EVENTS=1`. `MINMACS_CMUX` and `MINMACS_TMUX` name the CLIs, which the checks use for fakes.
+- The cmux events reader is behind the pref `core.cmuxEvents` or `MINMACS_CMUX_EVENTS=1`. `MINMACS_CMUX` and `MINMACS_TMUX` name the CLIs, which the checks use for fakes; they are read only when `MINMACS_HOME` is set.
 
 ### The Sizer, TESTS.md question 11
 

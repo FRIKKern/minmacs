@@ -134,9 +134,10 @@ static MMInsidesNode *Process(NSDictionary *p, NSMutableArray<NSNumber *> *pids,
     return a;
 }
 
-/// The cmux CLI: MINMACS_CMUX names another one, which tests use for a fake, as MMWhere does.
+/// The cmux CLI: MINMACS_CMUX names another one in a test home, which tests use for a fake, as MMWhere does.
 static NSString *CmuxPath(void) {
-    NSString *fake = Str(NSProcessInfo.processInfo.environment[@"MINMACS_CMUX"]);
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *fake = Str(env[@"MINMACS_HOME"]) ? Str(env[@"MINMACS_CMUX"]) : nil;
     if (fake) return fake;
     NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:MMAppInsidesCmux];
     NSString *p = [u.path stringByAppendingPathComponent:@"Contents/Resources/bin/cmux"];
