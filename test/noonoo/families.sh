@@ -34,7 +34,9 @@ nff modes >"$nf/modes.txt" 2>/dev/null
 check "noonoo: Proactive and Eager take the family's leftovers" "go go" \
   "$(awk '$1=="tmpdir-families" && $2=="leftovers" {print $3" "$4; exit}' "$nf/modes.txt")"
 check "noonoo: a dry run names the old ones and what stays" yes \
-  "$(nff verb clean "$nf_T/ccbuild-100000" --dry-run 2>/dev/null | grep -q 'would move 2000 folders of .* into one folder in the Trash, and leave 4 folders' && echo yes || echo no)"
+  "$(nff verb clean "$nf_T/ccbuild-100000" --dry-run 2>/dev/null | grep -q 'would move 2000 folders of .* into one folder in the Trash\. 4 folders stay: .*\. Undo moves them back\.' && echo yes || echo no)"
+check "noonoo: the dry run holds no aside in parentheses" no \
+  "$(nff verb clean "$nf_T/ccbuild-100000" --dry-run 2>/dev/null | grep -q '(' && echo yes || echo no)"
 
 nff verb clean "$nf_T/ccbuild-100000" >"$nf/clean.txt" 2>&1
 check "noonoo: the clean of a family goes through" 0 "$?"

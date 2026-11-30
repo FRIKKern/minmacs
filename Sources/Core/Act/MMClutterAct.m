@@ -79,9 +79,10 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMClutterItem *i = self.fresh ?: self.item;
     if (self.isFamily) {
         NSUInteger n = i.actOn.count, stay = i.members.count - MIN(n, i.members.count);
-        return [NSString stringWithFormat:@"would move %@ of %@ into one folder in the Trash%@. Undo moves them back.",
+        // What stays is its own sentence, never an aside in parentheses, DESIGN.md.
+        return [NSString stringWithFormat:@"would move %@ of %@ into one folder in the Trash.%@ Undo moves them back.",
                 MMPluralFolders(n), i.path.stringByAbbreviatingWithTildeInPath,
-                stay ? [NSString stringWithFormat:@", and leave %@ (%@)", MMPluralFolders(stay), i.why ?: @"still in use"] : @""];
+                stay ? [NSString stringWithFormat:@" %@ %@: %@.", MMPluralFolders(stay), stay == 1 ? @"stays" : @"stay", i.why ?: @"still in use"] : @""];
     }
     NSString *what = i.members.count == 1 ? i.members.firstObject.stringByAbbreviatingWithTildeInPath
                                           : [NSString stringWithFormat:@"%lu folders of %@", (unsigned long)i.members.count, i.path.stringByAbbreviatingWithTildeInPath];
