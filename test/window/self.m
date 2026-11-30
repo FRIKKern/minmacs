@@ -123,6 +123,17 @@ static void SelfRow(void) {
     T(@"self: the report has the keys minmacs self --json has had, and judges memory too", @"budgets disk memory now over pid runningSeconds sinceLaunch",
       [[[calm.allKeys filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF IN %@)", @[@"version", @"build"]]] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "]);
 
+    // The row judges by the budgets tools/bench/budgets.json holds, so a change in one place cannot leave the other behind.
+    // test.sh runs this from the repo's root.
+    NSData *bd = [NSData dataWithContentsOfFile:@"tools/bench/budgets.json"];
+    NSDictionary *bj = bd ? [NSJSONSerialization JSONObjectWithData:bd options:0 error:nil] : nil;
+    NSMutableDictionary *bmax = [NSMutableDictionary new];
+    for (NSDictionary *b in ([bj isKindOfClass:NSDictionary.class] ? bj[@"budgets"] : nil)) if (b[@"key"] && b[@"max"]) bmax[b[@"key"]] = b[@"max"];
+    T(@"self: the row's budgets are budgets.json's", @"yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(bmax[@"idleCPUPercent"] && fabs([bmax[@"idleCPUPercent"] doubleValue] - MMSelfBudgetCPU) < 1e-9),
+       YN(bmax[@"wakeupsPerSecond"] && fabs([bmax[@"wakeupsPerSecond"] doubleValue] - MMSelfBudgetWakeups) < 1e-9),
+       YN(bmax[@"idleFootprintMB"] && (uint64_t)llround([bmax[@"idleFootprintMB"] doubleValue] * MB) == MMSelfBudgetMemory)]);
+
     // Its own ring of the hour, kept by the graph build from this process's sample.
     MMHistory *h = [MMHistory new];
     MMHistoryTreeSample *t = [MMHistoryTreeSample new];
