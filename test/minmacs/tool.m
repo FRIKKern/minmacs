@@ -2,6 +2,8 @@
 // It runs Core cold, as the CLI does: a fact source reads Senses, the registry with the fixture rows only,
 // and the sessions under the test's agent homes. The expert's verbs run through their MMVerbSpec blocks.
 //   tool verb <apps|status|restore> [words...]   one verb, as `minmacs <verb>` runs it
+//   tool cli <apps|status|restore> [words...]    one verb through MMCLIReply, off main, as core.sock runs it in the
+//                                                app; prints the reply {status, out, err} as JSON
 //   tool stale <bundle-id> <seconds>              snapshot, wait, then quit with the old snapshot's finding
 //   tool plan <mode>                              MMPlan over the fixture apps, with a review the list rule made
 //   tool list <list> | verdict <id> | serving <id> | undo | render <folder>
@@ -12,6 +14,7 @@
 #import "Core/MMCore.h"
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "CLI/MMArgs.h"
+#import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
 
@@ -239,7 +242,7 @@ int main(int argc, const char *argv[]) {
         if (Env(@"MMM_BROWSER").length) MMMinMacsAddTestBrowser(Env(@"MMM_BROWSER"));
         NSString *only = Env(@"MMM_ONLY");
 
-        if ([cmd isEqualToString:@"verb"] && args.count > 1) {
+        if (([cmd isEqualToString:@"verb"] || [cmd isEqualToString:@"cli"]) && args.count > 1) {
             NSArray *words = [args subarrayWithRange:NSMakeRange(2, args.count - 2)];
             NSMutableArray *plain = [NSMutableArray new];
             for (NSString *w in words) if (![w hasPrefix:@"--"]) [plain addObject:w];
@@ -248,6 +251,24 @@ int main(int argc, const char *argv[]) {
                 fprintf(stderr, "tool: quit and trim run only on a fixture bundle id that starts with $MMM_ONLY\n");
                 return 9;
             }
+        }
+        if ([cmd isEqualToString:@"cli"] && args.count > 1) {
+            if (![@[@"apps", @"status", @"restore"] containsObject:args[1]]) { fprintf(stderr, "tool: cli runs apps, status or restore\n"); return 2; }
+            MMRegisterExpert(e);
+            NSArray *words = [args subarrayWithRange:NSMakeRange(1, args.count - 1)];
+            __block NSDictionary *r = nil;
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                r = MMCLIReply(@{@"cli": words, @"program": @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath});
+                dispatch_semaphore_signal(done);
+            });
+            while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW))
+                [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            PrintJSON(@{@"status": r[@"status"] ?: @(MMExitFailed), @"out": r[@"out"] ?: @"", @"err": r[@"err"] ?: @""});
+            return [r[@"status"] intValue];
+        }
+        if ([cmd isEqualToString:@"verb"] && args.count > 1) {
+            NSArray *words = [args subarrayWithRange:NSMakeRange(2, args.count - 2)];
             for (MMVerbSpec *v in e.verbs) if ([v.verb isEqualToString:args[1]]) {
                 MMArgs *a = [MMArgs verb:v.verb words:words usage:v.usage];
                 a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;

@@ -168,6 +168,12 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   check "minmacs: the text plan lists it under Will quit" 0 "$?"
   check "minmacs: --dry-run says what it would do"     yes "$(mxt verb apps quit "$mx_pid_polite" --dry-run | grep -q '^would quit' && echo yes || echo no)"
   check "minmacs: and quits nothing"                   yes "$(mx_running "$mx_polite")"
+  # The same two through MMCLIReply, the way core.sock hands a verb to the app, so --dry-run and --json reach the verb.
+  check "minmacs: cli apps quit --dry-run says what it would do" yes \
+    "$(mxt cli apps quit "$mx_pid_polite" --dry-run | python3 -c "import json,sys; print('yes' if any(l.startswith('would quit') for l in json.load(sys.stdin)['out'].splitlines()) else 'no')")"
+  check "minmacs: and through cli the app keeps running" yes "$(sleep 1; mx_running "$mx_polite")"
+  check "minmacs: cli apps --json returns JSON in out"  yes \
+    "$(mxt cli apps --json | python3 -c "import json,sys; j=json.loads(json.load(sys.stdin)['out']); print('yes' if isinstance(j, dict) and 'agents' in j else 'no')")"
   check "minmacs: the tool refuses a real app"         9 "$(mxt verb apps quit com.apple.Finder >/dev/null 2>&1; echo $?)"
   check "minmacs: the tool refuses --all"              9 "$(mxt verb apps quit "$mx_pid_polite" --all >/dev/null 2>&1; echo $?)"
   mx_old=$(mx_pidof "$mx_polite")
