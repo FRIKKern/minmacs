@@ -1,7 +1,7 @@
 {
   "id": "cocoapods-pods",
   "title": "CocoaPods pods",
-  "group": "jvm",
+  "group": "apple",
   "class": "build",
   "paths": [],
   "names": [

@@ -1,7 +1,7 @@
 {
   "id": "cocoapods",
   "title": "CocoaPods cache",
-  "group": "jvm",
+  "group": "apple",
   "class": "cache",
   "paths": [
     "~/Library/Caches/CocoaPods"
