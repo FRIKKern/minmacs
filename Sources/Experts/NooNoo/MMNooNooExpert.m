@@ -953,6 +953,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSArray *recs = [MMUndo.shared recent:kExpert limit:50];
         MMUndoRecord *r = nil;
         for (MMUndoRecord *x in recs) if ((rid && [x.rid isEqualToString:rid]) || (!rid && x.state == MMUndoDone && x.canRestore)) { r = x; break; }
+        if (!r && rid) { [a error:@"minmacs: no clean record %@. See minmacs restore --list --expert noonoo.", rid]; return MMExitFailed; }
         if (!r) { [a error:@"minmacs: no clean to undo"]; return MMExitFailed; }
         // A dry run says what a real undo would refuse: a record restored already, failed, or keeping no way back.
         if (a.dryRun && !(r.state == MMUndoDone && r.canRestore)) {

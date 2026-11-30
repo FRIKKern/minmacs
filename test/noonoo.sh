@@ -343,6 +343,9 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   nn_rr=$(nn_undo 'j[0]["rid"]'); r=$(nnt verb clean --undo "$nn_rr" --dry-run 2>/dev/null); rc=$?
   check "noonoo: clean --undo --dry-run of a restored record exits 1 and says why" "1 yes" \
     "$rc $(printf '%s\n' "$r" | grep -q '^would not undo .*: its record is restored$' && echo yes || echo no)"
+  r=$(nnt verb clean --undo nosuch 2>&1 >/dev/null); rc=$?
+  check "noonoo: clean --undo of an unknown record exits 1 and names it and restore --list" "1 yes" \
+    "$rc $(printf '%s\n' "$r" | grep -q 'no clean record nosuch\. See minmacs restore --list --expert noonoo\.' && echo yes || echo no)"
   r=$(nnt verb clean --undo "$nn_rr" --dry-run --json 2>/dev/null); rc=$?
   check "noonoo: clean --undo --dry-run --json answers in JSON with the rid and dryRun" "1 True True False" \
     "$rc $(printf '%s\n' "$r" | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['rid'] == sys.argv[1], j['dryRun'], j['canUndo'])" "$nn_rr" 2>/dev/null)"
