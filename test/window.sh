@@ -172,7 +172,7 @@ wn_rules="$(wn_has LocoHost/MMLHScan.m 'EnvMinutes(@"LOCOHOST_PROACTIVE_MINUTES"
   wn_has WorkForest/MMWFTree.m 'EnvHours("WORKFOREST_PROACTIVE_HOURS", 7 * 24)' 'self.merged.length > 0 || [self.upstream isEqualToString:@"gone"]'
   wn_has WorkForest/MMWorkForest.m 'if (!t.done) return @"not merged and the remote branch still exists";'
   wn_has MinMacs/MMMinMacsExpert.m 'if (m != MMModeEager) return @"Proactive never quits an app on its own";' 'return @"Eager quits apps only while memory pressure or heat is high";'
-  wn_has NooNoo/MMNooNooExpert.m 'if ([sec isEqual:@"finished"] || [sec isEqual:@"leftovers"]) return nil;' 'if (m == MMModeEager && [f.facts[@"class"] isEqual:@"cache"]) return nil;' 'return @"Noo-Noo runs a tool'"'"'s own cleanup only when you ask";')"
+  wn_has NooNoo/MMNooNooExpert.m 'if ([sec isEqual:@"finished"] || [sec isEqual:@"leftovers"]) return nil;' 'if (m == MMModeEager && [f.facts[@"class"] isEqual:@"cache"]) return nil;' 'return @"A tool'"'"'s own cleanup runs only when you ask";')"
 check "window: each mode rule is still what Settings says it is" "1 1 1 1 1 1 1 1 1 1 1" "${wn_rules% }"
 # D2: there is no removal choice to offer. Neither the feed nor the render's fixture draws a card for it.
 check "window: neither the feed's Settings nor the render's offers a removal card" "0 0 0" \

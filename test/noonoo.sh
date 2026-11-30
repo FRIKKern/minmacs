@@ -447,6 +447,8 @@ NNROW
     "$(nnx_show "$nnx_c" '"|".join(str(x) for x in (j["command"]["title"], j["command"]["undo"], j["command"]["askOnly"], j["command"]["hasDryRun"], ",".join(j["command"]["quitFirst"])))')"
   check "noonoo: the menu's action stays the recovery-copy clean" "Clean with $nnx_tool" "$(nnx_show "$nnx_c" 'j["action"]')"
   check "noonoo: no mode runs the row's command" "keep keep" "$(nnx modes 2>/dev/null | awk '$1=="nn-fake-cache" {print $3" "$4; exit}')"
+  check "noonoo: the keep reason of a tool's own cleanup names no old app" "yes 0" \
+    "$(nnx keeps 2>/dev/null | grep -q "^nn-fake-cache A tool's own cleanup runs only when you ask$" && echo yes || echo no) $(nnx keeps 2>/dev/null | grep -c 'Noo-Noo')"
   check "noonoo: only commandFor builds the command action, and actionFor never does" "1 0" \
     "$(grep -c 'MMClutterCommandAction actionFor' Sources/Experts/NooNoo/MMNooNooExpert.m) $(sed -n '/^- (id<MMAction>)actionFor:/,/^}/p' Sources/Experts/NooNoo/MMNooNooExpert.m | grep -c 'Command')"
 

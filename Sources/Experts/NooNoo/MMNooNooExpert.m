@@ -1087,7 +1087,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 /// Proactive takes finished projects and leftovers. Eager adds caches. A tool's cleanup runs only when you ask.
 - (NSString *)modeKeeps:(MMFinding *)f mode:(MMMode)m review:(MMReview *)r {
     NSString *sec = f.facts[@"section"];
-    if (f.proposal.reversibility == MMReversibleToolCommand) return @"Noo-Noo runs a tool's own cleanup only when you ask";
+    if (f.proposal.reversibility == MMReversibleToolCommand) return @"A tool's own cleanup runs only when you ask";
     if ([sec isEqual:@"finished"] || [sec isEqual:@"leftovers"]) return nil;
     if (m == MMModeEager && [f.facts[@"class"] isEqual:@"cache"]) return nil;
     return m == MMModeEager ? @"Eager cleans finished projects, leftovers and caches only" : @"Proactive cleans finished projects and leftovers only";

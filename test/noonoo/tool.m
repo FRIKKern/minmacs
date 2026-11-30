@@ -201,6 +201,18 @@ int main(int argc, const char *argv[]) {
             }
             return 0;
         }
+        if ([cmd isEqualToString:@"keeps"]) {
+            // The reason each mode keeps a finding: the why the tidy plan, the window and the log show.
+            id<MMExpertPolicy> pol = MMNNPolicy();
+            for (MMFinding *f in [[e snapshotNow] findingsFor:@"noonoo"]) {
+                if (!f.proposal) continue;
+                for (NSNumber *m in @[@(MMModeProactive), @(MMModeEager)]) {
+                    NSString *why = [pol modeKeeps:f mode:(MMMode)m.integerValue review:nil];
+                    if (why) printf("%s %s\n", [f.facts[@"kindID"] UTF8String], why.UTF8String);
+                }
+            }
+            return 0;
+        }
         if ([cmd isEqualToString:@"freed"] && args.count > 1) {
             printf("%lld\n", (long long)MMClutterFreedFromOutput([[args subarrayWithRange:NSMakeRange(1, args.count - 1)] componentsJoinedByString:@" "]));
             return 0;
