@@ -316,6 +316,7 @@ find "$W/cm1" "$W/cm2" -exec touch -h -t 202501011200 {} +
 "$WF" clean-up --merged --path "$W/cm1" --yes >"$wf/cm.out" 2>&1;         check "clean-up --merged --yes removes a merged worktree with no review of it" 0 "$?"
 check "the worktree is gone, and the one outside --path stays" "no yes" "$(wf_has "$W/cm1") $(wf_has "$W/cm2")"
 check "it says what it removed" 1 "$(grep -c '^removed app/cm1' "$wf/cm.out")"
+check "and names the command that brings it back" 1 "$(grep -c '^removed app/cm1, restore with: minmacs trees restore ' "$wf/cm.out")"
 check "the record says who removed it and why" "cli merged, removed by clean-up --merged" "$("$WF" removed --json | json "'%s %s' % (j[0]['by'], j[0]['why'])")"
 "$WF" restore "$W/cm1" >/dev/null 2>&1;                                    check "and restore brings it back" "0 yes" "$? $(wf_has "$W/cm1")"
 check "clean-up --merged --yes --json answers in JSON, with the worktree removed and why" "cm1 True merged, removed by clean-up --merged" \

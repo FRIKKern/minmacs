@@ -471,8 +471,12 @@ static int CleanUp(MMArgs *a) {
         MMUndoRecord *rec = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, @"cli", why, &err);
         BOOL done = rec && rec.state == MMUndoDone;
         NSString *kept = done ? @"" : err ?: rec.error ?: @"it failed";
-        if (a.json) [results addObject:@{@"path": f.path ?: @"", @"title": f.title ?: @"", @"removed": @(done), @"why": done ? why : kept}];
-        else [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title, done ? @"" : [@": " stringByAppendingString:kept]];
+        // As trees auto and remove do, each removal names its record, so the way back is one command.
+        if (a.json) [results addObject:@{@"path": f.path ?: @"", @"title": f.title ?: @"", @"removed": @(done), @"why": done ? why : kept,
+                                         @"id": rec.rid ?: NSNull.null}];
+        else [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title,
+                 !done ? [@": " stringByAppendingString:kept]
+                       : rec.rid.length ? [NSString stringWithFormat:@", restore with: minmacs trees restore %@", rec.rid] : @""];
         if (!done) status = MMExitFailed;
     }
     // A caller that asked for JSON gets one object: each worktree, whether it went, and why.
