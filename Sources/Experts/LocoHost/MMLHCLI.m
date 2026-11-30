@@ -579,6 +579,13 @@ static MMReview *RunReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *sco
     return r;
 }
 
+/// A dry run with --review asks no model and saves no review: it says what it would review and plans on the last one.
+static void WouldReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *scope) {
+    if (a.json) return;
+    MMReviewRequest *q = MMLHReviewRequest(scope, s.facts, @"manual", (MMMode)MAX(0, ModeOpt(a)), [a opt:@"--model"]);
+    Err([NSString stringWithFormat:@"would review %@ with %@ first, so this dry run plans on the last review", MMPlural(scope.count, @"localhost"), q.model ?: @"auto"]);
+}
+
 static int Review(MMLHArgs *a) {
     NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--dry-run] [--json]";
     if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
@@ -634,7 +641,8 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     MMSnapshot *s = Snap(YES);
     NSArray<MMFinding *> *scope = Scoped(Findings(s), a);
     MMReview *r = [s reviewFor:kExpert];
-    if ([a has:@"--review"] && !summaryOnly) {
+    if ([a has:@"--review"] && !summaryOnly && a.dry) WouldReview(s, a, scope);
+    else if ([a has:@"--review"] && !summaryOnly) {
         r = RunReview(s, a, scope);
         if (r.error.length) { Err([@"review failed: " stringByAppendingString:r.error]); return 1; }
     }
@@ -716,7 +724,8 @@ static int Idle(MMLHArgs *a, BOOL close) {
     if (close && !a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
     MMReview *r = [s reviewFor:kExpert];
-    if (close && [a has:@"--review"]) {
+    if (close && [a has:@"--review"] && a.dry) WouldReview(s, a, Scoped(Findings(s), a));
+    else if (close && [a has:@"--review"]) {
         r = RunReview(s, a, Scoped(Findings(s), a));
         if (r.error.length) { Err([@"review failed: " stringByAppendingString:r.error]); return 1; }
     }
