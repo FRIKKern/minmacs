@@ -46,11 +46,24 @@ static const CGFloat kUndoGap = 8, kUndoPad = 7, kUndoHigh = 17;
     if (_log == log) return;
     // The entry at the top stays where it was when it is still there, so a new log does not move what is read.
     NSString *top = _first > 0 && _first < (NSInteger)_log.entries.count ? _log.entries[(NSUInteger)_first].key : nil;
+    MMWindowLog *old = _log;
     _log = log;
     NSInteger at = 0;
     if (top) for (NSInteger i = 0; i < (NSInteger)log.entries.count; i++) if ([log.entries[(NSUInteger)i].key isEqualToString:top]) { at = i; break; }
     _first = MIN(at, [self lastFirst]);
     [self moved];
+    // VoiceOver hears an Undo that did not go through, not only sees its sentence redrawn, as it hears Claude's
+    // answer: the entry whose sentence newly holds the refusal is spoken. Focus stays where it is.
+    if (self.isHiddenOrHasHiddenAncestor || !self.window.isVisible) return;
+    NSMutableDictionary<NSString *, NSString *> *was = [NSMutableDictionary new];
+    for (MMWindowLogEntry *e in old.entries) if (e.key && e.sentence) was[e.key] = e.sentence;
+    for (MMWindowLogEntry *e in log.entries) {
+        NSString *said = e.sentence;
+        if (!e.key || ![said containsString:@"Undo did not go through"] || [said isEqualToString:was[e.key] ?: @""]) continue;
+        NSAccessibilityPostNotificationWithUserInfo(self, NSAccessibilityAnnouncementRequestedNotification,
+            @{NSAccessibilityAnnouncementKey: said, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
+        break;
+    }
 }
 
 - (void)setFirst:(NSInteger)first {
