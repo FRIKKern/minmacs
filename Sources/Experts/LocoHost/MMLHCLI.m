@@ -47,9 +47,18 @@ static NSSet<NSString *> *Valued(void) { return [NSSet setWithArray:@[@"--port",
 
 static MMLHArgs *Parse(MMArgs *raw) {
     MMLHArgs *a = [MMLHArgs new];
-    a.words = Words(raw);
-    NSMutableArray *pos = [NSMutableArray new];
     NSSet *valued = Valued();
+    // --port=3000 is --port 3000, as MMArgs reads --flag=value for every other verb. Unsplit it would be an unknown
+    // flag, and an unscoped verb acts on every server.
+    NSMutableArray *words = [NSMutableArray new];
+    for (NSString *w in Words(raw)) {
+        NSRange eq = [w rangeOfString:@"="];
+        NSString *flag = eq.location == NSNotFound ? nil : [w substringToIndex:eq.location];
+        if (flag && [valued containsObject:flag]) [words addObjectsFromArray:@[flag, [w substringFromIndex:eq.location + 1]]];
+        else [words addObject:w];
+    }
+    a.words = words;
+    NSMutableArray *pos = [NSMutableArray new];
     for (NSUInteger i = 0; i < a.words.count; i++) {
         NSString *w = a.words[i];
         if ([valued containsObject:w]) { i++; continue; }

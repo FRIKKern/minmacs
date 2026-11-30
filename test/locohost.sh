@@ -90,7 +90,7 @@ for v in "who abc" "open abc --dry-run" "restart abc"; do
     perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/notnum.out" 2>&1; rc=$?
     grep -q 'port is a number from 1 to 65535' "$lh/notnum.out";      check "$v is a usage error, exit 2" "2 0" "$rc $?"
 done
-for v in "idle --json --port" "idle --port abc" "idle --port 3000x" "close-idle --dry-run --port abc" "review --dry-run --port 0" "auto --dry-run --port" "summary --port 70000"; do
+for v in "idle --json --port" "idle --port abc" "idle --port=abc" "close-idle --dry-run --port=" "idle --port 3000x" "close-idle --dry-run --port abc" "review --dry-run --port 0" "auto --dry-run --port" "summary --port 70000"; do
     perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/badport.out" 2>&1; rc=$?
     grep -q 'port is a number from 1 to 65535' "$lh/badport.out";     check "$v is a usage error, exit 2" "2 0" "$rc $?"
 done
@@ -129,6 +129,8 @@ r=$("$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "with a 30 min threshold nothing is idle yet" 0 "$r"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "quiet plus an idle verdict makes a candidate" 1 "$r"
+r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port="$P" | json "[$P in c['ports'] for c in j['candidates']]")
+                                                                     check "idle --port=$P scopes to the fixture alone" "[True]" "$r"
 LH_RULES=$("$LH" rules)
 python3 - "$LH_RULES" "$P" add <<'PY'
 import json,sys; p,port,op=sys.argv[1],int(sys.argv[2]),sys.argv[3]; j=json.load(open(p)); l=j.setdefault('protect.ports',[])
