@@ -130,8 +130,8 @@ NSArray<MMWindowFact *> *MMWindowAgentFacts(MMFinding *f, MMSession *session, NS
         Add(out, PullOf(w.facts));
     }
 
-    // What it holds: the ports its own process serves, the servers in its process tree, the caches of its session,
-    // and the processes under it.
+    // What it holds: the ports its own process serves, the servers and apps in its process tree, the caches of its
+    // session, and the processes under it.
     Add(out, MMWindowFactServes([x[@"ports"] isKindOfClass:NSArray.class] ? x[@"ports"] : nil));
     NSSet<NSNumber *> *mine = [NSSet setWithArray:tree];
     for (MMFinding *srv in [s findingsFor:@"locohost"]) {
@@ -139,6 +139,12 @@ NSArray<MMWindowFact *> *MMWindowAgentFacts(MMFinding *f, MMSession *session, NS
         pid_t sp = PidOf(srv);
         if (sp <= 0 || sp == pid || ![mine containsObject:@(sp)]) continue;
         Add(out, MMWindowFactServer(MMWindowNameOf(srv), srv.findingID));
+    }
+    for (MMFinding *app in [s findingsFor:@"minmacs"]) {
+        if (![app.kind isEqualToString:@"app"]) continue;
+        pid_t ap = PidOf(app);
+        if (ap <= 0 || ap == pid || ![mine containsObject:@(ap)]) continue;
+        Add(out, MMWindowFactApp(MMWindowNameOf(app), app.findingID));
     }
     if (session.sessionID.length) {
         NSMutableArray<MMFinding *> *caches = [NSMutableArray new];
@@ -170,15 +176,15 @@ void MMWindowResolveLinks(MMWindowModel *m) {
     NSArray<MMWindowGroup *> *groups = [m.memoryGroups ?: @[] arrayByAddingObjectsFromArray:m.diskGroups ?: @[]];
     for (MMWindowGroup *g in groups)
         for (MMWindowRow *r in g.rows) { [top addObject:r.key]; for (MMWindowRow *member in r.members) shownAs[member.key] = r.key; }
-    // The rows an agent's story names name it back: its server, worktree and cache each get an Agent press to its row,
-    // as a cmux tab's does. Their own Agent fact, a harness alone, gives way to it.
+    // The rows an agent's story names name it back: its server, worktree, cache and app each get an Agent press to its
+    // row, as a cmux tab's does. Their own Agent or Used by fact, a harness alone, gives way to it.
     NSMutableDictionary<NSString *, MMWindowRow *> *byKey = [NSMutableDictionary new];
     for (MMWindowGroup *g in groups)
         for (MMWindowRow *r in g.rows) { byKey[r.key] = r; for (MMWindowRow *member in r.members) if (!byKey[member.key]) byKey[member.key] = member; }
     for (MMWindowRow *agent in byKey.allValues.copy) {
         if (agent.kind != MMWindowAgent) continue;
         for (MMWindowFact *f in agent.facts) {
-            if (!f.link || !([f.label isEqualToString:@"Server"] || [f.label isEqualToString:@"Worktree"] || [f.label isEqualToString:@"Cache"])) continue;
+            if (!f.link || !([f.label isEqualToString:@"Server"] || [f.label isEqualToString:@"Worktree"] || [f.label isEqualToString:@"Cache"] || [f.label isEqualToString:@"App"])) continue;
             MMWindowRow *held = byKey[f.link];
             if (!held || held == agent) continue;
             BOOL named = NO;
@@ -188,7 +194,7 @@ void MMWindowResolveLinks(MMWindowModel *m) {
             MMWindowFact *back = [MMWindowFact label:@"Agent" value:agent.shownName];
             back.link = agent.key;
             NSMutableArray<MMWindowFact *> *facts = [held.facts ?: @[] mutableCopy];
-            NSUInteger at = [facts indexOfObjectPassingTest:^BOOL(MMWindowFact *o, NSUInteger i, BOOL *stop) { return [o.label isEqualToString:@"Agent"] && !o.link; }];
+            NSUInteger at = [facts indexOfObjectPassingTest:^BOOL(MMWindowFact *o, NSUInteger i, BOOL *stop) { return ([o.label isEqualToString:@"Agent"] || [o.label isEqualToString:@"Used by"]) && !o.link; }];
             if (at == NSNotFound) [facts addObject:back];
             else { back.phrase = facts[at].phrase; facts[at] = back; }
             held.facts = facts;

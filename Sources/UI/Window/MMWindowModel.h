@@ -187,6 +187,7 @@ MMWindowFact *_Nullable MMWindowFactWorktree(NSString *_Nullable name, NSString 
 /// Pull request, "#142 · open · milestone: Phase 6", or "draft" for an open draft. nil without a number.
 MMWindowFact *_Nullable MMWindowFactPullRequest(NSInteger number, NSString *_Nullable state, BOOL draft, NSString *_Nullable milestone);
 MMWindowFact *_Nullable MMWindowFactServer(NSString *_Nullable name, NSString *_Nullable link);     // Server, ":3000 Next.js", a press to its row
+MMWindowFact *_Nullable MMWindowFactApp(NSString *_Nullable name, NSString *_Nullable link);        // App, "Simulator", a press to its row
 /// Cache, "Claude Code scratch · 112 MB", a press to its row. With measured NO, the name alone.
 MMWindowFact *_Nullable MMWindowFactCache(NSString *_Nullable name, uint64_t bytes, BOOL measured, NSString *_Nullable link);
 MMWindowFact *_Nullable MMWindowFactProcesses(NSInteger children, uint64_t bytes); // Processes, "14 processes under it · 820 MB". nil with none

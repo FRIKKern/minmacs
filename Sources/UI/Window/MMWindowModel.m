@@ -314,6 +314,14 @@ MMWindowFact *MMWindowFactServer(NSString *name, NSString *link) {
     return f;
 }
 
+MMWindowFact *MMWindowFactApp(NSString *name, NSString *link) {
+    NSString *n = Trimmed(name);
+    if (!n.length) return nil;
+    MMWindowFact *f = Fact(@"App", n, nil);
+    f.link = link.length ? link : nil;
+    return f;
+}
+
 MMWindowFact *MMWindowFactCache(NSString *name, uint64_t bytes, BOOL measured, NSString *link) {
     NSString *n = Trimmed(name);
     if (!n.length) return nil;

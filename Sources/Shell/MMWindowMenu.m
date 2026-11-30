@@ -58,9 +58,18 @@ static void Reveal(NSMutableArray *out, NSString *path) {
     if (path.length) [out addObject:Item(@"reveal", @"Show in Finder", nil)];
 }
 
-/// An app: Show and Hide, then Quit with Force Quit under Option, then Show in Finder, Keep and Copy PID. A helper is
-/// a process with no window: Stop, then the rest. MinMacs itself has no menu: it never quits from its own window.
-static NSArray<MMWindowMenuItem *> *AppMenu(MMFinding *f, BOOL helper) {
+/// Show Agent, a press that makes the row of the agent that holds this one the active row.
+static void ShowAgent(NSMutableArray *out, NSString *agent) {
+    if (!agent.length) return;
+    MMWindowMenuItem *a = Item(@"show-row", @"Show Agent", nil);
+    a.link = agent;
+    [out addObject:a];
+}
+
+/// An app: Show and Hide, then Quit with Force Quit under Option, then Show Agent where an agent started it, Show in
+/// Finder, Keep and Copy PID. A helper is a process with no window: Stop, then the rest. MinMacs itself has no menu:
+/// it never quits from its own window.
+static NSArray<MMWindowMenuItem *> *AppMenu(MMFinding *f, BOOL helper, NSString *agent) {
     if (MMWindowIsMinMacs(f)) return nil;
     NSMutableArray *out = [NSMutableArray new];
     pid_t pid = MMWindowPidOf(f);
@@ -77,19 +86,12 @@ static NSArray<MMWindowMenuItem *> *AppMenu(MMFinding *f, BOOL helper) {
         }
     }
     NSUInteger third = out.count;
+    if (!helper) ShowAgent(out, agent);
     Reveal(out, helper ? Str(f.facts[@"cwd"]) ?: f.path : Str(f.facts[@"bundlePath"]));
     Keep(out, f, NO);
     if (pid > 0) [out addObject:Item(@"copy-pid", @"Copy PID", nil)];
     Starts(out, second); Starts(out, third);
     return out;
-}
-
-/// Show Agent, a press that makes the row of the agent that holds this one the active row.
-static void ShowAgent(NSMutableArray *out, NSString *agent) {
-    if (!agent.length) return;
-    MMWindowMenuItem *a = Item(@"show-row", @"Show Agent", nil);
-    a.link = agent;
-    [out addObject:a];
 }
 
 /// A server: Open in Browser and Copy URL, then Stop with Force Stop under Option and Keep for 4 Hours, then its agent
@@ -176,14 +178,14 @@ static NSArray<MMWindowMenuItem *> *CacheMenu(MMFinding *f, NSString *agent) {
 
 void MMWindowMenusOn(MMWindowModel *m, MMSnapshot *s, MMPerformance *p) {
     NSArray<MMWindowGroup *> *groups = [m.memoryGroups ?: @[] arrayByAddingObjectsFromArray:m.diskGroups ?: @[]];
-    // An agent's story links its worktree, its servers and its caches, so each of them knows its agent from there.
+    // An agent's story links its worktree, its servers, its apps and its caches, so each of them knows its agent from there.
     NSMutableDictionary<NSString *, NSString *> *agentOf = [NSMutableDictionary new], *treeOf = [NSMutableDictionary new];
     for (MMWindowGroup *g in groups) for (MMWindowRow *r in g.rows) {
         if (r.kind != MMWindowAgent) continue;
         for (MMWindowFact *fact in r.facts) {
             MMWindowRow *to = fact.link.length ? [m row:fact.link] : nil;
             if (!to.key.length) continue;
-            if ((to.kind == MMWindowServer || to.kind == MMWindowWorktree || to.kind == MMWindowCache) && !agentOf[to.key]) agentOf[to.key] = r.key;
+            if ((to.kind == MMWindowServer || to.kind == MMWindowWorktree || to.kind == MMWindowCache || to.kind == MMWindowApp) && !agentOf[to.key]) agentOf[to.key] = r.key;
             if (to.kind == MMWindowWorktree && !treeOf[r.key]) treeOf[r.key] = to.key;
         }
     }
@@ -195,8 +197,8 @@ void MMWindowMenusOn(MMWindowModel *m, MMSnapshot *s, MMPerformance *p) {
         if (!f) continue;
         NSArray *items = nil;
         switch (r.kind) {
-            case MMWindowApp: items = AppMenu(f, NO); break;
-            case MMWindowHelper: items = AppMenu(f, YES); break;
+            case MMWindowApp: items = AppMenu(f, NO, agentOf[r.key]); break;
+            case MMWindowHelper: items = AppMenu(f, YES, nil); break;
             case MMWindowServer: items = ServerMenu(f, agentOf[r.key]); break;
             case MMWindowAgent: items = AgentMenu(f, r, treeOf[r.key]); break;
             case MMWindowWorktree: items = WorktreeMenu(f, r, p, agentOf[r.key]); break;
