@@ -516,8 +516,13 @@ static pid_t ListenerOn(MMSample *s, NSInteger port) {
 static int Where(MMArgs *a) {
     NSString *w = [a word:0];
     NSString *portArg = [a option:@"--port"] ?: ([w hasPrefix:@":"] ? [w substringFromIndex:1] : nil);
-    NSInteger port = portArg.integerValue;
-    pid_t pid = portArg ? 0 : (pid_t)w.intValue;
+    // The whole value is the number: '1x' or '3000x' is refused, not read as 1 or 3000.
+    NSScanner *sc = [NSScanner scannerWithString:(portArg ?: w) ?: @""];
+    sc.charactersToBeSkipped = nil;
+    NSInteger n = 0;
+    if (![sc scanInteger:&n] || !sc.isAtEnd) return [a usageError];
+    NSInteger port = portArg ? n : 0;
+    pid_t pid = (portArg || n > INT_MAX) ? 0 : (pid_t)n;
     if ((portArg && (port <= 0 || port > 65535)) || (!portArg && pid <= 0)) return [a usageError];
     MMSample *s = a.snapshot.facts.sample;
     if (portArg) {

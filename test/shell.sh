@@ -248,6 +248,10 @@ check "where <pid> names the process" "$(printf %s "${sh_tag}-listen" | cut -c1-
 check "where on a port nobody holds exits 1" 1 "$?"
 "$BIN" where >/dev/null 2>&1
 check "where with no pid exits 2" 2 "$?"
+"$BIN" where "${sh_l}x" >/dev/null 2>&1
+check "where with letters after the pid exits 2" 2 "$?"
+"$BIN" where --port "${sh_port}x" >/dev/null 2>&1
+check "where --port with letters after the port exits 2" 2 "$?"
 kill "$sh_l" 2>/dev/null; wait "$sh_l" 2>/dev/null
 unset MINMACS_CMUX MINMACS_TMUX
 
