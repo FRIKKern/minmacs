@@ -258,7 +258,7 @@ static int Plan(MMArgs *a, BOOL act) {
     if (!plan.count) [a print:@"  no linked worktrees"];
     for (NSDictionary *x in actions)
         [a print:@"%@ %@%@", [x[@"removed"] boolValue] ? @"removed" : @"kept", [x[@"path"] stringByAbbreviatingWithTildeInPath],
-                 [x[@"removed"] boolValue] ? [NSString stringWithFormat:@", restore with: restore %@", x[@"id"]] : [NSString stringWithFormat:@": %@", x[@"error"]]];
+                 [x[@"removed"] boolValue] ? [NSString stringWithFormat:@", restore with: minmacs trees restore %@", x[@"id"]] : [NSString stringWithFormat:@": %@", x[@"error"]]];
     return status;
 }
 
