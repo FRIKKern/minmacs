@@ -33,6 +33,8 @@ static int KeepVerb(MMArgs *a) {
         NSScanner *sc = daysOpt.length ? [NSScanner scannerWithString:daysOpt] : nil;
         if (!sc || ![sc scanDouble:&days] || !sc.isAtEnd || !(days >= 0)) { [a error:@"--days takes a number from 0"]; return [a usageError]; }
     }
+    // Its words are checked first, so a bad --days is named even with no app; only then is the app needed.
+    if (!a.dryRun) { int needs = [a needsApp]; if (needs) return needs; }
     MMFinding *f = MMKeepFind(a.snapshot, a.words.firstObject);
     MMAskTarget *t = MMAskTargetOf(f);
     if (!t) { [a error:@"no server, worktree or cache is %@", a.words.firstObject]; return MMExitFailed; }
@@ -40,8 +42,6 @@ static int KeepVerb(MMArgs *a) {
     NSDate *until = span > 0 ? [NSDate dateWithTimeIntervalSinceNow:span] : nil;
     NSDictionary *j = @{@"expert": t.expert, @"key": t.stableKey, @"name": t.name, @"until": until ? @(until.timeIntervalSince1970) : NSNull.null, @"dryRun": @(a.dryRun)};
     if (!a.dryRun) {
-        int needs = [a needsApp];
-        if (needs) return needs;
         [MMKeep keep:t.stableKey expert:t.expert until:until by:@"cli" name:t.name];
         [MMGraph.shared rebuild:@"cli keep"];
     }
@@ -58,7 +58,8 @@ static int KeepVerb(MMArgs *a) {
 
 MMVerbSpec *MMKeepVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep <port|path|cache name> [--days <n>] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it"
-                             mutates:YES run:^int(MMArgs *a) { return KeepVerb(a); }];
+                             mutates:NO run:^int(MMArgs *a) { return KeepVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
+    v.mutatingForms = @[@"!--dry-run"];
     return v;
 }

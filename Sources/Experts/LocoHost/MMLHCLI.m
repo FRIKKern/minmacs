@@ -851,6 +851,8 @@ static int Keep(MMLHArgs *a) {
         if (![sc scanDouble:&hours] || !sc.isAtEnd || !isfinite(hours) || hours < 0)
             return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
     }
+    // Its words are checked first, so bad hours are named even with no app; only then is the app needed.
+    if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) return NoHost(a.arg1);
@@ -917,7 +919,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"open", @"locohost open <port>: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
         add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
         changes(@"restart", @"locohost restart <port>: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
-        add(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", YES, ^int(MMLHArgs *a) { return Keep(a); });
+        changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
         verbs = [v copy];
     });

@@ -137,7 +137,7 @@ check "polish: trees keep and protect change things" "True True True" \
   "$(ph "'%s %s %s' % (v['trees']['mutates'], 'keep' in v['trees']['mutatingForms'], 'protect' in v['trees']['mutatingForms'])")"
 check "polish: review --now and restore without --list change things" "['--now'] ['!--list']" \
   "$(ph "'%s %s' % (v['review']['mutatingForms'], v['restore']['mutatingForms'])")"
-check "polish: a verb that changes things in every form lists no form" "True []" "$(ph "'%s %s' % (v['keep']['mutates'], v['keep']['mutatingForms'])")"
+check "polish: keep without --dry-run changes things" "True ['!--dry-run']" "$(ph "'%s %s' % (v['keep']['mutates'], v['keep']['mutatingForms'])")"
 check "polish: tidy without --dry-run changes things" "True ['!--dry-run']" "$(ph "'%s %s' % (v['tidy']['mutates'], v['tidy']['mutatingForms'])")"
 check "polish: status and version change nothing" "False False" "$(ph "'%s %s' % (v['status']['mutates'], v['version']['mutates'])")"
 MINMACS_COLD=1 "$BIN" trees keep "$W/one" >/dev/null 2>&1; r1=$?

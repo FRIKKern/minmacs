@@ -110,6 +110,9 @@ ak_bin keep --dry-run >/dev/null 2>&1; ak_k1=$?
 ak_bin keep 3000 --days -1 --dry-run >/dev/null 2>&1; ak_k2=$?
 ak_bin keep 3000 --days x --dry-run >/dev/null 2>&1; ak_k3=$?
 check "ask: minmacs keep with nothing to keep, days below 0 or days not a number, is a usage error" "2 2 2" "$ak_k1 $ak_k2 $ak_k3"
+ak_bin keep 3000 --days x >/dev/null 2>&1; ak_k1=$?
+ak_bin keep 3000 --days 2 >/dev/null 2>&1; ak_k2=$?
+check "ask: with no app, keep names a bad --days with 2 before saying the app is needed with 3" "2 3" "$ak_k1 $ak_k2"
 check "ask: help lists keep, as a verb that changes things" "1 True" \
   "$(ak_bin help --json | json "str(sum(1 for v in j['verbs'] if v['verb'] == 'keep')) + ' ' + str([v['mutates'] for v in j['verbs'] if v['verb'] == 'keep'][0])")"
 
