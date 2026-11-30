@@ -1079,8 +1079,15 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
         }
         if (dry) {
             __block NSString *what = nil, *why = nil;
-            RunOffMain(^{ why = [a recheck]; what = why ? nil : [a dryRun]; });
+            // The same checks MMRunAction makes before it acts: the recheck, then MustKeep on fresh facts.
+            RunOffMain(^{
+                NSString *r = [a recheck];
+                if (r.length) why = [@"cannot run now: " stringByAppendingString:r];
+                else { NSString *keep = MMMustKeep(f, [MMGraph.shared freshFactsFor:f], nil, self.policy); if (keep) why = [@"kept: " stringByAppendingString:keep]; }
+                what = why ? nil : [a dryRun];
+            });
             [results addObject:@{@"id": f.findingID, @"ok": @(why == nil), @"would": what ?: @"", @"problem": why ?: @""}];
+            if (why) status = MAX(status, 1);  // as the real quit exits 1 when MinMacs keeps the app
             continue;
         }
         NSString *err = nil;

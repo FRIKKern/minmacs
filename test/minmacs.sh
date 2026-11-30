@@ -245,6 +245,9 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   sleep 1
   check "minmacs: a listener spares it"               spared "$(mx_group "$mx_pid_stub")"
   check "minmacs: and names the port"                 "serving on 127.0.0.1:$mx_port" "$(mx_reason "$mx_pid_stub")"
+  mxt verb apps quit "$mx_pid_stub" --dry-run >"$mx/serve-dry.txt"; mx_rc=$?
+  check "minmacs: --dry-run on a spared app exits 1"  1 "$mx_rc"
+  check "minmacs: and says it would not run"          yes "$(grep -q '^would not run: ' "$mx/serve-dry.txt" && echo yes || echo no)"
   mxt verb apps quit "$mx_pid_stub" >"$mx/serve.txt"; mx_rc=$?
   check "minmacs: Quit on a spared app is refused"    1 "$mx_rc"
   check "minmacs: by MustKeep on fresh facts"         yes "$(grep -q "kept: serving on 127.0.0.1:$mx_port" "$mx/serve.txt" && echo yes || echo no)"
