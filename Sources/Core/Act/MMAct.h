@@ -17,8 +17,10 @@ NSString *MMModeName(MMMode mode);                      // idle, proactive, eage
 NSInteger MMModeFrom(NSString *name);                   // -1 when unknown
 /// P48. YES once MinMacs has watched for a day after its first launch. No mode acts on its own before that.
 BOOL MMWatchedLongEnough(NSString *expert);
-void MMStartWatching(void);                             // once, at the app's first launch
-NSTimeInterval MMWatchingLeft(NSString *expert);        // seconds until modes may act, 0 once they may
+/// Stamps the watching-since time at the app's first launch. At each later start it rewrites a stamp more than
+/// a minute in the future to now, so a clock that ran ahead never makes the modes wait past a day.
+void MMStartWatching(void);
+NSTimeInterval MMWatchingLeft(NSString *expert);        // seconds until modes may act, 0 once they may, a day at most
 
 /// P49. The keep checks of one expert. Starts from WFWorkKeeps and WFMustKeep, WF Forest.m:110 and WF Forest.h.
 /// Work keeps read fresh facts and hold whatever the mode or the review says. Review keeps read the review.
