@@ -60,7 +60,8 @@ static NSDictionary<NSNumber *, NSArray<NSString *> *> *FeedLabels(void) {
 static void WindowWordChecks(void) {
     // Every string of every day, in every state a pointer can bring: the menu, each row's story with the dock beside
     // it, the pointer on Fix Everything, and Settings. A fault is an ellipsis, a string wider or taller than the box
-    // it was given, or one that leaves its view.
+    // it was given, one that leaves its view, or one that names an old app or a signal.
+    NSArray<NSString *> *oldWords = @[@"Noo-Noo", @"NooNoo", @"LocoHost", @"WorkForest", @"SIGTERM", @"SIGKILL"];
     gWordFaults = [NSMutableArray new]; gWordSeen = [NSMutableArray new];
     __block NSInteger strings = 0;
     MMWindowWatchDraws(^(NSString *text, NSRect used, NSRect allowed, NSRect bounds) {
@@ -71,6 +72,7 @@ static void WindowWordChecks(void) {
         if ([text containsString:@"…"] || [text containsString:@"..."]) fault = @"ellipsis";
         else if (!NSIsEmptyRect(allowed) && (NSWidth(used) > NSWidth(allowed) + 1 || NSMaxY(used) > NSMaxY(allowed) + 1 || NSMinY(used) < NSMinY(allowed) - 1)) fault = @"past its box";
         else if (!NSIsEmptyRect(bounds) && (NSMinX(used) < NSMinX(bounds) - 1 || NSMaxX(used) > NSMaxX(bounds) + 1 || NSMinY(used) < NSMinY(bounds) - 1 || NSMaxY(used) > NSMaxY(bounds) + 1)) fault = @"past its view";
+        if (!fault) for (NSString *w in oldWords) if ([text containsString:w]) fault = @"an old name";
         if (fault) WordFault(fault, text);
     });
     NSInteger states = 0;
@@ -119,7 +121,7 @@ static void WindowWordChecks(void) {
     MMWindowWatchDraws(nil);
     Check(welcomeStrings >= 3 * 9, @"window words: the welcome's strings are read by the same watch", [NSString stringWithFormat:@"%ld strings", (long)welcomeStrings]);
     Check(gWordFaults.count == 0 && strings > 20000 && states > 300,
-          @"window words: on every day and in every state no drawn string holds an ellipsis, none is wider or taller than its box, and none leaves its view",
+          @"window words: on every day and in every state no drawn string holds an ellipsis, an old app name or a signal name, none is wider or taller than its box, and none leaves its view",
           [NSString stringWithFormat:@"%ld strings in %ld states. %@", (long)strings, (long)states, [gWordFaults componentsJoinedByString:@" | "]]);
     Check(!ranked, @"window words: no story tells its row's place in its group, \"13th biggest of 49 worktrees\"", @"");
 
