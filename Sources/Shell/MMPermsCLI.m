@@ -30,7 +30,12 @@ static int Permissions(MMArgs *a) {
     __block NSArray<MMPermStatus *> *got = nil;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     MMPermReadAll(MMPermProbeNow(), NO, ^(NSArray<MMPermStatus *> *s) { got = s; dispatch_semaphore_signal(done); });
-    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
+        // No answer is not "nothing granted": say so, and print no rows.
+        if (a.json) [a printJSON:@{@"app": @YES, @"permissions": NSNull.null, @"timedOut": @YES}];
+        else [a error:@"macOS did not answer in 5 seconds; try again."];
+        return MMExitFailed;
+    }
     if (a.json) {
         NSMutableArray *rows = [NSMutableArray new];
         for (MMPermStatus *s in got) [rows addObject:s.json];
