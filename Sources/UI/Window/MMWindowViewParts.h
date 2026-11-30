@@ -10,6 +10,7 @@
     NSBox *_rule;
     MMWindowSettingsView *_settings;
     MMWindowButton *_gear, *_power;
+    MMWindowButton *_asks;              // over the top line while someone asks: a press shows the first agent that asks
     NSString *_hovered;                 // the row under the pointer
     NSString *_active;                  // the row a press or an arrow key picked: its story shows when no row is pointed at
     BOOL _overMiddle;                   // the pointer rests on the middle: with no active row, the story that shows stays

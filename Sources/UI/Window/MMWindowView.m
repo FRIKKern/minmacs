@@ -78,7 +78,10 @@ BOOL MMWindowTakesPresses(NSView *view) {
         _power.frame = NSMakeRect(W - 32, icons, 26, 24);
         _power.toolTip = @"Quit MinMacs  ⌘Q";
         _power.accessibilityLabel = @"Quit MinMacs, Command Q";
-        [self addSubview:_gear]; [self addSubview:_power];
+        _asks = [MMWindowButton kind:MMWindowButtonClear title:@"" target:self action:@selector(pressAsks:)];
+        _asks.frame = NSMakeRect(8, 3, W - 52, 30);
+        _asks.hidden = YES;
+        [self addSubview:_asks]; [self addSubview:_gear]; [self addSubview:_power];
 
         __weak typeof(self) me = self;
         _left.onPoint = ^(NSString *key) { [me point:key]; };
@@ -137,6 +140,8 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self showWelcome:welcome];
     if (_model) _looking = NO;
     [self layBand];
+    _asks.hidden = !_model.asks.length || self.showsWelcome;
+    _asks.title = _model.asks ?: @""; _asks.accessibilityLabel = _asks.title;
     _rule.fillColor = MMWindowColor(MMWindowInkLine);
     _rule.hidden = model == nil;
     // The groups with each open row's insides under it, MMWindowTree.m.
@@ -285,6 +290,12 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [_left reveal:key]; [_right reveal:key];
     _hovered = nil; _pointedRow = nil;
     self.activeRow = key;
+}
+
+/// A press on the top line: the first agent that asks becomes the active row, and its story shows.
+- (void)pressAsks:(id)sender {
+    for (MMWindowGroup *g in [_model.memoryGroups arrayByAddingObjectsFromArray:_model.diskGroups ?: @[]])
+        for (MMWindowRow *r in g.rows) if (r.needsYou) { [self showRow:r.key]; return; }
 }
 
 - (void)goTo:(NSString *)key {
