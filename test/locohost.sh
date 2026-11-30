@@ -189,7 +189,10 @@ r=$("$LH" stopped --json | json "j[0]['by']");                       check "stop
 "$LH" restart "$P" >/dev/null;                                       check "restart starts it again from its recorded command" 0 "$?"
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
 RV_TEST_GO=":$P" "$LH" review --mode eager --port "$P" >/dev/null 2>&1
+"$LH" keep "$P" four --dry-run >/dev/null 2>&1;                       check "keep refuses hours that are not a number" 2 "$?"
+"$LH" keep "$P" --hours x --dry-run >/dev/null 2>&1;                 check "keep refuses --hours that is not a number" 2 "$?"
 "$LH" keep "$P" 1 >/dev/null
+"$LH" keep "$P" four >/dev/null 2>&1;                                check "a typo in hours exits 2" 2 "$?"
 r=$("$LH" auto --mode eager --port "$P" --json | json "j['plan'][0]['why'].startswith('kept by you')")
                                                                      check "keep holds it back from eager" True "$r"
 "$LH" keep "$P" 0 >/dev/null

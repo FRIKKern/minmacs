@@ -778,11 +778,18 @@ static int Restore(MMLHArgs *a) {
 
 static int Keep(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost keep <port> [hours]");
+    NSString *given = a.arg2 ?: [a opt:@"--hours"];
+    double hours = 4;
+    if (given) {
+        NSScanner *sc = [NSScanner scannerWithString:given];
+        sc.charactersToBeSkipped = nil;
+        if (![sc scanDouble:&hours] || !sc.isAtEnd || !isfinite(hours) || hours < 0)
+            return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
+    }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) { Err([@"no localhost on " stringByAppendingString:a.arg1]); return 1; }
     MMLHHost *h = Host(f);
-    double hours = a.arg2 ? a.arg2.doubleValue : [a opt:@"--hours"] ? [a opt:@"--hours"].doubleValue : 4;
     if (!a.dry) [MMKeep keep:f.stableKey expert:kExpert until:hours > 0 ? [NSDate dateWithTimeIntervalSinceNow:hours * 3600] : nil by:@"cli" name:f.title];
     if (a.json) { PrintJSON(@{@"findingID": f.findingID, @"hours": @(hours)}); return 0; }
     if (hours > 0) Outf("no mode stops :%ld %s for %s\n", (long)h.port, h.framework.UTF8String, MMDuration(hours * 3600).UTF8String);
