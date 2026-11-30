@@ -2,7 +2,7 @@
 # Renders the menu kit's fixture menus and hover cards to PNG, in light, dark and Increase Contrast.
 # Usage: tools/render.sh [output folder]     default build/render, the folder CI keeps
 #   BUILD_DIR=dir    where the render binary is built, default build. Give each parallel run its own.
-# The render tool links Sources/UI, the specs in Sources/Core/MMExpert.m and each expert's pure menu code,
+# The render tool links Sources/UI, the specs in Sources/Core/MMSpecs.m and each expert's pure menu code, with Insomnia's MMINServing.m,
 # so it never starts the app and never scans anything.
 # It exits 1 when a DESIGN.md check in checks.txt fails.
 set -eu
