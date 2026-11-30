@@ -352,8 +352,8 @@ static int Who(MMLHArgs *a) {
     MMReview *r = [s reviewFor:kExpert];
     if (!f) {
         for (NSDictionary *i in MMLocoHost.shared.ignored)
-            if ([i[@"ports"] containsObject:@(a.arg1.integerValue)]) { Outf(":%s is held by %s, pid %d, which LocoHost ignores\n", a.arg1.UTF8String, [i[@"name"] UTF8String], [i[@"pid"] intValue]); return 0; }
-        Outf(":%s is %s\n", a.arg1.UTF8String, Listening(a.arg1.integerValue) ? "taken by a process LocoHost cannot read, of another user or root" : "free");
+            if ([i[@"ports"] containsObject:@(a.arg1.integerValue)]) { Outf(":%s is held by %s, pid %d, which MinMacs ignores\n", a.arg1.UTF8String, [i[@"name"] UTF8String], [i[@"pid"] intValue]); return 0; }
+        Outf(":%s is %s\n", a.arg1.UTF8String, Listening(a.arg1.integerValue) ? "taken by a process MinMacs cannot read, of another user or root" : "free");
         return 1;
     }
     MMLHHost *h = Host(f);
@@ -724,7 +724,7 @@ static int Stopped(MMLHArgs *a) {
         Outf(":%-6s %-16s %s by %s%s\n        %s\n", [j[@"port"] description].UTF8String, [j[@"framework"] UTF8String], MMAgo(r.at).UTF8String,
                [j[@"by"] UTF8String], r.why.length ? [@": " stringByAppendingString:r.why].UTF8String : "", [j[@"restart"] UTF8String]);
     }
-    if (!all.count) Print(@"LocoHost has stopped nothing yet");
+    if (!all.count) Print(@"MinMacs has stopped nothing yet");
     return 0;
 }
 
@@ -741,7 +741,7 @@ static int RestartPort(NSInteger port, MMLHArgs *a) {
         else Outf("restarting :%ld: %s\n", (long)port, [StopJSON(r)[@"restart"] UTF8String]);
         return 0;
     }
-    Err([NSString stringWithFormat:@"LocoHost has not stopped anything on :%ld", (long)port]);
+    Err([NSString stringWithFormat:@"MinMacs has not stopped anything on :%ld", (long)port]);
     return 1;
 }
 
@@ -763,7 +763,7 @@ static int Restore(MMLHArgs *a) {
     if (a.arg1.integerValue > 0 && a.arg1.integerValue < 65536 && [a.arg1 rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound)
         return RestartPort(a.arg1.integerValue, a);
     MMUndoRecord *r = [MMUndo.shared record:a.arg1];
-    if (!r || ![r.expert isEqualToString:kExpert]) { Err([@"no LocoHost record " stringByAppendingString:a.arg1]); return 1; }
+    if (!r || ![r.expert isEqualToString:kExpert]) { Err([@"no MinMacs record " stringByAppendingString:a.arg1]); return 1; }
     NSInteger port = MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue;
     if (port && Listening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
     if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }
