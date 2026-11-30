@@ -78,6 +78,8 @@ check "restore --list is empty at first" "0" "$(fx restore --list --json | jq_ '
 fx restore --list --expert foo >"$sh_dir/restore-foo.out" 2>"$sh_dir/restore-foo.err"
 check "restore --list of an unknown expert exits 2 and names the experts" "2 1 0" "$? $(grep -c 'the experts are .*locohost' "$sh_dir/restore-foo.err") $(grep -c 'Nothing to restore' "$sh_dir/restore-foo.out")"
 check "restore --list takes a display name" 0 "$(fx restore --list --expert LocoHost >/dev/null 2>&1; echo $?)"
+fx restore nope >/dev/null 2>"$sh_dir/restore-nope.err"
+check "restore of an unknown record exits 1 and names restore --list" "1 1" "$? $(grep -c 'minmacs restore --list' "$sh_dir/restore-nope.err")"
 check "mode locohost shows the mode" proactive "$(fx mode locohost)"
 check "mode locohost eager --dry-run changes nothing" "Servers would be set to eager. Dry run. Nothing was changed. proactive" "$(fx mode locohost eager --dry-run) $(fx mode locohost)"
 check "mode locohost eager sets it" "eager" "$(fx mode locohost eager >/dev/null; fx mode locohost)"
