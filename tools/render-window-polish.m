@@ -307,6 +307,17 @@ static void WindowPolishChecks(void) {
           [NSString stringWithFormat:@"%lu cards, %lu colors, %lu marks, foot at %g", (unsigned long)cards.count, (unsigned long)tints.count, (unsigned long)marks.count, lowest]);
     Check(badges == 1 && [[cards[1] valueForKey:@"badge"] isEqualToString:@"Starts in 23 h"] && [servers.toolTip hasSuffix:@" Starts in 23 h."],
           @"window settings: the watching note stands once, as a badge on the cleanup card's head, and not on each rule", [NSString stringWithFormat:@"%ld badges", (long)badges]);
+    NSMutableArray<NSString *> *settingsHeard = [NSMutableArray new];
+    NSArray *macKids = nil;
+    for (id el in panel.accessibilityChildren) {
+        [settingsHeard addObject:[el accessibilityLabel] ?: @"?"];
+        if ([[el accessibilityLabel] isEqualToString:MMWindowMacCard]) macKids = [el accessibilityChildren];
+    }
+    Check(settingsHeard.count == 5 && [settingsHeard[0] hasSuffix:@"Each change applies at once."] && [settingsHeard[1] isEqualToString:MMWindowAwakeCard] &&
+          [settingsHeard[2] isEqualToString:MMWindowCleanupCard] && macKids.count >= 2 && [macKids containsObject:login] &&
+          [[macKids.lastObject accessibilityLabel] isEqualToString:MMWindowTrashLine] && [[login.accessibilityParent accessibilityLabel] isEqualToString:MMWindowMacCard],
+          @"window settings: VoiceOver hears the heading, then each card by its title holding its switches, and This Mac's line that removed things go to the Trash",
+          [settingsHeard componentsJoinedByString:@" | "]);
     MMWindowView *busySettings = PolishView(@"busy");
     busySettings.showsSettings = YES;
     NSInteger busyBadges = 0, busyNoted = 0;

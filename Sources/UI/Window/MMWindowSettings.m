@@ -115,6 +115,8 @@ static NSString *RowMark(NSString *ownerID) {
 @property (copy, nullable) NSString *badge, *badgeHelp, *footer;
 @property (strong) NSColor *tint;
 @property (strong) NSMutableArray<MMWindowOption *> *rows;
+@property (strong) NSAccessibilityElement *group;        // what VoiceOver names the card by, holding its rows
+@property (strong, nullable) NSAccessibilityElement *foot; // the foot line, read as text in the card's group
 @end
 @implementation MMWindowSettingsCard
 @end
@@ -231,6 +233,15 @@ static NSString *RowMark(NSString *ownerID) {
             y += o.wanted;
         }
         if (c.badge.length) [self addToolTipRect:[self badgeRect:c] owner:c.badgeHelp userData:NULL];
+        // VoiceOver hears the card's title as a group around its rows, and its foot line as text inside it.
+        c.group = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityGroupRole frame:NSZeroRect label:c.title parent:self];
+        NSMutableArray *kids = [NSMutableArray arrayWithArray:c.rows];
+        for (MMWindowOption *o in c.rows) o.accessibilityParent = c.group;
+        if (c.footer.length) {
+            c.foot = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole frame:NSZeroRect label:c.footer parent:c.group];
+            [kids addObject:c.foot];
+        }
+        c.group.accessibilityChildren = kids;
         [_cards addObject:c];
     }
     self.needsDisplay = YES;
@@ -258,6 +269,27 @@ static NSString *RowMark(NSString *ownerID) {
     if (!help.length) return;
     o.toolTip = help;
     o.accessibilityHelp = help;
+}
+
+#pragma mark Accessibility
+
+- (BOOL)isAccessibilityElement { return NO; }
+/// What drawRect draws is said too: the heading, then each card by its title with its rows and its foot line, then Done.
+- (NSArray *)accessibilityChildren {
+    NSRect (^screen)(NSRect) = ^NSRect(NSRect r) { return self.window ? NSAccessibilityFrameInView(self, r) : NSZeroRect; };
+    NSMutableArray *out = [NSMutableArray new];
+    NSAccessibilityElement *head = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityStaticTextRole
+        frame:screen(NSMakeRect(14, 8, MAX(0, self.bounds.size.width - 100), 26)) label:@"Settings. Each change applies at once." parent:self];
+    head.accessibilityRoleDescription = @"heading";
+    [out addObject:head];
+    for (MMWindowSettingsCard *c in _cards) {
+        if (!c.group) continue;
+        c.group.accessibilityFrame = screen(c.frame);
+        if (c.foot) c.foot.accessibilityFrame = screen(NSMakeRect(NSMinX(c.frame) + kCardPad, NSMaxY(c.frame) - kCardPad - kRow, c.frame.size.width - 2 * kCardPad, kRow));
+        [out addObject:c.group];
+    }
+    [out addObject:_done];
+    return out;
 }
 
 - (NSRect)badgeRect:(MMWindowSettingsCard *)c {
