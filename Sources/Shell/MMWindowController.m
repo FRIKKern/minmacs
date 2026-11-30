@@ -137,10 +137,14 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     });
 }
 
-/// The window queue, while open. The log is read again only when MMLogStamp moved, two stats and no query, or the
-/// day turned, which changes the words "Today" and "Yesterday". No timer: a new snapshot or a press asks.
+/// The window queue, while open. The log is read again only when MMLogStamp moved, two stats and no query, the
+/// day turned, which changes the words "Today" and "Yesterday", or the first day's "ends in" span changed or ran out,
+/// which changes the note. No timer: a new snapshot or a press asks.
 - (MMWindowLog *)readLog {
-    NSString *stamp = [MMLogStamp() stringByAppendingString:[NSCalendar.currentCalendar startOfDayForDate:NSDate.date].description];
+    NSTimeInterval left = MMWatchingLeft(@"minmacs");
+    NSString *span = left > 0 ? (MMWindowSpan(left) ?: @"") : @"over";
+    NSString *stamp = [NSString stringWithFormat:@"%@%@|%@", MMLogStamp(),
+                       [NSCalendar.currentCalendar startOfDayForDate:NSDate.date].description, span];
     if (_log && [stamp isEqualToString:_logStamp]) return _log;
     MMLog *log = MMLog.shared;
     if (!log) return _log;
