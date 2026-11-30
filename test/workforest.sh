@@ -99,6 +99,10 @@ check "the ignored cache counts as cache" True "$(get envy "['cacheBytes'] > 0")
 check "a process inside is found" True "$(get busy "['processes'] != []")"
 check "the agent session is found" "Claude Code" "$(get agent "['session']['agent']")"
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
+r=$("$MM" trees list 2>&1 | grep ' app/loose ')
+r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
+check "a detached worktree says detached without parentheses" "yes no yes" \
+  "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"its HEAD is detached, so no branch is touched"*) echo yes;; (*) echo no;; esac)"
 check "trees prune --dry-run --json names the repo" "True True" \
   "$("$MM" trees prune "$A" --dry-run --json | json "'%s %s' % (bool(j['repo']), j['dryRun'])")"
 r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
