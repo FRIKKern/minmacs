@@ -93,6 +93,10 @@ for v in "idle --json --port" "idle --port abc" "idle --port 3000x" "close-idle 
     grep -q 'port is a number from 1 to 65535' "$lh/badport.out";     check "$v is a usage error, exit 2" "2 0" "$rc $?"
 done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" free 70000 >/dev/null 2>&1;   check "free refuses a port past 65535" 2 "$?"
+for v in "list --mode bogus --json" "hosts --mode bogus --json"; do
+    perl -e 'alarm shift; exec @ARGV' 5 "$LH" $v >"$lh/badmode.out" 2>&1; rc=$?
+    grep -q 'usage: locohost list' "$lh/badmode.out";                 check "$v is a usage error, exit 2" "2 0" "$rc $?"
+done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout 15 >/dev/null;                    check "ready --http waits for the server" 0 "$?"

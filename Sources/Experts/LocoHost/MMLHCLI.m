@@ -345,10 +345,13 @@ static void PrintHosts(NSArray<MMFinding *> *fs, MMReview *r) {
 }
 
 static int List(MMLHArgs *a) {
+    // A word that names no mode gets its usage, as auto and summary give it, rather than a plan made in idle.
+    NSInteger modeN = ModeOpt(a);
+    if (modeN < 0) return Usage(@"locohost list [--all] [--mode idle|proactive|eager] [--json]");
+    MMMode mode = (MMMode)modeN;
     MMSnapshot *s = Snap(YES);
     NSArray<MMFinding *> *fs = Findings(s);
     MMReview *r = [s reviewFor:kExpert];
-    MMMode mode = (MMMode)MAX(0, ModeOpt(a));
     NSArray *ignored = MMLocoHost.shared.ignored;
     if (a.json) {
         NSMutableArray *hosts = [NSMutableArray new];
