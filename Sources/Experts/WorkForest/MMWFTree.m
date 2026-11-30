@@ -248,7 +248,7 @@ static MMRowSpec *Row(MMWFTree *t, MMWFView *v, NSString *category, BOOL showRep
 static NSString *Summary(MMWFView *v, NSInteger linked) {
     if (v.reviewError.length && !v.summaryWords.length) return MMSentence([@"The last review failed: " stringByAppendingString:v.reviewError]);
     if (v.summaryWords.length) return v.summaryWords;
-    if (!linked) return @"No linked worktrees right now. WorkForest shows each one as it appears.";
+    if (!linked) return @"No linked worktrees right now. Each one shows here as it appears.";
     if (v.watchingLeft > 0)
         return [NSString stringWithFormat:@"Watching %@. Acts on nothing for %@.", MMPlural(linked, @"worktree"), MMDuration(v.watchingLeft)];
     return [NSString stringWithFormat:@"Watching %@. The first review runs within two hours.", MMPlural(linked, @"worktree")];
@@ -335,7 +335,7 @@ static NSString *WithoutQuietLead(NSString *why) {
 /// Why it stays or when it goes: a word, then whole sentences that say why and what happens next.
 static void Status(MMWFTree *t, MMWFView *v, MMCardSpec *c, NSString *category) {
     c.mark = MarkFor(t, v, category);
-    if (t.isMain) { c.statusWord = @"Stays."; c.statusText = @"WorkForest never removes a main checkout."; c.mark = MMRowMarkQuiet; return; }
+    if (t.isMain) { c.statusWord = @"Stays."; c.statusText = @"A main checkout is never removed."; c.mark = MMRowMarkQuiet; return; }
     if (t.missing) { c.statusWord = @"Folder is gone."; c.statusText = @"Git still lists this worktree. Prune, under More, tidies git's record of it."; return; }
     NSDictionary *p = v.plan[t.findingID];
     NSString *why = Str(p[@"why"]) ?: MMWFWorkKeeps(t) ?: @"";
@@ -348,7 +348,7 @@ static void Status(MMWFTree *t, MMWFView *v, MMCardSpec *c, NSString *category) 
         NSRange end = [why rangeOfString:@"), but " options:NSBackwardsSearch];
         NSString *inner = end.location != NSNotFound ? [why substringWithRange:NSMakeRange(11, end.location - 11)] : why;
         c.statusWord = @"Goes after the first day.";
-        c.statusText = [MMSentence(MMCut(WithoutQuietLead(inner), 120)) stringByAppendingString:@" WorkForest watches for a day before any mode acts."];
+        c.statusText = [MMSentence(MMCut(WithoutQuietLead(inner), 120)) stringByAppendingString:@" No mode acts on it before a day of watching."];
         return;
     }
     if ([v.mode isEqualToString:@"idle"] && !MMWFWorkKeeps(t)) {
@@ -367,7 +367,7 @@ static void Status(MMWFTree *t, MMWFView *v, MMCardSpec *c, NSString *category) 
     else if ([why hasPrefix:@"files changed"]) next = @" After a quiet day the next review looks again.";
     else if ([why hasPrefix:@"made "]) next = @" New worktrees get a day.";
     else if ([why isEqualToString:@"protected"]) next = @" Unprotect it under More to let the mode decide.";
-    else if ([why hasSuffix:@"is a long-lived branch"]) next = @" protect.branches in WorkForest's rules.json lists it.";
+    else if ([why hasSuffix:@"is a long-lived branch"]) next = @" protect.branches in the rules file lists it.";
     else if ([why hasPrefix:@"locked"]) next = @" git worktree unlock lets the mode decide.";
     else if ([why hasPrefix:@"kept by you"]) next = @" The mode decides again when the keep ends.";
     else if ([why hasPrefix:@"evidence: "]) why = [@"the judge found evidence: " stringByAppendingString:[why substringFromIndex:10]];
