@@ -382,7 +382,7 @@ static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat c
 
 #pragma mark Accessibility
 
-/// VoiceOver hears what the middle draws as text. A story: the name and its group, the number, the one line and each
+/// VoiceOver hears what the middle draws as text. A story: the name and its group, the number, the one line, a pull request and each
 /// fact that shows, then its presses and the rest of the subviews. Else one element for each side of the strip, then
 /// the subviews: the two words, the log and Ask MinMacs.
 - (NSArray *)accessibilityChildren {
@@ -410,6 +410,22 @@ static CGFloat ValueRoom(MMWindowRow *row, MMWindowFact *f, CGFloat w, CGFloat c
             CGFloat h = 0;
             FateLine(row.fate, NSColor.whiteColor, w - 19, &h);
             say([@[row.fate.lead ?: @"", row.fate.note ?: @""] componentsJoinedByString:@" "], NSMakeRect(x, y, w, h));
+        }
+        // A worktree's pull request, as PullBlock draws it and only when it shows whole: its line, its title, its milestone.
+        MMWindowPull *pull = row.pull;
+        CGFloat at = [self pullTop:row], need = pull ? PullBlock(pull, x, at, w, NO, NULL) : 0;
+        if (pull && at + need <= [self storyBottom]) {
+            BOOL found = pull.known == MMWindowPullFound && pull.number > 0;
+            CGFloat end = at + need - (pull.opens ? 8 + kPullButton : 0);
+            CGFloat h = MMWindowBlockHeight(pull.line, 12, 10, found ? NSFontWeightSemibold : NSFontWeightRegular, w);
+            say(pull.line, NSMakeRect(x, at, w, h));
+            at += h;
+            if (found && pull.title.length) {
+                h = MMWindowBlockHeight(pull.title, 12.5, 10, NSFontWeightRegular, w);
+                say(pull.title, NSMakeRect(x, at + 2, w, h));
+                at += 2 + h;
+            }
+            if (found && pull.milestone.length) say([NSString stringWithFormat:@"Milestone, %@", pull.milestone], NSMakeRect(x, at + 6, w, end - at - 6));
         }
         // The facts drawStory: draws, by the same sums, and no fact past the story's bottom.
         NSArray<MMWindowFact *> *facts = row.storyFacts;
