@@ -247,6 +247,21 @@ static NSDictionary *DeviceReport(BOOL inApp) {
     };
 }
 
+NSString *MMChipWords(NSString *chip) {
+    NSMutableArray *parts = [NSMutableArray array];
+    NSScanner *sc = [NSScanner scannerWithString:chip ?: @""];
+    sc.charactersToBeSkipped = nil;
+    NSCharacterSet *marks = [NSCharacterSet characterSetWithCharactersInString:@"()"], *ws = NSCharacterSet.whitespaceCharacterSet;
+    while (!sc.atEnd) {
+        NSString *run = nil;
+        [sc scanUpToCharactersFromSet:marks intoString:&run];
+        run = [run stringByTrimmingCharactersInSet:ws];
+        if (run.length) [parts addObject:parts.count ? run.lowercaseString : run];
+        [sc scanCharactersFromSet:marks intoString:NULL];
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
 static int Device(MMArgs *a) {
     if (a.words.count) return [a usageError];
     NSDictionary *j = DeviceReport(a.inApp);
@@ -255,7 +270,8 @@ static int Device(MMArgs *a) {
     NSMutableArray *first = [NSMutableArray arrayWithObject:idn[@"computerName"] != NSNull.null ? idn[@"computerName"] : @"This Mac"];
     NSMutableArray *hw = [NSMutableArray array];
     if (idn[@"model"] != NSNull.null) [hw addObject:idn[@"model"]];
-    if (idn[@"chip"] != NSNull.null) [hw addObject:idn[@"chip"]];
+    NSString *chip = idn[@"chip"] != NSNull.null ? MMChipWords(idn[@"chip"]) : @"";
+    if (chip.length) [hw addObject:chip];
     if (hw.count) [first addObject:[hw componentsJoinedByString:@" "]];
     [first addObject:[@"macOS " stringByAppendingString:idn[@"macOS"][@"version"]]];
     [first addObject:[@"MinMacs " stringByAppendingString:idn[@"minmacs"][@"version"]]];

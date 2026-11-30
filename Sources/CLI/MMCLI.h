@@ -28,6 +28,10 @@ int MMRunCLI(int argc, const char *argv[]);
 /// A legacy name is one a registered expert gives as legacyName, or one of the five standalone app names.
 NSString *MMProgramName(const char *argv0);
 
+/// A chip's name in plain words for device's first line: "Apple M1 (Virtual)" is "Apple M1, virtual", with each
+/// parenthesised part a lowercase word after a comma, so the line holds no parentheses.
+NSString *MMChipWords(NSString *chip);
+
 /// The legacy names of the five standalone apps, mapped to the expert id each became.
 NSDictionary<NSString *, NSString *> *MMLegacyNames(void);
 

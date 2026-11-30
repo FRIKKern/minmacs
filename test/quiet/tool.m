@@ -11,6 +11,7 @@
 //   tool _walk                           the size worker's child, which the clutter scan starts
 //   tool device <facts.json>             `device --json` with the power facts and displays the file names: its "power"
 //                                        holds MMPower keys, its "displays" MMDisplay keys, its "prefs" prefs to set
+//   tool chip <name>                     the chip as device's first line says it, MMChipWords
 // The facts a cold snapshot reads come from this tool: a sample taken now, no sessions, no worktrees, and the clutter
 // of a scan of $MINMACS_CLUTTER_ROOT. The power facts come from a fake power source when a command names them.
 #import <Cocoa/Cocoa.h>
@@ -154,6 +155,7 @@ int main(int argc, const char *argv[]) {
                     status = Auto(args[1], args[2], i != NSNotFound && i + 1 < args.count ? args[i + 1] : @"eager", [args containsObject:@"--dry"]);
                 }
                 else if ([cmd isEqualToString:@"device"] && args.count == 2) status = Device(args[1]);
+                else if ([cmd isEqualToString:@"chip"] && args.count == 2) { printf("%s\n", MMChipWords(args[1]).UTF8String); status = 0; }
                 else fprintf(stderr, "tool: unknown command %s\n", cmd.UTF8String);
             }
             fflush(stdout);
