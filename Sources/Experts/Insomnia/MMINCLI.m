@@ -27,7 +27,7 @@ static MMINState *StateFor(MMArgs *a) {
 }
 
 static void PrintState(MMArgs *a, MMINState *st) {
-    [a print:@"Insomnia: %@", MMINAccessibilityState(st)];
+    [a print:@"Keep Awake: %@", MMINAccessibilityState(st)];
     for (MMINHolder *h in st.holders)
         [a print:@"  %@  %@  %@  pid %d", h.name, h.project.length ? h.project : @"-",
          [h.kind isEqualToString:@"hold"] ? @"until it exits" : h.working ? @"working" : [@"idle " stringByAppendingString:MMShortDuration(h.idleFor)], h.pid];

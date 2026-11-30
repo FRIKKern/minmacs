@@ -104,6 +104,9 @@ check "insomnia: an unknown guard names the four"       yes "$(in_bin insomnia s
 ln -sf "$BIN" "$in_dir/insomnia"
 MINMACS_HOME="$in_dir/cli" "$in_dir/insomnia" awake >/dev/null 2>&1
 check "insomnia: the old name runs its verbs"           0 "$?"
+in_out=$(in_bin awake 2>&1)
+check "insomnia: awake starts with Keep Awake"          yes "$(printf '%s\n' "$in_out" | head -1 | grep -q '^Keep Awake: ' && echo yes || echo no)"
+check "insomnia: awake's text never says Insomnia"      0 "$(printf '%s\n' "$in_out" | grep -v 'Insomnia\.app' | grep -c 'Insomnia')"
 
 # ----- What the release build leaves out, read from the binary and the source -----
 check "insomnia: the release binary has no debug prefs" 0 "$(strings "$BIN" | grep -c 'insomnia\.debug')"
