@@ -125,6 +125,8 @@ r=$("$LH" list --json | json "sorted(k for k in [h for h in j['hosts'] if $P in 
                                                                      check "list --json has the waste counters" "['energyRank', 'idleCPUSeconds']" "$r"
 r=$("$LH" waste --json | json "[h['port'] for h in j['hosts']].count($P)")
                                                                      check "waste lists the fixture" 1 "$r"
+r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" waste | python3 -c 'import re,sys; m=re.search(r"^(\d+) servers? quiet over \d+m (holds?) ", sys.stdin.read(), re.M); print("agrees" if m and (m.group(1) == "1") == (m.group(2) == "holds") else "no")')
+                                                                     check "waste's total line says holds for one quiet server, hold for more" agrees "$r"
 r=$("$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "with a 30 min threshold nothing is idle yet" 0 "$r"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
