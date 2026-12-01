@@ -1,7 +1,8 @@
 # The answers fakeclaude.py and fakecodex.py give, from the broker's input on stdin. Ported from LocoHost's tools/fakeanswer.py.
 # The words come from the schema: its verdict enum lists the expert's keep, go and unsure words in that order.
 # Review: a finding whose id names an entry of $RV_TEST_GO gets the go word, of $RV_TEST_UNSURE the unsure word,
-# and every other finding the keep word. Each review call is appended to $RV_TEST_SENT, one line per call.
+# and every other finding the keep word. A finding whose id names an entry of $RV_TEST_MISS is left out of the answer.
+# Each review call is appended to $RV_TEST_SENT, one line per call.
 # With $RV_TEST_FACTS set, the verdict comes from the facts instead, by decide() below, so two layouts of the same
 # facts get the same answer. The day replay of test/review/day.m uses that.
 # Judge, known by "decision" in its schema: ids naming an entry of $RV_TEST_KEEP are kept with evidence, every other
@@ -139,6 +140,7 @@ def answer(data, schema):
                             "keep_evidence": ""} for f in fs]}
     out = [{"id": f["id"], "verdict": verdict(f["id"]), "confidence": 0.5 if verdict(f["id"]) == unsure else 0.95,
             "about": "fixture", "reason": "fixture says so", "keep_evidence": ""} for f in fs]
+    out = [a for a in out if not named(a["id"], "RV_TEST_MISS")]
     if "dispatch" in item:
         for a in out: a["dispatch"] = {"to": tier(a["id"]), "question": "" if tier(a["id"]) == "none" else "fixture: is the script still there?"}
     return {"summary": "Fixture summary: %d items." % len(fs), list_key: out}
