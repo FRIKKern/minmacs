@@ -65,7 +65,7 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     // Keep this Mac awake comes first: Keep awake now, While agents work, then the lid. Then This Mac.
     NSMutableArray *switches = [NSMutableArray new];
     if (extras.awakeShown) {
-        [switches addObject:MMWindowAwakeSwitch(extras.awakeOn, nil)];
+        [switches addObject:MMWindowAwakeSwitch(extras.awakeOn, MMWindowAwakeNote(extras.awakeOn, extras.awakeLeft))];
         MMWindowSwitch *agents = MMWindowAgentsSwitch(extras.agentsOn, MMWindowAgentsNote(extras.agentsOn, extras.agentsHolding));
         agents.help = MMWindowAgentsHelp(extras.quietMinutes);
         [switches addObject:agents];
@@ -173,6 +173,8 @@ void MMWindowWelcomeDone(void) {
     }
     @try {
         x.awakeOn = [[st valueForKeyPath:@"prefs.manual"] boolValue];
+        NSDate *until = [st valueForKeyPath:@"prefs.manualUntil"];
+        x.awakeLeft = [until isKindOfClass:NSDate.class] ? MAX(0, until.timeIntervalSinceNow) : 0;
         x.agentsOn = [[st valueForKeyPath:@"prefs.agents"] boolValue];
         x.quietMinutes = [[st valueForKeyPath:@"prefs.quietMinutes"] integerValue];
         x.serverOn = [[st valueForKeyPath:@"prefs.server"] boolValue];

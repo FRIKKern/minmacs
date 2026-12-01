@@ -5,7 +5,7 @@
 #import "UI/MMFormat.h"
 
 static NSString *const kUsage =
-    @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
+    @"insomnia on|off|toggle | on --for <90m|2h> | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
      " | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]"
      "   turn keeping the Mac awake on or off, and set its guards";
 
@@ -53,6 +53,16 @@ static NSNumber *Number(NSString *what, NSString *word) {
     if ([what isEqualToString:@"quiet"]) return !never && n <= 240 ? @(n) : nil;
     if ([what isEqualToString:@"unplugged"] || [what isEqualToString:@"offline"]) return n <= 24 * 60 ? @(n) : nil;
     return nil;
+}
+
+/// The time of `on --for`: whole minutes or hours, "90m" or "2h", from 1 minute to 24 hours. 0 for anything else.
+static NSTimeInterval ForTime(NSString *word) {
+    NSString *w = word.lowercaseString;
+    NSInteger per = [w hasSuffix:@"h"] ? 3600 : [w hasSuffix:@"m"] ? 60 : 0;
+    NSString *n = per ? [w substringToIndex:w.length - 1] : @"";
+    NSInteger v = n.integerValue;
+    if (!per || v <= 0 || ![[NSString stringWithFormat:@"%ld", (long)v] isEqualToString:n]) return 0;
+    return v * per <= 24 * 3600 ? v * per : 0;
 }
 
 /// What a bad set value is told: each guard's own range, or the guards there are for a name that is none.
@@ -110,8 +120,21 @@ static int Change(MMArgs *a) {
         return MMExitOK;
     }
     if (!what) return [a usageError];
+    // on --for: Keep Mac Awake until that time, then it turns off on its own. Only with on.
+    NSString *forWord = [a option:@"--for"];
+    NSDate *until = nil;
+    if (forWord) {
+        NSTimeInterval t = ForTime(forWord);
+        if (![cmd isEqualToString:@"on"] || w.count != 1) { [a error:@"--for goes only with insomnia on"]; return MMExitUsage; }
+        if (t <= 0) { [a error:@"--for takes minutes or hours from 1m to 24h, such as 90m or 2h"]; return MMExitUsage; }
+        until = [NSDate dateWithTimeIntervalSinceNow:t];
+    }
     if (a.dryRun) {
-        if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
+        if (a.json) {
+            NSMutableDictionary *j = [@{@"setting": what, @"value": value, @"dryRun": @YES} mutableCopy];
+            if (until) j[@"until"] = @(round(until.timeIntervalSince1970));
+            [a printJSON:j];
+        } else if (until) [a print:@"would turn Keep Awake on for %@", forWord.lowercaseString];
         else if (Title(what)) [a print:@"would turn %@ %@", Title(what), [value boolValue] ? @"on" : @"off"];
         else [a print:@"would set %@ to %@", Guard(what), GuardWord(what, [value integerValue])];
         return MMExitOK;
@@ -120,6 +143,7 @@ static int Change(MMArgs *a) {
     if (need) return need;
     NSString *problem = [e set:what value:value by:@"cli"];
     if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
+    if (until) { MMSetPref(@"insomnia.awakeUntil", @(until.timeIntervalSince1970)); [e reconcile:MMGraph.shared.latest]; }
     MMINState *st = e.state ?: StateFor(a);
     if (a.json) [a printJSON:MMINStateJSON(st)];
     else PrintState(a, st);

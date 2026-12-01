@@ -100,6 +100,20 @@ check "insomnia: and for Server Mode"                  "would turn Server Mode o
 check "insomnia: insomnia on --dry-run names Keep Awake" "would turn Keep Awake on" "$(in_bin insomnia on --dry-run 2>/dev/null)"
 check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['server']['on'] is False and j['server']['live'] is False and 'pausedBy' in j['server'] and isinstance(j['server']['hosts'], list) and j['prefs']['server'] is False else 'no'")"
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
+# Keep Awake for a set time: --for gives the end, and past that end the state reads it off.
+check "insomnia: on --for 2h's dry run gives an until two hours ahead" yes "$(in_bin insomnia on --for 2h --dry-run --json 2>/dev/null | json "'yes' if j.get('value') is True and j.get('dryRun') is True and abs(j.get('until', 0) - __import__('time').time() - 7200) < 60 else 'no'" 2>/dev/null)"
+check "insomnia: and 90m's 90 minutes ahead"            yes "$(in_bin insomnia on --for 90m --dry-run --json 2>/dev/null | json "'yes' if abs(j.get('until', 0) - __import__('time').time() - 5400) < 60 else 'no'" 2>/dev/null)"
+in_bin insomnia on --for 2d --dry-run >/dev/null 2>&1
+check "insomnia: --for in days is a usage error"        2 "$?"
+in_bin insomnia off --for 2h --dry-run >/dev/null 2>&1
+check "insomnia: --for with off is a usage error"       2 "$?"
+in_pl="$in_dir/cli/Preferences/no.guerrilla.minmacs.plist"
+mkdir -p "$in_dir/cli/Preferences"
+/usr/libexec/PlistBuddy -c "Add :insomnia.awake bool true" -c "Add :insomnia.awakeUntil real $(( $(date +%s) - 60 ))" "$in_pl" >/dev/null 2>&1
+check "insomnia: with awakeUntil past, manual reads off" "False None" "$(in_bin awake --json 2>/dev/null | json "'%s %s' % (j['prefs']['manual'], j['manualUntil'])" 2>/dev/null)"
+/usr/libexec/PlistBuddy -c "Set :insomnia.awakeUntil $(( $(date +%s) + 3600 ))" "$in_pl" >/dev/null 2>&1
+check "insomnia: and before it, manual is on with manualUntil" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['prefs']['manual'] is True and abs(j['manualUntil'] - __import__('time').time() - 3600) < 60 else 'no'" 2>/dev/null)"
+/usr/libexec/PlistBuddy -c "Delete :insomnia.awake" -c "Delete :insomnia.awakeUntil" "$in_pl" >/dev/null 2>&1
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1
 check "insomnia: a bad guard value is a usage error"   2 "$?"
 in_out=$(in_bin insomnia set battery 200 2>&1); in_rc=$?

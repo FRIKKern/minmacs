@@ -22,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property BOOL lidInert;                                // this Mac has no lid, so the switch changes nothing here
 @property BOOL awakeShown;                              // a keep-awake expert runs, so Keep awake now and While agents work show
 @property BOOL awakeOn, agentsOn;                       // insomnia.awake and insomnia.agents
+@property NSTimeInterval awakeLeft;                     // how long Keep awake now, set for a time, still runs; 0 for no set time
 @property NSInteger agentsHolding, quietMinutes;        // agents that keep the Mac awake now; minutes a quiet agent still holds
 @property BOOL serverOn;                                // insomnia.server, Server Mode
 @property (copy, nullable) NSString *serverNote;        // MMWindowServerNote of the last pass

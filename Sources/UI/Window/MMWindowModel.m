@@ -595,6 +595,12 @@ NSString *MMWindowAgentsNote(BOOL on, NSInteger holding) {
     return on && holding > 0 ? [NSString stringWithFormat:@"Awake now for %@", MMWindowCount(holding, @"agent", @"agents")] : nil;
 }
 
+NSString *MMWindowAwakeNote(BOOL on, NSTimeInterval left) {
+    if (!on || left <= 0) return nil;
+    NSString *span = MMWindowSpan(left);
+    return [NSString stringWithFormat:@"For %@ more", span ?: @"a moment"];
+}
+
 MMWindowSwitch *MMWindowAwakeSwitch(BOOL on, NSString *note) {
     return Switch(@"awake", @"Keep awake now", MMWindowAwakeCard, on, note, MMWindowAwakeHelp());
 }

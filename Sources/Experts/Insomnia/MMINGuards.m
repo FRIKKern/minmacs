@@ -27,6 +27,13 @@ static NSInteger Int(NSString *key, NSInteger dflt) {
     p.offlineMinutes = MAX(0, Int(@"insomnia.lid.offlineMinutes", d.offlineMinutes));
     NSInteger q = Int(@"insomnia.agents.quietMinutes", d.quietMinutes);
     p.quietMinutes = q > 0 ? q : d.quietMinutes;
+    // Keep Mac Awake for a set time: past its end it reads off, before the pass turns the pref off with its row.
+    id until = MMPref(@"insomnia.awakeUntil");
+    if (p.manual && [until isKindOfClass:NSNumber.class] && [until doubleValue] > 0) {
+        NSDate *end = [NSDate dateWithTimeIntervalSince1970:[until doubleValue]];
+        if (end.timeIntervalSinceNow <= 0) p.manual = NO;
+        else p.manualUntil = end;
+    }
     return p;
 }
 @end
@@ -258,7 +265,7 @@ NSDictionary *MMINStateJSON(MMINState *st) {
                              @"held": @(!st.prefs.manual), @"why": MMINHostWords(st) ?: @"always awake"}];
     MMINPrefs *p = st.prefs;
     NSDate *at = st.at ?: NSDate.date;
-    return @{@"holding": @(st.holding), @"state": MMINAccessibilityState(st), @"holders": holders, @"watched": @(st.watched),
+    return @{@"holding": @(st.holding), @"manualUntil": p.manualUntil ? @(round(p.manualUntil.timeIntervalSince1970)) : NSNull.null, @"state": MMINAccessibilityState(st), @"holders": holders, @"watched": @(st.watched),
              @"server": MMINServerJSON(st), @"lowBattery": @(st.lowBattery), @"releaseInSeconds": @(round(st.releaseIn)), @"asserted": @(st.asserted),
              @"lid": @{@"mode": @(p.lid), @"live": @(st.lidLive), @"wanted": @(st.lidWanted), @"pausedBy": st.pauseReason ?: NSNull.null,
                        @"problem": st.lidProblem ?: NSNull.null, @"otherApp": @(st.otherApp)},

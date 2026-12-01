@@ -230,6 +230,12 @@ static MMPower *PowerFor(MMSnapshot *s) {
     if (!s) return self.state;
     _seen = s;
     NSDate *now = [self now];
+    // Keep Mac Awake for a set time: once the time passed it turns off on its own, with one setting row in the log.
+    id until = MMPref(@"insomnia.awakeUntil");
+    if ([until isKindOfClass:NSNumber.class] && [until doubleValue] <= NSDate.date.timeIntervalSince1970) {
+        if (MMPrefBool(@"insomnia.awake", NO)) MMSetSetting(@"insomnia.awake", @NO, @"timer");
+        MMSetPref(@"insomnia.awakeUntil", nil);
+    }
     MMINPrefs *prefs = [MMINPrefs current];
     MMPower *power = PowerFor(s);
     MMINInput *input = [self inputFor:s.facts];
@@ -367,6 +373,8 @@ static NSString *SettingWhy(NSString *what, id value) {
         if (!r || r.state != MMUndoDone) problem = err ?: r.error ?: @"it did not change";
         if ([what isEqualToString:@"lid"]) { self->_failed = nil; self->_failure = nil; }
         if ([what isEqualToString:@"agents"] && ![value boolValue]) [self->_last removeAllObjects];
+        // A turn of Keep Mac Awake ends a set time: on is on until turned off, as `insomnia on --for` then sets it again.
+        if ([what isEqualToString:@"manual"] && MMPref(@"insomnia.awakeUntil")) MMSetPref(@"insomnia.awakeUntil", nil);
         [self pass:MMGraph.shared.latest];
     });
     return problem;

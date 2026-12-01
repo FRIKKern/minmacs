@@ -55,6 +55,7 @@ Each lid write, including one Server Mode asks for, each change of a setting, Se
 | Key | Default | Menu or verb |
 |---|---|---|
 | `insomnia.awake` | off | Keep Mac Awake, `insomnia on` |
+| `insomnia.awakeUntil` | none | when Keep Mac Awake from `insomnia on --for 2h` turns off on its own, in seconds since 1970. Any turn of Keep Mac Awake clears it |
 | `insomnia.agents` | on | More, `insomnia agents on` |
 | `insomnia.server` | off | Turn On Server Mode…, the window, the Settings pane, `insomnia server on`, `insomnia://server-toggle` |
 | `insomnia.agents.quietMinutes` | 10 | the Settings pane, `insomnia set quiet 20` |

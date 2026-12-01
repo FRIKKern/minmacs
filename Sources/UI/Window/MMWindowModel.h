@@ -614,6 +614,9 @@ extern NSString *const MMWindowAskClaudeHelp;
 NSString *MMWindowAwakeHelp(void);
 NSString *MMWindowAgentsHelp(NSInteger quietMinutes);
 NSString *_Nullable MMWindowAgentsNote(BOOL on, NSInteger holding);
+/// The state line of Keep awake now when it was set for a time: "For 1 h 40 min more". nil while off or with no set
+/// time. left is how long it still runs, as MMWindowSpan says it.
+NSString *_Nullable MMWindowAwakeNote(BOOL on, NSTimeInterval left);
 
 /// A rule as one switch in "Clean up on its own", with a short title: "Idle dev servers". On is a mode that acts on
 /// its own: Careful, or Eager where Careful acts on nothing, as for apps. Off is Off. A rule set to Eager elsewhere

@@ -21,6 +21,7 @@
 @property NSInteger graceMinutes;       // insomnia.lid.graceMinutes, 120. 0 is never
 @property NSInteger offlineMinutes;     // insomnia.lid.offlineMinutes, 15. 0 is never
 @property NSInteger quietMinutes;       // insomnia.agents.quietMinutes, 10
+@property (copy) NSDate *manualUntil;   // insomnia.awakeUntil, nil. When Keep Mac Awake, set with --for, ends on its own
 + (instancetype)defaults;
 @end
 /// Reading the prefs needs Core Store, so it sits apart from the data the render tool draws.
