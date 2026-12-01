@@ -8,6 +8,7 @@
 #import <sys/mount.h>
 #import <sys/sysctl.h>
 #import "Core/Act/MMAct.h"
+#import "Core/MMExpert.h"
 #import "Core/Store/MMQuiet.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Runtime/MMRuntime.h"
@@ -158,6 +159,28 @@ static BOOL ProtectedIn(NSString *expert, NSString *value) {
         [[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] writeToFile:KeepsPath(expert) atomically:YES];
         @synchronized (KeepCache()) { KeepCache()[expert] = [all copy]; }
     }
+}
++ (NSArray<NSDictionary *> *)activeKeeps {
+    NSMutableArray *out = [NSMutableArray new];
+    double now = NSDate.date.timeIntervalSince1970;
+    MMLog *log = MMLog.shared;
+    for (id<MMExpert> e in MMExperts()) {
+        NSString *expert = e.expertID;
+        if (!expert.length) continue;
+        NSDictionary *all = [ReadKeeps(KeepsPath(expert)) copy];
+        for (NSString *key in all) {
+            NSNumber *n = all[key];
+            if (![key isKindOfClass:NSString.class] || ![n isKindOfClass:NSNumber.class] || n.doubleValue <= now) continue;
+            NSDictionary *body = nil;
+            for (MMLogEntry *r in [log latest:MMLogKeepTable expert:expert subject:key since:nil limit:8])
+                if ([r.state isEqualToString:@"kept"]) { body = r.body; break; }
+            NSString *name = [body[@"name"] isKindOfClass:NSString.class] && [body[@"name"] length] ? body[@"name"] : key;
+            NSString *by = [body[@"by"] isKindOfClass:NSString.class] && [body[@"by"] length] ? body[@"by"] : @"unknown";
+            [out addObject:@{@"expert": expert, @"key": key, @"name": name, @"until": n, @"by": by}];
+        }
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"until"] compare:b[@"until"]]; }];
+    return out;
 }
 /// The expert's list, then the shared list in core/rules.json, which every expert honors.
 + (BOOL)isProtected:(NSString *)value expert:(NSString *)expert {

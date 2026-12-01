@@ -222,6 +222,13 @@ case "$(why envy)" in "kept by you"*) r=kept;; *) r="$(why envy)";; esac;  check
 RV_TEST_GO=$ALL "$WF" review --model haiku --mode proactive --fresh >/dev/null 2>&1
 P=$("$WF" auto --mode proactive --dry-run --json)
 check "and the mode decides again when the keep ends" True "$(rm_ envy)"
+# minmacs keep with no name lists every keep and the time it has left, and an ended keep leaves the list.
+"$MM" keep "$W/envy" --days 2 >/dev/null;                                  check "minmacs keep --days 2 keeps a worktree" 0 "$?"
+check "minmacs keep --json lists it, kept by the cli for about two days" "1 workforest cli yes" \
+  "$("$MM" keep --json | json "' '.join([str(len(j)), j[0]['expert'], j[0]['by'], 'yes' if abs(j[0]['until'] - __import__('time').time() - 2 * 86400) < 600 else str(j[0]['until'])])")"
+check "and the text names it as Worktrees with the time left" 1 "$("$MM" keep | grep -cE '  Worktrees  +(1 d 23 h|2 d) left  cli$')"
+"$MM" keep "$W/envy" --days 0 >/dev/null
+check "with no keep left it prints that nothing is kept, and --json an empty list" "Nothing is kept. 0" "$("$MM" keep) $("$MM" keep --json | json "len(j)")"
 
 echo "== eager: the worktree must show evidence"
 RV_TEST_UNSURE=/judged RV_TEST_KEEP=/judged "$WF" review --model haiku --mode eager --fresh >/dev/null 2>&1

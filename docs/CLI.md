@@ -351,15 +351,17 @@ Flags: `--json`, `--no-model`.
 
 #### `keep`
 
-Keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it.
+Keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it. With no name, list every keep and the time it has left.
 
 ```
-keep <port|path|cache name> [--days <n>] [--json] [--dry-run]
+keep [<port|path|cache name> [--days <n>]] [--json] [--dry-run]
 ```
 
 Flags: `--days`, `--json`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
+
+`keep` with no name lists every keep that has not passed, the soonest to end first, and only reads, so it runs with no app: `:3000 Next.js  Servers    3 h 12 min left  cli`. With none it prints `Nothing is kept.` `keep --json` with no name prints `[{expert, key, name, until, by}]`: `until` in seconds since 1970, `name` as the window says it and `by` who gave the keep, from the log's keep table.
 
 #### `permissions`
 

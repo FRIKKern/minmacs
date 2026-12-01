@@ -1,6 +1,7 @@
 // `minmacs keep <port|path|cache name> [--days <n>]`: the keep a row's own menu gives, MMKeep by the expert's stable
 // key, for a server, a worktree or a cache, so Ask MinMacs can name one verb for every keep it offers. A keep changes
 // what the modes may stop or remove, so it runs through the app, as remove and restore do. --days 0 ends a keep.
+// With no name it lists every keep and the time it has left, and that form only reads, so it runs with no app.
 #import "Shell/MMAsk.h"
 #import "Shell/MMWindowFeed.h"
 #import "Core/MMCore.h"
@@ -24,7 +25,25 @@ MMFinding *MMKeepFind(MMSnapshot *s, NSString *arg) {
     return nil;
 }
 
+/// `minmacs keep` with no word: every keep that has not passed and the time it has left. It reads only, with no app.
+static int KeepList(MMArgs *a) {
+    NSArray<NSDictionary *> *keeps = [MMKeep activeKeeps];
+    if (a.json) { [a printJSON:keeps]; return 0; }
+    if (!keeps.count) { [a print:@"Nothing is kept."]; return 0; }
+    NSDictionary *plain = @{@"minmacs": @"Apps", @"locohost": @"Servers", @"workforest": @"Worktrees", @"noonoo": @"Disk"};
+    NSUInteger w = 0;
+    for (NSDictionary *k in keeps) w = MAX(w, [k[@"name"] length]);
+    for (NSDictionary *k in keeps) {
+        NSString *left = MMWindowSpan([k[@"until"] doubleValue] - NSDate.date.timeIntervalSince1970) ?: @"under 10 s";
+        NSString *part = plain[k[@"expert"]] ?: k[@"expert"];
+        [a print:@"%@  %@  %@ left  %@", [k[@"name"] stringByPaddingToLength:w withString:@" " startingAtIndex:0],
+                 [part stringByPaddingToLength:9 withString:@" " startingAtIndex:0], left, k[@"by"]];
+    }
+    return 0;
+}
+
 static int KeepVerb(MMArgs *a) {
+    if (!a.words.count && ![a has:@"--days"]) return KeepList(a);
     if (a.words.count != 1) return [a usageError];
     NSString *daysOpt = [a option:@"--days"];
     // doubleValue reads 'x' as 0 and '3x' as 3, and 0 ends a keep, so a typo would quietly end one.
@@ -57,7 +76,7 @@ static int KeepVerb(MMArgs *a) {
 }
 
 MMVerbSpec *MMKeepVerbSpec(void) {
-    MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep <port|path|cache name> [--days <n>] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it"
+    MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep [<port|path|cache name> [--days <n>]] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it. With no name, list every keep and the time it has left"
                              mutates:NO run:^int(MMArgs *a) { return KeepVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
     v.mutatingForms = @[@"!--dry-run"];

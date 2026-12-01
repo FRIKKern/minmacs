@@ -60,6 +60,10 @@ NSArray<MMPlanEntry *> *MMPlan(NSArray<MMFinding *> *findings, MMFacts *facts, M
 /// until nil ends the keep. Each keep given or ended is a row of the log's keep table, MMLogKeepTable, with who gave
 /// it, "manual" from a menu or "cli", the words MMRunAction takes, and the name the person knows it by.
 + (void)keep:(NSString *)stableKey expert:(NSString *)expert until:(NSDate *)until by:(NSString *)by name:(NSString *)name;
+/// Every keep that has not passed, of every registered expert, the soonest to end first: {expert, key, name, until,
+/// by}, until in seconds since 1970. The name and who gave it come from the newest kept row of the log's keep table,
+/// else the key and "unknown". It reads the files and the log, so a menu never calls it on main.
++ (NSArray<NSDictionary *> *)activeKeeps;
 /// P50. The protect list in the expert's rules file of P36, matched with its wildcards.
 + (BOOL)isProtected:(NSString *)value expert:(NSString *)expert;
 @end

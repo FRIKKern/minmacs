@@ -106,10 +106,12 @@ check "ask: help lists ask, as a verb that changes nothing" "1 False" \
 
 ak_bin keep 99999 --dry-run >/dev/null 2>&1
 check "ask: minmacs keep names nothing for a port nothing serves" 1 "$?"
-ak_bin keep --dry-run >/dev/null 2>&1; ak_k1=$?
+ak_bin keep 3000 4000 --dry-run >/dev/null 2>&1; ak_k1=$?
 ak_bin keep 3000 --days -1 --dry-run >/dev/null 2>&1; ak_k2=$?
 ak_bin keep 3000 --days x --dry-run >/dev/null 2>&1; ak_k3=$?
-check "ask: minmacs keep with nothing to keep, days below 0 or days not a number, is a usage error" "2 2 2" "$ak_k1 $ak_k2 $ak_k3"
+check "ask: minmacs keep with two names, days below 0 or days not a number, is a usage error" "2 2 2" "$ak_k1 $ak_k2 $ak_k3"
+check "ask: minmacs keep with no name lists the keeps with no app, and this home has none" "Nothing is kept. 0" \
+  "$(MINMACS_COLD=1 ak_bin keep) $(MINMACS_COLD=1 ak_bin keep --json | json "len(j)")"
 ak_bin keep 3000 --days x >/dev/null 2>&1; ak_k1=$?
 ak_bin keep 3000 --days 2 >/dev/null 2>&1; ak_k2=$?
 check "ask: with no app, keep names a bad --days with 2 before saying the app is needed with 3" "2 3" "$ak_k1 $ak_k2"
