@@ -255,7 +255,7 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
            "cpuPercent": 7.5, "loadAverage": [2.71, 2.32, 2.22], "diskFreeBytes": 926834085888, "diskTotalBytes": 994610155520},
   "agents": {"working": 1, "total": 1, "workingNames": ["Claude Code"],
              "list": [{"pid": 2767, "name": "Claude Code", "harness": "claude-code", "state": "working", "working": true, "ports": [49210]}]},
-  "quiet": {"active": true, "holders": [{"pid": 4989, "reason": "screen recording", "since": 1795506000, "by": "cli", "rid": "25537f7a3643", "awake": true}]},
+  "quiet": {"active": true, "holders": [{"pid": 4989, "reason": "screen recording", "since": 1795506000, "until": null, "by": "cli", "rid": "25537f7a3643", "awake": true}]},
   "minmacs": {"pid": 812, "runningSeconds": 86400, "sinceLaunch": {"cpuPercent": 0.21, "idleWakeupsPerSecond": 0.6},
               "memory": {"footprintBytes": 41943040, "peakBytes": 62914560}, "budgets": {"cpuPercent": 0.3, "idleWakeupsPerSecond": 1, "memoryBytes": 47185920}, "over": []},
   "provision": {"unattended": true, "lidRuleInstalled": true, "notificationsAuthorized": true, "loginItem": "enabled", "loginItemApproved": true, "needsPerson": []}
@@ -267,21 +267,21 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
 Peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake.
 
 ```
-quiet [--json] | quiet hold <pid> [--reason <text>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]
+quiet [--json] | quiet hold <pid> [--reason <text>] [--for <minutes>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]
 ```
 
-Flags: `--json`, `--reason`, `--dry-run`.
+Flags: `--json`, `--reason`, `--for`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
 A quiet hold gives one task peace while its process runs, such as a screen recording or a run of screenshots. While a held process lives, no expert acts on its own: no mode quits an app, trims tabs, stops a server, removes a worktree or cleans up. The check sits in `MMPlan` and `MMRunAction`, so every expert obeys it, in the app and in a cold CLI alike. What the person presses, Fix Everything included, still runs, and Fix Everything's end note says a quiet hold is active. The Mac and its display stay awake: the app takes `PreventUserIdleSystemSleep` and `PreventUserIdleDisplaySleep` for it, and Insomnia's screen-off sleeps no display. Nothing is ever signaled.
 
-- `quiet hold <pid> [--reason <text>]` checks the pid by its start time, writes an undo record of kind `quiet` through `MMRunAction` and holds until that process exits. It runs in the app, which keeps the assertions. A second hold of the same process keeps the first. Pid 1 and MinMacs itself are never held.
+- `quiet hold <pid> [--reason <text>] [--for <minutes>]` checks the pid by its start time, writes an undo record of kind `quiet` through `MMRunAction` and holds until that process exits. With `--for`, 1 to 1440 minutes, it ends then at the latest, whichever comes first, so a forgotten long-running process cannot keep every expert still for days. It runs in the app, which keeps the assertions. A second hold of the same process keeps the first. Pid 1 and MinMacs itself are never held.
 - `quiet release <pid>` ends every quiet hold of that pid. It may run with no app, since the holds live in `quiet/holds.json` in the support folder, which every MinMacs process reads.
-- The hold also ends when the process exits, seen by kqueue. A hold whose process ends while no MinMacs runs is ended at the app's next start, and one whose process still runs is held awake again then.
-- Every hold and its end is in `minmacs log`: "Quiet for screen recording, pid 4123, 12:03 to 12:41.", and while it lasts "Quiet for screen recording, pid 4123, since 12:03. It lasts while that process runs."
+- The hold also ends when the process exits, seen by kqueue. A hold given `--for` ends when its time passes: the app that keeps it lets go then, and any MinMacs process that reads the holds after that time ends it too, with how `expired`. A hold whose process ends while no MinMacs runs is ended at the app's next start, and one whose process still runs is held awake again then.
+- Every hold and its end is in `minmacs log`: "Quiet for screen recording, pid 4123, 12:03 to 12:41.", for one whose time ran out "Quiet for screen recording, pid 4123, 12:03 to 12:48. Its time ran out.", and while it lasts "Quiet for screen recording, pid 4123, since 12:03. It lasts while that process runs."
 
-`quiet --json` prints `{active, holders, kept}`. Each holder is `{pid, reason, since, by, rid, awake}`: `since` in seconds since 1970, `by` who asked, `rid` its undo record, and `awake` whether the MinMacs process that took it still runs and holds the Mac and display awake. `kept` is what this process holds assertions for, in the app, or null. `device --json` gives the same holders as `quiet`.
+`quiet --json` prints `{active, holders, kept}`. Each holder is `{pid, reason, since, until, by, rid, awake}`: `since` in seconds since 1970, `until` when a hold given `--for` ends, in seconds since 1970, or null, `by` who asked, `rid` its undo record, and `awake` whether the MinMacs process that took it still runs and holds the Mac and display awake. `kept` is what this process holds assertions for, in the app, or null. `device --json` gives the same holders as `quiet`.
 
 #### `unattended`
 
