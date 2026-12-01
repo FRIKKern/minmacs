@@ -187,10 +187,10 @@ Flags: `--window`, `--json`.
 
 #### `device`
 
-What this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost.
+What this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost; ready exits 0 when it can take a screen or work task now and 1 with the reasons when it cannot.
 
 ```
-device [--json]
+device [--json] | device ready screen|work [--json]
 ```
 
 Flags: `--json`.
@@ -261,6 +261,8 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
   "provision": {"unattended": true, "lidRuleInstalled": true, "notificationsAuthorized": true, "loginItem": "enabled", "loginItemApproved": true, "needsPerson": []}
 }
 ```
+
+`device ready screen|work [--json]` answers whether this Mac can take that task now, from the same report, so a caller need not rebuild the judgement from these fields. It exits 0 when it can and 1 when it cannot, and 2 for any other task. `screen` needs `display.canCaptureScreen`, and `work` needs the charger or a battery over 30 %, thermal `nominal` or `fair`, memory pressure `normal` and 10 GB free on disk. Both need no quiet hold by another task. The plain form says Ready or Not ready with each reason on a line of its own, and `--json` prints `{task, ready, reasons}`. Each reason is a sentence for a person, never a field name, and `reasons` is empty when `ready` is true.
 
 #### `quiet`
 

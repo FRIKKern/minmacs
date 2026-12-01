@@ -32,6 +32,13 @@ NSString *MMProgramName(const char *argv0);
 /// parenthesised part a lowercase word after a comma, so the line holds no parentheses.
 NSString *MMChipWords(NSString *chip);
 
+/// What `device --json` prints: this Mac's identity, power, lid and display, load, agents, quiet holds and setup.
+NSDictionary *MMDeviceReport(BOOL inApp);
+
+/// `device ready screen|work`, MMDeviceReady.m: exits 0 when this Mac can take the task now, 1 with each reason when
+/// it cannot, and 2 for any other task.
+int MMDeviceReady(MMArgs *a);
+
 /// The legacy names of the five standalone apps, mapped to the expert id each became.
 NSDictionary<NSString *, NSString *> *MMLegacyNames(void);
 

@@ -27,6 +27,21 @@ check "device: a chip with parentheses is said in plain words" "Apple M1, virtua
 check "device: a plain chip stays as it is" "Apple M4 Pro" "$(MINMACS_HOME="$dv/cli" "$DQ" chip 'Apple M4 Pro')"
 MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device extra >/dev/null 2>&1
 check "device: an extra word is a usage error" 2 "$?"
+dv_ready() { # task: runs device ready <task> --json cold, and prints its exit status, ready and whether every reason is a sentence
+  MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready "$1" --json >"$dv/ready-$1.json" 2>"$dv/ready-$1.err"
+  dv_rc=$?
+  python3 -I - "$dv_rc" "$dv/ready-$1.json" <<'EOF2'
+import json, re, sys
+rc, j = int(sys.argv[1]), json.load(open(sys.argv[2]))
+keys = re.compile(r"canCaptureScreen|batteryPercent|onAC|memoryPressure|diskFreeBytes|[a-z]+\.[a-z]+")
+sentences = all(isinstance(r, str) and re.match(r"^[A-Z].*\.$", r) and not keys.search(r) for r in j["reasons"])
+fits = (rc == 0) == (j["ready"] is True) and rc in (0, 1) and (j["ready"] is True) == (len(j["reasons"]) == 0)
+print("ok" if fits and sentences and j["task"] in ("screen", "work") else "bad rc=%d %s" % (rc, json.dumps(j)))
+EOF2
+}
+check "device: ready exits 0 exactly when it says ready" "ok ok" "$(dv_ready work) $(dv_ready screen)"
+MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready laundry >/dev/null 2>&1
+check "device: ready for an unknown task is a usage error" 2 "$?"
 dv_setup="$(grep -m1 '^Setup:' "$dv/real.txt")"
 check "device: the Setup line names what is needed in words, no JSON key" yes \
   "$(case "$dv_setup" in (*lidRule*|*loginItem*) echo no ;; ('Setup:   a person is still needed once for '?*|'Setup:   nothing waits for a person') echo yes ;; (*) echo no ;; esac)"
