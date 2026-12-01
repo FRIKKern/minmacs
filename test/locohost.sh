@@ -129,6 +129,9 @@ r=$("$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "with a 30 min threshold nothing is idle yet" 0 "$r"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "quiet plus an idle verdict makes a candidate" 1 "$r"
+# Other dev servers on the Mac may be quiet too, so the line must agree with whatever count it shows.
+r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" waste | grep -cE '^(1 server quiet over [0-9]+m holds|[0-9]+ servers quiet over [0-9]+m hold) ')
+                                                                     check "waste's total says '1 server ... holds', 'servers ... hold'" 1 "$r"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port="$P" | json "[$P in c['ports'] for c in j['candidates']]")
                                                                      check "idle --port=$P scopes to the fixture alone" "[True]" "$r"
 LH_RULES=$("$LH" rules)

@@ -573,8 +573,8 @@ static int Waste(MMLHArgs *a) {
                     @[MMDuration(h.idleCPUSeconds), @9, @YES], @[MMBytes(h.memory), @10, @YES],
                     @[@"", @1], @[h.duplicates.count ? [NSString stringWithFormat:@"duplicate of :%@", [[h.duplicates valueForKey:@"stringValue"] componentsJoinedByString:@", :"]] : @"", @0]]));
     }
-    Outf("\n%s quiet over %ldm hold %s and burned %s CPU since they were last used\n", MMPlural(idle, @"server").UTF8String,
-           (long)(MMLHIdleSeconds() / 60), MMBytes(mem).UTF8String, MMDuration(cpu).UTF8String);
+    Outf("\n%s quiet over %ldm %s %s and burned %s CPU since they were last used\n", MMPlural(idle, @"server").UTF8String,
+           (long)(MMLHIdleSeconds() / 60), idle == 1 ? "holds" : "hold", MMBytes(mem).UTF8String, MMDuration(cpu).UTF8String);
     return 0;
 }
 
