@@ -238,6 +238,11 @@ MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model
 check "a missing CLI fails, and nothing else is tried" True "$(rv_get "j['error'].startswith('could not start no-such-claude')")"
 "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json"
 check "a failed review is not carried over" 5 "$(rv_get "j['decided'].get('model')")"
+rv_fx miss "$rv_app" >/dev/null
+"$RV" review "$rv_dir/miss.json" --model haiku >"$rv_dir/out.json"
+rv_fx miss "$rv_app" --move "#api" >/dev/null; rv_fresh
+RV_TEST_MISS="#api" "$RV" review "$rv_dir/miss.json" --model haiku >"$rv_dir/out.json"
+check "a missed single finding reads 0 of 1 finding" "the answer covered 0 of 1 finding" "$(rv_get "j['error']")"
 
 # Investigate has its own section, test/investigate.sh.
 
