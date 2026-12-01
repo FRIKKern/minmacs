@@ -125,6 +125,9 @@ r=$("$LH" list --json | json "sorted(k for k in [h for h in j['hosts'] if $P in 
                                                                      check "list --json has the waste counters" "['energyRank', 'idleCPUSeconds']" "$r"
 r=$("$LH" waste --json | json "[h['port'] for h in j['hosts']].count($P)")
                                                                      check "waste lists the fixture" 1 "$r"
+# Other servers on this Mac may be quiet too, so the check holds the verb to the count: one server holds, more hold.
+r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" waste | grep -cE '^(1 server quiet over [0-9]+m holds .* since it was |([02-9]|[1-9][0-9]+) servers quiet over [0-9]+m hold .* since they were )')
+                                                                     check "waste's total line agrees with its count, '1 server quiet over' then 'holds'" 1 "$r"
 r=$("$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "with a 30 min threshold nothing is idle yet" 0 "$r"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
