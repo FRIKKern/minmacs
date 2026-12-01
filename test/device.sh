@@ -87,4 +87,32 @@ check "device: no display at all: none" "none False True" "$(dv_get nodisplay "'
 
 dv_case manual '{"power": {}, "displays": [], "prefs": {"insomnia.awake": true, "insomnia.agents": false}}'
 check "device: Keep Mac Awake and the agents switch are read from the prefs" "True False" "$(dv_get manual "'%s %s' % (j['awake']['manual'], j['awake']['agentsMode'])")"
+
+echo "-- device ready: an exit code, and each reason in words"
+dv_ready() { # a {task, ready, reasons} file and its exit status: ok when 0 means ready, 1 not, and each reason is a sentence with no JSON key
+  python3 -I -c '
+import json, re, sys
+j = json.load(open(sys.argv[1])); st = int(sys.argv[2])
+bad = [r for r in j["reasons"] if not re.match(r"^[A-Z][^{}\[\]:_]*\.$", r) or re.search(r"\b[a-z]+[A-Z]", r)]
+fine = st in (0, 1) and (st == 0) == j["ready"] and j["ready"] == (not j["reasons"]) and not bad
+print("ok" if fine else "status %d, ready %s, bad %s" % (st, j["ready"], bad))' "$1" "$2"
+}
+dv_ready_all=""
+for dv_task in work screen; do
+  MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready "$dv_task" --json >"$dv/ready-$dv_task.json" 2>"$dv/ready-$dv_task.err"
+  dv_st=$?
+  dv_ready_all="$dv_ready_all$(dv_ready "$dv/ready-$dv_task.json" "$dv_st") "
+done
+MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready lunch >/dev/null 2>&1
+check "device: ready exits 0 exactly when it says ready" "ok ok 2" "$dv_ready_all$?"
+printf '%s\n' '{"power": {"onAC": false, "batteryPercent": 12, "thermal": 2, "memoryPressure": 4, "diskFree": 1000, "diskTotal": 2000}, "displays": []}' >"$dv/tired.facts"
+mkdir -p "$dv/home-tired"
+MINMACS_HOME="$dv/home-tired" "$DQ" device "$dv/tired.facts" ready work >"$dv/tired-work.json" 2>"$dv/tired-work.err"
+dv_st=$?
+check "device: ready work names the battery, the heat, memory and disk" "1 4 ok" \
+  "$dv_st $(json "len(j['reasons'])" <"$dv/tired-work.json") $(dv_ready "$dv/tired-work.json" "$dv_st")"
+MINMACS_HOME="$dv/home-tired" "$DQ" device "$dv/tired.facts" ready screen >"$dv/tired-screen.json" 2>"$dv/tired-screen.err"
+dv_st=$?
+check "device: ready screen with no display awake is not ready" "1 1 ok" \
+  "$dv_st $(json "len(j['reasons'])" <"$dv/tired-screen.json") $(dv_ready "$dv/tired-screen.json" "$dv_st")"
 # ===== end of device =====

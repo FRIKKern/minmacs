@@ -64,3 +64,5 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
   "provision": {"unattended": true, "lidRuleInstalled": true, "notificationsAuthorized": true, "loginItem": "enabled", "loginItemApproved": true, "needsPerson": []}
 }
 ```
+
+`device ready screen|work` answers for one task with its exit code: 0 when this Mac can take it now, 1 when it cannot, with each reason as a sentence, and 2 for another task. It reads the same report. `screen` needs `display.canCaptureScreen` and no quiet hold. `work` needs the charger or a battery over 30%, `power.thermal` `nominal` or `fair`, `load.memoryPressure` `normal`, 10 GB free on disk and no quiet hold. `ready --json` prints `{task, ready, reasons}`, with `reasons` empty when it is ready.

@@ -9,7 +9,7 @@
 //                                        says go, the mode set to eager, then MMPlan and, unless --dry, MMRunAction as
 //                                        <who> (eager by default). Prints {found, act, why, ran, error} as JSON
 //   tool _walk                           the size worker's child, which the clutter scan starts
-//   tool device <facts.json>             `device --json` with the power facts and displays the file names: its "power"
+//   tool device <facts.json> [words]     `device [words] --json` with the power facts and displays the file names: its "power"
 //                                        holds MMPower keys, its "displays" MMDisplay keys, its "prefs" prefs to set
 //   tool chip <name>                     the chip as device's first line says it, MMChipWords
 // The facts a cold snapshot reads come from this tool: a sample taken now, no sessions, no worktrees, and the clutter
@@ -119,7 +119,7 @@ static int Auto(NSString *expert, NSString *what, NSString *by, BOOL dry) {
     return 0;
 }
 
-static int Device(NSString *path) {
+static int Device(NSString *path, NSArray<NSString *> *words) {
     NSDictionary *facts = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] ?: [NSData data] options:0 error:nil];
     if (![facts isKindOfClass:NSDictionary.class]) { fprintf(stderr, "tool: %s holds no JSON object\n", path.UTF8String); return 2; }
     gPower = facts[@"power"];
@@ -127,7 +127,7 @@ static int Device(NSString *path) {
     if (facts[@"displays"]) MMUseDisplays(facts[@"displays"]);
     NSDictionary *prefs = facts[@"prefs"];
     for (NSString *k in prefs) MMSetPref(k, prefs[k]);
-    return Cli(@[@"device", @"--json"]);
+    return Cli([[@[@"device"] arrayByAddingObjectsFromArray:words] arrayByAddingObject:@"--json"]);
 }
 
 int main(int argc, const char *argv[]) {
@@ -154,7 +154,7 @@ int main(int argc, const char *argv[]) {
                     NSUInteger i = [args indexOfObject:@"--by"];
                     status = Auto(args[1], args[2], i != NSNotFound && i + 1 < args.count ? args[i + 1] : @"eager", [args containsObject:@"--dry"]);
                 }
-                else if ([cmd isEqualToString:@"device"] && args.count == 2) status = Device(args[1]);
+                else if ([cmd isEqualToString:@"device"] && args.count >= 2) status = Device(args[1], [args subarrayWithRange:NSMakeRange(2, args.count - 2)]);
                 else if ([cmd isEqualToString:@"chip"] && args.count == 2) { printf("%s\n", MMChipWords(args[1]).UTF8String); status = 0; }
                 else fprintf(stderr, "tool: unknown command %s\n", cmd.UTF8String);
             }
