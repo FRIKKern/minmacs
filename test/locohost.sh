@@ -191,6 +191,13 @@ r=$(RV_TEST_GO=":$P" "$LH" review --mode eager --port "$P" --json | json "'Fixtu
 # The reason itself is the value, so a failure shows which rule spoke first.
 r=$(lh_why eager | cut -c1-28);                                       check "eager keeps a server whose agent session is active" "its agent session was active" "$r"
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/no-sessions"   # from here on no session, so the mode decides
+# A dry run with --review sends nothing. A fresh instance before each, so a model call would send it past the cache.
+for v in auto close-idle; do
+  lh_fresh
+  RV_TEST_SENT="$lh/dry-sent-$v.json" "$LH" "$v" --model haiku --port "$P" --dry-run --review >/dev/null 2>&1
+                                                                     check "$v --dry-run --review exits 0" 0 "$?"
+  check "$v --dry-run --review sends nothing to a model" 0 "$(find "$lh" -maxdepth 1 -name "dry-sent-$v.json*" | wc -l | tr -d ' ')"
+done
 RV_TEST_GO=":$P" "$LH" review --mode proactive --port "$P" >/dev/null 2>&1
 r=$(lh_plan idle);                                                   check "idle mode stops nothing" False "$r"
 r=$(lh_plan proactive);                                              check "proactive waits for a long quiet" False "$r"
