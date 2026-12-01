@@ -175,6 +175,10 @@ if [ "$rm_r" = 0 ]; then
   check "removal: an id that names nothing fails" 1 "$rm_x"
   rm_cli removal --waiting --to "$rm_home/x" >/dev/null; rm_x=$?
   check "removal: --to without --put-back is a usage error" 2 "$rm_x"
+  rm_cli removal --waiting --put-back "$rm_i2" --to --dry-run >/dev/null 2>&1; rm_x=$?
+  rm_cli removal --waiting --put-back "$rm_i2" --dry-run --to >/dev/null 2>&1; rm_y=$?
+  rm_cli removal --waiting --put-back "$rm_i2" --to= --dry-run >/dev/null 2>&1; rm_z=$?
+  check "removal: --to with no path, followed by a flag, last or empty, is a usage error, not a put-back at the old path" "2 2 2" "$rm_x $rm_y $rm_z"
 
   echo "-- a Wrap Up whose state cannot be read, closed by the person, issue #70"
   check "removal: --waiting --json names a Wrap Up whose state cannot be read, with what of it waits and no problem" "$rm_unread 0 None" \

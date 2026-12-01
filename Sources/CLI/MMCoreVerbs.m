@@ -680,9 +680,10 @@ static NSString *OneLine(NSString *s) {
 }
 
 static int RemovalWaiting(MMArgs *a) {
+    // An empty --to= names no path; taken as none, it would put the item back at its old path.
     NSString *del = [a option:@"--delete"], *back = [a option:@"--put-back"], *to = [a option:@"--to"], *close = [a option:@"--close"];
     if ([a word:0] || (del != nil) + (back != nil) + (close != nil) > 1 || (to && !back) || [a has:@"--delete"] != (del != nil) || [a has:@"--put-back"] != (back != nil) ||
-        [a has:@"--close"] != (close != nil)) return [a usageError];
+        [a has:@"--close"] != (close != nil) || (to && !to.length)) return [a usageError];
     // A flag is never taken for an id or a path: "--delete --dry-run" deletes nothing and says so.
     for (NSString *v in @[del ?: @"", back ?: @"", to ?: @"", close ?: @""]) if ([v hasPrefix:@"-"]) return [a usageError];
     if (close) {
