@@ -988,6 +988,7 @@ static BOOL Inside(NSString *cwd, NSString *folder) {
 @property (readwrite, copy) NSString *agent, *event, *sessionID, *cwd;
 @property (readwrite) pid_t ppid;
 @property (readwrite) NSDate *at;
+@property (readwrite) NSUInteger backgroundTasks, sessionCrons;
 @end
 @implementation MMAgentEvent
 @end
@@ -1100,7 +1101,8 @@ static BOOL CmuxModeOK(void) {
     }
 }
 
-/// Splits the stream into lines and keeps only the event name, session id, cwd, parent pid and time.
+/// Splits the stream into lines and keeps only the event name, session id, cwd, parent pid, time and the counts of
+/// background tasks and session crons.
 - (void)take:(NSData *)d {
     [_buffer appendData:d];
     NSData *nl = [NSData dataWithBytes:"\n" length:1];
@@ -1133,6 +1135,12 @@ static BOOL CmuxModeOK(void) {
     id pp = p[@"_ppid"];
     e.ppid = [pp respondsToSelector:@selector(intValue)] ? [pp intValue] : 0;
     e.at = ISODate(Str(j[@"occurred_at"])) ?: NSDate.date;
+    // Only how many: what the tasks and crons are is not kept.
+    for (NSString *k in @[@"background_tasks", @"session_crons"]) {
+        id v = p[k];
+        NSUInteger n = [v isKindOfClass:NSArray.class] || [v isKindOfClass:NSDictionary.class] ? [v count] : 0;
+        if ([k isEqualToString:@"background_tasks"]) e.backgroundTasks = n; else e.sessionCrons = n;
+    }
     return e;
 }
 

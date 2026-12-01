@@ -30,7 +30,7 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 | P16 | `Know/MMSizer.h` | `MMSize` and `MMSizer`, three tiers. PLAN.md lists the Sizer under Know |
 | P16 | `Know/MMTreeDisk.h` | `MMTreeDisk`: one walk per checkout for its size, freed bytes, caches and newest change, from WorkForest's WalkDisk |
 | P17, P18 | `Know/MMRegistry.h` | `MMAgentRow`, `MMAgent`, `MMRegistry` and the ranked working signal |
-| P19 to P22, P64 | `Know/MMSessions.h` | `MMSession`, `MMSessions`, `MMAgentEvents`, `MMHookIngest` |
+| P19 to P22, P64 | `Know/MMSessions.h` | `MMSession`, `MMSessions`, `MMAgentEvents`, `MMHookIngest`. An event keeps how many `background_tasks` and `session_crons` its payload listed, so a Stop with either still reads working, research E8 |
 | none | `Know/MMWhere.h` | `MMPlace`, `MMWhereIs`, `MMGoTo`, from LocoHost's Where |
 | none | `Know/MMAppInsides.h` | `MMAppInsides`, `MMInsidesNode` and the reader seam of an app that knows its insides; `MMCmuxInsides` reads cmux |
 | New | `Know/MMPulls.h` | `MMPull`, `MMPulls`: a worktree's pull request from the person's own `gh`, asked only while the window shows its story, kept five minutes per repo and branch |

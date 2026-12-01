@@ -78,11 +78,14 @@ extern NSNotificationName const MMSessionsDidChangeNotification;
 /// event was dropped. Issue #52: Core then leaves the change to the next pass's build, at most 30 seconds apart.
 extern NSString *const MMSessionsTranscriptsOnlyKey;
 
-/// P22. One agent event, kept small: the event name, session id, cwd, parent pid and time. Nothing else is kept.
+/// P22. One agent event, kept small: the event name, session id, cwd, parent pid, time, and how many background
+/// tasks and session crons the payload listed. Nothing else is kept.
 @interface MMAgentEvent : NSObject
 @property (readonly, copy) NSString *agent, *event, *sessionID, *cwd;   // event: "Stop", "UserPromptSubmit", ...
 @property (readonly) pid_t ppid;
 @property (readonly) NSDate *at;
+/// Research E8: a Claude Code Stop that leaves background tasks or session crons running is a paused session.
+@property (readonly) NSUInteger backgroundTasks, sessionCrons;
 @end
 
 /// P22. The one reader of agent events: `cmux events --category agent --cursor-file ... --reconnect`,

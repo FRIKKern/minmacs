@@ -150,6 +150,15 @@ static NSInteger TranscriptAge(NSDictionary *row, NSString *sid) {
     return newest ? (NSInteger)(time(NULL) - newest) : -1;
 }
 
+/// Research E8: a Stop that leaves background tasks or session crons running is a paused session, so it still works.
+/// StopFailure stays idle. Nil for any other event.
+static NSString *StopStillWorking(MMAgentEvent *e) {
+    if (![e.event isEqualToString:@"Stop"]) return nil;
+    if (e.backgroundTasks) return @"background tasks";
+    if (e.sessionCrons) return @"session crons";
+    return nil;
+}
+
 /// The state a hook event name stands for. The row's waiting_signals of kind hook add their event names.
 static MMAgentState EventState(NSString *event, NSDictionary *row) {
     NSMutableSet *waiting = [NSMutableSet setWithArray:@[@"Notification", @"PermissionRequest"]];
@@ -504,11 +513,12 @@ static NSString *StateWord(MMAgentState s) {
     @synchronized (_lastEvent) { e = _lastEvent[@(c.pid)]; }
     // An event from before this process started belongs to an earlier process with the same pid.
     if (e && (!p.startSec || e.at.timeIntervalSince1970 + 1 >= p.startSec)) {
-        MMAgentState st = EventState(e.event, c.row.json);
+        NSString *still = StopStillWorking(e);
+        MMAgentState st = still ? MMAgentWorking : EventState(e.event, c.row.json);
         if (st != MMAgentUnknown) {
             a.sessionID = a.sessionID ?: e.sessionID;
             a.state = st; a.signal = MMAgentSignalEvent;
-            a.why = [NSString stringWithFormat:@"event %@: %@", e.event, StateWord(st)];
+            a.why = [NSString stringWithFormat:@"event %@: %@", e.event, still ?: StateWord(st)];
             return a;
         }
     }

@@ -241,10 +241,10 @@ cp test/know/fake-cmux.sh "$K/cmux"; chmod +x "$K/cmux"
 export MINMACS_CMUX="$K/cmux"
 start "$FAKE"; FA=$LAST; sleep 1
 SEQ=0
-frame() { # name occurred_at
+frame() { # name occurred_at [extra payload fields]
   SEQ=$((SEQ+1))
-  printf '{"seq":%s,"name":"agent.hook.%s","category":"agent","source":"claude","occurred_at":"%s","payload":{"session_id":"cmux-sess","cwd":"%s","_ppid":%s,"tool_input":"SECRET","tool_name":"Bash"}}\n' \
-    "$SEQ" "$1" "$2" "$K/proj" "$FA" >>"$K/cmux.frames"
+  printf '{"seq":%s,"name":"agent.hook.%s","category":"agent","source":"claude","occurred_at":"%s","payload":{%s"session_id":"cmux-sess","cwd":"%s","_ppid":%s,"tool_input":"SECRET","tool_name":"Bash"}}\n' \
+    "$SEQ" "$1" "$2" "${3:+$3,}" "$K/proj" "$FA" >>"$K/cmux.frames"
 }
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 : >"$K/cmux.frames"; frame UserPromptSubmit "$NOW"; frame PreToolUse "$NOW"
@@ -262,6 +262,14 @@ frame Notification "$NOW"
 check "a Notification event is waiting" waiting "$(ev state)"
 frame Stop "$NOW"
 check "a Stop event is idle, over the tree CPU signal" "idle:event" "$(ev state):$(ev signal)"
+frame Stop "$NOW" '"background_tasks":[{"id":"bg-1","command":"SECRET"}]'
+check "a Stop with a background task still works, research E8" "working:event:event Stop: background tasks" "$(ev state):$(ev signal):$(ev why)"
+frame Stop "$NOW" '"session_crons":[{"id":"cron-1"}]'
+check "  and so does a Stop with a session cron" "working:event Stop: session crons" "$(ev state):$(ev why)"
+frame StopFailure "$NOW" '"background_tasks":[{"id":"bg-1"}]'
+check "  but a StopFailure is idle" idle "$(ev state)"
+frame Stop "$NOW"
+check "  and a plain Stop after it is idle again" idle "$(ev state)"
 : >"$K/cmux.frames"; frame PreToolUse 2015-01-01T00:00:00Z
 check "an event from before the process started is ignored" tree_cpu "$(ev signal)"
 stop "$FA"
