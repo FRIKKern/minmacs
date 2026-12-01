@@ -41,7 +41,7 @@ extern const NSTimeInterval MMWindowLogDays;
 /// One entry as `minmacs log --json` prints it.
 NSDictionary *MMWindowLogEntryJSON(MMWindowLogEntry *e);
 
-/// `minmacs log [--limit <n>] [--json]`. The shell adds it with MMAddVerb.
+/// `minmacs log [--limit <n>] [--since <span>] [--kind <kind>] [--json]`. The shell adds it with MMAddVerb.
 MMVerbSpec *MMLogVerbSpec(void);
 
 NS_ASSUME_NONNULL_END
