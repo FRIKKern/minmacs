@@ -64,4 +64,31 @@ echo "-- the sources"
 check "unsized: the words for a size not measured are the menu window's own" "0" \
   "$(grep -cE '@"[^"]*(measuring|so far|or more)' Sources/CLI/MMCoreVerbs.m Sources/CLI/MMGainsCLI.m Sources/Core/Act/MMWrapUp.m Sources/Core/Act/MMGainsAct.m Sources/Core/Store/MMGains.m Sources/Shell/MMFixRunner.m | awk -F: '{s+=$2} END {print s+0}')"
 
+echo "-- the menu's Wrap Up tail and the removal record, issue #100"
+un_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -DMM_VERSION=\"2.0.0\" -Wall -Werror"
+# shellcheck disable=SC2046
+$un_cc $(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort) test/unsized/tail.m \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  -o "$un_dir/tail-$$" >"$un_dir/clang.log" 2>&1
+check "unsized: the tail tool builds with no warnings" 0 "$?"
+un_at() { # home tool words...
+  un_home="$1"; shift; mkdir -p "$un_home"
+  MINMACS_HOME="$un_home" MINMACS_ROOTS="$un_code" MINMACS_CLUTTER_ROOT="$un_dir/root" MINMACS_COLD=1 GIT_CONFIG_NOSYSTEM=1 \
+    CLAUDE_CONFIG_DIR="$un_dir/claude" CODEX_HOME="$un_dir/codex" "$@" 2>/dev/null
+}
+check "unsized: the menu's Wrap Up tail of a worktree with no walk reads not measured yet, never 0" "not measured yet" \
+  "$(un_at "$un_dir/home-tail" "$un_dir/tail-$$" "$un_tree")"
+# The one run here that removes: the fixture worktree alone, named by its path, in a home that holds it.
+un_at "$un_dir" "$BIN" work wrap-up "$un_tree" --json >"$un_dir/wrapup.json"
+check "unsized: a removal of an unmeasured worktree reports no 0: its record holds null diskBytes and freedBytes" "done None None" \
+  "$(python3 - "$un_dir/minmacs.sqlite" <<'PY2'
+import json, sqlite3, sys
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+bodies = [json.loads(b) for (b,) in db.execute("SELECT body FROM rows WHERE tbl = 'undo' ORDER BY row")]
+rm = [b for b in bodies if b.get("kind") == "remove" and "removed" in b.get("payload", {})]
+r = rm[-1] if rm else {"state": "none", "payload": {"removed": {}}}
+print(r["state"], r["payload"]["removed"].get("diskBytes", "absent"), r["payload"]["removed"].get("freedBytes", "absent"))
+PY2
+)"
+
 # ===== end of unsized =====
