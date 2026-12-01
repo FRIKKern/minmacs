@@ -52,6 +52,9 @@ gn_text=$("$BIN" gains 2>/dev/null)
 check "gains: the text says memory and disk are never added" 1 "$(printf '%s\n' "$gn_text" | grep -c 'never added together')"
 check "gains: the text has today's line" 1 "$(printf '%s\n' "$gn_text" | grep -c '^Today .* 5 actions')"
 check "gains: the text lists by who did it" 1 "$(printf '%s\n' "$gn_text" | grep -c '^By who did it')"
+gn_top=$("$BIN" gains --days 7 2>/dev/null)
+gn_mem1=$(printf '%s\n' "$gn_top" | awk '/^Most memory back$/ { getline; print; exit }')
+gn_disk=$(printf '%s\n' "$gn_top" | awk '/^Most disk back$/ { on = 1; next } on && /^  / { n++ } on && !/^  / { on = 0 } END { print n + 0 }')
 
 # A server under an app, both ended by fixes: its memory came back once. In a home of its own, so the counts above hold.
 if [ -x "$gn_dir/gainstest-$$" ]; then
@@ -88,6 +91,9 @@ if [ -x "$gn_dir/gainstest-$$" ]; then
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance --json 2>/dev/null | json "'%s %s' % (j['lookBack']['today'].get('diskBackPartial'), j['lookBack']['week'].get('diskBackPartial'))")"
   check "gains: and its text says or more on the Back line" 1 \
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance 2>/dev/null | grep -cE '^Back .*this week memory .*, disk [0-9.,]+ [KMG]B or more; today memory .*, disk [0-9.,]+ [KMG]B or more$')"
+  gn_top=$(MINMACS_HOME="$gn_un" "$BIN" gains --days 7 2>/dev/null)
+  check "gains: the text names the biggest actions" "1 2 1 0" \
+    "$(printf '%s\n' "$gn_mem1" | grep -cE '^  fixture server [0-9]+, server, [0-9.,]+ MB, ') $gn_disk $(printf '%s\n' "$gn_top" | grep -c '^Most disk back$') $(printf '%s\n' "$gn_top" | grep -c '^  tree-left,')"
   # Issue #100: the by-day Disk column is as wide as its widest cell, so today's "or more" keeps Actions in line.
   # Prints the day rows, the partial ones and the rows whose last field does not start under the Actions header.
   check "gains: --days 7 lines up Actions on every day row, a partial day too" "7 1 0" \
