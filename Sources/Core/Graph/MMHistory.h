@@ -99,6 +99,11 @@ typedef struct { NSTimeInterval at; MMAgentState state; } MMHistoryStateChange;
 - (NSDictionary *)json;
 @end
 
+/// The tree rings that cost the most this hour, in MMHistoryBusy.m: {"cpu": [...], "memory": [...]}, at most limit
+/// each. cpu ranks by the mean CPU of the filled minutes, memory by the peak footprint. Each entry is {kind, label,
+/// key, minutes, cpuPercent, footprintMB}. A ring with fewer than 2 filled minutes is never ranked.
+NSDictionary *MMHistoryBusiest(MMHistoryView *view, NSUInteger limit);
+
 /// One hour that ended: its start, seconds since 1970, and the means of its filled minutes, in bytes. -1 for a side
 /// with no minute filled in that hour.
 typedef void (^MMHistoryHourDone)(NSTimeInterval hourStart, double memoryUsed, double diskFree);

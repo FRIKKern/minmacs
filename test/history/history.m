@@ -179,6 +179,23 @@ static void Rings(void) {
     v = [h viewAt:At(60) + 6];
     Check(@"a full store makes room by dropping the oldest gone ring", @"yes no",
           [NSString stringWithFormat:@"%@ %@", [v treeFor:(MMProcKey){ 30000, 1 }] ? @"yes" : @"no", [v treeFor:(MMProcKey){ 10000, 1 }] ? @"yes" : @"no"]);
+
+    // The busiest: over 10 minutes a busy agent, a quiet agent and a large server, and one huge tree seen in one minute.
+    h = [MMHistory new];
+    for (int m = 0; m < 10; m++)
+        [h noteTrees:@[Tree(MMHistoryAgent, 800, 80, 60 + m % 2 * 20, 200, MMAgentWorking), Tree(MMHistoryAgent, 801, 81, 2, 100, MMAgentIdle),
+                       Tree(MMHistoryServer, 900, 90, 5, m == 4 ? 3000 : 1000, 0)] at:At(m) + 5];
+    [h noteTrees:@[Tree(MMHistoryServer, 901, 91, 400, 9000, 0)] at:At(10) + 5];
+    NSDictionary *busy = MMHistoryBusiest([h viewAt:At(10) + 10], 3);
+    NSString *(^keys)(NSArray *, NSString *) = ^NSString *(NSArray *list, NSString *field) {
+        NSMutableArray *out = [NSMutableArray new];
+        for (NSDictionary *e in list) [out addObject:[NSString stringWithFormat:@"%@=%@", e[@"key"], e[field]]];
+        return [out componentsJoinedByString:@" "];
+    };
+    Check(@"history: the busiest rings are ranked by mean CPU and peak memory", @"800:80=70 900:90=5 801:81=2 | 900:90=3000 800:80=200 801:81=100",
+          [NSString stringWithFormat:@"%@ | %@", keys(busy[@"cpu"], @"cpuPercent"), keys(busy[@"memory"], @"footprintMB")]);
+    Check(@"  and the limit keeps the top ones", @"1 1", [NSString stringWithFormat:@"%lu %lu",
+          (unsigned long)[MMHistoryBusiest([h viewAt:At(10) + 10], 1)[@"cpu"] count], (unsigned long)[MMHistoryBusiest([h viewAt:At(10) + 10], 1)[@"memory"] count]]);
 }
 
 #pragma mark - The graph fills it

@@ -22,6 +22,16 @@ static NSUInteger Filled(MMHistoryRing *r) {
     return n;
 }
 
+/// "Busiest this hour: claude-code, 34 % CPU on average; :3000 web, 1.2 GB at most.", or nil when no ring is ranked.
+static NSString *Busiest(NSDictionary *b) {
+    NSMutableArray *parts = [NSMutableArray new];
+    for (NSDictionary *e in b[@"cpu"])
+        [parts addObject:[NSString stringWithFormat:@"%@, %.0f %% CPU on average", e[@"label"], [e[@"cpuPercent"] doubleValue]]];
+    for (NSDictionary *e in b[@"memory"])
+        [parts addObject:[NSString stringWithFormat:@"%@, %@ at most", e[@"label"], MMBytes([e[@"footprintMB"] unsignedLongLongValue] << 20)]];
+    return parts.count ? [NSString stringWithFormat:@"Busiest this hour: %@.", [parts componentsJoinedByString:@"; "]] : nil;
+}
+
 /// The hours that hold a value, and how long ago the first of them began, as a line says it.
 static NSString *Held(NSArray *values, NSString *name, BOOL disk) {
     NSInteger first = -1, n = 0, last = -1;
@@ -64,6 +74,7 @@ int MMHistoryVerb(MMArgs *a) {
     if (a.json) {
         NSMutableDictionary *j = [v.json mutableCopy];
         j[@"app"] = @(a.inApp);
+        j[@"busiest"] = MMHistoryBusiest(v, 3);
         [a printJSON:j];
         return 0;
     }
@@ -80,5 +91,7 @@ int MMHistoryVerb(MMArgs *a) {
     if (disk) [a print:@"Disk: %@ free.", disk];
     [a print:@"%@ and %@, %lu of them gone. %@ started.", MMPlural((NSInteger)agents, @"agent"),
              MMPlural((NSInteger)servers, @"server"), (unsigned long)gone, MMPlural((NSInteger)v.subagentStarts.count, @"subagent")];
+    NSString *busy = Busiest(MMHistoryBusiest(v, 3));
+    if (busy) [a print:@"%@", busy];
     return 0;
 }
