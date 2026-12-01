@@ -79,3 +79,13 @@ void MMOnMain(dispatch_block_t block);
 
 /// A JSON-safe copy: dates become seconds since 1970, and values JSON cannot hold become strings.
 id MMJSONSafe(id value);
+
+/// The plain name status, review, tidy and restore --list print for an expert, so text names what it looks after, not an old app.
+/// JSON keeps the expert's own name. From MMCoreVerbs.m, as are the three below.
+NSString *MMPlainName(NSString *expertID, NSString *name);
+/// s padded with spaces to n characters, or with one space when it is that long already.
+NSString *MMPad(NSString *s, NSUInteger n);
+/// The experts a verb's first word names, or every expert when it names none. nil when the word names no expert.
+NSArray<id<MMExpert>> *MMExpertsFrom(NSString *word);
+/// The ids a word may name, for the error a word that names none gets.
+NSString *MMExpertIDs(void);

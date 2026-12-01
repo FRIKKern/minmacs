@@ -64,6 +64,11 @@ check "uncached is input, cache writes and output" 360 "$(rv_get "j['calls'][0][
 check "cache writes are split by TTL" "100 200 1000 30" "$(rv_get "' '.join(str(j['calls'][0][k]) for k in ('cache_write_5m', 'cache_write_1h', 'cache_read', 'thinking'))")"
 check "the list cost is the CLI's" 0.0001 "$(rv_get "j['calls'][0]['list_cost_usd']")"
 check "the budget counts the call" 360 "$(rv_get "j['uncached_today']")"
+MINMACS_COLD=1 "$BIN" review --json >"$rv_dir/verb.json" 2>/dev/null
+check "review: the verb tells today's uncached tokens against the budget" "360 652000 False" \
+  "$(json "' '.join(str(j['usage'][k]) for k in ('uncachedToday', 'dailyUncached', 'scheduledWait'))" <"$rv_dir/verb.json")"
+MINMACS_COLD=1 "$BIN" review 2>/dev/null | grep -q "^Today: 360 of 652,000 uncached tokens"
+check "and its text names 360 of 652,000" 0 "$?"
 check "the call ran in its own folder" yes "$(python3 -c "import json,sys; c=json.loads(open(sys.argv[1]).readline()); print('yes' if '/review/calls/call.' in c['cwd'] else c['cwd'])" "$RV_TEST_SENT.calls")"
 check "and the folder is gone after" no "$(python3 -c "import json,os,sys; c=json.loads(open(sys.argv[1]).readline()); print('yes' if os.path.exists(c['cwd']) else 'no')" "$RV_TEST_SENT.calls")"
 check "the first review of the day asks a five minute cache" 5m "$(python3 -c "import json,sys; print(json.loads(open(sys.argv[1]).readline())['ttl'])" "$RV_TEST_SENT.calls")"

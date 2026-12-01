@@ -16,6 +16,8 @@ int MMHistoryVerb(MMArgs *a);
 // From MMGainsCLI.m.
 int MMGainsVerb(MMArgs *a);
 int MMSelfVerb(MMArgs *a);
+// From MMReviewCLI.m.
+int MMReviewVerb(MMArgs *a);
 // From MMPerformanceCLI.m.
 int MMPerformanceVerb(MMArgs *a);
 // From MMDeviceCLI.m: device and quiet.
@@ -23,9 +25,7 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
 #pragma mark - Words
 
-/// The plain name status, review, tidy and restore --list print for an expert, so text names what it looks after, not an old app.
-/// JSON keeps the expert's own name.
-static NSString *PlainName(NSString *expertID, NSString *name) {
+NSString *MMPlainName(NSString *expertID, NSString *name) {
     static NSDictionary<NSString *, NSString *> *plain;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -35,7 +35,7 @@ static NSString *PlainName(NSString *expertID, NSString *name) {
     return (expertID ? plain[expertID] : nil) ?: name ?: expertID;
 }
 
-static NSString *Pad(NSString *s, NSUInteger n) {
+NSString *MMPad(NSString *s, NSUInteger n) {
     s = s ?: @"";
     return s.length >= n ? [s stringByAppendingString:@" "] : [s stringByPaddingToLength:n withString:@" " startingAtIndex:0];
 }
@@ -118,8 +118,7 @@ static NSDictionary *RecordJSON(MMUndoRecord *r) {
 
 #pragma mark - Expert arguments
 
-/// The experts a verb's first word names, or every expert when it names none. nil when the word names no expert.
-static NSArray<id<MMExpert>> *ExpertsFrom(NSString *word) {
+NSArray<id<MMExpert>> *MMExpertsFrom(NSString *word) {
     if (!word.length) return MMExperts();
     NSString *w = word.lowercaseString;
     NSString *legacy = MMLegacyNames()[w];
@@ -128,8 +127,7 @@ static NSArray<id<MMExpert>> *ExpertsFrom(NSString *word) {
     return nil;
 }
 
-// The ids a word may name, for the error a word that names none gets.
-static NSString *ExpertIDs(void) {
+NSString *MMExpertIDs(void) {
     return [[MMExperts() valueForKey:@"expertID"] componentsJoinedByString:@", "];
 }
 
@@ -192,7 +190,7 @@ static int Help(MMArgs *a) {
     }
     [a print:@"usage: %@ <verb> [--json] [--dry-run]", program];
     for (NSArray *sec in sections) {
-        if ([sec[0] length]) [a print:@"%@", PlainName([sec[2] length] ? sec[2] : nil, sec[0])];
+        if ([sec[0] length]) [a print:@"%@", MMPlainName([sec[2] length] ? sec[2] : nil, sec[0])];
         for (MMVerbSpec *s in sec[1]) [a print:@"  %@", s.usage];
     }
     return 0;
@@ -238,7 +236,7 @@ static int Status(MMArgs *a) {
         if (x[@"line"] != NSNull.null && [x[@"line"] length]) [parts addObject:x[@"line"]];
         if (x[@"badge"] != NSNull.null) [parts addObject:[NSString stringWithFormat:@"%@ to act on", x[@"badge"]]];
         if (![x[@"iconVisible"] boolValue]) [parts addObject:@"icon hidden"];
-        [a print:@"%@%@", Pad(PlainName(x[@"expert"], x[@"name"]), 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
+        [a print:@"%@%@", MMPad(MMPlainName(x[@"expert"], x[@"name"]), 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
     }
     return 0;
 }
@@ -352,7 +350,7 @@ static int WrapUp(MMArgs *a) {
     if (a.json) { [a printJSON:j]; return status; }
     if (plan.whyNot && !rec) {
         [a print:@"Wrap Up %@ cannot run: %@.", name, plan.whyNot];
-        for (MMWrapUpPart *p in plan.parts) if (p.whyNot) [a print:@"  %@%@: %@", Pad(MMWrapUpStepName(p.step), 10), p.title, p.whyNot];
+        for (MMWrapUpPart *p in plan.parts) if (p.whyNot) [a print:@"  %@%@: %@", MMPad(MMWrapUpStepName(p.step), 10), p.title, p.whyNot];
         return status;
     }
     if (a.dryRun) {
@@ -363,7 +361,7 @@ static int WrapUp(MMArgs *a) {
         [a print:plan.freedPartial && !freed ? @"Wrap Up %@ would run %@, disk back %@:" : @"Wrap Up %@ would run %@ and free %@:",
                  name, parts, back];
         for (NSDictionary *p in j[@"parts"])
-            [a print:@"  %@%@%@", Pad(p[@"step"], 10), p[@"title"], p[@"dryRun"] != NSNull.null ? [@": " stringByAppendingString:p[@"dryRun"]] : @""];
+            [a print:@"  %@%@%@", MMPad(p[@"step"], 10), p[@"title"], p[@"dryRun"] != NSNull.null ? [@": " stringByAppendingString:p[@"dryRun"]] : @""];
         [a print:@"Dry run. Nothing was changed."];
         return status;
     }
@@ -387,7 +385,7 @@ static int Work(MMArgs *a) {
         if (!w) { [a print:@"No workstream holds %@.", path]; return 0; }
         NSDictionary *j = WorkstreamJSON(w);
         [a print:@"%@, agent %@", j[@"name"], j[@"agentState"]];
-        for (NSDictionary *f in j[@"findings"]) [a print:@"  %@%@", Pad(PlainName(f[@"expert"], nil), 11), f[@"title"]];
+        for (NSDictionary *f in j[@"findings"]) [a print:@"  %@%@", MMPad(MMPlainName(f[@"expert"], nil), 11), f[@"title"]];
         return 0;
     }
     NSMutableArray *all = [NSMutableArray new];
@@ -396,72 +394,15 @@ static int Work(MMArgs *a) {
     if (!all.count) { [a print:@"No workstreams."]; return 0; }
     for (NSDictionary *j in all) {
         NSUInteger n = [j[@"findings"] count];
-        [a print:@"%@%@%@", Pad(j[@"name"], 24), Pad(j[@"agentState"], 9), n ? [NSString stringWithFormat:@"%lu found", (unsigned long)n] : @""];
+        [a print:@"%@%@%@", MMPad(j[@"name"], 24), MMPad(j[@"agentState"], 9), n ? [NSString stringWithFormat:@"%lu found", (unsigned long)n] : @""];
     }
     [a print:@"%@, %@ working", MMPlural((NSInteger)all.count, @"workstream"), MMPlural([s workingAgents], @"agent")];
     return 0;
 }
 
-static int Review(MMArgs *a) {
-    NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
-    // The model every review asks, the pref review.model. A pref, as mode and removal are, so it needs no app.
-    if ([a has:@"--model"]) {
-        NSString *model = [a option:@"--model"].lowercaseString;
-        if (![MMReviewModelNames() containsObject:model ?: @""]) { [a error:@"the models are %@", [MMReviewModelNames() componentsJoinedByString:@", "]]; return [a usageError]; }
-        if (!a.dryRun) MMSetSetting(MMReviewModelKey, model, @"cli");
-        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @(a.dryRun)}];
-        else if (a.dryRun) [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
-        else [a print:@"Reviews ask %@.", model];
-        return 0;
-    }
-    // A dry run of --now names the reviews it would start and starts none, so it needs no app.
-    if ([a has:@"--now"] && a.dryRun) {
-        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
-        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
-        return 0;
-    }
-    if ([a has:@"--now"]) {
-        int r = [a needsApp];
-        if (r) return r;
-        for (id<MMExpert> e in experts) [MMReviewBroker.shared wake:@"manual" expert:e.expertID];
-        if (a.json) { [a printJSON:@{@"started": [experts valueForKey:@"expertID"]}]; return 0; }
-        for (id<MMExpert> e in experts) [a print:@"Review started for %@.", PlainName(e.expertID, e.name)];
-        return 0;
-    }
-    MMSnapshot *s = a.snapshot;
-    NSMutableArray *out = [NSMutableArray new];
-    for (id<MMExpert> e in experts) {
-        MMReview *r = [s reviewFor:e.expertID] ?: [MMReview lastFor:e.expertID];
-        NSMutableDictionary *j = [@{@"expert": e.expertID, @"name": e.name ?: e.expertID} mutableCopy];
-        if (r) {
-            NSMutableDictionary *counts = [NSMutableDictionary new];
-            MMVerdictWords *words = e.words;
-            for (MMVerdict *v in r.verdicts.allValues) {
-                NSString *w = v.word ?: [words wordFor:v.kind] ?: @"unsure";
-                counts[w] = @([counts[w] integerValue] + 1);
-            }
-            [j addEntriesFromDictionary:@{@"at": Or(r.at), @"trigger": Or(r.trigger), @"summary": Or(r.summary), @"error": Or(r.error),
-                                          @"mode": MMModeName((MMMode)r.mode), @"verdicts": counts}];
-        }
-        [out addObject:j];
-    }
-    if (a.json) { [a printJSON:@{@"reviews": out}]; return 0; }
-    for (NSDictionary *j in out) {
-        if (!j[@"at"]) { [a print:@"%@no review yet", Pad(PlainName(j[@"expert"], j[@"name"]), 12)]; continue; }
-        NSString *when = j[@"at"] == NSNull.null ? @"" : [NSDateFormatter localizedStringFromDate:j[@"at"] dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle];
-        NSMutableArray *c = [NSMutableArray new];
-        for (NSString *k in [[j[@"verdicts"] allKeys] sortedArrayUsingSelector:@selector(compare:)]) [c addObject:[NSString stringWithFormat:@"%@ %@", j[@"verdicts"][k], k]];
-        [a print:@"%@%@, %@%@", Pad(PlainName(j[@"expert"], j[@"name"]), 12), when, j[@"mode"], c.count ? [@", " stringByAppendingString:[c componentsJoinedByString:@", "]] : @""];
-        if (j[@"summary"] != NSNull.null && [j[@"summary"] length]) [a print:@"  %@", j[@"summary"]];
-        if (j[@"error"] != NSNull.null && [j[@"error"] length]) [a print:@"  The review failed: %@", j[@"error"]];
-    }
-    return 0;
-}
-
 static int Tidy(MMArgs *a) {
-    NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
+    NSArray<id<MMExpert>> *experts = MMExpertsFrom([a word:0]);
+    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], MMExpertIDs()]; return [a usageError]; }
     NSInteger forced = [a option:@"--mode"] ? MMModeFrom([a option:@"--mode"]) : -2;
     if (forced == -1) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     // Its words are checked first, so a wrong expert or mode is named even with no app; only then is the app needed.
@@ -498,13 +439,13 @@ static int Tidy(MMArgs *a) {
     if (a.json) { [a printJSON:@{@"dryRun": @(a.dryRun), @"experts": out}]; return status; }
     for (NSDictionary *x in out) {
         NSArray *acts = [x[@"entries"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"act == YES"]];
-        [a print:@"%@, %@: %lu to act on, %lu stay", PlainName(x[@"expert"], x[@"name"]), x[@"mode"], (unsigned long)acts.count,
+        [a print:@"%@, %@: %lu to act on, %lu stay", MMPlainName(x[@"expert"], x[@"name"]), x[@"mode"], (unsigned long)acts.count,
                  (unsigned long)([x[@"entries"] count] - acts.count)];
         for (NSDictionary *j in x[@"entries"]) {
             NSString *word = [j[@"act"] boolValue] ? (j[@"verb"] != NSNull.null ? j[@"verb"] : @"act") : @"stays";
             NSString *tail = j[@"error"] ?: (j[@"dryRun"] != nil && j[@"dryRun"] != NSNull.null ? j[@"dryRun"] : (j[@"why"] != NSNull.null ? j[@"why"] : @""));
             if (j[@"done"]) word = [j[@"done"] boolValue] ? @"done" : @"failed";
-            [a print:@"  %@%@%@", Pad(word, 8), Pad(j[@"title"], 28), tail];
+            [a print:@"  %@%@%@", MMPad(word, 8), MMPad(j[@"title"], 28), tail];
         }
     }
     if (a.dryRun) [a print:@"Dry run. Nothing was changed."];
@@ -571,10 +512,10 @@ static int Restore(MMArgs *a) {
     MMUndo *u = MMUndo.shared;
     NSString *expert = [a option:@"--expert"];
     if (expert) {
-        // An id, a display name or a legacy name, as ExpertsFrom takes them; core stands too, since migration records carry it.
+        // An id, a display name or a legacy name, as MMExpertsFrom takes them; core stands too, since migration records carry it.
         NSString *w = expert.lowercaseString;
-        expert = (w.length ? ExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"core"] || [w isEqualToString:@"minmacs"] ? w : nil);
-        if (!expert) { [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()]; return [a usageError]; }
+        expert = (w.length ? MMExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"core"] || [w isEqualToString:@"minmacs"] ? w : nil);
+        if (!expert) { [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], MMExpertIDs()]; return [a usageError]; }
     }
     if ([a has:@"--list"]) {
         // integerValue reads 'x' as 0 and '5x' as 5, so a typo quietly listed some other count.
@@ -595,7 +536,7 @@ static int Restore(MMArgs *a) {
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
         if (!recs.count) { [a print:@"Nothing to restore."]; return 0; }
         for (MMUndoRecord *r in recs)
-            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8), Pad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
+            [a print:@"%@%@%@%@%@", MMPad(r.rid, 14), MMPad(MMPlainName(r.expert, nil), 11), MMPad(r.kind, 8), MMPad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
         return 0;
     }
     // One record by id, or every restorable record of the newest minute of actions: the last run.
@@ -653,9 +594,9 @@ static int Restore(MMArgs *a) {
 static int Mode(MMArgs *a) {
     NSString *w = [a word:0].lowercaseString;
     if (!w.length) return [a usageError];
-    // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
-    NSString *expert = ExpertsFrom(w).firstObject.expertID ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"minmacs"] ? w : nil);
-    if (!expert) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
+    // An id, a display name or a legacy name, as MMExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
+    NSString *expert = MMExpertsFrom(w).firstObject.expertID ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"minmacs"] ? w : nil);
+    if (!expert) { [a error:@"no expert named %@; the experts are %@", [a word:0], MMExpertIDs()]; return [a usageError]; }
     NSString *name = [a word:1];
     if (name) {
         NSInteger m = MMModeFrom(name.lowercaseString);
@@ -665,7 +606,7 @@ static int Mode(MMArgs *a) {
     BOOL would = name && a.dryRun;
     NSString *now = would ? name.lowercaseString : MMModeName(MMModeFor(expert));
     if (a.json) [a printJSON:@{@"expert": expert, @"mode": now, @"dryRun": @(a.dryRun)}];
-    else if (would) [a print:@"%@ would be set to %@. Dry run. Nothing was changed.", PlainName(expert, nil), now];
+    else if (would) [a print:@"%@ would be set to %@. Dry run. Nothing was changed.", MMPlainName(expert, nil), now];
     else [a print:@"%@", now];
     return 0;
 }
@@ -812,7 +753,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"work" usage:@"work [path] [--here] [--json] | work wrap-up <id> [--dry-run] [--json]   each workstream, or Wrap Up of a finished one" mutates:NO run:^(MMArgs *a) { return Work(a); }],
                   MMVerbReadsAll, @[@"wrap-up"]),
-            Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
+            Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return MMReviewVerb(a); }],
                   MMVerbReadsCachedGit, @[@"--now"]),
             [MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }],
             Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
