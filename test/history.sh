@@ -67,10 +67,35 @@ check "history: cold, the plain form says why there is none" yes \
 hs_out=$(env MINMACS_HOME="$hs/home" "$BIN" history --days 7 --json 2>/dev/null)
 check "history: --days 7 --json gives 168 hours a side, the three kept, and null for the gap between them" "168 168 168 3 3 3 None 3600" \
   "$(printf '%s' "$hs_out" | json '"%d %d %d %d %d %d %s %d" % (j["hours"], len(j["memoryUsedMB"]), len(j["diskFreeMB"]), j["held"]["memory"], j["held"]["disk"], len(j["points"]), j["memoryUsedMB"][165], j["stepSeconds"])')"
-check "history: --days 7 --json has its keys, and says no app runs" "app days diskFreeMB from held hours keepDays memoryUsedMB points stepSeconds to False" \
+check "history: --days 7 --json has its keys, and says no app runs" "app days diskFreeMB diskTrend from held hours keepDays memoryUsedMB points stepSeconds to False" \
   "$(printf '%s' "$hs_out" | json '" ".join(sorted(j)) + " " + str(j["app"])')"
 check "history: --days 7 says how many hours it kept" yes \
   "$(env MINMACS_HOME="$hs/home" "$BIN" history --days 7 2>/dev/null | grep -q '^Memory used: 3 of 168 hours kept' && echo yes || echo no)"
+check "history: --days 7 with 3 kept hours says a trend needs a day of them" yes \
+  "$(env MINMACS_HOME="$hs/home" "$BIN" history --days 7 2>/dev/null | grep -q '^Disk trend: 3 hours kept, and a trend needs a day of them, 24' && echo yes || echo no)"
+
+echo "-- how fast the disk fills, in words"
+# The tool checks the slope on fixture hours, then fills a log of its own home: hours falling 3 GB a day, 18 GB left.
+# The CLI reads that log cold. An hour that turns between the two moves the hours by one, never the pace.
+hs_trend() { # home, hours
+  mkdir -p "$hs/$1"
+  env MINMACS_HOME="$hs/$1" "$hs_tool" trend "$2" >"$hs/$1.out" 2>"$hs/$1.err"
+  check "history: trend $2 runs" 0 "$?"
+  while IFS="$hs_tab" read -r hs_n hs_w hs_g; do
+    if [ "$hs_n" = info ]; then echo "  info  $hs_w"; else check "$hs_n" "$hs_w" "$hs_g"; fi
+  done <"$hs/$1.out"
+}
+hs_trend trend-week 168
+check "history: --days 7 says how fast the disk fills, and when it is full" yes \
+  "$(env MINMACS_HOME="$hs/trend-week" "$BIN" history --days 7 2>/dev/null | grep -qE '^Disk free fell 20\.[0-9] GB in 7 days, about 3\.0 GB a day\. At that pace the disk is full in about 6 days\.$' && echo yes || echo no)"
+check "history: --days 7 --json gives diskTrend, 3 GB a day falling, full in 6 days" "-3000000000 6.0" \
+  "$(env MINMACS_HOME="$hs/trend-week" "$BIN" history --days 7 --json 2>/dev/null | json '"%d %.1f" % (j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"])')"
+hs_trend trend-short 10
+check "history: 10 kept hours say a day is needed, and claim no pace" "yes no" \
+  "$(hs_o=$(env MINMACS_HOME="$hs/trend-short" "$BIN" history --days 7 2>/dev/null); printf '%s' "$hs_o" | grep -q '^Disk trend: 10 hours kept, and a trend needs a day of them, 24, so there is none yet\.$' && printf yes || printf no; printf ' '; printf '%s' "$hs_o" | grep -qE 'fell|grew|steady' && echo yes || echo no)"
+check "history: under a day, --json's diskTrend holds the hours and null for the rest" "10 None None" \
+  "$(env MINMACS_HOME="$hs/trend-short" "$BIN" history --days 7 --json 2>/dev/null | json '"%d %s %s" % (j["diskTrend"]["hours"], j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"])')"
+
 env MINMACS_HOME="$hs/home" "$BIN" history --days 9 >/dev/null 2>&1
 check "history: --days takes 1 to 8 only" 2 "$?"
 check "history: the week's writer is the one file that names its series, and it writes through the log's points" "1 1 1" \

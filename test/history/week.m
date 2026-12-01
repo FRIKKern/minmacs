@@ -73,7 +73,7 @@ static void Week(void) {
 
     // The JSON shape `minmacs history --days 7 --json` prints.
     NSDictionary *j = MMHistoryWeekJSON(log, now, 7);
-    Check(@"week: the JSON's keys", @"days diskFreeMB from held hours keepDays memoryUsedMB points stepSeconds to",
+    Check(@"week: the JSON's keys", @"days diskFreeMB diskTrend from held hours keepDays memoryUsedMB points stepSeconds to",
           [[j.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "]);
     Check(@"  168 values a side, null for a gap, and only the kept hours in points", @"168 168 3 3 <null> 3",
           [NSString stringWithFormat:@"%lu %lu %@ %@ %@ %lu", (unsigned long)[j[@"memoryUsedMB"] count], (unsigned long)[j[@"diskFreeMB"] count], j[@"held"][@"memory"],
@@ -81,4 +81,38 @@ static void Week(void) {
     Check(@"  a point says when and both sides", @"at diskFreeMB memoryUsedMB 1234", [NSString stringWithFormat:@"%@ %@",
           [[[[j[@"points"] firstObject] allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "], [j[@"points"] firstObject][@"memoryUsedMB"]]);
     Check(@"  it spans from the first hour to the hour now is in", @"yes", [j[@"to"] doubleValue] == H * 3600.0 && [j[@"from"] doubleValue] == (H - 168) * 3600.0 ? @"yes" : @"no");
+}
+
+// How fast the disk fills, MMHistoryWeekDiskTrend: fixture hours, then a log in this home for the CLI to read cold.
+// With an argument of hours it writes that many, ending at the hour before now's, each 125 MB under the one before,
+// 3 GB a day, the newest at 18 GB, so the disk is full in 6 days.
+static NSArray *Falling(NSInteger hours, NSInteger kept) {
+    NSMutableArray *v = [NSMutableArray new];
+    for (NSInteger i = 0; i < hours; i++) [v addObject:i < hours - kept ? NSNull.null : @(18e9 + (hours - 1 - i) * 125e6)];
+    return v;
+}
+
+static void Trend(NSInteger fill) {
+    MMHistoryDiskTrend t = MMHistoryWeekDiskTrend(Falling(168, 168));
+    Check(@"trend: 168 hours falling 125 MB an hour fall 3 GB a day, full in 6 days", @"168 167 1 -3000000000 6.0",
+          [NSString stringWithFormat:@"%ld %ld %d %.0f %.1f", (long)t.hours, (long)t.span, t.measured, t.perDayBytes, t.fullInDays]);
+    t = MMHistoryWeekDiskTrend(Falling(168, 10));
+    Check(@"trend: 10 kept hours measure nothing", @"10 0 -1", [NSString stringWithFormat:@"%ld %d %.0f", (long)t.hours, t.measured, t.fullInDays]);
+    NSMutableArray *gaps = [Falling(168, 48) mutableCopy];
+    for (NSUInteger i = 130; i < 150; i++) gaps[i] = NSNull.null;
+    t = MMHistoryWeekDiskTrend(gaps);
+    Check(@"trend: a gap the Mac slept through leaves the slope as it was", @"28 -3000000000", [NSString stringWithFormat:@"%ld %.0f", (long)t.hours, t.perDayBytes]);
+    NSMutableArray *flat = [NSMutableArray new], *up = [NSMutableArray new];
+    for (NSInteger i = 0; i < 48; i++) { [flat addObject:@(5e11)]; [up addObject:@(5e11 + i * 1e8)]; }
+    t = MMHistoryWeekDiskTrend(flat);
+    Check(@"trend: free space that holds is measured, with no day it is full", @"1 0 -1", [NSString stringWithFormat:@"%d %.0f %.0f", t.measured, t.perDayBytes, t.fullInDays]);
+    t = MMHistoryWeekDiskTrend(up);
+    Check(@"trend: free space that grows is never full", @"2400000000 -1", [NSString stringWithFormat:@"%.0f %.0f", t.perDayBytes, t.fullInDays]);
+    Check(@"trend: no hour, nothing measured", @"0 0", [NSString stringWithFormat:@"%ld %d", (long)MMHistoryWeekDiskTrend(@[]).hours, MMHistoryWeekDiskTrend(@[]).measured]);
+    if (fill <= 0) return;
+    MMLog *log = [[MMLog alloc] initWithPath:[MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"]];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    long long H = (long long)floor(now / 3600);
+    for (NSInteger i = 0; i < fill; i++) MMHistoryWeekWrite(log, (H - fill + i) * 3600.0, 4e9, 18e9 + (fill - 1 - i) * 125e6, now);
+    Check(@"trend: the fixture log holds an hour a point", [NSString stringWithFormat:@"%ld", (long)fill], @([log points:MMHistoryWeekDisk since:nil].length / sizeof(MMTrendPoint)));
 }

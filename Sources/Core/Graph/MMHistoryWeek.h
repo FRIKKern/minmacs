@@ -24,9 +24,17 @@ void MMHistoryWeekWrite(MMLog *log, NSTimeInterval hourStart, double memoryUsed,
 /// One series over the last `days` days: days x 24 values, NSNumber bytes or NSNull, oldest first. The last is the hour
 /// before the one `now` is in, the newest that can have ended. firstAt gets the start of the first hour.
 NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NSInteger days, NSTimeInterval *_Nullable firstAt);
+/// How fast the disk fills, from the hours MMHistoryWeekHours gives for MMHistoryWeekDisk: the least-squares slope of
+/// free bytes over the kept hours, as bytes a day, negative while it falls. hours is how many hold a value, and span
+/// the hours from the first of them to the last. Under MMHistoryWeekTrendHours kept hours nothing is measured.
+/// fullInDays is the newest value over the fall a day, and -1 unless free space falls.
+enum { MMHistoryWeekTrendHours = 24 };
+typedef struct { NSInteger hours, span; BOOL measured; double perDayBytes, fullInDays, newest; } MMHistoryDiskTrend;
+MMHistoryDiskTrend MMHistoryWeekDiskTrend(NSArray *values);
 /// What `minmacs history --days <n> --json` prints: {days, hours, stepSeconds, keepDays, from, to, memoryUsedMB,
-/// diskFreeMB, held: {memory, disk}, points: [{at, memoryUsedMB, diskFreeMB}]}. The two arrays hold one value an
-/// hour, null where none was kept. points lists only the hours that hold one.
+/// diskFreeMB, held: {memory, disk}, points: [{at, memoryUsedMB, diskFreeMB}], diskTrend: {perDayBytes, fullInDays,
+/// hours}}. The two arrays hold one value an hour, null where none was kept. points lists only the hours that hold one.
+/// diskTrend's perDayBytes is null under a day of kept hours, and fullInDays is null unless free space falls.
 NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days);
 /// For the checks and for a reader's cache: the hours this process wrote, and how many of them on main, which stays
 /// zero; and how many times this process read the points.

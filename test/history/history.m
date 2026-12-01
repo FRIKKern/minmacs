@@ -356,7 +356,8 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"graph"]) Graph();
         else if ([mode isEqualToString:@"events"]) Events();
         else if ([mode isEqualToString:@"week"]) Week();
-        else { fprintf(stderr, "usage: history rings | graph | events | week\n"); return 2; }
+        else if ([mode isEqualToString:@"trend"]) Trend(argc > 2 ? atoi(argv[2]) : 0);
+        else { fprintf(stderr, "usage: history rings | graph | events | week | trend [hours]\n"); return 2; }
     }
     return 0;
 }
