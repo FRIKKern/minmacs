@@ -55,6 +55,7 @@ Each lid write, including one Server Mode asks for, each change of a setting, Se
 | Key | Default | Menu or verb |
 |---|---|---|
 | `insomnia.awake` | off | Keep Mac Awake, `insomnia on` |
+| `insomnia.awakeUntil` | none | When Keep Mac Awake ends on its own, in seconds since 1970, `insomnia on --for 2h`. Any other turn of Keep Mac Awake clears it |
 | `insomnia.agents` | on | More, `insomnia agents on` |
 | `insomnia.server` | off | Turn On Server Mode…, the window, the Settings pane, `insomnia server on`, `insomnia://server-toggle` |
 | `insomnia.agents.quietMinutes` | 10 | the Settings pane, `insomnia set quiet 20` |
@@ -70,7 +71,7 @@ Settings has a pane for Insomnia, between Experts and General. It shows the batt
 ## Verbs
 
 - `awake [--json]` reads the app's last pass, or decides on a cold snapshot when no app runs.
-- `insomnia on|off|toggle`, `insomnia agents|server|lid|screen|heat on|off`, `insomnia set battery <percent>`, `insomnia set unplugged|offline <minutes|never>`, `insomnia set quiet <minutes>` and `insomnia hold <pid> [reason]` change things, so they run in the app. `--dry-run` says what they would do. Battery takes a percent from 5 to 95, quiet 1 to 240 minutes, and unplugged and offline 1 to 1440 minutes or never. `set` checks its words and its range before it asks for the app, so a guard name or a number out of range exits 2 even when no app runs, and the error names the guard's range.
+- `insomnia on|off|toggle`, `insomnia agents|server|lid|screen|heat on|off`, `insomnia set battery <percent>`, `insomnia set unplugged|offline <minutes|never>`, `insomnia set quiet <minutes>` and `insomnia hold <pid> [reason]` change things, so they run in the app. `--dry-run` says what they would do. `insomnia on --for 90m` or `--for 2h` keeps the Mac awake for that time, 1m to 24h: the first pass after it turns Keep Mac Awake off through `MMSetSetting`, one setting row by `timer`, and `awake --json` gives the end as `manualUntil`. Battery takes a percent from 5 to 95, quiet 1 to 240 minutes, and unplugged and offline 1 to 1440 minutes or never. `set` checks its words and its range before it asks for the app, so a guard name or a number out of range exits 2 even when no app runs, and the error names the guard's range.
 - `minmacs://insomnia/on`, `off`, `toggle`, `agents-on`, `agents-off`, `server-on`, `server-off`, `server-toggle`, `lid-on` and `lid-off` reach `openURL:`. The binary run as `insomnia` runs these verbs.
 
 ## Checks

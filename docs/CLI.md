@@ -673,13 +673,13 @@ Every verb is the same as under `minmacs`.
 
 #### `insomnia`
 
-Turn keeping the Mac awake on or off, and set its guards.
+Turn keeping the Mac awake on or off, for a time such as 90m or 2h, and set its guards.
 
 ```
-insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]
+insomnia on [--for <time>] | off | toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]
 ```
 
-Flags: `--json`, `--dry-run`.
+Flags: `--for`, `--json`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 

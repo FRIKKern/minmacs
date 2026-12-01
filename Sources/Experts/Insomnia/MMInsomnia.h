@@ -21,6 +21,7 @@
 @property NSInteger graceMinutes;       // insomnia.lid.graceMinutes, 120. 0 is never
 @property NSInteger offlineMinutes;     // insomnia.lid.offlineMinutes, 15. 0 is never
 @property NSInteger quietMinutes;       // insomnia.agents.quietMinutes, 10
+@property (copy) NSDate *manualUntil;   // insomnia.awakeUntil, nil. Keep Mac Awake ends on its own then
 + (instancetype)defaults;
 @end
 /// Reading the prefs needs Core Store, so it sits apart from the data the render tool draws.
@@ -45,6 +46,8 @@ MMINClocks *MMINAdvance(MMINClocks *old, MMPower *p, MMINPrefs *prefs, NSDate *n
 /// Only on battery, in this order: battery at or below the threshold, unplugged past the grace, the thermal hold,
 /// offline past its limit.
 NSString *MMINPauseReason(MMPower *p, MMINPrefs *prefs, MMINClocks *c, NSDate *now);
+/// The prefs at now: Keep Mac Awake reads off once its manualUntil passed, and manualUntil stays. Pure.
+MMINPrefs *MMINPrefsAt(MMINPrefs *prefs, NSDate *now);
 /// YES on battery at or below the battery guard. Agent holds end then. Keep Mac Awake stays, since manual wins.
 BOOL MMINLowBattery(MMPower *p, MMINPrefs *prefs);
 
@@ -189,6 +192,9 @@ extern NSString *const MMINLidFindingID;
 /// battery, unplugged, offline, quiet. Runs through MMRunAction with by, so it has an undo record. Never on main.
 /// Returns nil, or why it did not change.
 - (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by;
+/// Turns Keep Mac Awake on until a time, for `insomnia on --for 2h`. The pass after it turns it off through
+/// MMSetSetting, one setting row. Any other turn of Keep Mac Awake clears the time. Never on main.
+- (NSString *)awakeUntil:(NSDate *)until by:(NSString *)by;
 /// Holds the Mac awake until the process key names exits, for `insomnia hold <pid>`. Runs through MMRunAction with by,
 /// so the hold has an undo record of kind hold, which cannot be restored since the hold ends on that exit.
 /// Never on main. Returns nil and the record's id in rid, or why it did not hold.

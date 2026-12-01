@@ -18,6 +18,7 @@ NSString *const MMINLidFindingID = @"insomnia:lid:override";
     MMINPrefs *p = [MMINPrefs new];
     p.manual = self.manual; p.agents = self.agents; p.server = self.server; p.lid = self.lid; p.screenOff = self.screenOff; p.thermalGuard = self.thermalGuard;
     p.minBattery = self.minBattery; p.graceMinutes = self.graceMinutes; p.offlineMinutes = self.offlineMinutes; p.quietMinutes = self.quietMinutes;
+    p.manualUntil = self.manualUntil;
     return p;
 }
 @end

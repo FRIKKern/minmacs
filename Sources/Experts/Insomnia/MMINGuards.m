@@ -27,11 +27,20 @@ static NSInteger Int(NSString *key, NSInteger dflt) {
     p.offlineMinutes = MAX(0, Int(@"insomnia.lid.offlineMinutes", d.offlineMinutes));
     NSInteger q = Int(@"insomnia.agents.quietMinutes", d.quietMinutes);
     p.quietMinutes = q > 0 ? q : d.quietMinutes;
+    id until = MMPref(@"insomnia.awakeUntil");
+    if ([until isKindOfClass:NSNumber.class] && [until doubleValue] > 0) p.manualUntil = [NSDate dateWithTimeIntervalSince1970:[until doubleValue]];
     return p;
 }
 @end
 
 #pragma mark - Guards
+
+MMINPrefs *MMINPrefsAt(MMINPrefs *prefs, NSDate *now) {
+    if (!prefs.manual || !prefs.manualUntil || [now compare:prefs.manualUntil] == NSOrderedAscending) return prefs;
+    MMINPrefs *p = [prefs copy];
+    p.manual = NO;
+    return p;
+}
 
 MMINClocks *MMINAdvance(MMINClocks *old, MMPower *p, MMINPrefs *prefs, NSDate *now) {
     MMINClocks *c = old ? [old copy] : [MMINClocks new];
@@ -122,6 +131,8 @@ static MMProcKey KeyFrom(NSString *s) {
 MMINState *MMINDecide(MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINClocks *clocks,
                       NSDictionary<NSString *, NSDate *> *last, NSSet<NSString *> *skipped,
                       NSDictionary<NSString *, NSString *> *explicitHolds, MMSnapshot *s, NSDate *now) {
+    // Keep Mac Awake set for a time reads off once the time passed. The engine then turns the pref off.
+    prefs = MMINPrefsAt(prefs, now);
     MMINState *st = [MMINState new];
     st.prefs = prefs; st.clocks = clocks; st.at = now;
     st.onAC = power ? power.onAC : YES; st.lidClosed = power.lidClosed; st.online = power ? power.online : YES;
@@ -258,7 +269,9 @@ NSDictionary *MMINStateJSON(MMINState *st) {
                              @"held": @(!st.prefs.manual), @"why": MMINHostWords(st) ?: @"always awake"}];
     MMINPrefs *p = st.prefs;
     NSDate *at = st.at ?: NSDate.date;
-    return @{@"holding": @(st.holding), @"state": MMINAccessibilityState(st), @"holders": holders, @"watched": @(st.watched),
+    NSDate *until = p.manual ? p.manualUntil : nil;
+    return @{@"holding": @(st.holding), @"state": MMINAccessibilityState(st),
+             @"manualUntil": until ? @(round(until.timeIntervalSince1970)) : NSNull.null, @"holders": holders, @"watched": @(st.watched),
              @"server": MMINServerJSON(st), @"lowBattery": @(st.lowBattery), @"releaseInSeconds": @(round(st.releaseIn)), @"asserted": @(st.asserted),
              @"lid": @{@"mode": @(p.lid), @"live": @(st.lidLive), @"wanted": @(st.lidWanted), @"pausedBy": st.pauseReason ?: NSNull.null,
                        @"problem": st.lidProblem ?: NSNull.null, @"otherApp": @(st.otherApp)},

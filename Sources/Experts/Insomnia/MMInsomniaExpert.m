@@ -249,6 +249,12 @@ static MMPower *PowerFor(MMSnapshot *s) {
     for (NSString *k in _skipped.allObjects) if (![present containsObject:k] && !s.awakeHolds[k]) [_skipped removeObject:k];
 
     MMINState *st = MMINDecide(input, power, prefs, clocks, _last, _skipped, s.awakeHolds, s, now);
+    // Keep Mac Awake set for a time: once it passed, the pref turns off, and one setting row says so.
+    if (prefs.manual && !st.prefs.manual) {
+        MMSetSetting(@"insomnia.awake", @NO, @"timer");
+        MMSetPref(@"insomnia.awakeUntil", nil);
+    } else if (!prefs.manual && prefs.manualUntil) MMSetPref(@"insomnia.awakeUntil", nil);
+    prefs = st.prefs;
 
     // Holds: one pair for Keep Mac Awake, else one pair per holder's pid. MMAwake drops a pair when its pid exits.
     NSMutableDictionary<NSString *, NSString *> *want = [NSMutableDictionary new];
@@ -359,6 +365,8 @@ static NSString *SettingWhy(NSString *what, id value) {
     }
     __block NSString *problem = nil;
     dispatch_sync(PowerQueue(), ^{
+        // A turn of Keep Mac Awake clears a time it was set for. awakeUntil:by: sets the time after it.
+        if ([what isEqualToString:@"manual"] && MMPref(@"insomnia.awakeUntil")) MMSetPref(@"insomnia.awakeUntil", nil);
         MMINSetting *a = [MMINSetting new];
         a.key = key; a.value = value; a.old = MMPref(key);
         a.finding = Subject(@"setting", what, SettingName(what), @{@"key": key});
@@ -370,6 +378,17 @@ static NSString *SettingWhy(NSString *what, id value) {
         [self pass:MMGraph.shared.latest];
     });
     return problem;
+}
+
+- (NSString *)awakeUntil:(NSDate *)until by:(NSString *)by {
+    if (!until) return @"no time to keep the Mac awake until";
+    NSString *problem = [self set:@"manual" value:@YES by:by];
+    if (problem) return problem;
+    dispatch_sync(PowerQueue(), ^{
+        MMSetPref(@"insomnia.awakeUntil", @(round(until.timeIntervalSince1970)));
+        [self pass:MMGraph.shared.latest];
+    });
+    return nil;
 }
 
 - (NSString *)hold:(MMProcKey)key reason:(NSString *)why by:(NSString *)by rid:(NSString **)rid {

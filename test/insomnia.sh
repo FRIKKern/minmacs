@@ -98,6 +98,29 @@ check "insomnia: a change needs the app"                3 "$?"
 check "insomnia: --dry-run says what it would do"      "would turn Keep working with the lid closed on" "$(in_bin insomnia lid on --dry-run 2>/dev/null)"
 check "insomnia: and for Server Mode"                  "would turn Server Mode on" "$(in_bin insomnia server on --dry-run 2>/dev/null)"
 check "insomnia: insomnia on --dry-run names Keep Awake" "would turn Keep Awake on" "$(in_bin insomnia on --dry-run 2>/dev/null)"
+# Keep Awake for a time: --for gives the end, and once the end passed the state reads Keep Awake off.
+check "insomnia: on --for 2h --dry-run gives an until two hours ahead" yes "$(in_bin insomnia on --for 2h --dry-run --json 2>/dev/null | json "'yes' if j.get('dryRun') is True and j.get('setting') == 'manual' and abs(j['until'] - __import__('time').time() - 7200) < 120 else 'no'" 2>/dev/null)"
+check "insomnia: and its words say how long"           "would turn Keep Awake on for 1h 30m" "$(in_bin insomnia on --for 90m --dry-run 2>/dev/null)"
+in_bin insomnia off --for 2h --dry-run >/dev/null 2>&1
+check "insomnia: --for with off is a usage error"       2 "$?"
+in_bin insomnia on --for 25h --dry-run >/dev/null 2>&1
+check "insomnia: --for past 24h is a usage error"       2 "$?"
+in_th="$in_dir/timed"
+mkdir -p "$in_th/Preferences"
+in_prefs() {
+  cat >"$in_th/Preferences/no.guerrilla.minmacs.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>insomnia.awake</key><true/><key>insomnia.awakeUntil</key><real>$1</real></dict></plist>
+EOF
+}
+in_prefs 1000
+check "insomnia: with insomnia.awakeUntil past, the state reads Keep Awake off" yes \
+  "$(MINMACS_HOME="$in_th" "$BIN" awake --json 2>/dev/null | json "'yes' if j['prefs']['manual'] is False and j['manualUntil'] is None else 'no'" 2>/dev/null)"
+in_end=$(( $(date +%s) + 3600 ))
+in_prefs "$in_end"
+check "insomnia: with it ahead, Keep Awake is on and awake --json gives manualUntil" yes \
+  "$(MINMACS_HOME="$in_th" "$BIN" awake --json 2>/dev/null | json "'yes' if j['prefs']['manual'] is True and j['manualUntil'] == $in_end else 'no'" 2>/dev/null)"
 check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['server']['on'] is False and j['server']['live'] is False and 'pausedBy' in j['server'] and isinstance(j['server']['hosts'], list) and j['prefs']['server'] is False else 'no'")"
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1

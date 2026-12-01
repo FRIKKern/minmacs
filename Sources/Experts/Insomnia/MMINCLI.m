@@ -5,9 +5,9 @@
 #import "UI/MMFormat.h"
 
 static NSString *const kUsage =
-    @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
+    @"insomnia on [--for <time>] | off | toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
      " | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]"
-     "   turn keeping the Mac awake on or off, and set its guards";
+     "   turn keeping the Mac awake on or off, for a time such as 90m or 2h, and set its guards";
 
 /// The state the verb reads: the app's last pass, or the decision on the snapshot when no app runs.
 static MMINState *StateFor(MMArgs *a) {
@@ -39,6 +39,8 @@ static void PrintState(MMArgs *a, MMINState *st) {
     NSString *nudge = MMINServerNudge(st);
     if (nudge) [a print:@"%@", nudge];
     [a print:@"%@", MMINHeadline(st)];
+    if (st.prefs.manual && st.prefs.manualUntil)
+        [a print:@"Keep Awake ends in %@", MMDuration(MAX(60, [st.prefs.manualUntil timeIntervalSinceDate:st.at ?: NSDate.date]))];
     if (st.prefs.lid && st.pauseReason) [a print:@"Lid override paused, %@", st.pauseReason];
     if (st.prefs.lid && st.lidProblem) [a print:@"Lid override problem: %@", st.lidProblem];
 }
@@ -78,6 +80,17 @@ static NSString *GuardWord(NSString *what, NSInteger n) {
     return n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour");
 }
 
+/// --for's time in seconds: "90m", "2h" or "1h30m", from 1 minute to 24 hours. 0 for anything else.
+static NSTimeInterval ForTime(NSString *word) {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^(?:([0-9]{1,2})h)?(?:([0-9]{1,4})m)?$" options:0 error:nil];
+    NSTextCheckingResult *m = word.length ? [re firstMatchInString:word options:0 range:NSMakeRange(0, word.length)] : nil;
+    if (!m) return 0;
+    NSRange h = [m rangeAtIndex:1], mi = [m rangeAtIndex:2];
+    NSInteger minutes = (h.location != NSNotFound ? [word substringWithRange:h].integerValue * 60 : 0)
+                      + (mi.location != NSNotFound ? [word substringWithRange:mi].integerValue : 0);
+    return minutes >= 1 && minutes <= 24 * 60 ? minutes * 60.0 : 0;
+}
+
 static int Change(MMArgs *a) {
     NSArray<NSString *> *w = a.words;
     NSString *cmd = w.firstObject.lowercaseString;
@@ -110,15 +123,26 @@ static int Change(MMArgs *a) {
         return MMExitOK;
     }
     if (!what) return [a usageError];
+    // Keep Awake for a time: it lets the Mac sleep again on its own once the time passed.
+    NSString *forWord = [a option:@"--for"];
+    NSDate *until = nil;
+    if (forWord || [a has:@"--for"]) {
+        if (![cmd isEqualToString:@"on"]) { [a error:@"--for goes with on, as in insomnia on --for 2h"]; return MMExitUsage; }
+        NSTimeInterval t = ForTime(forWord.lowercaseString);
+        if (t <= 0) { [a error:@"--for takes a time from 1m to 24h, such as 90m or 2h"]; return MMExitUsage; }
+        until = [NSDate dateWithTimeIntervalSinceNow:t];
+    }
     if (a.dryRun) {
-        if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
+        if (a.json && until) [a printJSON:@{@"setting": what, @"value": value, @"until": @(round(until.timeIntervalSince1970)), @"dryRun": @YES}];
+        else if (until) [a print:@"would turn Keep Awake on for %@", MMDuration([until timeIntervalSinceNow] + 0.5)];
+        else if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
         else if (Title(what)) [a print:@"would turn %@ %@", Title(what), [value boolValue] ? @"on" : @"off"];
         else [a print:@"would set %@ to %@", Guard(what), GuardWord(what, [value integerValue])];
         return MMExitOK;
     }
     int need = [a needsApp];
     if (need) return need;
-    NSString *problem = [e set:what value:value by:@"cli"];
+    NSString *problem = until ? [e awakeUntil:until by:@"cli"] : [e set:what value:value by:@"cli"];
     if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
     MMINState *st = e.state ?: StateFor(a);
     if (a.json) [a printJSON:MMINStateJSON(st)];

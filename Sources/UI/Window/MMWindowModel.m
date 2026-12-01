@@ -595,6 +595,16 @@ NSString *MMWindowAgentsNote(BOOL on, NSInteger holding) {
     return on && holding > 0 ? [NSString stringWithFormat:@"Awake now for %@", MMWindowCount(holding, @"agent", @"agents")] : nil;
 }
 
+NSString *MMWindowAwakeNote(BOOL on, NSDate *until, NSDate *now) {
+    NSTimeInterval t = until ? [until timeIntervalSinceDate:now ?: NSDate.date] : 0;
+    if (!on || t <= 0) return nil;
+    long minutes = (long)ceil(t / 60);
+    NSString *left = minutes < 60 ? [NSString stringWithFormat:@"%ld min", minutes]
+                   : minutes % 60 ? [NSString stringWithFormat:@"%ld h %ld min", minutes / 60, minutes % 60]
+                   : [NSString stringWithFormat:@"%ld h", minutes / 60];
+    return [NSString stringWithFormat:@"For %@ more", left];
+}
+
 MMWindowSwitch *MMWindowAwakeSwitch(BOOL on, NSString *note) {
     return Switch(@"awake", @"Keep awake now", MMWindowAwakeCard, on, note, MMWindowAwakeHelp());
 }
