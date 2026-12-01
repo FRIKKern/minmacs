@@ -145,6 +145,12 @@ check "clean-up --merged --dry-run --json lists the candidates with path, title 
 MINMACS_UNATTENDED=0 "$WF" clean-up --merged </dev/null >/dev/null 2>&1;    check "clean-up --merged without --yes asks for it, exit 2" 2 "$?"
 check "a dry run and a refusal remove nothing" "yes yes yes" "$(wf_has "$W/merged") $(wf_has "$W/squash") $(wf_has "$W/envy")"
 
+echo "== a dry run with --review sends nothing"
+# No review has run in this home yet, so a model call would send every worktree no rule keeps.
+RV_TEST_SENT="$wf/dry-sent.json" "$MM" trees auto --mode eager --model haiku --dry-run --review >/dev/null 2>&1
+                                                                          check "trees auto --dry-run --review exits 0" 0 "$?"
+check "trees auto --dry-run --review sends nothing to a model" 0 "$(find "$wf" -maxdepth 1 -name 'dry-sent.json*' | wc -l | tr -d ' ')"
+
 echo "== every mode keeps work, even when the review calls it all stale"
 ALL="/merged,/squash,/dirty,/untracked,/unpushed,/locked,/busy,/loose,/recent,/agent,/judged,/envy"
 RV_TEST_GO=$ALL "$WF" review --model haiku --mode eager --fresh >/dev/null 2>&1; check "the review succeeds" 0 "$?"
