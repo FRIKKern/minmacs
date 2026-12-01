@@ -331,13 +331,13 @@ Flags: `--json`.
 
 #### `log`
 
-What MinMacs did and decided, and each setting that changed, newest first, 50 entries unless --limit says.
+What MinMacs did and decided, and each setting that changed, newest first, 50 entries unless --limit says; --since 30m, 2h, 1d, 1w or today and --kind setting, keep, undo, review, quiet, run, ask, notice or investigate show only those.
 
 ```
-log [--limit <n>] [--json]
+log [--limit <n>] [--since <span>] [--kind <kind>] [--json]
 ```
 
-Flags: `--limit`, `--json`.
+Flags: `--limit`, `--since`, `--kind`, `--json`.
 
 #### `ask`
 

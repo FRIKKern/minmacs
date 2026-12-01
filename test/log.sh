@@ -88,6 +88,41 @@ check "log: the text groups by day, a sentence and its quiet line under it" "Tod
   "$(printf '%s\n' "$lg_text" | grep -A4 '^Today' | sed -n '1p;4,5p' | sed 's/^    [0-9][0-9]:[0-9][0-9] · /    /' | paste -sd'|' -)"
 check "log: help lists the verb" 1 "$(lg_bin help --json | json "sum(1 for v in j['verbs'] if v['verb'] == 'log')")"
 
+echo "-- log --since and --kind: rows of two kinds and two ages"
+lg_kh="$lg_dir/kinds"
+mkdir -p "$lg_kh"
+lg_kb() { MINMACS_HOME="$lg_kh" "$BIN" "$@"; }
+lg_kb log >/dev/null 2>&1
+# The rows three hours old go in first, so the newest rows keep the highest row numbers, as the log writes them.
+/usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "INSERT INTO rows (rid, tbl, expert, subject, state, at, body) VALUES
+  ('logkind-old-setting', 'setting', NULL, 'locohost.mode', NULL, strftime('%s', 'now') - 10800, '{\"by\":\"cli\",\"key\":\"locohost.mode\",\"new\":\"proactive\",\"old\":\"careful\"}'),
+  ('logkind-old-keep', 'keep', 'locohost', ':4101', NULL, strftime('%s', 'now') - 10800, '{\"by\":\"cli\",\"name\":\":4101\"}')"
+lg_kb mode locohost eager >/dev/null 2>&1
+/usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "INSERT INTO rows (rid, tbl, expert, subject, state, at, body) VALUES
+  ('logkind-new-keep', 'keep', 'locohost', ':4102', NULL, strftime('%s', 'now'), '{\"by\":\"cli\",\"name\":\":4102\"}')"
+check "log: the fixture holds two setting rows and two keep rows" "2 2" \
+  "$(/usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'setting'") $(/usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'keep'")"
+check "log: --kind setting lists only the two setting entries, and echoes its kind" "setting setting|setting" \
+  "$(lg_kb log --json --kind setting | json "' '.join(e['kind'] for e in j['entries']) + '|' + j['kind']")"
+check "log: --kind keep lists only the two keep entries" "keep keep" \
+  "$(lg_kb log --json --kind keep | json "' '.join(e['kind'] for e in j['entries'])")"
+check "log: --since 1h lists only the last hour's entries, one of each kind, and echoes its span" "keep setting|1h" \
+  "$(lg_kb log --json --since 1h | json "' '.join(sorted(e['kind'] for e in j['entries'])) + '|' + j['since']")"
+check "log: --since 1h --kind keep lists the one new keep" "1 yes" \
+  "$(lg_kb log --json --since 1h --kind keep | json "str(len(j['entries'])) + ' ' + ('yes' if ':4102' in j['entries'][0]['sentence'] else j['entries'][0]['sentence'])")"
+check "log: --since 5h lists all four" 4 "$(lg_kb log --json --since 5h | json "len(j['entries'])")"
+check "log: --kind setting --limit 1 gives the newest setting" "1 Stop idle servers changed from Careful to Eager." \
+  "$(lg_kb log --json --kind setting --limit 1 | json "str(len(j['entries'])) + ' ' + j['entries'][0]['sentence']")"
+lg_kb log --since today >/dev/null 2>&1
+check "log: --since today exits 0" 0 "$?"
+lg_kb log --since 5x >/dev/null 2>&1
+check "log: --since 5x is a usage error" 2 "$?"
+lg_kb log --since 0h >/dev/null 2>&1
+check "log: --since 0h is a usage error" 2 "$?"
+lg_kb log --kind nothing >/dev/null 2>&1
+check "log: --kind with a kind the log has not is a usage error" 2 "$?"
+check "log: the text of a kind no entry has says so" "No entries of kind run since 1h." "$(lg_kb log --kind run --since 1h 2>&1 | tail -1)"
+
 echo "-- a mode pass writes one run row, and minmacs log --json gives its skips"
 lg_pass="$lg_dir/pass-home"
 mkdir -p "$lg_pass/bin"
