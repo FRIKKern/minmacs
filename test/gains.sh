@@ -52,6 +52,12 @@ gn_text=$("$BIN" gains 2>/dev/null)
 check "gains: the text says memory and disk are never added" 1 "$(printf '%s\n' "$gn_text" | grep -c 'never added together')"
 check "gains: the text has today's line" 1 "$(printf '%s\n' "$gn_text" | grep -c '^Today .* 5 actions')"
 check "gains: the text lists by who did it" 1 "$(printf '%s\n' "$gn_text" | grep -c '^By who did it')"
+# The two lists of the biggest actions: the 48 MB stop comes before the 16 MB Wrap Up part, and disk is a list apart.
+check "gains: the text names the biggest actions" "server yes" \
+  "$("$BIN" gains --days 7 2>/dev/null | awk '
+      /^Most memory back$/ { getline; m = ($0 ~ /^  fixture server [0-9]+, server, [0-9.,]+ [KMG]B, /) ? "server" : $0 }
+      /^Most disk back$/ { d = "yes" }
+      END { printf "%s %s", m, d ? d : "no" }')"
 
 # A server under an app, both ended by fixes: its memory came back once. In a home of its own, so the counts above hold.
 if [ -x "$gn_dir/gainstest-$$" ]; then
@@ -88,6 +94,13 @@ if [ -x "$gn_dir/gainstest-$$" ]; then
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance --json 2>/dev/null | json "'%s %s' % (j['lookBack']['today'].get('diskBackPartial'), j['lookBack']['week'].get('diskBackPartial'))")"
   check "gains: and its text says or more on the Back line" 1 \
     "$(MINMACS_HOME="$gn_un" MINMACS_COLD=1 "$BIN" performance 2>/dev/null | grep -cE '^Back .*this week memory .*, disk [0-9.,]+ [KMG]B or more; today memory .*, disk [0-9.,]+ [KMG]B or more$')"
+  # Most disk back lists the two measured removals that freed bytes, never a row not measured, nor one shown as 0.
+  check "gains: the text never ranks a row not measured" "2 0 0" \
+    "$(MINMACS_HOME="$gn_un" "$BIN" gains --days 7 2>/dev/null | awk '
+      /^Most disk back$/ { on = 1; next }
+      on && /^  / { n++; if ($0 ~ /tree-left|tree-unknown|unsized-item/) bad++; if ($0 ~ /, 0 bytes/) zero++; next }
+      on { on = 0 }
+      END { printf "%d %d %d", n, bad, zero }')"
   # Issue #100: the by-day Disk column is as wide as its widest cell, so today's "or more" keeps Actions in line.
   # Prints the day rows, the partial ones and the rows whose last field does not start under the Actions header.
   check "gains: --days 7 lines up Actions on every day row, a partial day too" "7 1 0" \
