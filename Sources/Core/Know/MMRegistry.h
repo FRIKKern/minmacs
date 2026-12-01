@@ -12,6 +12,7 @@ typedef NS_ENUM(NSInteger, MMAgentState) { MMAgentUnknown, MMAgentWorking, MMAge
 typedef NS_ENUM(NSInteger, MMAgentSignal) {
     MMAgentSignalNone,
     MMAgentSignalStatusFile,   // ~/.claude/sessions/<pid>.json, P20
+    MMAgentSignalStateFile,    // a row's waiting signal of kind state_file holds its value in the session's folder
     MMAgentSignalEvent,        // cmux events or Codex SQLite, P21 and P22
     MMAgentSignalCaffeinate,   // a caffeinate child holding an assertion, from MMPower
     MMAgentSignalChild,        // another child_process signal, or a tool shell for tool_children

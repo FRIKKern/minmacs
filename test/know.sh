@@ -141,6 +141,18 @@ statusfile "$FA" idle "Thu Jan  1 01:00:00 2015"
 check "a status file whose procStart is another process is ignored" tree_cpu "$(cpu signal)"
 check "the session takes its id from the status file" "sess-$FA" "$(statusfile "$FA" busy; cpu session)"
 rm -f "$CLAUDE_CONFIG_DIR/sessions/$FA.json"
+
+echo "-- a state_file waiting signal, as OpenHands' base_state.json execution_status"
+# The row's per_session sits under ~/.claude/, which CLAUDE_CONFIG_DIR moves into this run's folder.
+SID="st-$$"; SD="$CLAUDE_CONFIG_DIR/fake-state/$SID"; mkdir -p "$SD/events"
+start "$FAKE" --session "$SID"; FS=$LAST; sleep 1
+sf() { "$KT" agents --rows "$R/state" | of "$FS" "$1"; }
+check "with no state file the row's tree CPU signal decides" "working:tree_cpu" "$(sf state):$(sf signal)"
+printf '{"run":{"status":"waiting_for_confirmation"}}\n' >"$SD/state.json"
+check "a state file holding the row's waiting value is waiting" "waiting:state_file" "$(sf state):$(sf signal)"
+printf '{"run":{"status":"running"}}\n' >"$SD/state.json"
+check "another value leaves its state as before" "working:tree_cpu" "$(sf state):$(sf signal)"
+stop "$FS"; procs=$(printf '%s\n' $procs | grep -vx "$FS" | tr '\n' ' ')
 # MMRegistry reads a signal's numbers only from an NSNumber, so a wrong-typed one falls back to the default.
 mkdir -p "$K/badrows/wrongtype"
 python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0].update(floor_percent=[3], within_seconds='x'); json.dump(r, open(sys.argv[2],'w'))" \

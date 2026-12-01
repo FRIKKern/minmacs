@@ -38,7 +38,7 @@ static NSString *State(MMAgentState s) {
     switch (s) { case MMAgentWorking: return @"working"; case MMAgentWaiting: return @"waiting"; case MMAgentIdle: return @"idle"; default: return @"unknown"; }
 }
 static NSString *Signal(MMAgentSignal s) {
-    NSArray *n = @[@"none", @"status_file", @"event", @"caffeinate", @"child", @"assertion", @"transcript", @"tree_cpu", @"hosted"];
+    NSArray *n = @[@"none", @"status_file", @"state_file", @"event", @"caffeinate", @"child", @"assertion", @"transcript", @"tree_cpu", @"hosted"];
     return (NSUInteger)s < n.count ? n[s] : @"?";
 }
 static NSString *Kind(MMPlaceKind k) {

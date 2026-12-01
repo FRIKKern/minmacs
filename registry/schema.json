@@ -183,9 +183,32 @@
     },
     "waiting_signals": {
       "type": "array",
-      "description": "How to tell the agent is blocked on the human (permission prompt, question). Often hooks only.",
+      "description": "How to tell the agent is blocked on the human (permission prompt, question). Often hooks only. MinMacs reads two kinds: hook, whose event means waiting, and state_file, whose file in the session's folder (per_session up to {session_id}, plus the id) holds value at field.",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "signal": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string",
+            "description": "state_file only. The JSON file's name in the session's folder."
+          },
+          "field": {
+            "type": "string",
+            "description": "state_file only. The key that holds the state; dots name a nested key."
+          },
+          "value": {
+            "type": "string",
+            "description": "state_file only. The value at field that means the agent waits for the person."
+          },
+          "meaning": {
+            "type": "string"
+          }
+        }
       }
     },
     "hooks": {

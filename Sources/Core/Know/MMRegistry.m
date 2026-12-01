@@ -10,6 +10,7 @@
 #import <sys/stat.h>
 #import <mach-o/dyld.h>
 #import <os/lock.h>
+#import <fcntl.h>
 
 
 @interface MMAgentRow ()
@@ -43,6 +44,7 @@
 @property (copy) NSString *sid;
 @property (strong) NSArray<NSString *> *reasons;
 @property MMAgentSignal topSignal;              // the most trusted row signal that fired
+@property (copy) NSString *waitingWhy;           // a state_file waiting signal holds its value, or nil
 @property (strong) MMAgentCand *root;           // the host this one is folded into, or nil
 @end
 @implementation MMAgentCand
@@ -148,6 +150,36 @@ static NSInteger TranscriptAge(NSDictionary *row, NSString *sid) {
         if (stat(f.fileSystemRepresentation, &st) == 0 && st.st_mtime > newest) newest = st.st_mtime;
     }
     return newest ? (NSInteger)(time(NULL) - newest) : -1;
+}
+
+/// Whether the session's state file holds a state_file waiting signal's value, as the why, or nil. The file is the
+/// signal's file name in the session's folder, the row's per_session pattern up to {session_id} plus the id. It is read
+/// only, a regular file of at most 1 MB, on the detection pass's queue. field may name a nested key with dots.
+static NSString *StateFileWaiting(NSDictionary *row, NSDictionary *sig, NSString *sid) {
+    NSString *pattern = [row[@"session_store"] isKindOfClass:NSDictionary.class] ? row[@"session_store"][@"per_session"] : nil;
+    NSString *file = sig[@"file"], *field = sig[@"field"];
+    id want = sig[@"value"];
+    if (![pattern isKindOfClass:NSString.class] || ![file isKindOfClass:NSString.class] || ![field isKindOfClass:NSString.class] || !want) return nil;
+    if (!sid.length || [sid containsString:@"/"] || [sid isEqualToString:@"."] || [sid isEqualToString:@".."]) return nil;
+    if (!file.length || [file hasPrefix:@"/"] || [file.pathComponents containsObject:@".."] || !field.length) return nil;
+    NSRange r = [pattern rangeOfString:@"{session_id}"];
+    if (r.location == NSNotFound) return nil;
+    NSString *path = [[AgentPath([pattern substringToIndex:r.location]) stringByAppendingString:sid] stringByAppendingPathComponent:file];
+    int fd = open(path.stringByExpandingTildeInPath.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct stat st;
+    NSMutableData *d = nil;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024) {
+        d = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
+        ssize_t n = read(fd, d.mutableBytes, d.length);
+        d.length = n > 0 ? (NSUInteger)n : 0;
+    }
+    close(fd);
+    if (!d.length) return nil;
+    id v = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    for (NSString *k in [field componentsSeparatedByString:@"."]) v = [v isKindOfClass:NSDictionary.class] ? v[k] : nil;
+    if (!v || ![v isEqual:want]) return nil;
+    return [NSString stringWithFormat:@"state file %@ %@", field, [v description]];
 }
 
 /// The state a hook event name stands for. The row's waiting_signals of kind hook add their event names.
@@ -393,6 +425,8 @@ static NSString *StateWord(MMAgentState s) {
         }
         c.reasons = reasons;
         c.topSignal = top;
+        for (NSDictionary *w in Strings(c.row.json[@"waiting_signals"]))
+            if ([w isKindOfClass:NSDictionary.class] && [w[@"signal"] isEqual:@"state_file"] && (c.waitingWhy = StateFileWaiting(c.row.json, w, c.sid))) break;
     }
 
     // 4. A process with a host of another row above it belongs to that host, which is reported once.
@@ -462,7 +496,8 @@ static NSString *StateWord(MMAgentState s) {
 }
 
 /// The ranked state of one candidate. The highest signal that has an answer decides:
-/// 1. the status file, 2. an agent event or Codex's newest turn, 3. the row's own signals, held for holdSeconds.
+/// 1. the status file, then a row's state file that says waiting, 2. an agent event or Codex's newest turn,
+/// 3. the row's own signals, held for holdSeconds.
 - (MMAgent *)agentFor:(MMAgentCand *)c sample:(MMSample *)s now:(NSDate *)now {
     MMProc *p = [s proc:c.pid];
     MMAgent *a = [MMAgent new];
@@ -484,6 +519,12 @@ static NSString *StateWord(MMAgentState s) {
         // TESTS.md question 9: shell is no turn while a background shell runs, so it is idle.
         else if ([st isEqualToString:@"shell"]) { a.state = MMAgentIdle; a.why = @"status file shell: idle with a background shell"; }
         else { a.state = MMAgentUnknown; a.why = [NSString stringWithFormat:@"status file %@", st]; }
+        return a;
+    }
+
+    // 1b. A row's state file says the agent waits for the person, such as OpenHands' waiting_for_confirmation.
+    if (c.waitingWhy) {
+        a.state = MMAgentWaiting; a.signal = MMAgentSignalStateFile; a.why = c.waitingWhy;
         return a;
     }
 
