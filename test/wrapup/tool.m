@@ -5,6 +5,8 @@
 //   tool card <path>         the WorkForest card of that worktree, as JSON: its title, status and actions
 //   tool plan <path> <n>     the plan built on main n times, a second apart, as a menu builds it: step and title each
 //   tool walks <path>        whether a plan off main on an older snapshot walks the worktree's disk, and a check does
+//   tool unsized <path>      on the first snapshot, before any walk ended: the card's Wrap Up tail, then the worktree
+//                            removed by its own action's perform, and what its record notes, for test/unsized.sh
 //   tool _walk               the worker child of P4, which the repo index starts from this same binary
 // Facts are real and fixture-scoped: the Senses sample, Know's sessions under $CLAUDE_CONFIG_DIR, the repo index
 // under $MINMACS_ROOTS with git facts read now, and the clutter catalog scanned under $MINMACS_CLUTTER_ROOT.
@@ -228,6 +230,31 @@ int main(int argc, const char *argv[]) {
             NSMutableArray *actions = [NSMutableArray new];
             for (MMActionSpec *a in card.actions) [actions addObject:@{@"title": a.title ?: @"", @"tail": a.tail ?: @"", @"disabled": a.disabledReason ?: @""}];
             PrintJSON(@{@"title": card.title ?: @"", @"status": [NSString stringWithFormat:@"%@ %@", card.statusWord, card.statusText], @"actions": actions});
+            return 0;
+        }
+        if (!strcmp(argv[1], "unsized")) {
+            // Issue #100. The snapshot's tree has no size yet. MMRunAction would keep it on fresh facts until a walk
+            // ends, so perform runs straight on that finding, as it does when the fresh facts are measured.
+            __block MMSnapshot *s = nil;
+            OffMain(^{ s = MMCLISnapshot(NO); });
+            char buf[PATH_MAX];
+            NSString *real = realpath(argv[2], buf) ? @(buf) : @(argv[2]).stringByStandardizingPath;
+            MMFinding *f = nil;
+            for (MMFinding *x in [s findingsFor:@"workforest"]) if ([x.path isEqualToString:real]) f = x;
+            if (!f) { fprintf(stderr, "tool: no worktree finding at %s\n", argv[2]); return 1; }
+            MMWFTree *t = MMWFTreeOf(f);
+            OffMain(^{ (void)MMWrapUpConfigOnly(t.path, t.head, t.untracked, YES); [s prepareFor:MMExperts()]; });
+            NSString *tail = @"";
+            for (MMActionSpec *a in [MMWorkForestExpert.shared cardFor:f snapshot:s].actions) if ([a.title isEqualToString:@"Wrap Up…"]) tail = a.tail ?: @"";
+            __block NSDictionary *removed = nil;
+            OffMain(^{
+                MMUndoRecord *r = [MMUndo.shared begin:@"workforest" kind:@"remove" finding:f.findingID subject:f.title why:@"test" by:@"manual" parent:nil payload:nil];
+                NSString *err = nil;
+                BOOL ok = [MMWFRemoveAction(f) perform:r error:&err];
+                [MMUndo.shared finish:r ok:ok freed:0 error:ok ? nil : (err ?: @"failed")];
+                removed = [MMUndo.shared record:r.rid].payload[@"removed"];
+            });
+            PrintJSON(@{@"sized": @(t.sized), @"tail": tail, @"removed": removed ?: NSNull.null});
             return 0;
         }
         if (!strcmp(argv[1], "plan") && argc > 3) {

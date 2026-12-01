@@ -4,7 +4,8 @@
 # status file that names this shell's own pid in the main checkout, so that checkout is a workstream. No process
 # starts. The built binary reads them cold, each time in a home of its own, so no walk of a worktree has ended and
 # neither has a size. That 0 is no reading: `work wrap-up --dry-run` printed it as what the Wrap Up would free, and
-# `work --json` gave it as a finding's diskFreed. Every run here is a dry run or a read, and nothing is removed.
+# `work --json` gave it as a finding's diskFreed. Every run but the last is a dry run or a read. The last removes the
+# fixture worktree, as the menu's Wrap Up tail and the removal record of a worktree not measured yet, issue #100.
 
 un_dir="$(cd "$MINMACS_HOME" && pwd -P)/unsized.$$"
 un_code="$un_dir/code"; un_tree="$un_code/shop.worktrees/feat"
@@ -58,6 +59,19 @@ check "unsized: every other finding keeps its number and says measured" 0 \
 # trees verbs build their own snapshot with a fresh disk walk (MMWFReadNow in MMWFCLI.m), so the plan has the size.
 check "unsized: trees plan --json walks the worktree itself, so its sizes are numbers, never null" "True True" \
   "$(un_cold plan trees plan --json | json "' '.join('%s %s' % (isinstance(p['diskBytes'], int) and p['diskBytes'] > 0, isinstance(p['freedBytes'], int)) for p in j['plan'] if p['path'].endswith('/feat'))")"
+
+echo "-- the menu's Wrap Up tail and the removal record, issue #100"
+# test/wrapup/tool.m reads the first snapshot, before any walk ended, then removes the fixture worktree by its action.
+un_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' -DMM_TESTS \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $un_src test/wrapup/tool.m -o "$un_dir/tool" >"$un_dir/clang.log" 2>&1
+check "unsized: test/wrapup/tool.m builds" 0 "$?"
+un_rm=$(MINMACS_HOME="$un_dir" MINMACS_ROOTS="$un_code" MINMACS_CLUTTER_ROOT="$un_dir/root" GIT_CONFIG_NOSYSTEM=1 \
+  CLAUDE_CONFIG_DIR="$un_dir/claude" CODEX_HOME="$un_dir/codex" "$un_dir/tool" unsized "$un_tree" 2>/dev/null)
+check "unsized: a removal of an unmeasured worktree reports no 0" "False|not measured yet|None None" \
+  "$(printf '%s' "$un_rm" | json "'%s|%s|%s %s' % (j['sized'], j['tail'], j['removed']['diskBytes'], j['removed']['freedBytes'])")"
 
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
