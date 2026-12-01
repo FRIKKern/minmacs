@@ -267,21 +267,21 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
 Peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake.
 
 ```
-quiet [--json] | quiet hold <pid> [--reason <text>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]
+quiet [--json] | quiet hold <pid> [--reason <text>] [--for <minutes>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]
 ```
 
-Flags: `--json`, `--reason`, `--dry-run`.
+Flags: `--json`, `--reason`, `--for`, `--dry-run`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
 A quiet hold gives one task peace while its process runs, such as a screen recording or a run of screenshots. While a held process lives, no expert acts on its own: no mode quits an app, trims tabs, stops a server, removes a worktree or cleans up. The check sits in `MMPlan` and `MMRunAction`, so every expert obeys it, in the app and in a cold CLI alike. What the person presses, Fix Everything included, still runs, and Fix Everything's end note says a quiet hold is active. The Mac and its display stay awake: the app takes `PreventUserIdleSystemSleep` and `PreventUserIdleDisplaySleep` for it, and Insomnia's screen-off sleeps no display. Nothing is ever signaled.
 
-- `quiet hold <pid> [--reason <text>]` checks the pid by its start time, writes an undo record of kind `quiet` through `MMRunAction` and holds until that process exits. It runs in the app, which keeps the assertions. A second hold of the same process keeps the first. Pid 1 and MinMacs itself are never held.
+- `quiet hold <pid> [--reason <text>]` checks the pid by its start time, writes an undo record of kind `quiet` through `MMRunAction` and holds until that process exits. With `--for <minutes>` it ends at that process's exit or after that many minutes, whichever comes first, so a forgotten long-running process cannot keep every expert still for days: the app lets go of the assertions then, and any MinMacs process that reads the holds ends it. `--for` takes whole minutes from 1 to 525600; anything else is a usage error, exit 2. It runs in the app, which keeps the assertions. A second hold of the same process keeps the first, with its time. Pid 1 and MinMacs itself are never held.
 - `quiet release <pid>` ends every quiet hold of that pid. It may run with no app, since the holds live in `quiet/holds.json` in the support folder, which every MinMacs process reads.
 - The hold also ends when the process exits, seen by kqueue. A hold whose process ends while no MinMacs runs is ended at the app's next start, and one whose process still runs is held awake again then.
-- Every hold and its end is in `minmacs log`: "Quiet for screen recording, pid 4123, 12:03 to 12:41.", and while it lasts "Quiet for screen recording, pid 4123, since 12:03. It lasts while that process runs."
+- Every hold and its end is in `minmacs log`: "Quiet for screen recording, pid 4123, 12:03 to 12:41.", for a hold whose time ran out "Quiet for screen recording, pid 4123, 12:03 to 12:48. Its time ran out.", and while it lasts "Quiet for screen recording, pid 4123, since 12:03. It lasts while that process runs."
 
-`quiet --json` prints `{active, holders, kept}`. Each holder is `{pid, reason, since, by, rid, awake}`: `since` in seconds since 1970, `by` who asked, `rid` its undo record, and `awake` whether the MinMacs process that took it still runs and holds the Mac and display awake. `kept` is what this process holds assertions for, in the app, or null. `device --json` gives the same holders as `quiet`.
+`quiet --json` prints `{active, holders, kept}`. Each holder is `{pid, reason, since, until, by, rid, awake}`: `since` and `until` in seconds since 1970, `until` null for a hold with no `--for`, `by` who asked, `rid` its undo record, and `awake` whether the MinMacs process that took it still runs and holds the Mac and display awake. `kept` is what this process holds assertions for, in the app, or null. `device --json` gives the same holders as `quiet`.
 
 #### `unattended`
 

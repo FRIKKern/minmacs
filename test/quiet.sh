@@ -168,6 +168,39 @@ qi=0; while kill -0 "$qt_h3" 2>/dev/null && [ $qi -lt 50 ]; do qi=$((qi+1)); sle
 check "quiet: and its keeper let go" ended "$(tail -1 "$qt/hold3.out")"
 qt_unproc "$qt_h3"
 
+echo "-- a hold given --for ends when its time runs out"
+qt_tool cli quiet hold "$qt_s1" --for abc >/dev/null 2>&1
+check "quiet: --for abc is a usage error" 2 "$?"
+qt_tool cli quiet hold "$qt_s1" --for 0 >/dev/null 2>&1
+check "quiet: --for 0 is a usage error" 2 "$?"
+check "quiet: --dry-run names the most minutes" \
+  "would keep quiet, and the Mac and display awake, until pid $qt_s1 exits, for at most 45 minutes: $qt_reason" \
+  "$(qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" --for 45 --dry-run 2>/dev/null)"
+# The tool takes a hold, then the test moves its until in holds.json, by a rename as MinMacs writes it, so no wait of
+# minutes is needed. Then a read from another process ends it, and the keeper's watch lets go.
+qt_set_until() { python3 -I -c 'import json, os, sys
+p = sys.argv[1]; d = json.load(open(p))
+for e in d["holds"].values(): e["until"] = int(sys.argv[2])
+json.dump(d, open(p + ".t", "w")); os.rename(p + ".t", p)' "$qt/quiet/holds.json" "$1"; }
+(exec env MINMACS_HOME="$qt" "$DQ" hold "$qt_s1" "$qt_reason" 60 >"$qt/hold4.out" 2>"$qt/hold4.err") &
+qt_h4=$!; procs="$procs $qt_h4"
+qt_until "j['active'] and j['holders'][0]['pid'] == $qt_s1"
+check "quiet: a hold to give a time is active" 0 "$?"
+check "quiet: a hold with no --for has no until" None "$(qt_quiet "j['holders'][0]['until']")"
+qt_later=$(( $(date +%s) + 3600 ))
+qt_set_until "$qt_later"
+check "quiet: quiet --json gives until for each holder" "True $qt_later" "$(qt_quiet "'%s %s' % (j['active'], j['holders'][0]['until'])")"
+qt_set_until $(( $(date +%s) - 60 ))
+check "quiet: a hold whose until has passed ends at the next read" False "$(qt_quiet "j['active']")"
+check "quiet: and it leaves holds.json" "{\"holds\":{}}" "$(tr -d ' \n' <"$qt/quiet/holds.json")"
+qi=0; while kill -0 "$qt_h4" 2>/dev/null && [ $qi -lt 50 ]; do qi=$((qi+1)); sleep 0.1; done
+check "quiet: its keeper let go" ended "$(tail -1 "$qt/hold4.out")"
+qt_unproc "$qt_h4"
+check "quiet: the held process was not signaled" 0 "$(kill -0 "$qt_s1" 2>/dev/null; echo $?)"
+qt_env MINMACS_COLD=1 "$BIN" log --json --limit 100 >"$qt/log-expired.json" 2>/dev/null
+check "quiet: the log says its time ran out, how 'expired'" "1 when its time ran out" \
+  "$(json "' '.join([str(len([e for e in j['entries'] if e['kind'] == 'quiet' and __import__('re').match(r'Quiet for $qt_reason, pid $qt_s1, [0-9]{2}:[0-9]{2} to [0-9]{2}:[0-9]{2}\. Its time ran out\.$', e['sentence'])]))] + [e['who'] for e in j['entries'] if e['kind'] == 'quiet' and e['sentence'].endswith('Its time ran out.')])" <"$qt/log-expired.json")"
+
 echo "-- invariants in the source"
 check "quiet: the check sits in the shared plan and run, not in an expert" "1 1" \
   "$(grep -c 'if (act && quiet)' Sources/Core/Act/MMAct.m) $(grep -c 'problem = \[@"kept: " stringByAppendingString:quiet\]' Sources/Core/Act/MMAct.m)"
