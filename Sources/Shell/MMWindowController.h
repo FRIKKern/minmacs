@@ -45,6 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Main only. With no run under way it returns NO and does nothing. With one, it asks the run to stop after the step
 /// it is in and calls the block on main once the run ended.
 - (BOOL)stopRunThen:(void (^)(void))then;
+/// minmacs://ask?q=. Any queue. The question is asked as a typed one is, with no row, once the open window holds
+/// a model to read; it waits for that model when the window just opened. It acts on nothing.
+- (void)askWhenBuilt:(NSString *)question;
 /// D3. Main only. While MMUnattended holds and Start was never pressed, it skips the welcome: it marks it done, turns
 /// Open at login on through login, and writes both setting rows by "unattended". YES when it skipped it now; NO when
 /// the Mac is attended or the welcome is done already. The shell calls it at launch and when unattended turns on.

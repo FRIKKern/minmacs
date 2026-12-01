@@ -6,6 +6,7 @@
 @property (readwrite, copy) NSString *expert;
 @property (readwrite) NSURL *url;
 @property (readwrite, copy) NSArray<NSString *> *words;
+@property (readwrite, copy) NSString *question;
 @end
 @implementation MMRoute
 @end
@@ -31,6 +32,15 @@ MMRoute *MMRouteURL(NSURL *url, NSDictionary<NSString *, NSString *> *legacyName
     if ([cmd isEqualToString:@"login-on"]) return Route(MMRouteLoginOn, nil, url, nil);
     if ([cmd isEqualToString:@"login-off"]) return Route(MMRouteLoginOff, nil, url, nil);
     if ([cmd isEqualToString:@"settings"] || (!cmd.length && [scheme isEqualToString:@"minmacs"])) return Route(MMRouteSettings, nil, url, nil);
+    if ([cmd isEqualToString:@"ask"] && [scheme isEqualToString:@"minmacs"]) {
+        // minmacs://ask?q=why%20did%20you%20stop%203000. No question, or only spaces, is Settings, as minmacs:// is.
+        NSString *q = nil;
+        for (NSURLQueryItem *i in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems)
+            if ([i.name isEqualToString:@"q"] && [i.value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) { q = i.value; break; }
+        MMRoute *r = Route(q ? MMRouteAsk : MMRouteSettings, nil, url, nil);
+        r.question = q;
+        return r;
+    }
 
     NSString *expert = names[scheme];
     NSString *legacy = scheme;

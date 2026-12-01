@@ -48,6 +48,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     MMModelStop *_asking;                                // the Claude call of the ask that runs now, or nil
     MMWindowAnswer *_askingRules;                        // the rules' answer of that ask, for its Stop
     NSMutableArray<MMAskTurn *> *_turns;                 // the last questions and answers of this open window
+    NSString *_linkAsk;                                  // a link's question that waits for the first model
 }
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
@@ -66,7 +67,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
                                      // A closed window stops a Claude call that runs, and lets its answer and its conversation go.
                                      [self stopAsking];
-                                     self->_built = nil; self->_answer = nil; self->_turns = nil; });
+                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; });
         return;
     }
     atomic_store(&_loginOn, [self.shell loginEnabled]);
@@ -129,6 +130,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     MMWindowModel *m = MMWindowRestModelFrom(_s, _p, x);   // MMWindowModelFrom with the rest's hour and the story that shows
     m.answer = _answer; MMWindowInsidesAttach(m, _s, [MMAppInsides.shared knownFor:MMAppInsidesCmux]);   // memory only
     _built = m;
+    [self askLinkQuestion];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.open || m.generation < self->_shown) return;
         self->_shown = m.generation; self->_model = m;
@@ -420,6 +422,20 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
             });
         });
     });
+}
+
+- (void)askWhenBuilt:(NSString *)question {
+    NSString *q = MMAskQuestion(question);   // one line, cut at MMAskMost, as a typed one is
+    if (!q) return;
+    dispatch_async(Queue(), ^{ self->_linkAsk = q; [self askLinkQuestion]; });
+}
+
+/// The window queue. A link's question goes in once the window is open and holds a model, and only once.
+- (void)askLinkQuestion {
+    if (!_linkAsk || !self.open || !_built) return;
+    NSString *q = _linkAsk;
+    _linkAsk = nil;
+    [self windowAsk:q row:nil];
 }
 
 /// Stop, while Claude is asked: the call ends, and the answer says nothing came back.

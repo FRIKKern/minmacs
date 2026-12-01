@@ -188,6 +188,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 @property BOOL sawSnapshot;
 @property BOOL launched;                                // -launch has made the items; a way to Settings waits for it
 @property BOOL settingsWaits;                           // Settings was asked for before that
+@property (copy) NSString *askWaits;                    // a link's question that came before that
 @property (strong) MMWindowHolder *windowHolder;       // made at the first click on the icon, in window mode
 @property (readonly) MMWindowPanel *windowPanel;       // the holder's panel, made again when it was let go
 @property (strong) MMWindowController *windowController;
@@ -403,6 +404,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     }];
     self.launched = YES;
     if (self.settingsWaits) { self.settingsWaits = NO; [self showSettings:nil]; }
+    if (self.askWaits) { NSString *q = self.askWaits; self.askWaits = nil; [self askFromLink:q]; }
 }
 
 /// PLAN.md section 8, once: a lid override the old Insomnia left on goes off, then Noo-Noo's LaunchAgent and the old
@@ -657,6 +659,24 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.settings show:MMSettingsOverview];
 }
 
+/// minmacs://ask?q=: the menu window opens with the question asked in it, as if typed, and its answer where the log
+/// was. It acts on nothing: a keep or an undo in the answer is the same press a typed question gets. With core.window
+/// off there is no Ask field, so it is Settings, as minmacs:// is.
+- (void)askFromLink:(NSString *)question {
+    if (!self.launched) { self.askWaits = question; return; }
+    if (!MMWindowMode()) { [self showSettings:nil]; return; }
+    MMExpertItem *one = nil;
+    for (MMExpertItem *x in self.items) if (x.opensWindow) one = x;
+    if (!one) { [self showSettings:nil]; return; }
+    [NSApp activateIgnoringOtherApps:YES];
+    [self makeWindow];
+    // The answer shows in the middle, so the window shows its front, not Settings.
+    self.windowPanel.view.showsSettings = NO;
+    [self.windowPanel holdOpen:MMWindowRouteHold];
+    if (!self.windowPanel.isOpen) [self toggleWindow:one.item.button];
+    [self.windowController askWhenBuilt:question];
+}
+
 /// The words of a link that act on something: tidy stops, removes and cleans. review and restore do not.
 BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqualToString:@"tidy"]; }
 
@@ -668,6 +688,7 @@ BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqu
             case MMRouteLoginOn: [self setLogin:YES]; break;
             case MMRouteLoginOff: [self setLogin:NO]; break;
             case MMRouteSettings: [self showSettings:nil]; break;
+            case MMRouteAsk: [self askFromLink:r.question]; break;
             case MMRouteExpert: {
                 id<MMExpert> e = MMExpertNamed(r.expert);
                 BOOL handled = [e respondsToSelector:@selector(openURL:)] && [e openURL:r.url];
