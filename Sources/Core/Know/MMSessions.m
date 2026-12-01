@@ -1,4 +1,4 @@
-// MMSessions and MMAgentEvents, patterns P19 to P22. P64, MMHookIngest, stays a declaration: no hooks ship, decision 11.
+// MMSessions and MMAgentEvents, patterns P19 to P22, and P64, MMHookIngest. No hook ships, decision 11: a person adds one.
 // The index starts from Sessions in WorkForest's Trees.m and the session reads in LocoHost's Intel.m.
 // New in 2.0: Claude Code's status files, TESTS.md question 9, and Codex's SQLite, question 10, in place of
 // walking 30 days of rollout folders. cmux events follow research track E and TESTS.md question 8.
@@ -16,6 +16,9 @@
 #import <CoreServices/CoreServices.h>
 #import <stdatomic.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
 
 
 static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts are left out, as WorkForest does
@@ -1018,12 +1021,19 @@ static BOOL CmuxModeOK(void) {
     return ok;
 }
 
+@interface MMAgentEvents ()
+- (void)readSpool:(BOOL)prime;
+@end
+
 @implementation MMAgentEvents {
     NSMutableDictionary<NSUUID *, void (^)(MMAgentEvent *)> *_observers;
     NSTask *_task;
     NSMutableData *_buffer;
     BOOL _started;
     NSString *_why;
+    BOOL _spoolWanted;                                   // under @synchronized (self): start ran and stop did not
+    FSEventStreamRef _spool;                             // under @synchronized (self)
+    NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *_spoolAt;   // file name to [inode, offset read], events queue only
 }
 
 + (instancetype)shared {
@@ -1052,6 +1062,10 @@ static BOOL CmuxModeOK(void) {
 
 - (void)start {
     @synchronized (self) {
+        if (!_spoolWanted) {
+            _spoolWanted = YES;
+            dispatch_async(MMQueue(@"core", @"events", QOS_CLASS_UTILITY), ^{ [self openSpool]; });
+        }
         if (_started) return;
         if (!EventsWanted()) { _why = @"cmux events are off"; return; }
         if (!CmuxPath()) { _why = @"cmux is not installed"; return; }
@@ -1063,8 +1077,83 @@ static BOOL CmuxModeOK(void) {
 
 - (void)stop {
     NSTask *t;
-    @synchronized (self) { _started = NO; t = _task; _task = nil; }
+    FSEventStreamRef s;
+    @synchronized (self) { _started = NO; t = _task; _task = nil; _spoolWanted = NO; s = _spool; _spool = NULL; }
     if (t.running) [t terminate];
+    if (!s) return;
+    FSEventStreamStop(s);
+    FSEventStreamInvalidate(s);
+    // A callback already queued runs before the release. It only reads the spool, and this object lives on.
+    dispatch_async(MMQueue(@"core", @"events", QOS_CLASS_UTILITY), ^{ FSEventStreamRelease(s); });
+}
+
+#pragma mark The hook spool
+
+/// The spool `minmacs hook <agent>` appends to: one <agent>.jsonl per harness in the support folder's events.
+static NSString *SpoolDir(void) { return [MMSupportDir() stringByAppendingPathComponent:@"events"]; }
+static const off_t kSpoolMax = 256 * 1024;   // a spool this long is moved to <agent>.jsonl.old before the next line
+static const NSUInteger kSpoolLine = 512;    // one spool line at most, its newline counted
+
+static void SpoolChanged(ConstFSEventStreamRef stream, void *info, size_t n, void *paths,
+                         const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
+    [(__bridge MMAgentEvents *)info readSpool:NO];
+}
+
+/// On the events queue. Notes where each spool file ends, then watches the folder, so only new lines are read:
+/// a line read at an earlier launch is never counted again, as a SubagentStart would be.
+- (void)openSpool {
+    @synchronized (self) { if (!_spoolWanted || _spool) return; }
+    NSString *dir = SpoolDir();
+    mkdir(dir.fileSystemRepresentation, 0700);
+    [self readSpool:YES];
+    FSEventStreamContext ctx = { .info = (__bridge void *)self };
+    FSEventStreamRef s = FSEventStreamCreate(NULL, SpoolChanged, &ctx, (__bridge CFArrayRef)@[dir], kFSEventStreamEventIdSinceNow,
+                                             0.3, kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagFileEvents);
+    if (!s) return;
+    FSEventStreamSetDispatchQueue(s, MMQueue(@"core", @"events", QOS_CLASS_UTILITY));
+    if (!FSEventStreamStart(s)) { FSEventStreamInvalidate(s); FSEventStreamRelease(s); return; }
+    @synchronized (self) {
+        if (!_spoolWanted) { FSEventStreamStop(s); FSEventStreamInvalidate(s); FSEventStreamRelease(s); return; }
+        _spool = s;
+    }
+    [self readSpool:NO];   // a line written while the watch began
+}
+
+/// On the events queue. Reads the whole lines each <agent>.jsonl gained since the last read. With prime, only notes
+/// where each ends. A file with another inode, or shorter than before, was moved aside by the hook: read from its start.
+- (void)readSpool:(BOOL)prime {
+    NSString *dir = SpoolDir();
+    if (!_spoolAt) _spoolAt = [NSMutableDictionary new];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+        if (![name.pathExtension isEqualToString:@"jsonl"]) continue;
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        NSArray<NSNumber *> *was = _spoolAt[name];
+        off_t from = was && was[0].unsignedLongLongValue == st.st_ino && was[1].longLongValue <= st.st_size ? was[1].longLongValue : 0;
+        if (prime || st.st_size - from > 2 * kSpoolMax) from = st.st_size;
+        NSData *d = nil;
+        if (st.st_size > from) {
+            NSFileHandle *h = [NSFileHandle fileHandleForReadingAtPath:path];
+            if ([h seekToOffset:(unsigned long long)from error:nil]) d = [h readDataUpToLength:(NSUInteger)(st.st_size - from) error:nil];
+            [h closeAndReturnError:nil];
+        }
+        NSUInteger used = 0;
+        const char *b = d.bytes;
+        for (NSUInteger i = 0; i < d.length; i++) {
+            if (b[i] != '\n') continue;
+            [self deliver:[MMAgentEvents eventFromFrame:[d subdataWithRange:NSMakeRange(used, i - used)]]];
+            used = i + 1;
+        }
+        _spoolAt[name] = @[@(st.st_ino), @(from + (off_t)used)];
+    }
+}
+
+- (void)deliver:(MMAgentEvent *)e {
+    if (!e) return;
+    NSArray *blocks;
+    @synchronized (_observers) { blocks = _observers.allValues; }
+    for (void (^b)(MMAgentEvent *) in blocks) b(e);
 }
 
 /// One `cmux events` child for the app's life. --reconnect keeps it across cmux restarts, and the cursor file
@@ -1109,11 +1198,7 @@ static BOOL CmuxModeOK(void) {
         if (r.location == NSNotFound) break;
         NSData *line = [_buffer subdataWithRange:NSMakeRange(0, r.location)];
         [_buffer replaceBytesInRange:NSMakeRange(0, r.location + 1) withBytes:NULL length:0];
-        MMAgentEvent *e = [MMAgentEvents eventFromFrame:line];
-        if (!e) continue;
-        NSArray *blocks;
-        @synchronized (_observers) { blocks = _observers.allValues; }
-        for (void (^b)(MMAgentEvent *) in blocks) b(e);
+        [self deliver:[MMAgentEvents eventFromFrame:line]];
     }
     if (_buffer.length > 1024 * 1024) [_buffer setLength:0];   // a line this long is not an event frame
 }
@@ -1137,3 +1222,114 @@ static BOOL CmuxModeOK(void) {
 }
 
 @end
+
+#pragma mark minmacs hook
+
+/// A registry harness id, as registry/agents/<id>.json names it: lowercase letters, digits and dashes.
+static BOOL HookAgentOK(NSString *a) {
+    static NSCharacterSet *bad; static dispatch_once_t once;
+    dispatch_once(&once, ^{ bad = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"].invertedSet; });
+    return a.length && a.length <= 40 && ![a hasPrefix:@"-"] && [a rangeOfCharacterFromSet:bad].location == NSNotFound;
+}
+
+/// An event name as a hook gives it, such as Stop or UserPromptSubmit, or nil.
+static NSString *HookEventName(id v) {
+    static NSCharacterSet *bad; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        bad = [NSCharacterSet characterSetWithCharactersInString:
+               @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-"].invertedSet;
+    });
+    NSString *s = Str(v);
+    if (!s) return nil;
+    return s.length <= 64 && [s rangeOfCharacterFromSet:bad].location == NSNotFound ? s : nil;
+}
+
+/// The payload on fd: at most 256 KB kept, read for at most two seconds, so a writer that never closes cannot hold
+/// the agent. A terminal is never read, D3. What comes past 256 KB is read and dropped, so the agent's write ends.
+static NSData *HookPayload(int fd) {
+    if (fd < 0 || isatty(fd)) return nil;
+    NSMutableData *d = [NSMutableData new];
+    char buf[16384];
+    size_t seen = 0;
+    CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 2;
+    for (;;) {
+        int left = (int)((end - CFAbsoluteTimeGetCurrent()) * 1000);
+        if (left <= 0 || seen > 16 * 1024 * 1024) break;
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        int r = poll(&p, 1, left);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) break;
+        if (d.length < (NSUInteger)kSpoolMax) [d appendBytes:buf length:MIN((NSUInteger)n, (NSUInteger)kSpoolMax - d.length)];
+        seen += (size_t)n;
+    }
+    return d;
+}
+
+/// The harness that ran the hook, which MMRegistry keys events by: the parent, or the parent's parent when the
+/// hook ran through a shell, as `sh -c` runs a hook command.
+static pid_t HookAgentPid(void) {
+    pid_t p = getppid();
+    struct kinfo_proc k;
+    size_t len = sizeof k;
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, p };
+    if (p <= 1 || sysctl(mib, 4, &k, &len, NULL, 0) != 0 || len != sizeof k) return p;
+    static const char *shells[] = { "sh", "bash", "zsh", "dash", "fish" };
+    for (size_t i = 0; i < sizeof shells / sizeof *shells; i++)
+        if (!strcmp(k.kp_proc.p_comm, shells[i]) && k.kp_eproc.e_ppid > 1) return k.kp_eproc.e_ppid;
+    return p;
+}
+
+/// One spool line, a frame as eventFromFrame: reads it, under kSpoolLine bytes with its newline. A cwd or session id
+/// that does not fit is left out, and nil when even the event alone does not fit.
+static NSData *HookLine(NSString *agent, NSString *event, NSDictionary *p) {
+    static NSISO8601DateFormatter *f; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        f = [NSISO8601DateFormatter new];
+        f.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
+    });
+    NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithObject:@(HookAgentPid()) forKey:@"_ppid"];
+    NSString *sid = Str(p[@"session_id"]) ?: Str(p[@"sessionId"]);
+    NSString *cwd = Str(p[@"cwd"]) ?: NSFileManager.defaultManager.currentDirectoryPath;
+    if (sid) payload[@"session_id"] = sid;
+    if (cwd) payload[@"cwd"] = cwd;
+    NSString *at = [f stringFromDate:NSDate.date];
+    for (NSString *drop in @[@"", @"cwd", @"session_id"]) {
+        if (drop.length) [payload removeObjectForKey:drop];
+        NSDictionary *frame = @{ @"name": [@"agent.hook." stringByAppendingString:event], @"source": agent,
+                                 @"occurred_at": at, @"payload": payload };
+        NSMutableData *d = [[NSJSONSerialization dataWithJSONObject:frame
+                                                            options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
+                                                              error:nil] mutableCopy];
+        if (d.length && d.length < kSpoolLine) { [d appendBytes:"\n" length:1]; return d; }
+    }
+    return nil;
+}
+
+int MMHookIngest(NSString *agent, NSString *event, NSFileHandle *input) {
+    @try {
+        if (!HookAgentOK(agent)) return 0;
+        NSData *raw = input ? HookPayload(input.fileDescriptor) : nil;
+        id j = raw.length ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+        NSDictionary *p = [j isKindOfClass:NSDictionary.class] ? j : @{};
+        NSString *name = event.length ? HookEventName(event)
+                                      : HookEventName(p[@"hook_event_name"]) ?: HookEventName(p[@"event"]) ?: HookEventName(p[@"type"]);
+        NSData *line = name ? HookLine(agent, name, p) : nil;
+        if (!line) return 0;
+        NSString *dir = SpoolDir();
+        mkdir(dir.fileSystemRepresentation, 0700);
+        NSString *path = [dir stringByAppendingPathComponent:[agent stringByAppendingPathExtension:@"jsonl"]];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= kSpoolMax)
+            rename(path.fileSystemRepresentation, [path stringByAppendingPathExtension:@"old"].fileSystemRepresentation);
+        // One write with O_APPEND, so lines from hooks that run at once never mix.
+        int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) return 0;
+        ssize_t n = write(fd, line.bytes, line.length);
+        (void)n;
+        close(fd);
+    } @catch (__unused NSException *e) {}
+    return 0;
+}

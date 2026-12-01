@@ -10,7 +10,7 @@ The app binary is also the command line tool. `install.sh` and `build.sh --insta
 
 ## Nobody at the terminal
 
-No verb ever waits for a person, decision D3. When stdin is not a TTY, or `MINMACS_UNATTENDED=1` is set, or `minmacs unattended on` was run, the CLI reads nothing from stdin. A change that keeps a way back, such as a worktree removal or a plain stop that Undo starts again, goes ahead as `--yes` would. One that does not is not done without `--yes`: `locohost close --force`, a SIGKILL, is refused with a message that names what to add and exit 2, and `investigate` only shows what a run would cost. `MINMACS_UNATTENDED=0` says a person is here: then nothing is read without a TTY either, and a verb that would ask refuses instead.
+No verb ever waits for a person, decision D3. When stdin is not a TTY, or `MINMACS_UNATTENDED=1` is set, or `minmacs unattended on` was run, the CLI reads nothing from stdin, save the payload a harness hands `hook`, read for at most two seconds. A change that keeps a way back, such as a worktree removal or a plain stop that Undo starts again, goes ahead as `--yes` would. One that does not is not done without `--yes`: `locohost close --force`, a SIGKILL, is refused with a message that names what to add and exit 2, and `investigate` only shows what a run would cost. `MINMACS_UNATTENDED=0` says a person is here: then nothing is read without a TTY either, and a verb that would ask refuses instead.
 
 ## Exit codes
 
@@ -298,6 +298,18 @@ Flags: `--dry-run`, `--json`.
 `MINMACS_UNATTENDED=1` in a process's environment makes that process unattended whatever the pref holds, and `MINMACS_UNATTENDED=0` makes it attended. `--json` prints `{"unattended", "pref", "env", "dryRun"}`: what holds now, the pref, the environment's word or null, and whether it was a dry run.
 
 The one prompt MinMacs cannot take away is macOS's own: the administrator password for the lid rule, the first time lid mode is turned on, and only on that explicit turn with a person here, such as `insomnia lid on`. Unattended, lid on without the rule is refused at once with a notice. A fleet Mac takes it once at setup, and `device --json` names what is still missing in `provision.needsPerson`. A link that acts, such as `workforest://clean-up`, asks a person who is here first, and runs unasked only while unattended.
+
+#### `hook`
+
+For a hook a person adds to an agent harness: notes the turn its payload on stdin names, so MinMacs counts that agent working or idle; it prints nothing and always exits 0.
+
+```
+hook <agent> [event]
+```
+
+Nothing is installed. A person who wants it adds `minmacs hook <agent>` to a harness's hooks, with the harness's id in `registry/agents`, such as `minmacs hook pi`. It reads the payload on stdin for at most two seconds, never from a terminal, and takes the event from the payload's `hook_event_name`, `event` or `type`, or from the word after the agent. It appends one line of at most 512 bytes to `events/<agent>.jsonl` in the support folder: the event, the session id, the cwd, the time and the pid of the agent that ran the hook. Nothing else of the payload is kept, and a spool past 256 KB is moved to `<agent>.jsonl.old` first.
+
+The running app reads the lines added since it started. The newest event of an agent decides whether it is working, waiting or idle, as cmux events do, so a short turn that never crosses the agent's CPU floor still counts.
 
 #### `version`
 

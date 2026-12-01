@@ -90,17 +90,20 @@ extern NSString *const MMSessionsTranscriptsOnlyKey;
 /// New code. It replaces the 2 MB tail of workstream.jsonl that MM Hosts.m:142-238 reads.
 @interface MMAgentEvents : NSObject
 + (instancetype)shared;
-/// A no-op when cmux is not installed, when cmux is not in automation mode, or when the flag is off.
+/// The cmux reader is a no-op when cmux is not installed, when cmux is not in automation mode, or when the flag is off.
 /// Phase 1 keeps the reader behind the pref core.cmuxEvents or MINMACS_CMUX_EVENTS=1. MINMACS_CMUX names the CLI.
+/// The spool is read whatever the flag says, from the lines added after start: only a person's own hook writes it.
 - (void)start;
-- (void)stop;                                           // ends the cmux child this object started
+- (void)stop;                                           // ends the cmux child and the spool watch this object started
 @property (readonly, copy) NSString *unavailableReason; // why start did nothing, for a dimmed reason; nil while it reads
 /// block runs on MMQueue(@"core", @"events"). Returns a token for -stopObserving:.
 - (id)observe:(void (^)(MMAgentEvent *event))block;
 - (void)stopObserving:(id)token;
 @end
 
-/// P64. The body of `minmacs hook <agent>`: reads the hook payload on stdin, appends at most 512 bytes to the spool
-/// and sends one datagram to the app. It always returns 0, so a hook never blocks the agent.
-/// New code. No verb calls it in 2.0, because no hooks ship. It is here so opt-in hooks can come later.
-int MMHookIngest(NSString *agent, NSFileHandle *input);
+/// P64. The body of `minmacs hook <agent> [event]`: reads the hook payload on input for at most two seconds, never
+/// from a terminal, and appends one line of at most 512 bytes to Store/events/<agent>.jsonl, a frame as cmux gives
+/// one with only the event, session id, cwd and the agent's pid, which MMAgentEvents reads. event names the event when
+/// the payload does not, as hook_event_name does. It always returns 0, so a hook never fails or blocks the agent.
+/// No hook ships, decision 11: a person opts in by adding the command to a harness's hooks.
+int MMHookIngest(NSString *agent, NSString *event, NSFileHandle *input);

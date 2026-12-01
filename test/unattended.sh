@@ -34,10 +34,13 @@ check "D3: the window's lid switch reads present at the press" 1 "$(grep -c 'BOO
 check "D3: each expert's failure helper writes a notice" "1 1 1 1 1" \
   "$(for f in WorkForest/MMWorkForest.m LocoHost/MMLocoHost.m Insomnia/MMInsomniaExpert.m; do grep -c 'static void Notice(NSString \*title, NSString \*text) { MMNotice(kExpert, title, text); }' "Sources/Experts/$f"; done | xargs) $(grep -c 'MMNotice(kExpert, problems.count == 1' Sources/Experts/MinMacs/MMMinMacsExpert.m) $(grep -c 'MMNotice(kExpert, problems.count == 1' Sources/Experts/NooNoo/MMNooNooExpert.m)"
 # stdin: the y/N of `locohost close` reads only at a TTY a person sits at. The other reads of stdin are protocols
-# between MinMacs processes: the walk worker, the Investigate tools server and a test-only seam.
+# between MinMacs processes: the walk worker, the Investigate tools server and a test-only seam, and the payload a
+# harness hands `minmacs hook`, read for at most two seconds and never from a TTY.
 un_reads=$(grep -rnE 'fgets\([^)]*stdin|getchar\(|scanf\(|getline\([^)]*stdin|read\(0,|readDataToEndOfFile|fileHandleWithStandardInput' Sources | cut -d: -f1 | LC_ALL=C sort | uniq -c | awk '{print $2 ":" $1}' | paste -sd' ' -)
-check "D3: stdin is read in four places only" "Sources/CLI/MMInvestigateCLI.m:1 Sources/Core/Act/MMRemovalTrashStranded.m:1 Sources/Core/Runtime/MMWorker.m:1 Sources/Experts/LocoHost/MMLHCLI.m:1" "$un_reads"
+check "D3: stdin is read in five places only" "Sources/CLI/MMCoreVerbs.m:1 Sources/CLI/MMInvestigateCLI.m:1 Sources/Core/Act/MMRemovalTrashStranded.m:1 Sources/Core/Runtime/MMWorker.m:1 Sources/Experts/LocoHost/MMLHCLI.m:1" "$un_reads"
 check "D3: and the y/N reads only when a person is at a TTY" 1 "$(grep -c 'if (raw.inApp || !isatty(STDIN_FILENO)) {' Sources/Experts/LocoHost/MMLHCLI.m)"
+check "D3: and hook never reads a TTY, and stops after two seconds" "1 1" \
+  "$(grep -c 'if (fd < 0 || isatty(fd)) return nil;' Sources/Core/Know/MMSessions.m) $(grep -c 'CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 2;' Sources/Core/Know/MMSessions.m)"
 # Two cold runs pass it: the one with no app, and the one for an app older than this CLI that lacks a read verb.
 check "D3: the CLI hands the app whether a person is at its terminal" "1 2" \
   "$(grep -c '@"noPerson": @(MMNoPersonAtTerminal())' Sources/CLI/MMCLI.m) $(grep -c 'return Run(spec, resolved, program, cwd, NO, MMNoPersonAtTerminal(), nil, nil);' Sources/CLI/MMCLI.m)"

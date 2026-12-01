@@ -133,10 +133,10 @@ MMVerbSpec *MMFindVerb(NSString *program, NSString *verb) {
     return nil;
 }
 
-/// Verbs that always run in this process: they say who this binary is, they are the worker of P4, or they measure
-/// the app from outside, as self does.
+/// Verbs that always run in this process: they say who this binary is, they are the worker of P4, they measure
+/// the app from outside, as self does, or they read the stdin a hook gives them, as hook does.
 static BOOL RunsHere(NSString *verb) {
-    return [@[@"version", @"help", @"self", @"_walk", @"_serve"] containsObject:verb] || [verb hasPrefix:@"_"];
+    return [@[@"version", @"help", @"self", @"hook", @"_walk", @"_serve"] containsObject:verb] || [verb hasPrefix:@"_"];
 }
 
 BOOL MMWantsCLI(int argc, const char *argv[]) {

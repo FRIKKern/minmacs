@@ -267,6 +267,31 @@ check "an event from before the process started is ignored" tree_cpu "$(ev signa
 stop "$FA"
 unset MINMACS_CMUX_EVENTS
 
+echo "-- minmacs hook <agent>: a hook a person adds notes each turn in the spool, pattern P64"
+hook() { perl -e 'alarm shift; exec @ARGV' 20 "$BIN" hook "$@"; }
+SP="$MH/events/pi.jsonl"
+LONG=$(python3 -c "print('SECRET' * 400)")
+printf '{"hook_event_name":"Stop","session_id":"hook-sess","cwd":"%s","last_assistant_message":"%s"}' "$K/proj" "$LONG" | hook pi
+check "a Stop payload piped to minmacs hook pi exits 0" 0 "$?"
+check "  and writes one spool line" 1 "$(wc -l <"$SP" | tr -d ' ')"
+check "  of at most 512 bytes" yes "$([ "$(wc -c <"$SP")" -le 512 ] && echo yes || echo no)"
+check "  that names the event, agent, session and cwd, and keeps nothing else of the payload" "agent.hook.Stop|pi|hook-sess|$K/proj|0" \
+  "$(json "'|'.join([j['name'], j['source'], j['payload']['session_id'], j['payload']['cwd']])" <"$SP")|$(grep -c SECRET "$SP")"
+printf 'not json {{' | hook pi
+check "a garbage payload still exits 0" 0 "$?"
+check "  and writes no line" 1 "$(wc -l <"$SP" | tr -d ' ')"
+hook ../pi Stop </dev/null; hrc=$?
+check "an agent that is not a registry id exits 0 and writes nothing" "0 no" "$hrc $([ -e "$MH/pi.jsonl" ] && echo yes || echo no)"
+hook </dev/null
+check "no agent at all exits 0" 0 "$?"
+# The reader takes only lines added after it started, so the hook runs a second into its three.
+( sleep 1; printf '{"session_id":"hook-sess"}' | hook pi UserPromptSubmit ) &
+HP=$!
+E=$("$KT" events 3)
+wait "$HP"
+check "MMAgentEvents reads a new spool line, the event from the word after the agent" "UserPromptSubmit|pi|hook-sess|1" \
+  "$(printf '%s' "$E" | json "'|'.join(str(x) for x in [j['events'][-1]['event'], j['events'][-1]['agent'], j['events'][-1]['session'], len(j['events'])])")"
+
 echo "-- Where, ported from LocoHost's Where.m"
 cp test/know/fake-tmux.sh "$K/tmux"; chmod +x "$K/tmux"
 export MINMACS_TMUX="$K/tmux"

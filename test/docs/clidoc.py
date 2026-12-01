@@ -106,7 +106,7 @@ def main():
            "When the app runs, the CLI hands each verb to it over `core.sock` in the support folder. When no app answers, it builds a snapshot itself and answers from that.", "",
            "## Nobody at the terminal", "",
            "No verb ever waits for a person, decision D3. When stdin is not a TTY, or `MINMACS_UNATTENDED=1` is set, or `minmacs unattended on` was run, "
-           "the CLI reads nothing from stdin. A change that keeps a way back, such as a worktree removal or a plain stop that Undo starts again, "
+           "the CLI reads nothing from stdin, save the payload a harness hands `hook`, read for at most two seconds. A change that keeps a way back, such as a worktree removal or a plain stop that Undo starts again, "
            "goes ahead as `--yes` would. One that does not is not done without `--yes`: `locohost close --force`, a SIGKILL, "
            "is refused with a message that names what to add and exit 2, and `investigate` only shows what a run would cost. `MINMACS_UNATTENDED=0` says a person is here: "
            "then nothing is read without a TTY either, and a verb that would ask refuses instead.", "",

@@ -141,6 +141,13 @@ static int Version(MMArgs *a) {
     return 0;
 }
 
+/// P64. A person adds `minmacs hook <agent>` to a harness's hooks; MinMacs installs none, decision 11. It runs in the
+/// CLI process, prints nothing and always exits 0, so a hook never fails the agent. stdin here is the hook's payload,
+/// handed over by the harness, and HookPayload never reads a terminal.
+static int Hook(MMArgs *a) {
+    return MMHookIngest([a word:0], [a word:1], a.inApp ? nil : [NSFileHandle fileHandleWithStandardInput]);
+}
+
 /// A verb an expert keeps from its standalone 1.x app, such as LocoHost's list. Its usage starts with the old name.
 static BOOL IsLegacyVerb(id<MMExpert> e, MMVerbSpec *v) {
     NSString *old = [e respondsToSelector:@selector(legacyName)] ? e.legacyName : nil;
@@ -834,6 +841,8 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
             Reads([MMVerbSpec verb:@"self" usage:@"self [--window <seconds>] [--json]   what the running MinMacs app costs this Mac: its CPU now and since launch, the tools it ran, memory, disk writes and wakeups, against its budgets" mutates:NO run:^(MMArgs *a) { return MMSelfVerb(a); }], MMVerbReadsNoWorktrees, nil),
             device[0], device[1],
             Reads([MMVerbSpec verb:@"unattended" usage:@"unattended [on|off] [--dry-run] [--json]   show or set whether this Mac runs with nobody at it: then nothing waits for a person, no confirm is shown and the welcome is skipped; MINMACS_UNATTENDED=1 or 0 decides over it for one process" mutates:NO run:^(MMArgs *a) { return Unattended(a); }],
+                  MMVerbReadsNoWorktrees, nil),
+            Reads([MMVerbSpec verb:@"hook" usage:@"hook <agent> [event]   for a hook a person adds to an agent harness: notes the turn its payload on stdin names, so MinMacs counts that agent working or idle; it prints nothing and always exits 0" mutates:NO run:^(MMArgs *a) { return Hook(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"version" usage:@"version [--json]   the version" mutates:NO run:^(MMArgs *a) { return Version(a); }], MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"help" usage:@"help [--json]   every verb" mutates:NO run:^(MMArgs *a) { return Help(a); }], MMVerbReadsNoWorktrees, nil),
