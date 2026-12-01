@@ -16,6 +16,8 @@ NSString *MMAgo(NSDate *date);
 int64_t MMAgoStep(NSDate *date);
 /// "1 server", "2 servers", "3 processes", "2 entries". One rule for every expert.
 NSString *MMPlural(NSInteger n, NSString *word);
+/// Names as one line, cut at `shown` names: "web :3000 and api :4000", or "a, b, c and 2 more" past the cut.
+NSString *MMNamesLine(NSArray<NSString *> *names, NSUInteger shown);
 /// The text cut at the tail with an ellipsis, at most n characters. Never cuts in the middle.
 NSString *MMCut(NSString *s, NSUInteger n);
 /// One column of a CLI table: the text cut at the tail so a space is left, then padded to width characters.

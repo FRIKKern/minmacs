@@ -26,6 +26,16 @@ static NSString *Parts(MMPerformanceSideRing *r, NSArray<MMPerformanceGroup *> *
     return [a componentsJoinedByString:@", "];
 }
 
+/// What a fix acts on, by name, cut at 3: a Wrap Up's worktree first. A row not measured yet says so, never a 0.
+static NSString *Names(MMPerformance *p, MMPerformanceFix *f) {
+    NSMutableArray<NSString *> *names = [NSMutableArray new];
+    for (MMPerformanceRow *r in [p rowsOf:f]) {
+        NSString *name = r.name.length ? r.name : r.key;
+        [names addObject:r.unmeasured ? [NSString stringWithFormat:@"%@ %@", name, MMWindowNotMeasured.lowercaseString] : name];
+    }
+    return MMNamesLine(names, 3);
+}
+
 int MMPerformanceVerb(MMArgs *a) {
     if (a.words.count) return [a usageError];
     MMSnapshot *s = a.snapshot;
@@ -42,9 +52,11 @@ int MMPerformanceVerb(MMArgs *a) {
              Bytes(p.disk.total - p.disk.used, NO), Parts(p.disk, p.diskGroups, NO)];
     if (p.needsYou) [a print:@"Needs you  %ld", (long)p.needsYou];
     NSInteger i = 0;
-    for (MMPerformanceFix *f in p.fixes)
+    for (MMPerformanceFix *f in p.fixes) {
         [a print:@"%2ld  %-7@ memory %@, disk %@, %@%@", (long)++i, f.kind, Bytes(f.memoryBack, YES),
                  DiskBack(f.diskBack, f.diskPartial), MMPlural((NSInteger)f.rows.count, @"row"), f.needsYou ? @", needs you" : @""];
+        [a print:@"            %@", Names(p, f)];
+    }
     // A removal the gains log could not measure makes the look-back's disk that much or more, issue #83.
     MMPerformanceLookBack *b = p.lookBack;
     [a print:@"Back    this week memory %@, disk %@; today memory %@, disk %@", Bytes(b.weekMemory, YES), DiskBack(b.weekDisk, b.weekDiskPartial),

@@ -6,6 +6,7 @@
 // Prints one line per check, CHECK<tab>name<tab>want<tab>got, or info<tab>text.
 #import <mach/mach.h>
 #import "Core/MMCore.h"
+#import "UI/MMFormat.h"
 
 static void T(NSString *name, id want, id got) {
     printf("CHECK\t%s\t%s\t%s\n", name.UTF8String, [want description].UTF8String ?: "", [got description].UTF8String ?: "(nil)");
@@ -384,6 +385,10 @@ static void Model(void) {
       YN(wrap.wrapUp != nil && !wrap.wrapUp.whyNot), (unsigned long)wrap.rows.count, (unsigned long)wrap.actions.count]);
     T(@"performance: stop holds the idle server outside the Wrap Up, and not the kept one", @"locohost:server:app#dev 512",
       [NSString stringWithFormat:@"%@ %llu", [stop.rows componentsJoinedByString:@","], stop.memoryBack / MB]);
+    // minmacs performance prints this line under each fix: the rows' names, a Wrap Up's worktree first, cut at 3.
+    NSString *stopNames = MMNamesLine([[p rowsOf:stop] valueForKey:@"name"], 3), *wrapNames = MMNamesLine([[p rowsOf:wrap] valueForKey:@"name"], 3);
+    T(@"performance: each fix names its rows", @":3001 next app | yes yes", [NSString stringWithFormat:@"%@ | %@ %@", stopNames,
+      YN([wrapNames hasPrefix:@"repo/w1, "]), YN([wrapNames hasSuffix:@" and 2 more"])]);
     T(@"performance: quit holds the close-list app, and no tab trim is a fix", @"minmacs:app:com.example.chat 1536 1",
       [NSString stringWithFormat:@"%@ %llu %lu", [quit.rows componentsJoinedByString:@","], quit.memoryBack / MB, (unsigned long)quit.actions.count]);
     T(@"performance: remove holds the merged worktree outside the Wrap Up only", @"1 5",

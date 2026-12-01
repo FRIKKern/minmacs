@@ -34,6 +34,16 @@ int64_t MMAgoStep(NSDate *d) {
     return t < 60 ? 0 : t < 3600 ? 1000000 + t / 60 : t < 86400 ? 2000000 + t / 3600 : 3000000 + t / 86400;
 }
 
+NSString *MMNamesLine(NSArray<NSString *> *names, NSUInteger shown) {
+    shown = MAX(shown, 1);
+    if (names.count > shown)
+        return [NSString stringWithFormat:@"%@ and %lu more", [[names subarrayWithRange:NSMakeRange(0, shown)] componentsJoinedByString:@", "],
+                                          (unsigned long)(names.count - shown)];
+    if (names.count < 2) return names.firstObject ?: @"";
+    return [NSString stringWithFormat:@"%@ and %@", [[names subarrayWithRange:NSMakeRange(0, names.count - 1)] componentsJoinedByString:@", "],
+                                      names.lastObject];
+}
+
 NSString *MMPlural(NSInteger n, NSString *word) {
     if (n == 1 || !word.length) return [NSString stringWithFormat:@"%ld %@", (long)n, word ?: @""];
     NSString *w = word;

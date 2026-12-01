@@ -155,6 +155,8 @@ NSInteger MMPerformanceFold(NSString *group);
 /// The rows that need the person, such as agents that ask.
 @property (readonly) NSInteger needsYou;
 - (MMPerformanceRow *)row:(NSString *)key;
+/// The rows a fix touches, in its order, with a Wrap Up's worktree first, so a line of their names starts with it.
+- (NSArray<MMPerformanceRow *> *)rowsOf:(MMPerformanceFix *)fix;
 /// Builds the model. history is the hour the memory ring reads; nil reads s.history. lookBack may be nil for none.
 /// Reads the snapshot, each expert's actions and policies, and MMMustKeep for each fix, which reads the keeps file.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack;

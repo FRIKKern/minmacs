@@ -341,6 +341,15 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
 
 - (MMPerformanceRow *)row:(NSString *)key { return key ? self.byKey[key] : nil; }
 
+- (NSArray<MMPerformanceRow *> *)rowsOf:(MMPerformanceFix *)fix {
+    NSMutableArray<MMPerformanceRow *> *trees = [NSMutableArray new], *rest = [NSMutableArray new];
+    for (NSString *k in fix.rows) {
+        MMPerformanceRow *r = [self row:k];
+        if (r) [(fix.wrapUp && [r.group isEqualToString:MMPerformanceWorktrees] ? trees : rest) addObject:r];
+    }
+    return [trees arrayByAddingObjectsFromArray:rest];
+}
+
 + (instancetype)from:(MMSnapshot *)s {
     return [self from:s history:nil lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
 }

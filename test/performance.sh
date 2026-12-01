@@ -9,7 +9,7 @@ mkdir -p "$pf_dir/fixtures" "$pf_dir/home"
 pf_home=$(cd "$pf_dir/home" && pwd -P)
 # -O2 as build.sh builds the app, so the bench line reads what the app pays.
 pf_cc="clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
-$pf_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/performance/performance.m \
+$pf_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) Sources/UI/MMFormat.m test/performance/performance.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$pf_dir/perftest-$$" >"$pf_dir/build.log" 2>&1
 pf_r=$?
 check "performance: the test binary builds with no warnings" 0 "$pf_r"
