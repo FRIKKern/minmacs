@@ -46,7 +46,57 @@ MMAskTarget *MMAskTargetOf(MMFinding *f) {
         }
     return out;
 }
++ (NSDictionary *)gainsOf:(MMGains *)gains now:(NSDate *)now { return gains ? [gains summary:7 now:now] : nil; }
 @end
+
+#pragma mark - What came back
+
+static uint64_t U(id v) { return [v isKindOfClass:NSNumber.class] ? [v unsignedLongLongValue] : 0; }
+
+MMWindowAnswer *MMAskGainsAnswer(BOOL week, MMAskWorld *w, MMWindowAnswer *a) {
+    a.kind = @"gains";
+    NSString *when = week ? @"this week" : @"today";
+    NSDictionary *sum = [w.gains[week ? @"total" : @"today"] isKindOfClass:NSDictionary.class] ? w.gains[week ? @"total" : @"today"] : nil;
+    uint64_t memory = U(sum[@"memoryBack"]), disk = U(sum[@"diskBack"]);
+    BOOL partial = [sum[@"diskBackPartial"] boolValue];
+    NSInteger actions = [sum[@"actions"] integerValue];
+    NSTimeInterval from = [[NSCalendar.currentCalendar startOfDayForDate:w.now] timeIntervalSince1970];
+    // Each action's own entry of the log, by its record, or by its Wrap Up's for a part of one.
+    MMWindowLog *log = MMWindowLogFrom(w.rows, w.now, MMWindowLogMost, 0, 0);
+    NSMutableDictionary<NSString *, MMWindowLogEntry *> *byKey = [NSMutableDictionary new];
+    for (MMWindowLogEntry *e in log.entries) if (e.key.length && !byKey[e.key]) byKey[e.key] = e;
+    NSMutableArray<MMWindowAnswerEntry *> *out = [NSMutableArray new];
+    NSMutableSet *shown = [NSMutableSet new];
+    for (NSDictionary *g in [w.gains[@"gains"] isKindOfClass:NSArray.class] ? w.gains[@"gains"] : @[]) {
+        if (out.count >= 5) break;
+        if (![g isKindOfClass:NSDictionary.class] || (!week && [g[@"at"] doubleValue] < from)) continue;
+        NSString *key = [g[@"run"] isKindOfClass:NSString.class] ? g[@"run"] : g[@"rid"];
+        if (![key isKindOfClass:NSString.class] || [shown containsObject:key]) continue;
+        [shown addObject:key];
+        MMWindowLogEntry *le = byKey[key];
+        MMWindowAnswerEntry *x = [MMWindowAnswerEntry new];
+        x.sentence = le.sentence ?: ([g[@"subject"] length] ? g[@"subject"] : @"An action");
+        NSMutableArray *back = [NSMutableArray new];
+        if (U(g[@"memoryBack"])) [back addObject:[NSString stringWithFormat:@"+%@ memory", MMWindowSizeText(U(g[@"memoryBack"]), NO)]];
+        if (U(g[@"diskBack"])) [back addObject:[NSString stringWithFormat:@"+%@ disk", MMWindowSizeText(U(g[@"diskBack"]), YES)]];
+        if (U(g[@"diskInTrash"])) [back addObject:[NSString stringWithFormat:@"%@ in the Trash", MMWindowSizeText(U(g[@"diskInTrash"]), YES)]];
+        if (![g[@"measured"] boolValue]) [back addObject:@"its size was not measured"];
+        x.detail = back.count ? [back componentsJoinedByString:@" · "] : le.detail;
+        x.logKey = le.key;
+        [out addObject:x];
+    }
+    a.entries = out;
+    NSMutableArray *parts = [NSMutableArray new];
+    if (memory) [parts addObject:[MMWindowSizeText(memory, NO) stringByAppendingString:@" memory"]];
+    if (disk) [parts addObject:[MMWindowSizeText(disk, YES) stringByAppendingString:partial ? @" or more disk" : @" disk"]];
+    if (!w.gains) a.answer = @"What came back could not be read now.";
+    else if (!parts.count && actions) a.answer = [NSString stringWithFormat:@"%@ finished %@, and gave back no memory or disk that was measured yet.",
+                                                  MMWindowCount(actions, @"action", @"actions"), when];
+    else if (!parts.count) a.answer = [NSString stringWithFormat:@"Nothing came back %@: no finished action gave memory or disk back.", when];
+    else a.answer = [NSString stringWithFormat:@"%@ came back %@, from %@.%@", [parts componentsJoinedByString:@" and "], when,
+                     MMWindowCount(actions, @"action", @"actions"), out.count ? @" The newest are below." : @""];
+    return a;
+}
 
 void MMAskLog(MMWindowAnswer *a, NSString *by) {
     if (!a.question.length) return;
@@ -84,6 +134,7 @@ static int AskVerb(MMArgs *a) {
     w.rows = [MMAskWorld rowsOf:MMLog.shared];
     w.targets = [MMAskWorld targetsOf:w.model snapshot:s];
     w.now = NSDate.date;
+    w.gains = [MMAskWorld gainsOf:MMGains.shared now:w.now];
     MMWindowAnswer *answer = MMAskTier0(q, w);
     // Tier 1: what no rule answers goes to Claude, unless --no-model or the pref ask.claude says not to.
     if ([answer.kind isEqualToString:@"unknown"] && ![a has:@"--no-model"] && MMAskUsesClaude()) answer = MMAskTier1(answer, w, nil, nil);

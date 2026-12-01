@@ -104,6 +104,20 @@ check "ask: minmacs log tells the asks, newest first" "ask yes" \
 check "ask: help lists ask, as a verb that changes nothing" "1 False" \
   "$(ak_bin help --json | json "str(sum(1 for v in j['verbs'] if v['verb'] == 'ask')) + ' ' + str([v['mutates'] for v in j['verbs'] if v['verb'] == 'ask'][0])")"
 
+# What came back: two fixture gains rows of today in this home's own table, one stop with memory and one cache with
+# disk. The table is the one the earlier asks opened; nothing was acted on to make them.
+ak_rows "INSERT INTO gains (rid, kind, who, by, expert, subject, at, memory, disk, disk_state, items) VALUES
+  ('g-ask-1-$$', 'server', 'you', 'cli', 'locohost', ':3000', CAST(strftime('%s','now') AS REAL) - 5, 536870912, 0, 'none', 1),
+  ('g-ask-2-$$', 'cache', 'auto', 'proactive', 'noonoo', 'npm cache', CAST(strftime('%s','now') AS REAL) - 2, 0, 2500000000, 'freed', 1)"
+ak_c2=$(ak_calls)
+ak_bin ask 'what came back today' --no-model --json >"$ak_dir/gains.json" 2>&1
+check "ask: what came back today is the gains of today, both numbers, its two actions newest first, with no model" \
+  "gains|rules|512 MB memory and 2.5 GB disk came back today, from 2 actions. The newest are below.|npm cache,:3000|$ak_c2" \
+  "$(json "'|'.join(str(x) for x in [j['kind'], j['answeredBy'], j['answer'], ','.join(e['sentence'] for e in j['entries'])])" <"$ak_dir/gains.json")|$(ak_calls)"
+ak_bin ask --json "what did you free this week" >"$ak_dir/week.json" 2>&1
+check "ask: what did you free this week is the week's gains from the rules, never Claude" "gains|rules|yes|$ak_c2" \
+  "$(json "'|'.join(str(x) for x in [j['kind'], j['answeredBy'], 'yes' if j['answer'].endswith('came back this week, from 2 actions. The newest are below.') else j['answer']])" <"$ak_dir/week.json")|$(ak_calls)"
+
 ak_bin keep 99999 --dry-run >/dev/null 2>&1
 check "ask: minmacs keep names nothing for a port nothing serves" 1 "$?"
 ak_bin keep --dry-run >/dev/null 2>&1; ak_k1=$?

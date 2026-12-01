@@ -393,6 +393,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         w.targets = [MMAskWorld targetsOf:self->_built snapshot:self->_s];
         w.row = row;
         w.now = NSDate.date;
+        w.gains = [MMAskWorld gainsOf:MMGains.shared now:w.now];
         MMWindowAnswer *a = MMAskTier0(q, w);
         a.serial = ++self->_asks;
         if (![a.kind isEqualToString:@"unknown"] || !MMAskUsesClaude()) {

@@ -16,7 +16,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class MMLog, MMLogEntry, MMSnapshot, MMFinding, MMVerbSpec, MMModelStop;
+@class MMLog, MMLogEntry, MMSnapshot, MMFinding, MMVerbSpec, MMModelStop, MMGains;
 
 /// The table of asks, one row per ask with its answer: {question, kind, answer, answeredBy, by}. The question stays
 /// on this Mac: nothing sends it anywhere.
@@ -47,8 +47,12 @@ NSTimeInterval MMAskKeepFor(NSString *expert);
 /// The row whose story shows while the question was asked, for "keep this" and "what is it". nil for none.
 @property (copy, nullable) NSString *row;
 @property (strong) NSDate *now;
+/// What came back over the last 7 days, today included, as -[MMGains summary:now:] gives it. nil when unread.
+@property (copy, nullable) NSDictionary *gains;
 /// The newest rows of the log's tables.
 + (NSArray<MMLogEntry *> *)rowsOf:(MMLog *)log;
+/// The gains summary an answer reads: 7 days that end with now's day. It blocks on disk, so never on main in the app.
++ (nullable NSDictionary *)gainsOf:(nullable MMGains *)gains now:(NSDate *)now;
 /// The keep targets of the model's rows, from the snapshot's findings.
 + (NSDictionary<NSString *, MMAskTarget *> *)targetsOf:(MMWindowModel *)m snapshot:(nullable MMSnapshot *)s;
 @end
@@ -58,6 +62,11 @@ NSString *_Nullable MMAskQuestion(NSString *_Nullable raw);
 
 /// The answer. Pure: the same question and world give the same answer. It reads nothing and acts on nothing.
 MMWindowAnswer *MMAskTier0(NSString *question, MMAskWorld *world);
+
+/// "what came back today", "what did you free this week": memory and disk back for the span from the world's gains,
+/// with "or more" where a row is not measured, and the newest actions as entries that show their log entry. It says
+/// what came back, never that the Mac is clean. week NO is today. MMAskCLI.m.
+MMWindowAnswer *MMAskGainsAnswer(BOOL week, MMAskWorld *world, MMWindowAnswer *answer);
 
 /// The rules' near matches, for tier 1: the rows a word of the question partly names, and the questions the rules
 /// answer. Plain sentences, at most 8.
