@@ -34,6 +34,18 @@ static void AskRows(void) {
     AskUndo(@"r-a1", @"locohost", @"stop", gAskServer, @":3000 Vite fix-auth-redirect", @"done", @"proactive", @"idle for 1 h, no agent above it", restart, nil);
 }
 
+/// Two gains rows of today in this home's own table, for the records AskRows logged: the quit of Chat gave back
+/// 300 MB of memory, and the Wrap Up's removal of its worktree 2.0 GB of disk.
+static void AskGains(void) {
+    MMGains *g = MMGains.shared;
+    NSDate *now = NSDate.date;
+    BOOL a = [g add:@"r-q" run:nil kind:MMGainApp part:nil who:MMGainByAuto by:@"eager" expert:@"minmacs" subject:@"Chat" workstream:nil
+                 at:[now dateByAddingTimeInterval:-2] memory:300ull * 1024 * 1024 disk:0 diskState:MMGainDiskNone trashed:nil items:1];
+    BOOL b = [g add:@"r-w1" run:@"r-w" kind:MMGainWorkstream part:MMGainWorktree who:MMGainByRun by:@"manual" expert:@"workforest" subject:@"old-spike"
+         workstream:nil at:[now dateByAddingTimeInterval:-1] memory:0 disk:2000000000ull diskState:MMGainDiskFreed trashed:nil items:1];
+    printf("CHECK\task: the two fixture gains rows are written\tyes yes\t%s %s\n", a ? "yes" : "no", b ? "yes" : "no");
+}
+
 static NSString *Counts(void) {
     NSArray<MMLogEntry *> *rows = [MMLog.shared rows:@[@"undo", MMLogKeepTable] before:0 limit:1000];
     NSInteger restored = 0, keeps = 0;

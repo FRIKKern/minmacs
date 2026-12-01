@@ -763,6 +763,7 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"ask-engine"]) AskEngine();
         else if ([mode isEqualToString:@"ask-controller"]) AskController();
         else if ([mode isEqualToString:@"ask-rows"]) AskRows();
+        else if ([mode isEqualToString:@"ask-gains"]) AskGains();
         else if ([mode isEqualToString:@"ask-claude"]) AskClaude();
         else if ([mode isEqualToString:@"ask-claude-controller"]) AskClaudeController();
         else if ([mode isEqualToString:@"row-menu"]) RowMenu();

@@ -430,6 +430,10 @@ MMWindowAnswer *MMAskTier0(NSString *question, MMAskWorld *world) {
         if (verb || !RowNamed(words, world)) return Why(words, world, a);
         return About(words, world, a);
     }
+    // "what did you free this week", "how much came back today": what came back, before the plan, which "free" names too.
+    if (!Has(words, @[@"would", @"will", @"can", @"could"]) && Has(words, @[@"today", @"week"])
+        && Has(words, @[@"free", @"freed", @"back", @"gained", @"gave", @"reclaimed", @"recovered", @"saved"]))
+        return MMAskCameBack(words, world, a);
     if (Has(words, @[@"clean", @"fix", @"fixes", @"free", @"tidy", @"plan"]) || (Has(words, @[@"would", @"will"]) && Has(words, @[@"stop", @"quit", @"remove"])))
         return Plan(world, a);
     NSArray *about = @[@"what", @"whats", @"tell", @"about", @"show", @"who", @"where", @"explain", @"describe", @"info"];

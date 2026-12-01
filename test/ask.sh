@@ -14,7 +14,7 @@ mkdir -p "$ak_dir"
 export MINMACS_CLAUDE="$ROOT/test/ask/fakeclaude.py" MINMACS_CODEX="$ak_dir/no-codex" ASK_FAKE_SENT="$ak_dir/sent.txt"
 # Tier 1 asks Claude through the reviews' path. The real claude never runs here: MINMACS_CLAUDE names the fake.
 export MINMACS_CLAUDE="$ROOT/test/ask/fakeclaude.py" MINMACS_CODEX="$ak_dir/no-codex" ASK_FAKE_SENT="$ak_dir/sent.txt"
-ak_shell="Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowControllerInsides.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowRules.m Sources/Shell/MMWindowJSON.m Sources/Shell/MMFixRunner.m Sources/Shell/MMWindowLog.m Sources/Shell/MMWindowLogVerb.m Sources/Shell/MMWindowLogRun.m Sources/Shell/MMWindowLogFold.m Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/Shell/MMKeepCLI.m Sources/Shell/MMWindowMenu.m Sources/Shell/MMWindowActs.m Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerPresses.m"
+ak_shell="Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowControllerInsides.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowRules.m Sources/Shell/MMWindowJSON.m Sources/Shell/MMFixRunner.m Sources/Shell/MMWindowLog.m Sources/Shell/MMWindowLogVerb.m Sources/Shell/MMWindowLogRun.m Sources/Shell/MMWindowLogFold.m Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/Shell/MMKeepCLI.m Sources/Shell/MMWindowMenu.m Sources/Shell/MMWindowActs.m Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerPresses.m"
 ak_ui="Sources/UI/Window/MMWindowModel.m Sources/UI/Window/MMWindowServing.m Sources/UI/Window/MMWindowAnswer.m Sources/UI/Window/MMWindowFixtureAsk.m Sources/UI/Window/MMWindowCounts.m Sources/UI/Window/MMWindowCollapse.m Sources/UI/Window/MMWindowRest.m Sources/UI/Window/MMWindowFixtureRest.m Sources/UI/Window/MMWindowSelf.m Sources/UI/Window/MMWindowFixture.m Sources/UI/Window/MMWindowFixtureRows.m Sources/UI/Window/MMWindowFixtureMore.m Sources/UI/Window/MMWindowFixtureLog.m Sources/UI/Window/MMWindowFixtureWeek.m Sources/UI/Window/MMPermsModel.m Sources/UI/MMFormat.m"
 ak_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2086
@@ -104,6 +104,19 @@ check "ask: minmacs log tells the asks, newest first" "ask yes" \
 check "ask: help lists ask, as a verb that changes nothing" "1 False" \
   "$(ak_bin help --json | json "str(sum(1 for v in j['verbs'] if v['verb'] == 'ask')) + ' ' + str([v['mutates'] for v in j['verbs'] if v['verb'] == 'ask'][0])")"
 
+echo "-- what came back today, from the gains table, with no model"
+[ "$ak_r" = 0 ] && ak_run ask-gains "$ak_home"
+ak_c2=$(ak_calls)
+ak_bin ask 'what came back today' --no-model --json >"$ak_dir/gains.json" 2>&1
+check "ask: what came back today is kind gains, answered by the rules with both numbers, and asks no model" \
+  "gains|rules|300 MB memory and 2.0 GB disk came back today, from 2 actions.|2|$ak_c2" \
+  "$(json "'|'.join(str(x) for x in [j['kind'], j['answeredBy'], j['answer'], len(j['entries'])])" <"$ak_dir/gains.json")|$(ak_calls)"
+check "ask: each action that gave back shows its own entry in the log" "2 Quit Chat. Undo opens it again.|+300 MB memory" \
+  "$(json "str(sum(1 for e in j['entries'] if e['logKey'])) + ' ' + j['entries'][-1]['sentence'] + '|' + str(j['entries'][-1]['detail'])" <"$ak_dir/gains.json")"
+ak_bin ask 'what did you free this week' --json >"$ak_dir/week.json" 2>&1
+check "ask: what did you free this week is kind gains over 7 days, not the plan, and asks no model" "gains|yes|$ak_c2" \
+  "$(json "j['kind'] + '|' + ('yes' if j['answer'].endswith('came back in the last 7 days, from 2 actions.') else j['answer'])" <"$ak_dir/week.json")|$(ak_calls)"
+
 ak_bin keep 99999 --dry-run >/dev/null 2>&1
 check "ask: minmacs keep names nothing for a port nothing serves" 1 "$?"
 ak_bin keep --dry-run >/dev/null 2>&1; ak_k1=$?
@@ -131,21 +144,21 @@ check "ask: help lists keep, as a verb that changes things" "1 True" \
 
 echo "-- the sources"
 check "ask: the rules ask no model, open no connection and run no process" 0 \
-  "$(grep -cE '\bMMModel\b|MMInvestigate|NSURLSession|NSURLConnection|CFSocket|nw_|https?://|NSTask|posix_spawn|popen\(|system\(|claude -p|codex' Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m | awk -F: '{s+=$2} END {print s+0}')"
+  "$(grep -cE '\bMMModel\b|MMInvestigate|NSURLSession|NSURLConnection|CFSocket|nw_|https?://|NSTask|posix_spawn|popen\(|system\(|claude -p|codex' Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m | awk -F: '{s+=$2} END {print s+0}')"
 check "ask: tier 1 reaches Claude only through the reviews' MMModel askClaude, once, and opens no connection or process of its own" "1 0" \
   "$(grep -c '\[MMModel askClaude:' Sources/Shell/MMAskClaude.m) $(grep -cE 'MMInvestigate|NSURLSession|NSURLConnection|https?://|NSTask|posix_spawn|popen\(|system\(|codex' Sources/Shell/MMAskClaude.m)"
 check "ask: tier 1 runs off main, on the ask queue, and only where the rules said unknown" "1 1" \
   "$(grep -c 'MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED)' Sources/Shell/MMWindowController.m) $(grep -c 'if (\[answer.kind isEqualToString:@"unknown"\] && !\[a has:@"--no-model"\] && MMAskUsesClaude())' Sources/Shell/MMAskCLI.m)"
 check "ask: the engine acts on nothing: no keep, no restore, no action" 0 \
-  "$(grep -cE 'MMKeep keep:|restore:|MMRunAction|MMRunWrapUp|MMRemoval' Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m | awk -F: '{s+=$2} END {print s+0}')"
+  "$(grep -cE 'MMKeep keep:|restore:|MMRunAction|MMRunWrapUp|MMRemoval' Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m | awk -F: '{s+=$2} END {print s+0}')"
 check "ask: the engine and the answer's model import no AppKit" 0 \
-  "$(grep -cE '#import <(Cocoa|AppKit)' Sources/Shell/MMAsk.h Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/UI/Window/MMWindowAnswer.m | awk -F: '{s+=$2} END {print s+0}')"
+  "$(grep -cE '#import <(Cocoa|AppKit)' Sources/Shell/MMAsk.h Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/UI/Window/MMWindowAnswer.m | awk -F: '{s+=$2} END {print s+0}')"
 check "ask: only a press keeps: the controller's Keep is the one MMKeep of the window, and Undo is the log's own restore" "1 1" \
   "$(cat Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerPresses.m | grep -c 'MMKeep keep:') $(grep -c 'MMUndo.shared restore:' Sources/Shell/MMWindowController.m)"
 check "ask: the views name no Core type and read no disk" 0 \
   "$(grep -cE '#import "Core/|MMLog |sqlite|NSFileManager|contentsOfFile|MMKeep|MMUndo' Sources/UI/Window/MMWindowAsk.m Sources/UI/Window/MMWindowViewAsk.m | awk -F: '{s+=$2} END {print s+0}')"
 check "ask: no timer in the engine or the views, and each file under 500 lines" "0 0" \
-  "$(grep -cE 'NSTimer|dispatch_source|MMTimer\(|afterDelay' Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/UI/Window/MMWindowAsk.m Sources/UI/Window/MMWindowViewAsk.m | awk -F: '{s+=$2} END {print s+0}') $(wc -l Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/UI/Window/MMWindowAsk.m Sources/UI/Window/MMWindowViewAsk.m Sources/UI/Window/MMWindowMiddle.m Sources/UI/Window/MMWindowView.m | awk '$2 != "total" && $1 >= 500' | grep -c .)"
+  "$(grep -cE 'NSTimer|dispatch_source|MMTimer\(|afterDelay' Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/UI/Window/MMWindowAsk.m Sources/UI/Window/MMWindowViewAsk.m | awk -F: '{s+=$2} END {print s+0}') $(wc -l Sources/Shell/MMAsk.m Sources/Shell/MMAskCLI.m Sources/UI/Window/MMWindowAsk.m Sources/UI/Window/MMWindowViewAsk.m Sources/UI/Window/MMWindowMiddle.m Sources/UI/Window/MMWindowView.m | awk '$2 != "total" && $1 >= 500' | grep -c .)"
 check "ask: PRIVACY.md says what an ask sends to Claude, and when" "1 1" "$(grep -c '^## Ask MinMacs$' docs/PRIVACY.md) $(grep -ci 'only when a person or a verb asks a question the rules cannot answer' docs/PRIVACY.md)"
 
 echo "-- the window's pictures"

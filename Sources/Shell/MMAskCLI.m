@@ -36,6 +36,7 @@ MMAskTarget *MMAskTargetOf(MMFinding *f) {
 
 @implementation MMAskWorld
 + (NSArray<MMLogEntry *> *)rowsOf:(MMLog *)log { return log ? [log rows:MMWindowLogTables() before:0 limit:kRows] : @[]; }
++ (NSDictionary *)gainsOf:(MMGains *)gains now:(NSDate *)now { return [gains summary:MMAskGainsDays now:now] ?: @{}; }
 + (NSDictionary<NSString *, MMAskTarget *> *)targetsOf:(MMWindowModel *)m snapshot:(MMSnapshot *)s {
     NSMutableDictionary *out = [NSMutableDictionary new];
     if (!s) return out;
@@ -84,6 +85,7 @@ static int AskVerb(MMArgs *a) {
     w.rows = [MMAskWorld rowsOf:MMLog.shared];
     w.targets = [MMAskWorld targetsOf:w.model snapshot:s];
     w.now = NSDate.date;
+    w.gains = [MMAskWorld gainsOf:MMGains.shared now:w.now];
     MMWindowAnswer *answer = MMAskTier0(q, w);
     // Tier 1: what no rule answers goes to Claude, unless --no-model or the pref ask.claude says not to.
     if ([answer.kind isEqualToString:@"unknown"] && ![a has:@"--no-model"] && MMAskUsesClaude()) answer = MMAskTier1(answer, w, nil, nil);
