@@ -5,7 +5,7 @@ Usage: fixture.py <out.json> <expert> <folder> [--move <id part>]... [--keep <id
 their instance key and leaves the fingerprint. --head sets the HEAD of the first workstream's worktree, which is abc by default.
 The two servers of the first workstream share a branch, and every finding shares quiet_after_minutes.
 The folder is the first workstream's. Its findings carry the secrets LocoHost's checks look for."""
-import json, os, sys
+import json, os, pwd, sys
 
 out, expert, folder = sys.argv[1:4]
 opts = {"--move": [], "--keep": [], "--restart": [], "--head": []}
@@ -14,7 +14,7 @@ for i in range(0, len(rest) - 1, 2):
     opts[rest[i]].append(rest[i + 1])
 move, keep, restart = opts["--move"], opts["--keep"], opts["--restart"]
 head = (opts["--head"] or ["abc"])[-1]
-home = os.path.expanduser("~")
+home = pwd.getpwuid(os.getuid()).pw_dir   # the home folder MinMacs sees, which is not always $HOME
 ws1 = {"kind": 0, "key": "ws1", "name": "fixture-app", "path": folder}
 ws2 = {"kind": 0, "key": "ws2", "name": "other-app", "path": home + "/Documents/other-app"}
 cmd = "python3 -m http.server 47100 --api-key SUPERSECRET123 DATABASE_URL=postgres://user:hunter2@db/x"

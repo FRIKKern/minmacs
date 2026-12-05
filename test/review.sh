@@ -48,7 +48,7 @@ grep -q "fixture-app" "$RV_TEST_SENT";                           check "the pack
 grep -q "ENVSECRET999" "$RV_TEST_SENT";                          check ".env contents are never sent" 1 "$?"
 grep -q "Fixture session" "$RV_TEST_SENT";                       check "the agent session title is sent" 0 "$?"
 grep -q "HUNTER77" "$RV_TEST_SENT";                              check "a secret in the session prompt is redacted" 1 "$?"
-grep -qF "$HOME/" "$RV_TEST_SENT";                               check "the home folder is never sent" 1 "$?"
+grep -qF "$REAL_HOME/" "$RV_TEST_SENT";                               check "the home folder is never sent" 1 "$?"
 grep -qF '"~/Documents/fixture-app"' "$RV_TEST_SENT";            check "a path in the home folder is sent as ~" 0 "$?"
 check "null facts are dropped, false and zero are sent" "['dirty', 'locked']" "$(rv_sent "sorted(k for f in items for k in f if k in ('locked', 'dirty', 'pr'))")"
 check "one block per workstream, and one without an owner" 3 "$(rv_sent "len(j['blocks'])")"

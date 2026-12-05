@@ -24,10 +24,12 @@ st_jsonl() { mkdir -p "$(dirname "$1")"; printf '{"type":"user","cwd":"%s","time
 
 echo "-- the session read sits in an open(): ping, awake --json and the graph go on"
 st_h="$st_dir/hang"
-mkdir -p "$st_h/home"
 st_jsonl "$st_h/claude/projects/held-proj/held-session.jsonl"
 # Its own home, so the socket and the log are this run's alone. The tool stops Core and exits by itself.
-MINMACS_HOME="$st_h/home" CLAUDE_CONFIG_DIR="$st_h/claude" CODEX_HOME="$st_h/codex" MINMACS_ROOTS="$st_h/none" \
+# core.sock's path must fit in sun_path, 104 bytes with its NUL, and under a long TMPDIR "$st_h/home/core.sock" does
+# not. So this home is a short folder of the run's own under /tmp, removed at the end of the section.
+st_hh=$(mktemp -d /tmp/mmst.XXXXXX)
+MINMACS_HOME="$st_hh" CLAUDE_CONFIG_DIR="$st_h/claude" CODEX_HOME="$st_h/codex" MINMACS_ROOTS="$st_h/none" \
   MINMACS_TEST_STALL_NOTICE=3 MINMACS_UNATTENDED=1 \
   perl -e 'alarm shift; exec @ARGV' 120 "$st_bin" hang "$st_h/claude/projects/held-proj" >"$st_dir/hang.out" 2>"$st_dir/hang.err"
 check "stuck: the hang run ends by itself" 0 "$?"
@@ -61,3 +63,4 @@ check "stuck: no handler waits on the socket line with no limit" 0 "$(grep -c 'd
 check "stuck: the session read takes no lock a caller waits on" 0 "$(grep -c '_readLock' Sources/Core/Know/MMSessions.m)"
 check "stuck: the app's verbs never build a snapshot cold while Core runs" 1 "$(grep -c 'if (s || !MMCoreRunning()) return s;' Sources/CLI/MMCLI.m)"
 check "stuck: PRIVACY.md says what is left alone" 1 "$(grep -c '^## What MinMacs reads without asking' docs/PRIVACY.md)"
+case "$st_hh" in /tmp/mmst.??????) rm -rf "$st_hh" ;; esac

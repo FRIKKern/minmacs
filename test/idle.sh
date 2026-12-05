@@ -143,7 +143,7 @@ check "idle: a new status file is read, a rewrite of the same size again, and a 
 check "idle: closed, a transcript's change waits for its read; once someone looks it is read; a status file at once" "True True True" "$(ij '"%s %s %s" % (j["closedWaits"], j["lookReads"], j["statusAtOnce"])')"
 # A missing folder right under the home folder is never watched from the home folder, which would wake the app for
 # every change there. The folder named here is never made; the tool only stats it.
-id_out=$(CLAUDE_CONFIG_DIR="$id_cl" CODEX_HOME="$id_dir/codex" PI_CODING_AGENT_SESSION_DIR="$HOME/.w4idle-missing-$$/sessions" it homewatch "$id_cl")
+id_out=$(CLAUDE_CONFIG_DIR="$id_cl" CODEX_HOME="$id_dir/codex" PI_CODING_AGENT_SESSION_DIR="$REAL_HOME/.w4idle-missing-$$/sessions" it homewatch "$id_cl")
 check "idle: a missing folder under home is not watched from home" "False 1" "$(ij '"%s %d" % (j["fromHome"], j["unwatched"])')"
 check "idle: the other folders are watched and stay quiet" "yes True" "$(ij '("yes" if j["roots"] >= 1 else j["roots"]) + " " + str(j["quietSkips"])')"
 

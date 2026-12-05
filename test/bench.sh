@@ -34,7 +34,7 @@ bn_env env MINMACS_CLAUDE=/bin/echo "$bn_bin" idle --seconds 1 >/dev/null 2>"$bn
 check "bench: it refuses a model CLI that is not a fake" "2 1" "$? $(grep -c 'MINMACS_CLAUDE must be' "$bn/refuse.err")"
 bn_env env MINMACS_ROOTS=/ "$bn_bin" menus --iterations 1 >/dev/null 2>"$bn/refuse.err"
 check "bench: it refuses repo roots outside MINMACS_HOME" "2 1" "$? $(grep -c 'MINMACS_ROOTS' "$bn/refuse.err")"
-bn_env env MINMACS_HOME="$HOME/Library/Application Support/MinMacs" "$bn_bin" menus --iterations 1 >/dev/null 2>"$bn/refuse.err"
+bn_env env MINMACS_HOME="$REAL_HOME/Library/Application Support/MinMacs" "$bn_bin" menus --iterations 1 >/dev/null 2>"$bn/refuse.err"
 check "bench: it refuses the real support folder" "2 1" "$? $(grep -c 'real support folder' "$bn/refuse.err")"
 check "bench: it signals, quits and stops nothing" 0 "$(grep -cE 'kill\(|MMStop\(|MMQuitApps\(|MMRunAction\(|[Tt]erminate' tools/bench/bench.m)"
 

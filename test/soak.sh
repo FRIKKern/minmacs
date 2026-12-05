@@ -31,7 +31,7 @@ sk_env env MINMACS_ROOTS=/ "$sk_bin" run --seconds 1 >/dev/null 2>"$sk/refuse.er
 check "soak: it refuses repo roots outside MINMACS_HOME" "2 1" "$? $(grep -c 'MINMACS_ROOTS must lie' "$sk/refuse.err")"
 sk_env env MINMACS_CLAUDE=/bin/echo "$sk_bin" run --seconds 1 >/dev/null 2>"$sk/refuse.err"
 check "soak: it refuses a model CLI that is not a fake" "2 1" "$? $(grep -c 'MINMACS_CLAUDE must be' "$sk/refuse.err")"
-sk_env env MINMACS_HOME="$HOME/Library/Application Support/MinMacs" "$sk_bin" run --seconds 1 >/dev/null 2>"$sk/refuse.err"
+sk_env env MINMACS_HOME="$REAL_HOME/Library/Application Support/MinMacs" "$sk_bin" run --seconds 1 >/dev/null 2>"$sk/refuse.err"
 check "soak: it refuses the real support folder" "2 1" "$? $(grep -c 'real support folder' "$sk/refuse.err")"
 # Core's worker starts this binary again as _walk. Before the soak answered it, each child ran a whole soak and
 # started its own child, without end. Any other word only prints the usage.

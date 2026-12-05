@@ -283,7 +283,7 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   echo "-- the walls: nothing outside a listed row can be touched"
   nn_walls() { nnt verb clutter check "$1" >/dev/null 2>&1; echo $?; }
   nn_refused=0; nn_tried=0
-  for p in /System/Library /system/library /Library/Caches /usr/local "$HOME" "$HOME/Documents" "$HOME/Library/Caches" /private/tmp /private/etc \
+  for p in /System/Library /system/library /Library/Caches /usr/local "$REAL_HOME" "$REAL_HOME/Documents" "$REAL_HOME/Library/Caches" /private/tmp /private/etc \
            "$nnr" "$nnh" "$nnh/Documents" "$nnh/Documents/notes.txt" "$nnh/Library" "$nnh/Library/Caches" "$nnh/Library/Caches/random-app" \
            "$nnh/Library/Caches/pip/docs-link" "$nnh/Library/Caches/pip/../pip" "$nnr/System/Library/Caches/x" "$nnr/Library/Caches/shared" \
            "$nnh/Library/Application Support/Cursor/User/globalStorage/state.vscdb" "$nnh/Library/Application Support/Cursor/User" \
