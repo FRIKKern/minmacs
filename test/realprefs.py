@@ -7,10 +7,11 @@
 #   1. a key appeared or changed whose name only tests use: test.*, wire.*, store.*, or
 #   2. the file changed while no installed MinMacs ran, neither at the start nor at the end of the section.
 # Any other change is a note line that names the keys, so it stays visible.
-import json, os, plistlib, subprocess, sys
+import json, os, plistlib, pwd, subprocess, sys
 
 TEST_ONLY = ("test.", "wire.", "store.")
-APPS = [os.path.expanduser("~/Applications/MinMacs.app/Contents/MacOS/MinMacs"), "/Applications/MinMacs.app/Contents/MacOS/MinMacs"]
+# The account's home, as the installed app has it, which is not always $HOME.
+APPS = [os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Applications/MinMacs.app/Contents/MacOS/MinMacs"), "/Applications/MinMacs.app/Contents/MacOS/MinMacs"]
 
 
 def app_runs():

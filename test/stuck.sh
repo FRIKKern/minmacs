@@ -28,7 +28,9 @@ st_jsonl "$st_h/claude/projects/held-proj/held-session.jsonl"
 # Its own home, so the socket and the log are this run's alone. The tool stops Core and exits by itself.
 # core.sock's path must fit in sun_path, 104 bytes with its NUL, and under a long TMPDIR "$st_h/home/core.sock" does
 # not. So this home is a short folder of the run's own under /tmp, removed at the end of the section.
-st_hh=$(mktemp -d /tmp/mmst.XXXXXX)
+st_hh=$(mktemp -d /tmp/mmst.XXXXXX) || st_hh=""
+# An empty MINMACS_HOME would be the real support folder, so with no folder the run points at one that is not there.
+[ -n "$st_hh" ] || st_hh="$st_dir/no-short-home"
 MINMACS_HOME="$st_hh" CLAUDE_CONFIG_DIR="$st_h/claude" CODEX_HOME="$st_h/codex" MINMACS_ROOTS="$st_h/none" \
   MINMACS_TEST_STALL_NOTICE=3 MINMACS_UNATTENDED=1 \
   perl -e 'alarm shift; exec @ARGV' 120 "$st_bin" hang "$st_h/claude/projects/held-proj" >"$st_dir/hang.out" 2>"$st_dir/hang.err"
