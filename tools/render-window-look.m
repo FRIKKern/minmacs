@@ -173,8 +173,10 @@ static void WelcomePress(NSView *hit) { if ([hit isKindOfClass:NSButton.class]) 
 /// Runs the main loop until `done` holds, for 3 s at most, and says whether it came. A fade or a guard ends when its
 /// own time is up, and a loaded Mac may take longer to get there: no check waits a fixed time for one, and only
 /// the deadline fails.
+/// It returns as soon as done says YES, so the limit only stops a wait that never ends. It is long, since on a Mac
+/// under heavy load an animation of 0.3 s can take seconds to finish.
 static BOOL SpinUntil(BOOL (^done)(void)) {
-    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:3];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:30];
     while (!done()) {
         if (end.timeIntervalSinceNow <= 0) return NO;
         [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
