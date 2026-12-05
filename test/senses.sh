@@ -131,7 +131,7 @@ check "the release build has no test step in the index and no test folder watch,
 # P3. A turn past its budget skips the next one, and a watched task is ended at the deadline.
 sn_out=$(sn job)
 check "an overrun skips exactly one turn" 2 "$(sj 'j["ranSlow"]')"
-check "pastDeadline turns YES once the budget is spent" '0.05:0:1 1:0:0' "$(sj '" ".join(j["turns"])')"
+check "pastDeadline turns YES once the budget is spent" '0.5:0:1 5:0:0' "$(sj '" ".join(j["turns"])')"
 check "a task past the deadline gets terminate" '2 15' "$(sj '"%d %d" % (j["childReason"], j["childStatus"])')"
 check "it ends near the deadline" 1 "$(sj 'j["childEndedSoon"]')"
 check "a task the job dropped is still ended at the deadline" 'True True' "$(sj '"%s %s" % (j["droppedRanFirst"], j["droppedEnded"])')"

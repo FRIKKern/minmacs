@@ -27,7 +27,14 @@ export MINMACS_PREFS_TRIPWIRE="$MINMACS_HOME/prefs-tripwire"
 : >"$MINMACS_PREFS_TRIPWIRE"
 # The backstop for a write that skips MMSetPref: test/realprefs.py reads the real plist around each section and fails
 # it only on a change the installed app cannot have made. Any other change is a note line.
-REAL_PREFS="$HOME/Library/Preferences/no.guerrilla.minmacs.plist"
+# REAL_HOME is the home folder the app sees. MinMacs asks the account for it (NSHomeDirectory, CFPreferences), never
+# $HOME, so a check that names the home folder, the person's own files or a path as MinMacs prints it uses REAL_HOME.
+# The two differ where a CI runner on a Mac of the person's gives its jobs a $HOME of their own.
+REAL_HOME=$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')
+export REAL_HOME
+# tilde <path>: the path as MinMacs prints it, with the home folder it sees written as ~.
+tilde() { case "$1" in "$REAL_HOME"/*) printf '~%s' "${1#"$REAL_HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+REAL_PREFS="$REAL_HOME/Library/Preferences/no.guerrilla.minmacs.plist"
 realprefs() { python3 -I "$ROOT/test/realprefs.py" "$@"; }
 unset GIT_CONFIG_SYSTEM XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 APP="$MINMACS_HOME/build/MinMacs.app"

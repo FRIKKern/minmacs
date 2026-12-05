@@ -34,7 +34,7 @@ check "wire: the broker runs CLIs through MMRunTask" yes \
   "$(grep -q 'MMRunTask(t, input' Sources/Core/Review/MMModel.m && ! grep -q readDataToEndOfFile Sources/Core/Review/MMModel.m && echo yes || echo no)"
 
 echo "-- prefs stay in MINMACS_HOME"
-wi_real="$HOME/Library/Preferences/no.guerrilla.minmacs.plist"
+wi_real="$REAL_HOME/Library/Preferences/no.guerrilla.minmacs.plist"
 wi_before=$(stat -f '%m %z' "$wi_real" 2>/dev/null || echo none)
 wi_out=$(wi prefs)
 check "wire: a pref set under MINMACS_HOME reads back" 42 "$(wj 'j["got"]')"

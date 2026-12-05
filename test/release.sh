@@ -13,7 +13,7 @@ rl_git=$(command -v git)
 
 # The person's own install, read before and after, to show the section never touched it.
 rl_real() {
-  for f in "$HOME/Applications/MinMacs.app" "$HOME/.local/bin/minmacs" "$HOME/.local/bin/locohost"; do
+  for f in "$REAL_HOME/Applications/MinMacs.app" "$REAL_HOME/.local/bin/minmacs" "$REAL_HOME/.local/bin/locohost"; do
     if [ -L "$f" ]; then printf 'link %s %s\n' "$f" "$(readlink "$f")"
     elif [ -e "$f" ]; then printf 'file %s %s\n' "$f" "$(stat -f %m "$f")"
     else printf 'none %s\n' "$f"; fi
