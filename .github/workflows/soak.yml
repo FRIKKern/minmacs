@@ -2,6 +2,9 @@ name: Soak
 # Issue #56: the soak section's checks, then a longer soak of tools/soak/run.sh, nightly and by hand.
 # It stays out of CI, so a pull request never waits on it. docs/2.0/BENCH.md section Soak says what passes.
 # GitHub runs the schedule on the default branch only.
+# It runs on the owner's Mac Studio (self-hosted, label studio-mm) when the repository variable USE_STUDIO_RUNNER is
+# 'true', and on GitHub's macos-15 otherwise. Both triggers run only code already on a branch of this repository, and
+# the Studio runner's job-started hook allows only such events. See ci.yml's header for the guards and the off switch.
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -12,12 +15,16 @@ on:
         default: "2700"
 jobs:
   soak:
-    runs-on: macos-latest
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
     timeout-minutes: 120
     env:
       SOAK_SECONDS: ${{ inputs.seconds || '2700' }}
     steps:
+      # The Studio's TMPDIR sits under /var, a symlink; the runner's own per-job temp folder is a plain path.
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Test core, soak
         run: ./test.sh soak
       - name: Soak for ${{ env.SOAK_SECONDS }} seconds

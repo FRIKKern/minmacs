@@ -6,19 +6,28 @@ on:
     branches: [main, dev-integration]
   workflow_dispatch:
 # A newer push to the same pull request stops the run it replaces, so the macOS runners go to the newest commit.
+#
+# Where the macOS jobs run: on the owner's Mac Studio (self-hosted, label studio-mm) only when the repository variable
+# USE_STUDIO_RUNNER is 'true' and the code is this repository's own: a push to main, a run by hand, or a pull request
+# whose head branch lives here. Anything else, a fork's pull request above all, runs on GitHub's macos-15. A fork can
+# edit this file in its own pull request, so this line is not the guard: every fork run waits for the owner's
+# approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
+# before a step runs. Setting the variable to anything but true, or deleting it, is the off switch: back to macos-15.
+# The gate job stays on ubuntu-latest. release.yml stays on GitHub's runners.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # The sections of test/ in five shards, balanced by their time on CI, since GitHub runs five macOS jobs at once on
-  # this plan: a sixth job waits for a whole shard to end. Shard 1 also runs the renders.
+  # this plan: a sixth job waits for a whole shard to end. On the Studio the shards take turns on its runner.
+  # Shard 1 also runs the renders.
   # Each shard runs ./test.sh with its sections,
   # and test.sh runs core first, which builds the copy that shard tests. Every section but core and soak is in exactly
   # one shard: the gate fails when a section in test/ is in none. soak runs in soak.yml, nightly and by hand.
   # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
   test:
     name: test ${{ matrix.shard }}
-    runs-on: macos-latest
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -36,7 +45,13 @@ jobs:
           - shard: 5
             sections: act bench device history insomnia minmacs polish unattended
     steps:
+      # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
+      # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The tests need no token, and the Studio's runner keeps its folder between jobs.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Test core, ${{ matrix.sections }}
         run: ./test.sh ${{ matrix.sections }}
       # The menu kit's and the window's renders and their DESIGN.md checks, kept as the render artifact.
