@@ -229,12 +229,13 @@ static int Job(void) {
     void (^slow)(MMJob *) = ^(MMJob *j) {
         ran++;
         BOOL atStart = j.pastDeadline;
-        usleep(150000);
+        usleep(1000000);
         [turns addObject:[NSString stringWithFormat:@"%g:%d:%d", j.budget, atStart, j.pastDeadline]];
     };
-    [MMJob run:@"slow" expert:@"test" on:q budget:0.05 work:slow];   // runs and overruns
-    [MMJob run:@"slow" expert:@"test" on:q budget:0.05 work:slow];   // skipped
-    [MMJob run:@"slow" expert:@"test" on:q budget:1 work:slow];      // runs again
+    // Budgets far from the 1 s a turn takes, so a busy Mac's late start or late wake cannot cross them.
+    [MMJob run:@"slow" expert:@"test" on:q budget:0.5 work:slow];    // runs and overruns
+    [MMJob run:@"slow" expert:@"test" on:q budget:0.5 work:slow];    // skipped
+    [MMJob run:@"slow" expert:@"test" on:q budget:5 work:slow];      // runs again
     dispatch_async(q, ^{ dispatch_semaphore_signal(sem); });
     dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
     int ranSlow = ran;

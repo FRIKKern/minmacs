@@ -12,7 +12,8 @@ import ctypes, ctypes.util, glob, json, os, re, struct, subprocess, sys, time
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 def sh(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True).stdout
+    # A process or assertion name in pmset's or ps's output need not be UTF-8, so a stray byte reads as U+FFFD.
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
 
 _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
 

@@ -27,11 +27,11 @@ check "migrate: Core builds with no warnings under -Wextra" 0 "$(grep -c 'warnin
 [ "$mg_r" = 0 ] || tail -20 "$mg_dir/build.log"
 
 # ----- The sandbox around every tool run -----
-# The real paths are named from $HOME at run time. The tool may not read or write any of them.
-mg_real_files="$HOME/Library/Preferences/no.guerrilla.locohost.plist $HOME/Library/Preferences/no.guerrilla.workforest.plist
-$HOME/Library/Preferences/no.guerrilla.insomnia.plist $HOME/Library/Preferences/io.noo-noo.app.plist
-$HOME/Library/Preferences/no.guerrilla.minmacs.plist $HOME/Library/LaunchAgents/io.noo-noo.d.plist"
-mg_real_dirs="$HOME/Library/Application Support/LocoHost|$HOME/Library/Application Support/WorkForest|$HOME/Library/Application Support/noo-noo|$HOME/Library/Application Support/MinMacs|$HOME/.config/noo-noo|$HOME/.Trash|/Applications/LocoHost.app|/Applications/WorkForest.app|/Applications/Insomnia.app|/Applications/Noo-Noo.app|$HOME/Applications/LocoHost.app|$HOME/Applications/WorkForest.app|$HOME/Applications/Insomnia.app|$HOME/Applications/Noo-Noo.app|$mg_dir/denied"
+# The real paths are named from the account's home, REAL_HOME, at run time. The tool may not read or write any of them.
+mg_real_files="$REAL_HOME/Library/Preferences/no.guerrilla.locohost.plist $REAL_HOME/Library/Preferences/no.guerrilla.workforest.plist
+$REAL_HOME/Library/Preferences/no.guerrilla.insomnia.plist $REAL_HOME/Library/Preferences/io.noo-noo.app.plist
+$REAL_HOME/Library/Preferences/no.guerrilla.minmacs.plist $REAL_HOME/Library/LaunchAgents/io.noo-noo.d.plist"
+mg_real_dirs="$REAL_HOME/Library/Application Support/LocoHost|$REAL_HOME/Library/Application Support/WorkForest|$REAL_HOME/Library/Application Support/noo-noo|$REAL_HOME/Library/Application Support/MinMacs|$REAL_HOME/.config/noo-noo|$REAL_HOME/.Trash|/Applications/LocoHost.app|/Applications/WorkForest.app|/Applications/Insomnia.app|/Applications/Noo-Noo.app|$REAL_HOME/Applications/LocoHost.app|$REAL_HOME/Applications/WorkForest.app|$REAL_HOME/Applications/Insomnia.app|$REAL_HOME/Applications/Noo-Noo.app|$mg_dir/denied"
 mg_profile="(version 1)(allow default)"
 for f in $mg_real_files; do mg_profile="$mg_profile(deny file-read-data file-write* (literal \"$f\"))"; done
 mg_ifs=$IFS; IFS='|'

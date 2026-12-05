@@ -76,7 +76,7 @@ inv_fresh
 check "investigate with no --yes succeeds" 0 "$?"
 check "and asks no model" no "$([ -e "$INV_TEST_SENT.calls" ] && echo yes || echo no)"
 check "it shows the estimate and the model" 1 "$(grep -c 'Cost      About 35,000 tokens on Opus, an estimate before the first run.' "$inv/out.txt")"
-check "it names the folder it may read" 1 "$(grep -c "Folders   $fx/in\$" "$inv/out.txt")"
+check "it names the folder it may read" 1 "$(grep -c "Folders   $(tilde "$fx/in")\$" "$inv/out.txt")"
 check "and asks the person to confirm" 1 "$(grep -c 'Run it with --yes to confirm the cost.' "$inv/out.txt")"
 "$INV" investigate "$fx/in" --yes --dry-run >/dev/null 2>&1
 check "--dry-run with --yes asks no model either" no "$([ -e "$INV_TEST_SENT.calls" ] && echo yes || echo no)"
@@ -113,7 +113,7 @@ check "only its own MCP config, and no settings files" "True ''" "$(inv_calls "s
 check "Opus at high effort with a turn limit" "opus high 12" "$(inv_calls "' '.join([c['model'], c['effort'], c['max_turns']])")"
 check "a custom system prompt" True "$(inv_calls "c['system'].startswith('You look into one finding')")"
 check "the call runs in a fresh folder, not the project" True "$(inv_calls "'/review/calls/' in c['cwd']")"
-check "the prompt names the folders and the question" True "$(inv_calls "'Folders: $fx/in' in c['prompt'] and 'What is this folder for?' in c['prompt']")"
+check "the prompt names the folders and the question" True "$(inv_calls "'Folders: $(tilde "$fx/in")' in c['prompt'] and 'What is this folder for?' in c['prompt']")"
 check "the tool server is MinMacs, with Read, Grep and Glob only" "minmacs Read,Grep,Glob" "$(inv_tools "head['server'] + ' ' + ','.join(head['tools'])")"
 check "it answers an unknown method with an error" -32601 "$(inv_tools "head['unknown_method']")"
 check "the refusals, call by call" "ok ok no no no no no no ok no ok no no no ok" "$(inv_tools "' '.join('no' if c['error'] else 'ok' for c in calls)")"
@@ -170,7 +170,7 @@ unset INV_TEST_SCRIPT
 inv_fresh
 "$INV" app investigate "invtest:server:fixture-app#dev" --yes >"$inv/out.txt" 2>&1
 check "in the app it starts and returns at once" 1 "$(grep -c '^Started. The answer shows on its card' "$inv/out.txt")"
-check "the finding's run reads only the app folder" True "$(inv_calls "'Folders: $fx/in' + chr(10) in c['prompt']")"
+check "the finding's run reads only the app folder" True "$(inv_calls "'Folders: $(tilde "$fx/in")' + chr(10) in c['prompt']")"
 "$INV" investigate "invtest:server:fixture-app#dev" --json >"$inv/out.json"
 check "the answer is saved with the finding" True "$(inv_get "j['last']['subject'] == 'invtest:server:fixture-app#dev' and j['last']['answer'].startswith('Fixture answer')")"
 INV_TEST_SLEEP=3 "$INV" start "invtest:server:fixture-app#dev" >"$inv/start.out" 2>&1

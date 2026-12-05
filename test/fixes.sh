@@ -95,9 +95,9 @@ fx_wf trees protect "$fx_tree" >/dev/null 2>&1
 check "fixes: trees protect without the app exits 3" 3 "$?"
 check "fixes: and neither wrote a keep or a protect rule" 0 \
   "$(cat "$fx_dir/cli/workforest/"*.json 2>/dev/null | grep -c "$fx_tree")"
-check "fixes: trees keep --dry-run says what it would do" "would keep $fx_tree for 7 days" "$(fx_wf trees keep "$fx_tree" --dry-run 2>/dev/null)"
-check "fixes: trees keep --days 1 --dry-run says 1 day" "would keep $fx_tree for 1 day" "$(fx_wf trees keep "$fx_tree" --days 1 --dry-run 2>/dev/null)"
-check "fixes: trees protect --dry-run says what it would do" "would protect $fx_tree" "$(fx_wf trees protect "$fx_tree" --dry-run 2>/dev/null)"
+check "fixes: trees keep --dry-run says what it would do" "would keep $(tilde "$fx_tree") for 7 days" "$(fx_wf trees keep "$fx_tree" --dry-run 2>/dev/null)"
+check "fixes: trees keep --days 1 --dry-run says 1 day" "would keep $(tilde "$fx_tree") for 1 day" "$(fx_wf trees keep "$fx_tree" --days 1 --dry-run 2>/dev/null)"
+check "fixes: trees protect --dry-run says what it would do" "would protect $(tilde "$fx_tree")" "$(fx_wf trees protect "$fx_tree" --dry-run 2>/dev/null)"
 check "fixes: the dry runs wrote nothing either" 0 "$(cat "$fx_dir/cli/workforest/"*.json 2>/dev/null | grep -c "$fx_tree")"
 
 echo "-- Insomnia's hold has a record"

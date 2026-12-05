@@ -48,7 +48,7 @@ lk_linked=$(lk_cold root host-linked hosts "$lk_port" --json | json "$lk_host")
 # The id to the letter: the resolved folder, with /private taken off as LocoHost does for /tmp and /var, and the home
 # as ~. So in a home under /tmp or /var/folders a change that names the server by /private, or by the root, fails here.
 lk_id="${lk_dir#/private}"
-case "$lk_id" in "$HOME"/*) lk_id="~${lk_id#"$HOME"}" ;; esac
+lk_id=$(tilde "$lk_id")
 check "linked: a server in a subfolder has its project name, its subfolder and its id, under a plain root" \
   "shop/web|web|locohost:server:$lk_id/code/shop/web:$lk_port" "$lk_plain"
 check "linked: under a root that is a link it keeps all three, the id to the letter" "$lk_plain" "$lk_linked"
