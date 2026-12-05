@@ -54,12 +54,6 @@ jobs:
           persist-credentials: false
       - name: Test core, ${{ matrix.sections }}
         run: ./test.sh ${{ matrix.sections }}
-      # Fixture apps the tests start with open(1) belong to launchd, not this job, so a cancelled job leaves them
-      # running, and the Studio's runner is not thrown away like GitHub's. Every fixture lives in MINMACS_HOME, under
-      # this job's temp folder, so this stops whatever still runs from there: SIGTERM, then SIGKILL.
-      - name: Stop what the tests left running
-        if: always()
-        run: pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
       # The menu kit's and the window's renders and their DESIGN.md checks, kept as the render artifact.
       - name: Render the menus and check them
         if: always() && matrix.render
@@ -78,6 +72,12 @@ jobs:
         with:
           name: render
           path: build/render/**/*.png
+      # Fixture apps the tests start with open(1) belong to launchd, not this job, so a cancelled job leaves them
+      # running, and the Studio's runner is not thrown away like GitHub's. Every fixture lives in MINMACS_HOME, under
+      # this job's temp folder, so this stops whatever still runs from there: SIGTERM, then SIGKILL.
+      - name: Stop what the tests left running
+        if: always()
+        run: pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
   # The one check to require: green only when every shard and the renders passed, and every section has a shard.
   gate:
