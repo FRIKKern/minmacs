@@ -42,6 +42,8 @@ hs_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '{"seq":1,"name":"agent.hook.SubagentStart","category":"agent","source":"claude","occurred_at":"%s","payload":{"session_id":"sub-sess","cwd":"%s","_ppid":1}}\n{"seq":2,"name":"agent.hook.PreToolUse","category":"agent","source":"claude","occurred_at":"%s","payload":{"session_id":"sub-sess","cwd":"%s","_ppid":1}}\n' \
   "$hs_now" "$hs" "$hs_now" "$hs" >"$hs/cmux/cmux.frames"
 hs_run events MINMACS_CMUX="$hs/cmux/cmux" MINMACS_CMUX_EVENTS=1
+# The sleeper ends once the reader stopped its fake cmux; on a busy Mac that takes a moment, so wait for it, 10 s at most.
+hs_i=0; while pgrep -x "$hs_sleeper" >/dev/null && [ "$hs_i" -lt 50 ]; do sleep 0.2; hs_i=$((hs_i + 1)); done
 hs_left=$(pgrep -x "$hs_sleeper" | tr '\n' ' ')
 check "history: the fake cmux's sleeper stopped with the reader" "" "$hs_left"
 for p in $hs_left; do kill "$p" 2>/dev/null; done   # pgrep matched the name this run gave it, nothing else
