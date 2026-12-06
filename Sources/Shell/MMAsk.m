@@ -430,6 +430,8 @@ MMWindowAnswer *MMAskTier0(NSString *question, MMAskWorld *world) {
         if (verb || !RowNamed(words, world)) return Why(words, world, a);
         return About(words, world, a);
     }
+    // What came back is asked in the past, so it goes before the plan, which is what a press would give back.
+    if (MMAskAsksGains(words)) return MMAskGains(words, world, a);
     if (Has(words, @[@"clean", @"fix", @"fixes", @"free", @"tidy", @"plan"]) || (Has(words, @[@"would", @"will"]) && Has(words, @[@"stop", @"quit", @"remove"])))
         return Plan(world, a);
     NSArray *about = @[@"what", @"whats", @"tell", @"about", @"show", @"who", @"where", @"explain", @"describe", @"info"];
