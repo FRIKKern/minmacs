@@ -50,6 +50,11 @@
     for (NSInteger i = 0; i < (NSInteger)entries.count; i++) if ([entries[(NSUInteger)i].key isEqualToString:key]) { log.first = i; break; }
 }
 
+- (void)takeAskFill {
+    NSString *q = self.model.askFill;
+    if (q.length) [_middle.askBar fill:q];
+}
+
 - (void)takeAnswer {
     MMWindowAnswer *a = self.model.answer;
     if (!a || a.serial <= _answerSeen) return;

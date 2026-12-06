@@ -285,6 +285,8 @@ static const CGFloat MMWindowAskBand = 44;
 @property (nonatomic) BOOL asksClaude;
 /// The keyboard goes to the field with the caret at its end, and the key is typed there, through the input method.
 - (void)typeKey:(NSEvent *)key;
+/// A link's question in the field, with the keyboard there and the caret at its end. It asks nothing: Return does.
+- (void)fill:(NSString *)question;
 - (void)rest;                                                        // the window closed: an empty field
 @end
 
@@ -505,6 +507,8 @@ typedef NS_ENUM(NSInteger, MMWindowButtonKind) { MMWindowButtonClear = 0, MMWind
 - (void)wireAsk;
 /// A new answer in the model: one that names a row makes it the active one, so its story shows.
 - (void)takeAnswer;
+/// A link's question in the model, askFill: it goes into the field and waits there for the person's Return.
+- (void)takeAskFill;
 /// Escape over an answer puts it away. NO when no answer shows.
 - (BOOL)escapeAsk;
 /// A key typed while the keyboard is nowhere else goes to the field. NO for a key that is not typing.

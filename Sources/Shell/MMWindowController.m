@@ -48,7 +48,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     MMModelStop *_asking;                                // the Claude call of the ask that runs now, or nil
     MMWindowAnswer *_askingRules;                        // the rules' answer of that ask, for its Stop
     NSMutableArray<MMAskTurn *> *_turns;                 // the last questions and answers of this open window
-    NSString *_linkAsk;                                  // a question a link asked before the first model, window queue
+    NSString *_linkAsk;                                  // a link's question for the field, sent on the next model, window queue
 }
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
@@ -130,7 +130,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     MMWindowModel *m = MMWindowRestModelFrom(_s, _p, x);   // MMWindowModelFrom with the rest's hour and the story that shows
     m.answer = _answer; MMWindowInsidesAttach(m, _s, [MMAppInsides.shared knownFor:MMAppInsidesCmux]);   // memory only
     _built = m;
-    if (_linkAsk) { NSString *q = _linkAsk; _linkAsk = nil; [self windowAsk:q row:nil]; }
+    if (_linkAsk) { m.askFill = _linkAsk; _linkAsk = nil; }   // it fills the field, on this model only; it asks nothing
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.open || m.generation < self->_shown) return;
         self->_shown = m.generation; self->_model = m;
@@ -426,10 +426,11 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)askFromLink:(NSString *)question {
-    NSString *q = [question copy];
+    NSString *q = MMAskQuestion(question);
+    if (!q) return;
     dispatch_async(Queue(), ^{
-        if (self.open && self->_built) [self windowAsk:q row:nil];
-        else self->_linkAsk = q;
+        self->_linkAsk = q;
+        if (self.open && self->_built) [self send];
     });
 }
 

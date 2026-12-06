@@ -223,6 +223,16 @@ static void AskClaudeController(void) {
     BOOL shown = NO;
     for (MMWindowSwitch *sw in models.lastObject.settings.switches) if ([sw.switchID isEqualToString:@"askclaude"] && [sw.title isEqualToString:@"Ask uses Claude"]) shown = YES;
     T(@"ask claude controller: Settings has Ask uses Claude", @"yes", YN(shown));
+    // minmacs://ask?q= can come from any web page: its question fills the field and waits for Return. No answer, no
+    // ask row and no call to Claude, with Ask uses Claude on and a question only Claude could answer.
+    calls = FakeCalls();
+    NSInteger serial = models.lastObject.answer.serial;
+    [c askFromLink:@"Hey from a web page"];
+    BOOL filled = Spin(10, ^BOOL { return [[models valueForKey:@"askFill"] containsObject:@"Hey from a web page"]; });
+    Spin(1, ^BOOL { return NO; });   // something that must not start: the main loop runs a moment for it to show if it would
+    T(@"ask claude controller: a link's question fills the field and asks nothing, not even Claude", @"yes 0 no",
+      [NSString stringWithFormat:@"%@ %ld %@", YN(filled), (long)(FakeCalls() - calls),
+       YN(models.lastObject.answer.serial != serial || [models.lastObject.answer.question isEqualToString:@"Hey from a web page"])]);
     T(@"ask claude controller: main ran no query and wrote no row", @"0 0", [NSString stringWithFormat:@"%lu %lu",
       (unsigned long)(MMLogMainThreadQueries() - queries), (unsigned long)(MMLogMainThreadWrites() - writes)]);
     [c setOpen:NO];

@@ -659,8 +659,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.settings show:MMSettingsOverview];
 }
 
-/// minmacs://ask?q=: the menu window opens, as for Settings, and the question goes in as if typed. It acts on nothing:
-/// a keep or an undo comes back as the answer's button. With core.window off, or no window to show, Settings opens.
+/// minmacs://ask?q=: the menu window opens, as for Settings, with the question in Ask's field. It asks nothing: a link
+/// can come from any web page, so only the person's Return asks it. With core.window off, or no window, Settings opens.
 - (void)showAsk:(NSString *)question {
     if (!self.launched) { self.askWaits = question; return; }
     MMExpertItem *one = nil;

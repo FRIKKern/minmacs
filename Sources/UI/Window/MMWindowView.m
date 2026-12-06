@@ -160,6 +160,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     if (_active && ![model row:_active]) _active = nil;
     [self showPointed];
     [self takeAnswer];
+    [self takeAskFill];
     [self followRun:hadRun];
     self.needsDisplay = YES;
 }

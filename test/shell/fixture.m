@@ -287,7 +287,7 @@ static int SelfTest(MMArgs *a) {
     C(a, @"router: minmacs://run-now runs tidy", @"expert minmacs minmacs://run-now [tidy minmacs]", RouteWords(@"minmacs://run-now"));
     C(a, @"router: minmacs://run asks first, so no CLI fallback", @"expert minmacs minmacs://run", RouteWords(@"minmacs://run"));
     C(a, @"router: another scheme is not ours", @"none", RouteWords(@"https://quit"));
-    C(a, @"router: minmacs://ask?q= asks MinMacs the decoded question", @"ask 'what is 3000'", RouteWords(@"minmacs://ask?q=what%20is%203000"));
+    C(a, @"router: minmacs://ask?q= carries the decoded question to Ask's field", @"ask 'what is 3000'", RouteWords(@"minmacs://ask?q=what%20is%203000"));
     C(a, @"router: minmacs://ask with no q opens Settings", @"settings", RouteWords(@"minmacs://ask"));
     C(a, @"router: minmacs://ask with an empty q opens Settings", @"settings", RouteWords(@"minmacs://ask?q=%20"));
     C(a, @"router: Info.plist schemes", @"minmacs,locohost,insomnia", [MMURLSchemes() componentsJoinedByString:@","]);

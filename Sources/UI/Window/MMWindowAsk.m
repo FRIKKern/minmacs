@@ -67,6 +67,15 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
     [editor keyDown:key];
 }
 
+- (void)fill:(NSString *)question {
+    _field.stringValue = question;
+    if ([self.window makeFirstResponder:_field]) {
+        NSText *editor = _field.currentEditor;
+        editor.selectedRange = NSMakeRange(editor.string.length, 0);
+    }
+    self.needsDisplay = YES;
+}
+
 - (void)rest {
     if (self.focused) {
         NSView *top = self;
