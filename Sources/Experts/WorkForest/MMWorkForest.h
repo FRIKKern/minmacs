@@ -51,3 +51,14 @@ NSInteger MMWFImportLegacy(void);
 
 /// The verbs, in MMWFCLI.m.
 NSArray<MMVerbSpec *> *MMWFVerbs(void);
+
+@class MMArgs;
+/// In MMWFExplain.m. A worktree as the verbs print it in JSON, with its review, category and keep.
+NSDictionary *MMWFTreeJSON(MMFinding *f, MMSnapshot *s, MMReview *r);
+/// `trees explain` for one worktree, in words or JSON. Its pull request comes from what MMPulls kept: never gh.
+int MMWFExplain(MMArgs *a, MMFinding *f, MMSnapshot *s);
+/// "Pull request #212, open, 2 checks failing, changes requested", a draft or merged one named so, "No pull request"
+/// when gh answered none, and nil when nothing is known.
+NSString *MMWFPullLine(MMPullAnswer *answer);
+/// A column n wide and one space, cut with an ellipsis when longer.
+NSString *MMWFPad(NSString *s, NSUInteger n);

@@ -11,11 +11,6 @@
 
 static NSString *const kExpert = @"workforest";
 
-/// Card specs are main thread only, and a verb in the app runs on the socket queue. Links without Sources/CLI.
-static void OnMain(dispatch_block_t block) {
-    if (NSThread.isMainThread) block(); else dispatch_sync(dispatch_get_main_queue(), block);
-}
-
 static NSString *Real(NSString *path) {
     char buf[PATH_MAX];
     return path.length && realpath(path.fileSystemRepresentation, buf) ? @(buf) : path.stringByStandardizingPath;
@@ -29,11 +24,7 @@ static NSString *Absolute(NSString *path, MMArgs *a) {
     return Real(path);
 }
 
-static NSString *Pad(NSString *s, NSUInteger n) {
-    s = s ?: @"";
-    if (s.length > n) s = MMCut(s, n);
-    return [s stringByPaddingToLength:n + 1 withString:@" " startingAtIndex:0];
-}
+static NSString *Pad(NSString *s, NSUInteger n) { return MMWFPad(s, n); }
 
 /// The snapshot a verb reads. A snapshot built for this verb walks disk facts fresh; the app's own is used as it is.
 static MMSnapshot *Snapshot(MMArgs *a) {
@@ -53,20 +44,6 @@ static MMFinding *FindingAt(MMSnapshot *s, NSString *path) {
 static NSInteger ModeArg(MMArgs *a) {
     NSString *m = [a option:@"--mode"];
     return m ? MMModeFrom(m.lowercaseString) : MMModeFor(kExpert);
-}
-
-static NSDictionary *TreeJSON(MMFinding *f, MMSnapshot *s, MMReview *r) {
-    MMWFTree *t = MMWFTreeOf(f);
-    NSMutableDictionary *j = [t.json mutableCopy];
-    MMVerdict *v = r.verdicts[f.findingID];
-    if (v) j[@"review"] = @{@"verdict": v.word ?: @"unsure", @"confidence": @(v.confidence), @"about": v.about ?: @"", @"reason": v.reason ?: @"",
-                            @"keep_evidence": v.keepEvidence ?: @"", @"judged": @(v.judged), @"decidedBy": v.decidedBy ?: @"",
-                            @"at": @(r.at.timeIntervalSince1970)};
-    j[@"category"] = MMWFCategory(t, v.word);
-    j[@"keep"] = MMMustKeep(f, s.facts, r, MMWFModePolicy()) ?: NSNull.null;
-    j[@"id"] = f.findingID;
-    j[@"project"] = t.repoName;
-    return j;
 }
 
 /// DESIGN.md rule 15: a project is a worktree's repo. Its worktrees by last work, newest first, a tie to the bigger,
@@ -136,7 +113,7 @@ static int List(MMArgs *a) {
     if (m < 0) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
-        for (MMFinding *f in shown) [o addObject:TreeJSON(f, s, r)];
+        for (MMFinding *f in shown) [o addObject:MMWFTreeJSON(f, s, r)];
         NSMutableArray *projects = [NSMutableArray new];
         for (NSArray<MMFinding *> *g in ByProject(shown)) {
             MMWFTree *top = MMWFTreeOf(g.firstObject);
@@ -201,28 +178,7 @@ static int Explain(MMArgs *a, NSString *arg) {
     MMSnapshot *s = Snapshot(a);
     MMFinding *f = FindingAt(s, Absolute(arg, a));
     if (!f) { [a error:@"no worktree at %@", arg]; return MMExitFailed; }
-    MMReview *r = [s reviewFor:kExpert];
-    MMWFTree *t = MMWFTreeOf(f);
-    if (a.json) {
-        NSMutableDictionary *j = [TreeJSON(f, s, r) mutableCopy];
-        j[@"sentToModel"] = [MMWorkForestExpert.shared reviewFactsFor:f];
-        // What the window last heard from gh about its branch, when that is known. The CLI never asks gh itself.
-        MMPullAnswer *pr = t.isMain || !t.branch.length ? nil : [MMPulls.shared knownFor:t.repo branch:t.branch head:t.head];
-        if (pr.known == MMPullFound || pr.known == MMPullNone) j[@"pullRequest"] = pr.json;
-        [a printJSON:j];
-        return 0;
-    }
-    __block MMCardSpec *c;
-    OnMain(^{ c = [MMWorkForestExpert.shared cardFor:f snapshot:s]; });
-    [a print:@"%@  %@  %@", t.path.stringByAbbreviatingWithTildeInPath, t.branch ?: @"detached", t.isMain ? @"main checkout" : @"linked worktree"];
-    [a print:@""];
-    [a print:@"  %@", c.title];
-    [a print:@"  %@ %@", c.statusWord, c.statusText];
-    for (MMCardFact *x in c.facts) [a print:@"  %@%@", Pad(x.label, 10), x.value];
-    if (c.note.length) [a print:@"  %@: %@", c.noteBy, c.note];
-    MMVerdict *v = r.verdicts[f.findingID];
-    if (!v) [a print:@"  Not in a review yet. Run %@ review.", [a.program isEqualToString:@"workforest"] ? @"workforest" : @"minmacs trees"];
-    return 0;
+    return MMWFExplain(a, f, s);
 }
 
 static int Review(MMArgs *a) {
@@ -245,7 +201,7 @@ static int Review(MMArgs *a) {
     MMReview *r = [MMReviewBroker.shared run:q];
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
-        for (MMFinding *f in q.findings) [o addObject:TreeJSON(f, s, r)];
+        for (MMFinding *f in q.findings) [o addObject:MMWFTreeJSON(f, s, r)];
         [a printJSON:@{@"trees": o, @"model": ModelOf(r) ?: q.model ?: @"auto", @"note": r.note ?: NSNull.null, @"summary": r.summary ?: NSNull.null,
                        @"error": r.error ?: NSNull.null, @"judgeError": r.judgeError ?: NSNull.null, @"mode": MMModeName((MMMode)m)}];
         return r.error ? MMExitFailed : 0;

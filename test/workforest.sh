@@ -118,17 +118,25 @@ check "the last commit's subject is read in the same git run as its time" "squas
 check "the commits main has that a branch does not are counted" "2 0" "$(get squash "['behindDefault']") $(get judged "['behindDefault']")"
 # What the window last heard from gh, as MMPulls keeps it. The CLI reads it and never runs gh.
 wf_repo=$(get judged "['repo']"); wf_head=$(get judged "['head']"); mkdir -p "$MINMACS_HOME/workforest"
-python3 - "$MINMACS_HOME/workforest/pulls.json" "$wf_repo" "$wf_head" <<'PY'
+python3 - "$MINMACS_HOME/workforest/pulls.json" "$wf_repo" "$wf_head" "$(get squash "['head']")" <<'PY'
 import json, sys, time
 pull = {"number": 7, "title": "Try a thing", "url": "https://github.com/acme/app/pull/7", "state": "open", "draft": False,
-        "review": None, "checks": {"passing": 2, "failing": 0, "pending": 0}, "milestone": "Phase 6: Bench and polish"}
+        "review": "changes requested", "checks": {"passing": 2, "failing": 2, "pending": 0}, "milestone": "Phase 6: Bench and polish"}
 json.dump({sys.argv[2] + "\njudged": {"at": time.time(), "head": sys.argv[3], "pull": pull},
+           sys.argv[2] + "\nsquash": {"at": time.time(), "head": sys.argv[4], "pull": None},
            sys.argv[2] + "\nunpushed": {"at": time.time(), "head": "an older head", "pull": None}}, open(sys.argv[1], "w"))
 PY
 check "explain --json shows the pull request the window last heard of, with its milestone" "found 7 open 2 Phase 6: Bench and polish" \
   "$("$MM" trees explain "$W/judged" --json | json "' '.join(str(x) for x in [j['pullRequest']['known'], j['pullRequest']['pull']['number'], j['pullRequest']['pull']['state'], j['pullRequest']['pull']['checks']['passing'], j['pullRequest']['pull']['milestone']])")"
 check "a worktree gh was not asked about, or was asked at another head, has no pullRequest" "False False" \
   "$("$MM" trees explain "$W/merged" --json | json "'pullRequest' in j") $("$MM" trees explain "$W/unpushed" --json | json "'pullRequest' in j")"
+# The words name it too, from the same kept answer. A fake gh on the PATH, logged in, logs any run: the CLI never runs it.
+wf_gh="$MINMACS_HOME/ghfake"; mkdir -p "$wf_gh"; : >"$wf_gh/calls"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/calls"\necho "[]"\n' "$wf_gh" >"$wf_gh/gh"; chmod +x "$wf_gh/gh"
+wf_ex() { PATH="$wf_gh:$PATH" GH_TOKEN=fixture "$MM" trees explain "$W/$1" 2>&1; }
+check "workforest: explain prints the known pull request" "1 1 0" \
+  "$(wf_ex judged | grep -c '^  Pull request #7, open, 2 checks failing, changes requested$') $(wf_ex squash | grep -c '^  No pull request$') $(wf_ex merged | grep -c '^  \(No pull request\|Pull request #\)')"
+check "workforest: explain never runs gh" 0 "$(wc -l <"$wf_gh/calls" | tr -d ' ')"
 
 echo "== clean-up with no review, issue #88"
 wf_cu=$("$WF" clean-up --dry-run 2>&1)
