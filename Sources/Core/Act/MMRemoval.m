@@ -120,7 +120,7 @@ void MMRemovalNote(MMUndoRecord *record, MMRemovalDecision *d, NSString *key) {
 void MMRemovalNotePermanent(MMUndoRecord *record, MMWorktreeProof *proof) {
     if (!record || !proof || proof.whyNot) return;
     NSDictionary *ignored = @{@"choice": @"permanent", @"wants": @YES, @"deleted": @NO,
-                              @"why": @"git ignores only caches in it, which their tools rebuild"};
+                              @"why": @"git ignores only node_modules and Python caches in it, with no secret-like file and no git repo inside"};
     [MMUndo.shared note:record payload:@{@"removal": @{@"choice": @"permanent", @"wants": @YES, @"deleted": @NO, @"why": proof.words,
                                                        @"head": proof.head ?: @"", @"defaultBranch": proof.defaultBranch ?: @"",
                                                        @"remoteTip": proof.remoteTip ?: @"", @"fetched": @(proof.fetched),

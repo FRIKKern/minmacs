@@ -5,8 +5,9 @@
 
 /// P52. The ignored files in a worktree that are not caches, such as .env.local, as paths relative to it.
 /// Git would delete them with the worktree, so the action saves them to the recovery folder first.
-/// A folder git ignores whole and whose own name is in cacheNames, and .DS_Store, are left out. A file git lists alone
-/// is kept in, even inside a folder named build. nil when git could not list them.
+/// A folder git ignores whole and whose own name is in cacheNames, and .DS_Store, are left out, but every secret-like
+/// file inside such a folder, MMWorktreeSecretLike, is kept in. A file git lists alone is kept in, even inside a folder
+/// named build. nil when git could not list them.
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames);
 
 /// P52. `git worktree remove <worktree>` in repo, never with --force. When deleteBranch is YES and branch is set,
@@ -73,8 +74,9 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 ///      word proves no such thing, so each of those keeps a way back
 ///   6. `git status` lists no change and no untracked file, whatever untracked-files config says, with no fsmonitor
 ///      and no untracked cache; `git diff --quiet HEAD` agrees; no file is assume-unchanged or skip-worktree
-///   7. every ignored entry is a whole folder git ignores whose own name is a cache name, such as node_modules, with
-///      no git repo in it or one level down. An ignored file listed alone, such as .env, keeps a way back
+///   7. every ignored entry is a whole folder git ignores named node_modules, __pycache__, .pytest_cache or
+///      .mypy_cache, and a walk of it finds no secret-like file, MMWorktreeSecretLike, and no git repo. Anything else
+///      git ignores, build, dist, .venv or a .env, keeps a way back
 ///   8. no git operation is in progress in it, it has no ref of its own under refs/worktree, refs/bisect or
 ///      refs/rewritten, and every commit its HEAD reflog and its branch's reflog remember is on the remote's tip
 ///   9. no stash was made on its branch, or on its HEAD
@@ -83,8 +85,22 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
                                        NSArray<NSString *> *cacheNames);
 /// Looks again, with no network: everything but 1 and 4, on the tip read before. nil when the proof still holds.
 NSString *MMWorktreeProofHolds(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames);
+/// Who may delete for good: only a press a person made in the app's menu, by "manual", after MMAskPerson named the
+/// worktree and the person chose Delete for Good, confirmed, and never while the Mac runs unattended. The CLI, a
+/// link, the window's row menu, Fix Everything, a mode and an agent all keep a way back, invariant 6. nil when it may.
+NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by);
+/// Why no removal may take the worktree: a file in it is marked assume-unchanged or skip-worktree, so git status, and
+/// git worktree remove with it, would not see a change to it. nil when none is. Off main.
+NSString *MMWorktreeHidesChanges(NSString *worktree);
+/// YES for a name that may hold a secret or signing material: .env*, id_rsa and its kin, .netrc, and by extension
+/// keystore, jks, pem, p12, pfx, p8, key, mobileprovision, keychain and kdbx.
+BOOL MMWorktreeSecretLike(NSString *name);
+/// Walks the folder rel of worktree, links never followed: each secret-like file in it, relative to the worktree.
+/// *repo YES when a git repo lies anywhere inside.
+NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo);
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
 /// hidden folder beside it, so nothing written to its path from then on is deleted, looks once more at the moved
-/// folder, then `git worktree remove`, and `git branch -d` of the branch the proof read while it still names the
-/// proven commit. Anything that fails moves it back to its path and returns NO with *error.
+/// folder, asks MMRemovalWallWhyNot of both paths, as every delete does, then `git worktree remove`, and
+/// `git branch -d` of the branch the proof read while it still names the proven commit. Anything that fails moves it
+/// back to its path and returns NO with *error.
 BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, BOOL *branchDeleted, NSString **error);

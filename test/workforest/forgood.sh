@@ -1,7 +1,11 @@
 # Delete merged worktrees permanently: the one removal that keeps no way back. Sourced by test/workforest.sh once $MM
 # and $WF are built, inside its fixtures: a repo of its own with a bare origin, under $MINMACS_ROOTS, and every removal
-# names one fixture worktree by its path. Each case shows the delete for good happens only when every condition holds,
-# and that anything less keeps a way back or keeps the worktree:
+# names one fixture worktree by its path. Only the menu's Remove after a confirm that names the worktree may delete
+# for good, so the cases run that path through `_forgood <path> manual confirmed`, test/workforest/forgoodtool.m, past
+# the NSAlert a test never shows. MINMACS_HOME is $wf here, so the removal wall, which keeps a test inside its home,
+# lets the fixtures in $wf/code go. Each case shows the delete for good happens only when every condition holds, and
+# that anything less keeps a way back or keeps the worktree:
+#   who       merged and clean, asked by every caller but the confirmed menu press: a way back each time
 #   clean     merged by a fast-forward and pushed, with only node_modules ignored: deleted for good, and Undo makes it again
 #   untr      merged, with an untracked file: kept
 #   unp       merged, then a commit on no remote: kept
@@ -15,8 +19,16 @@
 #   off       merged and clean, with the setting off: a way back
 #   ks        merged, with an ignored keystore alone in a tracked build folder: no cache, so a way back that saves it
 #   amend     merged, with a commit amended away that only the reflog remembers: a way back
+#   kb, nk    merged, with a keystore in an ignored build folder, or in node_modules: a way back that saves the keystore
+#   st, gm, op, rw  merged, with a stash, a .gitmodules, a bisect in progress, or a ref of its own: a way back
+#   dt, dy, au, sw  a detached commit, a changed tracked file, a change hidden by assume-unchanged or skip-worktree: kept
+#   no        merged, and its remote out of reach: a way back
+#   mv        merged, and a file lands in it once it is set aside: put back where it was, and the record says failed
+#   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
+#   mc, db    the main checkout, and a worktree on main itself: kept
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
 echo "== deleted for good: a merged worktree, proven right before it goes"
+fg_top="$MINMACS_HOME"; export MINMACS_HOME="$wf"
 fg_o="$wf/fg-origin.git"; FB="$wf/code/fg"; FW="$wf/code/fg.worktrees"
 mkdir -p "$FW"
 export GIT_AUTHOR_DATE="2025-01-01T12:00:00" GIT_COMMITTER_DATE="2025-01-01T12:00:00"
@@ -31,6 +43,8 @@ fg_age() { find "$1" -exec touch -h -t 202501011200 {} +; }
 # One expression on the newest remove record r, from Core's restore list.
 fg_last() { "$MM" restore --list --json --limit 6 | json "(lambda r: $1)([r for r in j['records'] if r['kind'] == 'remove'][0])"; }
 fg_rid() { fg_last "r['rid']"; }
+# The menu's Remove after the person chose Delete for Good, or another caller: <path> [by] [confirmed|unconfirmed].
+fg_forgood() { "$WF" _forgood "$1" "${2:-manual}" "${3:-confirmed}" >/dev/null 2>&1; }
 
 fg_wt clean; fg_commit clean 1; fg_push clean; fg_merge clean
 mkdir -p "$FW/clean/node_modules/pkg"; echo x >"$FW/clean/node_modules/pkg/index.js"
@@ -51,6 +65,19 @@ printf '*.keystore\n' >>"$FB/.git/info/exclude"
 fg_wt ks; ( cd "$FW/ks" && mkdir -p build && echo keep >build/keep.txt && G add -A && G commit -qm "ks build" ); fg_push ks; fg_merge ks
 echo secret >"$FW/ks/build/release.keystore"
 fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
+# One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
+printf 'build/\n' >>"$FB/.git/info/exclude"
+for n in who kb nk st op rw no mv ft dy au sw; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+mkdir -p "$FW/kb/build/outputs"; echo secret >"$FW/kb/build/outputs/release.keystore"; echo x >"$FW/kb/build/app.bin"
+mkdir -p "$FW/nk/node_modules/pkg"; echo secret >"$FW/nk/node_modules/pkg/release.keystore"
+( cd "$FW/st" && echo stashed >>st-1.txt && G stash -q )
+( cd "$FW/op" && G bisect start >/dev/null 2>&1 )
+G -C "$FW/rw" update-ref refs/worktree/keep HEAD
+G -C "$FB" worktree add -q --detach "$FW/dt" main 2>/dev/null
+( cd "$FW/dt" && echo d >dt.txt && G add -A && G commit -qm "dt only here" )
+echo changed >>"$FW/dy/a.txt"
+G -C "$FW/au" update-index --assume-unchanged a.txt; echo hidden >>"$FW/au/a.txt"
+G -C "$FW/sw" update-index --skip-worktree a.txt; echo hidden >>"$FW/sw/a.txt"
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 for d in "$FW"/* "$wf/code/actions-runners/fixture-runner/_work/rn" "$wf/code/runner-two/_work/rx"; do fg_age "$d"; done
 L=$("$WF" list --json)
@@ -60,9 +87,9 @@ check "deleted for good: the fixtures: clean merged by ancestry, sq squash-merge
 
 echo "-- merged and clean: deleted for good"
 check "deleted for good: the setting is on by default" "True False" "$("$MM" trees delete-merged --json | json "'%s %s' % (j['deleteMerged'], j['dryRun'])")"
-check "deleted for good: the dry run says it is proven when it runs, and asks no remote" yes \
-  "$("$WF" remove "$FW/clean" --dry-run 2>/dev/null | grep -q 'proven merged into main on the remote and holds nothing else when it runs, it is deleted permanently' && echo yes || echo no)"
-"$WF" remove "$FW/clean" --yes >"$wf/fg-clean.txt" 2>&1;                    check "deleted for good: a merged, clean worktree is removed" "0 no no" "$? $(wf_has "$FW/clean") $(wf_has "$FW/clean/node_modules")"
+check "deleted for good: the dry run says only a confirmed menu press may, and asks no remote" yes \
+  "$("$WF" remove "$FW/clean" --dry-run 2>/dev/null | grep -q 'Removed from the menu with Delete for Good confirmed, and still proven merged into main on the remote with nothing else in it, it is deleted permanently' && echo yes || echo no)"
+fg_forgood "$FW/clean";                                                     check "deleted for good: a merged, clean worktree, confirmed in the menu, is removed" "0 no no" "$? $(wf_has "$FW/clean") $(wf_has "$FW/clean/node_modules")"
 check "deleted for good: the record says permanent and deleted, and its ignored caches too" "permanent True True True" \
   "$(fg_last "'%s %s %s %s' % (r['removal']['choice'], r['removal']['deleted'], r['removal']['ignored']['deleted'], r['deleted'])")"
 check "deleted for good: it says plainly the code is on main at its commit" "deleted permanently; the code is on main at $(printf %.12s "$FG_CLEAN")" "$(fg_last "r['removal']['why']")"
@@ -70,33 +97,45 @@ check "deleted for good: it names the remote's tip and how to make it again" "Tr
   "$(fg_last "'%s %s' % (r['removal']['head'] == '$FG_CLEAN' and len(r['removal']['remoteTip']) == 40, r['removal']['recreate'] == 'git -C $FB worktree add $FW/clean $FG_CLEAN')")"
 check "deleted for good: no bundle and no recovery copy was taken" "False []" "$("$WF" removed --json | json "'%s %s' % (j[0]['bundle'], j[0]['saved'])")"
 check "deleted for good: the removed list says for good" True "$("$WF" removed --json | json "j[0]['forGood']")"
-check "deleted for good: the CLI says so, and names the restore and the git command" "1 1 1" \
-  "$(grep -c "^deleted $(tilde "$FW/clean") for good, id " "$wf/fg-clean.txt") $(grep -c 'minmacs trees restore ' "$wf/fg-clean.txt") $(grep -c "worktree add $FW/clean $FG_CLEAN" "$wf/fg-clean.txt")"
 G -C "$FB" rev-parse --verify -q clean >/dev/null;                          check "deleted for good: its merged branch is deleted with -d" 1 "$?"
 "$WF" restore "$FW/clean" >/dev/null 2>&1;                                  check "deleted for good: Undo makes it again at its commit, from main" "0 $FG_CLEAN" "$? $(G -C "$FW/clean" rev-parse HEAD 2>/dev/null)"
 check "deleted for good: and node_modules, a cache, does not come back" no "$(wf_has "$FW/clean/node_modules")"
 
+echo "-- who may: only the menu's press, confirmed, with a person at the Mac"
+fg_who() { # what was done, then the record's choice and why not for good, and the worktree brought back
+  fg_x=$?; echo "$fg_x $(fg_last "'%s %s' % (r['removal']['choice'], 'yes' if '$1' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
+  "$WF" restore "$FW/who" >/dev/null 2>&1; fg_age "$FW/who"
+}
+"$WF" remove "$FW/who" --yes >/dev/null 2>&1;                               check "who: the CLI's remove keeps a way back" "0 trash yes" "$(fg_who 'only a person deletes it for good')"
+"$WF" clean-up --merged --path "$FW/who" --yes >/dev/null 2>&1;             check "who: the CLI's clean-up keeps a way back" "0 trash yes" "$(fg_who 'only a person deletes it for good')"
+fg_forgood "$FW/who" manual unconfirmed;                                    check "who: the menu's remove without the confirm keeps a way back" "0 trash yes" "$(fg_who 'only a person deletes it for good')"
+for fg_by in cli window url migration guard; do
+  fg_forgood "$FW/who" "$fg_by" confirmed;                                  check "who: $fg_by, even claiming a confirm, keeps a way back" "0 trash yes" "$(fg_who "this came from $fg_by")"
+done
+MINMACS_UNATTENDED=1 "$WF" _forgood "$FW/who" manual confirmed >/dev/null 2>&1
+check "who: a confirmed press while the Mac runs unattended keeps a way back" "0 trash yes" "$(fg_who 'runs unattended')"
+
 echo "-- anything less keeps a way back"
-"$WF" remove "$FW/untr" --yes >/dev/null 2>&1;                              check "merged with an untracked file: kept, and the file is there" "1 yes new" "$? $(wf_has "$FW/untr") $(cat "$FW/untr/new.txt" 2>/dev/null)"
-"$WF" remove "$FW/unp" --yes >/dev/null 2>&1;                               check "merged, then a commit on no remote: kept, with the commit" "1 yes unp 2" "$? $(wf_has "$FW/unp") $(G -C "$FW/unp" log -1 --format=%s 2>/dev/null)"
-"$WF" remove "$FW/sq" --yes >/dev/null 2>&1;                                check "squash-merged: removed, but keeping a way back" "0 no" "$? $(wf_has "$FW/sq")"
+fg_forgood "$FW/untr";                                                      check "merged with an untracked file: kept, and the file is there" "1 yes new" "$? $(wf_has "$FW/untr") $(cat "$FW/untr/new.txt" 2>/dev/null)"
+fg_forgood "$FW/unp";                                                       check "merged, then a commit on no remote: kept, with the commit" "1 yes unp 2" "$? $(wf_has "$FW/unp") $(G -C "$FW/unp" log -1 --format=%s 2>/dev/null)"
+fg_forgood "$FW/sq";                                                        check "squash-merged: removed, but keeping a way back" "0 no" "$? $(wf_has "$FW/sq")"
 check "squash-merged: a squash is no proof, so the record says trash and not deleted" "trash False True" \
   "$(fg_last "'%s %s %s' % (r['removal']['choice'], r['removal']['deleted'], r['canRestore'])")"
 check "squash-merged: and why it was not deleted for good" yes \
   "$(fg_last "'yes' if 'is not on main on the remote' in r['removal'].get('notForGood', '') else r")"
 "$WF" restore "$FW/sq" >/dev/null 2>&1;                                     check "squash-merged: restore brings it back at its commit" "0 sq 2" "$? $(G -C "$FW/sq" log -1 --format=%s 2>/dev/null)"
-"$WF" remove "$FW/nm" --yes >/dev/null 2>&1;                                check "not merged: removed, keeping a way back, and its branch kept" "0 no trash False" \
+fg_forgood "$FW/nm";                                                        check "not merged: removed, keeping a way back, and its branch kept" "0 no trash False" \
   "$? $(wf_has "$FW/nm") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['deleted'])")"
 G -C "$FB" rev-parse --verify -q nm >/dev/null;                             check "not merged: its branch is still there" 0 "$?"
 "$WF" restore "$FW/nm" >/dev/null 2>&1
-"$WF" remove "$FW/ks" --yes >/dev/null 2>&1;                                check "an ignored file alone in a build folder is no cache: a way back" "0 no trash" \
+fg_forgood "$FW/ks";                                                        check "an ignored file alone in a build folder is no cache: a way back" "0 no trash" \
   "$? $(wf_has "$FW/ks") $(fg_last "r['removal']['choice']")"
 check "and that file was saved first, and restore puts it back" "True 0 secret" \
   "$("$WF" removed --json | json "'build/release.keystore' in j[0]['saved']") $("$WF" restore "$FW/ks" >/dev/null 2>&1; echo $?) $(cat "$FW/ks/build/release.keystore" 2>/dev/null)"
-"$WF" remove "$FW/amend" --yes >/dev/null 2>&1;                             check "a commit only the reflog remembers: a way back" "0 trash yes" \
+fg_forgood "$FW/amend";                                                     check "a commit only the reflog remembers: a way back" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'reflog remembers' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 "$WF" keep "$FW/kp" >/dev/null
-"$WF" remove "$FW/kp" --yes >"$wf/fg-kp.txt" 2>&1;                          check "kept: a worktree you keep is not removed at all" "1 yes 1" "$? $(wf_has "$FW/kp") $(grep -c 'kept by you' "$wf/fg-kp.txt")"
+"$WF" _forgood "$FW/kp" manual confirmed >"$wf/fg-kp.txt" 2>&1;                          check "kept: a worktree you keep is not removed at all" "1 yes 1" "$? $(wf_has "$FW/kp") $(grep -c 'kept by you' "$wf/fg-kp.txt")"
 "$WF" keep "$FW/kp" --off >/dev/null
 
 echo "-- never touched: a CI runner's work folder and a worktree a live process names"
@@ -109,11 +148,11 @@ check "runner: a folder beside a runner's .runner file is never removed either" 
 # A process outside the folder that names it, as a slot's dispatcher does. Only this pid is ever signaled.
 ( ( cd "$wf" && exec perl -e 'sleep 600' "$FW/slot" ) >/dev/null 2>&1 & echo $! >"$wf/fg-slot.pid" ); fg_slot=$(cat "$wf/fg-slot.pid"); procs="$procs $fg_slot"
 sleep 1
-"$WF" remove "$FW/slot" --yes >"$wf/fg-slot.txt" 2>&1
+"$WF" _forgood "$FW/slot" manual confirmed >"$wf/fg-slot.txt" 2>&1
 check "slot: a worktree a live process names is not removed" "1 yes 1" "$? $(wf_has "$FW/slot") $(grep -c 'a running process uses it: perl' "$wf/fg-slot.txt")"
 kill "$fg_slot" 2>/dev/null; wait "$fg_slot" 2>/dev/null
 fg_p=""; for p in $procs; do [ "$p" = "$fg_slot" ] || fg_p="$fg_p $p"; done; procs="$fg_p"
-"$WF" remove "$FW/slot" --yes >/dev/null 2>&1;                              check "slot: once that process ended, it is deleted for good" "0 no permanent" "$? $(wf_has "$FW/slot") $(fg_last "r['removal']['choice']")"
+fg_forgood "$FW/slot";                                                      check "slot: once that process ended, it is deleted for good" "0 no permanent" "$? $(wf_has "$FW/slot") $(fg_last "r['removal']['choice']")"
 
 echo "-- the race: a commit lands between the proof and the delete"
 # A git in front of the real one lands a commit in the worktree right after the proof's first look at the stashes,
@@ -133,7 +172,7 @@ esac
 exec "$fg_git" "\$@"
 RACE
 chmod +x "$wf/bin/racegit"
-MINMACS_GIT="$wf/bin/racegit" "$WF" remove "$FW/race" --yes >/dev/null 2>&1; fg_x=$?
+MINMACS_GIT="$wf/bin/racegit" "$WF" _forgood "$FW/race" manual confirmed >/dev/null 2>&1; fg_x=$?
 check "race: the commit landed during the removal" "yes landed in the race" "$(wf_has "$wf/race.landed") $(G -C "$FB" log -1 --format=%s race 2>/dev/null)"
 check "race: it was not deleted for good, and says its HEAD moved" "0 trash False yes" \
   "$fg_x $(fg_last "'%s %s %s' % (r['removal']['choice'], r['removal']['deleted'], 'yes' if 'HEAD moved' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
@@ -144,7 +183,7 @@ check "race: the new commit went into a git bundle, and the branch that holds it
 echo "-- the setting off, and a main the remote never got"
 "$MM" trees delete-merged off --dry-run >/dev/null;                           check "setting: a dry run changes nothing" True "$("$MM" trees delete-merged --json | json "j['deleteMerged']")"
 "$MM" trees delete-merged off >/dev/null;                                     check "setting: delete-merged off turns it off" False "$("$MM" trees delete-merged --json | json "j['deleteMerged']")"
-"$WF" remove "$FW/off" --yes >/dev/null 2>&1;                               check "setting off: a merged, clean worktree keeps a way back" "0 no trash False" \
+fg_forgood "$FW/off";                                                     check "setting off: a merged, clean worktree keeps a way back" "0 no trash False" \
   "$? $(wf_has "$FW/off") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['deleted'])")"
 "$MM" trees delete-merged on >/dev/null;                                      check "setting: and on again" True "$("$MM" trees delete-merged --json | json "j['deleteMerged']")"
 "$WF" restore "$FW/off" >/dev/null 2>&1
@@ -155,13 +194,69 @@ G -C "$FB" merge -q --ff-only stale; G -C "$FB" update-ref refs/remotes/origin/m
 fg_age "$FW/stale"
 L=$("$WF" list --json)
 check "stale: the facts say merged by ancestry and on a remote" "ancestor 0" "$(fg_get stale "['merged']") $(fg_get stale "['unpushed']")"
-"$WF" remove "$FW/stale" --yes >/dev/null 2>&1;                             check "stale: removed, but keeping a way back" "0 no trash False" \
+fg_forgood "$FW/stale";                                                     check "stale: removed, but keeping a way back" "0 no trash False" \
   "$? $(wf_has "$FW/stale") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['deleted'])")"
 check "stale: since its HEAD is not on main on the remote" yes "$(fg_last "'yes' if 'is not on main on the remote' in r['removal'].get('notForGood', '') else r")"
 "$WF" restore "$FW/stale" >/dev/null 2>&1;                                  check "stale: and restore brings it back" "0 stale work" "$? $(G -C "$FW/stale" log -1 --format=%s 2>/dev/null)"
 
+echo "-- every other refusal"
+fg_forgood "$FW/kb";                                                        check "kb: a keystore in an ignored build folder: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'build' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+check "kb: the keystore was saved first, and restore puts it back" "True 0 secret" \
+  "$("$WF" removed --json | json "'build/outputs/release.keystore' in j[0]['saved']") $("$WF" restore "$FW/kb" >/dev/null 2>&1; echo $?) $(cat "$FW/kb/build/outputs/release.keystore" 2>/dev/null)"
+fg_forgood "$FW/nk";                                                        check "nk: a keystore in node_modules: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'node_modules/pkg/release.keystore' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+check "nk: the keystore was saved first" True "$("$WF" removed --json | json "'node_modules/pkg/release.keystore' in j[0]['saved']")"
+fg_refused() { # name, words: removed with a way back, and the record says why not for good
+  fg_forgood "$FW/$1"; fg_x=$?
+  echo "$fg_x $(fg_last "'%s %s' % (r['removal']['choice'], 'yes' if '$2' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
+}
+check "st: a stash on its branch: a way back" "0 trash yes" "$(fg_refused st 'it has a stash')"
+check "st: and the stash is still in the repo" 1 "$(G -C "$FB" stash list | grep -c 'on st:')"
+check "op: a bisect in progress: a way back" "0 trash yes" "$(fg_refused op 'a git operation is in progress in it')"
+check "rw: a ref of its own: a way back" "0 trash yes" "$(fg_refused rw 'it holds refs of its own')"
+G -C "$FB" remote set-url origin "$wf/nowhere.git"
+check "no: its remote out of reach: a way back" "0 trash yes" "$(fg_refused no 'the remote origin did not answer')"
+G -C "$FB" remote set-url origin "$fg_o"
+"$WF" _forgood "$FW/dt" manual confirmed >/dev/null 2>&1;                  check "dt: detached with a commit no branch holds: kept, with the commit" "1 dt only here" "$? $(G -C "$FW/dt" log -1 --format=%s 2>/dev/null)"
+"$WF" _forgood "$FW/dy" manual confirmed >/dev/null 2>&1;                  check "dy: a changed tracked file: kept, with the change" "1 changed" "$? $(tail -1 "$FW/dy/a.txt" 2>/dev/null)"
+"$WF" _forgood "$FW/au" manual confirmed >"$wf/fg-au.txt" 2>&1;            check "au: a change assume-unchanged hides: kept by any removal, with the change" "1 hidden 1" \
+  "$? $(tail -1 "$FW/au/a.txt" 2>/dev/null) $(grep -c 'hides its changes' "$wf/fg-au.txt")"
+"$WF" remove "$FW/sw" --yes >/dev/null 2>&1;                               check "sw: a change skip-worktree hides: kept by the CLI's remove too, with the change" "1 hidden" "$? $(tail -1 "$FW/sw/a.txt" 2>/dev/null)"
+"$WF" _forgood "$FB" manual confirmed >/dev/null 2>&1;                     check "mc: the main checkout is never removed" "1 yes" "$? $(wf_has "$FB/.git")"
+# mv: a git in front of the real one writes a file into the worktree right after it is set aside.
+cat >"$wf/bin/movegit" <<MOVE
+#!/bin/sh
+case " \$* " in
+  *" worktree move "*)
+    "$fg_git" "\$@"; st=\$?
+    for a in "\$@"; do last=\$a; done
+    if [ \$st = 0 ] && [ ! -e "$wf/move.landed" ]; then : >"$wf/move.landed"; echo late >"\$last/late.txt"; fi
+    exit \$st ;;
+esac
+exec "$fg_git" "\$@"
+MOVE
+chmod +x "$wf/bin/movegit"
+MINMACS_GIT="$wf/bin/movegit" "$WF" _forgood "$FW/mv" manual confirmed >/dev/null 2>&1; fg_x=$?
+check "mv: a file that lands once it is set aside stops the delete" "1 yes late" "$fg_x $(wf_has "$FW/mv") $(cat "$FW/mv/late.txt" 2>/dev/null)"
+check "mv: and the record, written first, says failed and not deleted" "failed permanent False" \
+  "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
+check "mv: nothing is left aside" 0 "$(ls -a "$FW" | grep -c 'minmacs-deleting')"
+# ft: main moves on the remote from another clone, so the repo lacks the tip until the proof fetches it.
+G clone -q "$fg_o" "$wf/fg-other" 2>/dev/null; ( cd "$wf/fg-other" && echo o >other.txt && G add -A && G commit -qm "elsewhere" && G push -q origin main 2>/dev/null )
+fg_forgood "$FW/ft";                                                        check "ft: the tip is fetched, then it is deleted for good" "0 no permanent True" \
+  "$? $(wf_has "$FW/ft") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['fetched'])")"
+G -C "$FB" fetch -q origin 2>/dev/null; G -C "$FB" reset -q --hard origin/main
+# gm: near the end, since its .gitmodules on main would reach every worktree made after it.
+fg_wt gm; ( cd "$FW/gm" && printf '[submodule "x"]\n\tpath = x\n\turl = ./x\n' >.gitmodules && G add -A && G commit -qm gm ); fg_push gm; fg_merge gm; fg_age "$FW/gm"
+check "gm: a .gitmodules: a way back" "0 trash yes" "$(fg_refused gm 'it holds submodules')"
+# db: the main checkout on another branch, and a worktree on main itself.
+G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/dev/null; fg_age "$FW/db"
+"$WF" _forgood "$FW/db" manual confirmed >/dev/null 2>&1;                  check "db: a worktree on the default branch itself is kept" "1 yes" "$? $(wf_has "$FW/db")"
+
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
+export MINMACS_HOME="$fg_top"

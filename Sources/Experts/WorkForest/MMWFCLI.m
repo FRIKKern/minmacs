@@ -541,7 +541,7 @@ static int DeleteMerged(MMArgs *a) {
     BOOL on = w && a.dryRun ? [w isEqualToString:@"on"] : MMWorktreeDeleteMergedOn();
     if (a.json) { [a printJSON:@{@"deleteMerged": @(on), @"dryRun": @(a.dryRun)}]; return 0; }
     if (w && a.dryRun) { [a print:@"Delete merged worktrees permanently would turn %@. Dry run. Nothing was changed.", w]; return 0; }
-    [a print:@"%@", on ? @"on: a worktree proven merged into main on its remote right before it goes, with nothing in it but caches, is deleted at once with no recovery copy; anything else keeps a way back"
+    [a print:@"%@", on ? @"on: the menu's Remove, after you confirm Delete for Good by name, deletes a worktree proven merged into main on its remote right before it goes, with nothing in it but node_modules or Python caches, with no recovery copy; the CLI and everything else keeps a way back"
                        : @"off: every removed worktree keeps a way back, its ignored files in a recovery folder"];
     return 0;
 }

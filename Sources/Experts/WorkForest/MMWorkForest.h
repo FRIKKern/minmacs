@@ -30,6 +30,9 @@ id<MMExpertPolicy> MMWFManualPolicy(void);
 /// Removes one worktree: a git bundle when commits are on no remote, ignored files saved, `git worktree remove`
 /// with no --force, and `git branch -d` when it is merged. Restore recreates it at its commit.
 id<MMAction> MMWFRemoveAction(MMFinding *f);
+/// The same for the menu's Remove after the person confirmed Delete for Good for this very worktree, MMAskPerson.
+/// Only then, by "manual" and with the Mac attended, may it delete for good, MMWorktreeForGoodCallerWhyNot.
+id<MMAction> MMWFRemoveActionConfirmedForGood(MMFinding *f);
 /// What Clean Up removes: free to decide, and called stale by a review that did not fail. Ported from WFCandidates.
 NSArray<MMFinding *> *MMWFCandidates(NSArray<MMFinding *> *findings, MMFacts *facts, MMReview *r);
 /// The linked worktrees a review looks at: not missing, not main.

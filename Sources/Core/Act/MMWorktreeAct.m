@@ -3,6 +3,8 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Senses/MMSenses.h"
 #import "Core/Store/MMStore.h"
+#import "Core/Act/MMRemoval.h"
+#import "Core/Act/MMNotice.h"
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -43,9 +45,33 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
         // A cache is a whole folder git ignores, named as one. A file git lists alone is saved, even in a folder
         // named build: a keystore or a .env there is no cache.
         BOOL cache = [rel.lastPathComponent isEqualToString:@".DS_Store"] || (folder && [caches containsObject:rel.lastPathComponent]);
-        if (!cache) [files addObject:rel];
+        if (!cache) { [files addObject:rel]; continue; }
+        // A cache folder is not copied, but a secret in it is: a keystore under build/ is no build output.
+        if (folder) [files addObjectsFromArray:MMWorktreeSecretsUnder(worktree, rel, NULL)];
     }
     return files;
+}
+
+BOOL MMWorktreeSecretLike(NSString *name) {
+    NSString *l = name.lowercaseString;
+    for (NSString *pre in @[@".env", @"id_rsa", @"id_ed25519", @"id_ecdsa", @"id_dsa", @".netrc"]) if ([l hasPrefix:pre]) return YES;
+    NSSet *exts = [NSSet setWithArray:@[@"keystore", @"jks", @"pem", @"p12", @"pfx", @"p8", @"key", @"mobileprovision", @"keychain", @"kdbx"]];
+    return [exts containsObject:l.pathExtension];
+}
+
+NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo) {
+    if (repo) *repo = NO;
+    NSMutableArray *found = [NSMutableArray new];
+    NSString *root = [worktree stringByAppendingPathComponent:rel];
+    NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root] includingPropertiesForKeys:nil
+                                                                     options:0 errorHandler:^BOOL(NSURL *u, NSError *err) { return YES; }];
+    for (NSURL *u in e) {
+        NSString *name = u.lastPathComponent;
+        NSString *inside = [rel stringByAppendingPathComponent:[u.path substringFromIndex:MIN(root.length + 1, u.path.length)]];
+        if ([name isEqualToString:@".git"]) { if (repo) *repo = YES; [e skipDescendants]; continue; }
+        if (MMWorktreeSecretLike(name)) [found addObject:inside];
+    }
+    return found;
 }
 
 BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSString *branch, BOOL deleteBranch,
@@ -108,6 +134,7 @@ BOOL MMWorktreeDeleteMergedOn(void) { return MMPrefBool(MMWorktreeDeleteMergedKe
 static NSDictionary *ProofEnvironment(void) {
     NSMutableDictionary *e = [MMGitEnvironment() mutableCopy];
     e[@"GIT_NO_REPLACE_OBJECTS"] = @"1";
+    e[@"GIT_GRAFT_FILE"] = @"/dev/null";
     return e;
 }
 
@@ -273,26 +300,30 @@ NSString *MMWorktreeUntouchable(NSString *worktree) {
 
 static MMWorktreeProof *Refused(MMWorktreeProof *p, NSString *why) { p.whyNot = why; return p; }
 
-/// The ignored files that are not caches: an entry is a cache only when git ignores the whole folder and that
-/// folder's own name is a cache name, and no git repo sits in it or one level down, which could hold commits of its
-/// own. A file listed alone, even inside a folder named build, is no cache. .DS_Store is Finder's. nil when git failed.
-static NSArray<NSString *> *NotCaches(NSString *wt, NSArray<NSString *> *cacheNames) {
+/// The only folders a delete for good may take with it: caches their tools rebuild from the tracked files alone.
+/// build, dist, out, target, .venv, deps and the like are not here: one may hold a signing key or a patched package.
+static NSSet<NSString *> *ForGoodCaches(void) {
+    static NSSet *s; static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [NSSet setWithArray:@[@"node_modules", @"__pycache__", @".pytest_cache", @".mypy_cache"]]; });
+    return s;
+}
+
+/// What git ignores in it that a delete for good would destroy, or nil when git failed. An entry passes only when
+/// git ignores the whole folder, that folder's name is a ForGoodCaches name, and a walk of it finds no secret-like
+/// file, MMWorktreeSecretLike, and no git repo. .DS_Store is Finder's. Everything else is named.
+static NSArray<NSString *> *NotCaches(NSString *wt) {
     NSString *out = nil;
     if (GitOut(wt, @[@"ls-files", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 60, &out) != 0) return nil;
-    NSSet *caches = [NSSet setWithArray:cacheNames ?: @[]];
     NSMutableArray *bad = [NSMutableArray new];
     for (NSString *line in Lines(out)) {
         BOOL folder = [line hasSuffix:@"/"];
         NSString *rel = folder ? [line substringToIndex:line.length - 1] : line;
         if (!folder && [rel.lastPathComponent isEqualToString:@".DS_Store"]) continue;
-        BOOL cache = folder && [caches containsObject:rel.lastPathComponent];
-        if (cache) {
-            NSString *dir = [wt stringByAppendingPathComponent:rel];
-            if (Exists([dir stringByAppendingPathComponent:@".git"])) cache = NO;
-            for (NSString *kid in cache ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] : @[])
-                if (Exists([[dir stringByAppendingPathComponent:kid] stringByAppendingPathComponent:@".git"])) { cache = NO; break; }
-        }
-        if (!cache) [bad addObject:rel];
+        if (!folder || ![ForGoodCaches() containsObject:rel.lastPathComponent]) { [bad addObject:rel]; continue; }
+        BOOL repo = NO;
+        NSArray *secrets = MMWorktreeSecretsUnder(wt, rel, &repo);
+        if (secrets.count) [bad addObject:secrets.firstObject];
+        else if (repo) [bad addObject:[rel stringByAppendingString:@", which holds a git repo"]];
     }
     return bad;
 }
@@ -358,10 +389,10 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
         unichar tag = [l characterAtIndex:0];
         if ((tag >= 'a' && tag <= 'z') || tag == 'S') return @"a file in it is marked assume-unchanged or skip-worktree, which hides its changes";
     }
-    NSArray<NSString *> *ignored = NotCaches(wt, cacheNames);
+    NSArray<NSString *> *ignored = NotCaches(wt);
     if (!ignored) return @"cannot verify: git could not list the files it ignores";
-    if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that no tool rebuilds, such as %@", (unsigned long)ignored.count,
-                               ignored.count == 1 ? @"file" : @"files", ignored.firstObject];
+    if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that may not be deleted for good, such as %@", (unsigned long)ignored.count,
+                               ignored.count == 1 ? @"entry" : @"entries", ignored.firstObject];
     NSString *state = GitStateWhyNot(p);
     if (state) return state;
     // The stashes last. A stash lives in the repo, not the folder, and still a stash made here keeps a way back.
@@ -429,6 +460,11 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     NSString *why = MMWorktreeProofHolds(p, cacheNames);
     if (why) { if (error) *error = why; return NO; }
     NSString *wt = p.worktree, *out = nil;
+    // The removal wall, as for every delete: never a volume's root, the home folder or a folder at its top, nor
+    // MinMacs's own folder, and inside MINMACS_HOME in a test.
+    NSString *real = RealOrSame(wt);
+    NSString *wall = MMRemovalWallWhyNot(real, @[real], [MMRemovalPlaces placesFor:real]);
+    if (wall) { if (error) *error = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
     NSString *aside = [wt.stringByDeletingLastPathComponent stringByAppendingPathComponent:
                        [NSString stringWithFormat:@".%@.minmacs-deleting-%d", wt.lastPathComponent, getpid()]];
     if (Exists(aside)) { if (error) *error = [@"something is already at " stringByAppendingString:aside]; return NO; }
@@ -441,6 +477,8 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
     why = LocalWhyNot(moved, cacheNames);
+    NSString *movedReal = RealOrSame(aside);
+    if (!why) { NSString *w = MMRemovalWallWhyNot(movedReal, @[movedReal], [MMRemovalPlaces placesFor:movedReal]); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
     NSString *named = why ? nil : ProcessNaming(wt, YES);
     if (named) why = [@"a running process uses it: " stringByAppendingString:named];
     NSString *gone = nil;
@@ -455,4 +493,22 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         && [out isEqualToString:p.head])
         if (branchDeleted) *branchDeleted = GitOut(p.repo, @[@"branch", @"-d", p.branch], 30, NULL) == 0;
     return YES;
+}
+
+NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by) {
+    if (!confirmed) return @"only a person deletes it for good, after a confirm in the app that names it";
+    if (![by isEqualToString:@"manual"]) return [NSString stringWithFormat:@"only a press in the app deletes it for good, and this came from %@", by.length ? by : @"no one"];
+    if (MMUnattended()) return @"the Mac runs unattended, so nothing is deleted for good";
+    return nil;
+}
+
+NSString *MMWorktreeHidesChanges(NSString *worktree) {
+    NSString *out = nil;
+    if (!worktree.length) return nil;
+    if (GitOut(worktree, @[@"ls-files", @"-v"], 60, &out) != 0) return @"cannot verify: git could not list its files";
+    for (NSString *l in Lines(out)) {
+        unichar tag = [l characterAtIndex:0];
+        if ((tag >= 'a' && tag <= 'z') || tag == 'S') return @"a file in it is marked assume-unchanged or skip-worktree, which hides its changes";
+    }
+    return nil;
 }

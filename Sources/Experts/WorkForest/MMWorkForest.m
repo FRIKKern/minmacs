@@ -377,6 +377,8 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
 
 @interface MMWFRemove : NSObject <MMAction>
 @property (strong) MMFinding *finding;
+/// YES only for the menu's Remove after MMAskPerson named the worktree and the person chose Delete for Good.
+@property BOOL forGoodConfirmed;
 @end
 
 @implementation MMWFRemove
@@ -388,18 +390,18 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     if (t.isMain) return @"a main checkout is never removed";
     if (![NSFileManager.defaultManager fileExistsAtPath:[t.path stringByAppendingPathComponent:@".git"]]) return @"it is already gone";
     // Never touched, whatever else holds: a CI runner's work folder, or a folder a live process names, such as the
-    // dispatcher that owns a slot worktree.
-    return MMWorktreeUntouchable(t.path);
+    // dispatcher that owns a slot worktree. Nor one with a change git status cannot see, which git would delete.
+    return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path);
 }
 
-/// Why this worktree is not deleted for good, or nil when it is, on facts read now. The setting off, a keep or a
-/// protect rule, or anything MMWorktreeProveMerged cannot prove, keeps a way back as before.
-static MMWorktreeProof *ProofNow(MMWFTree *t, MMFinding *f) {
+/// The proof for a delete for good, read now, or nil with the setting off. A caller who may not, a keep or a protect
+/// rule, or anything MMWorktreeProveMerged cannot prove, is its whyNot, and keeps a way back as before.
+static MMWorktreeProof *ProofNow(MMWFTree *t, MMFinding *f, NSString *callerWhyNot) {
     if (!MMWorktreeDeleteMergedOn()) return nil;
-    NSString *kept = nil;
-    if ([MMKeep keptUntil:f.stableKey expert:kExpert]) kept = @"you keep it";
-    else if ([MMKeep isProtected:f.stableKey expert:kExpert] || [MMKeep isProtected:t.path expert:kExpert]) kept = @"it is protected";
-    return MMWorktreeProveMerged(t.repo, t.path, t.head, kept, MMTreeDisk.shared.cacheNames);
+    NSString *no = callerWhyNot;
+    if (!no && [MMKeep keptUntil:f.stableKey expert:kExpert]) no = @"you keep it";
+    if (!no && ([MMKeep isProtected:f.stableKey expert:kExpert] || [MMKeep isProtected:t.path expert:kExpert])) no = @"it is protected";
+    return MMWorktreeProveMerged(t.repo, t.path, t.head, no, MMTreeDisk.shared.cacheNames);
 }
 
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
@@ -427,7 +429,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
     // A dry run asks no remote: it only says when the setting may delete it for good once that is proven.
     NSString *maybe = MMWorktreeDeleteMergedOn() && [t.merged isEqualToString:@"ancestor"] && t.onRemote
-        ? @" If it is still proven merged into main on the remote and holds nothing else when it runs, it is deleted permanently instead, with no recovery copy." : @"";
+        ? @" Removed from the menu with Delete for Good confirmed, and still proven merged into main on the remote with nothing else in it, it is deleted permanently instead, with no recovery copy." : @"";
     return [NSString stringWithFormat:@"would remove %@: %@. %@%@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end, maybe];
 }
 
@@ -444,7 +446,9 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     MMRemovalDecision *whole = MMRemovalDecide(MMRemovalWorktree, now, record.by), *ignored = MMRemovalDecide(MMRemovalIgnoredFiles, now, record.by);
     // Delete merged worktrees permanently, on by default: proven now that HEAD is on the remote's default branch and
     // that nothing else is in it but caches, then looked at once more. Anything short of that keeps a way back below.
-    MMWorktreeProof *proof = ProofNow(t, self.finding);
+    // Invariant 6: only a person's press in the menu, after a confirm that names it, deletes for good. Every other
+    // caller, the CLI, a link, a mode, an agent or an unattended Mac, keeps a way back.
+    MMWorktreeProof *proof = ProofNow(t, self.finding, MMWorktreeForGoodCallerWhyNot(self.forGoodConfirmed, record.by));
     NSString *notForGood = proof ? (proof.whyNot ?: MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames)) : nil;
     BOOL forGood = proof && !notForGood;
     NSString *err = nil;
@@ -504,6 +508,12 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
 id<MMAction> MMWFRemoveAction(MMFinding *f) {
     MMWFRemove *a = [MMWFRemove new];
     a.finding = f;
+    return a;
+}
+
+id<MMAction> MMWFRemoveActionConfirmedForGood(MMFinding *f) {
+    MMWFRemove *a = [MMWFRemove new];
+    a.finding = f; a.forGoodConfirmed = YES;
     return a;
 }
 
@@ -1011,8 +1021,8 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
 - (NSArray<MMPrefSpec *> *)prefSpecs {
     MMPrefSpec *p = [MMPrefSpec toggle:@"deleteMerged" title:@"Merged worktrees" switchTitle:@"Delete merged worktrees permanently"
                                     on:MMWorktreeDeleteMergedOn()];
-    p.note = @"A worktree proven merged into main on its remote, with nothing in it but caches, is deleted at once and frees its disk. "
-             @"Anything else keeps a way back.";
+    p.note = @"The menu's Remove of a worktree merged into main asks to delete it for good. Proven merged right before it goes, with "
+             @"nothing in it but node_modules or Python caches, it is deleted at once and frees its disk. Anything else keeps a way back.";
     return @[p];
 }
 
@@ -1228,14 +1238,17 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
 /// Removes on the act queue, each one checked fresh by MMRunAction, then says what stayed.
 - (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why { [self remove:fs why:why by:@"manual"]; }
 
-- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by {
+- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by { [self remove:fs why:why by:by forGood:NO]; }
+
+/// forGood: the person confirmed Delete for Good for exactly these, in MMAskPerson, which named each one.
+- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by forGood:(BOOL)forGood {
     if (_removing || !fs.count) return;
     _removing = YES;
     dispatch_async(ActQueue(), ^{
         NSMutableArray *failed = [NSMutableArray new];
         for (MMFinding *f in fs) {
             NSString *err = nil;
-            MMUndoRecord *r = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, by, why, &err);
+            MMUndoRecord *r = MMRunAction(forGood ? MMWFRemoveActionConfirmedForGood(f) : MMWFRemoveAction(f), MMWFManualPolicy(), nil, by, why, &err);
             if (!r || r.state != MMUndoDone) [failed addObject:[NSString stringWithFormat:@"%@: %@", f.title, err ?: r.error ?: @"it was not removed"]];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ self->_removing = NO; self->_view = nil; });
@@ -1290,6 +1303,18 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     } else if (!t) {
         return;
     } else if ([what isEqualToString:@"remove"]) {
+        // Delete merged worktrees permanently: only with a person here, who confirms it for this worktree by name.
+        // Remove proves it again first, and anything not proven keeps a way back.
+        if (present && MMWorktreeDeleteMergedOn() && MMWFLooksMergedForGood(t)) {
+            if (MMAskPerson([NSString stringWithFormat:@"Delete the Worktree %@ for Good?", t.name],
+                            [NSString stringWithFormat:@"%@ is merged into %@. Right before it goes MinMacs proves again that every commit of it is on "
+                             @"the remote and that nothing is in it but node_modules or Python caches. Then it is deleted with no copy, and its disk "
+                             @"comes back at once. Undo makes it again from that commit, without its caches. If anything is not proven, it is "
+                             @"removed with a way back instead.", t.path.stringByAbbreviatingWithTildeInPath,
+                             t.defaultBranch.length > 7 ? [t.defaultBranch substringFromIndex:7] : @"main"], @"Delete for Good", nil))
+                [self remove:@[f] why:@"deleted for good from the menu" by:@"manual" forGood:YES];
+            return;
+        }
         if (Confirm(present, [NSString stringWithFormat:@"Remove the Worktree %@?", t.name],
                     @"It is checked again first. The branch stays unless it is merged, ignored files such as .env are saved, "
                     @"and Recently Removed can restore it.", @"Remove")) [self remove:@[f] why:@"removed from the menu"];
