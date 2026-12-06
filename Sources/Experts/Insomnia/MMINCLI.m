@@ -5,9 +5,9 @@
 #import "UI/MMFormat.h"
 
 static NSString *const kUsage =
-    @"insomnia on|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
+    @"insomnia on [--for <time>]|off|toggle | agents on|off | server on|off | lid on|off | screen on|off | heat on|off"
      " | set battery <percent> | set unplugged|offline <minutes|never> | set quiet <minutes> | hold <pid> [reason] [--json] [--dry-run]"
-     "   turn keeping the Mac awake on or off, and set its guards";
+     "   turn keeping the Mac awake on or off, for a time such as 2h or 90m, and set its guards";
 
 /// The state the verb reads: the app's last pass, or the decision on the snapshot when no app runs.
 static MMINState *StateFor(MMArgs *a) {
@@ -55,6 +55,17 @@ static NSNumber *Number(NSString *what, NSString *word) {
     return nil;
 }
 
+/// A time for --for: 2h, 90m or 1h30m, from 1 minute to 24 hours. 0 for anything else.
+static NSInteger ForMinutes(NSString *word) {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^(?:([0-9]{1,2})h)?(?:([0-9]{1,4})m)?$" options:0 error:nil];
+    NSTextCheckingResult *m = word.length ? [re firstMatchInString:word options:0 range:NSMakeRange(0, word.length)] : nil;
+    if (!m) return 0;
+    NSRange h = [m rangeAtIndex:1], mi = [m rangeAtIndex:2];
+    NSInteger n = (h.location != NSNotFound ? [word substringWithRange:h].integerValue * 60 : 0)
+                + (mi.location != NSNotFound ? [word substringWithRange:mi].integerValue : 0);
+    return n >= 1 && n <= 24 * 60 ? n : 0;
+}
+
 /// What a bad set value is told: each guard's own range, or the guards there are for a name that is none.
 static NSString *Range(NSString *what, NSString *name) {
     NSDictionary<NSString *, NSString *> *r = @{@"battery": @"a percent from 5 to 95", @"quiet": @"1 to 240 minutes",
@@ -83,6 +94,12 @@ static int Change(MMArgs *a) {
     NSString *cmd = w.firstObject.lowercaseString;
     NSString *what = nil; id value = nil;
     MMInsomniaExpert *e = MMInsomniaExpert.shared;
+    NSDate *until = nil;
+    if ([a has:@"--for"]) {
+        NSInteger m = [cmd isEqualToString:@"on"] ? ForMinutes([a option:@"--for"]) : 0;
+        if (!m) { [a error:@"--for goes with on, and takes a time from 1m to 24h, such as 2h or 90m"]; return MMExitUsage; }
+        until = [(e.clock ? e.clock() : NSDate.date) dateByAddingTimeInterval:m * 60];
+    }
     if ([@[@"on", @"off"] containsObject:cmd ?: @""]) { what = @"manual"; value = @([cmd isEqualToString:@"on"]); }
     else if ([cmd isEqualToString:@"toggle"]) { what = @"manual"; value = @(![MMINPrefs current].manual); }
     else if ([@[@"agents", @"server", @"lid", @"screen", @"heat"] containsObject:cmd ?: @""] && w.count == 2 && [@[@"on", @"off"] containsObject:w[1]]) {
@@ -111,14 +128,15 @@ static int Change(MMArgs *a) {
     }
     if (!what) return [a usageError];
     if (a.dryRun) {
-        if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"dryRun": @YES}];
+        if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"until": until ? @(round(until.timeIntervalSince1970)) : NSNull.null, @"dryRun": @YES}];
+        else if (until) [a print:@"would turn %@ on for %@", Title(what), [a option:@"--for"]];
         else if (Title(what)) [a print:@"would turn %@ %@", Title(what), [value boolValue] ? @"on" : @"off"];
         else [a print:@"would set %@ to %@", Guard(what), GuardWord(what, [value integerValue])];
         return MMExitOK;
     }
     int need = [a needsApp];
     if (need) return need;
-    NSString *problem = [e set:what value:value by:@"cli"];
+    NSString *problem = [e set:what value:value until:until by:@"cli"];
     if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
     MMINState *st = e.state ?: StateFor(a);
     if (a.json) [a printJSON:MMINStateJSON(st)];

@@ -26,7 +26,7 @@ NSString *MMWindowLogWho(NSString *by, NSString *why) {
     if ([by isEqualToString:@"manual"]) return [why isEqualToString:@"Fix Everything"] ? @"by you, in Fix Everything" : @"by you";
     NSDictionary *w = @{@"window": @"by you in the window", @"settings": @"by you in Settings",
                         @"welcome": @"by you in the welcome", @"cli": @"from the command line", @"url": @"from a link", @"migration": @"by the move from the old apps",
-                        @"unattended": @"on its own, unattended",
+                        @"unattended": @"on its own, unattended", @"timer": @"on its own, at the end of its set time",
                         @"proactive": @"on its own, Careful", @"eager": @"on its own, Eager", @"guard": @"by its own rule", @"run": @"in a Wrap Up"};
     return w[by ?: @""];
 }
@@ -85,6 +85,7 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
     if ([key isEqualToString:MMWindowLoginKey]) return [NSString stringWithFormat:@"Open at login turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMUnattendedKey]) return [NSString stringWithFormat:@"Unattended turned %@.%@", OnOff(now) ?: @"off",
                                                       [now boolValue] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
+    if ([key isEqualToString:@"insomnia.awake"]) return [NSString stringWithFormat:@"Keep awake now turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowWelcomedKey]) return @"Start was pressed in the welcome. The welcome does not come back.";
     return nil;
 }

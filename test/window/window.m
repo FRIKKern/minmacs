@@ -481,6 +481,11 @@ static void WindowModel(void) {
     T(@"window: the watching badge says the time left short, once for the card", @"Starts in 23 h | Starts in 40 min | Starts in 2 d | (nil) | (nil)",
       [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@", MMWindowFixture(@"calm").settings.startsIn, MMWindowStartsNote(40 * 60), MMWindowStartsNote(2 * 86400 + 60),
        MMWindowStartsNote(0) ?: @"(nil)", MMWindowFixture(@"busy").settings.startsIn ?: @"(nil)"]);
+    NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1000000];
+    T(@"window: Keep awake now for a set time says how long is left, and nothing with no time", @"For 1 h 40 min more | For 2 h more | For 1 min more | (nil) | (nil)",
+      [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@", MMWindowAwakeNote(YES, [t0 dateByAddingTimeInterval:100 * 60], t0),
+       MMWindowAwakeNote(YES, [t0 dateByAddingTimeInterval:7200], t0), MMWindowAwakeNote(YES, [t0 dateByAddingTimeInterval:5], t0),
+       MMWindowAwakeNote(YES, nil, t0) ?: @"(nil)", MMWindowAwakeNote(NO, [t0 dateByAddingTimeInterval:600], t0) ?: @"(nil)"]);
     // D2: an old smart or delete in the pref brings no card back and changes no title. A leftover goes to the Trash.
     NSMutableArray *olds = [NSMutableArray new];
     for (NSString *v in @[@"smart", @"delete", @"trash"]) {
