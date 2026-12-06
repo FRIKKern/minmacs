@@ -69,7 +69,7 @@ static void Pref(void) {
     BOOL cleared = MMRemovalForgetOldChoice();
     T(@"pref: Core's start clears an old value, once, and then finds nothing to clear", @"yes nil no",
       [NSString stringWithFormat:@"%@ %@ %@", YN(cleared), Or(MMPref(MMRemovalKey)), YN(MMRemovalForgetOldChoice())]);
-    T(@"pref: the one name and the one sentence", @"trash|Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash.",
+    T(@"pref: the one name and the one sentence", @"trash|Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. The one exception is a worktree proven merged into the default branch on its remote that holds nothing else, which is deleted at once while Delete merged worktrees permanently is on. MinMacs never empties the Trash.",
       [NSString stringWithFormat:@"%@|%@", MMRemovalChoiceName(MMRemovalTrash), MMRemovalExplain()]);
 }
 

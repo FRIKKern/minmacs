@@ -61,9 +61,14 @@ NSTimeInterval MMWFRecent(void);
 /// How long Proactive waits, from WORKFOREST_PROACTIVE_HOURS only when MINMACS_HOME is set; otherwise a week.
 NSTimeInterval MMWFProactiveQuiet(void);
 /// Why a worktree stays whatever the mode, on these facts, or nil when the mode may decide.
-/// Ported from WFWorkKeeps: main checkout, missing folder, another tool's worktree, locked, git facts not known,
-/// uncommitted or untracked files, commits only here, a process inside, a recent agent session, file change or creation.
+/// Ported from WFWorkKeeps: main checkout, missing folder, a CI runner's work folder, another tool's worktree, locked,
+/// git facts not known, uncommitted or untracked files, commits only here, a process inside, a recent agent session,
+/// file change or creation.
 NSString *MMWFWorkKeeps(MMWFTree *t);
+/// YES when the tree's facts say Remove would delete it for good: merged into the default branch by ancestry, on a
+/// remote, with no change, untracked file, stash or commit on no remote. Only words for the card: Remove proves it
+/// again on the remote, MMWorktreeProveMerged, before it deletes anything.
+BOOL MMWFLooksMergedForGood(MMWFTree *t);
 /// active, merged, stale, quiet or missing, for the menu sections. verdict is the review's word for it, or nil.
 NSString *MMWFCategory(MMWFTree *t, NSString *verdict);
 
@@ -94,6 +99,9 @@ NSString *MMWFCategory(MMWFTree *t, NSString *verdict);
 @property NSTimeInterval watchingLeft;
 /// The workforest.reviewMinutes pref, read on the graph queue, so the app's watch on main reads no pref.
 @property NSInteger reviewMinutes;
+/// The pref behind Delete merged worktrees permanently, read on the graph queue. With it on, the card of a worktree
+/// that looks merged into main with nothing to lose says Remove deletes it for good. Remove proves it again first.
+@property BOOL deleteMerged;
 /// By findingID, for a merged worktree whose agent finished and whose every Wrap Up part passes MustKeep:
 /// {tail, parts}. The tail is the servers it stops and what it frees, such as "1 server, 1.2 GB".
 @property (copy) NSDictionary<NSString *, NSDictionary *> *wrapUps;

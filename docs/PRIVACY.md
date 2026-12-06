@@ -216,6 +216,10 @@ No file contents, no folder path, no commit, no diff and nothing about other wor
 
 `minmacs trees prs off`, or the Pull requests switch in Settings under This Mac, turns it off. It is the pref `workforest.pullRequests`, on by default.
 
+## The remote, before a worktree is deleted for good
+
+With Delete merged worktrees permanently on, as it is by default, MinMacs asks a worktree's remote one thing right before it deletes that worktree for good: where its default branch is now. It runs `git ls-remote --exit-code origin refs/heads/<default branch>` in the repo, and only when the repo does not hold the tip it hears of, `git fetch --quiet --no-tags --no-recurse-submodules origin <default branch>`. Both go where `origin` points, over git's own transport and the person's own credentials, as the same commands typed in a terminal would, with no prompt. The remote gets what any `ls-remote` or `fetch` sends: the ref asked for, and for a fetch the commits the repo already holds, as git negotiates. No file contents, no folder path and nothing about other worktrees is sent. Nothing is asked on a timer, for a dry run or for a worktree that keeps a way back anyway. `minmacs trees delete-merged off` turns it off, and with it every permanent delete. It is the pref `workforest.deleteMerged`.
+
 ## An app's insides
 
 This ask goes to an app on this Mac and nowhere else. When the window shows the cmux row's story, or the cmux row is opened in the list, MinMacs asks cmux what is inside it: its windows, workspaces, panes and tabs, and the processes in each. It asks through cmux's own CLI, which talks to cmux over its local socket. Nothing asks while the window is closed, while the row is closed and its story does not show, on a timer, for a snapshot, for a review or for the digest. Decision D11 holds it to that, and `./test.sh window` counts the calls.
@@ -276,6 +280,6 @@ The log, `minmacs.sqlite` in the support folder, stays on this Mac. It holds eac
 
 The quiet holds that are active now sit in `quiet/holds.json` in the support folder, so every MinMacs process obeys them: each held pid with its start time, the reason, who asked, when, and which MinMacs process keeps the Mac awake for it. An entry leaves the file when its hold ends. `minmacs device` writes nothing. It prints the Mac's name, model, power, displays, load, the agents that run and the names other processes give their sleep assertions to whoever runs it, and sends nothing anywhere.
 
-A search of `Sources` for `http://` and `https://` strings finds only localhost URLs, which LocoHost uses to open or check a local server, and the check in `MMPulls.m` that a pull request's address is a web page before the window opens it. `NSURLSession` appears only in LocoHost's port check. The code holds no telemetry. The model calls, the reviews', Investigate's and an ask's, go out through the `claude` or `codex` CLI, and the pull request asks through `gh`.
+A search of `Sources` for `http://` and `https://` strings finds only localhost URLs, which LocoHost uses to open or check a local server, and the check in `MMPulls.m` that a pull request's address is a web page before the window opens it. `NSURLSession` appears only in LocoHost's port check. The code holds no telemetry. The model calls, the reviews', Investigate's and an ask's, go out through the `claude` or `codex` CLI, and the pull request asks through `gh`. The one ask of a git remote is the one before a worktree is deleted for good, above.
 
 There is no switch yet that turns the review off for one expert. [PLAN.md](2.0/PLAN.md) section 10 asks for one.

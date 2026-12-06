@@ -301,8 +301,16 @@ static int Remove(MMArgs *a, NSString *arg) {
     MMUndoRecord *rec = MMRunAction(action, MMWFManualPolicy(), nil, @"cli", @"removed from the command line", &err);
     if (!rec || rec.state != MMUndoDone) { [a error:@"not removed: %@", err ?: rec.error ?: @"it failed"]; return MMExitFailed; }
     BOOL deleted = [rec.payload[@"branchDeleted"] boolValue];
+    NSDictionary *removal = MMRecordDict(rec.payload, @"removal");
+    BOOL forGood = [MMRecordString(removal, @"choice") isEqualToString:@"permanent"] && rec.deletedNow;
     if (a.json) [a printJSON:@{@"id": rec.rid, @"path": path, @"branchDeleted": @(deleted), @"saved": rec.payload[@"recovery"][@"saved"] ?: @[],
-                               @"canRestore": @(rec.canRestore), @"deleted": @(rec.deletedNow)}];
+                               @"canRestore": @(rec.canRestore), @"deleted": @(rec.deletedNow), @"forGood": @(forGood),
+                               @"why": MMRecordString(removal, @"why") ?: @"", @"recreate": MMRecordString(removal, @"recreate") ?: NSNull.null}];
+    else if (forGood)
+        // Proven merged right before it went: the code is on the remote's default branch, and the caches went with it.
+        [a print:@"deleted %@ for good, id %@, %@: %@. minmacs trees restore %@ recreates it from that commit, or: %@",
+                 path.stringByAbbreviatingWithTildeInPath, rec.rid, deleted ? @"merged branch deleted" : @"branch kept",
+                 MMRecordString(removal, @"why") ?: @"", rec.rid, MMRecordString(removal, @"recreate") ?: @""];
     else {
         // There is no Delete choice: say where the worktree went and how it comes back, or the record's own error.
         NSString *dir = rec.payload[@"recovery"][@"dir"];
@@ -495,11 +503,13 @@ static int CleanUp(MMArgs *a) {
         BOOL done = rec && rec.state == MMUndoDone;
         NSString *kept = done ? @"" : err ?: rec.error ?: @"it failed";
         // As trees auto and remove do, each removal names its record, so the way back is one command.
+        BOOL forGood = done && rec.deletedNow && [MMRecordString(MMRecordDict(rec.payload, @"removal"), @"choice") isEqualToString:@"permanent"];
         if (a.json) [results addObject:@{@"path": f.path ?: @"", @"title": f.title ?: @"", @"removed": @(done), @"why": done ? why : kept,
-                                         @"id": rec.rid ?: NSNull.null}];
-        else [a print:@"%@ %@%@", done ? @"removed" : @"kept", f.title,
+                                         @"id": rec.rid ?: NSNull.null, @"forGood": @(forGood)}];
+        else [a print:@"%@ %@%@%@", done ? @"removed" : @"kept", f.title,
                  !done ? [@": " stringByAppendingString:kept]
-                       : rec.rid.length ? [NSString stringWithFormat:@", restore with: minmacs trees restore %@", rec.rid] : @""];
+                       : rec.rid.length ? [NSString stringWithFormat:@", restore with: minmacs trees restore %@", rec.rid] : @"",
+                 forGood ? @". It was deleted for good: merged into main" : @""];
         if (!done) status = MMExitFailed;
     }
     // A caller that asked for JSON gets one object: each worktree, whether it went, and why.
@@ -519,6 +529,20 @@ static int Prs(MMArgs *a) {
     if (w && a.dryRun) { [a print:@"Pull requests would turn %@. Dry run. Nothing was changed.", w]; return 0; }
     [a print:@"%@", on ? @"on: pointing at a worktree in the window asks GitHub about its pull request through your own gh login, which sends the repo and the branch name"
                        : @"off: MinMacs asks GitHub nothing about pull requests"];
+    return 0;
+}
+
+/// delete-merged on|off: Delete merged worktrees permanently, the pref workforest.deleteMerged, on by default. A pref,
+/// as prs is, so it needs no app. Every removal reads it again right before it runs.
+static int DeleteMerged(MMArgs *a) {
+    NSString *w = [a word:1].lowercaseString;
+    if (w && ![w isEqualToString:@"on"] && ![w isEqualToString:@"off"]) return [a usageError];
+    if (w && !a.dryRun) MMSetSetting(MMWorktreeDeleteMergedKey, @([w isEqualToString:@"on"]), @"cli");
+    BOOL on = w && a.dryRun ? [w isEqualToString:@"on"] : MMWorktreeDeleteMergedOn();
+    if (a.json) { [a printJSON:@{@"deleteMerged": @(on), @"dryRun": @(a.dryRun)}]; return 0; }
+    if (w && a.dryRun) { [a print:@"Delete merged worktrees permanently would turn %@. Dry run. Nothing was changed.", w]; return 0; }
+    [a print:@"%@", on ? @"on: a worktree proven merged into main on its remote right before it goes, with nothing in it but caches, is deleted at once with no recovery copy; anything else keeps a way back"
+                       : @"off: every removed worktree keeps a way back, its ignored files in a recovery folder"];
     return 0;
 }
 
@@ -545,6 +569,7 @@ static int Trees(MMArgs *a) {
     if ([cmd isEqualToString:@"prune"]) return Prune(a, arg);
     if ([cmd isEqualToString:@"rules"]) return RulesCommand(a);
     if ([cmd isEqualToString:@"prs"]) return Prs(a);
+    if ([cmd isEqualToString:@"delete-merged"]) return DeleteMerged(a);
     if ([cmd isEqualToString:@"fetch"]) {
         [a error:@"MinMacs never fetches. Run git fetch --all --prune in the repo, and the next walk reads the new state."];
         return MMExitFailed;
@@ -555,7 +580,7 @@ static int Trees(MMArgs *a) {
 }
 
 static NSString *const kUsage =
-    @"trees [list|explain <path>|review|plan|auto|clean-up|remove <path>|restore <id|path>|removed|keep <path>|protect <path>|prune <path>|rules|prs on|off] "
+    @"trees [list|explain <path>|review|plan|auto|clean-up|remove <path>|restore <id|path>|removed|keep <path>|protect <path>|prune <path>|rules|prs on|off|delete-merged on|off] "
     @"[--all] [--mode <mode>] [--model <model>] [--path <path>] [--days <n>] [--off] [--fresh] [--review] [--merged] [--yes] [--dry-run] [--json]"
     @"   every git worktree, whether it is merged, and what removing it frees";
 

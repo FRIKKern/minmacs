@@ -113,8 +113,8 @@ static NSDictionary *RecordJSON(MMUndoRecord *r) {
     return @{@"rid": r.rid ?: @"", @"expert": Or(r.expert), @"kind": Or(r.kind), @"subject": Or(r.subject), @"why": Or(r.why),
              @"by": Or(r.by), @"state": UndoStateWord(r.state), @"at": Or(r.at), @"canRestore": @(r.canRestore),
              @"freedBytes": @(r.freedBytes), @"error": Or(r.error),
-             // Where its thing went, Core/Act/MMRemoval.h, with the choice it ran under: "trash" now, and "smart" or
-             // "delete" in a record an older MinMacs wrote. null for a stop, a quit or a record older than that.
+             // Where its thing went, Core/Act/MMRemoval.h, with the choice it ran under: "trash" now, "permanent" for a
+             // worktree deleted for good once proven merged, and "smart" or "delete" in a record an older MinMacs wrote. null for a stop, a quit or a record older than that.
              @"deleted": @(r.deletedNow), @"removal": Or([r.payload[@"removal"] isKindOfClass:NSDictionary.class] ? r.payload[@"removal"] : nil)};
 }
 

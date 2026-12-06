@@ -2,6 +2,7 @@
 // The wall and the only place Act deletes a file are in MMRemovalApply.m.
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "Core/Store/MMStore.h"
 #include <sys/stat.h>
 
@@ -12,7 +13,7 @@ MMRemovalChoice MMRemovalChoiceNow(void) { return MMRemovalTrash; }
 NSString *MMRemovalChoiceName(MMRemovalChoice c) { return @"trash"; }
 
 NSString *MMRemovalExplain(void) {
-    return @"Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash.";
+    return @"Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. The one exception is a worktree proven merged into the default branch on its remote that holds nothing else, which is deleted at once while Delete merged worktrees permanently is on. MinMacs never empties the Trash.";
 }
 
 BOOL MMRemovalForgetOldChoice(void) {
@@ -114,6 +115,16 @@ void MMRemovalNote(MMUndoRecord *record, MMRemovalDecision *d, NSString *key) {
     if (key.length) r[key] = d.json; else [r addEntriesFromDictionary:d.json];
     if (!r[@"choice"]) r[@"choice"] = MMRemovalChoiceName(d.choice);
     [MMUndo.shared note:record payload:@{@"removal": r}];
+}
+
+void MMRemovalNotePermanent(MMUndoRecord *record, MMWorktreeProof *proof) {
+    if (!record || !proof || proof.whyNot) return;
+    NSDictionary *ignored = @{@"choice": @"permanent", @"wants": @YES, @"deleted": @NO,
+                              @"why": @"git ignores only caches in it, which their tools rebuild"};
+    [MMUndo.shared note:record payload:@{@"removal": @{@"choice": @"permanent", @"wants": @YES, @"deleted": @NO, @"why": proof.words,
+                                                       @"head": proof.head ?: @"", @"defaultBranch": proof.defaultBranch ?: @"",
+                                                       @"remoteTip": proof.remoteTip ?: @"", @"fetched": @(proof.fetched),
+                                                       @"recreate": proof.recreate, @"ignored": ignored}}];
 }
 
 void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths) {

@@ -81,7 +81,9 @@ check "removal: each path lists what the fresh finding named before anything goe
 check "removal: a Wrap Up deletes what its parts staged only after the last part, and puts it back when one fails" "1 1" \
   "$(grep -c 'freed += MMRemovalFinishStaged(ran);' Sources/Core/Act/MMWrapUp.m) $(grep -c 'MMRemovalPutBack(ran);' Sources/Core/Act/MMWrapUp.m)"
 check "removal: git worktree remove never gets --force" 0 "$(grep -rnE '"--force"|@"-f"' Sources/Core/Act Sources/Experts/WorkForest | grep -c .)"
-check "removal: no string in the code says for good" 0 "$(grep -rnE '@"[^"]*for good' Sources --include='*.m' --include='*.h' | grep -c .)"
+# The one thing MinMacs deletes for good is a worktree proven merged, and only its own words say so.
+check "removal: no string in the code says for good, but those of a merged worktree deleted for good" 0 \
+  "$(grep -rnE '@"[^"]*for good' Sources --include='*.m' --include='*.h' | grep -vE '^Sources/(Shell/MMWindowLog|Experts/WorkForest/MMWFTree|Experts/WorkForest/MMWFCLI)\.m:[0-9]+:.*@"[^"]*[Dd]eleted [^"]*for good' | grep -c .)"
 
 if [ "$rm_r" = 0 ]; then
   echo "-- the pref, the decision, the delete and the records"
@@ -128,7 +130,7 @@ if [ "$rm_r" = 0 ]; then
   echo "-- the CLI"
   rm_home="$rm_dir/cli"; mkdir -p "$rm_home"
   rm_cli() { MINMACS_HOME="$rm_home" "$BIN" "$@" 2>&1; }
-  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash."
+  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. The one exception is a worktree proven merged into the default branch on its remote that holds nothing else, which is deleted at once while Delete merged worktrees permanently is on. MinMacs never empties the Trash."
   check "removal: the verb only reads, and says everything keeps a way back" "$rm_explain" "$(rm_cli removal)"
   check "removal: --json says trash and the same sentence" "trash True" "$(rm_cli removal --json | json "j['removal'] + ' ' + str(j['explain'] == '$rm_explain')")"
   rm_x=""

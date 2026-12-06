@@ -1,5 +1,6 @@
 // WorkForest's model, words, keeps, menu and cards. See MMWFTree.h. Pure: no git, no disk, no processes.
 #import "Experts/WorkForest/MMWFTree.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
 #import "UI/MMInvestigateUI.h"
 
@@ -130,6 +131,7 @@ NSTimeInterval MMWFProactiveQuiet(void) { return EnvHours("WORKFOREST_PROACTIVE_
 NSString *MMWFWorkKeeps(MMWFTree *t) {
     if (t.isMain) return @"the main checkout";
     if (t.missing) return @"its folder is missing; prune tidies git's record of it";
+    if (MMWorktreeInRunnerFolder(t.path)) return @"a CI runner's work folder, which MinMacs never touches";
     if ([t.maker isEqualToString:@"cursor"]) return @"Cursor made it, and MinMacs only shows Cursor's worktrees";
     if ([t.maker isEqualToString:@"conductor"]) return @"Conductor made it, and MinMacs only shows Conductor's worktrees";
     if (t.isProtected) return [NSString stringWithFormat:@"%@ is a long-lived branch", t.branch];
@@ -153,6 +155,12 @@ NSString *MMWFWorkKeeps(MMWFTree *t) {
     if (t.touched && -t.touched.timeIntervalSinceNow < MMWFRecent()) return [NSString stringWithFormat:@"files changed %@ ago", MMDuration(-t.touched.timeIntervalSinceNow)];
     if (t.created && -t.created.timeIntervalSinceNow < MMWFRecent()) return [NSString stringWithFormat:@"made %@ ago", MMDuration(-t.created.timeIntervalSinceNow)];
     return nil;
+}
+
+BOOL MMWFLooksMergedForGood(MMWFTree *t) {
+    if (t.isMain || t.missing || !t.gitKnown || ![t.merged isEqualToString:@"ancestor"] || !t.onRemote) return NO;
+    if (![t.defaultBranch hasPrefix:@"origin/"] || MMWorktreeInRunnerFolder(t.path)) return NO;
+    return t.dirty == 0 && t.untracked == 0 && t.stashes == 0 && t.unpushed == 0;
 }
 
 NSString *MMWFCategory(MMWFTree *t, NSString *verdict) {
@@ -415,8 +423,12 @@ MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
     [facts addObject:[MMCardFact label:@"Last work" value:last]];
     [facts addObject:[MMCardFact label:@"Disk" value:DiskWords(t)]];
     [facts addObject:[MMCardFact label:@"Git" value:MMWFStateWords(t)]];
+    // Delete merged worktrees permanently: what Remove will do to one that is merged into main with nothing to lose.
+    if (v.deleteMerged && MMWFLooksMergedForGood(t))
+        [facts addObject:[MMCardFact label:@"Remove" value:[NSString stringWithFormat:@"deleted for good: merged into %@", [t.defaultBranch substringFromIndex:7]]]];
     // Each server inside links to its LocoHost card. Five facts fit, so up to three servers show, and Last work,
-    // then Disk, give way to them: a running server already says the worktree is in use, and the row shows its size.
+    // then Disk, then what Remove does, give way to them: a running server already says the worktree is in use, and
+    // the row shows its size.
     NSArray *links = v.links[t.findingID];
     NSMutableArray *servers = [NSMutableArray new];
     for (NSDictionary *l in links) {
@@ -431,7 +443,7 @@ MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
         [facts addObject:[MMCardFact label:@"Running" value:[[NSOrderedSet orderedSetWithArray:t.processes].array componentsJoinedByString:@", "]]];
     NSMutableArray *shown = [NSMutableArray new];
     for (MMCardFact *f in facts) if (f.value.length) [shown addObject:f];
-    for (NSString *gives in @[@"Last work", @"Disk"]) {
+    for (NSString *gives in @[@"Last work", @"Disk", @"Remove"]) {
         if (shown.count + servers.count <= 5) break;
         for (MMCardFact *f in shown) if ([f.label isEqualToString:gives]) { [shown removeObject:f]; break; }
     }

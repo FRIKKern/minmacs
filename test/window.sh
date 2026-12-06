@@ -147,8 +147,9 @@ check "window: one MMPerformance per snapshot, built in the controller only whil
   "$(cat Sources/Shell/MMWindowController.m Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowRules.m Sources/Shell/MMFixRunner.m | grep -c 'MMPerformance from:') $(grep -c 'if (!self.open || !s || s.generation <= atomic_load(&_wanted)) return;' Sources/Shell/MMWindowController.m)"
 check "window: no string in these files names an old app" 0 \
   "$(grep -cE '@"[^"]*(LocoHost|WorkForest|Noo-Noo|NooNoo|Insomnia)[^"]*"' $wn_new | awk -F: '{s+=$2} END {print s+0}')"
-check "window: no string claims a result or says for good" 0 \
-  "$(grep -ciE '@"[^"]*(is clean|all good|for good|everything is fine|nothing needs you)[^"]*"' $wn_new | awk -F: '{s+=$2} END {print s+0}')"
+# For good is said only of a worktree deleted once proven merged, MMWindowLog.m.
+check "window: no string claims a result or says for good, but that of a merged worktree deleted for good" 0 \
+  "$(grep -iE '@"[^"]*(is clean|all good|for good|everything is fine|nothing needs you)[^"]*"' $wn_new | grep -vc '@"Deleted the worktree %@ for good: merged into %@"')"
 check "window: only MMShell.m names the panel, and the feed names no view" 0 \
   "$(grep -cE 'MMWindowView|MMWindowPanel|MMWindowFixture' $(ls Sources/Shell/*.m Sources/Shell/*.h Sources/CLI/*.m | grep -v 'Shell/MMShell.m') | awk -F: '{s+=$2} END {print s+0}')"
 # The sixth MMWindowMode() is the unattended skip of the welcome, D3, which only the menu window has.

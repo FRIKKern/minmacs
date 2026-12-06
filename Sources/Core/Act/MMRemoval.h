@@ -1,5 +1,7 @@
-// Where a removed thing goes, issue #62 and the owner's decision D2: MinMacs never deletes anything at once.
-// Everything it removes keeps a way back, and there is no choice to make.
+// Where a removed thing goes, issue #62 and the owner's decision D2: MinMacs never deletes anything at once, but for
+// one thing. Everything else it removes keeps a way back, and there is no choice to make. The one thing is a worktree
+// that is merged anyway, MMRemovalNotePermanent below: proven right before it goes, MMWorktreeProveMerged, it is
+// deleted with no recovery copy while the pref workforest.deleteMerged is on, as it is by default.
 //
 //   a merged worktree          git worktree remove, with no --force. git gives its tracked files back, a git bundle
 //                              keeps any commit on no remote, and its ignored files go to the recovery folder.
@@ -15,7 +17,7 @@
 // --force, and MinMacs never empties the Trash and never deletes from it.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMClutter.h"
-@class MMUndoRecord, MMRemovalPlaces;
+@class MMUndoRecord, MMRemovalPlaces, MMWorktreeProof;
 
 /// The one way a removed thing goes: it keeps a way back, as the old Trash choice did. A record keeps it as "trash".
 typedef NS_ENUM(NSInteger, MMRemovalChoice) { MMRemovalTrash = 1 };
@@ -89,6 +91,14 @@ MMRemovalDecision *MMRemovalTestDeleteDecision(MMRemovalThing thing);
 /// that failed never says deleted. key names a second decision of the same record, such as @"ignored" for a
 /// worktree's ignored files, kept inside "removal".
 void MMRemovalNote(MMUndoRecord *record, MMRemovalDecision *decision, NSString *key);
+/// The one removal that keeps no recovery copy, the owner's "delete it if it is merged anyway": a worktree that
+/// MMWorktreeProveMerged proved, right before it goes, is merged into the default branch on its remote and holds
+/// nothing else, with the pref MMWorktreeDeleteMergedKey on. Writes the record's "removal" before git deletes it:
+/// {choice "permanent", wants YES, deleted NO, why: "deleted permanently; the code is on main at <sha>", head,
+/// defaultBranch, remoteTip, recreate: the git worktree add that makes it again, ignored: {choice "permanent", wants
+/// YES, deleted NO, why}}. MMRemovalDone says deleted once git took it. Its "worktree" payload still lets Undo
+/// recreate the folder from that commit; the caches git ignored, which their tools rebuild, do not come back.
+void MMRemovalNotePermanent(MMUndoRecord *record, MMWorktreeProof *proof);
 /// Lists the paths the fresh finding names, as payload "asked", before the first one goes. MMRemovalApply refuses
 /// any path that is not on the list.
 void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths);

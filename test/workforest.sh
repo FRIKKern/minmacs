@@ -380,6 +380,8 @@ kill "$wf_busy" 2>/dev/null
 . ./test/workforest/fresh.sh
 # trees list by project, DESIGN.md rule 15, on repos of its own.
 . ./test/workforest/projects.sh
+# Delete merged worktrees permanently, on a repo of its own: only what is proven merged right before it goes.
+. ./test/workforest/forgood.sh
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086

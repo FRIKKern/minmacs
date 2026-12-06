@@ -57,7 +57,7 @@ Every action runs through one function in Act, `MMRunAction`. In order, it:
 
 A stop sends SIGTERM first. SIGKILL comes only on a second request, and the pid and start time are checked before each. MinMacs never empties the Trash and never deletes from it.
 
-**Where removed things go.** MinMacs never deletes anything at once. Everything it removes keeps a way back, and there is no choice to make. Every removal asks one function, `MMRemovalDecide`, on facts read at that moment, and its answer always keeps a way back, whether you pressed or a mode acted on its own:
+**Where removed things go.** MinMacs never deletes anything at once, with one exception below. Everything else it removes keeps a way back, and there is no choice to make. Every removal asks one function, `MMRemovalDecide`, on facts read at that moment, and its answer always keeps a way back, whether you pressed or a mode acted on its own:
 
 | Removed thing | Where it goes | The way back |
 |---|---|---|
@@ -66,6 +66,8 @@ A stop sends SIGTERM first. SIGKILL comes only on a second request, and the pid 
 | Untracked config files in Wrap Up, such as `.env.local` | the Trash | Restore moves them back |
 | Caches, build output and every leftover | the Trash | Restore moves them back |
 | What a tool's own cleanup removes | an APFS recovery copy, first | Restore copies back what the tool removed. The copy goes to the Trash after 7 days |
+
+**A worktree that is merged anyway** is the one exception, the setting Delete merged worktrees permanently, `workforest.deleteMerged`, on by default. Right before it goes, MinMacs asks the remote `origin` with `git ls-remote` where its default branch is now, fetches that tip when the repo does not have it, and proves that the worktree's HEAD is an ancestor of it. It also needs `git status` to list nothing, every file git ignores to lie in a cache folder its tool rebuilds, such as `node_modules`, no stash on its branch or its HEAD, no submodule, no keep or protect rule, no CI runner work folder and no live process that names the folder. Then `git worktree remove` deletes it with no recovery copy and no bundle, and the disk comes back at once. It looks once more right before git runs. Its record says "deleted permanently; the code is on main at <sha>" and holds the `git worktree add` that makes it again, which Undo runs. A squash merge or a patch-id match is not proof, so such a worktree, and any other that misses one condition, keeps a way back as above. `minmacs trees delete-merged off` turns it off.
 
 MinMacs never empties the Trash and never deletes from it, so the disk comes back when you empty it. The old setting `core.removal`, which once held Smart, Trash or Delete, is cleared at the first start and read by nothing. `minmacs removal` says the rule and sets nothing. A record an older MinMacs wrote under Smart or Delete still says what it did then, and `minmacs restore` answers for it as before.
 

@@ -82,6 +82,7 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
     }
     if ([key isEqualToString:MMAskClaudeKey]) return [NSString stringWithFormat:@"Ask uses Claude turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMPullsPrefKey]) return [NSString stringWithFormat:@"Pull requests turned %@.", OnOff(now) ?: @"off"];
+    if ([key isEqualToString:MMWorktreeDeleteMergedKey]) return [NSString stringWithFormat:@"Delete merged worktrees permanently turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowLoginKey]) return [NSString stringWithFormat:@"Open at login turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMUnattendedKey]) return [NSString stringWithFormat:@"Unattended turned %@.%@", OnOff(now) ?: @"off",
                                                       [now boolValue] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
@@ -140,6 +141,14 @@ static void ActionWords(MMUndoRecord *r, NSInteger parts, NSString **done, NSStr
     else if ([k isEqualToString:@"quiet"]) { *done = [s stringByAppendingString:@" began"]; *todo = [@"keep quiet: " stringByAppendingString:s]; *undo = @""; *back = @"The quiet hold ended"; }
     else if ([k isEqualToString:@"hold"]) { *done = [@"Kept the Mac awake for " stringByAppendingString:s]; *todo = [@"keep the Mac awake for " stringByAppendingString:s]; *undo = @""; *back = @"The hold ended"; }
     else { *done = [@"Acted on " stringByAppendingString:s]; *todo = [@"act on " stringByAppendingString:s]; *undo = @"It can be undone."; *back = [@"Took back what was done to " stringByAppendingString:s]; }
+    // A worktree proven merged into the remote's default branch right before it went, and deleted for good. Undo makes
+    // it again from that commit.
+    NSDictionary *removal = MMRecordDict(r.payload, @"removal");
+    if ([k isEqualToString:@"remove"] && r.deletedNow && [MMRecordString(removal, @"choice") isEqualToString:@"permanent"]) {
+        NSString *into = MMRecordString(removal, @"defaultBranch");
+        *done = [NSString stringWithFormat:@"Deleted the worktree %@ for good: merged into %@", s, into.length ? into : @"main"];
+        *undo = @"Undo makes it again from that commit.";
+    }
     // A record an older MinMacs wrote under its Delete choice: the thing was deleted, not moved, so the words say so.
     if (r.deletedNow && !r.canRestore && ([k isEqualToString:@"trash"] || [k isEqualToString:@"remove"] || [k isEqualToString:@"clean"]))
         *done = [@"Deleted " stringByAppendingString:s];

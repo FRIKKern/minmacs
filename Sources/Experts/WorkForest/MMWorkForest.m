@@ -387,7 +387,19 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     MMWFTree *t = MMWFTreeOf(self.finding);
     if (t.isMain) return @"a main checkout is never removed";
     if (![NSFileManager.defaultManager fileExistsAtPath:[t.path stringByAppendingPathComponent:@".git"]]) return @"it is already gone";
-    return nil;
+    // Never touched, whatever else holds: a CI runner's work folder, or a folder a live process names, such as the
+    // dispatcher that owns a slot worktree.
+    return MMWorktreeUntouchable(t.path);
+}
+
+/// Why this worktree is not deleted for good, or nil when it is, on facts read now. The setting off, a keep or a
+/// protect rule, or anything MMWorktreeProveMerged cannot prove, keeps a way back as before.
+static MMWorktreeProof *ProofNow(MMWFTree *t, MMFinding *f) {
+    if (!MMWorktreeDeleteMergedOn()) return nil;
+    NSString *kept = nil;
+    if ([MMKeep keptUntil:f.stableKey expert:kExpert]) kept = @"you keep it";
+    else if ([MMKeep isProtected:f.stableKey expert:kExpert] || [MMKeep isProtected:t.path expert:kExpert]) kept = @"it is protected";
+    return MMWorktreeProveMerged(t.repo, t.path, t.head, kept, MMTreeDisk.shared.cacheNames);
 }
 
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
@@ -413,7 +425,10 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
                                                          : t.branch.length ? [NSString stringWithFormat:@"keep the branch %@", t.branch]
                                                                            : @"its HEAD is detached, so no branch is touched"];
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
-    return [NSString stringWithFormat:@"would remove %@: %@. %@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end];
+    // A dry run asks no remote: it only says when the setting may delete it for good once that is proven.
+    NSString *maybe = MMWorktreeDeleteMergedOn() && [t.merged isEqualToString:@"ancestor"] && t.onRemote
+        ? @" If it is still proven merged into main on the remote and holds nothing else when it runs, it is deleted permanently instead, with no recovery copy." : @"";
+    return [NSString stringWithFormat:@"would remove %@: %@. %@%@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end, maybe];
 }
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
@@ -427,29 +442,52 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     // files are always saved first, to the recovery folder.
     MMRemovalFacts *now = RemovalFactsNow(t.path);
     MMRemovalDecision *whole = MMRemovalDecide(MMRemovalWorktree, now, record.by), *ignored = MMRemovalDecide(MMRemovalIgnoredFiles, now, record.by);
-    MMRemovalNote(record, whole, nil);
-    MMRemovalNote(record, ignored, @"ignored");
-    // Decision 7 and PLAN.md Act: a git bundle whenever commits exist on no remote.
-    // No bundle, no removal. -bundle: counts the commits itself, right now, so it is asked whatever the listing said.
-    NSString *bundleError = nil;
-    NSString *bundle = [u bundle:t.path record:record error:&bundleError];
-    if (!bundle && ![bundleError hasPrefix:@"every commit is on a remote"]) {
-        if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
-        return NO;
-    }
-    if (!bundle) [u note:record payload:@{@"worktree": where}];
-    NSArray *files = MMWorktreeIgnoredFiles(t.path, MMTreeDisk.shared.cacheNames);
-    if (!files) {
-        if (error) *error = @"git could not list its ignored files, so it stays";
-        return NO;
-    }
+    // Delete merged worktrees permanently, on by default: proven now that HEAD is on the remote's default branch and
+    // that nothing else is in it but caches, then looked at once more. Anything short of that keeps a way back below.
+    MMWorktreeProof *proof = ProofNow(t, self.finding);
+    NSString *notForGood = proof ? (proof.whyNot ?: MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames)) : nil;
+    BOOL forGood = proof && !notForGood;
     NSString *err = nil;
-    if (files.count && ![u recover:files from:t.path record:record error:&err]) {
-        if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
-        return NO;
+    if (forGood) {
+        MMRemovalNotePermanent(record, proof);
+        // Undo still recreates the folder from that commit, which the remote's default branch holds.
+        [u note:record payload:@{@"worktree": @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head, @"branch": t.branch ?: @""}}];
+        // The record is written. The last look, right before git deletes it: a commit or a change since is not deleted.
+        NSString *moved = MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames);
+        if (moved) {
+            if (error) *error = [@"it changed right before the delete, so it stays: " stringByAppendingString:moved];
+            return NO;
+        }
+    } else {
+        MMRemovalNote(record, whole, nil);
+        MMRemovalNote(record, ignored, @"ignored");
+        if (proof) {
+            // Why it was not deleted for good, beside where it went.
+            NSMutableDictionary *r = [MMRecordDict(record.payload, @"removal") mutableCopy] ?: [NSMutableDictionary new];
+            r[@"notForGood"] = notForGood;
+            [u note:record payload:@{@"removal": r}];
+        }
+        // Decision 7 and PLAN.md Act: a git bundle whenever commits exist on no remote.
+        // No bundle, no removal. -bundle: counts the commits itself, right now, so it is asked whatever the listing said.
+        NSString *bundleError = nil;
+        NSString *bundle = [u bundle:t.path record:record error:&bundleError];
+        if (!bundle && ![bundleError hasPrefix:@"every commit is on a remote"]) {
+            if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
+            return NO;
+        }
+        if (!bundle) [u note:record payload:@{@"worktree": where}];
+        NSArray *files = MMWorktreeIgnoredFiles(t.path, MMTreeDisk.shared.cacheNames);
+        if (!files) {
+            if (error) *error = @"git could not list its ignored files, so it stays";
+            return NO;
+        }
+        if (files.count && ![u recover:files from:t.path record:record error:&err]) {
+            if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
+            return NO;
+        }
     }
     BOOL deleted = NO;
-    if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0, &deleted, &err)) {
+    if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0 || forGood, &deleted, &err)) {
         if (error) *error = err;
         return NO;
     }
@@ -823,6 +861,8 @@ NSArray<NSDictionary *> *MMWFRemoved(NSUInteger limit) {
         // Removed by an older MinMacs under the Delete choice: the record stays, and nothing brings the worktree back, MMRemoval.h.
         j[@"canRestore"] = r.state == MMUndoRestored || r.canRestore ? @YES : @NO;
         j[@"deleted"] = r.deletedNow ? @YES : @NO;
+        // Deleted for good once proven merged: Undo recreates the folder from the commit on the remote's default branch.
+        j[@"forGood"] = [MMRecordString(MMRecordDict(p, @"removal"), @"choice") isEqualToString:@"permanent"] && r.deletedNow ? @YES : @NO;
         // A worktree that went in a Wrap Up comes back with the rest of it: Restore takes back the whole record.
         if (r.parentRid.length) { j[@"rid"] = r.parentRid; j[@"wrapUp"] = @YES; }
         [out addObject:j];
@@ -964,6 +1004,22 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
 
 - (id<MMExpertPolicy>)policy { return MMWFModePolicy(); }
 
+/// Its pane in Settings: Delete merged worktrees permanently, MMWorktreeDeleteMergedKey, on by default. The pref is
+/// read again before every removal, so a change applies to the next one.
+- (NSArray<MMPrefSpec *> *)prefSpecs {
+    MMPrefSpec *p = [MMPrefSpec toggle:@"deleteMerged" title:@"Merged worktrees" switchTitle:@"Delete merged worktrees permanently"
+                                    on:MMWorktreeDeleteMergedOn()];
+    p.note = @"A worktree proven merged into main on its remote, with nothing in it but caches, is deleted at once and frees its disk. "
+             @"Anything else keeps a way back.";
+    return @[p];
+}
+
+- (void)setPref:(NSString *)key value:(NSNumber *)value {
+    if (![key isEqualToString:@"deleteMerged"] || ![value isKindOfClass:NSNumber.class]) return;
+    BOOL on = value.boolValue;
+    dispatch_async(ActQueue(), ^{ MMSetSetting(MMWorktreeDeleteMergedKey, @(on), @"settings"); });
+}
+
 - (id<MMAction>)actionFor:(MMFinding *)f step:(MMStopStep)step { return f.proposal ? MMWFRemoveAction(f) : nil; }
 
 /// Remove from a row's menu in the window: the menu's own removal under the manual policy, which saves ignored files,
@@ -1100,6 +1156,7 @@ static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
     // Running it checks every part on fresh facts first, and each part again right before it runs.
     v.wrapUps = WrapUpsIn(s, findings);
     v.reviewMinutes = MMPrefInt(@"workforest.reviewMinutes", 120);
+    v.deleteMerged = MMWorktreeDeleteMergedOn();
     v.removed = MMWFRemoved(6);
     v.watchingLeft = MMWatchingLeft(kExpert);
     __weak MMWorkForestExpert *weak = self;
