@@ -2,8 +2,10 @@
 // -DMM_TESTS, it stands in for the app: a verb runs as one handed over core.sock, so `quiet hold` runs here, and this
 // process keeps the hold's assertions. It reads and acts only on fixtures the test made inside $MINMACS_HOME.
 //   tool cli <words...>                  one verb through MMCLIReply, off main, as the app runs it
-//   tool hold <pid> <reason> [seconds]   `quiet hold <pid> --reason <reason>`, then waits until this process keeps no
-//                                        hold, at most seconds (60), and prints "held <rid>" and then "ended"
+//   tool hold <pid> <reason> [seconds] [minutes]
+//                                        `quiet hold <pid> --reason <reason>`, with `--for <minutes>` when given, then
+//                                        waits until this process keeps no hold, at most seconds (60), and prints
+//                                        "held <rid>" and then "ended"
 //   tool auto <expert> <port|path> [--by <who>] [--dry]
 //                                        a mode's run on one fixture finding of locohost or noonoo: an Eager review that
 //                                        says go, the mode set to eager, then MMPlan and, unless --dry, MMRunAction as
@@ -58,8 +60,10 @@ static int Cli(NSArray<NSString *> *words) {
     return [r[@"status"] intValue];
 }
 
-static int Hold(NSString *pid, NSString *reason, NSTimeInterval most) {
-    NSDictionary *r = MMCLIReply(@{@"cli": @[@"quiet", @"hold", pid, @"--reason", reason, @"--json"], @"program": @"minmacs"});
+static int Hold(NSString *pid, NSString *reason, NSTimeInterval most, NSString *minutes) {
+    NSMutableArray *words = [@[@"quiet", @"hold", pid, @"--reason", reason, @"--json"] mutableCopy];
+    if (minutes) [words addObjectsFromArray:@[@"--for", minutes]];
+    NSDictionary *r = MMCLIReply(@{@"cli": words, @"program": @"minmacs"});
     if ([r[@"status"] intValue] != 0) { fputs([r[@"err"] UTF8String] ?: "", stderr); return [r[@"status"] intValue]; }
     NSDictionary *j = [NSJSONSerialization JSONObjectWithData:[r[@"out"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     printf("held %s\n", [j[@"rid"] description].UTF8String);
@@ -149,7 +153,7 @@ int main(int argc, const char *argv[]) {
             @autoreleasepool {
                 NSString *cmd = args[0];
                 if ([cmd isEqualToString:@"cli"] && args.count > 1) status = Cli([args subarrayWithRange:NSMakeRange(1, args.count - 1)]);
-                else if ([cmd isEqualToString:@"hold"] && args.count >= 3) status = Hold(args[1], args[2], args.count > 3 ? args[3].doubleValue : 60);
+                else if ([cmd isEqualToString:@"hold"] && args.count >= 3) status = Hold(args[1], args[2], args.count > 3 ? args[3].doubleValue : 60, args.count > 4 ? args[4] : nil);
                 else if ([cmd isEqualToString:@"auto"] && args.count >= 3) {
                     NSUInteger i = [args indexOfObject:@"--by"];
                     status = Auto(args[1], args[2], i != NSNotFound && i + 1 < args.count ? args[i + 1] : @"eager", [args containsObject:@"--dry"]);

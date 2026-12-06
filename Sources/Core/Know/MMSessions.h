@@ -72,6 +72,10 @@ void MMSessionsUseOpenHook(void (^)(NSString *path));
 - (MMSession *)withID:(NSString *)sessionID;
 @end
 
+/// Hermes Agent's running turns: the pid in each unexpired row of session_turn_leases, in state.db under HERMES_HOME
+/// (else ~/.hermes) and in each profiles/*/state.db. Read-only, holder and expires_at only. Kept 2 seconds. Any queue.
+NSSet<NSNumber *> *MMHermesTurnPids(void);
+
 /// Posted on the sessions watch queue after FSEvents saw a change in a session folder. Core asks for a rebuild.
 extern NSNotificationName const MMSessionsDidChangeNotification;
 /// In the post's userInfo: @YES when every change was inside Claude Code's projects folder, its transcripts, and no

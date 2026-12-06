@@ -489,6 +489,51 @@ static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
     return out;
 }
 
+#pragma mark Hermes
+
+/// HERMES_HOME, else ~/.hermes.
+static NSString *HermesDir(void) {
+    NSString *d = EnvVar("HERMES_HOME");
+    return d.length ? d : [NSHomeDirectory() stringByAppendingPathComponent:@".hermes"];
+}
+
+/// The pid at the front of a lease holder, "pid=<pid>:turn=...", or 0.
+static pid_t HolderPid(const unsigned char *h) {
+    if (!h || strncmp((const char *)h, "pid=", 4)) return 0;
+    char *end = NULL;
+    long v = strtol((const char *)h + 4, &end, 10);
+    return v > 1 && v < INT_MAX && (*end == ':' || !*end) ? (pid_t)v : 0;
+}
+
+NSSet<NSNumber *> *MMHermesTurnPids(void) {
+    static NSSet *last; static NSTimeInterval lastAt;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    @synchronized (MMSessions.class) { if (last && now - lastAt < 2) return last; }
+    NSMutableSet<NSNumber *> *out = [NSMutableSet new];
+    NSString *home = HermesDir();
+    if (!MMBackgroundReadWhyNot(home)) {
+        NSMutableArray<NSString *> *dbs = [NSMutableArray arrayWithObject:[home stringByAppendingPathComponent:@"state.db"]];
+        NSString *profiles = [home stringByAppendingPathComponent:@"profiles"];
+        for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:profiles error:NULL] ?: @[])
+            [dbs addObject:[[profiles stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"state.db"]];
+        for (NSString *path in dbs) {
+            sqlite3 *db = OpenCodexDB(path, NULL);
+            if (!db) continue;
+            // Only the lease's holder and expiry. The sessions and messages tables hold the conversation and are never read.
+            sqlite3_stmt *st = NULL;
+            if (sqlite3_prepare_v2(db, "SELECT holder, expires_at FROM session_turn_leases", -1, &st, NULL) == SQLITE_OK)
+                while (sqlite3_step(st) == SQLITE_ROW) {
+                    pid_t pid = HolderPid(sqlite3_column_text(st, 0));
+                    if (pid && sqlite3_column_double(st, 1) > now) [out addObject:@(pid)];
+                }
+            sqlite3_finalize(st);
+            sqlite3_close(db);
+        }
+    }
+    @synchronized (MMSessions.class) { last = out; lastAt = now; }
+    return out;
+}
+
 #pragma mark The index
 
 NSNotificationName const MMSessionsDidChangeNotification = @"MMSessionsDidChangeNotification";

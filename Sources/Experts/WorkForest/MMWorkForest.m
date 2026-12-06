@@ -9,6 +9,7 @@
 #import "UI/MMFormat.h"
 #import "UI/MMInvestigateUI.h"
 #import "UI/MMConfirm.h"
+#import "UI/Window/MMWindowModel.h"
 #import "Core/Act/MMNotice.h"
 #import "Core/Store/MMLog.h"
 #include <stdlib.h>
@@ -420,7 +421,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     MMUndo *u = MMUndo.shared;
     NSDictionary *where = @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": t.head ?: @"", @"branch": t.branch ?: @""};
     [u note:record payload:@{@"removed": @{@"path": t.path ?: @"", @"repo": t.repo ?: @"", @"branch": t.branch ?: @"", @"head": t.head ?: @"",
-                                           @"merged": t.merged ?: @"", @"diskBytes": @(t.diskBytes), @"freedBytes": @(t.freedBytes)}}];
+                                           @"merged": t.merged ?: @"", @"diskBytes": t.sized ? @(t.diskBytes) : NSNull.null, @"freedBytes": t.sized ? @(t.freedBytes) : NSNull.null}}];
     // MMRemoval.h, on git facts read now. git removes the folder, and git is the way back for what it holds, so the
     // worktree's own answer changes no step here: it is the record's word for where the worktree went. The ignored
     // files are always saved first, to the recovery folder.
@@ -1060,9 +1061,9 @@ static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
         if (!f.proposal || !t.merged.length || t.isMain || t.missing) continue;
         MMWrapUpPlan *plan = MMWrapUpPlanFor(t.path, s);
         if (plan.whyNot) continue;
-        NSUInteger n = plan.servers;
-        wraps[f.findingID] = @{@"tail": n ? [NSString stringWithFormat:@"%@, %@", MMPlural(n, @"server"), MMBytes(plan.freedBytes)] : MMBytes(plan.freedBytes),
-                               @"parts": @(plan.parts.count)};
+        NSUInteger n = plan.servers;   // a part not measured yet is no 0: "or more", or "not measured yet", issue #100
+        NSString *back = MMWindowBackText(MMBytes(plan.freedBytes), !plan.freedBytes, plan.freedPartial);
+        wraps[f.findingID] = @{@"tail": n ? [NSString stringWithFormat:@"%@, %@", MMPlural(n, @"server"), back] : back, @"parts": @(plan.parts.count)};
     }
     gWrapUpForMenu = NO;
     return wraps;
@@ -1357,10 +1358,8 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
 
 /// Act queue. Each removal reads its worktree again first. One notification says what went.
 - (void)autoRemove:(NSArray<NSArray *> *)todo review:(MMReview *)r mode:(MMMode)mode {
-    uint64_t freed = 0;
-    NSString *lastRid = nil;
-    NSMutableArray *lines = [NSMutableArray new];
-    NSMutableArray<NSDictionary *> *skipped = [NSMutableArray new];
+    uint64_t freed = 0; BOOL unsized = NO; NSString *lastRid = nil;   // unsized: a tree removed before its first walk ended
+    NSMutableArray *lines = [NSMutableArray new]; NSMutableArray<NSDictionary *> *skipped = [NSMutableArray new];
     for (NSArray *t in todo) {
         MMFinding *f = t[0];
         NSString *err = nil;
@@ -1372,7 +1371,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
             continue;
         }
         MMWFTree *tree = MMWFTreeOf(f);
-        freed += rec.freedBytes > 0 ? (uint64_t)rec.freedBytes : tree.freedBytes;
+        if (rec.freedBytes > 0) freed += (uint64_t)rec.freedBytes; else if (tree.sized) freed += tree.freedBytes; else unsized = YES;
         lastRid = rec.rid;
         [lines addObject:[NSString stringWithFormat:@"%@ %@", tree.repoName, tree.branch ?: tree.name]];
     }
@@ -1380,7 +1379,8 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     // The pass's row in the log: what it planned, what it did and what it skipped, with why.
     MMLogRun(kExpert, MMModeName(mode), (NSInteger)todo.count, (NSInteger)lines.count, skipped, 0, freed);
     if (!lines.count) return;
-    NSString *title = [NSString stringWithFormat:@"Removed %@, Freed %@", MMCapitalized(MMPlural(lines.count, @"worktree")).capitalizedString, MMBytes(freed)];
+    NSString *title = [NSString stringWithFormat:@"Removed %@", MMCapitalized(MMPlural(lines.count, @"worktree")).capitalizedString];
+    if (!unsized) title = [title stringByAppendingFormat:@", Freed %@", MMBytes(freed)];   // Freed only when every tree was measured
     NSString *body = [NSString stringWithFormat:@"%@ removed %@. Undo recreates %@ at its commit with its saved files.",
                       MMWFModeLabel(MMModeName(mode)), [lines componentsJoinedByString:@", "], lines.count == 1 ? @"it" : @"the last one"];
     MMNotify(kExpert, title, body, lastRid);

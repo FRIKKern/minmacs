@@ -65,7 +65,7 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     // Keep this Mac awake comes first: Keep awake now, While agents work, then the lid. Then This Mac.
     NSMutableArray *switches = [NSMutableArray new];
     if (extras.awakeShown) {
-        [switches addObject:MMWindowAwakeSwitch(extras.awakeOn, nil)];
+        [switches addObject:MMWindowAwakeSwitch(extras.awakeOn, MMWindowAwakeNote(extras.awakeOn, extras.awakeUntil, NSDate.date))];
         MMWindowSwitch *agents = MMWindowAgentsSwitch(extras.agentsOn, MMWindowAgentsNote(extras.agentsOn, extras.agentsHolding));
         agents.help = MMWindowAgentsHelp(extras.quietMinutes);
         [switches addObject:agents];
@@ -168,11 +168,15 @@ void MMWindowWelcomeDone(void) {
         // Before the first pass, and in a cold CLI, the prefs are all there is. Their defaults are MMINPrefs's.
         x.lidOn = MMPrefBool(@"insomnia.lid", NO);
         x.awakeOn = MMPrefBool(@"insomnia.awake", NO);
+        id until = MMPref(@"insomnia.awakeUntil");
+        if ([until isKindOfClass:NSNumber.class]) x.awakeUntil = [NSDate dateWithTimeIntervalSince1970:[until doubleValue]];
         x.agentsOn = MMPrefBool(@"insomnia.agents", YES);
         return x;
     }
     @try {
         x.awakeOn = [[st valueForKeyPath:@"prefs.manual"] boolValue];
+        id until = [st valueForKeyPath:@"prefs.manualUntil"];
+        x.awakeUntil = [until isKindOfClass:NSDate.class] ? until : nil;
         x.agentsOn = [[st valueForKeyPath:@"prefs.agents"] boolValue];
         x.quietMinutes = [[st valueForKeyPath:@"prefs.quietMinutes"] integerValue];
         x.serverOn = [[st valueForKeyPath:@"prefs.server"] boolValue];

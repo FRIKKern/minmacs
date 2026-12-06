@@ -390,6 +390,11 @@ static void Model(void) {
       [NSString stringWithFormat:@"%lu %llu", (unsigned long)rem.rows.count, rem.diskBack / GB]);
     T(@"performance: trash leaves out caches inside a Wrap Up or a removed worktree", @"noonoo:clutter:derived-data 14",
       [NSString stringWithFormat:@"%@ %llu", [trash.rows componentsJoinedByString:@","], trash.diskBack / GB]);
+    // Each fix names its rows: the stop names its server, and the Wrap Up, over 5 rows, its worktree first and 3 names.
+    NSString *wrapNames = [p namesOf:wrap unmeasured:@"unmeasured"];
+    T(@"performance: each fix names its rows", @":3001 next app | yes yes",
+      [NSString stringWithFormat:@"%@ | %@ %@", [p namesOf:stop unmeasured:@"unmeasured"], YN([wrapNames hasPrefix:@"repo/w1, "]),
+       YN([wrapNames hasSuffix:@" and 2 more"] && [wrapNames componentsSeparatedByString:@", "].count == 3)]);
     T(@"performance: a tool's own cleanup needs you, the others do not", @"yes no no",
       [NSString stringWithFormat:@"%@ %@ %@", YN(clean.needsYou), YN(wrap.needsYou), YN(trash.needsYou)]);
     BOOL runs = YES;

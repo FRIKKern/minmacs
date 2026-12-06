@@ -166,6 +166,8 @@ Evaluate in this order. Any one true means working. Idle means every signal abse
        all absent for the hold window (30 s)  ->  idle
 ```
 
+**Waiting from a state file.** MinMacs reads a `waiting_signals` entry of kind `state_file` (`openhands`): `file` in the session's own folder (`session_store.per_session` cut before the slash after `{session_id}`), read only and at most 256 KB, waits for the person while its top-level `field` holds `value`. It needs the session id from the argv, so a fresh session with no id in its argv is not read.
+
 **CPU floor: 3% of the process tree for a CLI or TUI; 10% for Electron IDEs, desktop hosts, terminal hosts and the two TUIs with known idle wakeups.**
 - 3% sits between the `claude-code` measurements (9 to 11% working, under 1% idle; today 5.6 to 15.4% working, 0.0 to 0.1% idle) and the 40 rows that already use 3 (listed in section 2). One working session read 2.6%, so CPU alone misses some turns.
 - 10% follows `continue`, `cursor`, `deepseek-harness`, `emdash`, `grok-bot`, `mimocode`, `orca`, `superset`, `vibe-kanban`, `vscode-agents`, `warp`. Most are editors, desktop hosts or hosts of shells and dev servers (idle Cursor tree 0.5 to 1.0%, idle Electron tree 0.0%; `cursor`, `vscode-agents`). `continue` uses 10 because an idle TUI spawns an `osascript` child every 2 s, and `mimocode` because its default `vivid` visuals animate an idle TUI (both inferred).

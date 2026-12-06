@@ -43,6 +43,7 @@
 @property (copy) NSString *sid;
 @property (strong) NSArray<NSString *> *reasons;
 @property MMAgentSignal topSignal;              // the most trusted row signal that fired
+@property (copy) NSString *waiting;             // a state_file waiting signal that holds its value, or nil
 @property (strong) MMAgentCand *root;           // the host this one is folded into, or nil
 @end
 @implementation MMAgentCand
@@ -148,6 +149,38 @@ static NSInteger TranscriptAge(NSDictionary *row, NSString *sid) {
         if (stat(f.fileSystemRepresentation, &st) == 0 && st.st_mtime > newest) newest = st.st_mtime;
     }
     return newest ? (NSInteger)(time(NULL) - newest) : -1;
+}
+
+/// The session's own folder: the row's per_session template cut before the slash after its {session_id}, or nil when
+/// the template has no folder per session. A session id that could leave or widen the folder is no session.
+static NSString *SessionFolder(NSDictionary *row, NSString *sid) {
+    NSString *pattern = [row[@"session_store"] isKindOfClass:NSDictionary.class] ? row[@"session_store"][@"per_session"] : nil;
+    if (!sid.length || ![pattern isKindOfClass:NSString.class] || [sid isEqualToString:@".."]) return nil;
+    if ([sid rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/*?[\\"]].location != NSNotFound) return nil;
+    NSRange at = [pattern rangeOfString:@"{session_id}"];
+    if (at.location == NSNotFound) return nil;
+    NSRange slash = [pattern rangeOfString:@"/" options:0 range:NSMakeRange(NSMaxRange(at), pattern.length - NSMaxRange(at))];
+    if (slash.location == NSNotFound) return nil;
+    NSArray<NSString *> *hits = Glob([[pattern substringToIndex:slash.location] stringByReplacingOccurrencesOfString:@"{session_id}" withString:sid]);
+    return hits.count == 1 ? hits.firstObject : nil;
+}
+
+/// The row's waiting_signals of kind state_file: its file in the session's folder, a JSON object whose top-level field
+/// holds value. Read only, at most 256 KB, through MMReadPlain, so a pipe at that name is never opened. Says why, or nil.
+static NSString *StateFileWaiting(NSDictionary *row, NSString *sid) {
+    NSString *folder = nil; BOOL looked = NO;
+    for (NSDictionary *w in Strings(row[@"waiting_signals"])) {
+        if (![w isKindOfClass:NSDictionary.class] || ![w[@"signal"] isEqual:@"state_file"]) continue;
+        NSString *file = w[@"file"], *field = w[@"field"]; id value = w[@"value"];
+        if (![file isKindOfClass:NSString.class] || ![field isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class]) continue;
+        if (!file.length || [file containsString:@"/"] || [file isEqualToString:@"."] || [file isEqualToString:@".."]) continue;
+        if (!looked) { folder = SessionFolder(row, sid); looked = YES; }
+        if (!folder) return nil;
+        NSData *d = MMReadPlain([folder stringByAppendingPathComponent:file], 256 * 1024, MMPlainWhole);
+        NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if ([j isKindOfClass:NSDictionary.class] && [j[field] isEqual:value]) return [NSString stringWithFormat:@"%@ %@", file, value];
+    }
+    return nil;
 }
 
 /// The state a hook event name stands for. The row's waiting_signals of kind hook add their event names.
@@ -393,6 +426,7 @@ static NSString *StateWord(MMAgentState s) {
         }
         c.reasons = reasons;
         c.topSignal = top;
+        c.waiting = StateFileWaiting(c.row.json, c.sid);
     }
 
     // 4. A process with a host of another row above it belongs to that host, which is reported once.
@@ -439,7 +473,7 @@ static NSString *StateWord(MMAgentState s) {
         }
         a.hosted = hosted;
         // A hosted agent that works keeps its host working, so what it started stays protected.
-        if (busy.count && a.state != MMAgentWorking && a.signal != MMAgentSignalStatusFile) {
+        if (busy.count && a.state != MMAgentWorking && a.signal != MMAgentSignalStatusFile && a.signal != MMAgentSignalStateFile) {
             a.state = MMAgentWorking;
             a.signal = MMAgentSignalHosted;
             a.why = [NSString stringWithFormat:@"hosted %@ working", [busy componentsJoinedByString:@", "]];
@@ -462,7 +496,8 @@ static NSString *StateWord(MMAgentState s) {
 }
 
 /// The ranked state of one candidate. The highest signal that has an answer decides:
-/// 1. the status file, 2. an agent event or Codex's newest turn, 3. the row's own signals, held for holdSeconds.
+/// 1. the status file, 2. an agent event, Codex's newest turn or Hermes's turn lease, then a state_file waiting signal,
+/// 3. the row's own signals, held for holdSeconds.
 - (MMAgent *)agentFor:(MMAgentCand *)c sample:(MMSample *)s now:(NSDate *)now {
     MMProc *p = [s proc:c.pid];
     MMAgent *a = [MMAgent new];
@@ -500,6 +535,14 @@ static NSString *StateWord(MMAgentState s) {
             return a;
         }
     }
+    // Hermes's turn lease: a live row names a pid in this agent's tree, so a turn that only waits on the network counts.
+    if ([c.row.harnessID isEqualToString:@"hermes"]) {
+        NSSet<NSNumber *> *held = MMHermesTurnPids();
+        for (NSNumber *pid in c.tree) if ([held containsObject:pid]) {
+            a.state = MMAgentWorking; a.signal = MMAgentSignalEvent; a.why = @"hermes turn lease held";
+            return a;
+        }
+    }
     MMAgentEvent *e;
     @synchronized (_lastEvent) { e = _lastEvent[@(c.pid)]; }
     // An event from before this process started belongs to an earlier process with the same pid.
@@ -511,6 +554,13 @@ static NSString *StateWord(MMAgentState s) {
             a.why = [NSString stringWithFormat:@"event %@: %@", e.event, StateWord(st)];
             return a;
         }
+    }
+
+    // The row's state file says the session waits for the person, as OpenHands's base_state.json does.
+    if (c.waiting) {
+        a.state = MMAgentWaiting; a.signal = MMAgentSignalStateFile;
+        a.why = [NSString stringWithFormat:@"state file %@", c.waiting];
+        return a;
     }
 
     // 3. The row's own signals, as Agents.m reads them. A state holds for holdSeconds after its last signal.

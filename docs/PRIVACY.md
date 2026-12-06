@@ -268,6 +268,8 @@ To find out, MinMacs reads the kernel's mount table and follows the path from th
 
 Should a read still sit in a call to macOS, the agent session read waits at most 2 seconds before the graph builds without it, a request on `core.sock` that waits 5 seconds for its turn is told busy, and `ping` always answers. After 30 seconds one notice names what waits and where, and `status` on `core.sock` lists it.
 
+To tell a running Hermes Agent turn, MinMacs opens each Hermes `state.db` read-only and reads only the `holder` and `expires_at` columns of `session_turn_leases`. No conversation column is read: nothing in its `sessions` or `messages` tables.
+
 ## Where it goes
 
 The log, `minmacs.sqlite` in the support folder, stays on this Mac. It holds each action and its undo record, each review with its verdicts and tokens, each look of Investigate, each setting that changed with who changed it, each keep with the name of what it keeps, each ask with its question and answer, and each quiet hold with the pid, its start time, the reason it was given and when it began and ended, and for the strip's 7 days the whole Mac's memory used and free disk once an hour, the last 8 days. The window's middle and `minmacs log` read it. No review or Investigate call sends it or its sentences. An ask Claude answers sends the newest 20 of its sentences, as "Ask MinMacs" above says.

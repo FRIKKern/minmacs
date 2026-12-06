@@ -164,6 +164,30 @@ static BOOL ProtectedIn(NSString *expert, NSString *value) {
     if (!value.length) return NO;
     return (expert.length && ProtectedIn(expert, value)) || ProtectedIn(@"core", value);
 }
++ (NSArray<NSDictionary *> *)active {
+    NSString *top = MMSupportDir();
+    double now = NSDate.date.timeIntervalSince1970;
+    MMLog *log = MMLog.shared;
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray new];
+    // Each folder by its path, not MMExpertDir, which would make one; a name that is no folder has no keeps file.
+    for (NSString *expert in [NSFileManager.defaultManager contentsOfDirectoryAtPath:top error:nil]) {
+        NSDictionary *keeps = ReadKeeps([[top stringByAppendingPathComponent:expert] stringByAppendingPathComponent:@"keeps.json"]);
+        for (NSString *key in keeps) {
+            NSNumber *until = keeps[key];
+            if (![key isKindOfClass:NSString.class] || ![until isKindOfClass:NSNumber.class] || until.doubleValue <= now) continue;
+            NSDictionary *b = [log latest:MMLogKeepTable expert:expert subject:key since:nil limit:1].firstObject.body;
+            id name = b[@"name"], by = b[@"by"];
+            [out addObject:@{@"expert": expert, @"key": key, @"until": until,
+                             @"name": [name isKindOfClass:NSString.class] && [name length] ? name : key,
+                             @"by": [by isKindOfClass:NSString.class] && [by length] ? by : @"unknown"}];
+        }
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+        NSComparisonResult r = [(NSNumber *)x[@"until"] compare:y[@"until"]];
+        return r != NSOrderedSame ? r : [(NSString *)x[@"name"] compare:y[@"name"]];
+    }];
+    return out;
+}
 @end
 
 #pragma mark - MustKeep

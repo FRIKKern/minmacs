@@ -155,6 +155,10 @@ NSInteger MMPerformanceFold(NSString *group);
 /// The rows that need the person, such as agents that ask.
 @property (readonly) NSInteger needsYou;
 - (MMPerformanceRow *)row:(NSString *)key;
+/// The names of the rows a fix acts on, for one line: a worktree first, so a Wrap Up's line names its worktree, then
+/// the rest in the fix's order. At most 3 names, as "web :3000, api :4000 and 1 more". A row not measured yet is its
+/// name, a space and `unmeasured`, the caller's words for that, so the model holds none. "" for a fix with no row.
+- (NSString *)namesOf:(MMPerformanceFix *)fix unmeasured:(NSString *)unmeasured;
 /// Builds the model. history is the hour the memory ring reads; nil reads s.history. lookBack may be nil for none.
 /// Reads the snapshot, each expert's actions and policies, and MMMustKeep for each fix, which reads the keeps file.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack;

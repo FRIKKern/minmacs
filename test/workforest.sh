@@ -99,6 +99,7 @@ check "the ignored cache counts as cache" True "$(get envy "['cacheBytes'] > 0")
 check "a process inside is found" True "$(get busy "['processes'] != []")"
 check "the agent session is found" "Claude Code" "$(get agent "['session']['agent']")"
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
+check "trees list with one project stays a flat list, with no project header" 0 "$("$MM" trees list 2>&1 | grep -c '^app · ')"
 r=$("$MM" trees list 2>&1 | grep ' app/loose ')
 r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
 check "trees remove --dry-run --json says dryRun true" True "$("$WF" remove "$W/loose" --dry-run --json | json "j['dryRun']")"
@@ -117,17 +118,25 @@ check "the last commit's subject is read in the same git run as its time" "squas
 check "the commits main has that a branch does not are counted" "2 0" "$(get squash "['behindDefault']") $(get judged "['behindDefault']")"
 # What the window last heard from gh, as MMPulls keeps it. The CLI reads it and never runs gh.
 wf_repo=$(get judged "['repo']"); wf_head=$(get judged "['head']"); mkdir -p "$MINMACS_HOME/workforest"
-python3 - "$MINMACS_HOME/workforest/pulls.json" "$wf_repo" "$wf_head" <<'PY'
+python3 - "$MINMACS_HOME/workforest/pulls.json" "$wf_repo" "$wf_head" "$(get squash "['head']")" <<'PY'
 import json, sys, time
 pull = {"number": 7, "title": "Try a thing", "url": "https://github.com/acme/app/pull/7", "state": "open", "draft": False,
-        "review": None, "checks": {"passing": 2, "failing": 0, "pending": 0}, "milestone": "Phase 6: Bench and polish"}
+        "review": "changes requested", "checks": {"passing": 2, "failing": 2, "pending": 0}, "milestone": "Phase 6: Bench and polish"}
 json.dump({sys.argv[2] + "\njudged": {"at": time.time(), "head": sys.argv[3], "pull": pull},
+           sys.argv[2] + "\nsquash": {"at": time.time(), "head": sys.argv[4], "pull": None},
            sys.argv[2] + "\nunpushed": {"at": time.time(), "head": "an older head", "pull": None}}, open(sys.argv[1], "w"))
 PY
 check "explain --json shows the pull request the window last heard of, with its milestone" "found 7 open 2 Phase 6: Bench and polish" \
   "$("$MM" trees explain "$W/judged" --json | json "' '.join(str(x) for x in [j['pullRequest']['known'], j['pullRequest']['pull']['number'], j['pullRequest']['pull']['state'], j['pullRequest']['pull']['checks']['passing'], j['pullRequest']['pull']['milestone']])")"
 check "a worktree gh was not asked about, or was asked at another head, has no pullRequest" "False False" \
   "$("$MM" trees explain "$W/merged" --json | json "'pullRequest' in j") $("$MM" trees explain "$W/unpushed" --json | json "'pullRequest' in j")"
+# The words name it too, from the same kept answer. A fake gh on the PATH, logged in, logs any run: the CLI never runs it.
+wf_gh="$MINMACS_HOME/ghfake"; mkdir -p "$wf_gh"; : >"$wf_gh/calls"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/calls"\necho "[]"\n' "$wf_gh" >"$wf_gh/gh"; chmod +x "$wf_gh/gh"
+wf_ex() { PATH="$wf_gh:$PATH" GH_TOKEN=fixture "$MM" trees explain "$W/$1" 2>&1; }
+check "workforest: explain prints the known pull request" "1 1 0" \
+  "$(wf_ex judged | grep -c '^  Pull request #7, open, 2 checks failing, changes requested$') $(wf_ex squash | grep -c '^  No pull request$') $(wf_ex merged | grep -c '^  \(No pull request\|Pull request #\)')"
+check "workforest: explain never runs gh" 0 "$(wc -l <"$wf_gh/calls" | tr -d ' ')"
 
 echo "== clean-up with no review, issue #88"
 wf_cu=$("$WF" clean-up --dry-run 2>&1)
@@ -222,6 +231,15 @@ case "$(why envy)" in "kept by you"*) r=kept;; *) r="$(why envy)";; esac;  check
 RV_TEST_GO=$ALL "$WF" review --model haiku --mode proactive --fresh >/dev/null 2>&1
 P=$("$WF" auto --mode proactive --dry-run --json)
 check "and the mode decides again when the keep ends" True "$(rm_ envy)"
+# minmacs keep with no word lists every keep with its time left. It only reads, so it runs cold, with no app.
+"$WF" keep "$W/envy" --days 2 >/dev/null
+check "keep with no word lists the kept worktree by name, until about two days ahead, given by the command line" \
+  "workforest $W/envy envy cli yes" \
+  "$(MINMACS_COLD=1 "$BIN" keep --json | json "' | '.join(' '.join([k['expert'], k['key'], k['name'], k['by'], 'yes' if abs(k['until'] - __import__('time').time() - 2 * 86400) < 600 else str(k['until'])]) for k in j if k['name'] == 'envy')")"
+check "and its text says the part and the time left" 1 "$(MINMACS_COLD=1 "$BIN" keep | grep -cE '^envy +Worktrees +(1 d 23 h|2 d) left +cli$')"
+"$WF" keep "$W/envy" --off >/dev/null
+check "a home with nothing kept says so" "Nothing is kept. []" \
+  "$(MINMACS_HOME="$wf/keepless" MINMACS_COLD=1 "$BIN" keep) $(MINMACS_HOME="$wf/keepless" MINMACS_COLD=1 "$BIN" keep --json | tr -d ' \n')"
 
 echo "== eager: the worktree must show evidence"
 RV_TEST_UNSURE=/judged RV_TEST_KEEP=/judged "$WF" review --model haiku --mode eager --fresh >/dev/null 2>&1
@@ -360,6 +378,8 @@ kill "$wf_busy" 2>/dev/null
 . ./test/workforest/removal.sh
 # The keep check's fresh read under a root that is a link, issue #125, on repos of its own.
 . ./test/workforest/fresh.sh
+# trees list by project, DESIGN.md rule 15, on repos of its own.
+. ./test/workforest/projects.sh
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086

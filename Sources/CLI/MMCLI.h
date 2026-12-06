@@ -32,6 +32,15 @@ NSString *MMProgramName(const char *argv0);
 /// parenthesised part a lowercase word after a comma, so the line holds no parentheses.
 NSString *MMChipWords(NSString *chip);
 
+/// `device --json`'s whole report, from MMDeviceCLI.m: the graph's last snapshot in the app, or one sample without it.
+NSDictionary *MMDeviceReport(BOOL inApp);
+/// Why this Mac cannot take a task of that kind now, each a plain sentence, empty when it can, from MMDeviceReady.m.
+/// "screen" needs a display to capture and no quiet hold; "work" needs the charger or a battery over 30 %, thermal
+/// nominal or fair, memory pressure normal, 10 GB free on disk and no quiet hold. nil for any other task.
+NSArray<NSString *> *MMDeviceReadyReasons(NSDictionary *report, NSString *task);
+/// The verb `device ready screen|work [--json]`: exits 0 when ready, 1 when not, 2 for an unknown task.
+int MMDeviceReady(MMArgs *a);
+
 /// The legacy names of the five standalone apps, mapped to the expert id each became.
 NSDictionary<NSString *, NSString *> *MMLegacyNames(void);
 

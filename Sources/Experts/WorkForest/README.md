@@ -7,6 +7,7 @@ Git worktrees on the shared core, issue #24. WorkForest lists every worktree, sa
 | `MMWFTree.h/.m` | The tree model, its words, the work keeps, and the menu, card, badge and accessibility state as specs. Pure, so `tools/render.m` draws it from fixture trees | `WFTree` in `Trees.h`, `WFWorkKeeps`, `WFCategory` and the words in `Forest.m`, the menu and card in `main.m` |
 | `MMWorkForest.h/.m` | The `MMExpert`: trees and findings from the facts, the mode keeps, the remove action, the rules, the review request, WorkForest 0.1's records, the menu view and the app's watchers | `WFMustKeep`, `WFPlan`, `WFCandidates` and `WFRemove` in `Forest.m`, the prompts and facts in `Review.m`, `watchEvents` and `decide` in `main.m` |
 | `MMWFCLI.m` | The verbs | `RunCLI` in `main.m` |
+| `MMWFExplain.m` | `trees explain` and a worktree's JSON, with the pull request MMPulls kept, in words: never gh | `explain` in `RunCLI` |
 
 ## Findings
 

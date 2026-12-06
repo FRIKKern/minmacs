@@ -246,6 +246,7 @@ static void ColdClutterProjects(void) {
         gColdReads = MMVerbReadsAll;   // a fresh check reads every worktree as the app knows them
         ColdIndex();
         w = [MMRepoIndex.shared worktreeAt:finding.path] ?: w;   // the walked one
+        w = MMWorktreeFresh(w);   // issue #128: its lock as it is now, not as the walk saw it
         g = [MMRepoIndex.shared factsFor:w wait:YES];
     }
     return ColdFacts(0, [MMSenses.shared sampleNow], w.path.length ? w : nil, g);

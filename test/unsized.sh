@@ -24,6 +24,9 @@ with open(sys.argv[1], "w") as f:
     f.write(json.dumps({"type": "user", "timestamp": t, "cwd": sys.argv[2], "sessionId": "unsized-feat",
                         "message": {"role": "user", "content": "Finish the fixture work"}}) + "\n")
 PY
+# MinMacs takes a transcript's last activity from its file time, so the file is dated two hours back too: written
+# just now, it read as a session active seconds ago, which keeps the worktree from the removal below.
+touch -t "$(date -v-2H +%Y%m%d%H%M.%S)" "$un_s/unsized-$$.jsonl"
 mkdir -p "$un_dir/claude/sessions"
 printf '{"pid":%s,"sessionId":"unsized-live-%s","cwd":"%s","startedAt":%s000,"kind":"interactive","status":"idle","statusUpdatedAt":%s000}\n' \
   "$$" "$$" "$un_code/shop" "$(date +%s)" "$(date +%s)" >"$un_dir/claude/sessions/$$.json"
@@ -58,6 +61,26 @@ check "unsized: every other finding keeps its number and says measured" 0 \
 # trees verbs build their own snapshot with a fresh disk walk (MMWFReadNow in MMWFCLI.m), so the plan has the size.
 check "unsized: trees plan --json walks the worktree itself, so its sizes are numbers, never null" "True True" \
   "$(un_cold plan trees plan --json | json "' '.join('%s %s' % (isinstance(p['diskBytes'], int) and p['diskBytes'] > 0, isinstance(p['freedBytes'], int)) for p in j['plan'] if p['path'].endswith('/feat'))")"
+
+echo "-- the menu's Wrap Up and the removal record, issue #100"
+# test/unsized/tool.m reads the fixture cold, prints the menu's Wrap Up tail, removes the worktree as Remove does
+# (git keeps the way back) and prints the sizes its record holds. It runs last here, since it removes the worktree.
+un_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $un_src test/unsized/tool.m -o "$un_dir/unsized-tool-$$" >"$un_dir/clang.log" 2>&1
+check "unsized: test/unsized/tool.m builds" 0 "$?"
+un_home="$un_dir/home-tool"; mkdir -p "$un_home"
+un_out=$(MINMACS_HOME="$un_home" MINMACS_ROOTS="$un_code" MINMACS_CLUTTER_ROOT="$un_dir/root" MINMACS_COLD=1 GIT_CONFIG_NOSYSTEM=1 \
+  CLAUDE_CONFIG_DIR="$un_dir/claude" CODEX_HOME="$un_dir/codex" perl -e 'alarm shift; exec @ARGV' 120 "$un_dir/unsized-tool-$$" "$un_tree" 2>/dev/null)
+un_get() { printf '%s\n' "$un_out" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; }
+# A worktree not measured is kept from Wrap Up and from a removal (MMWFWorkKeeps: its files are not read yet, or
+# files changed moments ago), so the menu shows no Wrap Up tail for it and no removal record is written. What this
+# holds is the no-0 rule wherever one shows: a tail says not measured yet or "or more", and a record holds null sizes.
+un_tail=$(un_get tail); un_rec=$(un_get record)
+check "unsized: a worktree not measured shows no 0, in the menu's Wrap Up or in a removal record" "no yes yes" \
+  "$(un_get sized) $(case "$un_tail" in (missing|"not measured yet"|*"or more"*) echo yes ;; (*) echo "no: $un_tail" ;; esac) $(case "$un_rec" in ("missing missing"|"null null") echo yes ;; (*) echo "no: $un_rec" ;; esac)"
 
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.

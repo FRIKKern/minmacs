@@ -149,6 +149,21 @@ wout=$("$KT" agents --rows "$K/badrows/wrongtype" 2>/dev/null); wrc=$?
 check "an agent row with a list for floor_percent does not crash detection" "0 fake-cpu" \
   "$wrc $(printf '%s' "$wout" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)['agents'] if x['pid']==$FA]; print(a[0]['id'] if a else 'absent')" 2>/dev/null)"
 
+echo "-- a state_file waiting signal, shaped as OpenHands's base_state.json"
+SFD="$CLAUDE_CONFIG_DIR/statefile-fixture/sf$$"; mkdir -p "$SFD/events"
+start "$FAKE" --session "sf$$"; SF=$LAST; sleep 1
+sf() { "$KT" within 5 agents --rows "$R/statefile" | of "$SF" "$1"; }
+check "with no state file the row's working signal decides" "working:tree_cpu" "$(sf state):$(sf signal)"
+printf '{"execution_status": "waiting_for_confirmation", "id": "sf"}\n' >"$SFD/base_state.json"
+check "a state file holding the row's waiting value is waiting, over the working signal" \
+  "waiting:state_file:state file base_state.json waiting_for_confirmation" "$(sf state):$(sf signal):$(sf why)"
+printf '{"execution_status": "running"}\n' >"$SFD/base_state.json"
+check "another value leaves the state as before" "working:tree_cpu" "$(sf state):$(sf signal)"
+rm -f "$SFD/base_state.json"; mkfifo "$SFD/base_state.json"
+check "a state file that is a named pipe is never opened, and the read returns" "working:tree_cpu" "$(sf state):$(sf signal)"
+rm -f "$SFD/base_state.json"
+stop "$SF"
+
 echo "-- sessions"
 TS=$(date -u -v-10M +%Y-%m-%dT%H:%M:%S.000Z)
 printf '{"type":"user","cwd":"%s","gitBranch":"fixture-branch","timestamp":"%s","message":{"role":"user","content":"hi"}}\n{"type":"ai-title","aiTitle":"Fixture \\"title\\""}\n' \
@@ -235,6 +250,25 @@ for i in 1 2 3 4 5 6 7 8 9 10; do grep -q held "$K/hold.out" 2>/dev/null && brea
 check "while Codex holds the file the -shm file exists" yes "$([ -e "$CODEX_HOME/thread_history_1.sqlite-shm" ] && echo yes || echo no)"
 check "  and mode=ro reads the live turn" "working:event" "$(codexstate state):$(codexstate signal)"
 stop "$HOLD"; stop "$CX"
+
+echo "-- Hermes turns, from its turn lease"
+# The bundled row, with its presence moved to the fixture home, so the bare name hermes counts on any Mac.
+export HERMES_HOME="$K/hermes"; mkdir -p "$HERMES_HOME" "$K/hermesrows"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['presence']=[sys.argv[2]]; json.dump(r, open(sys.argv[3],'w'))" \
+  registry/agents/hermes.json "$HERMES_HOME" "$K/hermesrows/hermes.json"
+cp "$K/bin/$KA" "$K/bin/hermes"
+( cd "$K/proj" && exec "$K/bin/hermes" ) & HX=$!; procs="$procs $HX"; sleep 1
+hermesstate() { "$KT" agents --rows "$K/hermesrows" | of "$HX" "$1"; }
+check "a fake hermes process matches the hermes row, idle with no lease" "hermes:idle" "$(hermesstate id):$(hermesstate state)"
+python3 test/know/hermesdb.py "$HERMES_HOME/state.db" "$HX" 300
+check "a live lease for its pid: working, from the lease" "working:hermes turn lease held" "$(hermesstate state):$(hermesstate why)"
+python3 test/know/hermesdb.py "$HERMES_HOME/state.db" "$HX" -10
+check "an expired lease leaves it idle" idle "$(hermesstate state)"
+python3 test/know/hermesdb.py "$HERMES_HOME/profiles/work/state.db" "$HX" 300
+check "a live lease in a profile's state.db counts too" working "$(hermesstate state)"
+check "  the reader asks for the lease table alone, never sessions or messages" "1 0" \
+  "$(grep -c 'SELECT holder, expires_at FROM session_turn_leases"' Sources/Core/Know/MMSessions.m) $(grep -cE 'FROM +(messages|sessions)([^_a-z]|$)' Sources/Core/Know/MMSessions.m)"
+stop "$HX"; unset HERMES_HOME
 
 echo "-- cmux events, behind a flag, TESTS.md question 8 and research track E"
 cp test/know/fake-cmux.sh "$K/cmux"; chmod +x "$K/cmux"

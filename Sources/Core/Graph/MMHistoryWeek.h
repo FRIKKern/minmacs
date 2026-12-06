@@ -24,9 +24,18 @@ void MMHistoryWeekWrite(MMLog *log, NSTimeInterval hourStart, double memoryUsed,
 /// One series over the last `days` days: days x 24 values, NSNumber bytes or NSNull, oldest first. The last is the hour
 /// before the one `now` is in, the newest that can have ended. firstAt gets the start of the first hour.
 NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NSInteger days, NSTimeInterval *_Nullable firstAt);
+/// How fast one series moves, measured from its kept hours. hours is how many hours held a value, spanHours the hours
+/// from the first of them to the last. Under MMHistoryWeekTrendHours kept hours, measured is NO and nothing else is set.
+/// Otherwise perDayBytes is the slope of a least-squares line through the kept hours, a day's worth, below zero when it
+/// falls; newestBytes is the last kept value; fullInDays is how many days the newest lasts at that pace, -1 unless it falls.
+enum { MMHistoryWeekTrendHours = 24 };
+typedef struct { BOOL measured; NSInteger hours, spanHours; double perDayBytes, newestBytes, fullInDays; } MMHistoryWeekTrend;
+MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values);
 /// What `minmacs history --days <n> --json` prints: {days, hours, stepSeconds, keepDays, from, to, memoryUsedMB,
-/// diskFreeMB, held: {memory, disk}, points: [{at, memoryUsedMB, diskFreeMB}]}. The two arrays hold one value an
-/// hour, null where none was kept. points lists only the hours that hold one.
+/// diskFreeMB, held: {memory, disk}, points: [{at, memoryUsedMB, diskFreeMB}], diskTrend: {perDayBytes, fullInDays,
+/// hours}}. The two arrays hold one value an hour, null where none was kept. points lists only the hours that hold one.
+/// diskTrend is MMHistoryWeekTrendOf the disk side: perDayBytes whole, fullInDays with one decimal, both null when it
+/// is not measured, and fullInDays null too when the disk does not fill.
 NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days);
 /// For the checks and for a reader's cache: the hours this process wrote, and how many of them on main, which stays
 /// zero; and how many times this process read the points.
