@@ -32,6 +32,9 @@ NSString *MMProgramName(const char *argv0);
 /// parenthesised part a lowercase word after a comma, so the line holds no parentheses.
 NSString *MMChipWords(NSString *chip);
 
+/// The plain name status, review and keep print for an expert, such as "Servers" for locohost; the id when it has none.
+NSString *MMExpertPlainName(NSString *expertID);
+
 /// The legacy names of the five standalone apps, mapped to the expert id each became.
 NSDictionary<NSString *, NSString *> *MMLegacyNames(void);
 

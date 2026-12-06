@@ -222,6 +222,15 @@ case "$(why envy)" in "kept by you"*) r=kept;; *) r="$(why envy)";; esac;  check
 RV_TEST_GO=$ALL "$WF" review --model haiku --mode proactive --fresh >/dev/null 2>&1
 P=$("$WF" auto --mode proactive --dry-run --json)
 check "and the mode decides again when the keep ends" True "$(rm_ envy)"
+# minmacs keep with no word lists every keep with its time left. It only reads, so it runs cold, with no app.
+"$WF" keep "$W/envy" --days 2 >/dev/null
+check "keep with no word lists the kept worktree by name, until about two days ahead, given by the command line" \
+  "workforest $W/envy envy cli yes" \
+  "$(MINMACS_COLD=1 "$BIN" keep --json | json "' | '.join(' '.join([k['expert'], k['key'], k['name'], k['by'], 'yes' if abs(k['until'] - __import__('time').time() - 2 * 86400) < 600 else str(k['until'])]) for k in j if k['name'] == 'envy')")"
+check "and its text says the part and the time left" 1 "$(MINMACS_COLD=1 "$BIN" keep | grep -cE '^envy +Worktrees +(1 d 23 h|2 d) left +cli$')"
+"$WF" keep "$W/envy" --off >/dev/null
+check "a home with nothing kept says so" "Nothing is kept. []" \
+  "$(MINMACS_HOME="$wf/keepless" MINMACS_COLD=1 "$BIN" keep) $(MINMACS_HOME="$wf/keepless" MINMACS_COLD=1 "$BIN" keep --json | tr -d ' \n')"
 
 echo "== eager: the worktree must show evidence"
 RV_TEST_UNSURE=/judged RV_TEST_KEEP=/judged "$WF" review --model haiku --mode eager --fresh >/dev/null 2>&1

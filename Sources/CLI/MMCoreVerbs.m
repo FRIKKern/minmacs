@@ -35,6 +35,8 @@ static NSString *PlainName(NSString *expertID, NSString *name) {
     return (expertID ? plain[expertID] : nil) ?: name ?: expertID;
 }
 
+NSString *MMExpertPlainName(NSString *expertID) { return PlainName(expertID, nil); }
+
 static NSString *Pad(NSString *s, NSUInteger n) {
     s = s ?: @"";
     return s.length >= n ? [s stringByAppendingString:@" "] : [s stringByPaddingToLength:n withString:@" " startingAtIndex:0];

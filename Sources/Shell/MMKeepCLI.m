@@ -1,6 +1,7 @@
 // `minmacs keep <port|path|cache name> [--days <n>]`: the keep a row's own menu gives, MMKeep by the expert's stable
 // key, for a server, a worktree or a cache, so Ask MinMacs can name one verb for every keep it offers. A keep changes
 // what the modes may stop or remove, so it runs through the app, as remove and restore do. --days 0 ends a keep.
+// `minmacs keep` with no word lists every keep with the time it has left. It only reads, so it needs no app.
 #import "Shell/MMAsk.h"
 #import "Shell/MMWindowFeed.h"
 #import "Core/MMCore.h"
@@ -24,7 +25,36 @@ MMFinding *MMKeepFind(MMSnapshot *s, NSString *arg) {
     return nil;
 }
 
+/// The time a keep has left, to the minute and in at most two units: "3 h 12 min", "2 d", "1 d 4 h", "5 min".
+static NSString *Left(NSTimeInterval s) {
+    long m = (long)ceil(MAX(s, 0.0) / 60);
+    if (m < 60) return [NSString stringWithFormat:@"%ld min", MAX(m, 1L)];
+    if (m < 1440) return m % 60 ? [NSString stringWithFormat:@"%ld h %ld min", m / 60, m % 60] : [NSString stringWithFormat:@"%ld h", m / 60];
+    return m % 1440 / 60 ? [NSString stringWithFormat:@"%ld d %ld h", m / 1440, m % 1440 / 60] : [NSString stringWithFormat:@"%ld d", m / 1440];
+}
+
+static NSString *PadTo(NSString *s, NSUInteger n) { return [s stringByPaddingToLength:MAX(n, s.length) withString:@" " startingAtIndex:0]; }
+
+/// Every keep that has not passed, soonest end first: its name, its part, the time left and who gave it.
+static int KeepList(MMArgs *a) {
+    NSArray<NSDictionary *> *keeps = [MMKeep active];
+    if (a.json) { [a printJSON:keeps]; return 0; }
+    if (!keeps.count) { [a print:@"Nothing is kept."]; return 0; }
+    NSUInteger nameW = 0, partW = 0;
+    for (NSDictionary *k in keeps) {
+        nameW = MAX(nameW, [k[@"name"] length]);
+        partW = MAX(partW, MMExpertPlainName(k[@"expert"]).length);
+    }
+    double now = NSDate.date.timeIntervalSince1970;
+    for (NSDictionary *k in keeps)
+        [a print:@"%@  %@  %@ left  %@", PadTo(k[@"name"], nameW), PadTo(MMExpertPlainName(k[@"expert"]), partW),
+                 Left([k[@"until"] doubleValue] - now), k[@"by"]];
+    return 0;
+}
+
 static int KeepVerb(MMArgs *a) {
+    // No word, and no flag of the keep itself: the list, which reads only.
+    if (!a.words.count && ![a has:@"--days"] && !a.dryRun) return KeepList(a);
     if (a.words.count != 1) return [a usageError];
     NSString *daysOpt = [a option:@"--days"];
     // doubleValue reads 'x' as 0 and '3x' as 3, and 0 ends a keep, so a typo would quietly end one.
@@ -57,7 +87,7 @@ static int KeepVerb(MMArgs *a) {
 }
 
 MMVerbSpec *MMKeepVerbSpec(void) {
-    MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep <port|path|cache name> [--days <n>] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it"
+    MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep [<port|path|cache name>] [--days <n>] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it; with no word, list every keep and the time it has left"
                              mutates:NO run:^int(MMArgs *a) { return KeepVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
     v.mutatingForms = @[@"!--dry-run"];

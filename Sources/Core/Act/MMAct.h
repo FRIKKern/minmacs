@@ -62,6 +62,10 @@ NSArray<MMPlanEntry *> *MMPlan(NSArray<MMFinding *> *findings, MMFacts *facts, M
 + (void)keep:(NSString *)stableKey expert:(NSString *)expert until:(NSDate *)until by:(NSString *)by name:(NSString *)name;
 /// P50. The protect list in the expert's rules file of P36, matched with its wildcards.
 + (BOOL)isProtected:(NSString *)value expert:(NSString *)expert;
+/// Every keep that has not passed, of each expert folder with a keeps file, soonest end first:
+/// {expert, key, name, until, by}, until in seconds since 1970. name and by come from the newest row of the log's keep
+/// table for it; without one, name is the key and by "unknown". It reads only, and makes no folder.
++ (NSArray<NSDictionary *> *)active;
 @end
 
 /// How many times this process read a keeps file on the main thread, for the checks that menus never do.
