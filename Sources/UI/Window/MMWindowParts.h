@@ -286,6 +286,7 @@ static const CGFloat MMWindowAskBand = 44;
 /// The keyboard goes to the field with the caret at its end, and the key is typed there, through the input method.
 - (void)typeKey:(NSEvent *)key;
 /// A link's question in the field, with the keyboard there and the caret at its end. It asks nothing: Return does.
+/// While the person writes in the field, their words stay and the link's question is let go.
 - (void)fill:(NSString *)question;
 - (void)rest;                                                        // the window closed: an empty field
 @end

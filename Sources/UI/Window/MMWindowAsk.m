@@ -68,6 +68,8 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 }
 
 - (void)fill:(NSString *)question {
+    // What the person is writing stays: a link never swaps the words under their Return.
+    if (self.focused && _field.stringValue.length) return;
     _field.stringValue = question;
     if ([self.window makeFirstResponder:_field]) {
         NSText *editor = _field.currentEditor;
