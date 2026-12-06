@@ -41,7 +41,6 @@ NSArray<NSString *> *MMDeviceReadyReasons(NSDictionary *report, NSString *task);
 /// The verb `device ready screen|work [--json]`: exits 0 when ready, 1 when not, 2 for an unknown task.
 int MMDeviceReady(MMArgs *a);
 
-
 /// The legacy names of the five standalone apps, mapped to the expert id each became.
 NSDictionary<NSString *, NSString *> *MMLegacyNames(void);
 
