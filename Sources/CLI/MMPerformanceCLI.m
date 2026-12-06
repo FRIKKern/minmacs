@@ -42,9 +42,13 @@ int MMPerformanceVerb(MMArgs *a) {
              Bytes(p.disk.total - p.disk.used, NO), Parts(p.disk, p.diskGroups, NO)];
     if (p.needsYou) [a print:@"Needs you  %ld", (long)p.needsYou];
     NSInteger i = 0;
-    for (MMPerformanceFix *f in p.fixes)
+    for (MMPerformanceFix *f in p.fixes) {
         [a print:@"%2ld  %-7@ memory %@, disk %@, %@%@", (long)++i, f.kind, Bytes(f.memoryBack, YES),
                  DiskBack(f.diskBack, f.diskPartial), MMPlural((NSInteger)f.rows.count, @"row"), f.needsYou ? @", needs you" : @""];
+        // What it stops, quits or removes, by name. A row not measured yet says so in the menu window's words.
+        NSString *names = [p namesOf:f unmeasured:MMWindowNotMeasured.lowercaseString];
+        if (names.length) [a print:@"    %@", names];
+    }
     // A removal the gains log could not measure makes the look-back's disk that much or more, issue #83.
     MMPerformanceLookBack *b = p.lookBack;
     [a print:@"Back    this week memory %@, disk %@; today memory %@, disk %@", Bytes(b.weekMemory, YES), DiskBack(b.weekDisk, b.weekDiskPartial),
