@@ -188,6 +188,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 @property BOOL sawSnapshot;
 @property BOOL launched;                                // -launch has made the items; a way to Settings waits for it
 @property BOOL settingsWaits;                           // Settings was asked for before that
+@property (copy) NSString *askWaits;                    // or a link's question for Ask MinMacs was
 @property (strong) MMWindowHolder *windowHolder;       // made at the first click on the icon, in window mode
 @property (readonly) MMWindowPanel *windowPanel;       // the holder's panel, made again when it was let go
 @property (strong) MMWindowController *windowController;
@@ -403,6 +404,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     }];
     self.launched = YES;
     if (self.settingsWaits) { self.settingsWaits = NO; [self showSettings:nil]; }
+    if (self.askWaits) { NSString *q = self.askWaits; self.askWaits = nil; [self showAsk:q]; }
 }
 
 /// PLAN.md section 8, once: a lid override the old Insomnia left on goes off, then Noo-Noo's LaunchAgent and the old
@@ -657,6 +659,20 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.settings show:MMSettingsOverview];
 }
 
+/// minmacs://ask?q=: the menu window opens, as for Settings, and the question goes in as if typed. It acts on nothing:
+/// a keep or an undo comes back as the answer's button. With core.window off, or no window to show, Settings opens.
+- (void)showAsk:(NSString *)question {
+    if (!self.launched) { self.askWaits = question; return; }
+    MMExpertItem *one = nil;
+    for (MMExpertItem *x in self.items) if (x.opensWindow) one = x;
+    if (!MMWindowMode() || !one) { [self showSettings:nil]; return; }
+    [NSApp activateIgnoringOtherApps:YES];
+    [self makeWindow];
+    [self.windowPanel holdOpen:MMWindowRouteHold];
+    if (!self.windowPanel.isOpen) [self toggleWindow:one.item.button];
+    [self.windowController askFromLink:question];
+}
+
 /// The words of a link that act on something: tidy stops, removes and cleans. review and restore do not.
 BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqualToString:@"tidy"]; }
 
@@ -668,6 +684,7 @@ BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqu
             case MMRouteLoginOn: [self setLogin:YES]; break;
             case MMRouteLoginOff: [self setLogin:NO]; break;
             case MMRouteSettings: [self showSettings:nil]; break;
+            case MMRouteAsk: [self showAsk:r.question]; break;
             case MMRouteExpert: {
                 id<MMExpert> e = MMExpertNamed(r.expert);
                 BOOL handled = [e respondsToSelector:@selector(openURL:)] && [e openURL:r.url];

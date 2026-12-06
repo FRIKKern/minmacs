@@ -266,10 +266,11 @@ static void C(MMArgs *a, NSString *name, id want, id got) { [a print:@"%@\t%@\t%
 
 static NSString *RouteWords(NSString *url) {
     MMRoute *r = MMRouteURL([NSURL URLWithString:url], nil);
-    NSArray *kinds = @[@"none", @"quit", @"login-on", @"login-off", @"settings", @"expert"];
+    NSArray *kinds = @[@"none", @"quit", @"login-on", @"login-off", @"settings", @"expert", @"ask"];
     NSString *k = kinds[r.kind];
     if (r.kind == MMRouteExpert) k = [NSString stringWithFormat:@"%@ %@ %@", k, r.expert, r.url.absoluteString];
     if (r.words) k = [k stringByAppendingFormat:@" [%@]", [r.words componentsJoinedByString:@" "]];
+    if (r.question) k = [k stringByAppendingFormat:@" '%@'", r.question];
     return k;
 }
 
@@ -286,6 +287,9 @@ static int SelfTest(MMArgs *a) {
     C(a, @"router: minmacs://run-now runs tidy", @"expert minmacs minmacs://run-now [tidy minmacs]", RouteWords(@"minmacs://run-now"));
     C(a, @"router: minmacs://run asks first, so no CLI fallback", @"expert minmacs minmacs://run", RouteWords(@"minmacs://run"));
     C(a, @"router: another scheme is not ours", @"none", RouteWords(@"https://quit"));
+    C(a, @"router: minmacs://ask?q= asks MinMacs the decoded question", @"ask 'what is 3000'", RouteWords(@"minmacs://ask?q=what%20is%203000"));
+    C(a, @"router: minmacs://ask with no q opens Settings", @"settings", RouteWords(@"minmacs://ask"));
+    C(a, @"router: minmacs://ask with an empty q opens Settings", @"settings", RouteWords(@"minmacs://ask?q=%20"));
     C(a, @"router: Info.plist schemes", @"minmacs,locohost,insomnia", [MMURLSchemes() componentsJoinedByString:@","]);
 
     C(a, @"program: a locohost symlink is locohost", @"locohost", MMProgramName("/x/bin/locohost"));

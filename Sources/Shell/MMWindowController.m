@@ -48,6 +48,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     MMModelStop *_asking;                                // the Claude call of the ask that runs now, or nil
     MMWindowAnswer *_askingRules;                        // the rules' answer of that ask, for its Stop
     NSMutableArray<MMAskTurn *> *_turns;                 // the last questions and answers of this open window
+    NSString *_linkAsk;                                  // a question a link asked before the first model, window queue
 }
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
@@ -66,7 +67,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
                                      // A closed window stops a Claude call that runs, and lets its answer and its conversation go.
                                      [self stopAsking];
-                                     self->_built = nil; self->_answer = nil; self->_turns = nil; });
+                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; });
         return;
     }
     atomic_store(&_loginOn, [self.shell loginEnabled]);
@@ -129,6 +130,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     MMWindowModel *m = MMWindowRestModelFrom(_s, _p, x);   // MMWindowModelFrom with the rest's hour and the story that shows
     m.answer = _answer; MMWindowInsidesAttach(m, _s, [MMAppInsides.shared knownFor:MMAppInsidesCmux]);   // memory only
     _built = m;
+    if (_linkAsk) { NSString *q = _linkAsk; _linkAsk = nil; [self windowAsk:q row:nil]; }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.open || m.generation < self->_shown) return;
         self->_shown = m.generation; self->_model = m;
@@ -419,6 +421,14 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
                 if (self.open) { self->_answer = b; [self send]; }
             });
         });
+    });
+}
+
+- (void)askFromLink:(NSString *)question {
+    NSString *q = [question copy];
+    dispatch_async(Queue(), ^{
+        if (self.open && self->_built) [self windowAsk:q row:nil];
+        else self->_linkAsk = q;
     });
 }
 

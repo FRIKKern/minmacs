@@ -81,7 +81,7 @@ minmacs investigate <path>      # the folders, the question and the cost; --yes 
 ## The old names
 
 - **Commands.** A link to the binary named `locohost`, `workforest`, `noo-noo` or `insomnia` answers that expert's verbs first. The commands of MinMacs 1.2 and WorkForest 0.1, such as `minmacs plan` and `workforest list`, are rewritten to 2.0 verbs. [docs/CLI.md](docs/CLI.md#the-old-names) lists each one.
-- **URLs.** The app answers `minmacs://` and `locohost://`. `minmacs://<expert>/<command>` reaches any expert.
+- **URLs.** The app answers `minmacs://` and `locohost://`. `minmacs://<expert>/<command>` reaches any expert. `minmacs://ask?q=<question>` opens the window and asks MinMacs, as if typed; it acts on nothing.
 - **State.** On first launch Core imports the rules, prefs and records of MinMacs 1.2 and LocoHost once. It only reads their files and prefs. `Sources/Core/Store/MMMigrate.m` holds the import.
 
 ## What it costs at rest
