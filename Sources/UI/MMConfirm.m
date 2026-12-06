@@ -23,9 +23,11 @@ static BOOL Ask(NSString *title, NSString *text, NSString *yes, NSView *accessor
     a.informativeText = text ?: @"";
     [a addButtonWithTitle:yes ?: @"OK"]; [a addButtonWithTitle:@"Cancel"];
     if (destructive) {
-        // Return must never confirm a delete with no way back: Cancel takes Return as well as Escape.
+        // No key confirms a delete with no way back: Return does nothing, Escape cancels, and the focus, which Space
+        // presses, starts on Cancel. Only a click or a deliberate Tab to it presses yes.
         a.buttons[0].keyEquivalent = @""; a.buttons[0].hasDestructiveAction = YES;
-        a.buttons[1].keyEquivalent = @"\r";
+        a.buttons[1].keyEquivalent = @"\033";
+        a.window.initialFirstResponder = a.buttons[1];
     }
     if (accessory) { a.accessoryView = accessory; a.window.initialFirstResponder = accessory; }
     [NSApp activateIgnoringOtherApps:YES];

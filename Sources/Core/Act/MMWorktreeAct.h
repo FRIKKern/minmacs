@@ -10,6 +10,9 @@
 /// file inside such a folder, MMWorktreeSecretLike, is kept in, and nil when such a folder cannot be walked whole. A file git lists alone is kept in, even inside a folder
 /// named build. nil when git could not list them.
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames);
+/// The same, with why it is nil: git failed, a cache folder could not be walked whole or holds more than 2,000,000
+/// entries, or holds a git repo, which may hold commits of its own. Any of those keeps the worktree.
+NSArray<NSString *> *MMWorktreeIgnoredFilesWhy(NSString *worktree, NSArray<NSString *> *cacheNames, NSString **why);
 
 /// P52. `git worktree remove <worktree>` in repo, never with --force. When deleteBranch is YES and branch is set,
 /// `git branch -d <branch>` follows, and *branchDeleted says whether git deleted it.
@@ -100,7 +103,7 @@ NSString *MMWorktreeHidesChanges(NSString *worktree);
 BOOL MMWorktreeSecretLike(NSString *name);
 /// Walks the folder rel of worktree with fts, links never followed: each secret-like file in it, relative to the
 /// worktree. *repo YES when a git repo lies anywhere inside. nil with *error when any part of it could not be read or
-/// it holds more than 400,000 entries: what was not walked is not proven free of secrets.
+/// it holds more than 2,000,000 entries: what was not walked is not proven free of secrets.
 NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error);
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
 /// hidden folder beside it, so nothing written to its path from then on is deleted, looks once more at the moved

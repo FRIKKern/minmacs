@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <ctype.h>
 #include <fts.h>
+#include <libproc.h>
 #include <errno.h>
 
 /// git through MMGitPath and MMRun, with MMGit's environment, as the undo engine runs it, so $MINMACS_GIT and a
@@ -35,10 +36,15 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout,
 }
 
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames) {
+    return MMWorktreeIgnoredFilesWhy(worktree, cacheNames, NULL);
+}
+
+NSArray<NSString *> *MMWorktreeIgnoredFilesWhy(NSString *worktree, NSArray<NSString *> *cacheNames, NSString **why) {
+    if (why) *why = nil;
     if (!worktree.length) return nil;
     NSString *out = nil;
     int st = Git(worktree, @[@"ls-files", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 30, &out);
-    if (st != 0) return nil;
+    if (st != 0) { if (why) *why = @"git could not list the files it ignores"; return nil; }
     NSSet *caches = [NSSet setWithArray:cacheNames ?: @[]];
     NSMutableArray *files = [NSMutableArray new];
     for (NSString *raw in [out componentsSeparatedByString:@"\n"]) {
@@ -50,9 +56,14 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
         BOOL cache = [rel.lastPathComponent isEqualToString:@".DS_Store"] || (folder && [caches containsObject:rel.lastPathComponent]);
         if (!cache) { [files addObject:rel]; continue; }
         // A cache folder is not copied, but a secret in it is: a keystore under build/ is no build output.
+        // A cache folder that cannot be walked whole may hold one, and a git repo in one may hold commits of its own:
+        // either keeps the worktree.
         if (folder) {
-            NSArray *secrets = MMWorktreeSecretsUnder(worktree, rel, NULL, NULL);
-            if (!secrets) return nil;   // a cache folder that cannot be walked may hold one: it is not removed
+            BOOL repo = NO;
+            NSString *walk = nil;
+            NSArray *secrets = MMWorktreeSecretsUnder(worktree, rel, &repo, &walk);
+            if (!secrets) { if (why) *why = walk; return nil; }
+            if (repo) { if (why) *why = [rel stringByAppendingString:@" holds a git repo, which may hold commits of its own"]; return nil; }
             [files addObjectsFromArray:secrets];
         }
     }
@@ -70,7 +81,7 @@ BOOL MMWorktreeSecretLike(NSString *name) {
 }
 
 /// At most this many entries are walked. A folder bigger than that is not proven free of secrets.
-static const NSUInteger kWalkLimit = 400000;
+static const NSUInteger kWalkLimit = 2000000;
 
 NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error) {
     if (repo) *repo = NO;
@@ -184,13 +195,15 @@ static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, N
     if (out) *out = nil;
     NSString *git = MMGitPath();
     if (!git || !dir.length) return -1;
-    NSArray *all = [@[@"-C", dir, @"--no-pager", @"-c", @"core.fsmonitor=false", @"-c", @"core.untrackedCache=false"]
+    NSArray *all = [@[@"-C", dir, @"--no-pager", @"-c", @"core.fsmonitor=false", @"-c", @"core.untrackedCache=false", @"-c", @"core.quotePath=true"]
                     arrayByAddingObjectsFromArray:args];
     NSData *o = nil;
     MMRunResult r = MMRun(git, all, input, env, nil, timeout, &o, NULL);
     if (!r.didRun || r.timedOut) return -1;
-    if (out) *out = [[[NSString alloc] initWithData:o ?: NSData.data encoding:NSUTF8StringEncoding] ?: @""
-                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *text = [[NSString alloc] initWithData:o ?: NSData.data encoding:NSUTF8StringEncoding];
+    // Output that does not read as UTF-8 is no answer: an empty string in its place would read as nothing found.
+    if (!text && o.length) return -1;
+    if (out) *out = [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return r.status;
 }
 
@@ -260,6 +273,12 @@ static BOOL UnderRunnerFile(NSString *path) {
     return NO;
 }
 
+static NSString *FreshCwd(pid_t pid) {
+    struct proc_vnodepathinfo v;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) != sizeof v) return nil;
+    return v.pvi_cdir.vip_path[0] ? @(v.pvi_cdir.vip_path) : nil;
+}
+
 static NSString *OwnExecutable(void) {
     static NSString *own; static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -294,8 +313,9 @@ static NSString *ProcessNaming(NSString *worktree, BOOL under) {
         if (p.uid != uid || p.pid <= 1 || [skip containsObject:@(p.pid)]) continue;
         if (p.ppid == me && [p.name isEqualToString:@"git"]) continue;
         if (under) {
-            // Right before a delete for good, a process working inside counts too: it could still write there.
-            NSString *cwd = [s cwdOf:p.pid];
+            // Right before a delete for good, a process working inside counts too: it could still write there. Its
+            // folder is read now, never the sample's memo, which may be older than a cd.
+            NSString *cwd = FreshCwd(p.pid);
             for (NSString *pre in inside)
                 if (cwd.length && ([cwd hasPrefix:pre] || [[cwd stringByAppendingString:@"/"] isEqualToString:pre]))
                     return [NSString stringWithFormat:@"%@, pid %d, works inside it", p.name ?: @"a process", p.pid];

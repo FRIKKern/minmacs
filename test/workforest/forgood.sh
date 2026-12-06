@@ -26,6 +26,7 @@
 #   mv        merged, and a file lands in it once it is set aside: put back where it was, and the record says failed
 #   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
 #   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
+#   nw, cw    a part of node_modules that cannot be read, and a process working inside: kept whole
 #   trunk2    on the remote's default branch, which no protect rule names: the proof refuses it, a way back
 #   dh        a clean detached HEAD on main's tip: deleted for good, as it holds nothing of its own
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
@@ -69,7 +70,8 @@ echo secret >"$FW/ks/build/release.keystore"
 fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
 # One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
 printf 'build/\n' >>"$FB/.git/info/exclude"
-for n in who kb nk st op rw no mv ft dy au sw; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+for n in who kb nk st op rw no mv ft dy au sw nw cw; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+mkdir -p "$FW/nw/node_modules/pkg" "$FW/nw/node_modules/locked"; echo x >"$FW/nw/node_modules/pkg/index.js"
 mkdir -p "$FW/kb/build/outputs"; echo secret >"$FW/kb/build/outputs/release.keystore"; echo x >"$FW/kb/build/app.bin"
 mkdir -p "$FW/nk/node_modules/pkg"; echo secret >"$FW/nk/node_modules/pkg/release.keystore"
 ( cd "$FW/st" && echo stashed >>st-1.txt && G stash -q )
@@ -225,6 +227,17 @@ G -C "$FB" remote set-url origin "$fg_o"
 "$WF" _forgood "$FW/au" manual confirmed >"$wf/fg-au.txt" 2>&1;            check "au: a change assume-unchanged hides: kept by any removal, with the change" "1 hidden 1" \
   "$? $(tail -1 "$FW/au/a.txt" 2>/dev/null) $(grep -c 'hides its changes' "$wf/fg-au.txt")"
 "$WF" remove "$FW/sw" --yes >/dev/null 2>&1;                               check "sw: a change skip-worktree hides: kept by the CLI's remove too, with the change" "1 hidden" "$? $(tail -1 "$FW/sw/a.txt" 2>/dev/null)"
+# nw: a part of node_modules that cannot be read may hold a secret, so the walk fails closed and nothing goes.
+chmod 000 "$FW/nw/node_modules/locked"
+"$WF" _forgood "$FW/nw" manual confirmed >"$wf/fg-nw.txt" 2>&1;            check "nw: a node_modules part that cannot be read: kept whole" "1 yes 1" \
+  "$? $(wf_has "$FW/nw/node_modules/pkg") $(grep -c 'could not all be checked' "$wf/fg-nw.txt")"
+chmod 755 "$FW/nw/node_modules/locked"
+# cw: a process whose working folder is inside, started from there. Only this pid is ever signaled.
+( ( cd "$FW/cw" && exec perl -e 'sleep 600' ) >/dev/null 2>&1 & echo $! >"$wf/fg-cw.pid" ); fg_cw=$(cat "$wf/fg-cw.pid"); procs="$procs $fg_cw"
+sleep 1
+"$WF" _forgood "$FW/cw" manual confirmed >/dev/null 2>&1;                  check "cw: a process working inside it: kept" "1 yes" "$? $(wf_has "$FW/cw")"
+kill "$fg_cw" 2>/dev/null; wait "$fg_cw" 2>/dev/null
+fg_p=""; for p in $procs; do [ "$p" = "$fg_cw" ] || fg_p="$fg_p $p"; done; procs="$fg_p"
 "$WF" _forgood "$FB" manual confirmed >/dev/null 2>&1;                     check "mc: the main checkout is never removed" "1 yes" "$? $(wf_has "$FB/.git")"
 # mv: a git in front of the real one writes a file into the worktree right after it is set aside.
 cat >"$wf/bin/movegit" <<MOVE
@@ -266,7 +279,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

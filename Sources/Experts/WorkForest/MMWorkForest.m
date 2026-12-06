@@ -483,9 +483,10 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
             return NO;
         }
         if (!bundle) [u note:record payload:@{@"worktree": where}];
-        NSArray *files = MMWorktreeIgnoredFiles(t.path, MMTreeDisk.shared.cacheNames);
+        NSString *unsure = nil;
+        NSArray *files = MMWorktreeIgnoredFilesWhy(t.path, MMTreeDisk.shared.cacheNames, &unsure);
         if (!files) {
-            if (error) *error = @"git could not list its ignored files, so it stays";
+            if (error) *error = [NSString stringWithFormat:@"its ignored files could not all be checked, so it stays: %@", unsure ?: @"git failed"];
             return NO;
         }
         if (files.count && ![u recover:files from:t.path record:record error:&err]) {
