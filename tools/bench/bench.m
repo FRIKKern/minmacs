@@ -439,6 +439,11 @@ static int Idle(NSArray<NSString *> *args) {
     [MMGraph.shared stopObserving:graphToken];
     MMCoreStop();
     NSUInteger records = [MMUndo.shared recent:nil limit:1000].count;
+    // The 1-minute load average as the window ends, and the cores that share it. On a runner with more runnable
+    // threads than cores, the graph queue's utility work waits and lands on efficiency cores, and the window's CPU a
+    // tick reads what else runs. gate.py then reads the tick timed alone below.
+    double load[1] = {-1};
+    if (getloadavg(load, 1) != 1) load[0] = -1;
     NSDictionary *ticks = tickRuns > 0 ? TickCost(tickRuns) : @{};
 
     double cpu = (b.cpuNs - a.cpuNs) / 1e9;
@@ -463,6 +468,7 @@ static int Idle(NSArray<NSString *> *args) {
         @"inWindow": @{@"passCPUms": Stats(passCPU), @"rebuildCPUms": Stats(rebuildCPU), @"rebuildWallms": Stats(rebuildWall),
                        @"tickCPUms": Stats(tickCPU)},
         @"tickCost": ticks,
+        @"loadAverage": load[0] >= 0 ? (id)R2(load[0]) : (id)NSNull.null, @"cores": @(NSProcessInfo.processInfo.activeProcessorCount),
         @"senses": senses, @"graph": graph, @"signals": signalCounts,
         @"backoff": NSProcessInfo.processInfo.environment[@"MINMACS_NO_BACKOFF"].length ? @"off" : @"on",
         @"oldApps": old,
