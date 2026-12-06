@@ -391,7 +391,7 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     if (![NSFileManager.defaultManager fileExistsAtPath:[t.path stringByAppendingPathComponent:@".git"]]) return @"it is already gone";
     // Never touched, whatever else holds: a CI runner's work folder, or a folder a live process names, such as the
     // dispatcher that owns a slot worktree. Nor one with a change git status cannot see, which git would delete.
-    return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path);
+    return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path) ?: MMWorktreeNestedRepo(t.path);
 }
 
 /// The proof for a delete for good, read now, or nil with the setting off. A caller who may not, a keep or a protect
@@ -1307,13 +1307,14 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
         // Delete merged worktrees permanently: only with a person here, who confirms it for this worktree by name.
         // Remove proves it again first, and anything not proven keeps a way back.
         if (present && MMWorktreeDeleteMergedOn() && MMWFLooksMergedForGood(t)) {
-            if (MMAskPersonDestructive([NSString stringWithFormat:@"Delete the Worktree %@ for Good?", t.name],
+            NSInteger pick = MMAskPersonDestructive([NSString stringWithFormat:@"Delete the Worktree %@ for Good?", t.name],
                             [NSString stringWithFormat:@"%@ is merged into %@. Right before it goes MinMacs proves again that every commit of it is on "
                              @"the remote and that nothing is in it but node_modules or Python caches. Then it is deleted with no copy, and its disk "
                              @"comes back at once. Undo makes it again from that commit, without its caches. If anything is not proven, it is "
                              @"removed with a way back instead.", t.path.stringByAbbreviatingWithTildeInPath,
-                             t.defaultBranch.length > 7 ? [t.defaultBranch substringFromIndex:7] : @"main"], @"Delete for Good"))
-                [self remove:@[f] why:@"deleted for good from the menu" by:@"manual" forGood:YES];
+                             t.defaultBranch.length > 7 ? [t.defaultBranch substringFromIndex:7] : @"main"], @"Delete for Good", @"Remove with a Way Back");
+            if (pick == 1) [self remove:@[f] why:@"deleted for good from the menu" by:@"manual" forGood:YES];
+            else if (pick == 2) [self remove:@[f] why:@"removed from the menu"];
             return;
         }
         if (Confirm(present, [NSString stringWithFormat:@"Remove the Worktree %@?", t.name],

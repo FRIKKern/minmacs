@@ -93,6 +93,9 @@ NSString *MMWorktreeProofHolds(MMWorktreeProof *proof, NSArray<NSString *> *cach
 /// worktree and the person chose Delete for Good, confirmed, and never while the Mac runs unattended. The CLI, a
 /// link, the window's row menu, Fix Everything, a mode and an agent all keep a way back, invariant 6. nil when it may.
 NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by);
+/// Why no removal may take the worktree: a git repo lies anywhere inside it but its own .git, which git status skips
+/// and git worktree remove would delete with its commits, or a part of it cannot be walked. nil when none. Off main.
+NSString *MMWorktreeNestedRepo(NSString *worktree);
 /// Why no removal may take the worktree: a file in it is marked assume-unchanged, or marked skip-worktree and on disk,
 /// so git status, and git worktree remove with it, would not see a change to it. A sparse checkout's files outside its
 /// cone are not on disk and hold nothing. nil when none is. Off main.

@@ -35,6 +35,8 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout,
     return GitIn(dir, args, MMGitEnvironment(), timeout, output);
 }
 
+static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, NSData *input, NSTimeInterval timeout, NSString **out);
+
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames) {
     return MMWorktreeIgnoredFilesWhy(worktree, cacheNames, NULL);
 }
@@ -43,11 +45,14 @@ NSArray<NSString *> *MMWorktreeIgnoredFilesWhy(NSString *worktree, NSArray<NSStr
     if (why) *why = nil;
     if (!worktree.length) return nil;
     NSString *out = nil;
-    int st = Git(worktree, @[@"ls-files", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 30, &out);
+    // NUL-separated stdout alone, so no name is quoted, no warning reads as a name, and output that is no text is no
+    // answer.
+    int st = GitRun(worktree, @[@"ls-files", @"-z", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"],
+                    MMGitEnvironment(), nil, 30, &out);
     if (st != 0) { if (why) *why = @"git could not list the files it ignores"; return nil; }
     NSSet *caches = [NSSet setWithArray:cacheNames ?: @[]];
     NSMutableArray *files = [NSMutableArray new];
-    for (NSString *raw in [out componentsSeparatedByString:@"\n"]) {
+    for (NSString *raw in [out componentsSeparatedByString:[NSString stringWithFormat:@"%C", (unichar)0]]) {
         BOOL folder = [raw hasSuffix:@"/"];
         NSString *rel = folder ? [raw substringToIndex:raw.length - 1] : raw;
         if (!rel.length) continue;
@@ -195,7 +200,8 @@ static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, N
     if (out) *out = nil;
     NSString *git = MMGitPath();
     if (!git || !dir.length) return -1;
-    NSArray *all = [@[@"-C", dir, @"--no-pager", @"-c", @"core.fsmonitor=false", @"-c", @"core.untrackedCache=false", @"-c", @"core.quotePath=true"]
+    NSArray *all = [@[@"-C", dir, @"--no-pager", @"-c", @"core.fsmonitor=false", @"-c", @"core.untrackedCache=false", @"-c", @"core.quotePath=true",
+                       @"-c", @"core.checkStat=default", @"-c", @"core.trustctime=true"]
                     arrayByAddingObjectsFromArray:args];
     NSData *o = nil;
     MMRunResult r = MMRun(git, all, input, env, nil, timeout, &o, NULL);
@@ -316,6 +322,7 @@ static NSString *ProcessNaming(NSString *worktree, BOOL under) {
             // Right before a delete for good, a process working inside counts too: it could still write there. Its
             // folder is read now, never the sample's memo, which may be older than a cd.
             NSString *cwd = FreshCwd(p.pid);
+            if (!cwd && kill(p.pid, 0) == 0) return [NSString stringWithFormat:@"cannot verify: where %@, pid %d, works could not be read", p.name ?: @"a process", p.pid];
             for (NSString *pre in inside)
                 if (cwd.length && ([cwd hasPrefix:pre] || [[cwd stringByAppendingString:@"/"] isEqualToString:pre]))
                     return [NSString stringWithFormat:@"%@, pid %d, works inside it", p.name ?: @"a process", p.pid];
@@ -452,6 +459,23 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
                                ignored.count == 1 ? @"entry" : @"entries", ignored.firstObject];
     NSString *state = GitStateWhyNot(p);
     if (state) return state;
+    NSString *nested = MMWorktreeNestedRepo(wt);
+    if (nested) return nested;
+    // A clean or smudge filter compares what it made of a file, not the file: a notebook's outputs or a value it blanks
+    // live only on disk. Git LFS's filter keeps the file itself, so it alone may stand.
+    if (GitOut(wt, @[@"ls-files", @"-z"], 60, &out) != 0) return @"cannot verify: git could not list its files";
+    if (out.length) {
+        NSString *attrs = nil;
+        NSData *in = [out dataUsingEncoding:NSUTF8StringEncoding];   // ls-files -z ends each path with NUL, as check-attr reads them
+        if (GitRun(wt, @[@"check-attr", @"-z", @"--stdin", @"filter"], ProofEnvironment(), in, 60, &attrs) != 0)
+            return @"cannot verify: git could not read its attributes";
+        NSArray *f = [attrs componentsSeparatedByString:[NSString stringWithFormat:@"%C", (unichar)0]];
+        for (NSUInteger i = 0; i + 2 < f.count; i += 3) {
+            NSString *v = f[i + 2];
+            if (![v isEqualToString:@"unspecified"] && ![v isEqualToString:@"unset"] && ![v isEqualToString:@"lfs"])
+                return [NSString stringWithFormat:@"%@ passes through the %@ filter, so git status does not see the file itself", f[i], v];
+        }
+    }
     // The stashes last. A stash lives in the repo, not the folder, and still a stash made here keeps a way back.
     if (GitOut(wt, @[@"stash", @"list", @"--format=%P%x09%gs"], 30, &out) != 0) return @"cannot verify: git could not list the stashes";
     NSString *on = p.branch.length ? p.branch : @"(no branch)";
@@ -545,12 +569,17 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     MMWorktreeProof *moved = [MMWorktreeProof new];
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
-    why = LocalWhyNot(moved, cacheNames);
-    if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
-    NSString *named = why ? nil : ProcessNaming(wt, YES);
-    if (named) why = [@"a running process uses it: " stringByAppendingString:named];
-    NSString *gone = nil;
-    if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
+    // From here it is set aside: whatever happens, even an exception, it goes back unless git took it whole.
+    @try {
+        why = LocalWhyNot(moved, cacheNames);
+        if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
+        NSString *named = why ? nil : ProcessNaming(wt, YES);
+        if (named) why = [@"a running process uses it: " stringByAppendingString:named];
+        NSString *gone = nil;
+        if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
+    } @catch (NSException *x) {
+        why = [@"it could not be checked: " stringByAppendingString:x.reason ?: x.name];
+    }
     if (why) {
         BOOL back = !Exists(wt) && GitOut(p.repo, @[@"worktree", @"move", aside, wt], 60, NULL) == 0;
         if (error) *error = back ? why : [NSString stringWithFormat:@"%@. It waits at %@, since it could not go back", why, aside];
@@ -568,6 +597,27 @@ NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by) {
     if (![by isEqualToString:@"manual"]) return [NSString stringWithFormat:@"only a press in the app deletes it for good, and this came from %@", by.length ? by : @"no one"];
     if (MMUnattended()) return @"the Mac runs unattended, so nothing is deleted for good";
     return nil;
+}
+
+NSString *MMWorktreeNestedRepo(NSString *worktree) {
+    if (!worktree.length) return nil;
+    char *paths[] = {(char *)worktree.fileSystemRepresentation, NULL};
+    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_NOSTAT_TYPE, NULL);
+    if (!fts) return @"its files could not all be checked: its folder could not be read";
+    FTSENT *e; NSUInteger n = 0; NSString *why = nil;
+    errno = 0;
+    while ((e = fts_read(fts))) {
+        if (e->fts_info == FTS_DP) continue;
+        if (e->fts_info == FTS_ERR || e->fts_info == FTS_DNR || e->fts_info == FTS_NS) { why = @"its files could not all be checked: a part of it could not be read"; break; }
+        if (++n > kWalkLimit) { why = @"its files could not all be checked: it holds too many"; break; }
+        if (strcmp(e->fts_name, ".git") != 0) continue;
+        if (e->fts_level == 1) { if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }   // its own
+        why = [NSString stringWithFormat:@"a git repo lies inside it, at %s, which may hold commits of its own", e->fts_path + MIN(strlen(paths[0]) + 1, e->fts_pathlen)];
+        break;
+    }
+    if (!why && !e && errno) why = @"its files could not all be checked: the walk failed";
+    fts_close(fts);
+    return why;
 }
 
 NSString *MMWorktreeHidesChanges(NSString *worktree) {

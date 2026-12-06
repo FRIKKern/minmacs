@@ -27,6 +27,8 @@
 #   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
 #   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
 #   nw, cw    a part of node_modules that cannot be read, and a process working inside: kept whole
+#   cx        a process that starts working inside only once it is set aside: put back, kept whole
+#   nr, fl    a repo of its own inside a tracked folder: kept; a file under a clean filter: a way back
 #   trunk2    on the remote's default branch, which no protect rule names: the proof refuses it, a way back
 #   dh        a clean detached HEAD on main's tip: deleted for good, as it holds nothing of its own
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
@@ -70,8 +72,14 @@ echo secret >"$FW/ks/build/release.keystore"
 fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
 # One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
 printf 'build/\n' >>"$FB/.git/info/exclude"
-for n in who kb nk st op rw no mv ft dy au sw nw cw; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+for n in who kb nk st op rw no mv ft dy au sw nw cw cx; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
 mkdir -p "$FW/nw/node_modules/pkg" "$FW/nw/node_modules/locked"; echo x >"$FW/nw/node_modules/pkg/index.js"
+# nr: a repo of its own inside a tracked folder, which git status skips. fl: a notebook a clean filter rewrites for git,
+# by this repo's info/attributes, which names only *.ipynb.
+fg_wt nr; ( cd "$FW/nr" && mkdir -p docs && echo r >docs/readme.txt && G add -A && G commit -qm "nr docs" ); fg_push nr; fg_merge nr
+( cd "$FW/nr/docs" && G init -q . 2>/dev/null && echo i >i.txt && G add i.txt && G commit -qm "inner work" )
+printf '*.ipynb filter=strip\n' >"$FB/.git/info/attributes"
+fg_wt fl; ( cd "$FW/fl" && echo '{"cells": []}' >nb.ipynb && G add -A && G commit -qm "fl notebook" ); fg_push fl; fg_merge fl
 mkdir -p "$FW/kb/build/outputs"; echo secret >"$FW/kb/build/outputs/release.keystore"; echo x >"$FW/kb/build/app.bin"
 mkdir -p "$FW/nk/node_modules/pkg"; echo secret >"$FW/nk/node_modules/pkg/release.keystore"
 ( cd "$FW/st" && echo stashed >>st-1.txt && G stash -q )
@@ -238,6 +246,30 @@ sleep 1
 "$WF" _forgood "$FW/cw" manual confirmed >/dev/null 2>&1;                  check "cw: a process working inside it: kept" "1 yes" "$? $(wf_has "$FW/cw")"
 kill "$fg_cw" 2>/dev/null; wait "$fg_cw" 2>/dev/null
 fg_p=""; for p in $procs; do [ "$p" = "$fg_cw" ] || fg_p="$fg_p $p"; done; procs="$fg_p"
+# cx: a process that starts working inside it only once it is set aside, after every keep has looked: the look right
+# before git deletes it reads where each process works now. Only that pid is ever signaled.
+cat >"$wf/bin/cwdgit" <<CWD
+#!/bin/sh
+case " \$* " in
+  *" worktree move "*)
+    "$fg_git" "\$@"; st=\$?
+    for a in "\$@"; do last=\$a; done
+    if [ \$st = 0 ] && [ ! -e "$wf/cwd.started" ]; then
+      : >"$wf/cwd.started"
+      ( cd "\$last" && exec perl -e 'sleep 120' ) </dev/null >/dev/null 2>&1 & echo \$! >"$wf/cwd.pid"; sleep 1
+    fi
+    exit \$st ;;
+esac
+exec "$fg_git" "\$@"
+CWD
+chmod +x "$wf/bin/cwdgit"
+MINMACS_GIT="$wf/bin/cwdgit" "$WF" _forgood "$FW/cx" manual confirmed >"$wf/fg-cx.txt" 2>&1; fg_x=$?
+fg_cx=$(cat "$wf/cwd.pid" 2>/dev/null); [ -n "$fg_cx" ] && kill "$fg_cx" 2>/dev/null
+check "cx: a process that works inside it once it is set aside stops the delete, and it goes back" "1 yes 1" \
+  "$fg_x $(wf_has "$FW/cx/cx-1.txt") $(grep -c 'works inside it' "$wf/fg-cx.txt")"
+check "nr: a repo of its own inside a tracked folder: kept, with its commit" "1 inner work" \
+  "$("$WF" _forgood "$FW/nr" manual confirmed >/dev/null 2>&1; echo $?) $(G -C "$FW/nr/docs" log -1 --format=%s 2>/dev/null)"
+check "fl: a file under a clean filter: a way back" "0 trash yes" "$(fg_refused fl 'filter, so git status does not see the file itself')"
 "$WF" _forgood "$FB" manual confirmed >/dev/null 2>&1;                     check "mc: the main checkout is never removed" "1 yes" "$? $(wf_has "$FB/.git")"
 # mv: a git in front of the real one writes a file into the worktree right after it is set aside.
 cat >"$wf/bin/movegit" <<MOVE
@@ -279,7 +311,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

@@ -8,28 +8,30 @@ static atomic_uint gCalls;
 NSUInteger MMAskPersonCalls(void) { return atomic_load(&gCalls); }
 #endif
 
-static BOOL Ask(NSString *title, NSString *text, NSString *yes, NSView *accessory, BOOL destructive);
+static NSInteger Ask(NSString *title, NSString *text, NSString *yes, NSString *other, NSView *accessory, BOOL destructive);
 
-BOOL MMAskPerson(NSString *title, NSString *text, NSString *yes, NSView *accessory) { return Ask(title, text, yes, accessory, NO); }
-BOOL MMAskPersonDestructive(NSString *title, NSString *text, NSString *yes) { return Ask(title, text, yes, nil, YES); }
+BOOL MMAskPerson(NSString *title, NSString *text, NSString *yes, NSView *accessory) { return Ask(title, text, yes, nil, accessory, NO) == 1; }
+NSInteger MMAskPersonDestructive(NSString *title, NSString *text, NSString *yes, NSString *other) { return Ask(title, text, yes, other, nil, YES); }
 
-static BOOL Ask(NSString *title, NSString *text, NSString *yes, NSView *accessory, BOOL destructive) {
+static NSInteger Ask(NSString *title, NSString *text, NSString *yes, NSString *other, NSView *accessory, BOOL destructive) {
 #ifdef MM_TESTS
     atomic_fetch_add(&gCalls, 1);
 #endif
-    if (!NSThread.isMainThread || !NSApp) return NO;
+    if (!NSThread.isMainThread || !NSApp) return 0;
     NSAlert *a = [NSAlert new];
     a.messageText = title ?: @"";
     a.informativeText = text ?: @"";
     [a addButtonWithTitle:yes ?: @"OK"]; [a addButtonWithTitle:@"Cancel"];
+    if (other.length) [a addButtonWithTitle:other];
     if (destructive) {
-        // No key confirms a delete with no way back: Return does nothing, Escape cancels, and the focus, which Space
-        // presses, starts on Cancel. Only a click or a deliberate Tab to it presses yes.
-        a.buttons[0].keyEquivalent = @""; a.buttons[0].hasDestructiveAction = YES;
+        // No key confirms a delete with no way back: it has no key equivalent and never takes the keyboard focus, so
+        // only a click presses it. Return does nothing and Escape cancels.
+        a.buttons[0].keyEquivalent = @""; a.buttons[0].hasDestructiveAction = YES; a.buttons[0].refusesFirstResponder = YES;
         a.buttons[1].keyEquivalent = @"\033";
         a.window.initialFirstResponder = a.buttons[1];
     }
     if (accessory) { a.accessoryView = accessory; a.window.initialFirstResponder = accessory; }
     [NSApp activateIgnoringOtherApps:YES];
-    return [a runModal] == NSAlertFirstButtonReturn;
+    NSModalResponse r = [a runModal];
+    return r == NSAlertFirstButtonReturn ? 1 : r == NSAlertThirdButtonReturn ? 2 : 0;
 }
