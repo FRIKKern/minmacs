@@ -9,9 +9,24 @@
 
 sk="$MINMACS_HOME/soak"
 sk_t0=$(date +%s)
-mkdir -p "$sk/tmp" "$sk/refuse"
+mkdir -p "$sk/tmp" "$sk/refuse" "$sk/tick/claude" "$sk/tick/codex" "$sk/tick/pi"
+
+# The whole process's CPU a tick, once a day. Every CI bench run so far read a load average over the cores and
+# skipped it, so the nightly Soak reads it here, before its own run loads the Mac, and gate.py --daily-tick fails a
+# night with no unsaturated reading. Run alone, the section builds the bench, and the soak links its objects.
+sk_bn="$MINMACS_HOME/bench/bench/bench"
+[ -x "$sk_bn" ] || sk_bn=$(BUILD_DIR="$MINMACS_HOME/bench" tools/bench/build.sh 2>"$sk/bench-build.err")
+env MINMACS_HOME="$sk/tick" CLAUDE_CONFIG_DIR="$sk/tick/claude" CODEX_HOME="$sk/tick/codex" PI_CODING_AGENT_SESSION_DIR="$sk/tick/pi" \
+  MINMACS_NO_BACKOFF=1 MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false \
+  "$sk_bn" idle --warmup 6 --seconds 30 --tick-runs 0 >"$sk/tick.json" 2>"$sk/tick.err"
+python3 tools/bench/gate.py --daily-tick tools/bench/budgets.json "$sk/tick.json" >"$sk/tick-gate.txt"; sk_g=$?
+printf '    gate: %s\n' "$(tr '\t' ' ' <"$sk/tick-gate.txt")"
+# On a person's Mac a busy hour is a note; on CI, where the nightly Soak runs, it fails the night.
+if [ -n "${CI:-}" ] || ! grep -q 'no unsaturated reading' "$sk/tick-gate.txt"; then
+  check "soak: the whole process's CPU a tick is gated, on a Mac under its cores" 0 "$sk_g"
+fi
 # The bench section, which runs before this one, built the same Sources at -O2. Its objects are linked here, so only
-# soak.m compiles. Run alone, the soak builds everything.
+# soak.m compiles. Run alone, the tick reading above built them.
 sk_dir=$(SOAK_OBJS="$MINMACS_HOME/bench/bench/obj" BUILD_DIR="$sk" tools/soak/build.sh 2>"$sk/build.err"); sk_r=$?
 check "soak: the soak, procstat and the fake agent build" 0 "$sk_r"
 check "soak: the build has no warnings" 0 "$(cat "$sk/soak/clang.log" "$sk/build.err" 2>/dev/null | grep -c 'warning:')"

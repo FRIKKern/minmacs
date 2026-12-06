@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The regression gate: reads results from tools/bench/bench and checks them against budgets.json.
 
-Usage: gate.py [--strict] budgets.json result.json ...
+Usage: gate.py [--strict] [--daily-tick] budgets.json result.json ...
+--daily-tick gates only the whole process's CPU a tick, from the idle run alone, and fails a run on a saturated Mac
+with the reading named as missing: the nightly Soak runs it, so a day with no such reading fails.
 Each result is known by its kind: idle, menus, startup, hangs, scale or history. A budget whose input is not given is skipped.
 A budget with no input reads the idle and menus runs. tools/bench/run.sh gives idle, menus, two startups, hangs and history.
 tools/bench/scale.sh gives two scale runs, a launch with no caches and a later one, issue #54.
@@ -26,19 +28,20 @@ def tick_alone(idle):
     return round(sum(parts), 3)
 
 
-def tick_cpu(idle):
+def tick_cpu(idle, daily=False):
     """The mean of the whole process's CPU from one sample to the next, issue #52, on a Mac that is not saturated.
     When the 1-minute load average as the window ended was over the cores, as on a shared CI runner with other jobs
     building, the window's tick reads what else runs: the graph queue's utility work waits and lands on efficiency
     cores, and one 30-second window holds about 6 ticks. The
     window's mean is skipped, with the reason and its numbers. The tick timed alone has its own budget, tickAloneCPUms,
-    gated on every run, and the idle CPU budget still gates the whole process over the window."""
+    gated on every run, and the idle CPU budget still gates the whole process over the window. With daily, the
+    nightly Soak's gate, that run has no reading, which fails."""
     w = idle["inWindow"]
     t = w.get("tickCPUms", {})
     load, cores = idle.get("loadAverage"), idle.get("cores")
     if load is not None and cores and load > cores:
-        return (None, "skip:load average %s on %d cores, so the window reads what else runs; it read a mean of %s ms, median %s ms" % (
-            load, cores, t.get("mean", "-"), t.get("median", "-")))
+        return (None, "%sload average %s on %d cores, so the window reads what else runs; it read a mean of %s ms, median %s ms" % (
+            "no unsaturated reading today: " if daily else "skip:", load, cores, t.get("mean", "-"), t.get("median", "-")))
     if t.get("n"):
         return (t["mean"], "mean")
     return (round(w["passCPUms"]["median"] + w["rebuildCPUms"]["median"], 3), "")
@@ -105,7 +108,8 @@ def values(idle, menus, startups=(), hangs=None, scales=(), history=None):
 def main():
     args = sys.argv[1:]
     strict = "--strict" in args
-    args = [a for a in args if a != "--strict"]
+    daily = "--daily-tick" in args
+    args = [a for a in args if a not in ("--strict", "--daily-tick")]
     budgets = json.load(open(args[0]))["budgets"]
     results = [json.load(open(a)) for a in args[1:]]
     idle = next((x for x in results if x.get("kind") == "idle"), None)
@@ -116,7 +120,12 @@ def main():
     history = next((x for x in results if x.get("kind") == "history"), None)
     given = {"startup": bool(startups), "hangs": hangs is not None, "scale": bool(scales), "history": history is not None,
              "": idle is not None and menus is not None}
-    v = values(idle, menus, startups, hangs, scales, history)
+    if daily:
+        budgets = [b for b in budgets if b["key"] == "tickCPUms"]
+        given = {"": True}
+        v = {"tickCPUms": tick_cpu(idle, daily=True) if idle else (None, "no idle run given")}
+    else:
+        v = values(idle, menus, startups, hangs, scales, history)
     failed = 0
     for b in budgets:
         what = b["what"]
@@ -131,7 +140,7 @@ def main():
             print("skip\t%s\t%s\tbudget %s %s\t-" % (what, where[5:], b["max"], b["unit"]))
             continue
         if got is None:
-            print("FAIL\t%s\tno value\tbudget %s %s\t-" % (what, b["max"], b["unit"]))
+            print("FAIL\t%s\t%s\tbudget %s %s\t-" % (what, where or "no value", b["max"], b["unit"]))
             failed += 1
             continue
         def within(limit):
