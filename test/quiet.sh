@@ -168,6 +168,34 @@ qi=0; while kill -0 "$qt_h3" 2>/dev/null && [ $qi -lt 50 ]; do qi=$((qi+1)); sle
 check "quiet: and its keeper let go" ended "$(tail -1 "$qt/hold3.out")"
 qt_unproc "$qt_h3"
 
+echo "-- a hold given --for ends when its time runs out"
+qt_tool cli quiet hold "$qt_s1" --for abc >/dev/null 2>&1
+check "quiet: --for abc is a usage error" 2 "$?"
+qt_tool cli quiet hold "$qt_s1" --for 0 >/dev/null 2>&1
+check "quiet: --for 0 is a usage error" 2 "$?"
+check "quiet: --dry-run says the time" "would keep quiet, and the Mac and display awake, until pid $qt_s1 exits or for 45 minutes, whichever comes first: $qt_reason" \
+  "$(qt_env MINMACS_COLD=1 "$BIN" quiet hold "$qt_s1" --reason "$qt_reason" --for 45 --dry-run 2>/dev/null)"
+(exec env MINMACS_HOME="$qt" "$DQ" hold "$qt_s1" "$qt_reason" 60 45 >"$qt/hold4.out" 2>"$qt/hold4.err") &
+qt_h4=$!; procs="$procs $qt_h4"
+qt_until "j['active'] and j['holders'][0]['pid'] == $qt_s1"
+check "quiet: a hold given --for is active" 0 "$?"
+check "quiet: quiet --json gives its until, 45 minutes after its since" True \
+  "$(qt_quiet "abs(j['holders'][0]['until'] - j['holders'][0]['since'] - 2700) <= 2")"
+# Its time is set to now in holds.json, as if 45 minutes went by. The next read from any process ends it.
+python3 -I -c 'import json, os, sys, time
+p = sys.argv[1]; d = json.load(open(p))
+for e in d["holds"].values(): e["until"] = int(time.time())
+open(p + ".new", "w").write(json.dumps(d)); os.replace(p + ".new", p)' "$qt/quiet/holds.json"
+check "quiet: a hold whose time passed ends at the next read" False "$(qt_quiet "j['active']")"
+check "quiet: and leaves holds.json" "{\"holds\":{}}" "$(tr -d ' \n' <"$qt/quiet/holds.json")"
+qi=0; while kill -0 "$qt_h4" 2>/dev/null && [ $qi -lt 50 ]; do qi=$((qi+1)); sleep 0.1; done
+check "quiet: its keeper let go when its time ran out" ended "$(tail -1 "$qt/hold4.out")"
+qt_unproc "$qt_h4"
+check "quiet: the held process was not signaled when its time ran out" 0 "$(kill -0 "$qt_s1" 2>/dev/null; echo $?)"
+qt_env MINMACS_COLD=1 "$BIN" log --json --limit 100 >"$qt/log-expired.json" 2>/dev/null
+check "quiet: the log says its time ran out, with how expired" 1 \
+  "$(json "len([e for e in j['entries'] if e['kind'] == 'quiet' and e['who'] == 'when its time ran out' and __import__('re').match(r'Quiet for $qt_reason, pid $qt_s1, [0-9]{2}:[0-9]{2} to [0-9]{2}:[0-9]{2}\. Its time ran out\.$', e['sentence'])])" <"$qt/log-expired.json")"
+
 echo "-- invariants in the source"
 check "quiet: the check sits in the shared plan and run, not in an expert" "1 1" \
   "$(grep -c 'if (act && quiet)' Sources/Core/Act/MMAct.m) $(grep -c 'problem = \[@"kept: " stringByAppendingString:quiet\]' Sources/Core/Act/MMAct.m)"

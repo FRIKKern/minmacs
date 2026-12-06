@@ -342,7 +342,8 @@ static MMWindowLogEntry *NoticeEntry(MMLogEntry *row, NSDate *now) {
     return MMWindowLogEntryOf(row, @"notice", s, nil, now);
 }
 
-/// A quiet hold that ended: "Quiet for a screen recording, pid 4123, 12:03 to 12:41." No parentheses: docs/DESIGN.md.
+/// A quiet hold that ended: "Quiet for a screen recording, pid 4123, 12:03 to 12:41.", and for one whose time ran out
+/// "... 12:03 to 12:48. Its time ran out." No parentheses: docs/DESIGN.md.
 static MMWindowLogEntry *QuietEndEntry(MMLogEntry *row, NSDate *now) {
     NSDictionary *b = row.body;
     NSString *reason = Str(b[@"reason"]) ?: @"a task";
@@ -354,8 +355,10 @@ static MMWindowLogEntry *QuietEndEntry(MMLogEntry *row, NSDate *now) {
     if (from && until) s = [NSString stringWithFormat:@"%@, %@ to %@.", what, from, Clock([NSDate dateWithTimeIntervalSince1970:until.doubleValue])];
     else if (from) s = [NSString stringWithFormat:@"%@ from %@. It ended while MinMacs did not run.", what, from];
     else s = [what stringByAppendingString:@" ended."];
+    if ([how isEqualToString:@"expired"]) s = [s stringByAppendingString:@" Its time ran out."];
     if ([how isEqualToString:@"released"]) who = MMWindowLogWho(Str(b[@"by"]), nil) ?: @"when it was released";
     else if ([how isEqualToString:@"exited"]) who = @"when its process ended";
+    else if ([how isEqualToString:@"expired"]) who = @"when its time ran out";
     else who = @"when MinMacs started again";
     MMWindowLogEntry *e = MMWindowLogEntryOf(row, @"quiet", s, who, now);
     return e;
