@@ -391,6 +391,9 @@ check "and stops nothing" yes "$(lh_listening "$P")"
 "$LH" close "$P" --yes >/dev/null
 rid=$("$LH" restore --json | json "[x['rid'] for x in j if x['port'] == $P][0]")
 check "restore lists the stop with its record id" yes "$([ -n "$rid" ] && echo yes || echo no)"
+# The port of a stop that can still be undone is not free: a server put there would make its Restore fail.
+r=$("$LH" free "$P" --json 2>/dev/null | json "j['port'] > $P and any(x['port'] == $P and x['rid'] == '$rid' for x in j['skipped'])")
+check "locohost: free skips the port of a restorable stopped server" "True 1" "$r $("$LH" free "$P" 2>&1 >/dev/null | grep -c "^skipped :$P, kept for ")"
 # The list only reads the undo log, so it runs with no app; starting one again still needs the app.
 MINMACS_COLD=1 "$lh/real/locohost" restore --json >"$lh/coldrestore.json" 2>/dev/null; rc=$?
 r=$(json "any(x['rid'] == '$rid' for x in j)" <"$lh/coldrestore.json" 2>/dev/null)

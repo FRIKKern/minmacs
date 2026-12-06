@@ -6,11 +6,9 @@
 // terminal from the app too, and reads the snapshot MMArgs gives it: the app's, or the CLI's cold one from Sources/CLI.
 // No verb samples on its own.
 #import <AppKit/AppKit.h>
-#import <netinet/in.h>
-#import <sys/socket.h>
-#import <arpa/inet.h>
 #import "Experts/LocoHost/MMLocoHost.h"
 #import "Experts/LocoHost/MMLHScan.h"
+#import "Experts/LocoHost/MMLHPorts.h"
 #import "UI/MMFormat.h"
 #import "CLI/MMArgs.h"
 
@@ -134,52 +132,6 @@ static int NotConfirmed(MMLHAnswer answer) {
     return 1;
 }
 
-#pragma mark - Ports
-
-static BOOL Connects(const char *addr, int family, NSInteger port) {
-    int fd = socket(family, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-    struct sockaddr_storage ss = {0}; socklen_t len;
-    if (family == AF_INET) {
-        struct sockaddr_in *a = (struct sockaddr_in *)&ss; a->sin_family = AF_INET; a->sin_port = htons((uint16_t)port);
-        inet_pton(AF_INET, addr, &a->sin_addr); len = sizeof *a;
-    } else {
-        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss; a->sin6_family = AF_INET6; a->sin6_port = htons((uint16_t)port);
-        inet_pton(AF_INET6, addr, &a->sin6_addr); len = sizeof *a;
-    }
-    BOOL ok = connect(fd, (struct sockaddr *)&ss, len) == 0;
-    close(fd);
-    return ok;
-}
-
-/// Anything answers a TCP connect on loopback.
-static BOOL Listening(NSInteger port) { return Connects("127.0.0.1", AF_INET, port) || Connects("::1", AF_INET6, port); }
-
-static BOOL PortFree(NSInteger port) {
-    if (Listening(port)) return NO;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_ANY);
-    BOOL ok = bind(fd, (struct sockaddr *)&a, sizeof a) == 0;
-    close(fd);
-    return ok;
-}
-
-static NSInteger HTTPStatus(NSInteger port) {
-    __block NSInteger status = 0;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    cfg.timeoutIntervalForRequest = 2;
-    NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg];
-    [[s dataTaskWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%ld/", (long)port]]
-      completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
-        if ([resp isKindOfClass:NSHTTPURLResponse.class]) status = ((NSHTTPURLResponse *)resp).statusCode;
-        dispatch_semaphore_signal(sem);
-    }] resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
-    [s invalidateAndCancel];
-    return status;
-}
-
 #pragma mark - The snapshot
 
 /// The snapshot this verb reads, from MMArgs: the app's current one, or in the CLI one Sources/CLI builds cold.
@@ -286,16 +238,6 @@ static BOOL PortOptOK(MMLHArgs *a) {
     return ![a has:@"--port"] || PortArg([a opt:@"--port"], &port);
 }
 
-static int Free(MMLHArgs *a) {
-    NSInteger start = 3000;
-    if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port] [--json]" stringByAppendingString:kPortRule]);
-    for (NSInteger p = start; p < 65536; p++)
-        if (PortFree(p)) { if (a.json) PrintJSON(@{@"port": @(p)}); else Outf("%ld\n", (long)p); return 0; }
-    Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
-    if (a.json) PrintJSON(@{@"port": NSNull.null, @"from": @(start)});
-    return 1;
-}
-
 static int Ready(MMLHArgs *a) {
     NSString *usage = @"locohost ready <port> [--http] [--timeout s] [--json]";
     if (!a.arg1) return Usage(usage);
@@ -310,20 +252,14 @@ static int Ready(MMLHArgs *a) {
             return Usage([usage stringByAppendingString:@": the timeout is a number of seconds above 0"]);
     }
     BOOL http = [a has:@"--http"];
-    NSDate *start = NSDate.date;
-    while (-start.timeIntervalSinceNow < timeout) {
-        if (Listening(port)) {
-            NSInteger st = http ? HTTPStatus(port) : 0;
-            if (!http || (st > 0 && st < 500)) {
-                if (a.json) PrintJSON(@{@"port": @(port), @"ready": @YES, @"seconds": @(-start.timeIntervalSinceNow), @"http": @(st)});
-                else Outf("ready :%ld after %.1fs%s\n", (long)port, -start.timeIntervalSinceNow, http ? [NSString stringWithFormat:@", HTTP %ld", (long)st].UTF8String : "");
-                return 0;
-            }
-        }
-        [NSThread sleepForTimeInterval:0.25];
+    NSInteger st = 0; double secs = 0;
+    if (MMLHWaitReady(port, http, timeout, &st, &secs)) {
+        if (a.json) PrintJSON(@{@"port": @(port), @"ready": @YES, @"seconds": @(secs), @"http": @(st)});
+        else Outf("ready :%ld after %.1fs%s\n", (long)port, secs, http ? [NSString stringWithFormat:@", HTTP %ld", (long)st].UTF8String : "");
+        return 0;
     }
     Err([NSString stringWithFormat:@"not ready: nothing %@ on :%ld after %.0fs", http ? @"answered HTTP" : @"accepted a connection", (long)port, timeout]);
-    if (a.json) PrintJSON(@{@"port": @(port), @"ready": @NO, @"seconds": @(-start.timeIntervalSinceNow)});
+    if (a.json) PrintJSON(@{@"port": @(port), @"ready": @NO, @"seconds": @(secs)});
     return 1;
 }
 
@@ -409,7 +345,7 @@ static int Who(MMLHArgs *a) {
         for (NSDictionary *i in MMLocoHost.shared.ignored)
             if ([i[@"ports"] containsObject:@(a.arg1.integerValue)]) { Outf(":%s is held by %s, pid %d, which MinMacs ignores\n", a.arg1.UTF8String, [i[@"name"] UTF8String], [i[@"pid"] intValue]); return 0; }
         if (n < 1 || n > 65535) return NoHost(a.arg1);   // no server has it as pid, and no port is outside 1-65535, so nothing is probed
-        Outf(":%s is %s\n", a.arg1.UTF8String, Listening(a.arg1.integerValue) ? "taken by a process MinMacs cannot read, of another user or root" : "free");
+        Outf(":%s is %s\n", a.arg1.UTF8String, MMLHListening(a.arg1.integerValue) ? "taken by a process MinMacs cannot read, of another user or root" : "free");
         return 1;
     }
     MMLHHost *h = Host(f);
@@ -818,6 +754,35 @@ static NSDictionary *StopJSON(MMUndoRecord *r) {
              @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)};
 }
 
+/// The ports a stop MinMacs can still undo needs back, newest stop first: its Restore fails once another server took it.
+static NSDictionary<NSNumber *, NSDictionary *> *HeldPorts(void) {
+    NSMutableDictionary *out = [NSMutableDictionary new];
+    for (MMUndoRecord *r in Stops()) {
+        NSDictionary *j = StopJSON(r);
+        if ([j[@"canRestore"] boolValue] && [j[@"port"] integerValue] > 0 && !out[j[@"port"]]) out[j[@"port"]] = j;
+    }
+    return out;
+}
+
+static int Free(MMLHArgs *a) {
+    NSInteger start = 3000;
+    if (a.arg1 && !PortArg(a.arg1, &start)) return Usage([@"locohost free [port] [--json]" stringByAppendingString:kPortRule]);
+    NSArray<NSDictionary *> *held = nil;
+    NSInteger p = MMLHFreePort(start, HeldPorts(), &held);
+    NSMutableArray *skipped = [NSMutableArray new];
+    for (NSDictionary *j in held) {
+        [skipped addObject:@{@"port": j[@"port"], @"framework": j[@"framework"], @"rid": j[@"rid"]}];
+        if (a.json) continue;
+        NSString *who = [j[@"project"] length] ? j[@"project"] : [j[@"framework"] length] ? j[@"framework"] : @"a server";
+        NSString *ago = MMAgo([NSDate dateWithTimeIntervalSince1970:[j[@"at"] doubleValue]]);
+        Err([NSString stringWithFormat:@"skipped :%@, kept for %@, which MinMacs stopped %@", j[@"port"], who, [ago isEqualToString:@"now"] ? @"just now" : ago]);
+    }
+    if (p) { if (a.json) PrintJSON(@{@"port": @(p), @"skipped": skipped}); else Outf("%ld\n", (long)p); return 0; }
+    Err([NSString stringWithFormat:@"no free port from :%ld to :65535", (long)start]);
+    if (a.json) PrintJSON(@{@"port": NSNull.null, @"from": @(start), @"skipped": skipped});
+    return 1;
+}
+
 static int Stopped(MMLHArgs *a) {
     NSArray<MMUndoRecord *> *all = Stops();
     if (a.json) { NSMutableArray *o = [NSMutableArray new]; for (MMUndoRecord *r in all) [o addObject:StopJSON(r)]; PrintJSON(o); return 0; }
@@ -834,7 +799,7 @@ static int Stopped(MMLHArgs *a) {
 static int RestartPort(NSInteger port, MMLHArgs *a) {
     for (MMUndoRecord *r in Stops()) {
         if (MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue != port || r.state != MMUndoDone) continue;
-        if (Listening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
+        if (MMLHListening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
         if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }
         __block NSString *problem = nil;
         OffMain(^{ problem = [MMUndo.shared restore:r.rid]; });
@@ -882,7 +847,7 @@ static int Restore(MMLHArgs *a) {
         return 1;
     }
     NSInteger port = MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue;
-    if (port && Listening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
+    if (port && MMLHListening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
     if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }
     __block NSString *problem = nil;
     OffMain(^{ problem = [MMUndo.shared restore:r.rid]; });
