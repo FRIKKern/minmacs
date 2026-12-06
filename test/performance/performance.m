@@ -93,7 +93,12 @@ static NSValue *V(pid_t pid, uint64_t start) { MMProcKey k = { pid, start }; ret
 @interface TPolicy : NSObject <MMExpertPolicy>
 @end
 @implementation TPolicy
-- (NSString *)workKeeps:(MMFinding *)f facts:(MMFacts *)facts { return f.facts[@"keep"]; }
+- (NSString *)workKeeps:(MMFinding *)f facts:(MMFacts *)facts {
+    // As WorkForest's keep reads a worktree: off main, and outside a build on the snapshot, it walks the disk now.
+    if ([f.kind isEqualToString:@"worktree"] && f.path && !NSThread.isMainThread && !MMWrapUpOnSnapshot)
+        (void)[MMTreeDisk.shared factsFor:f.path read:MMTreeDiskNow];
+    return f.facts[@"keep"];
+}
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r { return nil; }
 @end
 
@@ -286,6 +291,22 @@ static void Model(void) {
     __block MMPerformance *p;
     dispatch_sync(MMQueue(@"perftest", @"build", QOS_CLASS_USER_INITIATED), ^{ p = [MMPerformance from:s history:Hour(8 * GB) lookBack:nil]; });
     NSDictionary *j = p.json;
+
+    // Issue #253: w2 is merged and no Wrap Up takes it, so its keep runs in the build's second loop. A dispatch_sync
+    // from main can run on main, where no keep walks, so this build runs on a queue's own thread.
+    __block uint64_t walks = 0;
+    __block BOOL offMain = NO, removes = NO;
+    dispatch_semaphore_t built = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"perftest", @"walks", QOS_CLASS_USER_INITIATED), ^{
+        offMain = !NSThread.isMainThread;
+        uint64_t before = MMTreeDisk.shared.generation;
+        removes = [[[MMPerformance from:s history:Hour(8 * GB) lookBack:nil].fixes valueForKey:@"kind"] containsObject:@"remove"];
+        walks = MMTreeDisk.shared.generation - before;
+        dispatch_semaphore_signal(built);
+    });
+    dispatch_semaphore_wait(built, DISPATCH_TIME_FOREVER);
+    T(@"performance: a merged worktree no Wrap Up takes is judged from the snapshot, with no disk walk", @"yes 0 yes",
+      [NSString stringWithFormat:@"%@ %llu %@", YN(offMain), walks, YN(removes)]);
 
     // The ring.
     T(@"performance: memory total is the Mac's physical memory", @(NSProcessInfo.processInfo.physicalMemory), @(p.memory.total));

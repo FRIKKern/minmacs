@@ -73,13 +73,16 @@
 
 - (BOOL)typeIntoAsk:(NSEvent *)e {
     if (_quiet || !self.model || self.showsWelcome || self.showsSettings || _middle.askBar.focused) return NO;
-    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask & ~(NSEventModifierFlagShift | NSEventModifierFlagCapsLock);
+    // Option types on many layouts, @ is Option-L on a German one, so it passes with Shift; Command and Control do not.
+    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask
+                               & ~(NSEventModifierFlagShift | NSEventModifierFlagCapsLock | NSEventModifierFlagOption);
     if (flags) return NO;
     // Return, Tab, Space, Delete, Escape and the arrows keep their own work.
     unsigned short code = e.keyCode;
     if (code == 36 || code == 48 || code == 49 || code == 51 || code == 53 || code == 76 || code == 117 || (code >= 123 && code <= 126)) return NO;
+    // A dead key, such as Option-E, has no characters yet: the field editor's input method composes it with the next.
     NSString *typed = e.characters;
-    if (!typed.length || [typed characterAtIndex:0] < 0x20 || ([typed characterAtIndex:0] >= 0xF700 && [typed characterAtIndex:0] <= 0xF8FF)) return NO;
+    if (typed.length && ([typed characterAtIndex:0] < 0x20 || ([typed characterAtIndex:0] >= 0xF700 && [typed characterAtIndex:0] <= 0xF8FF))) return NO;
     [_middle.askBar typeKey:e];
     return YES;
 }

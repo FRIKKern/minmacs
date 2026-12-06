@@ -1,19 +1,48 @@
-// The arrow keys of the whole window, MMWindowViewParts.h: they move the active row between the two sides.
+// The keys that move the active row, MMWindowViewParts.h: the arrows between the two sides, and Home, End, Page Up
+// and Page Down on its side.
 #import "UI/Window/MMWindowViewParts.h"
 #import "UI/Window/MMWindowTree.h"
+
+/// Home and End: the side's first or last row. Page Down and Page Up: as many rows as the active row's group shows
+/// now, stopping at the group's end, and from there on into the next group's first row or the one before's last.
+/// With no active row, End takes the last row and the others the first.
+static NSString *MMWindowPageKey(MMWindowListView *list, NSString *active, unsigned short code) {
+    NSArray<NSString *> *keys = list.rowKeys;
+    if (code == 119) return keys.lastObject;
+    if (code == 115 || !active) return keys.firstObject;
+    BOOL down = code == 121;
+    NSInteger groups = (NSInteger)list.groups.count;
+    for (NSInteger i = 0; i < groups; i++) {
+        NSArray<NSString *> *order = [list drawnOrder:i];
+        NSUInteger found = [order indexOfObject:active];
+        if (found == NSNotFound) continue;
+        NSInteger at = (NSInteger)found, last = (NSInteger)order.count - 1, step = MAX((NSInteger)[list shownKeys:i].count, 1);
+        if (down && at < last) return order[(NSUInteger)MIN(at + step, last)];
+        if (!down && at > 0) return order[(NSUInteger)MAX(at - step, 0)];
+        for (NSInteger j = down ? i + 1 : i - 1; j >= 0 && j < groups; j += down ? 1 : -1) {
+            NSArray<NSString *> *other = [list drawnOrder:j];
+            if (other.count) return down ? other.firstObject : other.lastObject;
+        }
+        return active;
+    }
+    return active;
+}
 
 @implementation MMWindowView (Keys)
 
 /// The arrow keys move the active row: up and down in its side, group after group, left and right to the row of
-/// the other side at its height. With none active, the first row of the side the key points to. Scrolls it in view.
+/// the other side at its height. With none active, the first row of the side the key points to. Home, End, Page Up
+/// and Page Down (115, 119, 116, 121) move it on its side, the left one with none active. Scrolls it in view.
 - (BOOL)arrow:(unsigned short)code {
-    if (code < 123 || code > 126) return NO;
+    BOOL page = code == 115 || code == 119 || code == 116 || code == 121;
+    if (!page && (code < 123 || code > 126)) return NO;
     // → opens a row with insides and ← closes it, or goes up to the row it is in, MMWindowTree.m.
-    if ([self treeArrow:code]) return YES;
+    if (!page && [self treeArrow:code]) return YES;
     NSArray<NSString *> *left = _left.rowKeys, *right = _right.rowKeys;
     BOOL onLeft = _active && [left containsObject:_active], onRight = _active && [right containsObject:_active];
     NSString *next = nil;
-    if (!onLeft && !onRight) next = code == 124 ? right.firstObject ?: left.firstObject : left.firstObject ?: right.firstObject;
+    if (page) next = MMWindowPageKey(onRight || (!onLeft && !left.count) ? _right : _left, onLeft || onRight ? _active : nil, code);
+    else if (!onLeft && !onRight) next = code == 124 ? right.firstObject ?: left.firstObject : left.firstObject ?: right.firstObject;
     else if (code == 125 || code == 126) {
         NSArray<NSString *> *side = onLeft ? left : right;
         NSInteger at = (NSInteger)[side indexOfObject:_active] + (code == 125 ? 1 : -1);

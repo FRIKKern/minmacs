@@ -1,7 +1,7 @@
 // Issue #125: the keep check right before a removal, on the fresh read, under a root that is a link. Linked into
 // wfcli, which links every .m under Sources but main.m. Every path it gets lies in $MINMACS_HOME, and the index walks
 // $MINMACS_ROOTS alone. Nothing here removes anything or asks git to.
-// Usage: wfcli _freshkeep <app|cli> <worktree> <finding path> <command>
+// Usage: wfcli _freshkeep [--forget-dirs] <app|cli> <worktree> <finding path> <command>
 //   The source's facts as a plan reads them, and WorkForest's finding of worktree, given by its resolved path, made
 //   from them and named by finding path, the resolved one or the one through the link. Then /bin/sh -c command, the
 //   change after the plan. Then the source's freshFactsFor: on that finding, as MMRunAction asks it, and MMMustKeep
@@ -9,7 +9,11 @@
 //   is MMColdFacts, a cold CLI's. The index is walked and read once first, as a cold run reads it.
 //   Prints JSON: plan and fresh, each the keep's words or "go", and entries, the git facts the fresh read handed
 //   over for each name of the folder: name dirty untracked head.
+//   --forget-dirs: after the change, the index forgets the git dirs its walk read for every name of the folder, as
+//   for a checkout it never walked, so the fresh read asks the .git file again. With that file unreadable it gives no
+//   answer, issue #128.
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #import "Core/MMCore.h"
 #import "Experts/WorkForest/MMWorkForest.h"
 
@@ -31,8 +35,27 @@ static NSString *Entries(MMFacts *facts, NSString *real) {
     return [out componentsJoinedByString:@" | "];
 }
 
+/// The test seam of --forget-dirs: the walk's git dirs of every name of tree's folder go, under the index's own lock.
+static BOOL ForgetDirs(NSString *tree) {
+    MMRepoIndex *index = MMRepoIndex.shared;
+    Ivar iv = class_getInstanceVariable(MMRepoIndex.class, "_dirs");
+    NSUInteger gone = 0;
+    @synchronized (index) {
+        id dirs = iv ? object_getIvar(index, iv) : nil;
+        if (![dirs isKindOfClass:NSMutableDictionary.class]) return NO;
+        for (MMWorktree *w in index.worktrees)
+            if ([w.path isEqualToString:tree] || [w.realPath isEqualToString:tree]) {
+                gone += [dirs objectForKey:w.path] != nil;
+                [dirs removeObjectForKey:w.path];
+            }
+    }
+    return gone > 0;
+}
+
 int WFFreshKeep(int argc, const char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: wfcli _freshkeep app|cli <worktree> <finding path> <command>\n"); return 2; }
+    BOOL forget = argc == 5 && !strcmp(argv[0], "--forget-dirs");
+    if (forget) { argc--; argv++; }
+    if (argc != 4) { fprintf(stderr, "usage: wfcli _freshkeep [--forget-dirs] app|cli <worktree> <finding path> <command>\n"); return 2; }
     NSString *kind = @(argv[0]), *tree = @(argv[1]), *named = @(argv[2]), *command = @(argv[3]);
     id<MMFactSource> cold = [NSClassFromString(@"MMColdFacts") new];
     id<MMFactSource> source = [kind isEqualToString:@"app"] ? [NSClassFromString(@"MMCoreFactSource") new]
@@ -61,6 +84,7 @@ int WFFreshKeep(int argc, const char **argv) {
                                    terminationHandler:nil];
     [t waitUntilExit];
     if (t.terminationStatus != 0) { fprintf(stderr, "the change failed\n"); return 2; }
+    if (forget && !ForgetDirs(tree)) { fprintf(stderr, "no git dirs to forget for %s\n", argv[1]); return 2; }
     OffMain(^{
         fresh = [source freshFactsFor:f];
         freshKeep = MMMustKeep(f, fresh, nil, MMWFManualPolicy());

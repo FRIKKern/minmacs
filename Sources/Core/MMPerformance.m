@@ -365,7 +365,17 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
     return [self from:s history:nil lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
 }
 
+/// The whole build reads the snapshot alone, as a Wrap Up plan does. A keep outside every Wrap Up walked a merged
+/// worktree's disk here, and the window waited on its first look for 169 of them, issue #253. MMRunAction checks fresh.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack {
+    BOOL was = MMWrapUpOnSnapshot;
+    MMWrapUpOnSnapshot = YES;
+    MMPerformance *m = [self build:s history:history lookBack:lookBack];
+    MMWrapUpOnSnapshot = was;
+    return m;
+}
+
++ (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack {
     MMPerformance *m = [MMPerformance new];
     MMFacts *facts = s.facts;
     MMSample *sample = facts.sample;

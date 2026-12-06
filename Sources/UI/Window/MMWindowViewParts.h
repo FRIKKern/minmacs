@@ -33,7 +33,7 @@
 @end
 
 @interface MMWindowView (Keys)
-/// An arrow key moves the active row, MMWindowViewKeys.m. NO for any other key.
+/// An arrow key, Home, End, Page Up or Page Down moves the active row, MMWindowViewKeys.m. NO for any other key.
 - (BOOL)arrow:(unsigned short)code;
 @end
 
