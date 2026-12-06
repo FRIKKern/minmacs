@@ -96,11 +96,15 @@ wu_tabs_file() {
  {"pid": $WU_BROWSER_PID, "window": 1, "id": 13, "url": "http://[::1]:$P/admin", "title": "Admin"},
  {"pid": $WU_BROWSER_PID, "window": 1, "id": 14, "url": "http://localhost:$Q/", "title": "Another server"},
  {"pid": $WU_BROWSER_PID, "window": 1, "id": 15, "url": "https://example.org/", "title": "Elsewhere"},
+ {"pid": $WU_BROWSER_PID, "window": 1, "id": 16, "url": "http://app.localhost:$P/", "title": "Subdomain"},
+ {"pid": $WU_BROWSER_PID, "window": 1, "id": 17, "url": "http://127.0.0.2:$P/", "title": "Loopback"},
+ {"pid": $WU_BROWSER_PID, "window": 1, "id": 18, "url": "http://app.localhost:$Q/", "title": "Subdomain, another server"},
  {"pid": $WU_BROWSER_PID, "window": 2, "id": 21, "url": "http://localhost:$P/private", "title": "Private", "mode": "incognito"}
 ], "closed": [], "opened": [], "reads": [], "denied": $1}
 EOF
 }
 wu_tabs_file false
+WU_CLOSED="http://localhost:$P/ http://127.0.0.1:$P/docs http://app.localhost:$P/ http://127.0.0.2:$P/"
 wu_tab() { python3 -c "import json,sys; j=json.load(open(sys.argv[1])); print($1)" "$WU_TABS"; }
 
 echo "-- what Wrap Up would do"
@@ -120,10 +124,10 @@ J=$("$T" verb work wrap-up "$F" --dry-run --json)
 check "wrapup: the parts run servers, helpers, tabs, caches, config, worktree" "servers helpers tabs caches config worktree" \
   "$(echo "$J" | json "' '.join(p['step'] for p in j['parts'])")"
 check "wrapup: each expert owns its part" "locohost minmacs minmacs noonoo workforest workforest" "$(echo "$J" | json "' '.join(p['expert'] for p in j['parts'])")"
-check "wrapup: the tabs part names the count and the browser" "Close 3 localhost tabs in Fixture Browser" "$(echo "$J" | json "j['parts'][2]['title']")"
+check "wrapup: the tabs part names the count and the browser" "Close 5 localhost tabs in Fixture Browser" "$(echo "$J" | json "j['parts'][2]['title']")"
 check "wrapup: its dry run names the port and keeps the browser running" yes \
   "$(echo "$J" | json "'yes' if ':$P' in j['parts'][2]['dryRun'] and 'keep Fixture Browser running' in j['parts'][2]['dryRun'] else j['parts'][2]['dryRun']")"
-check "wrapup: the dry run closes no tab" "6 0" "$(wu_tab "len(j['tabs']), len(j['closed'])" | tr -d '(),')"
+check "wrapup: the dry run closes no tab" "9 0" "$(wu_tab "len(j['tabs']), len(j['closed'])" | tr -d '(),')"
 check "wrapup: the server part names the fixture port" yes "$(echo "$J" | json "'yes' if ':$P' in j['parts'][0]['title'] else j['parts'][0]['title']")"
 check "wrapup: the helper part is the fixture helper" yes "$(echo "$J" | json "'yes' if '$WH' in j['parts'][1]['title'] else j['parts'][1]['title']")"
 check "wrapup: the config part names .env.local" yes "$(echo "$J" | json "'yes' if '.env.local' in j['parts'][4]['dryRun'] else j['parts'][4]['dryRun']")"
@@ -175,7 +179,7 @@ check "wrapup: a browser that would prompt is never read in the background" "no 
 wu_tabs_file false
 J=$("$T" plan "$F" 3)
 check "wrapup: one the person allowed is read in the background, and the next plan shows it" yes \
-  "$(echo "$J" | json "'yes' if 'tabs Close 3 localhost tabs in Fixture Browser' in j[2] else j")"
+  "$(echo "$J" | json "'yes' if 'tabs Close 5 localhost tabs in Fixture Browser' in j[2] else j")"
 
 echo "-- Wrap Up runs as one step"
 # Every part can come back, and the restore below checks all six.
@@ -192,7 +196,9 @@ check "wrapup: one part record per part, all done" "6 done done done done done d
 check "wrapup: the server stopped" no "$(wu_listening "$P")"
 check "wrapup: the helper stopped" no "$(wu_alive "$WU_HELPER")"
 check "wrapup: the worktree is gone" no "$(wu_has "$F")"
-check "wrapup: the two localhost tabs on :$P closed" "http://localhost:$P/ http://127.0.0.1:$P/docs" "$(wu_tab "' '.join(j['closed'])")"
+check "wrapup: the four localhost tabs on :$P closed" "$WU_CLOSED" "$(wu_tab "' '.join(j['closed'])")"
+check "wrapup: a tab at app.localhost and one at 127.0.0.2 on the stopped port close, and one on another port stays" "yes yes yes" \
+  "$(wu_tab "' '.join('yes' if c else 'no' for c in ('http://app.localhost:$P/' in j['closed'], 'http://127.0.0.2:$P/' in j['closed'], any(t['id'] == 18 for t in j['tabs'])))")"
 check "wrapup: a tab that moved on since the read stays open" yes "$(wu_tab "'yes' if any(t['id'] == 13 and 'moved' in t['url'] for t in j['tabs']) else j['tabs']")"
 check "wrapup: a tab on a port no part stops stays open" yes "$(wu_tab "'yes' if any(t['id'] == 14 for t in j['tabs']) else 'no'")"
 check "wrapup: a tab on another host stays open" yes "$(wu_tab "'yes' if any(t['id'] == 15 for t in j['tabs']) else 'no'")"
@@ -213,7 +219,7 @@ PY
 )
 check "wrapup: the parts are numbered in the order they ran" "0 1 2 3 4 5" "$(echo "$U" | json "' '.join(str(p['payload']['part']) for p in j['parts'])")"
 check "wrapup: the server part keeps its restart command" yes "$(echo "$U" | json "'yes' if 'http.server' in j['parts'][0]['payload']['restart']['command'] else j['parts'][0]['payload']")"
-check "wrapup: the tabs record is kind tabs and keeps the two closed URLs to reopen" "tabs http://localhost:$P/ http://127.0.0.1:$P/docs" \
+check "wrapup: the tabs record is kind tabs and keeps the four closed URLs to reopen" "tabs $WU_CLOSED" \
   "$(echo "$U" | json "' '.join([j['parts'][2]['kind']] + j['parts'][2]['payload']['reopen']['urls'])")"
 check "wrapup: it reopens in the browser it came from, after the other parts" "$WU_BROWSER True" \
   "$(echo "$U" | json "j['parts'][2]['payload']['reopen']['bundleID'] + ' ' + str(j['parts'][2]['payload']['restoreLast'])")"
@@ -259,7 +265,7 @@ PY
 )
 check "wrapup: the record and every part say restored" "restored restored restored restored restored restored restored" "$(echo "$R" | head -1)"
 check "wrapup: the parts came back newest first, the tabs after the servers" "reverse last" "$(echo "$R" | sed -n 2p)"
-check "wrapup: the closed tabs reopened in their browser" "http://localhost:$P/ http://127.0.0.1:$P/docs|$WU_BROWSER" \
+check "wrapup: the closed tabs reopened in their browser" "$WU_CLOSED|$WU_BROWSER" \
   "$(wu_tab "' '.join(o['url'] for o in j['opened']) + '|' + ' '.join(sorted(set(o['bundleID'] for o in j['opened'])))")"
 check "wrapup: they reopened once the server part was back" yes \
   "$(wu_tab "'yes' if j['opened'] and min(o['at'] for o in j['opened']) >= $(echo "$R" | sed -n 3p) else j['opened']")"

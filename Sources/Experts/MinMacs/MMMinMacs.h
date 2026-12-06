@@ -67,7 +67,8 @@ void MMMinMacsUseTabBridge(id<MMMinMacsTabBridge> bridge);   // nil goes back to
 id<MMMinMacsTabBridge> MMMinMacsTabBridgeNow(void);
 BOOL MMMinMacsIsBrowser(NSString *bundleID);            // a browser MinMacs knows
 BOOL MMMinMacsCanTrim(NSString *bundleID);              // one whose tabs it can read
-/// YES for localhost, 127.0.0.1 and ::1, the hosts whose tabs Wrap Up closes when a server part stops their port.
+/// YES for localhost, any name under .localhost, any 127.x.x.x address and ::1, with or without a trailing dot:
+/// the loopback hosts whose tabs Wrap Up closes when a server part stops their port.
 BOOL MMMinMacsIsLocalHost(NSString *host);
 /// The TCP port of url: the one it names, else 80 for http and 443 for https. 0 for any other scheme.
 NSInteger MMMinMacsPortOf(NSString *url);
@@ -138,7 +139,7 @@ void MMMinMacsAddTestBrowser(NSString *bundleID);
 #pragma mark Wrap Up
 
 /// Wrap Up, issue #27. Helpers: the processes a finished workstream left behind. Tabs: for each running browser
-/// whose tabs MinMacs reads, one part that closes its tabs on localhost, 127.0.0.1 or ::1 at a port a server part
+/// whose tabs MinMacs reads, one part that closes its tabs on a loopback host (MMMinMacsIsLocalHost) at a port a server part
 /// stops, titled "Close 3 localhost tabs in Google Chrome". A browser off the close list, one a working agent
 /// started, and private windows are never touched. No browser is quit. The record keeps what closed, and the
 /// Wrap Up's restore opens those URLs again in the same browser once every other part, the servers too, is back.
