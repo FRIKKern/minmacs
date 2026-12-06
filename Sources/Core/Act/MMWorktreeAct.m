@@ -4,10 +4,13 @@
 #import "Core/Senses/MMSenses.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Act/MMRemoval.h"
+#import "Core/Act/MMUndo.h"
 #import "Core/Act/MMNotice.h"
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <ctype.h>
+#include <fts.h>
+#include <errno.h>
 
 /// git through MMGitPath and MMRun, with MMGit's environment, as the undo engine runs it, so $MINMACS_GIT and a
 /// test's git config apply here too. Returns git's status, or -1 when no git is installed, it would not start or ran too long.
@@ -47,30 +50,58 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
         BOOL cache = [rel.lastPathComponent isEqualToString:@".DS_Store"] || (folder && [caches containsObject:rel.lastPathComponent]);
         if (!cache) { [files addObject:rel]; continue; }
         // A cache folder is not copied, but a secret in it is: a keystore under build/ is no build output.
-        if (folder) [files addObjectsFromArray:MMWorktreeSecretsUnder(worktree, rel, NULL)];
+        if (folder) {
+            NSArray *secrets = MMWorktreeSecretsUnder(worktree, rel, NULL, NULL);
+            if (!secrets) return nil;   // a cache folder that cannot be walked may hold one: it is not removed
+            [files addObjectsFromArray:secrets];
+        }
     }
     return files;
 }
 
 BOOL MMWorktreeSecretLike(NSString *name) {
     NSString *l = name.lowercaseString;
-    for (NSString *pre in @[@".env", @"id_rsa", @"id_ed25519", @"id_ecdsa", @"id_dsa", @".netrc"]) if ([l hasPrefix:pre]) return YES;
-    NSSet *exts = [NSSet setWithArray:@[@"keystore", @"jks", @"pem", @"p12", @"pfx", @"p8", @"key", @"mobileprovision", @"keychain", @"kdbx"]];
+    for (NSString *pre in @[@".env", @"id_rsa", @"id_ed25519", @"id_ecdsa", @"id_dsa", @".netrc", @".git-credentials", @".npmrc", @".pypirc"])
+        if ([l hasPrefix:pre]) return YES;
+    if ([l isEqualToString:@"credentials.json"] || [l isEqualToString:@"secrets.json"]) return YES;
+    NSSet *exts = [NSSet setWithArray:@[@"keystore", @"jks", @"pem", @"p12", @"pfx", @"p8", @"key", @"ppk", @"mobileprovision", @"keychain",
+                                       @"kdbx", @"tfstate"]];
     return [exts containsObject:l.pathExtension];
 }
 
-NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo) {
+/// At most this many entries are walked. A folder bigger than that is not proven free of secrets.
+static const NSUInteger kWalkLimit = 400000;
+
+NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error) {
     if (repo) *repo = NO;
+    if (error) *error = nil;
     NSMutableArray *found = [NSMutableArray new];
     NSString *root = [worktree stringByAppendingPathComponent:rel];
-    NSDirectoryEnumerator *e = [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:root] includingPropertiesForKeys:nil
-                                                                     options:0 errorHandler:^BOOL(NSURL *u, NSError *err) { return YES; }];
-    for (NSURL *u in e) {
-        NSString *name = u.lastPathComponent;
-        NSString *inside = [rel stringByAppendingPathComponent:[u.path substringFromIndex:MIN(root.length + 1, u.path.length)]];
-        if ([name isEqualToString:@".git"]) { if (repo) *repo = YES; [e skipDescendants]; continue; }
-        if (MMWorktreeSecretLike(name)) [found addObject:inside];
+    char *paths[] = {(char *)root.fileSystemRepresentation, NULL};
+    // fts, links never followed, and every error it meets is the walk's failure: a folder it cannot read may hold one.
+    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_NOSTAT_TYPE, NULL);
+    if (!fts) { if (error) *error = @"its cache folder could not be read"; return nil; }
+    size_t rootLen = strlen(paths[0]);
+    NSUInteger n = 0;
+    FTSENT *e;
+    NSString *problem = nil;
+    errno = 0;
+    while ((e = fts_read(fts))) {
+        if (e->fts_info == FTS_DP) continue;
+        if (e->fts_info == FTS_ERR || e->fts_info == FTS_DNR || e->fts_info == FTS_NS) {
+            problem = [NSString stringWithFormat:@"a part of %@ could not be read", rel]; break;
+        }
+        if (++n > kWalkLimit) { problem = [NSString stringWithFormat:@"%@ holds more than %lu entries, too many to check", rel, (unsigned long)kWalkLimit]; break; }
+        NSString *name = @(e->fts_name) ?: @"";
+        // The path as fts built it from root, so its tail after root is the entry's own place, with no link resolved.
+        NSString *inside = e->fts_pathlen > rootLen ? [rel stringByAppendingPathComponent:@(e->fts_path + rootLen + 1)] : rel;
+        if ([name isEqualToString:@".git"]) { if (repo) *repo = YES; if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }
+        if (e->fts_level > 0 && MMWorktreeSecretLike(name)) [found addObject:inside];
     }
+    // fts_read ends with NULL and errno 0 at the end of the walk, and with errno set when it failed.
+    if (!problem && !e && errno) problem = [NSString stringWithFormat:@"the walk of %@ failed", rel];
+    fts_close(fts);
+    if (problem) { if (error) *error = problem; return nil; }
     return found;
 }
 
@@ -239,7 +270,7 @@ static NSString *OwnExecutable(void) {
 }
 
 /// A process of this user, alive now, whose arguments name the folder itself, path or real path, with or without a
-/// trailing slash, and with under YES also a path inside it. MinMacs itself, every copy of its binary such as the
+/// trailing slash, and with under YES also a path inside it, or a working folder inside it. MinMacs itself, every copy of its binary such as the
 /// minmacs CLI that asked, this process's own ancestors, which asked for this, and the git children MinMacs runs are
 /// left out: so a dispatcher that itself runs minmacs to remove its own slot is not counted. Processes whose working
 /// folder lies inside are the work keeps', on fresh facts. nil when none, or on main.
@@ -262,6 +293,13 @@ static NSString *ProcessNaming(NSString *worktree, BOOL under) {
         MMProc *p = s.procs[n];
         if (p.uid != uid || p.pid <= 1 || [skip containsObject:@(p.pid)]) continue;
         if (p.ppid == me && [p.name isEqualToString:@"git"]) continue;
+        if (under) {
+            // Right before a delete for good, a process working inside counts too: it could still write there.
+            NSString *cwd = [s cwdOf:p.pid];
+            for (NSString *pre in inside)
+                if (cwd.length && ([cwd hasPrefix:pre] || [[cwd stringByAppendingString:@"/"] isEqualToString:pre]))
+                    return [NSString stringWithFormat:@"%@, pid %d, works inside it", p.name ?: @"a process", p.pid];
+        }
         NSArray<NSString *> *args = [s argsOf:p.pid];
         if (args.count < 2) continue;
         if (own && [RealOrSame(args.firstObject) isEqualToString:own]) continue;
@@ -321,8 +359,10 @@ static NSArray<NSString *> *NotCaches(NSString *wt) {
         if (!folder && [rel.lastPathComponent isEqualToString:@".DS_Store"]) continue;
         if (!folder || ![ForGoodCaches() containsObject:rel.lastPathComponent]) { [bad addObject:rel]; continue; }
         BOOL repo = NO;
-        NSArray *secrets = MMWorktreeSecretsUnder(wt, rel, &repo);
-        if (secrets.count) [bad addObject:secrets.firstObject];
+        NSString *walk = nil;
+        NSArray *secrets = MMWorktreeSecretsUnder(wt, rel, &repo, &walk);
+        if (!secrets) [bad addObject:walk ?: [rel stringByAppendingString:@", which could not be walked"]];
+        else if (secrets.count) [bad addObject:secrets.firstObject];
         else if (repo) [bad addObject:[rel stringByAppendingString:@", which holds a git repo"]];
     }
     return bad;
@@ -383,12 +423,9 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     if (diff == 1) return @"its files differ from its HEAD";
     if (diff != 0) return @"cannot verify: git diff failed";
     // A file marked assume-unchanged or skip-worktree hides its changes from git status, so its change is not proven
-    // to be on main. ls-files -v tags such a file with a lowercase letter or S.
-    if (GitOut(wt, @[@"ls-files", @"-v"], 60, &out) != 0) return @"cannot verify: git could not list its files";
-    for (NSString *l in Lines(out)) {
-        unichar tag = [l characterAtIndex:0];
-        if ((tag >= 'a' && tag <= 'z') || tag == 'S') return @"a file in it is marked assume-unchanged or skip-worktree, which hides its changes";
-    }
+    // to be on main.
+    NSString *hidden = MMWorktreeHidesChanges(wt);
+    if (hidden) return hidden;
     NSArray<NSString *> *ignored = NotCaches(wt);
     if (!ignored) return @"cannot verify: git could not list the files it ignores";
     if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that may not be deleted for good, such as %@", (unsigned long)ignored.count,
@@ -455,18 +492,30 @@ NSString *MMWorktreeProofHolds(MMWorktreeProof *p, NSArray<NSString *> *cacheNam
     return LocalWhyNot(p, cacheNames);
 }
 
-BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, BOOL *branchDeleted, NSString **error) {
+/// The wall exactly as MMRemovalApply asks it: the item's own real path, MMRemovalRealPath, which is nil for one that
+/// cannot be resolved, against the paths the record asked about. nil when it may be deleted.
+static NSString *WallWhyNot(NSString *path, MMUndoRecord *record) {
+    NSString *real = MMRemovalRealPath(path);
+    if (!real) return @"its real path could not be read";
+    NSArray *asked = MMRecordStrings(record.payload, @"asked");
+    NSMutableArray *reals = [NSMutableArray new];
+    for (NSString *a in asked) { NSString *r = MMRemovalRealPath(a); if (r) [reals addObject:r]; }
+    return MMRemovalWallWhyNot(real, reals, [MMRemovalPlaces placesFor:real]);
+}
+
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted, NSString **error) {
     if (branchDeleted) *branchDeleted = NO;
     NSString *why = MMWorktreeProofHolds(p, cacheNames);
     if (why) { if (error) *error = why; return NO; }
     NSString *wt = p.worktree, *out = nil;
+    if (!record) { if (error) *error = @"there is no record to write first"; return NO; }
     // The removal wall, as for every delete: never a volume's root, the home folder or a folder at its top, nor
-    // MinMacs's own folder, and inside MINMACS_HOME in a test.
-    NSString *real = RealOrSame(wt);
-    NSString *wall = MMRemovalWallWhyNot(real, @[real], [MMRemovalPlaces placesFor:real]);
-    if (wall) { if (error) *error = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
+    // MinMacs's own folder, and inside MINMACS_HOME in a test. The record names both places first.
     NSString *aside = [wt.stringByDeletingLastPathComponent stringByAppendingPathComponent:
                        [NSString stringWithFormat:@".%@.minmacs-deleting-%d", wt.lastPathComponent, getpid()]];
+    MMRemovalAsk(record, @[wt, aside]);
+    NSString *wall = WallWhyNot(wt, record);
+    if (wall) { if (error) *error = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
     if (Exists(aside)) { if (error) *error = [@"something is already at " stringByAppendingString:aside]; return NO; }
     // Set aside first, in one rename: nothing written to its path from here on lands in what git deletes.
     if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0) {
@@ -477,8 +526,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
     why = LocalWhyNot(moved, cacheNames);
-    NSString *movedReal = RealOrSame(aside);
-    if (!why) { NSString *w = MMRemovalWallWhyNot(movedReal, @[movedReal], [MMRemovalPlaces placesFor:movedReal]); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
+    if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
     NSString *named = why ? nil : ProcessNaming(wt, YES);
     if (named) why = [@"a running process uses it: " stringByAppendingString:named];
     NSString *gone = nil;
@@ -505,10 +553,16 @@ NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by) {
 NSString *MMWorktreeHidesChanges(NSString *worktree) {
     NSString *out = nil;
     if (!worktree.length) return nil;
-    if (GitOut(worktree, @[@"ls-files", @"-v"], 60, &out) != 0) return @"cannot verify: git could not list its files";
-    for (NSString *l in Lines(out)) {
-        unichar tag = [l characterAtIndex:0];
-        if ((tag >= 'a' && tag <= 'z') || tag == 'S') return @"a file in it is marked assume-unchanged or skip-worktree, which hides its changes";
+    if (GitOut(worktree, @[@"ls-files", @"-v", @"-z"], 60, &out) != 0) return @"cannot verify: git could not list its files";
+    NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
+    for (NSString *entry in [out componentsSeparatedByString:nul]) {
+        if (entry.length < 3) continue;
+        unichar tag = [entry characterAtIndex:0];
+        if (tag >= 'a' && tag <= 'z') return @"a file in it is marked assume-unchanged, which hides its changes";
+        // Skip-worktree: a sparse checkout marks every file outside its cone so, and those are not on disk. One
+        // that is on disk may hold a change git status does not see.
+        if (tag == 'S' && Exists([worktree stringByAppendingPathComponent:[entry substringFromIndex:2]]))
+            return @"a file in it is marked skip-worktree and is on disk, which hides its changes";
     }
     return nil;
 }

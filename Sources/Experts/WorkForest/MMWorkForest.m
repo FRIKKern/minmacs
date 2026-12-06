@@ -461,7 +461,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
                                                 @"branch": proof.branch ?: @"", @"fetch": @"origin"}}];
         // The record is written. Core sets it aside, looks again and only then lets git delete it: a commit or a
         // change since is not deleted, and it stays.
-        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, &deleted, &err)) {
+        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, record, &deleted, &err)) {
             if (error) *error = [@"it changed right before the delete, so it stays: " stringByAppendingString:err ?: @"it could not be checked"];
             return NO;
         }
@@ -1306,12 +1306,12 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
         // Delete merged worktrees permanently: only with a person here, who confirms it for this worktree by name.
         // Remove proves it again first, and anything not proven keeps a way back.
         if (present && MMWorktreeDeleteMergedOn() && MMWFLooksMergedForGood(t)) {
-            if (MMAskPerson([NSString stringWithFormat:@"Delete the Worktree %@ for Good?", t.name],
+            if (MMAskPersonDestructive([NSString stringWithFormat:@"Delete the Worktree %@ for Good?", t.name],
                             [NSString stringWithFormat:@"%@ is merged into %@. Right before it goes MinMacs proves again that every commit of it is on "
                              @"the remote and that nothing is in it but node_modules or Python caches. Then it is deleted with no copy, and its disk "
                              @"comes back at once. Undo makes it again from that commit, without its caches. If anything is not proven, it is "
                              @"removed with a way back instead.", t.path.stringByAbbreviatingWithTildeInPath,
-                             t.defaultBranch.length > 7 ? [t.defaultBranch substringFromIndex:7] : @"main"], @"Delete for Good", nil))
+                             t.defaultBranch.length > 7 ? [t.defaultBranch substringFromIndex:7] : @"main"], @"Delete for Good"))
                 [self remove:@[f] why:@"deleted for good from the menu" by:@"manual" forGood:YES];
             return;
         }

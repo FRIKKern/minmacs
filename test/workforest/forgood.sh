@@ -25,7 +25,9 @@
 #   no        merged, and its remote out of reach: a way back
 #   mv        merged, and a file lands in it once it is set aside: put back where it was, and the record says failed
 #   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
-#   mc, db    the main checkout, and a worktree on main itself: kept
+#   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
+#   trunk2    on the remote's default branch, which no protect rule names: the proof refuses it, a way back
+#   dh        a clean detached HEAD on main's tip: deleted for good, as it holds nothing of its own
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
 echo "== deleted for good: a merged worktree, proven right before it goes"
 fg_top="$MINMACS_HOME"; export MINMACS_HOME="$wf"
@@ -247,6 +249,14 @@ G clone -q "$fg_o" "$wf/fg-other" 2>/dev/null; ( cd "$wf/fg-other" && echo o >ot
 fg_forgood "$FW/ft";                                                        check "ft: the tip is fetched, then it is deleted for good" "0 no permanent True" \
   "$? $(wf_has "$FW/ft") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['fetched'])")"
 G -C "$FB" fetch -q origin 2>/dev/null; G -C "$FB" reset -q --hard origin/main
+# trunk2: the remote's default branch is one no protect rule names, and this worktree holds it. The proof refuses.
+fg_wt trunk2; fg_push trunk2; G --git-dir="$fg_o" symbolic-ref HEAD refs/heads/trunk2; fg_age "$FW/trunk2"
+check "trunk2: a worktree on the remote's default branch itself: a way back" "0 trash yes" "$(fg_refused trunk2 'it holds the default branch itself')"
+G --git-dir="$fg_o" symbolic-ref HEAD refs/heads/main
+# dh: a detached HEAD on main's tip, clean, holds nothing of its own, so it may go.
+G -C "$FB" worktree add -q --detach "$FW/dh" main 2>/dev/null; fg_age "$FW/dh"
+fg_forgood "$FW/dh";                                                        check "dh: a clean detached HEAD on main's tip is deleted for good" "0 no permanent" \
+  "$? $(wf_has "$FW/dh") $(fg_last "r['removal']['choice']")"
 # gm: near the end, since its .gitmodules on main would reach every worktree made after it.
 fg_wt gm; ( cd "$FW/gm" && printf '[submodule "x"]\n\tpath = x\n\turl = ./x\n' >.gitmodules && G add -A && G commit -qm gm ); fg_push gm; fg_merge gm; fg_age "$FW/gm"
 check "gm: a .gitmodules: a way back" "0 trash yes" "$(fg_refused gm 'it holds submodules')"
@@ -256,7 +266,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

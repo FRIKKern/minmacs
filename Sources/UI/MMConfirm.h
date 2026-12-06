@@ -8,6 +8,9 @@
 /// A confirm with yes and Cancel, and an optional view under the text, such as a field for a question.
 /// YES when the person chose yes.
 BOOL MMAskPerson(NSString *title, NSString *text, NSString *yes, NSView *accessory);
+/// The same for an act with no way back, such as a worktree deleted for good: yes is drawn as destructive, and Cancel
+/// is the default, so Return and Escape both cancel. YES only when the person pressed yes itself.
+BOOL MMAskPersonDestructive(NSString *title, NSString *text, NSString *yes);
 
 #ifdef MM_TESTS
 /// How many times MMAskPerson was called in this process, shown or not. test/unattended.sh holds it to zero for

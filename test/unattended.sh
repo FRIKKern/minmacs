@@ -21,6 +21,10 @@ un_callers=$(grep -rl 'MMAskPerson(' Sources --include='*.m' 2>/dev/null | grep 
 check "D3: five files call the confirm" "Sources/Experts/Insomnia/MMInsomniaExpert.m Sources/Experts/LocoHost/MMLocoHost.m Sources/Experts/WorkForest/MMWorkForest.m Sources/Shell/MMShell.m Sources/UI/MMInvestigateUI.m" "$un_callers"
 check "D3: each guard reads present: the lid, WorkForest's confirm, and both Investigate confirms" "1 1 2" \
   "$(grep -c 'if (\[what isEqualToString:@"lid"\] && to && present) {' Sources/Experts/Insomnia/MMInsomniaExpert.m) $(grep -c 'return !present || MMAskPerson(title, text, button, nil);' Sources/Experts/WorkForest/MMWorkForest.m) $(grep -h 'if (present) return MMInvestigateConfirm(title, text, placeholder);' Sources/Experts/WorkForest/MMWorkForest.m Sources/Experts/LocoHost/MMLocoHost.m | grep -c .)"
+# The one removal with no way back, a merged worktree deleted for good, asks its own destructive confirm, which names the
+# worktree, only for a press a person made, and nothing else calls it.
+check "D3: Delete for Good asks only with a person present, from WorkForest's menu alone" "1 Sources/Experts/WorkForest/MMWorkForest.m" \
+  "$(grep -c 'if (present && MMWorktreeDeleteMergedOn() && MMWFLooksMergedForGood(t)) {' Sources/Experts/WorkForest/MMWorkForest.m) $(grep -rl 'MMAskPersonDestructive(' Sources --include='*.m' | grep -v '^Sources/UI/MMConfirm\.m$' | paste -sd' ' -)"
 # A link can come from any web page. One that acts asks a person who is here, with the confirm a press gets, and runs
 # unasked only while the Mac runs unattended, by "url".
 check "D3: workforest://clean-up, locohost://close-idle and run-now confirm unless unattended" "1 1 1" \

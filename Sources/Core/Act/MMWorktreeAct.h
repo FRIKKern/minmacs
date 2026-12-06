@@ -2,11 +2,12 @@
 // Starts from WFRemove and SaveIgnored in WF Forest.m:486-539. Git runs with no --force, so git itself refuses a
 // worktree with changes, and a branch is deleted with -d only, which git refuses for a branch it cannot see merged.
 #import <Foundation/Foundation.h>
+@class MMUndoRecord;
 
 /// P52. The ignored files in a worktree that are not caches, such as .env.local, as paths relative to it.
 /// Git would delete them with the worktree, so the action saves them to the recovery folder first.
 /// A folder git ignores whole and whose own name is in cacheNames, and .DS_Store, are left out, but every secret-like
-/// file inside such a folder, MMWorktreeSecretLike, is kept in. A file git lists alone is kept in, even inside a folder
+/// file inside such a folder, MMWorktreeSecretLike, is kept in, and nil when such a folder cannot be walked whole. A file git lists alone is kept in, even inside a folder
 /// named build. nil when git could not list them.
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames);
 
@@ -89,18 +90,23 @@ NSString *MMWorktreeProofHolds(MMWorktreeProof *proof, NSArray<NSString *> *cach
 /// worktree and the person chose Delete for Good, confirmed, and never while the Mac runs unattended. The CLI, a
 /// link, the window's row menu, Fix Everything, a mode and an agent all keep a way back, invariant 6. nil when it may.
 NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by);
-/// Why no removal may take the worktree: a file in it is marked assume-unchanged or skip-worktree, so git status, and
-/// git worktree remove with it, would not see a change to it. nil when none is. Off main.
+/// Why no removal may take the worktree: a file in it is marked assume-unchanged, or marked skip-worktree and on disk,
+/// so git status, and git worktree remove with it, would not see a change to it. A sparse checkout's files outside its
+/// cone are not on disk and hold nothing. nil when none is. Off main.
 NSString *MMWorktreeHidesChanges(NSString *worktree);
 /// YES for a name that may hold a secret or signing material: .env*, id_rsa and its kin, .netrc, and by extension
-/// keystore, jks, pem, p12, pfx, p8, key, mobileprovision, keychain and kdbx.
+/// keystore, jks, pem, p12, pfx, p8, key, ppk, mobileprovision, keychain, kdbx and tfstate, and .git-credentials,
+/// .npmrc, .pypirc, credentials.json and secrets.json.
 BOOL MMWorktreeSecretLike(NSString *name);
-/// Walks the folder rel of worktree, links never followed: each secret-like file in it, relative to the worktree.
-/// *repo YES when a git repo lies anywhere inside.
-NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo);
+/// Walks the folder rel of worktree with fts, links never followed: each secret-like file in it, relative to the
+/// worktree. *repo YES when a git repo lies anywhere inside. nil with *error when any part of it could not be read or
+/// it holds more than 400,000 entries: what was not walked is not proven free of secrets.
+NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error);
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
 /// hidden folder beside it, so nothing written to its path from then on is deleted, looks once more at the moved
-/// folder, asks MMRemovalWallWhyNot of both paths, as every delete does, then `git worktree remove`, and
+/// folder, asks MMRemovalWallWhyNot of both paths as MMRemovalApply asks it, with MMRemovalRealPath and the record's
+/// "asked", which names both first, MMRemovalAsk, then `git worktree remove`, and
 /// `git branch -d` of the branch the proof read while it still names the proven commit. Anything that fails moves it
 /// back to its path and returns NO with *error.
-BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, BOOL *branchDeleted, NSString **error);
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted,
+                            NSString **error);
