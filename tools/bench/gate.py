@@ -16,9 +16,29 @@ import json
 import sys
 
 
+def tick_alone(idle):
+    """The tick timed alone in the same run: the medians of the Senses pass, the facts, the snapshot and the prepare
+    step, each read with the thread's own CPU on one thread, or None when the run timed none."""
+    t = idle.get("tickCost") or {}
+    parts = [t.get(k, {}).get("median") for k in ("passCPUms", "factsCPUms", "snapshotCPUms", "prepareCPUms")]
+    if not t.get("passes") or any(p is None for p in parts):
+        return None
+    return round(sum(parts), 3)
+
+
 def tick_cpu(idle):
+    """The mean of the whole process's CPU from one sample to the next, issue #52, on a Mac that is not saturated.
+    When the 1-minute load average as the window ended was over the cores, as on a shared CI runner with other jobs
+    building, the window's tick reads what else runs: the graph queue's utility work waits and lands on efficiency
+    cores, and one 30-second window holds about 6 ticks. The gate then reads the tick timed alone in the same run, the
+    sum of its parts' medians, against the same ceiling, so a tick whose own work grew still fails."""
     w = idle["inWindow"]
     t = w.get("tickCPUms", {})
+    load, cores = idle.get("loadAverage"), idle.get("cores")
+    alone = tick_alone(idle)
+    if load is not None and cores and load > cores and alone is not None:
+        return (alone, "the tick timed alone, median of %d, at a load average of %s on %d cores; the window read a mean of %s ms, median %s ms" % (
+            idle["tickCost"]["passes"], load, cores, t.get("mean", "-"), t.get("median", "-")))
     if t.get("n"):
         return (t["mean"], "mean")
     return (round(w["passCPUms"]["median"] + w["rebuildCPUms"]["median"], 3), "")
