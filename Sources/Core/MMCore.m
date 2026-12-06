@@ -53,6 +53,16 @@ id<MMExpert> MMExpertNamed(NSString *expertID) {
     return nil;
 }
 
+NSString *MMExpertPlainName(NSString *expertID) {
+    static NSDictionary<NSString *, NSString *> *plain;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        plain = @{@"minmacs": @"Apps", @"locohost": @"Servers", @"workforest": @"Worktrees",
+                  @"noonoo": @"Disk", @"insomnia": @"Keep Awake"};
+    });
+    return (expertID ? plain[expertID] : nil) ?: expertID;
+}
+
 #pragma mark - The fact source
 
 @interface MMCoreFactSource : NSObject <MMFactSource>
