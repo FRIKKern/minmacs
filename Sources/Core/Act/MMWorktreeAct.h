@@ -58,6 +58,7 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 /// "ancestry", or "pull request" for a squash merge the forge proved: then pullRequest is its number and
 /// mergeCommit its merge commit on the default branch, and fetchRef the ref that keeps its head, refs/pull/<n>/head.
 @property (readonly, copy) NSString *via, *mergeCommit;
+@property (readonly, copy) NSString *forgeRepo;          // HOST/OWNER/NAME of origin, which the forge was asked about
 @property (readonly) NSInteger pullRequest;
 - (NSString *)fetchRef;                                 // nil unless squash-merged
 /// "deleted permanently; the code is on main at <short head>", for the record.
@@ -76,8 +77,11 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 ///      tip is fetched when the repo lacks it, objects only: no ref, no FETCH_HEAD, no gc
 ///   5. HEAD is an ancestor of that tip, with replace refs off. Or, for a squash merge, the forge, asked now through
 ///      the person's gh with Pull requests on, says a pull request of its branch into that default branch was merged
-///      with exactly this HEAD as its head, and that merge commit is an ancestor of the tip. A patch-id match proves
-///      nothing, and a forge that cannot be asked, or an answer that differs in any part, keeps a way back
+///      with exactly this HEAD as its head, and that merge commit is an ancestor of the tip. The forge is asked about
+///      origin's own repo, never the one gh would pick. Then git itself must agree: `git merge-tree` of the tip and
+///      HEAD gives the tip's own tree, so every change of HEAD is on the tip. A patch-id match proves nothing, and a
+///      forge that cannot be asked, or an answer that differs in any part, keeps a way back. A shallow repo or one
+///      with grafts proves nothing either
 ///   6. `git status` lists no change and no untracked file, whatever untracked-files config says, with no fsmonitor
 ///      and no untracked cache; `git diff --quiet HEAD` agrees; no file is assume-unchanged or skip-worktree
 ///   7. every ignored entry is a whole folder git ignores whose own name is a cache name, such as node_modules, with

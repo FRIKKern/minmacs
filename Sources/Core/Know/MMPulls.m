@@ -118,8 +118,8 @@ MMPullAnswer *MMPullParse(NSData *json) {
     return answer;
 }
 
-NSArray<NSString *> *MMPullMergedArguments(NSString *branch) {
-    return @[@"pr", @"list", @"--head", branch ?: @"", @"--state", @"merged", @"--limit", @"5",
+NSArray<NSString *> *MMPullMergedArguments(NSString *branch, NSString *repo) {
+    return @[@"pr", @"list", @"--repo", repo ?: @"", @"--head", branch ?: @"", @"--state", @"merged", @"--limit", @"5",
              @"--json", @"state,number,headRefOid,mergeCommit,baseRefName"];
 }
 
@@ -378,17 +378,18 @@ static NSString *KeptFile(void) { return [MMExpertDir(@"workforest") stringByApp
 
 #pragma mark Before a delete for good
 
-NSArray<NSDictionary *> *MMPullsMergedNow(NSString *folder, NSString *branch, NSString **why) {
+NSArray<NSDictionary *> *MMPullsMergedNow(NSString *folder, NSString *branch, NSString *repo, NSString **why) {
     NSString *no = nil;
     NSString *gh = nil;
     if (NSThread.isMainThread) no = @"cannot verify on the main thread";
     else if (!folder.length || !branch.length) no = @"it has no branch to ask about";
+    else if (!repo.length) no = @"its remote origin is no repo the forge knows";
     else if (![MMPulls enabled]) no = @"Pull requests is off, so GitHub is not asked";
     else if (!(gh = FindGh())) no = @"gh is not installed";
     else if (!LoggedIn()) no = @"gh is not logged in";
     if (no) { if (why) *why = no; return nil; }
     NSData *out = nil, *err = nil;
-    MMRunResult r = MMRun(gh, MMPullMergedArguments(branch), nil, GhEnvironment(gh), folder, 15, &out, &err);
+    MMRunResult r = MMRun(gh, MMPullMergedArguments(branch, repo), nil, GhEnvironment(gh), folder, 15, &out, &err);
     if (!r.didRun || r.timedOut || r.status != 0) {
         if (why) *why = r.timedOut ? @"GitHub did not answer within 15 seconds" : @"gh could not ask GitHub";
         return nil;

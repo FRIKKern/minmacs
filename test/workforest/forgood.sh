@@ -17,6 +17,7 @@
 #   amend     merged, with a commit amended away that only the reflog remembers: a way back
 #   pq        squash-merged, and a fake gh says its pull request was merged at exactly this HEAD: deleted for good
 #   pm, pc, pu squash-merged, and the pull request was merged at an older head, closed, or GitHub is out of reach: a way back
+#   pl        never merged, and a fake gh says it was: git's own merge of it into main must change nothing, so a way back
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
 echo "== deleted for good: a merged worktree, proven right before it goes"
 fg_o="$wf/fg-origin.git"; FB="$wf/code/fg"; FW="$wf/code/fg.worktrees"
@@ -186,14 +187,19 @@ fg_answer() { # branch, state, head, number: the forge's answer for that branch
   printf '[{"state": "%s", "number": %s, "headRefOid": "%s", "mergeCommit": {"oid": "%s"}, "baseRefName": "main"}]\n' \
     "$2" "$4" "$3" "$(G -C "$FB" rev-parse main)" >"$wf/fgh/$1.json"
 }
+# origin as a forge names it, which git reads as the fixture's bare repo, so gh is asked about github.com/fixture/fg.
+G -C "$FB" config url."$fg_o".insteadOf https://github.com/fixture/fg
+G -C "$FB" remote set-url origin https://github.com/fixture/fg
 export GIT_AUTHOR_DATE="2025-01-01T12:00:00" GIT_COMMITTER_DATE="2025-01-01T12:00:00"
 fg_squash pq; FG_PQ=$(G -C "$FW/pq" rev-parse HEAD); FG_PQ_MERGE=$(G -C "$FB" rev-parse main); fg_answer pq MERGED "$FG_PQ" 41
 # pm: the pull request was merged at its first head, and a commit came after it here.
 fg_squash pm; fg_answer pm MERGED "$(G -C "$FW/pm" rev-parse HEAD)" 42; ( cd "$FW/pm" && G commit -q --allow-empty -m "after the merge" )
 fg_squash pc; fg_answer pc CLOSED "$(G -C "$FW/pc" rev-parse HEAD)" 43
 fg_squash pu
+# pl: pushed and never merged, and the forge says it was merged at its HEAD anyway. git must disagree.
+fg_wt pl; fg_commit pl 1; fg_push pl; fg_answer pl MERGED "$(G -C "$FW/pl" rev-parse HEAD)" 44
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
-for n in pq pm pc pu; do fg_age "$FW/$n"; done
+for n in pq pm pc pu pl; do fg_age "$FW/$n"; done
 L=$("$WF" list --json)
 check "squash: the fixtures are squash-merged, their remote branches gone" "squash squash squash squash" \
   "$(fg_get pq "['merged']") $(fg_get pm "['merged']") $(fg_get pc "['merged']") $(fg_get pu "['merged']")"
@@ -204,8 +210,13 @@ check "squash: the record names the merge commit on main and the pull request at
   "$(fg_last "r['removal']['why']")"
 check "squash: and how to make it again from the forge's head of that pull request" yes \
   "$(fg_last "'yes' if r['removal']['recreate'] == 'git -C $FB fetch origin refs/pull/41/head && git -C $FB worktree add $FW/pq $FG_PQ' else r['removal']['recreate']")"
-check "squash: gh was asked for that branch's merged pull requests" 1 "$(grep -c '^pr list --head pq --state merged ' "$wf/fgh/calls")"
-"$WF" restore "$FW/pq" >/dev/null 2>&1;                                     check "squash: Undo makes it again at its head" "0 $FG_PQ" "$? $(G -C "$FW/pq" rev-parse HEAD 2>/dev/null)"
+check "squash: gh was asked about origin's own repo for that branch's merged pull requests" 1 \
+  "$(grep -c '^pr list --repo github.com/fixture/fg --head pq --state merged ' "$wf/fgh/calls")"
+# Undo when the repo lost the commit: the forge keeps it as the pull request's head, which origin serves here.
+G -C "$FB" push -q origin "$FG_PQ:refs/pull/41/head" 2>/dev/null
+G -C "$FB" branch -q -D pq; G -C "$FB" reflog expire --expire=now --all; G -C "$FB" gc -q --prune=now 2>/dev/null
+G -C "$FB" cat-file -e "$FG_PQ^{commit}" 2>/dev/null;                       check "squash: the repo lost its head commit" 128 "$?"
+"$WF" restore "$FW/pq" >/dev/null 2>&1;                                     check "squash: Undo fetches it from the pull request and makes it again" "0 $FG_PQ" "$? $(G -C "$FW/pq" rev-parse HEAD 2>/dev/null)"
 fg_gh "$WF" remove "$FW/pm" --yes >/dev/null 2>&1;                          check "squash: a commit after the merge: a way back, and it says why" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no pull request into main was merged at this HEAD' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 check "squash: that commit went into a git bundle" True "$("$WF" removed --json | json "j[0]['bundle']")"
@@ -213,10 +224,12 @@ fg_gh "$WF" remove "$FW/pc" --yes >/dev/null 2>&1;                          chec
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no pull request into main was merged at this HEAD' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 fg_gh "$WF" remove "$FW/pu" --yes >/dev/null 2>&1;                          check "squash: GitHub out of reach: a way back" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no merged pull request could be read: gh could not ask GitHub' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+fg_gh "$WF" remove "$FW/pl" --yes >/dev/null 2>&1;                          check "squash: the forge says merged, but its changes are not on main: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'not in main on the remote' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 "$WF" restore "$FW/pu" >/dev/null 2>&1;                                     check "squash: and restore brings it back from its bundle" "0 pu 1" "$? $(G -C "$FW/pu" log -1 --format=%s 2>/dev/null)"
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend pq pm pc pu; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend pq pm pc pu pl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null

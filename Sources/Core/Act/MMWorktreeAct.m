@@ -259,7 +259,7 @@ NSString *MMWorktreeUntouchable(NSString *worktree) {
 
 @interface MMWorktreeProof ()
 @property (readwrite, copy) NSString *whyNot, *repo, *worktree, *head, *branch, *remote, *defaultBranch, *remoteTip;
-@property (readwrite, copy) NSString *via, *mergeCommit;
+@property (readwrite, copy) NSString *via, *mergeCommit, *forgeRepo;
 @property (readwrite) NSInteger pullRequest;
 @property (readwrite) BOOL fetched;
 @end
@@ -336,6 +336,18 @@ static NSString *GitStateWhyNot(MMWorktreeProof *p) {
     return nil;
 }
 
+/// git merge-tree of the tip and HEAD gives the tip's own tree: nothing of HEAD is missing from the tip.
+static NSString *ContentWhyNot(MMWorktreeProof *p) {
+    NSString *merged = nil, *tree = nil;
+    int st = GitRun(p.worktree, @[@"-c", @"gc.auto=0", @"merge-tree", @"--write-tree", @"--no-messages", p.remoteTip, p.head], ProofEnvironment(), nil, 120, &merged);
+    if (st == 1) return [NSString stringWithFormat:@"its changes conflict with %@ on the remote, so they are not all there", p.defaultBranch];
+    if (st != 0 || !merged.length) return @"cannot verify: git could not merge it with the remote's tip";
+    merged = [merged componentsSeparatedByString:@"\n"].firstObject;
+    if (GitOut(p.worktree, @[@"rev-parse", [p.remoteTip stringByAppendingString:@"^{tree}"]], 30, &tree) != 0 || !IsSha(tree))
+        return @"cannot verify: the tip's tree could not be read";
+    return [merged isEqualToString:tree] ? nil : [NSString stringWithFormat:@"some of its changes are not in %@ on the remote", p.defaultBranch];
+}
+
 /// Everything but the remote, read again: nil when all of it holds.
 static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames) {
     NSString *wt = p.worktree, *out = nil;
@@ -355,6 +367,7 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     if (anc == 1) return squashed ? [NSString stringWithFormat:@"the merge of pull request #%ld is not on %@ on the remote", (long)p.pullRequest, p.defaultBranch]
                                   : [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", p.defaultBranch];
     if (anc != 0) return @"cannot verify: git could not compare it with the remote";
+    if (squashed) { NSString *content = ContentWhyNot(p); if (content) return content; }
     // Every untracked file, whatever status.showUntrackedFiles says, and the submodules' own changes. And the files
     // themselves against HEAD, as diff reads them.
     if (GitOut(wt, @[@"status", @"--porcelain=v1", @"--untracked-files=all", @"--ignore-submodules=none"], 60, &out) != 0)
@@ -393,6 +406,31 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     return nil;
 }
 
+/// origin's URL as the repo config writes it, before any insteadOf, as HOST/OWNER/NAME: what the forge is asked about,
+/// so gh never answers for another remote, such as upstream of a fork. nil when it names no such repo.
+static NSString *OriginRepo(NSString *repo) {
+    NSString *url = nil;
+    if (GitOut(repo, @[@"config", @"--get", @"remote.origin.url"], 30, &url) != 0 || !url.length) return nil;
+    NSString *rest = nil;
+    for (NSString *scheme in @[@"https://", @"http://", @"ssh://", @"git://"])
+        if ([url hasPrefix:scheme]) rest = [url substringFromIndex:scheme.length];
+    if (!rest) {
+        // scp form: [user@]host:owner/name
+        NSRange colon = [url rangeOfString:@":"];
+        if (colon.location == NSNotFound || [url hasPrefix:@"/"] || [url hasPrefix:@"."]) return nil;
+        rest = [[url substringToIndex:colon.location] stringByAppendingFormat:@"/%@", [url substringFromIndex:NSMaxRange(colon)]];
+    }
+    NSRange at = [rest rangeOfString:@"@"], slash = [rest rangeOfString:@"/"];
+    if (at.location != NSNotFound && slash.location != NSNotFound && at.location < slash.location) rest = [rest substringFromIndex:NSMaxRange(at)];
+    if ([rest hasSuffix:@"/"]) rest = [rest substringToIndex:rest.length - 1];
+    if ([rest hasSuffix:@".git"]) rest = [rest substringToIndex:rest.length - 4];
+    NSArray<NSString *> *parts = [rest componentsSeparatedByString:@"/"];
+    if (parts.count != 3) return nil;
+    NSString *host = [parts[0] componentsSeparatedByString:@":"].firstObject;   // a port is no part of the name
+    for (NSString *x in @[host, parts[1], parts[2]]) if (!x.length || [x hasPrefix:@"-"] || [x hasPrefix:@"."]) return nil;
+    return [NSString stringWithFormat:@"%@/%@/%@", host, parts[1], parts[2]];
+}
+
 MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSString *head, NSString *keptWhy, NSArray<NSString *> *cacheNames) {
     MMWorktreeProof *p = [MMWorktreeProof new];
     p.repo = repo; p.worktree = worktree; p.remote = @"origin";
@@ -407,6 +445,13 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
     p.head = out;
     if (GitOut(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &out) == 0 && [out hasPrefix:@"refs/heads/"])
         p.branch = [out substringFromIndex:11];
+    // A graft or a shallow history can make a commit look like an ancestor of one that does not hold it.
+    NSString *common = nil;
+    if (GitOut(worktree, @[@"rev-parse", @"--is-shallow-repository"], 30, &out) != 0 || ![out isEqualToString:@"false"])
+        return Refused(p, @"its repo is shallow, or could not say whether it is");
+    if (GitOut(worktree, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], 30, &common) != 0 || !common.length
+        || Exists([common stringByAppendingPathComponent:@"info/grafts"]))
+        return Refused(p, @"its repo has grafts, or its git folder could not be read");
     // The remote's default branch and its tip, both as the remote says them now.
     if (GitRun(repo, @[@"ls-remote", @"--symref", @"origin", @"HEAD"], NetEnvironment(), nil, 30, &out) != 0)
         return Refused(p, @"cannot verify: the remote origin did not answer");
@@ -438,7 +483,8 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
         NSString *notOn = [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", def];
         if (!p.branch.length) return Refused(p, [notOn stringByAppendingString:@", and a detached HEAD has no pull request"]);
         NSString *forge = nil;
-        NSArray<NSDictionary *> *pulls = MMPullsMergedNow(worktree, p.branch, &forge);
+        p.forgeRepo = OriginRepo(repo);
+        NSArray<NSDictionary *> *pulls = MMPullsMergedNow(worktree, p.branch, p.forgeRepo, &forge);
         if (!pulls) return Refused(p, [NSString stringWithFormat:@"%@, and no merged pull request could be read: %@", notOn, forge ?: @"no answer"]);
         NSDictionary *hit = nil;
         for (NSDictionary *x in pulls) {
@@ -450,6 +496,12 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
         p.via = @"pull request"; p.pullRequest = [hit[@"number"] integerValue]; p.mergeCommit = hit[@"mergeCommit"][@"oid"];
         if (GitOut(repo, @[@"cat-file", @"-e", [p.mergeCommit stringByAppendingString:@"^{commit}"]], 30, NULL) != 0)
             return Refused(p, [NSString stringWithFormat:@"the merge of pull request #%ld is not in the repo", (long)p.pullRequest]);
+    }
+    // The content itself, whatever the forge said: merging this HEAD into the tip must change nothing, so every
+    // change of it is in the tip's tree now. A squash merge reverted since, or a forge's wrong word, fails here.
+    if ([p.via isEqualToString:@"pull request"]) {
+        NSString *why = ContentWhyNot(p);
+        if (why) return Refused(p, why);
     }
     NSString *local = LocalWhyNot(p, cacheNames);
     return local ? Refused(p, local) : p;
@@ -477,7 +529,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     MMWorktreeProof *moved = [MMWorktreeProof new];
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
-    moved.via = p.via; moved.mergeCommit = p.mergeCommit; moved.pullRequest = p.pullRequest;
+    moved.via = p.via; moved.mergeCommit = p.mergeCommit; moved.pullRequest = p.pullRequest; moved.forgeRepo = p.forgeRepo;
     why = LocalWhyNot(moved, cacheNames);
     NSString *named = why ? nil : ProcessNaming(wt, YES);
     if (named) why = [@"a running process uses it: " stringByAppendingString:named];

@@ -426,7 +426,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
                                                                            : @"its HEAD is detached, so no branch is touched"];
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
     // A dry run asks no remote: it only says when the setting may delete it for good once that is proven.
-    NSString *maybe = MMWorktreeDeleteMergedOn() && [t.merged isEqualToString:@"ancestor"] && t.onRemote
+    NSString *maybe = MMWorktreeDeleteMergedOn() && MMWFLooksMergedForGood(t)
         ? @" If it is still proven merged into main on the remote and holds nothing else when it runs, it is deleted permanently instead, with no recovery copy." : @"";
     return [NSString stringWithFormat:@"would remove %@: %@. %@%@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end, maybe];
 }

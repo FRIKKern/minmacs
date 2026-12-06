@@ -59,11 +59,12 @@ MMPullAnswer *_Nullable MMPullParse(NSData *_Nullable json);
 NSArray<NSString *> *MMPullArguments(NSString *branch);
 /// The ask before a squash-merged worktree is deleted for good: the merged pull requests of a branch, with the head
 /// commit each was merged at and its merge commit. PRIVACY.md lists it.
-NSArray<NSString *> *MMPullMergedArguments(NSString *branch);
-/// Asks gh now, in folder, off main, with no cache: the merged pull requests of branch, each as gh gives it,
+NSArray<NSString *> *MMPullMergedArguments(NSString *branch, NSString *repo);
+/// Asks gh now, in folder, off main, with no cache, of repo as HOST/OWNER/NAME, never the repo gh would pick for the
+/// folder: the merged pull requests of branch, each as gh gives it,
 /// {state, number, headRefOid, mergeCommit: {oid}, baseRefName}. nil with *why when gh is missing or not logged in,
 /// the Pull requests setting is off, gh failed or ran past 15 s, or the answer is no list. Never on main.
-NSArray<NSDictionary *> *_Nullable MMPullsMergedNow(NSString *folder, NSString *branch, NSString *_Nullable *_Nullable why);
+NSArray<NSDictionary *> *_Nullable MMPullsMergedNow(NSString *folder, NSString *branch, NSString *repo, NSString *_Nullable *_Nullable why);
 
 @interface MMPulls : NSObject
 + (instancetype)shared;
