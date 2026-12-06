@@ -10,8 +10,10 @@
 # How: for each test/<key>.sh but core it takes each compile of Sources, `clang -fobjc-arc ...` or `$<x>_cc ...`
 # with -o, also one that opens an `if`, and before it only the section's plain assignments: NAME=VALUE with nothing
 # after it, a VALUE of one word or one quoted string, and no command substitution but `$(cd "$MINMACS_HOME" &&
-# pwd -P)`, `$(uname -m)` and a `$(find Sources ...)` with no -exec, -ok or -delete. Lines inside a heredoc are not
-# read. A compile with any other command substitution, a pipe, a `;` or a `&&` is refused, so nothing but clang runs.
+# pwd -P)`, `$(uname -m)` and a `$(find Sources ... | LC_ALL=C sort)` with no other pipe or redirection and no
+# -exec, -ok or -delete. A $<x>_cc is clang, and PATH, HOME, TMPDIR, IFS, DYLD_* and the like are never set. Lines
+# inside a heredoc or a quoted string over several lines are not read. A compile with any other command
+# substitution, a pipe, a `;` or a `&&` is refused, so nothing but clang runs.
 # Fixture programs that link nothing of Sources are left out. Each compile
 # writes its binary and its log into a temporary folder of this run, not where the section would. It fails on an
 # error or on a warning, as the sections' "builds with no warnings" checks do. The compiles run -j at a time.
@@ -29,7 +31,7 @@ cd "$(dirname "$0")/.." || exit 2
 command -v python3 >/dev/null || { echo "build-tests: python3 is needed" >&2; exit 2; }
 BT=$(mktemp -d "${TMPDIR:-/tmp}/mm-build-tests.XXXXXX") || exit 2
 trap 'rm -rf "$BT"' EXIT
-trap 'pkill -f "$BT/" 2>/dev/null; rm -rf "$BT"; exit 130' INT TERM
+trap 'pkill -f "$BT" 2>/dev/null; rm -rf "$BT"; exit 130' INT TERM
 mkdir -p "$BT/home" "$BT/jobs" "$BT/bin" "$BT/logs"
 
 python3 -I - "$BT" "$@" <<'PY' || exit 2
@@ -37,7 +39,8 @@ import os, re, sys
 bt, only = sys.argv[1], set(sys.argv[2:])
 compile_re = re.compile(r'^\s*(if\s+)?(\$\{?[a-z_]+_cc\}?|clang\s+-fobjc-arc)\s')
 assign_re = re.compile(r'^\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*=("(?:[^"\\`]|\\.)*"|\'[^\']*\'|[^\s"\'`;|&<>]*)\s*(#.*)?$')
-allowed = re.compile(r'\$\((cd "\$MINMACS_HOME" && pwd -P|uname -m|find Sources[^()]*)\)')
+allowed = re.compile(r'\$\((cd "\$MINMACS_HOME" && pwd -P|uname -m|find Sources[^()|<>;&`$]*\| LC_ALL=C sort)\)')
+unsafe_name = re.compile(r'^\s*(export\s+)?(PATH|IFS|ENV|BASH_ENV|CDPATH|HOME|SHELL|TMPDIR|PS4|PROMPT_COMMAND|DYLD_\w*|LD_\w*)=')
 heredoc = re.compile(r'<<-?\s*[\'"]?([A-Za-z_]+)[\'"]?')
 def clean(s):
     for m in allowed.finditer(s):
@@ -52,11 +55,18 @@ jobs = 0
 for key in keys:
     if only and key not in only:
         continue
-    lines, cur, end = [], "", None
+    lines, cur, end, quoted = [], "", None, False
     for l in open("test/%s.sh" % key).read().split("\n"):
         if end is not None:                              # a heredoc body: data, not commands
             if l.strip() == end:
                 end = None
+            continue
+        if quoted:                                       # inside a python3 -c "..." over several lines: data
+            if re.match(r'^\s*"', l) or re.search(r'"\)?\s*$', l):
+                quoted = False
+            continue
+        if re.search(r'\s-c\s+"\s*$', l):
+            quoted = True
             continue
         if l.endswith("\\"):
             cur += l[:-1] + " "
@@ -85,7 +95,9 @@ for key in keys:
             jobs += 1
         else:
             rest = clean(s)                              # the allowed $(...) out first, then the shape is checked
-            if rest is not None and assign_re.match(rest) and "$(" not in rest:
+            if rest is not None and assign_re.match(rest) and "$(" not in rest and not unsafe_name.match(s):
+                if re.match(r'^\s*(export\s+)?[a-z0-9_]*_cc=', s) and not re.match(r'^\s*(export\s+)?[a-z0-9_]*_cc="clang ', s):
+                    sys.exit("build-tests: a compiler variable that is not clang: %s" % s[:120])
                 pre.append(s)                            # a plain assignment: it runs nothing and writes nothing
 if not jobs:
     sys.exit("build-tests: no compile found")
