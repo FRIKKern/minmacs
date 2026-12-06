@@ -31,6 +31,26 @@ dv_setup="$(grep -m1 '^Setup:' "$dv/real.txt")"
 check "device: the Setup line names what is needed in words, no JSON key" yes \
   "$(case "$dv_setup" in (*lidRule*|*loginItem*) echo no ;; ('Setup:   a person is still needed once for '?*|'Setup:   nothing waits for a person') echo yes ;; (*) echo no ;; esac)"
 
+echo "-- device ready: yes or no by the exit code, issue #157"
+dv_ready=""
+for t in work screen; do
+  MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready "$t" --json >"$dv/ready-$t.json" 2>"$dv/ready-$t.err"
+  dv_rc=$?
+  # exit 0 iff ready, reasons empty iff ready, and each reason a sentence with no camelCase JSON key in it.
+  dv_ready="$dv_ready $(python3 -I -c 'import json,re,sys
+j = json.load(open(sys.argv[1])); rc = int(sys.argv[2])
+ok = j["task"] == sys.argv[3] and isinstance(j["ready"], bool) and rc == (0 if j["ready"] else 1) and j["ready"] == (not j["reasons"])
+ok = ok and all(re.fullmatch(r"[A-Z][^\n]*\.", r) and not re.search(r"\b[a-z]+[A-Z]\w*", r) for r in j["reasons"])
+print("yes" if ok else "no")' "$dv/ready-$t.json" "$dv_rc" "$t" 2>/dev/null || echo no)"
+done
+check "device: ready exits 0 exactly when it says ready" " yes yes" "$dv_ready"
+MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready work >"$dv/ready.txt" 2>&1
+dv_rc=$?
+check "device: ready's plain form says it in words, with the same exit code" yes \
+  "$(case "$dv_rc $(head -1 "$dv/ready.txt")" in ('0 Ready for a work task.'|'1 Not ready for a work task.') echo yes ;; (*) echo no ;; esac)"
+MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready lunch --json >/dev/null 2>&1
+check "device: ready with an unknown task is a usage error" 2 "$?"
+
 echo "-- what it reads: no process, no pmset, nothing on a tick"
 check "device: the verb and the display sense run no process" 0 \
   "$(grep -nE 'NSTask|posix_spawn|popen\(|system\(|MMRun\(|"/usr/bin/pmset"|"pmset"|"lsof"|"/bin/ps"' Sources/CLI/MMDeviceCLI.m Sources/Core/Senses/MMDisplay.m | grep -c .)"

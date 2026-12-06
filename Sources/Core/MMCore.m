@@ -53,6 +53,16 @@ id<MMExpert> MMExpertNamed(NSString *expertID) {
     return nil;
 }
 
+NSString *MMExpertPlainName(NSString *expertID) {
+    static NSDictionary<NSString *, NSString *> *plain;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        plain = @{@"minmacs": @"Apps", @"locohost": @"Servers", @"workforest": @"Worktrees",
+                  @"noonoo": @"Disk", @"insomnia": @"Keep Awake"};
+    });
+    return (expertID ? plain[expertID] : nil) ?: expertID;
+}
+
 #pragma mark - The fact source
 
 @interface MMCoreFactSource : NSObject <MMFactSource>
@@ -136,6 +146,7 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
     if (!f) return nil;
     MMWorktree *w = finding.path.length ? [MMRepoIndex.shared worktreeAt:finding.path] : nil;
     if (!w.path.length) return f;
+    w = MMWorktreeFresh(w);   // issue #128: its lock as it is now, not as the last walk saw it
     // Issue #125: the answer goes in for every name of the folder, and none when the read gave none, as the CLI's.
     return [f withFreshGit:[MMRepoIndex.shared factsFor:w wait:YES] of:w];
 }

@@ -55,6 +55,29 @@ NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NS
     return out;
 }
 
+MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values) {
+    MMHistoryWeekTrend t = {NO, 0, 0, 0, 0, -1};
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    NSInteger first = -1, last = -1;
+    for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
+        if (![values[i] isKindOfClass:NSNumber.class]) continue;
+        double x = i, y = [values[i] doubleValue];
+        n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
+        if (first < 0) first = i;
+        last = i;
+    }
+    t.hours = (NSInteger)n;
+    if (t.hours < MMHistoryWeekTrendHours) return t;
+    double d = n * sxx - sx * sx;
+    if (d <= 0) return t;
+    t.measured = YES;
+    t.spanHours = last - first;
+    t.perDayBytes = (n * sxy - sx * sy) / d * 24;
+    t.newestBytes = [values[(NSUInteger)last] doubleValue];
+    if (t.perDayBytes < 0) t.fullInDays = t.newestBytes / -t.perDayBytes;
+    return t;
+}
+
 static id MB(id v) { return [v isKindOfClass:NSNumber.class] ? @(round([v doubleValue] / 1048576.0)) : NSNull.null; }
 
 NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days) {
@@ -68,7 +91,10 @@ NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days) 
         heldMemory += m != NSNull.null; heldDisk += d != NSNull.null;
         if (m != NSNull.null || d != NSNull.null) [points addObject:@{@"at": @(from + i * 3600.0), @"memoryUsedMB": m, @"diskFreeMB": d}];
     }
-    return @{@"days": @(MAX(days, 1)), @"hours": @(memory.count), @"stepSeconds": @3600, @"keepDays": @(MMHistoryWeekKeepDays),
+    MMHistoryWeekTrend t = MMHistoryWeekTrendOf(disk);
+    NSDictionary *trend = @{@"hours": @(t.hours), @"perDayBytes": t.measured ? @(llround(t.perDayBytes)) : NSNull.null,
+                            @"fullInDays": t.measured && t.fullInDays >= 0 ? @(round(t.fullInDays * 10) / 10) : NSNull.null};
+    return @{@"days": @(MAX(days, 1)), @"diskTrend": trend, @"hours": @(memory.count), @"stepSeconds": @3600, @"keepDays": @(MMHistoryWeekKeepDays),
              @"from": @(from), @"to": @(from + memory.count * 3600.0), @"memoryUsedMB": memoryMB, @"diskFreeMB": diskMB,
              @"held": @{@"memory": @(heldMemory), @"disk": @(heldDisk)}, @"points": points};
 }

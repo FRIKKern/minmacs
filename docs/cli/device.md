@@ -1,5 +1,7 @@
 `device` is the one read a remote orchestrator, such as BarkBot, makes to choose a Mac for a task now. It reads what Core already holds, the last Senses pass and the graph in the app, or one sample when no app runs. On the verb itself it reads the hardware by sysctl, the displays from CoreGraphics, the display-sleep setting from IOKit, memory by `host_statistics`, swap by `vm.swapusage` and MinMacs's own accounting by one `proc_pid_rusage`. It runs one process, `sudo -n -l` through `MMLidOverride`, which never prompts, for `provision.lidRuleInstalled`, and adds nothing to any tick. It writes nothing.
 
+`device ready screen|work` reads the same report and answers by its exit code whether this Mac can take that task now, issue #157: 0 when it can, 1 when it cannot, 2 for any other task. A screen task needs `display.canCaptureScreen` and no quiet hold. A work task needs the charger or a battery over 30 %, thermal `nominal` or `fair`, memory pressure `normal`, 10 GB free on the home volume and no quiet hold. Each reason it cannot is one plain sentence. `--json` prints `{task, ready, reasons}`, with `reasons` empty when it is ready.
+
 `device --json` prints one object. `schema` is 1, and a field is added, never changed in meaning, while it stays 1.
 
 | Field | What it holds |
@@ -58,7 +60,7 @@ An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, 
            "cpuPercent": 7.5, "loadAverage": [2.71, 2.32, 2.22], "diskFreeBytes": 926834085888, "diskTotalBytes": 994610155520},
   "agents": {"working": 1, "total": 1, "workingNames": ["Claude Code"],
              "list": [{"pid": 2767, "name": "Claude Code", "harness": "claude-code", "state": "working", "working": true, "ports": [49210]}]},
-  "quiet": {"active": true, "holders": [{"pid": 4989, "reason": "screen recording", "since": 1795506000, "by": "cli", "rid": "25537f7a3643", "awake": true}]},
+  "quiet": {"active": true, "holders": [{"pid": 4989, "reason": "screen recording", "since": 1795506000, "by": "cli", "rid": "25537f7a3643", "awake": true, "until": null}]},
   "minmacs": {"pid": 812, "runningSeconds": 86400, "sinceLaunch": {"cpuPercent": 0.21, "idleWakeupsPerSecond": 0.6},
               "memory": {"footprintBytes": 41943040, "peakBytes": 62914560}, "budgets": {"cpuPercent": 0.3, "idleWakeupsPerSecond": 1, "memoryBytes": 47185920}, "over": []},
   "provision": {"unattended": true, "lidRuleInstalled": true, "notificationsAuthorized": true, "loginItem": "enabled", "loginItemApproved": true, "needsPerson": []}

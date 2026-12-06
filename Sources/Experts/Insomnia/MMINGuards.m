@@ -27,6 +27,8 @@ static NSInteger Int(NSString *key, NSInteger dflt) {
     p.offlineMinutes = MAX(0, Int(@"insomnia.lid.offlineMinutes", d.offlineMinutes));
     NSInteger q = Int(@"insomnia.agents.quietMinutes", d.quietMinutes);
     p.quietMinutes = q > 0 ? q : d.quietMinutes;
+    id until = MMPref(@"insomnia.awakeUntil");
+    if (p.manual && [until isKindOfClass:NSNumber.class]) p.manualUntil = [NSDate dateWithTimeIntervalSince1970:[until doubleValue]];
     return p;
 }
 @end
@@ -123,6 +125,10 @@ MMINState *MMINDecide(MMINInput *input, MMPower *power, MMINPrefs *prefs, MMINCl
                       NSDictionary<NSString *, NSDate *> *last, NSSet<NSString *> *skipped,
                       NSDictionary<NSString *, NSString *> *explicitHolds, MMSnapshot *s, NSDate *now) {
     MMINState *st = [MMINState new];
+    // Keep Mac Awake for a set time: once the time passed it reads off, and the engine writes it off.
+    if (prefs.manual && prefs.manualUntil && [now compare:prefs.manualUntil] != NSOrderedAscending) {
+        prefs = [prefs copy]; prefs.manual = NO; prefs.manualUntil = nil;
+    }
     st.prefs = prefs; st.clocks = clocks; st.at = now;
     st.onAC = power ? power.onAC : YES; st.lidClosed = power.lidClosed; st.online = power ? power.online : YES;
     st.batteryPercent = power ? power.batteryPercent : -1; st.thermal = power.thermal;
@@ -260,6 +266,7 @@ NSDictionary *MMINStateJSON(MMINState *st) {
     NSDate *at = st.at ?: NSDate.date;
     return @{@"holding": @(st.holding), @"state": MMINAccessibilityState(st), @"holders": holders, @"watched": @(st.watched),
              @"server": MMINServerJSON(st), @"lowBattery": @(st.lowBattery), @"releaseInSeconds": @(round(st.releaseIn)), @"asserted": @(st.asserted),
+             @"manualUntil": p.manualUntil ? @(round(p.manualUntil.timeIntervalSince1970)) : NSNull.null,
              @"lid": @{@"mode": @(p.lid), @"live": @(st.lidLive), @"wanted": @(st.lidWanted), @"pausedBy": st.pauseReason ?: NSNull.null,
                        @"problem": st.lidProblem ?: NSNull.null, @"otherApp": @(st.otherApp)},
              @"power": @{@"onAC": @(st.onAC), @"battery": @(st.batteryPercent), @"lidClosed": @(st.lidClosed), @"online": @(st.online),

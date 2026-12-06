@@ -73,7 +73,7 @@ static void Week(void) {
 
     // The JSON shape `minmacs history --days 7 --json` prints.
     NSDictionary *j = MMHistoryWeekJSON(log, now, 7);
-    Check(@"week: the JSON's keys", @"days diskFreeMB from held hours keepDays memoryUsedMB points stepSeconds to",
+    Check(@"week: the JSON's keys", @"days diskFreeMB diskTrend from held hours keepDays memoryUsedMB points stepSeconds to",
           [[j.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "]);
     Check(@"  168 values a side, null for a gap, and only the kept hours in points", @"168 168 3 3 <null> 3",
           [NSString stringWithFormat:@"%lu %lu %@ %@ %@ %lu", (unsigned long)[j[@"memoryUsedMB"] count], (unsigned long)[j[@"diskFreeMB"] count], j[@"held"][@"memory"],
@@ -81,4 +81,27 @@ static void Week(void) {
     Check(@"  a point says when and both sides", @"at diskFreeMB memoryUsedMB 1234", [NSString stringWithFormat:@"%@ %@",
           [[[[j[@"points"] firstObject] allKeys] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "], [j[@"points"] firstObject][@"memoryUsedMB"]]);
     Check(@"  it spans from the first hour to the hour now is in", @"yes", [j[@"to"] doubleValue] == H * 3600.0 && [j[@"from"] doubleValue] == (H - 168) * 3600.0 ? @"yes" : @"no");
+}
+
+// The disk's trend, MMHistoryWeekTrendOf. MM_TREND_HOURS fixture hours (168 when unset) of disk free falling 3 GB a day,
+// in thousands, to 18 GB in the hour before now's, written to this home's log so test/history.sh reads them with the CLI.
+static void Trend(void) {
+    const char *e = getenv("MM_TREND_HOURS");
+    NSInteger n = e ? atoi(e) : 168;
+    MMLog *log = [[MMLog alloc] initWithPath:[MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"]];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    long long H = (long long)floor(now / 3600);
+    for (NSInteger i = 0; i < n; i++) MMHistoryWeekWrite(log, (H - n + i) * 3600.0, -1, 18e9 + (n - 1 - i) * 125e6, now);
+    MMHistoryWeekTrend t = MMHistoryWeekTrendOf(MMHistoryWeekHours(log, MMHistoryWeekDisk, now, 7, NULL));
+    if (n >= MMHistoryWeekTrendHours)
+        Check(@"trend: hours falling 3 GB a day measure it, over their span, and the disk full in 6 days", @"1 168 167 -3000000000 18000000000 6.0",
+              [NSString stringWithFormat:@"%d %ld %ld %lld %.0f %.1f", t.measured, (long)t.hours, (long)t.spanHours, llround(t.perDayBytes), t.newestBytes, t.fullInDays]);
+    else
+        Check(@"trend: under a day of hours measures nothing", [NSString stringWithFormat:@"0 %ld 0 -1", (long)n],
+              [NSString stringWithFormat:@"%d %ld %.0f %.0f", t.measured, (long)t.hours, t.perDayBytes, t.fullInDays]);
+    NSMutableArray *up = [NSMutableArray new], *flat = [NSMutableArray new];
+    for (NSInteger i = 0; i < 30; i++) { [up addObject:i % 5 ? @(1e10 + i * 1e8) : NSNull.null]; [flat addObject:@(5e10)]; }
+    MMHistoryWeekTrend u = MMHistoryWeekTrendOf(up), f = MMHistoryWeekTrendOf(flat);
+    Check(@"trend: a disk that gains space, with gaps, grows 2.4 GB a day and never fills; one that holds is level", @"1 24 2400000000 -1 1 0 -1",
+          [NSString stringWithFormat:@"%d %ld %lld %.0f %d %lld %.0f", u.measured, (long)u.hours, llround(u.perDayBytes), u.fullInDays, f.measured, llround(f.perDayBytes), f.fullInDays]);
 }

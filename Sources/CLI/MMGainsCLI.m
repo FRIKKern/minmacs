@@ -1,8 +1,10 @@
-// `minmacs gains`: the kept log of what came back, MMGains.h, as totals by day, by kind and by who did it.
+// `minmacs gains`: the kept log of what came back, MMGains.h, as totals by day, by kind and by who did it, and the
+// actions that gave back the most memory and the most disk.
 // It reads the gains table only. It samples nothing and changes nothing but dropping rows past 30 days and
 // settling rows whose items left the Trash, as every read of the table does.
 #import "CLI/MMCLI.h"
 #import "Core/Store/MMGains.h"
+#import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 
 static NSString *Bytes(id n) {
@@ -27,6 +29,37 @@ static NSString *Line(NSString *label, NSDictionary *t) {
                           Pad(label, 13), Bytes(t[@"memoryBack"]), Disk(t, @"diskBack"), (long)n, n == 1 ? @"" : @"s"];
     if ([t[@"diskInTrash"] longLongValue] > 0) [s appendFormat:@", %@ still in the Trash", Disk(t, @"diskInTrash")];
     return s;
+}
+
+/// A row's kind in plain words: a Wrap Up's part says what it was.
+static NSString *KindWords(NSDictionary *g) {
+    NSString *kind = [g[@"kind"] isKindOfClass:NSString.class] ? g[@"kind"] : @"", *part = [g[@"part"] isKindOfClass:NSString.class] ? g[@"part"] : nil;
+    if (![kind isEqualToString:MMGainWorkstream]) return kind.length ? kind : @"action";
+    return part.length ? [part stringByAppendingString:@" in a Wrap Up"] : @"Wrap Up";
+}
+/// The biggest rows of one side, up to 5, biggest first: memory back, or disk back with what waits in the Trash.
+/// A row with no number, not measured, or with 0 is never ranked. Memory and disk stay two lists.
+static void Most(MMArgs *a, NSArray<NSDictionary *> *gains, BOOL memory) {
+    NSMutableArray *rows = [NSMutableArray new];
+    for (NSDictionary *g in gains) {
+        id n = g[memory ? @"memoryBack" : @"diskBack"];
+        BOOL trash = NO;
+        if (!memory && !([n isKindOfClass:NSNumber.class] && [n longLongValue] > 0)) { n = g[@"diskInTrash"]; trash = YES; }
+        if (![n isKindOfClass:NSNumber.class] || [n longLongValue] <= 0) continue;
+        [rows addObject:@{@"g": g, @"n": n, @"trash": @(trash)}];
+    }
+    if (!rows.count) return;
+    // Biggest first; the list is newest first, so a tie keeps the newer row first.
+    [rows sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) { return [y[@"n"] compare:x[@"n"]]; }];
+    [a print:@""];
+    [a print:@"%@", memory ? @"Most memory back" : @"Most disk back"];
+    for (NSDictionary *r in [rows subarrayWithRange:NSMakeRange(0, MIN(rows.count, (NSUInteger)5))]) {
+        NSDictionary *g = r[@"g"];
+        NSString *subject = [g[@"subject"] isKindOfClass:NSString.class] && [(NSString *)g[@"subject"] length] ? g[@"subject"] : KindWords(g);
+        NSString *ago = MMAgo([NSDate dateWithTimeIntervalSince1970:[g[@"at"] doubleValue]]);
+        [a print:@"  %@, %@, %@%@, %@", subject, KindWords(g), Bytes(r[@"n"]), [r[@"trash"] boolValue] ? @" still in the Trash" : @"",
+                 [ago isEqualToString:@"now"] ? @"just now" : ago];
+    }
 }
 
 int MMGainsVerb(MMArgs *a) {
@@ -73,6 +106,8 @@ int MMGainsVerb(MMArgs *a) {
         [a print:@"By who did it"];
         for (NSString *name in w) [a print:@"  %@", Line(name, who[name])];
     }
+    Most(a, j[@"gains"], YES);
+    Most(a, j[@"gains"], NO);
     if (![j[@"total"][@"actions"] integerValue]) [a print:@"Nothing came back in these days."];
     return 0;
 }

@@ -249,6 +249,12 @@ static MMPower *PowerFor(MMSnapshot *s) {
     for (NSString *k in _skipped.allObjects) if (![present containsObject:k] && !s.awakeHolds[k]) [_skipped removeObject:k];
 
     MMINState *st = MMINDecide(input, power, prefs, clocks, _last, _skipped, s.awakeHolds, s, now);
+    // Keep Mac Awake for a set time ran out: it turns off, with one setting row that says the timer did it.
+    if (prefs.manual && !st.prefs.manual) {
+        MMSetPref(@"insomnia.awakeUntil", nil);
+        MMSetSetting(@"insomnia.awake", @NO, @"timer");
+        prefs = st.prefs;
+    }
 
     // Holds: one pair for Keep Mac Awake, else one pair per holder's pid. MMAwake drops a pair when its pid exits.
     NSMutableDictionary<NSString *, NSString *> *want = [NSMutableDictionary new];
@@ -333,7 +339,9 @@ static NSString *SettingWhy(NSString *what, id value) {
     return [NSString stringWithFormat:@"%@ set to %@", name, n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour")];
 }
 
-- (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by {
+- (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by { return [self set:what value:value until:nil by:by]; }
+
+- (NSString *)set:(NSString *)what value:(id)value until:(NSDate *)until by:(NSString *)by {
     if (NSThread.isMainThread) return @"it never runs on the main thread";
     NSString *key = PrefKey(what);
     if (!key || !value) return [NSString stringWithFormat:@"no setting named %@", what];
@@ -365,6 +373,8 @@ static NSString *SettingWhy(NSString *what, id value) {
         NSString *err = nil;
         MMUndoRecord *r = MMRunAction(a, self->_policy, nil, by, SettingWhy(what, value), &err);
         if (!r || r.state != MMUndoDone) problem = err ?: r.error ?: @"it did not change";
+        else if ([what isEqualToString:@"manual"])
+            MMSetPref(@"insomnia.awakeUntil", [value boolValue] && until ? @(until.timeIntervalSince1970) : nil);
         if ([what isEqualToString:@"lid"]) { self->_failed = nil; self->_failure = nil; }
         if ([what isEqualToString:@"agents"] && ![value boolValue]) [self->_last removeAllObjects];
         [self pass:MMGraph.shared.latest];

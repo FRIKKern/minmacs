@@ -147,7 +147,8 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
                        git:(NSDictionary<NSString *, MMGitFacts *> *)git;
 /// These facts with the fresh read of one checkout in place, for a fact source's -freshFactsFor:. g goes in for every
 /// entry of w's folder, its path or its realPath as text, so each name the index keeps for it reads now; none when
-/// the read gave none, which keeps. w is added when no entry has its path. Issue #125.
+/// the read gave none, which keeps. w is added when no entry has its path. Issue #125. w takes the place of the entry
+/// with its path, and of every entry of its folder whose lock differs, so the lock read now counts, issue #128.
 - (MMFacts *)withFreshGit:(MMGitFacts *)g of:(MMWorktree *)w;
 /// The remote hosts this Mac serves through, from MMRemoteHosts on the same sample. Empty unless a source set them.
 @property (readonly) NSArray<MMRemoteHost *> *remoteHosts;

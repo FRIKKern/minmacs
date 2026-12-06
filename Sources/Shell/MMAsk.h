@@ -16,7 +16,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class MMLog, MMLogEntry, MMSnapshot, MMFinding, MMVerbSpec, MMModelStop;
+@class MMLog, MMLogEntry, MMSnapshot, MMFinding, MMVerbSpec, MMModelStop, MMGains;
 
 /// The table of asks, one row per ask with its answer: {question, kind, answer, answeredBy, by}. The question stays
 /// on this Mac: nothing sends it anywhere.
@@ -47,8 +47,12 @@ NSTimeInterval MMAskKeepFor(NSString *expert);
 /// The row whose story shows while the question was asked, for "keep this" and "what is it". nil for none.
 @property (copy, nullable) NSString *row;
 @property (strong) NSDate *now;
+/// What came back, for "what did you free this week": -[MMGains summary:now:] over MMGainsKeepDays. nil for none.
+@property (copy, nullable) NSDictionary *gains;
 /// The newest rows of the log's tables.
 + (NSArray<MMLogEntry *> *)rowsOf:(MMLog *)log;
+/// The gains summary an answer reads. It blocks on disk, so in the app it is read off main.
++ (nullable NSDictionary *)gainsOf:(nullable MMGains *)gains now:(NSDate *)now;
 /// The keep targets of the model's rows, from the snapshot's findings.
 + (NSDictionary<NSString *, MMAskTarget *> *)targetsOf:(MMWindowModel *)m snapshot:(nullable MMSnapshot *)s;
 @end
@@ -58,6 +62,13 @@ NSString *_Nullable MMAskQuestion(NSString *_Nullable raw);
 
 /// The answer. Pure: the same question and world give the same answer. It reads nothing and acts on nothing.
 MMWindowAnswer *MMAskTier0(NSString *question, MMAskWorld *world);
+
+/// The gains rule, MMAskGains.m. YES for a question of what came back: "what did you free this week", "how much came
+/// back today". Not for what would come back, which is the plan.
+BOOL MMAskAsksGains(NSArray<NSString *> *words);
+/// Its answer, kind "gains": memory and disk back over today, the last 7 days or the last 30, from world.gains, with
+/// the newest actions as entries that show their log entry. A sum with a row not measured says "or more".
+MMWindowAnswer *MMAskGains(NSArray<NSString *> *words, MMAskWorld *world, MMWindowAnswer *a);
 
 /// The rules' near matches, for tier 1: the rows a word of the question partly names, and the questions the rules
 /// answer. Plain sentences, at most 8.

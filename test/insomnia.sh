@@ -98,6 +98,21 @@ check "insomnia: a change needs the app"                3 "$?"
 check "insomnia: --dry-run says what it would do"      "would turn Keep working with the lid closed on" "$(in_bin insomnia lid on --dry-run 2>/dev/null)"
 check "insomnia: and for Server Mode"                  "would turn Server Mode on" "$(in_bin insomnia server on --dry-run 2>/dev/null)"
 check "insomnia: insomnia on --dry-run names Keep Awake" "would turn Keep Awake on" "$(in_bin insomnia on --dry-run 2>/dev/null)"
+# Keep Awake for a set time: --for gives the end, and once it passed the state reads manual off.
+check "insomnia: on --for 2h --dry-run gives an until two hours ahead" yes "$(in_bin insomnia on --for 2h --dry-run --json 2>/dev/null | json "'yes' if j.get('setting') == 'manual' and j.get('value') is True and abs(j.get('until') - __import__('time').time() - 7200) < 120 else 'no'" 2>/dev/null)"
+check "insomnia: on --for 90m --dry-run says it"         "would turn Keep Awake on for 90m" "$(in_bin insomnia on --for 90m --dry-run 2>/dev/null)"
+in_bin insomnia off --for 2h --dry-run >/dev/null 2>&1
+check "insomnia: --for with off is a usage error"       2 "$?"
+in_bin insomnia on --for 25h --dry-run >/dev/null 2>&1
+check "insomnia: --for past 24h is a usage error"       2 "$?"
+in_timed() {  # in_timed <seconds from now>: a fixture home with Keep Awake on until then, and its awake --json
+  mkdir -p "$in_dir/timed$1/Preferences"
+  python3 -I -c 'import plistlib,sys,time
+plistlib.dump({"insomnia.awake": True, "insomnia.awakeUntil": time.time() + float(sys.argv[2])}, open(sys.argv[1], "wb"))' "$in_dir/timed$1/Preferences/no.guerrilla.minmacs.plist" "$1"
+  MINMACS_HOME="$in_dir/timed$1" "$BIN" awake --json 2>/dev/null
+}
+check "insomnia: awake --json gives manualUntil while it runs" yes "$(in_timed 3600 | json "'yes' if j['prefs']['manual'] is True and j['holding'] is True and abs(j['manualUntil'] - __import__('time').time() - 3600) < 120 else 'no'" 2>/dev/null)"
+check "insomnia: with insomnia.awakeUntil in the past manual reads off" yes "$(in_timed -60 | json "'yes' if j['prefs']['manual'] is False and j['manualUntil'] is None else 'no'" 2>/dev/null)"
 check "insomnia: awake --json has Server Mode, off by default" yes "$(in_bin awake --json 2>/dev/null | json "'yes' if j['server']['on'] is False and j['server']['live'] is False and 'pausedBy' in j['server'] and isinstance(j['server']['hosts'], list) and j['prefs']['server'] is False else 'no'")"
 check "insomnia: the dry run changed no pref"          missing "$([ -f "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" ] && /usr/libexec/PlistBuddy -c 'Print :insomnia.lid' "$in_dir/cli/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null || echo missing)"
 in_bin insomnia set battery 200 --dry-run >/dev/null 2>&1
@@ -118,6 +133,20 @@ check "insomnia: the old name runs its verbs"           0 "$?"
 in_out=$(in_bin awake 2>&1)
 check "insomnia: awake starts with Keep Awake"          yes "$(printf '%s\n' "$in_out" | head -1 | grep -q '^Keep Awake: ' && echo yes || echo no)"
 check "insomnia: awake's text never says Insomnia"      0 "$(printf '%s\n' "$in_out" | grep -v 'Insomnia\.app' | grep -c 'Insomnia')"
+# Another process that holds the Mac awake: a caffeinate child of this section, named by its pid, never by its name.
+in_procs_before="$procs"
+caffeinate -i -w $$ & in_caf=$!; procs="$procs $in_caf"
+in_seen=no
+for in_i in 1 2 3 4 5 6 7 8 9 10; do
+  in_seen=$(in_bin awake --json 2>/dev/null | json "'yes' if any(o.get('pid') == $in_caf for o in j.get('others', [])) else 'no'" 2>/dev/null)
+  [ "$in_seen" = yes ] && break
+  sleep 0.3
+done
+check "insomnia: awake --json lists other processes that hold the Mac awake" yes "$in_seen"
+check "insomnia: and its text names it on an Also kept awake by line" yes \
+  "$(in_bin awake 2>/dev/null | grep -q "^Also kept awake by caffeinate (pid $in_caf): the Mac" && echo yes || echo no)"
+kill "$in_caf" 2>/dev/null; wait "$in_caf" 2>/dev/null
+procs="$in_procs_before"   # stopped, so cleanup never signals that pid once the system reuses it
 
 # ----- What the release build leaves out, read from the binary and the source -----
 check "insomnia: the release binary has no debug prefs" 0 "$(strings "$BIN" | grep -c 'insomnia\.debug')"

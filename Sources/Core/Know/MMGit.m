@@ -1,6 +1,14 @@
 // MMGit and MMGitPath, pattern P24. Ported from WFGit and WFGitPath in WorkForest's Common.m:71-105,
 // on top of MMRun, so a git that hangs is stopped at its time limit and its pipes are drained on one thread.
 #import "Core/Know/MMGit.h"
+#include <sys/stat.h>
+
+NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);   // MMGitFacts.m
+
+/// The setter the index's class extension makes, MMRepoIndex.m.
+@interface MMWorktree (MMFreshLock)
+- (void)setLockReason:(NSString *)reason;
+@end
 
 NSString *MMGitPath(void) {
     // $MINMACS_GIT names another git only in a test home, as MINMACS_CLUTTER_ROWS does: outside one it is ignored,
@@ -66,4 +74,21 @@ NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input,
     if (!r.didRun || r.timedOut) return nil;
     if (status) *status = r.status;
     return [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
+}
+
+MMWorktree *MMWorktreeFresh(MMWorktree *w) {
+    if (!w.path.length || w.isMain) return w;
+    NSDictionary *dirs = MMGitDirsOf(w.path);
+    NSString *gitDir = dirs[@"gitDir"];
+    if (!gitDir.length || [gitDir isEqualToString:dirs[@"common"]]) return w;
+    NSString *file = [gitDir stringByAppendingPathComponent:@"locked"];
+    struct stat st;
+    BOOL locked = stat(file.fileSystemRepresentation, &st) == 0 || errno != ENOENT;
+    NSString *reason = locked ? [[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL]
+                                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    if (!reason.length) reason = nil;
+    if (locked == w.locked && (reason == w.lockReason || [reason isEqualToString:w.lockReason])) return w;
+    MMWorktree *now = [MMWorktree path:w.path real:w.realPath repo:w.repo branch:w.branch locked:locked];
+    [now setLockReason:reason];
+    return now;
 }

@@ -19,6 +19,7 @@ typedef NS_ENUM(NSInteger, MMAgentSignal) {
     MMAgentSignalTranscript,   // the session's transcript was written within the row's window
     MMAgentSignalTreeCPU,      // tree CPU over the row's threshold
     MMAgentSignalHosted,       // an agent this host runs is working
+    MMAgentSignalStateFile,    // a waiting_signals state_file in the session's folder holds its waiting value
 };
 
 /// P17. One row of registry/agents/*.json. Rows are data: tools/validate_row.py checks each one,

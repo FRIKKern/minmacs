@@ -185,7 +185,21 @@
       "type": "array",
       "description": "How to tell the agent is blocked on the human (permission prompt, question). Often hooks only.",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "state_file only. A file name, no slash, in the session's own folder: session_store.per_session cut before the slash after {session_id}. MinMacs reads it as a JSON object, read only and at most 256 KB."
+          },
+          "field": {
+            "type": "string",
+            "description": "state_file only. The top-level key of that object."
+          },
+          "value": {
+            "type": "string",
+            "description": "state_file only. The agent waits for the person while field holds exactly this."
+          }
+        }
       }
     },
     "hooks": {

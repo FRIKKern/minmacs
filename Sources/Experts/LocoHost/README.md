@@ -8,6 +8,7 @@ Localhost servers on the shared core, issue #22. LocoHost lists every server, sa
 | `MMLHScan.h/.m` | Hosts from the facts: listeners, the process tree, launchers, clients, connections, activity, rules, the repo index's worktrees and git facts, and the allowlisted project files | `-[LHScanner sample]` in `Ports.m`, `Rules.m`, `Project` in `Intel.m` |
 | `MMLocoHost.h/.m` | The `MMExpert`: findings, the mode and manual keep checks, the stop action, rules, the review request, the menu view, and what wakes a review in the app | `Candidates`, `MustKeep`, `Plan`, `AutoStop` and `watchEvents` in `main.m` |
 | `MMLHCLI.m` | The verbs | `RunCLI` in `main.m` |
+| `MMLHPorts.h/.m` | The port probes for `free`, `ready`, `who` and restore. `free` passes over every port a stop that can still be undone needs back | `RunCLI` in `main.m` |
 
 ## Findings
 

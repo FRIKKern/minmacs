@@ -109,21 +109,7 @@ static NSDictionary *Awake(BOOL inApp, MMSnapshot *snap, MMPower *p, MMSample *s
     NSMutableArray *quietOut = [NSMutableArray new];
     for (MMQuietHolder *h in quiet) [quietOut addObject:@{@"pid": @(h.key.pid), @"reason": h.reason ?: @"", @"awake": @(h.awake)}];
     // Every other process that asks the Mac or its display to stay up, as IOKit lists it.
-    static NSSet *kinds;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ kinds = [NSSet setWithArray:@[@"PreventUserIdleSystemSleep", @"PreventSystemSleep", @"PreventUserIdleDisplaySleep",
-                                                          @"NoIdleSleepAssertion", @"NoDisplaySleepAssertion"]]; });
-    NSMutableArray *others = [NSMutableArray new];
-    for (NSNumber *pid in [p.assertionsByPid.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        if (pid.intValue == getpid()) continue;
-        for (NSDictionary *x in p.assertionsByPid[pid]) {
-            if (![x isKindOfClass:NSDictionary.class] || ![kinds containsObject:x[@"AssertType"] ?: @""]) continue;
-            if (others.count >= 20) break;
-            NSString *name = [s proc:pid.intValue].name ?: ([x[@"Process Name"] isKindOfClass:NSString.class] ? x[@"Process Name"] : nil);
-            [others addObject:@{@"pid": pid, @"process": Or(name), @"type": x[@"AssertType"],
-                                @"name": [x[@"AssertName"] isKindOfClass:NSString.class] ? x[@"AssertName"] : @""}];
-        }
-    }
+    NSArray *others = MMAwakeOthers(p, s, 20);
     BOOL quietAwake = NO;
     for (MMQuietHolder *h in quiet) quietAwake = quietAwake || h.awake;
     BOOL manual = MMPrefBool(@"insomnia.awake", NO);
@@ -207,7 +193,7 @@ static NSDictionary *Provision(BOOL inApp) {
 }
 
 /// The whole report. Pure but for the one-off reads named at the top of the file.
-static NSDictionary *DeviceReport(BOOL inApp) {
+NSDictionary *MMDeviceReport(BOOL inApp) {
     MMSnapshot *snap = inApp ? MMGraph.shared.latest : nil;
     MMSample *s = snap.facts.sample;
     NSArray<MMAgent *> *agents = snap.facts.agents;
@@ -263,8 +249,9 @@ NSString *MMChipWords(NSString *chip) {
 }
 
 static int Device(MMArgs *a) {
+    if ([[a word:0] isEqualToString:@"ready"]) return MMDeviceReady(a);
     if (a.words.count) return [a usageError];
-    NSDictionary *j = DeviceReport(a.inApp);
+    NSDictionary *j = MMDeviceReport(a.inApp);
     if (a.json) { [a printJSON:j]; return MMExitOK; }
     NSDictionary *idn = j[@"identity"], *pw = j[@"power"], *lid = j[@"lid"], *disp = j[@"display"], *load = j[@"load"], *ag = j[@"agents"], *q = j[@"quiet"];
     NSMutableArray *first = [NSMutableArray arrayWithObject:idn[@"computerName"] != NSNull.null ? idn[@"computerName"] : @"This Mac"];
@@ -310,9 +297,12 @@ static void PrintHolders(MMArgs *a) {
         return;
     }
     if (!hs.count) { [a print:@"No quiet hold. Every expert acts as its mode says."]; return; }
-    for (MMQuietHolder *h in hs)
-        [a print:@"Quiet for %@, pid %d, since %@%@", h.reason, h.key.pid, MMAgo(h.since),
+    for (MMQuietHolder *h in hs) {
+        long left = h.until ? (long)ceil(h.until.timeIntervalSinceNow / 60) : 0;
+        NSString *most = h.until ? [NSString stringWithFormat:@", for at most %ld more minute%@", left, left == 1 ? @"" : @"s"] : @"";
+        [a print:@"Quiet for %@, pid %d, since %@%@%@", h.reason, h.key.pid, MMAgo(h.since), most,
                  h.awake ? @", the Mac and display held awake" : @", nothing holds the Mac awake: MinMacs is not running"];
+    }
 }
 
 static int Quiet(MMArgs *a) {
@@ -341,6 +331,13 @@ static int Quiet(MMArgs *a) {
     }
     NSString *reason = [a option:@"--reason"];
     if ([a has:@"--reason"] && !reason.length) { [a error:@"--reason takes a text"]; return [a usageError]; }
+    // --for: whole minutes, so a forgotten long-running process cannot keep every expert still for days.
+    NSString *forWord = [a option:@"--for"];
+    NSInteger minutes = forWord.integerValue;
+    if ([a has:@"--for"] && (minutes < 1 || minutes > 10080 || ![[NSString stringWithFormat:@"%ld", (long)minutes] isEqualToString:forWord])) {
+        [a error:@"--for takes whole minutes, from 1 to 10080"]; return [a usageError];
+    }
+    NSString *orTime = minutes ? [NSString stringWithFormat:@" or for %ld minutes, whichever comes first", (long)minutes] : @"";
     if (pid == 1 || pid == getpid()) { [a error:@"quiet: pid %d is never held", pid]; return MMExitFailed; }
     if (a.dryRun) {
         // The same check MMQuietHold makes: a pid that runs no process, or a zombie, is refused.
@@ -349,29 +346,32 @@ static int Quiet(MMArgs *a) {
         if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp || kp.kp_proc.p_stat == SZOMB) {
             [a error:@"quiet: no process with pid %d", pid]; return MMExitFailed;
         }
-        NSString *would = [NSString stringWithFormat:@"would keep quiet, and the Mac and display awake, until pid %d exits: %@", pid, reason ?: @"a task"];
-        if (a.json) [a printJSON:@{@"pid": @(pid), @"reason": reason ?: @"a task", @"dryRun": @YES, @"would": would}];
+        NSString *would = [NSString stringWithFormat:@"would keep quiet, and the Mac and display awake, until pid %d exits%@: %@", pid, orTime, reason ?: @"a task"];
+        if (a.json) [a printJSON:@{@"pid": @(pid), @"reason": reason ?: @"a task", @"dryRun": @YES, @"would": would,
+                                   @"forMinutes": minutes ? @(minutes) : NSNull.null}];
         else [a print:@"%@", would];
         return MMExitOK;
     }
     // The assertions live in the process that takes them, so the hold runs in the app.
     int need = [a needsApp];
     if (need) return need;
-    NSString *rid = nil, *problem = MMQuietHold(pid, reason, @"cli", &rid);
+    NSDate *until = minutes ? [NSDate dateWithTimeIntervalSinceNow:minutes * 60.0] : nil;
+    NSString *rid = nil, *problem = MMQuietHold(pid, reason, until, @"cli", &rid);
     if (problem) { [a error:@"quiet: %@", problem]; return MMExitFailed; }
-    if (a.json) [a printJSON:@{@"held": @(pid), @"reason": reason ?: @"a task", @"rid": Or(rid)}];
-    else [a print:@"Quiet until pid %d exits: no expert acts on its own, and the Mac and display stay awake.", pid];
+    if (a.json) [a printJSON:@{@"held": @(pid), @"reason": reason ?: @"a task", @"rid": Or(rid),
+                               @"until": until ? @(round(until.timeIntervalSince1970)) : NSNull.null}];
+    else [a print:@"Quiet until pid %d exits%@: no expert acts on its own, and the Mac and display stay awake.", pid, orTime];
     return MMExitOK;
 }
 
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void) {
     MMVerbSpec *device = [MMVerbSpec verb:@"device"
-                                    usage:@"device [--json]   what this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost"
+                                    usage:@"device [--json] | device ready screen|work [--json]   what this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost; ready answers by its exit code whether it can take a screen or work task now"
                                   mutates:NO run:^int(MMArgs *a) { return Device(a); }];
     device.reads = MMVerbReadsNoWorktrees;
     MMVerbSpec *quiet = [MMVerbSpec verb:@"quiet"
-                                   usage:@"quiet [--json] | quiet hold <pid> [--reason <text>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]   peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake"
+                                   usage:@"quiet [--json] | quiet hold <pid> [--reason <text>] [--for <minutes>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]   peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake, for at most --for minutes when given"
                                  mutates:NO run:^int(MMArgs *a) { return Quiet(a); }];
     quiet.reads = MMVerbReadsNoWorktrees;
     quiet.mutatingForms = @[@"hold", @"release"];

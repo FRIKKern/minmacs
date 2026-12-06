@@ -341,6 +341,26 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
 
 - (MMPerformanceRow *)row:(NSString *)key { return key ? self.byKey[key] : nil; }
 
+- (NSString *)namesOf:(MMPerformanceFix *)fix unmeasured:(NSString *)unmeasured {
+    NSMutableArray<MMPerformanceRow *> *trees = [NSMutableArray new], *rest = [NSMutableArray new];
+    for (NSString *k in fix.rows) {
+        MMPerformanceRow *r = self.byKey[k];
+        if (r) [([r.group isEqualToString:MMPerformanceWorktrees] ? trees : rest) addObject:r];
+    }
+    NSArray<MMPerformanceRow *> *rows = [trees arrayByAddingObjectsFromArray:rest];
+    NSMutableArray<NSString *> *names = [NSMutableArray new];
+    for (MMPerformanceRow *r in rows) {
+        if (names.count == 3) break;
+        NSString *n = r.name.length ? r.name : r.key;
+        [names addObject:r.unmeasured && unmeasured.length ? [NSString stringWithFormat:@"%@ %@", n, unmeasured] : n];
+    }
+    NSUInteger more = rows.count - names.count;
+    if (more) return [NSString stringWithFormat:@"%@ and %lu more", [names componentsJoinedByString:@", "], (unsigned long)more];
+    if (names.count < 2) return names.firstObject ?: @"";
+    return [NSString stringWithFormat:@"%@ and %@", [[names subarrayWithRange:NSMakeRange(0, names.count - 1)] componentsJoinedByString:@", "],
+            names.lastObject];
+}
+
 + (instancetype)from:(MMSnapshot *)s {
     return [self from:s history:nil lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
 }

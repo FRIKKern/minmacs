@@ -269,16 +269,20 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
 - (MMFacts *)withFreshGit:(MMGitFacts *)g of:(MMWorktree *)w {
     if (!w.path.length) return self;
     NSMutableDictionary *git = [_git mutableCopy];
+    NSMutableArray *trees = [_worktrees mutableCopy];
     BOOL listed = NO;
-    for (MMWorktree *x in _worktrees) {
+    for (NSUInteger i = 0; i < trees.count; i++) {
+        MMWorktree *x = trees[i];
         BOOL same = [x.path isEqualToString:w.path];
         listed = listed || same;
         if (!x.path.length || !(same || (w.realPath.length && [x.realPath isEqualToString:w.realPath]))) continue;
         if (g) git[x.path] = g; else [git removeObjectForKey:x.path];
+        if (same || x.locked != w.locked) trees[i] = w;   // issue #128: the lock as the fresh read found it counts
     }
     if (g) git[w.path] = g; else [git removeObjectForKey:w.path];
+    if (!listed) [trees addObject:w];
     MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
-                           worktrees:listed ? _worktrees : [_worktrees arrayByAddingObject:w] clutter:_clutter git:git];
+                           worktrees:trees clutter:_clutter git:git];
     f->_remote = _remote;
     return f;
 }

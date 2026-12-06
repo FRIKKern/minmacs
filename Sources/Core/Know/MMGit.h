@@ -50,7 +50,14 @@ typedef NS_ENUM(NSInteger, MMWorktreeMaker) { MMMakerPerson, MMMakerClaudeCode, 
 @property (readonly) MMWorktreeMaker maker;
 @property (readonly, copy) NSString *makerSession;      // Claude Code's ownership marker, its session id
 @property (readonly) BOOL missing;                      // listed by git, gone from disk
+/// The index's maker of a checkout, as the walk and a read of .git make one. Declared for MMWorktreeFresh.
++ (instancetype)path:(NSString *)path real:(NSString *)real repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked;
 @end
+
+/// Issue #128. w with its lock read now: a stat of <gitdir>/locked and its reason, for the fresh read before an action.
+/// The index reads the lock only on a walk, so a `git worktree lock` made after the plan would not keep. A copy when
+/// the lock moved, else w. A lock file that cannot be checked counts as locked; no .git to read leaves w as it is.
+MMWorktree *MMWorktreeFresh(MMWorktree *w);
 
 /// Issue #101. The form of w's folder that holds path: path as kept when it holds it, else realPath, else nil.
 /// Text only. A checkout under a root that is a link, or under /tmp, is one folder by two names.

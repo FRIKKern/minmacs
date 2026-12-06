@@ -25,14 +25,10 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
 /// The plain name status, review, tidy and restore --list print for an expert, so text names what it looks after, not an old app.
 /// JSON keeps the expert's own name.
+/// MMExpertPlainName in Core, or name for an expert with no plain name.
 static NSString *PlainName(NSString *expertID, NSString *name) {
-    static NSDictionary<NSString *, NSString *> *plain;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        plain = @{@"minmacs": @"Apps", @"locohost": @"Servers", @"workforest": @"Worktrees",
-                  @"noonoo": @"Disk", @"insomnia": @"Keep Awake"};
-    });
-    return (expertID ? plain[expertID] : nil) ?: name ?: expertID;
+    NSString *p = expertID ? MMExpertPlainName(expertID) : nil;
+    return p && ![p isEqualToString:expertID] ? p : name ?: expertID;
 }
 
 static NSString *Pad(NSString *s, NSUInteger n) {
