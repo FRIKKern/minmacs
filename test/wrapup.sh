@@ -130,6 +130,10 @@ check "wrapup: its dry run names the port and keeps the browser running" yes \
 check "wrapup: the dry run closes no tab" "9 0" "$(wu_tab "len(j['tabs']), len(j['closed'])" | tr -d '(),')"
 check "wrapup: the server part names the fixture port" yes "$(echo "$J" | json "'yes' if ':$P' in j['parts'][0]['title'] else j['parts'][0]['title']")"
 check "wrapup: the helper part is the fixture helper" yes "$(echo "$J" | json "'yes' if '$WH' in j['parts'][1]['title'] else j['parts'][1]['title']")"
+# Two node helpers, a test watcher and a dev tool, are named by their script and get a finding id each, with no pid in it.
+WU_HJ='[["node","node","/w/node_modules/.bin/vitest","--watch"],["node","node","--inspect","/w/node_modules/vite/bin/vite.js"],["node","node","/w/node_modules/.bin/vitest","run"],["python3","python3","-u","tools/serve.py"],["node","node","/w/node_modules/@scope/kit/dist/index.js"],["'"$WH"'","'"$WH"'"]]'
+check "wrapup: helpers are named by their script and two of one program get two finding ids" "vitest vite vitest serve @scope/kit $WH 6 minmacs:helper:$F#vitest minmacs:helper:$F#vitest#2" \
+  "$("$T" helpers "$F" "$WU_HJ" | json "' '.join([h['title'] for h in j] + [str(len(set(h['id'] for h in j))), j[0]['id'], j[2]['id']])")"
 check "wrapup: the config part names .env.local" yes "$(echo "$J" | json "'yes' if '.env.local' in j['parts'][4]['dryRun'] else j['parts'][4]['dryRun']")"
 check "wrapup: every part says what it would do" 0 "$(echo "$J" | json "sum(1 for p in j['parts'] if not p['dryRun'])")"
 check "wrapup: the dry run changes nothing" "yes yes yes yes" \

@@ -146,6 +146,11 @@ void MMMinMacsAddTestBrowser(NSString *bundleID);
 /// Registers the "reopen" restore with MMUndoRestoreKey. The expert's init calls it, so a restore in any process
 /// that links the expert opens the tabs again.
 void MMMinMacsRegisterTabRestore(void);
+/// A helper's name: for node, python, python3, ruby, bun, deno and perl the base name of its script, the first argument
+/// that is no flag, without its extension (the package folder after node_modules for index, cli or main), else its process name.
+NSString *MMMinMacsHelperName(NSString *process, NSArray<NSString *> *args);
+/// The stable keys of one worktree's helpers, in order: worktree#name, with #2, #3 added only while two share a name. Never a pid.
+NSArray<NSString *> *MMMinMacsHelperKeys(NSString *worktree, NSArray<NSString *> *names);
 @interface MMMinMacsExpert (MMWrapUp) <MMWrapUpLateParts>
 - (NSArray<MMWrapUpPart *> *)wrapUpParts:(MMWrapUpSubject *)subject snapshot:(MMSnapshot *)s;
 /// A helper's stop on its own, the first request only, with the policy of its Wrap Up part. nil for MMStopKill or another kind.
