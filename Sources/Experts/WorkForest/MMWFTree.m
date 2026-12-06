@@ -425,7 +425,7 @@ MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
     [facts addObject:[MMCardFact label:@"Git" value:MMWFStateWords(t)]];
     // Delete merged worktrees permanently: what Remove will do to one that is merged into main with nothing to lose.
     if (v.deleteMerged && MMWFLooksMergedForGood(t))
-        [facts addObject:[MMCardFact label:@"Remove" value:[NSString stringWithFormat:@"deleted for good once proven merged into %@", [t.defaultBranch substringFromIndex:7]]]];
+        [facts addObject:[MMCardFact label:@"Remove" value:[NSString stringWithFormat:@"deleted for good · once proven merged into %@", [t.defaultBranch substringFromIndex:7]]]];
     // Each server inside links to its LocoHost card. Five facts fit, so up to three servers show, and Last work,
     // then Disk, then what Remove does, give way to them: a running server already says the worktree is in use, and
     // the row shows its size.
