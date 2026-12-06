@@ -42,7 +42,11 @@ hs_now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '{"seq":1,"name":"agent.hook.SubagentStart","category":"agent","source":"claude","occurred_at":"%s","payload":{"session_id":"sub-sess","cwd":"%s","_ppid":1}}\n{"seq":2,"name":"agent.hook.PreToolUse","category":"agent","source":"claude","occurred_at":"%s","payload":{"session_id":"sub-sess","cwd":"%s","_ppid":1}}\n' \
   "$hs_now" "$hs" "$hs_now" "$hs" >"$hs/cmux/cmux.frames"
 hs_run events MINMACS_CMUX="$hs/cmux/cmux" MINMACS_CMUX_EVENTS=1
-hs_left=$(pgrep -x "$hs_sleeper" | tr '\n' ' ')
+# The reader's stop sends SIGTERM and does not wait, and the tool exits right after. On a loaded runner the sleeper
+# can still be in the table a moment later, so this waits up to 10 s for it to go. The sleeper runs 30 s, so one
+# that was never stopped is still there and fails.
+hs_i=0
+while hs_left=$(pgrep -x "$hs_sleeper" | tr '\n' ' '); [ -n "$hs_left" ] && [ "$hs_i" -lt 50 ]; do sleep 0.2; hs_i=$((hs_i + 1)); done
 check "history: the fake cmux's sleeper stopped with the reader" "" "$hs_left"
 for p in $hs_left; do kill "$p" 2>/dev/null; done   # pgrep matched the name this run gave it, nothing else
 
