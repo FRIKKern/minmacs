@@ -12,6 +12,7 @@ BUILD_DIR=/tmp/mm-a ./build.sh   # a separate output folder, so parallel builds 
 ./build.sh --install             # also replaces ~/Applications/MinMacs.app and ~/.local/bin/minmacs
 ./test.sh                        # fixtures only, in a temporary MINMACS_HOME
 ./test.sh locohost               # core, then one section from test/
+tools/build-tests.sh -j2           # compiles every test binary the sections build, runs none (about 6 min)
 build/MinMacs.app/Contents/MacOS/MinMacs version
 ```
 
