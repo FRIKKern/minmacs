@@ -11,6 +11,7 @@
 #include <ctype.h>
 #include <fts.h>
 #include <libproc.h>
+#include <sys/proc.h>
 #include <errno.h>
 
 /// git through MMGitPath and MMRun, with MMGit's environment, as the undo engine runs it, so $MINMACS_GIT and a
@@ -111,7 +112,7 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
         NSString *name = @(e->fts_name) ?: @"";
         // The path as fts built it from root, so its tail after root is the entry's own place, with no link resolved.
         NSString *inside = e->fts_pathlen > rootLen ? [rel stringByAppendingPathComponent:@(e->fts_path + rootLen + 1)] : rel;
-        if ([name isEqualToString:@".git"]) { if (repo) *repo = YES; if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }
+        if ([name.lowercaseString isEqualToString:@".git"]) { if (repo) *repo = YES; if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }
         if (e->fts_level > 0 && MMWorktreeSecretLike(name)) [found addObject:inside];
     }
     // fts_read ends with NULL and errno 0 at the end of the walk, and with errno set when it failed.
@@ -209,7 +210,8 @@ static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, N
     NSString *text = [[NSString alloc] initWithData:o ?: NSData.data encoding:NSUTF8StringEncoding];
     // Output that does not read as UTF-8 is no answer: an empty string in its place would read as nothing found.
     if (!text && o.length) return -1;
-    if (out) *out = [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    // A NUL-separated answer is kept byte for byte: a name may begin or end with a space or a return.
+    if (out) *out = [args containsObject:@"-z"] ? (text ?: @"") : [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return r.status;
 }
 
@@ -279,6 +281,12 @@ static BOOL UnderRunnerFile(NSString *path) {
     return NO;
 }
 
+/// YES for a process that exited and waits to be reaped: it has no folder and writes nothing.
+static BOOL Zombie(pid_t pid) {
+    struct proc_bsdinfo b;
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, sizeof b) == sizeof b && b.pbi_status == SZOMB;
+}
+
 static NSString *FreshCwd(pid_t pid) {
     struct proc_vnodepathinfo v;
     if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) != sizeof v) return nil;
@@ -322,7 +330,7 @@ static NSString *ProcessNaming(NSString *worktree, BOOL under) {
             // Right before a delete for good, a process working inside counts too: it could still write there. Its
             // folder is read now, never the sample's memo, which may be older than a cd.
             NSString *cwd = FreshCwd(p.pid);
-            if (!cwd && kill(p.pid, 0) == 0) return [NSString stringWithFormat:@"cannot verify: where %@, pid %d, works could not be read", p.name ?: @"a process", p.pid];
+            if (!cwd && kill(p.pid, 0) == 0 && !Zombie(p.pid)) return [NSString stringWithFormat:@"cannot verify: where %@, pid %d, works could not be read", p.name ?: @"a process", p.pid];
             for (NSString *pre in inside)
                 if (cwd.length && ([cwd hasPrefix:pre] || [[cwd stringByAppendingString:@"/"] isEqualToString:pre]))
                     return [NSString stringWithFormat:@"%@, pid %d, works inside it", p.name ?: @"a process", p.pid];
@@ -573,7 +581,8 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     @try {
         why = LocalWhyNot(moved, cacheNames);
         if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
-        NSString *named = why ? nil : ProcessNaming(wt, YES);
+        // Right before git deletes it: a process working in the folder set aside, or naming either place.
+        NSString *named = why ? nil : (ProcessNaming(aside, YES) ?: ProcessNaming(wt, YES));
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
         NSString *gone = nil;
         if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
@@ -610,7 +619,7 @@ NSString *MMWorktreeNestedRepo(NSString *worktree) {
         if (e->fts_info == FTS_DP) continue;
         if (e->fts_info == FTS_ERR || e->fts_info == FTS_DNR || e->fts_info == FTS_NS) { why = @"its files could not all be checked: a part of it could not be read"; break; }
         if (++n > kWalkLimit) { why = @"its files could not all be checked: it holds too many"; break; }
-        if (strcmp(e->fts_name, ".git") != 0) continue;
+        if (strcasecmp(e->fts_name, ".git") != 0) continue;   // .GIT is a repo on a disk that folds case
         if (e->fts_level == 1) { if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }   // its own
         why = [NSString stringWithFormat:@"a git repo lies inside it, at %s, which may hold commits of its own", e->fts_path + MIN(strlen(paths[0]) + 1, e->fts_pathlen)];
         break;
