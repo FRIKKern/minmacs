@@ -207,7 +207,7 @@ static NSDictionary *Provision(BOOL inApp) {
 }
 
 /// The whole report. Pure but for the one-off reads named at the top of the file.
-static NSDictionary *DeviceReport(BOOL inApp) {
+NSDictionary *MMDeviceReport(BOOL inApp) {
     MMSnapshot *snap = inApp ? MMGraph.shared.latest : nil;
     MMSample *s = snap.facts.sample;
     NSArray<MMAgent *> *agents = snap.facts.agents;
@@ -263,8 +263,9 @@ NSString *MMChipWords(NSString *chip) {
 }
 
 static int Device(MMArgs *a) {
+    if ([[a word:0] isEqualToString:@"ready"]) return MMDeviceReady(a);
     if (a.words.count) return [a usageError];
-    NSDictionary *j = DeviceReport(a.inApp);
+    NSDictionary *j = MMDeviceReport(a.inApp);
     if (a.json) { [a printJSON:j]; return MMExitOK; }
     NSDictionary *idn = j[@"identity"], *pw = j[@"power"], *lid = j[@"lid"], *disp = j[@"display"], *load = j[@"load"], *ag = j[@"agents"], *q = j[@"quiet"];
     NSMutableArray *first = [NSMutableArray arrayWithObject:idn[@"computerName"] != NSNull.null ? idn[@"computerName"] : @"This Mac"];
@@ -367,7 +368,7 @@ static int Quiet(MMArgs *a) {
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void) {
     MMVerbSpec *device = [MMVerbSpec verb:@"device"
-                                    usage:@"device [--json]   what this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost"
+                                    usage:@"device [--json] | device ready screen|work [--json]   what this Mac can take on now, for a remote orchestrator: identity, power, lid and display, what keeps it awake, load, agents, quiet holds and MinMacs's own cost; ready answers by its exit code whether it can take a screen or work task now"
                                   mutates:NO run:^int(MMArgs *a) { return Device(a); }];
     device.reads = MMVerbReadsNoWorktrees;
     MMVerbSpec *quiet = [MMVerbSpec verb:@"quiet"
