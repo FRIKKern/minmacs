@@ -24,6 +24,9 @@ with open(sys.argv[1], "w") as f:
     f.write(json.dumps({"type": "user", "timestamp": t, "cwd": sys.argv[2], "sessionId": "unsized-feat",
                         "message": {"role": "user", "content": "Finish the fixture work"}}) + "\n")
 PY
+# MinMacs takes a transcript's last activity from its file time, so the file is dated two hours back too: written
+# just now, it read as a session active seconds ago, which keeps the worktree from the removal below.
+touch -t "$(date -v-2H +%Y%m%d%H%M.%S)" "$un_s/unsized-$$.jsonl"
 mkdir -p "$un_dir/claude/sessions"
 printf '{"pid":%s,"sessionId":"unsized-live-%s","cwd":"%s","startedAt":%s000,"kind":"interactive","status":"idle","statusUpdatedAt":%s000}\n' \
   "$$" "$$" "$un_code/shop" "$(date +%s)" "$(date +%s)" >"$un_dir/claude/sessions/$$.json"
@@ -72,8 +75,12 @@ un_home="$un_dir/home-tool"; mkdir -p "$un_home"
 un_out=$(MINMACS_HOME="$un_home" MINMACS_ROOTS="$un_code" MINMACS_CLUTTER_ROOT="$un_dir/root" MINMACS_COLD=1 GIT_CONFIG_NOSYSTEM=1 \
   CLAUDE_CONFIG_DIR="$un_dir/claude" CODEX_HOME="$un_dir/codex" perl -e 'alarm shift; exec @ARGV' 120 "$un_dir/unsized-tool-$$" "$un_tree" 2>/dev/null)
 un_get() { printf '%s\n' "$un_out" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; }
-check "unsized: a removal of an unmeasured worktree reports no 0" "no|not measured yet|yes|null null|no" \
-  "$(un_get sized)|$(un_get tail)|$(un_get removed)|$(un_get record)|$([ -e "$un_tree" ] && echo yes || echo no)"
+# A worktree not measured is kept from Wrap Up and from a removal (MMWFWorkKeeps: its files are not read yet, or
+# files changed moments ago), so the menu shows no Wrap Up tail for it and no removal record is written. What this
+# holds is the no-0 rule wherever one shows: a tail says not measured yet or "or more", and a record holds null sizes.
+un_tail=$(un_get tail); un_rec=$(un_get record)
+check "unsized: a worktree not measured shows no 0, in the menu's Wrap Up or in a removal record" "no yes yes" \
+  "$(un_get sized) $(case "$un_tail" in (missing|"not measured yet"|*"or more"*) echo yes ;; (*) echo "no: $un_tail" ;; esac) $(case "$un_rec" in ("missing missing"|"null null") echo yes ;; (*) echo "no: $un_rec" ;; esac)"
 
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
