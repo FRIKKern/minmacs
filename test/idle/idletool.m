@@ -347,6 +347,12 @@ static int Sessions(NSString *dir) {
     __block NSUInteger notes = 0;
     id token = [NSNotificationCenter.defaultCenter addObserverForName:MMSessionsDidChangeNotification object:x queue:nil
                                                            usingBlock:^(NSNotification *n) { notes++; }];
+    // Before each step: the late events of the step before land first. A loaded Mac delivers FSEvents seconds late, so
+    // this waits for 1.2 quiet seconds, at most 20 times, rather than a fixed time, and then counts from zero.
+    void (^quiet)(void) = ^{
+        for (int i = 0; i < 20; i++) { notes = 0; [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]]; if (!notes) break; }
+        notes = 0;
+    };
     [x startWatching];
     [x refresh];
     NSUInteger r0 = x.readCount, k0 = x.skipCount;
@@ -366,21 +372,19 @@ static int Sessions(NSString *dir) {
     NSString *p2 = [dir stringByAppendingPathComponent:@"projects/-w4idle-two"];
     [NSFileManager.defaultManager createDirectoryAtPath:p2 withIntermediateDirectories:YES attributes:nil error:nil];
     Line([p2 stringByAppendingPathComponent:@"w4idle-s2.jsonl"], @"w4idle-s2", @"/w4idle/two");
-    BOOL noted = WaitFor(^BOOL { return notes > 0; }, 8);
+    BOOL noted = WaitFor(^BOOL { return notes > 0; }, 30);
     [x refresh];
     BOOL found = [x withID:@"w4idle-s2"] != nil;
     NSUInteger r2 = x.readCount;
     // A line added to the first transcript moves its last activity.
     NSDate *before = [x withID:@"w4idle-s1"].lastActive;
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
-    BOOL noted2 = WaitFor(^BOOL { return notes > 0; }, 8);
+    BOOL noted2 = WaitFor(^BOOL { return notes > 0; }, 30);
     [x refresh];
     NSDate *after = [x withID:@"w4idle-s1"].lastActive;
     // A change outside the session folders asks for nothing.
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     [@"x" writeToFile:[dir stringByAppendingPathComponent:@"w4idle-other.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.5]];
     NSUInteger otherNotes = notes;
@@ -395,22 +399,19 @@ static int Sessions(NSString *dir) {
     NSString *(^statusText)(NSString *) = ^NSString *(NSString *cwd) {
         return [NSString stringWithFormat:@"{\"pid\":999999,\"sessionId\":\"w4idle-st\",\"cwd\":\"%@\",\"name\":\"st\"}", cwd];
     };
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     [statusText(@"/w4idle/a") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    WaitFor(^BOOL { return notes > 0; }, 8);
+    WaitFor(^BOOL { return notes > 0; }, 30);
     [x refresh];
     NSString *cwdA = [x withID:@"w4idle-st"].cwd;
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     [statusText(@"/w4idle/b") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    WaitFor(^BOOL { return notes > 0; }, 8);
+    WaitFor(^BOOL { return notes > 0; }, 30);
     [x refresh];
     NSString *cwdB = [x withID:@"w4idle-st"].cwd;
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
-    WaitFor(^BOOL { return notes > 0; }, 8);
+    WaitFor(^BOOL { return notes > 0; }, 30);
     NSUInteger r5 = x.readCount;
     [x refresh];
     NSString *cwdKept = r5 + 1 == x.readCount ? [x withID:@"w4idle-st"].cwd : nil;
@@ -418,11 +419,10 @@ static int Sessions(NSString *dir) {
     // someone looks reads it. A status file is read at once.
     MMSetSomeoneLooks(NO);
     [x refresh];
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     NSDate *closedBefore = [x withID:@"w4idle-s1"].lastActive;
     Line([p1 stringByAppendingPathComponent:@"w4idle-s1.jsonl"], @"w4idle-s1", @"/w4idle/one");
-    WaitFor(^BOOL { return notes > 0; }, 8);
+    WaitFor(^BOOL { return notes > 0; }, 30);
     NSUInteger r6 = x.readCount;
     [x refresh];
     BOOL closedWaits = x.readCount == r6 && [[x withID:@"w4idle-s1"].lastActive isEqualToDate:closedBefore];
@@ -430,10 +430,9 @@ static int Sessions(NSString *dir) {
     [x refresh];
     BOOL lookReads = x.readCount == r6 + 1 && [[x withID:@"w4idle-s1"].lastActive compare:closedBefore] == NSOrderedDescending;
     MMSetSomeoneLooks(NO);
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
-    notes = 0;
+    quiet();
     [statusText(@"/w4idle/c") writeToFile:status atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    WaitFor(^BOOL { return notes > 0; }, 8);
+    WaitFor(^BOOL { return notes > 0; }, 30);
     [x refresh];
     BOOL statusAtOnce = [[x withID:@"w4idle-st"].cwd isEqualToString:@"/w4idle/c"];
     [NSFileManager.defaultManager removeItemAtPath:status error:nil];
