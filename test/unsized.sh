@@ -59,6 +59,22 @@ check "unsized: every other finding keeps its number and says measured" 0 \
 check "unsized: trees plan --json walks the worktree itself, so its sizes are numbers, never null" "True True" \
   "$(un_cold plan trees plan --json | json "' '.join('%s %s' % (isinstance(p['diskBytes'], int) and p['diskBytes'] > 0, isinstance(p['freedBytes'], int)) for p in j['plan'] if p['path'].endswith('/feat'))")"
 
+echo "-- the menu's Wrap Up and the removal record, issue #100"
+# test/unsized/tool.m reads the fixture cold, prints the menu's Wrap Up tail, removes the worktree as Remove does
+# (git keeps the way back) and prints the sizes its record holds. It runs last here, since it removes the worktree.
+un_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
+# shellcheck disable=SC2086
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $un_src test/unsized/tool.m -o "$un_dir/unsized-tool-$$" >"$un_dir/clang.log" 2>&1
+check "unsized: test/unsized/tool.m builds" 0 "$?"
+un_home="$un_dir/home-tool"; mkdir -p "$un_home"
+un_out=$(MINMACS_HOME="$un_home" MINMACS_ROOTS="$un_code" MINMACS_CLUTTER_ROOT="$un_dir/root" MINMACS_COLD=1 GIT_CONFIG_NOSYSTEM=1 \
+  CLAUDE_CONFIG_DIR="$un_dir/claude" CODEX_HOME="$un_dir/codex" perl -e 'alarm shift; exec @ARGV' 120 "$un_dir/unsized-tool-$$" "$un_tree" 2>/dev/null)
+un_get() { printf '%s\n' "$un_out" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; }
+check "unsized: a removal of an unmeasured worktree reports no 0" "no|not measured yet|yes|null null|no" \
+  "$(un_get sized)|$(un_get tail)|$(un_get removed)|$(un_get record)|$([ -e "$un_tree" ] && echo yes || echo no)"
+
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
 check "unsized: the words for a size not measured are the menu window's own" "0" \
