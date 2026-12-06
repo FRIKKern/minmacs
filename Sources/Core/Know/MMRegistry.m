@@ -462,7 +462,7 @@ static NSString *StateWord(MMAgentState s) {
 }
 
 /// The ranked state of one candidate. The highest signal that has an answer decides:
-/// 1. the status file, 2. an agent event or Codex's newest turn, 3. the row's own signals, held for holdSeconds.
+/// 1. the status file, 2. an agent event, Codex's newest turn or Hermes's turn lease, 3. the row's own signals, held for holdSeconds.
 - (MMAgent *)agentFor:(MMAgentCand *)c sample:(MMSample *)s now:(NSDate *)now {
     MMProc *p = [s proc:c.pid];
     MMAgent *a = [MMAgent new];
@@ -497,6 +497,14 @@ static NSString *StateWord(MMAgentState s) {
         if ([t.liveStatus isEqualToString:@"inProgress"] && (!p.startSec || t.lastActive.timeIntervalSince1970 >= p.startSec)) {
             a.sessionID = a.sessionID ?: t.sessionID;
             a.state = MMAgentWorking; a.signal = MMAgentSignalEvent; a.why = @"codex turn in progress";
+            return a;
+        }
+    }
+    // Hermes's turn lease: a live row names a pid in this agent's tree, so a turn that only waits on the network counts.
+    if ([c.row.harnessID isEqualToString:@"hermes"]) {
+        NSSet<NSNumber *> *held = MMHermesTurnPids();
+        for (NSNumber *pid in c.tree) if ([held containsObject:pid]) {
+            a.state = MMAgentWorking; a.signal = MMAgentSignalEvent; a.why = @"hermes turn lease held";
             return a;
         }
     }

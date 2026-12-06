@@ -236,6 +236,25 @@ check "while Codex holds the file the -shm file exists" yes "$([ -e "$CODEX_HOME
 check "  and mode=ro reads the live turn" "working:event" "$(codexstate state):$(codexstate signal)"
 stop "$HOLD"; stop "$CX"
 
+echo "-- Hermes turns, from its turn lease"
+# The bundled row, with its presence moved to the fixture home, so the bare name hermes counts on any Mac.
+export HERMES_HOME="$K/hermes"; mkdir -p "$HERMES_HOME" "$K/hermesrows"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['presence']=[sys.argv[2]]; json.dump(r, open(sys.argv[3],'w'))" \
+  registry/agents/hermes.json "$HERMES_HOME" "$K/hermesrows/hermes.json"
+cp "$K/bin/$KA" "$K/bin/hermes"
+( cd "$K/proj" && exec "$K/bin/hermes" ) & HX=$!; procs="$procs $HX"; sleep 1
+hermesstate() { "$KT" agents --rows "$K/hermesrows" | of "$HX" "$1"; }
+check "a fake hermes process matches the hermes row, idle with no lease" "hermes:idle" "$(hermesstate id):$(hermesstate state)"
+python3 test/know/hermesdb.py "$HERMES_HOME/state.db" "$HX" 300
+check "a live lease for its pid: working, from the lease" "working:hermes turn lease held" "$(hermesstate state):$(hermesstate why)"
+python3 test/know/hermesdb.py "$HERMES_HOME/state.db" "$HX" -10
+check "an expired lease leaves it idle" idle "$(hermesstate state)"
+python3 test/know/hermesdb.py "$HERMES_HOME/profiles/work/state.db" "$HX" 300
+check "a live lease in a profile's state.db counts too" working "$(hermesstate state)"
+check "  the reader asks for the lease table alone, never sessions or messages" "1 0" \
+  "$(grep -c 'SELECT holder, expires_at FROM session_turn_leases"' Sources/Core/Know/MMSessions.m) $(grep -cE 'FROM +(messages|sessions)([^_a-z]|$)' Sources/Core/Know/MMSessions.m)"
+stop "$HX"; unset HERMES_HOME
+
 echo "-- cmux events, behind a flag, TESTS.md question 8 and research track E"
 cp test/know/fake-cmux.sh "$K/cmux"; chmod +x "$K/cmux"
 export MINMACS_CMUX="$K/cmux"
