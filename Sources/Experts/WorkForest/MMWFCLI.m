@@ -65,7 +65,31 @@ static NSDictionary *TreeJSON(MMFinding *f, MMSnapshot *s, MMReview *r) {
     j[@"category"] = MMWFCategory(t, v.word);
     j[@"keep"] = MMMustKeep(f, s.facts, r, MMWFModePolicy()) ?: NSNull.null;
     j[@"id"] = f.findingID;
+    j[@"project"] = t.repoName;
     return j;
+}
+
+/// DESIGN.md rule 15: a project is a worktree's repo. Its worktrees by last work, newest first, a tie to the bigger,
+/// and the projects in the order of their most active worktree.
+static NSArray<NSArray<MMFinding *> *> *ByProject(NSArray<MMFinding *> *shown) {
+    NSMutableDictionary<NSString *, NSMutableArray *> *groups = [NSMutableDictionary new];
+    NSMutableArray<NSString *> *order = [NSMutableArray new];
+    for (MMFinding *f in shown) {
+        NSString *k = MMWFTreeOf(f).repo ?: @"";
+        if (!groups[k]) { groups[k] = [NSMutableArray new]; [order addObject:k]; }
+        [groups[k] addObject:f];
+    }
+    NSComparator byWork = ^NSComparisonResult(MMFinding *x, MMFinding *y) {
+        MMWFTree *a = MMWFTreeOf(x), *b = MMWFTreeOf(y);
+        NSTimeInterval ta = a.lastWork ? a.lastWork.timeIntervalSince1970 : 0, tb = b.lastWork ? b.lastWork.timeIntervalSince1970 : 0;
+        if (ta != tb) return ta > tb ? NSOrderedAscending : NSOrderedDescending;
+        if (a.diskBytes != b.diskBytes) return a.diskBytes > b.diskBytes ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    };
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *k in order) [out addObject:[groups[k] sortedArrayWithOptions:NSSortStable usingComparator:byWork]];
+    [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *x, NSArray *y) { return byWork(x.firstObject, y.firstObject); }];
+    return out;
 }
 
 static NSArray *PlanJSON(NSArray<MMPlanEntry *> *plan) {
@@ -113,7 +137,13 @@ static int List(MMArgs *a) {
     if (a.json) {
         NSMutableArray *o = [NSMutableArray new];
         for (MMFinding *f in shown) [o addObject:TreeJSON(f, s, r)];
-        [a printJSON:@{@"trees": o, @"mode": MMModeName((MMMode)m),
+        NSMutableArray *projects = [NSMutableArray new];
+        for (NSArray<MMFinding *> *g in ByProject(shown)) {
+            MMWFTree *top = MMWFTreeOf(g.firstObject);
+            [projects addObject:@{@"name": top.repoName, @"repo": top.repo ?: NSNull.null, @"count": @(g.count),
+                                  @"lastWork": top.lastWork ? @(top.lastWork.timeIntervalSince1970) : NSNull.null}];
+        }
+        [a printJSON:@{@"trees": o, @"projects": projects, @"mode": MMModeName((MMMode)m),
                        @"plan": PlanJSON(MMPlan(MMWFReviewable(Findings(s)), s.facts, r, (MMMode)m, MMWFModePolicy())),
                        @"candidates": [MMWFCandidates(Findings(s), s.facts, r) valueForKey:@"path"],
                        @"watchedLongEnough": @(MMWatchedLongEnough(kExpert)), @"inApp": @(a.inApp)}];
@@ -134,15 +164,28 @@ static int List(MMArgs *a) {
     uint64_t freed = 0;
     BOOL anySized = NO, unsized = NO;
     NSMutableSet *repos = [NSMutableSet new];
-    for (MMFinding *f in shown) {
-        MMWFTree *t = MMWFTreeOf(f);
-        freed += t.freedBytes;
-        if (t.sized) anySized = YES; else unsized = YES;
-        if (t.repo) [repos addObject:t.repo];
-        NSString *cat = MMWFCategory(t, r.verdicts[f.findingID].word);
-        NSString *mark = [cat isEqualToString:@"active"] ? @"●" : [cat isEqualToString:@"merged"] ? @"◆" : [cat isEqualToString:@"stale"] ? @"◇" : @"○";
-        [a print:@"%@ %@%@%@%@%@", mark, Pad([NSString stringWithFormat:@"%@/%@", t.repoName, t.isMain ? @"" : t.name], 44), Pad(t.branch ?: @"detached", 30),
-                 Pad(MMShortDuration(t.quiet), 7), Pad(t.sized ? MMBytes(t.freedBytes) : @"?", 9), MMWFStateWords(t)];
+    NSArray<NSArray<MMFinding *> *> *projects = ByProject(shown);
+    for (NSArray<MMFinding *> *g in projects) {
+        // With two or more projects, each has a header: its name, how many and what removing them frees, by the same
+        // "or more" rule as the total below.
+        if (projects.count > 1) {
+            uint64_t pFreed = 0;
+            BOOL pSized = NO, pUnsized = NO;
+            for (MMFinding *f in g) { MMWFTree *t = MMWFTreeOf(f); pFreed += t.freedBytes; if (t.sized) pSized = YES; else pUnsized = YES; }
+            if (g != projects.firstObject) [a print:@""];
+            [a print:pSized ? @"%@ · %@, frees %@" : @"%@ · %@, what removing them frees is %@", MMWFTreeOf(g.firstObject).repoName,
+                     MMPlural(g.count, @"worktree"), MMWindowBackText(MMBytes(pFreed), !pSized, pUnsized)];
+        }
+        for (MMFinding *f in g) {
+            MMWFTree *t = MMWFTreeOf(f);
+            freed += t.freedBytes;
+            if (t.sized) anySized = YES; else unsized = YES;
+            if (t.repo) [repos addObject:t.repo];
+            NSString *cat = MMWFCategory(t, r.verdicts[f.findingID].word);
+            NSString *mark = [cat isEqualToString:@"active"] ? @"●" : [cat isEqualToString:@"merged"] ? @"◆" : [cat isEqualToString:@"stale"] ? @"◇" : @"○";
+            [a print:@"%@ %@%@%@%@%@", mark, Pad([NSString stringWithFormat:@"%@/%@", t.repoName, t.isMain ? @"" : t.name], 44), Pad(t.branch ?: @"detached", 30),
+                     Pad(MMShortDuration(t.quiet), 7), Pad(t.sized ? MMBytes(t.freedBytes) : @"?", 9), MMWFStateWords(t)];
+        }
     }
     [a print:@""];
     // A tree not measured yet adds 0, so the sum is then no total: the window's words, "or more" or "not measured yet".

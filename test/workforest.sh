@@ -99,6 +99,7 @@ check "the ignored cache counts as cache" True "$(get envy "['cacheBytes'] > 0")
 check "a process inside is found" True "$(get busy "['processes'] != []")"
 check "the agent session is found" "Claude Code" "$(get agent "['session']['agent']")"
 r=$("$MM" trees list --json | json "len(j['trees'])");                    check "minmacs trees list reads the same worktrees" 12 "$r"
+check "trees list with one project stays a flat list, with no project header" 0 "$("$MM" trees list 2>&1 | grep -c '^app · ')"
 r=$("$MM" trees list 2>&1 | grep ' app/loose ')
 r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
 check "trees remove --dry-run --json says dryRun true" True "$("$WF" remove "$W/loose" --dry-run --json | json "j['dryRun']")"
@@ -369,6 +370,8 @@ kill "$wf_busy" 2>/dev/null
 . ./test/workforest/removal.sh
 # The keep check's fresh read under a root that is a link, issue #125, on repos of its own.
 . ./test/workforest/fresh.sh
+# trees list by project, DESIGN.md rule 15, on repos of its own.
+. ./test/workforest/projects.sh
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086
