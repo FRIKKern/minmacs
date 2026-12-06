@@ -436,6 +436,17 @@ static NSString *LocalAddr(const MMSocket *s) {
     }
 }
 
+/// LOCOHOST_TEST_PORTS, comma separated, honoured only in a test run, with MINMACS_HOME set: a check that reads the
+/// whole menu sees only the servers on its fixture's ports. A runner Mac also serves ports of its own, which would
+/// otherwise fill the check's sections. nil when it is not set.
+static NSSet<NSNumber *> *TestPorts(void) {
+    NSString *v = TestEnv("LOCOHOST_TEST_PORTS");
+    if (!v.length) return nil;
+    NSMutableSet *ports = [NSMutableSet new];
+    for (NSString *p in [v componentsSeparatedByString:@","]) if (p.integerValue > 0) [ports addObject:@(p.integerValue)];
+    return ports;
+}
+
 - (NSArray<MMLHHost *> *)hostsFrom:(MMFacts *)facts ignored:(NSArray<NSDictionary *> **)ignoredOut read:(MMLHRead)read {
     MMSample *s = facts.sample;
     if (!s) { if (ignoredOut) *ignoredOut = @[]; return @[]; }
@@ -443,6 +454,12 @@ static NSString *LocalAddr(const MMSocket *s) {
         if (_cachedSample == s && _cachedHosts) { if (ignoredOut) *ignoredOut = _cachedIgnored; return _cachedHosts; }
         NSArray *ignored = nil;
         NSArray *hosts = [self build:facts ignored:&ignored read:read];
+        NSSet *only = TestPorts();
+        if (only) {
+            NSMutableArray *kept = [NSMutableArray new];
+            for (MMLHHost *h in hosts) if ([only intersectsSet:[NSSet setWithArray:h.ports ?: @[]]]) [kept addObject:h];
+            hosts = kept;
+        }
         _cachedSample = s; _cachedHosts = hosts; _cachedIgnored = ignored;
         if (ignoredOut) *ignoredOut = ignored;
         return hosts;

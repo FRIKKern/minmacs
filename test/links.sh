@@ -47,9 +47,13 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRe
 ln_serve() { ( ( cd "$1" && exec python3 -c "$LN_PY" "$2" "$ln/pids" "links-fixture-$$" ) >/dev/null 2>&1 & ); }
 ln_stop() { for f in "$ln"/pids/pid-*; do [ -e "$f" ] && kill "${f##*pid-}" 2>/dev/null; rm -f "$f"; done; }
 ln_free() { "$PORT" free "$1"; }
-P1=$(ln_free $((41000 + $$ % 3000))); P2=$(ln_free $((P1 + 1))); P3=$(ln_free $((P2 + 1)))
+P1=$(ln_free $((41000 + $$ % 3000))); P2=$(ln_free $((P1 + 1))); P3=$(ln_free $((P2 + 1))); P4=$(ln_free $((P3 + 1)))
 ln_serve "$W/done" "$P1"; ln_serve "$W/done" "$P2"; ln_serve "$W/wip" "$P3"
-for p in $P1 $P2 $P3; do "$PORT" wait "$p"; done
+# P4: a listener of no fixture's, in no worktree, as a runner Mac serves ports of its own. LocoHost's checks here read
+# only the fixture's ports, LOCOHOST_TEST_PORTS, so the menus they judge never hold the host's servers.
+ln_serve "$ln" "$P4"
+for p in $P1 $P2 $P3 $P4; do "$PORT" wait "$p"; done
+export LOCOHOST_TEST_PORTS="$P1,$P2,$P3"
 ln_procs_before="$procs"
 for f in "$ln"/pids/pid-*; do [ -e "$f" ] && procs="$procs ${f##*pid-}"; done
 
@@ -57,6 +61,10 @@ echo "== a server's card links to its worktree, and back"
 "$ln/bin/links-$$" "$W/done" "$P1" "$ln/render" >"$ln/done.json" 2>"$ln/done.err"
 check "the link check runs" 0 "$?"
 q() { json "$1" <"$ln/done.json"; }
+check "LocoHost sees the fixture's three servers and not the unrelated listener" "[$P1, $P2, $P3]" "$(q "j['locohostPorts']")"
+env -u LOCOHOST_TEST_PORTS "$ln/bin/links-$$" "$W/done" "$P1" "$ln/render-all" >"$ln/all.json" 2>/dev/null
+check "without LOCOHOST_TEST_PORTS the unrelated listener is seen, so the check above means something" True \
+  "$(json "$P4 in j['locohostPorts']" <"$ln/all.json")"
 check "the server's card names its worktree and that it is merged" "done, merged" "$(q "[f['value'] for f in j['serverCard']['facts'] if f['label'] == 'Worktree'][0]")"
 check "the Worktree fact is a link row of the card" 1 "$(q "len(j['serverCard']['links'])")"
 check "picking it opens WorkForest's card of that worktree" "workforest $(q "j['worktree']")" "$(q "j['serverCard']['links'][0]['expert'] + ' ' + j['serverCard']['links'][0]['key']")"
@@ -90,5 +98,5 @@ check "Noo-Noo runs git through MMGit on its own queue" "1 0" "$(grep -c 'MMQueu
 check "WorkForest's tests hand over no git facts" 0 "$( { ls test/workforest/gitfacts.py 2>/dev/null; grep -l WF_GIT_FACTS test/workforest.sh test/workforest/wfcli.m; } | grep -c .)"
 ln_stop
 procs="$ln_procs_before"   # stopped, so the harness never signals those pids again once the system reuses them
-unset MINMACS_ROOTS GIT_CONFIG_NOSYSTEM
+unset MINMACS_ROOTS GIT_CONFIG_NOSYSTEM LOCOHOST_TEST_PORTS
 export MINMACS_HOME="$ln_top"

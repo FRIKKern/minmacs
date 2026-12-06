@@ -77,6 +77,10 @@ int main(int argc, const char *argv[]) {
         for (MMFinding *f in [s findingsFor:@"locohost"]) if ([f.facts[@"ports"] containsObject:@(port)]) server = f;
         for (MMFinding *f in [s findingsFor:@"workforest"]) if ([f.path.lastPathComponent isEqualToString:tree.lastPathComponent]) wt = f;
         r[@"server"] = server.findingID ?: @""; r[@"worktree"] = wt.findingID ?: @"";
+        // Every port LocoHost sees, so a check can tell its fixture's servers from the host's own.
+        NSMutableArray *seen = [NSMutableArray new];
+        for (MMFinding *f in [s findingsFor:@"locohost"]) for (id p in f.facts[@"ports"] ?: @[]) [seen addObject:p];
+        r[@"locohostPorts"] = [seen sortedArrayUsingSelector:@selector(compare:)];
         if (!server || !wt) { printf("%s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:r options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String); return 1; }
 
         // From LocoHost's side: the server's card, its Worktree link, and what the link opens.
