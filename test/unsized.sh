@@ -80,7 +80,7 @@ un_get() { printf '%s\n' "$un_out" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; 
 # holds is the no-0 rule wherever one shows: a tail says not measured yet or "or more", and a record holds null sizes.
 un_tail=$(un_get tail); un_rec=$(un_get record)
 check "unsized: a worktree not measured shows no 0, in the menu's Wrap Up or in a removal record" "no yes yes" \
-  "$(un_get sized) $(case "$un_tail" in missing|"not measured yet"|*"or more"*) echo yes ;; *) echo "no: $un_tail" ;; esac) $(case "$un_rec" in "missing missing"|"null null") echo yes ;; *) echo "no: $un_rec" ;; esac)"
+  "$(un_get sized) $(case "$un_tail" in (missing|"not measured yet"|*"or more"*) echo yes ;; (*) echo "no: $un_tail" ;; esac) $(case "$un_rec" in ("missing missing"|"null null") echo yes ;; (*) echo "no: $un_rec" ;; esac)"
 
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
