@@ -24,6 +24,70 @@ check "perms: the real actor opens and asks nothing under a test home" "1 1 1" \
 check "perms: the panel's one timer is the controller's, on its labeled queue" "1 0" \
   "$(grep -c 'MMQueue(@"core", @"permissions", QOS_CLASS_UTILITY)' Sources/Shell/MMPermsController.m) $(grep -cE 'NSTimer|MMTimer\(' Sources/UI/Window/MMPermsView.m Sources/UI/Window/MMPermsControls.m Sources/UI/Window/MMPermsGhost.m | awk -F: '{s+=$2} END {print s+0}')"
 
+echo "-- usage descriptions and entitlements"
+# Each row: what in the code asks macOS for a permission | the Info.plist key that permission needs | the entitlement the
+# hardened runtime needs for it, or - for none. Notifications and Full Disk Access need neither: no row.
+pm_tcc_rows='AEDeterminePermissionToAutomateTarget|AESendMessage|SBApplication|NSAppleScript|tell application@NSAppleEventsUsageDescription@com.apple.security.automation.apple-events
+AVMediaTypeVideo@NSCameraUsageDescription@com.apple.security.device.camera
+AVMediaTypeAudio|requestRecordPermission@NSMicrophoneUsageDescription@com.apple.security.device.audio-input
+CLLocationManager@NSLocationUsageDescription@com.apple.security.personal-information.location
+CNContactStore@NSContactsUsageDescription@com.apple.security.personal-information.addressbook
+EKEventStore@NSCalendarsUsageDescription@com.apple.security.personal-information.calendars
+PHPhotoLibrary@NSPhotoLibraryUsageDescription@com.apple.security.personal-information.photos-library
+CBCentralManager|CBPeripheralManager@NSBluetoothAlwaysUsageDescription@-
+SFSpeechRecognizer@NSSpeechRecognitionUsageDescription@-'
+# pm_tcc <sources> <Info.plist> <entitlements>: one line per gap, nothing when every permission the code asks for has
+# its usage description and its entitlement, and the entitlements file holds nothing else.
+pm_tcc() {
+  pm_t_want=" "
+  while IFS='@' read -r pm_t_api pm_t_key pm_t_ent; do
+    [ -n "$pm_t_api" ] || continue
+    grep -rqE --include='*.m' --include='*.h' --include='*.c' "$pm_t_api" "$1" || continue
+    [ -n "$(/usr/libexec/PlistBuddy -c "Print :$pm_t_key" "$2" 2>/dev/null)" ] || echo "no $pm_t_key in $2"
+    [ "$pm_t_ent" = - ] && continue
+    pm_t_want="$pm_t_want$pm_t_ent "
+    [ "$(/usr/libexec/PlistBuddy -c "Print :$pm_t_ent" "$3" 2>/dev/null)" = true ] || echo "no $pm_t_ent in $3"
+  done <<PM_EOF
+$pm_tcc_rows
+PM_EOF
+  plutil -lint -s "$3" >/dev/null 2>&1 || { echo "$3 is not a plist"; return; }
+  for pm_t_k in $(plutil -convert xml1 -o - "$3" | sed -n 's/^[[:space:]]*<key>\(.*\)<\/key>.*/\1/p'); do
+    case "$pm_t_want" in *" $pm_t_k "*) ;; *) echo "extra $pm_t_k in $3" ;; esac
+  done
+}
+check "perms: each permission asked for has its description and entitlement, no more" "" \
+  "$(pm_tcc Sources Info.plist packaging/MinMacs.entitlements | paste -sd, -)"
+check "perms: the built app has the Apple events description" yes \
+  "$([ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSAppleEventsUsageDescription' "$APP/Contents/Info.plist" 2>/dev/null)" ] && echo yes || echo no)"
+check "perms: the built app is signed with the Apple events entitlement" 1 \
+  "$(codesign -d --entitlements - "$APP" 2>/dev/null | grep -c com.apple.security.automation.apple-events)"
+check "perms: build.sh and sign.sh.example sign with the entitlements file" "1 1" \
+  "$(grep -cF 'codesign --force --sign - --entitlements packaging/MinMacs.entitlements "$APP"' build.sh) $(grep -cF 'codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign' packaging/sign.sh.example)"
+# Planted: the same check on a copy that lacks each piece, so a check that passes on anything fails here.
+pm_pl="$pm_dir/planted"
+mkdir -p "$pm_pl/src"
+printf 'void f(void) { (void)AEDeterminePermissionToAutomateTarget(0, 0, 0, true); }\n' >"$pm_pl/src/ask.m"
+cp Info.plist "$pm_pl/Info.plist"
+/usr/libexec/PlistBuddy -c 'Delete :NSAppleEventsUsageDescription' "$pm_pl/Info.plist" >/dev/null 2>&1
+cp packaging/MinMacs.entitlements "$pm_pl/ok.entitlements"
+check "perms: planted, a missing Apple events description fails" "no NSAppleEventsUsageDescription in $pm_pl/Info.plist" \
+  "$(pm_tcc "$pm_pl/src" "$pm_pl/Info.plist" "$pm_pl/ok.entitlements" | paste -sd, -)"
+/usr/libexec/PlistBuddy -c 'Add :NSAppleEventsUsageDescription string ""' "$pm_pl/Info.plist" >/dev/null 2>&1
+check "perms: planted, an empty description fails" "no NSAppleEventsUsageDescription in $pm_pl/Info.plist" \
+  "$(pm_tcc "$pm_pl/src" "$pm_pl/Info.plist" "$pm_pl/ok.entitlements" | paste -sd, -)"
+cp Info.plist "$pm_pl/Info.plist"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict/>\n</plist>\n' >"$pm_pl/none.entitlements"
+check "perms: planted, a missing Apple events entitlement fails" "no com.apple.security.automation.apple-events in $pm_pl/none.entitlements" \
+  "$(pm_tcc "$pm_pl/src" "$pm_pl/Info.plist" "$pm_pl/none.entitlements" | paste -sd, -)"
+cp packaging/MinMacs.entitlements "$pm_pl/broad.entitlements"
+/usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$pm_pl/broad.entitlements" >/dev/null 2>&1
+check "perms: planted, an entitlement nothing needs fails" "extra com.apple.security.cs.disable-library-validation in $pm_pl/broad.entitlements" \
+  "$(pm_tcc "$pm_pl/src" "$pm_pl/Info.plist" "$pm_pl/broad.entitlements" | paste -sd, -)"
+printf 'id c = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];\n' >"$pm_pl/src/cam.m"
+check "perms: planted, a camera with no description or entitlement fails" \
+  "no NSCameraUsageDescription in $pm_pl/Info.plist,no com.apple.security.device.camera in $pm_pl/ok.entitlements" \
+  "$(pm_tcc "$pm_pl/src" "$pm_pl/Info.plist" "$pm_pl/ok.entitlements" | paste -sd, -)"
+
 echo "-- the checks"
 pm_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2086

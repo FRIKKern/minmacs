@@ -56,7 +56,8 @@ cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
 # checks every row here loads.
 mkdir -p "$APP/Contents/Resources/registry/remote"
 cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
-codesign --force --sign - "$APP" 2>/dev/null
+# The entitlements file is the one the release signature uses, so a hardened-runtime signature and this one agree.
+codesign --force --sign - --entitlements packaging/MinMacs.entitlements "$APP" 2>/dev/null
 echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/MinMacs"))"
 [ "$INSTALL" = 1 ] || exit 0
 
