@@ -314,7 +314,8 @@ static int Folders(NSString *dir) {
     [fm createDirectoryAtPath:[dir stringByAppendingPathComponent:@"src"] withIntermediateDirectories:YES attributes:nil error:nil];
     [@"x" writeToFile:[dir stringByAppendingPathComponent:@"src/a.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
     NSString *src = [dir stringByAppendingPathComponent:@"src"];
-    BOOL live = Spin(5, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:src]) return YES; } return NO; });
+    // Polls with long caps: FSEvents can deliver seconds late on a busy Mac, and a fast run pays nothing for them.
+    BOOL live = Spin(30, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:src]) return YES; } return NO; });
     Spin(1, ^BOOL { return NO; });   // let any node_modules event arrive, so the check below means something
     BOOL sawSkipped = NO;
     @synchronized (batches) { for (NSArray *b in batches) for (NSString *p in b) if ([p containsString:@"node_modules"]) sawSkipped = YES; }
@@ -328,7 +329,7 @@ static int Folders(NSString *dir) {
     usleep(500000);
     @synchronized (batches) { [batches removeAllObjects]; }
     MMFolderWatch *w2 = [MMFolderWatch watch:@[dir] name:@"fixture" skip:skip changed:changed];
-    BOOL replayed = Spin(10, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:later]) return YES; } return NO; });
+    BOOL replayed = Spin(30, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:later]) return YES; } return NO; });
     BOOL replayedOld = NO;
     @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:src]) replayedOld = YES; }
     [w2 stop];
