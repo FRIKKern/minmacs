@@ -109,21 +109,7 @@ static NSDictionary *Awake(BOOL inApp, MMSnapshot *snap, MMPower *p, MMSample *s
     NSMutableArray *quietOut = [NSMutableArray new];
     for (MMQuietHolder *h in quiet) [quietOut addObject:@{@"pid": @(h.key.pid), @"reason": h.reason ?: @"", @"awake": @(h.awake)}];
     // Every other process that asks the Mac or its display to stay up, as IOKit lists it.
-    static NSSet *kinds;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ kinds = [NSSet setWithArray:@[@"PreventUserIdleSystemSleep", @"PreventSystemSleep", @"PreventUserIdleDisplaySleep",
-                                                          @"NoIdleSleepAssertion", @"NoDisplaySleepAssertion"]]; });
-    NSMutableArray *others = [NSMutableArray new];
-    for (NSNumber *pid in [p.assertionsByPid.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        if (pid.intValue == getpid()) continue;
-        for (NSDictionary *x in p.assertionsByPid[pid]) {
-            if (![x isKindOfClass:NSDictionary.class] || ![kinds containsObject:x[@"AssertType"] ?: @""]) continue;
-            if (others.count >= 20) break;
-            NSString *name = [s proc:pid.intValue].name ?: ([x[@"Process Name"] isKindOfClass:NSString.class] ? x[@"Process Name"] : nil);
-            [others addObject:@{@"pid": pid, @"process": Or(name), @"type": x[@"AssertType"],
-                                @"name": [x[@"AssertName"] isKindOfClass:NSString.class] ? x[@"AssertName"] : @""}];
-        }
-    }
+    NSArray *others = MMAwakeOthers(p, s, 20);
     BOOL quietAwake = NO;
     for (MMQuietHolder *h in quiet) quietAwake = quietAwake || h.awake;
     BOOL manual = MMPrefBool(@"insomnia.awake", NO);

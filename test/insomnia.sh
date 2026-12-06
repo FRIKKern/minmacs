@@ -133,6 +133,20 @@ check "insomnia: the old name runs its verbs"           0 "$?"
 in_out=$(in_bin awake 2>&1)
 check "insomnia: awake starts with Keep Awake"          yes "$(printf '%s\n' "$in_out" | head -1 | grep -q '^Keep Awake: ' && echo yes || echo no)"
 check "insomnia: awake's text never says Insomnia"      0 "$(printf '%s\n' "$in_out" | grep -v 'Insomnia\.app' | grep -c 'Insomnia')"
+# Another process that holds the Mac awake: a caffeinate child of this section, named by its pid, never by its name.
+in_procs_before="$procs"
+caffeinate -i -w $$ & in_caf=$!; procs="$procs $in_caf"
+in_seen=no
+for in_i in 1 2 3 4 5 6 7 8 9 10; do
+  in_seen=$(in_bin awake --json 2>/dev/null | json "'yes' if any(o.get('pid') == $in_caf for o in j.get('others', [])) else 'no'" 2>/dev/null)
+  [ "$in_seen" = yes ] && break
+  sleep 0.3
+done
+check "insomnia: awake --json lists other processes that hold the Mac awake" yes "$in_seen"
+check "insomnia: and its text names it on an Also kept awake by line" yes \
+  "$(in_bin awake 2>/dev/null | grep -q "^Also kept awake by caffeinate (pid $in_caf): the Mac" && echo yes || echo no)"
+kill "$in_caf" 2>/dev/null; wait "$in_caf" 2>/dev/null
+procs="$in_procs_before"   # stopped, so cleanup never signals that pid once the system reuses it
 
 # ----- What the release build leaves out, read from the binary and the source -----
 check "insomnia: the release binary has no debug prefs" 0 "$(strings "$BIN" | grep -c 'insomnia\.debug')"

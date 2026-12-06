@@ -26,11 +26,41 @@ static MMINState *StateFor(MMArgs *a) {
     return MMINDecide(in, s.facts.power, prefs, MMINAdvance(c, s.facts.power, prefs, now), nil, nil, s.awakeHolds, s, now);
 }
 
-static void PrintState(MMArgs *a, MMINState *st) {
+/// The other processes that keep the Mac or its display up, from the last Senses pass, as device lists them.
+static NSArray<NSDictionary *> *OthersFor(MMArgs *a) {
+    MMSnapshot *s = a.snapshot;
+    return MMAwakeOthers(MMSenses.shared.power ?: s.facts.power, s.facts.sample, 50);
+}
+
+/// One line for each other process: "Also kept awake by zoom.us (pid 812): the display, Zoom meeting".
+static void PrintOthers(MMArgs *a, NSArray<NSDictionary *> *others) {
+    NSMutableArray<NSNumber *> *pids = [NSMutableArray new];
+    for (NSDictionary *x in others) if (![pids containsObject:x[@"pid"]]) [pids addObject:x[@"pid"]];
+    for (NSNumber *pid in pids) {
+        NSString *process = nil;
+        BOOL mac = NO, display = NO;
+        NSMutableArray<NSString *> *names = [NSMutableArray new];
+        for (NSDictionary *x in others) {
+            if (![x[@"pid"] isEqual:pid]) continue;
+            if ([x[@"process"] isKindOfClass:NSString.class]) process = x[@"process"];
+            if ([x[@"type"] rangeOfString:@"Display"].location != NSNotFound) display = YES; else mac = YES;
+            NSString *n = x[@"name"];
+            if (n.length && ![names containsObject:n]) [names addObject:n];
+        }
+        NSMutableArray<NSString *> *what = [NSMutableArray new];
+        if (mac) [what addObject:@"the Mac"];
+        if (display) [what addObject:@"the display"];
+        [what addObjectsFromArray:names];
+        [a print:@"Also kept awake by %@ (pid %d): %@", process.length ? process : @"a process", pid.intValue, [what componentsJoinedByString:@", "]];
+    }
+}
+
+static void PrintState(MMArgs *a, MMINState *st, NSArray<NSDictionary *> *others) {
     [a print:@"Keep Awake: %@", MMINAccessibilityState(st)];
     for (MMINHolder *h in st.holders)
         [a print:@"  %@  %@  %@  pid %d", h.name, h.project.length ? h.project : @"-",
          [h.kind isEqualToString:@"hold"] ? @"until it exits" : h.working ? @"working" : [@"idle " stringByAppendingString:MMShortDuration(h.idleFor)], h.pid];
+    PrintOthers(a, others);
     if (st.prefs.server)
         [a print:@"  Server Mode  %@%@", st.serverPause ? [@"paused, " stringByAppendingString:st.serverPause] : @"always awake",
          st.serverLive && st.lidLive ? @", lid can close" : st.serverLive && !st.lidRule && st.laptop ? @", the lid needs a one-time setup" : @""];
@@ -140,19 +170,21 @@ static int Change(MMArgs *a) {
     if (problem) { [a error:@"minmacs: %@", problem]; return MMExitFailed; }
     MMINState *st = e.state ?: StateFor(a);
     if (a.json) [a printJSON:MMINStateJSON(st)];
-    else PrintState(a, st);
+    else PrintState(a, st, nil);
     return MMExitOK;
 }
 
 NSArray<MMVerbSpec *> *MMINVerbs(void) {
     MMVerbSpec *awake = [MMVerbSpec verb:@"awake" usage:@"awake [--json]   what keeps the Mac awake now, and why" mutates:NO run:^int(MMArgs *a) {
         MMINState *st = StateFor(a);
+        NSArray<NSDictionary *> *others = OthersFor(a);
         if (a.json) {
             NSMutableDictionary *j = [MMINStateJSON(st) mutableCopy];
             j[@"inApp"] = @(a.inApp);
             if (a.inApp) j[@"held"] = MMAwake.held;
+            j[@"others"] = others;
             [a printJSON:j];
-        } else PrintState(a, st);
+        } else PrintState(a, st, others);
         return MMExitOK;
     }];
     // Change checks its words and ranges first and asks for the app itself, so a bad value says why even with no app.

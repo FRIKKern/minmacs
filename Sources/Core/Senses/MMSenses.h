@@ -127,6 +127,11 @@ NSArray<MMApp *> *MMRunningApps(void);
 @property (readonly) NSDictionary<NSNumber *, NSArray<NSDictionary *> *> *assertionsByPid;
 @end
 
+/// The power assertions other processes hold that keep the Mac or its display up, MinMacs's own left out, in pid
+/// order and at most limit of them. Each is {pid, process (NSNull when unknown), type (IOKit's AssertType), name}.
+/// In MMAwakeOthers.m.
+NSArray<NSDictionary *> *MMAwakeOthers(MMPower *power, MMSample *sample, NSUInteger limit);
+
 /// P11, P12 and P13. What Senses pushes. A block gets the bits that changed and one detail object:
 /// the exited MMProcKey in an NSValue for MMSignalExit, the NSRunningApplication for MMSignalApp, nil otherwise.
 typedef NS_OPTIONS(NSUInteger, MMSignal) {
