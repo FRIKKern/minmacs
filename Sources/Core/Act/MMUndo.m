@@ -848,6 +848,11 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return @"something already exists at that path";
     NSString *out = nil;
     // The bundle is needed only when the repo lost the commit. A worktree whose commits are all on a remote has none.
+    // A worktree deleted for good holds no bundle: its commit was proven on the remote's default branch, so when the
+    // repo lost it since, it is fetched back from that remote, objects only.
+    if (!bundle.length && [MMRecordString(b, @"fetch") isEqualToString:@"origin"] &&
+        Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0)
+        Git(repo, @[@"-c", @"gc.auto=0", @"fetch", @"--quiet", @"--no-tags", @"--refmap=", @"--no-write-fetch-head", @"origin", head], nil);
     if (Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0) {
         if (!bundle.length || ![NSFileManager.defaultManager fileExistsAtPath:bundle])
             return bundle.length ? @"the bundle is missing" : @"the commit is gone from the repo, and no bundle was taken";

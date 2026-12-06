@@ -448,14 +448,17 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     NSString *notForGood = proof ? (proof.whyNot ?: MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames)) : nil;
     BOOL forGood = proof && !notForGood;
     NSString *err = nil;
+    BOOL deleted = NO;
     if (forGood) {
         MMRemovalNotePermanent(record, proof);
-        // Undo still recreates the folder from that commit, which the remote's default branch holds.
-        [u note:record payload:@{@"worktree": @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head, @"branch": t.branch ?: @""}}];
-        // The record is written. The last look, right before git deletes it: a commit or a change since is not deleted.
-        NSString *moved = MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames);
-        if (moved) {
-            if (error) *error = [@"it changed right before the delete, so it stays: " stringByAppendingString:moved];
+        // Undo still recreates the folder from that commit, which the remote's default branch holds, and fetches it
+        // from there when the repo lost it.
+        [u note:record payload:@{@"worktree": @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head,
+                                                @"branch": proof.branch ?: @"", @"fetch": @"origin"}}];
+        // The record is written. Core sets it aside, looks again and only then lets git delete it: a commit or a
+        // change since is not deleted, and it stays.
+        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, &deleted, &err)) {
+            if (error) *error = [@"it changed right before the delete, so it stays: " stringByAppendingString:err ?: @"it could not be checked"];
             return NO;
         }
     } else {
@@ -485,11 +488,10 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
             if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
             return NO;
         }
-    }
-    BOOL deleted = NO;
-    if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0 || forGood, &deleted, &err)) {
-        if (error) *error = err;
-        return NO;
+        if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0, &deleted, &err)) {
+            if (error) *error = err;
+            return NO;
+        }
     }
     [u note:record payload:@{@"branchDeleted": @(deleted)}];
     // Only now is it gone, so only now does the record say where it and its ignored files went.

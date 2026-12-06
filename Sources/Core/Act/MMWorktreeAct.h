@@ -5,7 +5,8 @@
 
 /// P52. The ignored files in a worktree that are not caches, such as .env.local, as paths relative to it.
 /// Git would delete them with the worktree, so the action saves them to the recovery folder first.
-/// A path with any component in cacheNames, or named .DS_Store, is left out. nil when git could not list them.
+/// A folder git ignores whole and whose own name is in cacheNames, and .DS_Store, are left out. A file git lists alone
+/// is kept in, even inside a folder named build. nil when git could not list them.
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames);
 
 /// P52. `git worktree remove <worktree>` in repo, never with --force. When deleteBranch is YES and branch is set,
@@ -63,20 +64,27 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 /// Proves now, off main, that the worktree may be deleted for good. Every one of these must hold, or whyNot says the
 /// first that does not:
 ///   1. keptWhy is nil: the caller found no keep and no protect rule for it
-///   2. MMWorktreeUntouchable says nothing, and it is no main checkout and holds no submodule
-///   3. HEAD is the head that was listed, and its branch is not the default branch itself
-///   4. the default branch is origin's: refs/remotes/origin/HEAD, else origin/main or origin/master
-///   5. `git ls-remote origin` gives that branch's tip now, which is fetched when this repo does not hold it yet
-///   6. HEAD is an ancestor of that tip, so every commit of it is on the remote's default branch. A squash merge, a
-///      patch-id match or a pull request's word proves no such thing, so each of those keeps a way back
-///   7. `git status` lists no change and no untracked file, whatever untracked-files config says, and no file is
-///      marked assume-unchanged or skip-worktree, which would hide its change from git status
-///   8. every file git ignores lies in a cache folder that its tool rebuilds, cacheNames, such as node_modules: an
-///      ignored .env or any other file keeps a way back
+///   2. MMWorktreeUntouchable says nothing, no live process names it or a path in it, it is no main checkout and it
+///      holds no .gitmodules
+///   3. HEAD is the head that was listed, on the same branch, and that branch is not the remote's default branch
+///   4. `git ls-remote --symref origin HEAD` says now which branch is the remote's default and where its tip is. The
+///      tip is fetched when the repo lacks it, objects only: no ref, no FETCH_HEAD, no gc
+///   5. HEAD is an ancestor of that tip, with replace refs off. A squash merge, a patch-id match or a pull request's
+///      word proves no such thing, so each of those keeps a way back
+///   6. `git status` lists no change and no untracked file, whatever untracked-files config says, with no fsmonitor
+///      and no untracked cache; `git diff --quiet HEAD` agrees; no file is assume-unchanged or skip-worktree
+///   7. every ignored entry is a whole folder git ignores whose own name is a cache name, such as node_modules, with
+///      no git repo in it or one level down. An ignored file listed alone, such as .env, keeps a way back
+///   8. no git operation is in progress in it, it has no ref of its own under refs/worktree, refs/bisect or
+///      refs/rewritten, and every commit its HEAD reflog and its branch's reflog remember is on the remote's tip
 ///   9. no stash was made on its branch, or on its HEAD
 /// git runs with no prompt, and the remote has 30 s to answer and 120 s for a fetch.
 MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSString *head, NSString *keptWhy,
                                        NSArray<NSString *> *cacheNames);
-/// The last look right before git deletes it, with no network: 2, 3, 6 on the tip read before, 7, 8 and 9 again.
-/// nil when the proof still holds, else why not.
+/// Looks again, with no network: everything but 1 and 4, on the tip read before. nil when the proof still holds.
 NSString *MMWorktreeProofHolds(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames);
+/// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
+/// hidden folder beside it, so nothing written to its path from then on is deleted, looks once more at the moved
+/// folder, then `git worktree remove`, and `git branch -d` of the branch the proof read while it still names the
+/// proven commit. Anything that fails moves it back to its path and returns NO with *error.
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, BOOL *branchDeleted, NSString **error);

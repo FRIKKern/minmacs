@@ -166,7 +166,7 @@ The menu is an NSMenu. A popover was tried and felt slow next to the system's ow
 These hold for the window, the menus, the CLI and notifications.
 
 - **Plain words.** "Squash-merged", not "merged (squash)". "Remote branch deleted", not "upstream gone". "1 commit not in main", not "1 not in main".
-- **Say where a removed thing goes.** Everything MinMacs removes keeps a way back, so the words say where: "Move to Trash" and "Undo moves it back" when it goes to the Trash, "A recovery copy is made first" for a tool's own cleanup. Only a record an older MinMacs wrote under its Delete choice says "cannot be brought back". Never promise an undo for a deleted thing. "For good" and "permanently" are said only of a worktree deleted once proven merged into main, whose card says "Remove   deleted for good: merged into main".
+- **Say where a removed thing goes.** Everything MinMacs removes keeps a way back, so the words say where: "Move to Trash" and "Undo moves it back" when it goes to the Trash, "A recovery copy is made first" for a tool's own cleanup. Only a record an older MinMacs wrote under its Delete choice says "cannot be brought back". Never promise an undo for a deleted thing. "For good" and "permanently" are said only of a worktree deleted once proven merged into main, whose card says "Remove   deleted for good once proven merged into main".
 - **No parentheses** as asides.
 - **Gray tails** carry only time, size, or why an action can't run: "Review Now   9m ago", "Close Idle   2 servers, 1.2 GB".
 - **Truncate** at the tail, never in the middle.

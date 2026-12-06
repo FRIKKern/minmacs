@@ -37,10 +37,12 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
     NSSet *caches = [NSSet setWithArray:cacheNames ?: @[]];
     NSMutableArray *files = [NSMutableArray new];
     for (NSString *raw in [out componentsSeparatedByString:@"\n"]) {
-        NSString *rel = [raw hasSuffix:@"/"] ? [raw substringToIndex:raw.length - 1] : raw;
+        BOOL folder = [raw hasSuffix:@"/"];
+        NSString *rel = folder ? [raw substringToIndex:raw.length - 1] : raw;
         if (!rel.length) continue;
-        BOOL cache = NO;
-        for (NSString *c in rel.pathComponents) if ([caches containsObject:c] || [c isEqualToString:@".DS_Store"]) { cache = YES; break; }
+        // A cache is a whole folder git ignores, named as one. A file git lists alone is saved, even in a folder
+        // named build: a keystore or a .env there is no cache.
+        BOOL cache = [rel.lastPathComponent isEqualToString:@".DS_Store"] || (folder && [caches containsObject:rel.lastPathComponent]);
         if (!cache) [files addObject:rel];
     }
     return files;
@@ -101,26 +103,47 @@ NSString *const MMWorktreeDeleteMergedKey = @"workforest.deleteMerged";
 
 BOOL MMWorktreeDeleteMergedOn(void) { return MMPrefBool(MMWorktreeDeleteMergedKey, YES); }
 
+/// The proof's git: MMGitEnvironment, which allows no prompt, with replace refs and grafts off, so nothing makes a
+/// commit look like an ancestor that the remote does not hold.
+static NSDictionary *ProofEnvironment(void) {
+    NSMutableDictionary *e = [MMGitEnvironment() mutableCopy];
+    e[@"GIT_NO_REPLACE_OBJECTS"] = @"1";
+    return e;
+}
+
+/// For the remote: the proof's environment, and the person's ssh agent when there is one.
+static NSDictionary *NetEnvironment(void) {
+    NSMutableDictionary *e = [ProofEnvironment() mutableCopy];
+    NSString *sock = NSProcessInfo.processInfo.environment[@"SSH_AUTH_SOCK"];
+    if (sock.length) e[@"SSH_AUTH_SOCK"] = sock;
+    e[@"GCM_INTERACTIVE"] = @"never";
+    return e;
+}
+
 /// git's stdout alone, never its stderr, so a warning never reads as a change or a ref. -1 when git did not run.
-static int GitOut(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, NSTimeInterval timeout, NSString **out) {
+/// No fsmonitor hook and no untracked cache answer for git status here: git looks at the files themselves.
+static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, NSData *input, NSTimeInterval timeout, NSString **out) {
     if (out) *out = nil;
     NSString *git = MMGitPath();
     if (!git || !dir.length) return -1;
+    NSArray *all = [@[@"-C", dir, @"--no-pager", @"-c", @"core.fsmonitor=false", @"-c", @"core.untrackedCache=false"]
+                    arrayByAddingObjectsFromArray:args];
     NSData *o = nil;
-    MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args], nil, env, nil, timeout, &o, NULL);
+    MMRunResult r = MMRun(git, all, input, env, nil, timeout, &o, NULL);
     if (!r.didRun || r.timedOut) return -1;
     if (out) *out = [[[NSString alloc] initWithData:o ?: NSData.data encoding:NSUTF8StringEncoding] ?: @""
                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return r.status;
 }
 
-/// For the remote: MMGitEnvironment, which already allows no prompt, and the person's ssh agent when there is one.
-static NSDictionary *NetEnvironment(void) {
-    NSMutableDictionary *e = [MMGitEnvironment() mutableCopy];
-    NSString *sock = NSProcessInfo.processInfo.environment[@"SSH_AUTH_SOCK"];
-    if (sock.length) e[@"SSH_AUTH_SOCK"] = sock;
-    e[@"GCM_INTERACTIVE"] = @"never";
-    return e;
+static int GitOut(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, NSString **out) {
+    return GitRun(dir, args, ProofEnvironment(), nil, timeout, out);
+}
+
+static NSArray<NSString *> *Lines(NSString *s) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *l in [s componentsSeparatedByString:@"\n"]) if (l.length) [out addObject:l];
+    return out;
 }
 
 static BOOL IsSha(NSString *s) {
@@ -133,6 +156,11 @@ static NSString *RealOrSame(NSString *path) {
     if (!path.length) return path;
     char buf[PATH_MAX];
     return realpath(path.fileSystemRepresentation, buf) ? @(buf) : path.stringByStandardizingPath;
+}
+
+static BOOL Exists(NSString *path) {
+    struct stat st;
+    return path.length && lstat(path.fileSystemRepresentation, &st) == 0;
 }
 
 /// The first component of path a runner rule reads. In a test home, MINMACS_HOME set, only what lies below TMPDIR:
@@ -163,14 +191,13 @@ BOOL MMWorktreeInRunnerFolder(NSString *path) {
     return NO;
 }
 
-/// A runner's own folder holds .runner beside _work, whatever the runner's folder is called.
-static BOOL BesideRunnerFile(NSString *path) {
+/// A runner's own folder holds its .runner file, whatever it and its work folder are called: any folder above path
+/// that holds one.
+static BOOL UnderRunnerFile(NSString *path) {
     NSArray<NSString *> *c = path.stringByStandardizingPath.pathComponents;
     for (NSUInteger i = MAX(RunnerScope(c) + 1, (NSUInteger)2); i < c.count; i++) {
-        if (![c[i] isEqualToString:@"_work"]) continue;
-        NSString *runner = [[NSString pathWithComponents:[c subarrayWithRange:NSMakeRange(0, i)]] stringByAppendingPathComponent:@".runner"];
-        struct stat st;
-        if (lstat(runner.fileSystemRepresentation, &st) == 0) return YES;
+        NSString *dir = [NSString pathWithComponents:[c subarrayWithRange:NSMakeRange(0, i)]];
+        if (Exists([dir stringByAppendingPathComponent:@".runner"])) return YES;
     }
     return NO;
 }
@@ -185,16 +212,20 @@ static NSString *OwnExecutable(void) {
 }
 
 /// A process of this user, alive now, whose arguments name the folder itself, path or real path, with or without a
-/// trailing slash. MinMacs itself, every copy of its binary such as the minmacs CLI that asked, this process's own
-/// ancestors, which asked for this, and the git children MinMacs runs are left out. nil when none, or on main.
-static NSString *ProcessNaming(NSString *worktree) {
+/// trailing slash, and with under YES also a path inside it. MinMacs itself, every copy of its binary such as the
+/// minmacs CLI that asked, this process's own ancestors, which asked for this, and the git children MinMacs runs are
+/// left out: so a dispatcher that itself runs minmacs to remove its own slot is not counted. Processes whose working
+/// folder lies inside are the work keeps', on fresh facts. nil when none, or on main.
+static NSString *ProcessNaming(NSString *worktree, BOOL under) {
     if (NSThread.isMainThread || !worktree.length) return nil;
     MMSample *s = [MMSenses.shared sampleNow];
     if (!s) return @"cannot verify: the processes could not be read";
     NSMutableSet<NSString *> *names = [NSMutableSet new];
+    NSMutableArray<NSString *> *inside = [NSMutableArray new];
     for (NSString *p in @[worktree.stringByStandardizingPath, RealOrSame(worktree)]) {
         if (!p.length) continue;
         [names addObject:p]; [names addObject:[p stringByAppendingString:@"/"]];
+        [inside addObject:[p stringByAppendingString:@"/"]];
     }
     pid_t me = getpid(); uid_t uid = getuid();
     NSMutableSet<NSNumber *> *skip = [NSMutableSet setWithObject:@(me)];
@@ -207,8 +238,11 @@ static NSString *ProcessNaming(NSString *worktree) {
         NSArray<NSString *> *args = [s argsOf:p.pid];
         if (args.count < 2) continue;
         if (own && [RealOrSame(args.firstObject) isEqualToString:own]) continue;
-        for (NSUInteger i = 1; i < args.count; i++)
-            if ([names containsObject:args[i]]) return [NSString stringWithFormat:@"%@, pid %d, names it", p.name ?: @"a process", p.pid];
+        for (NSUInteger i = 1; i < args.count; i++) {
+            BOOL hit = [names containsObject:args[i]];
+            for (NSString *pre in inside) if (under && [args[i] hasPrefix:pre]) hit = YES;
+            if (hit) return [NSString stringWithFormat:@"%@, pid %d, names %@", p.name ?: @"a process", p.pid, under ? @"it or a path in it" : @"it"];
+        }
     }
     return nil;
 }
@@ -216,9 +250,9 @@ static NSString *ProcessNaming(NSString *worktree) {
 NSString *MMWorktreeUntouchable(NSString *worktree) {
     if (!worktree.length) return nil;
     NSString *real = RealOrSame(worktree);
-    if (MMWorktreeInRunnerFolder(worktree) || MMWorktreeInRunnerFolder(real) || BesideRunnerFile(real))
+    if (MMWorktreeInRunnerFolder(worktree) || MMWorktreeInRunnerFolder(real) || UnderRunnerFile(real))
         return @"it lies in a CI runner's work folder";
-    NSString *named = ProcessNaming(worktree);
+    NSString *named = ProcessNaming(worktree, NO);
     return named ? [@"a running process uses it: " stringByAppendingString:named] : nil;
 }
 
@@ -239,43 +273,101 @@ NSString *MMWorktreeUntouchable(NSString *worktree) {
 
 static MMWorktreeProof *Refused(MMWorktreeProof *p, NSString *why) { p.whyNot = why; return p; }
 
-/// 2, 3 on the head read before, and 7, 8, 9: what holds without the remote. nil when all of it does.
+/// The ignored files that are not caches: an entry is a cache only when git ignores the whole folder and that
+/// folder's own name is a cache name, and no git repo sits in it or one level down, which could hold commits of its
+/// own. A file listed alone, even inside a folder named build, is no cache. .DS_Store is Finder's. nil when git failed.
+static NSArray<NSString *> *NotCaches(NSString *wt, NSArray<NSString *> *cacheNames) {
+    NSString *out = nil;
+    if (GitOut(wt, @[@"ls-files", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 60, &out) != 0) return nil;
+    NSSet *caches = [NSSet setWithArray:cacheNames ?: @[]];
+    NSMutableArray *bad = [NSMutableArray new];
+    for (NSString *line in Lines(out)) {
+        BOOL folder = [line hasSuffix:@"/"];
+        NSString *rel = folder ? [line substringToIndex:line.length - 1] : line;
+        if (!folder && [rel.lastPathComponent isEqualToString:@".DS_Store"]) continue;
+        BOOL cache = folder && [caches containsObject:rel.lastPathComponent];
+        if (cache) {
+            NSString *dir = [wt stringByAppendingPathComponent:rel];
+            if (Exists([dir stringByAppendingPathComponent:@".git"])) cache = NO;
+            for (NSString *kid in cache ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] : @[])
+                if (Exists([[dir stringByAppendingPathComponent:kid] stringByAppendingPathComponent:@".git"])) { cache = NO; break; }
+        }
+        if (!cache) [bad addObject:rel];
+    }
+    return bad;
+}
+
+/// The worktree's own git state: nothing in progress, no ref of its own, and no commit its reflogs remember that
+/// the remote's tip does not hold. nil when all of that holds.
+static NSString *GitStateWhyNot(MMWorktreeProof *p) {
+    NSString *wt = p.worktree, *gd = nil, *out = nil;
+    if (GitOut(wt, @[@"rev-parse", @"--absolute-git-dir"], 30, &gd) != 0 || !gd.length) return @"cannot verify: its git folder could not be read";
+    for (NSString *name in @[@"rebase-merge", @"rebase-apply", @"MERGE_HEAD", @"CHERRY_PICK_HEAD", @"REVERT_HEAD", @"BISECT_LOG", @"sequencer"])
+        if (Exists([gd stringByAppendingPathComponent:name])) return [NSString stringWithFormat:@"a git operation is in progress in it, %@", name];
+    if (GitOut(wt, @[@"for-each-ref", @"--format=%(refname)", @"refs/worktree", @"refs/bisect", @"refs/rewritten"], 30, &out) != 0)
+        return @"cannot verify: git could not list its refs";
+    if (out.length) return [@"it holds refs of its own, such as " stringByAppendingString:Lines(out).firstObject];
+    NSMutableOrderedSet<NSString *> *seen = [NSMutableOrderedSet new];
+    NSMutableArray *logs = [@[@"HEAD"] mutableCopy];
+    if (p.branch.length) [logs addObject:[@"refs/heads/" stringByAppendingString:p.branch]];
+    for (NSString *ref in logs) {
+        if (GitOut(wt, @[@"log", @"-g", @"--format=%H", ref, @"--"], 60, &out) != 0) return @"cannot verify: git could not read its reflog";
+        for (NSString *l in Lines(out)) if (IsSha(l)) [seen addObject:l];
+    }
+    NSMutableString *in = [NSMutableString new];
+    for (NSString *sha in seen) [in appendFormat:@"%@\n", sha];
+    [in appendFormat:@"^%@\n", p.remoteTip];
+    if (GitRun(wt, @[@"rev-list", @"--count", @"--stdin"], ProofEnvironment(), [in dataUsingEncoding:NSUTF8StringEncoding], 60, &out) != 0)
+        return @"cannot verify: git could not walk its reflog";
+    if (out.integerValue != 0) return [NSString stringWithFormat:@"its reflog remembers %ld commit%@ not on %@ on the remote", (long)out.integerValue,
+                                       out.integerValue == 1 ? @"" : @"s", p.defaultBranch];
+    return nil;
+}
+
+/// Everything but the remote, read again: nil when all of it holds.
 static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames) {
     NSString *wt = p.worktree, *out = nil;
     NSString *untouchable = MMWorktreeUntouchable(wt);
     if (untouchable) return untouchable;
-    struct stat st;
-    if (lstat([wt stringByAppendingPathComponent:@".gitmodules"].fileSystemRepresentation, &st) == 0)
-        return @"it holds submodules, whose own commits this check does not read";
-    if (GitOut(wt, @[@"rev-parse", @"--verify", @"--quiet", @"HEAD^{commit}"], MMGitEnvironment(), 30, &out) != 0 || !IsSha(out))
+    NSString *named = ProcessNaming(wt, YES);
+    if (named) return [@"a running process uses it: " stringByAppendingString:named];
+    if (Exists([wt stringByAppendingPathComponent:@".gitmodules"])) return @"it holds submodules, whose own commits this check does not read";
+    if (GitOut(wt, @[@"rev-parse", @"--verify", @"--quiet", @"HEAD^{commit}"], 30, &out) != 0 || !IsSha(out))
         return @"cannot verify: its HEAD could not be read";
     if (![out isEqualToString:p.head]) return @"its HEAD moved since it was checked";
-    // Every untracked file, whatever status.showUntrackedFiles says, and the submodules' own changes.
-    if (GitOut(wt, @[@"status", @"--porcelain=v1", @"--untracked-files=all", @"--ignore-submodules=none"], MMGitEnvironment(), 60, &out) != 0)
+    NSString *branch = GitOut(wt, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &out) == 0 && [out hasPrefix:@"refs/heads/"] ? [out substringFromIndex:11] : nil;
+    if (!(branch == p.branch || [branch isEqualToString:p.branch])) return @"its branch changed since it was checked";
+    int anc = GitOut(wt, @[@"merge-base", @"--is-ancestor", p.head, p.remoteTip], 60, NULL);
+    if (anc == 1) return [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", p.defaultBranch];
+    if (anc != 0) return @"cannot verify: git could not compare it with the remote";
+    // Every untracked file, whatever status.showUntrackedFiles says, and the submodules' own changes. And the files
+    // themselves against HEAD, as diff reads them.
+    if (GitOut(wt, @[@"status", @"--porcelain=v1", @"--untracked-files=all", @"--ignore-submodules=none"], 60, &out) != 0)
         return @"cannot verify: git status failed";
     if (out.length) {
-        NSUInteger n = 0;
-        for (NSString *l in [out componentsSeparatedByString:@"\n"]) if (l.length) n++;
+        NSUInteger n = Lines(out).count;
         return [NSString stringWithFormat:@"%lu %@ not committed", (unsigned long)n, n == 1 ? @"file is" : @"files are"];
     }
+    int diff = GitOut(wt, @[@"diff", @"--quiet", @"--no-ext-diff", @"HEAD", @"--"], 60, NULL);
+    if (diff == 1) return @"its files differ from its HEAD";
+    if (diff != 0) return @"cannot verify: git diff failed";
     // A file marked assume-unchanged or skip-worktree hides its changes from git status, so its change is not proven
     // to be on main. ls-files -v tags such a file with a lowercase letter or S.
-    if (GitOut(wt, @[@"ls-files", @"-v"], MMGitEnvironment(), 60, &out) != 0) return @"cannot verify: git could not list its files";
-    for (NSString *l in [out componentsSeparatedByString:@"\n"]) {
-        if (l.length < 2) continue;
+    if (GitOut(wt, @[@"ls-files", @"-v"], 60, &out) != 0) return @"cannot verify: git could not list its files";
+    for (NSString *l in Lines(out)) {
         unichar tag = [l characterAtIndex:0];
         if ((tag >= 'a' && tag <= 'z') || tag == 'S') return @"a file in it is marked assume-unchanged or skip-worktree, which hides its changes";
     }
-    NSArray<NSString *> *ignored = MMWorktreeIgnoredFiles(wt, cacheNames);
+    NSArray<NSString *> *ignored = NotCaches(wt, cacheNames);
     if (!ignored) return @"cannot verify: git could not list the files it ignores";
     if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that no tool rebuilds, such as %@", (unsigned long)ignored.count,
                                ignored.count == 1 ? @"file" : @"files", ignored.firstObject];
+    NSString *state = GitStateWhyNot(p);
+    if (state) return state;
     // The stashes last. A stash lives in the repo, not the folder, and still a stash made here keeps a way back.
-    if (GitOut(wt, @[@"stash", @"list", @"--format=%P%x09%gs"], MMGitEnvironment(), 30, &out) != 0)
-        return @"cannot verify: git could not list the stashes";
+    if (GitOut(wt, @[@"stash", @"list", @"--format=%P%x09%gs"], 30, &out) != 0) return @"cannot verify: git could not list the stashes";
     NSString *on = p.branch.length ? p.branch : @"(no branch)";
-    for (NSString *line in [out componentsSeparatedByString:@"\n"]) {
-        if (!line.length) continue;
+    for (NSString *line in Lines(out)) {
         NSRange tab = [line rangeOfString:@"\t"];
         NSString *parents = tab.location == NSNotFound ? @"" : [line substringToIndex:tab.location];
         NSString *subject = tab.location == NSNotFound ? line : [line substringFromIndex:NSMaxRange(tab)];
@@ -293,49 +385,35 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
     if (NSThread.isMainThread) return Refused(p, @"cannot verify on the main thread");
     if (!repo.length || !worktree.length || [RealOrSame(repo) isEqualToString:RealOrSame(worktree)]) return Refused(p, @"a main checkout is never deleted");
     NSString *out = nil;
-    // 3. The head that was listed, read again.
-    if (GitOut(worktree, @[@"rev-parse", @"--verify", @"--quiet", @"HEAD^{commit}"], MMGitEnvironment(), 30, &out) != 0 || !IsSha(out))
+    // The head that was listed, read again, and its branch.
+    if (GitOut(worktree, @[@"rev-parse", @"--verify", @"--quiet", @"HEAD^{commit}"], 30, &out) != 0 || !IsSha(out))
         return Refused(p, @"cannot verify: its HEAD could not be read");
     if (head.length && ![out isEqualToString:head]) return Refused(p, @"its HEAD moved since it was listed");
     p.head = out;
-    if (GitOut(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], MMGitEnvironment(), 30, &out) == 0 && [out hasPrefix:@"refs/heads/"])
+    if (GitOut(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &out) == 0 && [out hasPrefix:@"refs/heads/"])
         p.branch = [out substringFromIndex:11];
-    // 4. The default branch on origin, as this repo last heard it.
-    NSString *def = nil;
-    if (GitOut(repo, @[@"symbolic-ref", @"--quiet", @"refs/remotes/origin/HEAD"], MMGitEnvironment(), 30, &out) == 0 && [out hasPrefix:@"refs/remotes/origin/"])
-        def = [out substringFromIndex:20];
-    for (NSString *name in @[@"main", @"master"]) {
-        if (def.length) break;
-        if (GitOut(repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/remotes/origin/" stringByAppendingString:name]], MMGitEnvironment(), 30, &out) == 0) def = name;
-    }
-    if (!def.length) return Refused(p, @"its repo has no default branch on a remote named origin");
-    p.defaultBranch = def;
-    if ([p.branch isEqualToString:def]) return Refused(p, @"it holds the default branch itself");
-    // 5. The tip of that branch on the remote, now.
-    if (GitOut(repo, @[@"ls-remote", @"--exit-code", @"origin", [@"refs/heads/" stringByAppendingString:def]], NetEnvironment(), 30, &out) != 0)
-        return Refused(p, [NSString stringWithFormat:@"cannot verify: the remote did not say where %@ is", def]);
-    NSString *tip = nil;
-    for (NSString *line in [out componentsSeparatedByString:@"\n"]) {
+    // The remote's default branch and its tip, both as the remote says them now.
+    if (GitRun(repo, @[@"ls-remote", @"--symref", @"origin", @"HEAD"], NetEnvironment(), nil, 30, &out) != 0)
+        return Refused(p, @"cannot verify: the remote origin did not answer");
+    NSString *def = nil, *tip = nil;
+    for (NSString *line in Lines(out)) {
         NSArray *f = [line componentsSeparatedByString:@"\t"];
-        if (f.count == 2 && [f[1] isEqualToString:[@"refs/heads/" stringByAppendingString:def]]) {
-            if (tip) return Refused(p, @"cannot verify: the remote named its default branch twice");
-            tip = f[0];
-        }
+        if (f.count != 2 || ![f[1] isEqualToString:@"HEAD"]) continue;
+        if ([f[0] hasPrefix:@"ref: refs/heads/"]) def = [f[0] substringFromIndex:16];
+        else if (IsSha(f[0])) tip = f[0];
     }
-    if (!IsSha(tip)) return Refused(p, [NSString stringWithFormat:@"cannot verify: the remote did not say where %@ is", def]);
-    p.remoteTip = tip;
+    if (!def.length || !IsSha(tip)) return Refused(p, @"cannot verify: the remote origin did not say its default branch");
+    p.defaultBranch = def; p.remoteTip = tip;
+    if ([p.branch isEqualToString:def]) return Refused(p, @"it holds the default branch itself");
     NSString *commit = [tip stringByAppendingString:@"^{commit}"];
-    if (GitOut(repo, @[@"cat-file", @"-e", commit], MMGitEnvironment(), 30, NULL) != 0) {
-        GitOut(repo, @[@"fetch", @"--quiet", @"--no-tags", @"--no-recurse-submodules", @"origin", def], NetEnvironment(), 120, NULL);
+    if (GitOut(repo, @[@"cat-file", @"-e", commit], 30, NULL) != 0) {
+        // Only the objects: no ref, no FETCH_HEAD, no gc and no maintenance.
+        GitRun(repo, @[@"-c", @"gc.auto=0", @"-c", @"maintenance.auto=false", @"fetch", @"--quiet", @"--no-tags", @"--no-recurse-submodules",
+                       @"--refmap=", @"--no-write-fetch-head", @"origin", [@"refs/heads/" stringByAppendingString:def]], NetEnvironment(), nil, 120, NULL);
         p.fetched = YES;
-        if (GitOut(repo, @[@"cat-file", @"-e", commit], MMGitEnvironment(), 30, NULL) != 0)
+        if (GitOut(repo, @[@"cat-file", @"-e", commit], 30, NULL) != 0)
             return Refused(p, [NSString stringWithFormat:@"cannot verify: %@ on the remote could not be fetched", def]);
     }
-    // 6. Every commit of it is on that branch: ancestry, and nothing weaker.
-    int anc = GitOut(worktree, @[@"merge-base", @"--is-ancestor", p.head, tip], MMGitEnvironment(), 60, NULL);
-    if (anc == 1) return Refused(p, [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", def]);
-    if (anc != 0) return Refused(p, @"cannot verify: git could not compare it with the remote");
-    // 2, 7, 8 and 9.
     NSString *local = LocalWhyNot(p, cacheNames);
     return local ? Refused(p, local) : p;
 }
@@ -343,7 +421,38 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
 NSString *MMWorktreeProofHolds(MMWorktreeProof *p, NSArray<NSString *> *cacheNames) {
     if (!p || p.whyNot) return p.whyNot ?: @"it was never proven";
     if (NSThread.isMainThread) return @"cannot verify on the main thread";
-    int anc = GitOut(p.worktree, @[@"merge-base", @"--is-ancestor", p.head, p.remoteTip], MMGitEnvironment(), 60, NULL);
-    if (anc != 0) return @"cannot verify: its HEAD is no longer on the remote's default branch";
     return LocalWhyNot(p, cacheNames);
+}
+
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, BOOL *branchDeleted, NSString **error) {
+    if (branchDeleted) *branchDeleted = NO;
+    NSString *why = MMWorktreeProofHolds(p, cacheNames);
+    if (why) { if (error) *error = why; return NO; }
+    NSString *wt = p.worktree, *out = nil;
+    NSString *aside = [wt.stringByDeletingLastPathComponent stringByAppendingPathComponent:
+                       [NSString stringWithFormat:@".%@.minmacs-deleting-%d", wt.lastPathComponent, getpid()]];
+    if (Exists(aside)) { if (error) *error = [@"something is already at " stringByAppendingString:aside]; return NO; }
+    // Set aside first, in one rename: nothing written to its path from here on lands in what git deletes.
+    if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0) {
+        if (error) *error = [@"git worktree move refused, and it is unchanged: " stringByAppendingString:out ?: @""];
+        return NO;
+    }
+    MMWorktreeProof *moved = [MMWorktreeProof new];
+    moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
+    moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
+    why = LocalWhyNot(moved, cacheNames);
+    NSString *named = why ? nil : ProcessNaming(wt, YES);
+    if (named) why = [@"a running process uses it: " stringByAppendingString:named];
+    NSString *gone = nil;
+    if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
+    if (why) {
+        BOOL back = !Exists(wt) && GitOut(p.repo, @[@"worktree", @"move", aside, wt], 60, NULL) == 0;
+        if (error) *error = back ? why : [NSString stringWithFormat:@"%@. It waits at %@, since it could not go back", why, aside];
+        return NO;
+    }
+    // Its branch, by the name the proof read and only while it still names the commit that was proven. -d alone.
+    if (p.branch.length && GitOut(p.repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:p.branch]], 30, &out) == 0
+        && [out isEqualToString:p.head])
+        if (branchDeleted) *branchDeleted = GitOut(p.repo, @[@"branch", @"-d", p.branch], 30, NULL) == 0;
+    return YES;
 }

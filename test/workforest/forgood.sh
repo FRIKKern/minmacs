@@ -13,6 +13,8 @@
 #   slot      merged, and a live process names its folder, as a pilot's dispatcher does: never touched while it runs
 #   race      merged, and a commit lands between the proof and the delete: a way back, with a bundle of that commit
 #   off       merged and clean, with the setting off: a way back
+#   ks        merged, with an ignored keystore alone in a tracked build folder: no cache, so a way back that saves it
+#   amend     merged, with a commit amended away that only the reflog remembers: a way back
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
 echo "== deleted for good: a merged worktree, proven right before it goes"
 fg_o="$wf/fg-origin.git"; FB="$wf/code/fg"; FW="$wf/code/fg.worktrees"
@@ -44,6 +46,11 @@ mkdir -p "$wf/code/runner-two"; echo '{}' >"$wf/code/runner-two/.runner"; fg_wt 
 fg_wt slot
 fg_wt race; fg_commit race 1; fg_push race; fg_merge race
 fg_wt off; fg_commit off 1; fg_push off; fg_merge off
+# ks: a tracked build folder with an ignored keystore git lists alone. amend: a commit amended before it was pushed.
+printf '*.keystore\n' >>"$FB/.git/info/exclude"
+fg_wt ks; ( cd "$FW/ks" && mkdir -p build && echo keep >build/keep.txt && G add -A && G commit -qm "ks build" ); fg_push ks; fg_merge ks
+echo secret >"$FW/ks/build/release.keystore"
+fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 for d in "$FW"/* "$wf/code/actions-runners/fixture-runner/_work/rn" "$wf/code/runner-two/_work/rx"; do fg_age "$d"; done
 L=$("$WF" list --json)
@@ -82,6 +89,12 @@ check "squash-merged: and why it was not deleted for good" yes \
   "$? $(wf_has "$FW/nm") $(fg_last "'%s %s' % (r['removal']['choice'], r['removal']['deleted'])")"
 G -C "$FB" rev-parse --verify -q nm >/dev/null;                             check "not merged: its branch is still there" 0 "$?"
 "$WF" restore "$FW/nm" >/dev/null 2>&1
+"$WF" remove "$FW/ks" --yes >/dev/null 2>&1;                                check "an ignored file alone in a build folder is no cache: a way back" "0 no trash" \
+  "$? $(wf_has "$FW/ks") $(fg_last "r['removal']['choice']")"
+check "and that file was saved first, and restore puts it back" "True 0 secret" \
+  "$("$WF" removed --json | json "'build/release.keystore' in j[0]['saved']") $("$WF" restore "$FW/ks" >/dev/null 2>&1; echo $?) $(cat "$FW/ks/build/release.keystore" 2>/dev/null)"
+"$WF" remove "$FW/amend" --yes >/dev/null 2>&1;                             check "a commit only the reflog remembers: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'reflog remembers' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 "$WF" keep "$FW/kp" >/dev/null
 "$WF" remove "$FW/kp" --yes >"$wf/fg-kp.txt" 2>&1;                          check "kept: a worktree you keep is not removed at all" "1 yes 1" "$? $(wf_has "$FW/kp") $(grep -c 'kept by you' "$wf/fg-kp.txt")"
 "$WF" keep "$FW/kp" --off >/dev/null
@@ -149,6 +162,6 @@ check "stale: since its HEAD is not on main on the remote" yes "$(fg_last "'yes'
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null

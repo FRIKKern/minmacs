@@ -38,7 +38,7 @@ The fingerprint holds HEAD, the merge state, the upstream, the dirty, untracked 
 4. The ignored files that are not caches, from `MMWorktreeIgnoredFiles`, are copied to the recovery folder with `-[MMUndo recover:]`. A `.env` is saved, and `node_modules` is not.
 5. `MMWorktreeRemove` runs `git worktree remove` with no `--force`, so git refuses a worktree with changes, then `git branch -d` for a merged branch only.
 
-The card of a worktree whose facts look merged into main with nothing to lose says so, "Remove   deleted for good: merged into main", and the window's log says "Deleted the worktree <name> for good: merged into main." Settings has WorkForest's pane with the one switch, Delete merged worktrees permanently, and `trees delete-merged on|off` sets it too.
+The card of a worktree whose facts look merged into main with nothing to lose says so, "Remove   deleted for good once proven merged into main", and the window's log says "Deleted the worktree <name> for good: merged into main." Settings has WorkForest's pane with the one switch, Delete merged worktrees permanently, and `trees delete-merged on|off` sets it too.
 
 `-[MMUndo restore:]` recreates the worktree at its commit, from the bundle when the repo lost it, then copies the saved files back without writing over anything. WorkForest 0.1's `removed.json` is imported into the undo log once per record, with its saved files left where 0.1 put them, so `restore <0.1 id>` still works. The 0.1 files are never changed.
 
