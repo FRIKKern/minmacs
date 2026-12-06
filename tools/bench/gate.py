@@ -16,9 +16,29 @@ import json
 import sys
 
 
+def tick_alone(idle):
+    """The tick timed alone in the same run: the medians of the Senses pass, the facts, the snapshot and the prepare
+    step, each read with the thread's own CPU on one thread, or None when the run timed none."""
+    t = idle.get("tickCost") or {}
+    parts = [t.get(k, {}).get("median") for k in ("passCPUms", "factsCPUms", "snapshotCPUms", "prepareCPUms")]
+    if not t.get("passes") or any(p is None for p in parts):
+        return None
+    return round(sum(parts), 3)
+
+
 def tick_cpu(idle):
+    """The mean of the whole process's CPU from one sample to the next, issue #52, on a Mac that is not saturated.
+    When the 1-minute load average as the window ended was over the cores, as on a shared CI runner with other jobs
+    building, the window's tick reads what else runs: the graph queue's utility work waits and lands on efficiency
+    cores, and one 30-second window holds about 6 ticks. The
+    window's mean is skipped, with the reason and its numbers. The tick timed alone has its own budget, tickAloneCPUms,
+    gated on every run, and the idle CPU budget still gates the whole process over the window."""
     w = idle["inWindow"]
     t = w.get("tickCPUms", {})
+    load, cores = idle.get("loadAverage"), idle.get("cores")
+    if load is not None and cores and load > cores:
+        return (None, "skip:load average %s on %d cores, so the window reads what else runs; it read a mean of %s ms, median %s ms" % (
+            load, cores, t.get("mean", "-"), t.get("median", "-")))
     if t.get("n"):
         return (t["mean"], "mean")
     return (round(w["passCPUms"]["median"] + w["rebuildCPUms"]["median"], 3), "")
@@ -54,6 +74,8 @@ def values(idle, menus, startups=(), hangs=None, scales=(), history=None):
         # The mean tick: the whole process's CPU from one sample signal to the next, issue #52. A tick whose rebuild
         # found nothing changed makes no snapshot, so a sum of pass and rebuild medians would miss it.
         "tickCPUms": tick_cpu(idle),
+        "tickAloneCPUms": (tick_alone(idle), "pass, facts, snapshot and prepare, each a median of %s runs on one thread" % idle["tickCost"]["passes"])
+        if tick_alone(idle) is not None else (None, "skip:the run timed no tick alone, --tick-runs 0"),
         # Every wakeup counts, the ones that woke the package from idle among them.
         "wakeupsPerSecond": (idle["interruptWakeupsPerSecond"], ""),
     }
@@ -105,6 +127,9 @@ def main():
             print("skip\t%s\tno %s run given\tbudget %s %s\t-" % (what, b.get("input", "idle and menus"), b["max"], b["unit"]))
             continue
         got, where = v.get(b["key"], (None, ""))
+        if got is None and where.startswith("skip:"):
+            print("skip\t%s\t%s\tbudget %s %s\t-" % (what, where[5:], b["max"], b["unit"]))
+            continue
         if got is None:
             print("FAIL\t%s\tno value\tbudget %s %s\t-" % (what, b["max"], b["unit"]))
             failed += 1
