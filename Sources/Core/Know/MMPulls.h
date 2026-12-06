@@ -5,8 +5,9 @@
 //                                                                                        one gh at a time, 5 s
 //   the feed, core.window ◄──knownFor: memory only, no spawn──┘◄── MMPullsDidChangeNotification ──┘
 //
-// Only on demand: the window asks while a worktree's story shows, and nothing else does. No tick, no snapshot and no
-// verb asks gh. Each answer is kept per repo and branch for five minutes, and asked again sooner only when the
+// Only on demand: the window asks while a worktree's story shows, and nothing else does, but MMPullsMergedNow, which
+// a delete for good of a squash-merged worktree asks right before it acts, with no cache. No tick and no snapshot
+// asks gh. Each answer is kept per repo and branch for five minutes, and asked again sooner only when the
 // branch's head moved. A failure backs off. With gh missing or not logged in, or the pref workforest.pullRequests off,
 // nothing is asked and nothing is known, quietly.
 #import <Foundation/Foundation.h>
@@ -56,6 +57,13 @@ typedef NS_ENUM(NSInteger, MMPullKnown) {
 MMPullAnswer *_Nullable MMPullParse(NSData *_Nullable json);
 /// The arguments gh is run with for a branch. PRIVACY.md lists them, and `./test.sh docs` holds it to that.
 NSArray<NSString *> *MMPullArguments(NSString *branch);
+/// The ask before a squash-merged worktree is deleted for good: the merged pull requests of a branch, with the head
+/// commit each was merged at and its merge commit. PRIVACY.md lists it.
+NSArray<NSString *> *MMPullMergedArguments(NSString *branch);
+/// Asks gh now, in folder, off main, with no cache: the merged pull requests of branch, each as gh gives it,
+/// {state, number, headRefOid, mergeCommit: {oid}, baseRefName}. nil with *why when gh is missing or not logged in,
+/// the Pull requests setting is off, gh failed or ran past 15 s, or the answer is no list. Never on main.
+NSArray<NSDictionary *> *_Nullable MMPullsMergedNow(NSString *folder, NSString *branch, NSString *_Nullable *_Nullable why);
 
 @interface MMPulls : NSObject
 + (instancetype)shared;

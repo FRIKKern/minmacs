@@ -158,9 +158,11 @@ NSString *MMWFWorkKeeps(MMWFTree *t) {
 }
 
 BOOL MMWFLooksMergedForGood(MMWFTree *t) {
-    if (t.isMain || t.missing || !t.gitKnown || ![t.merged isEqualToString:@"ancestor"] || !t.onRemote) return NO;
+    // Merged by ancestry and on a remote, or squash-merged, which only a merged pull request at this head proves.
+    if (t.isMain || t.missing || !t.gitKnown || !t.merged.length) return NO;
+    if ([t.merged isEqualToString:@"ancestor"] && !t.onRemote) return NO;
     if (![t.defaultBranch hasPrefix:@"origin/"] || MMWorktreeInRunnerFolder(t.path)) return NO;
-    return t.dirty == 0 && t.untracked == 0 && t.stashes == 0 && t.unpushed == 0;
+    return t.dirty == 0 && t.untracked == 0 && t.stashes == 0 && (t.unpushed == 0 || ![t.merged isEqualToString:@"ancestor"]);
 }
 
 NSString *MMWFCategory(MMWFTree *t, NSString *verdict) {

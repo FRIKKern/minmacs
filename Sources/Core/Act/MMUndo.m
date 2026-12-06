@@ -852,7 +852,13 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     // repo lost it since, it is fetched back from that remote, objects only.
     if (!bundle.length && [MMRecordString(b, @"fetch") isEqualToString:@"origin"] &&
         Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0)
+    {
         Git(repo, @[@"-c", @"gc.auto=0", @"fetch", @"--quiet", @"--no-tags", @"--refmap=", @"--no-write-fetch-head", @"origin", head], nil);
+        // A squash-merged head is kept by the forge as its pull request's head.
+        NSString *ref = MMRecordString(b, @"fetchRef");
+        if ([ref hasPrefix:@"refs/pull/"] && Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0)
+            Git(repo, @[@"-c", @"gc.auto=0", @"fetch", @"--quiet", @"--no-tags", @"--refmap=", @"--no-write-fetch-head", @"origin", ref], nil);
+    }
     if (Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0) {
         if (!bundle.length || ![NSFileManager.defaultManager fileExistsAtPath:bundle])
             return bundle.length ? @"the bundle is missing" : @"the commit is gone from the repo, and no bundle was taken";

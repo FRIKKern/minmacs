@@ -55,6 +55,11 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 @property (readonly, copy) NSString *remote, *defaultBranch;   // "origin" and "main"
 @property (readonly, copy) NSString *remoteTip;         // the default branch's tip on the remote, as ls-remote read it now
 @property (readonly) BOOL fetched;                      // the tip was not here yet, so it was fetched first
+/// "ancestry", or "pull request" for a squash merge the forge proved: then pullRequest is its number and
+/// mergeCommit its merge commit on the default branch, and fetchRef the ref that keeps its head, refs/pull/<n>/head.
+@property (readonly, copy) NSString *via, *mergeCommit;
+@property (readonly) NSInteger pullRequest;
+- (NSString *)fetchRef;                                 // nil unless squash-merged
 /// "deleted permanently; the code is on main at <short head>", for the record.
 - (NSString *)words;
 /// "git -C <repo> worktree add <worktree> <head>": how to make it again by hand.
@@ -69,14 +74,17 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 ///   3. HEAD is the head that was listed, on the same branch, and that branch is not the remote's default branch
 ///   4. `git ls-remote --symref origin HEAD` says now which branch is the remote's default and where its tip is. The
 ///      tip is fetched when the repo lacks it, objects only: no ref, no FETCH_HEAD, no gc
-///   5. HEAD is an ancestor of that tip, with replace refs off. A squash merge, a patch-id match or a pull request's
-///      word proves no such thing, so each of those keeps a way back
+///   5. HEAD is an ancestor of that tip, with replace refs off. Or, for a squash merge, the forge, asked now through
+///      the person's gh with Pull requests on, says a pull request of its branch into that default branch was merged
+///      with exactly this HEAD as its head, and that merge commit is an ancestor of the tip. A patch-id match proves
+///      nothing, and a forge that cannot be asked, or an answer that differs in any part, keeps a way back
 ///   6. `git status` lists no change and no untracked file, whatever untracked-files config says, with no fsmonitor
 ///      and no untracked cache; `git diff --quiet HEAD` agrees; no file is assume-unchanged or skip-worktree
 ///   7. every ignored entry is a whole folder git ignores whose own name is a cache name, such as node_modules, with
 ///      no git repo in it or one level down. An ignored file listed alone, such as .env, keeps a way back
 ///   8. no git operation is in progress in it, it has no ref of its own under refs/worktree, refs/bisect or
-///      refs/rewritten, and every commit its HEAD reflog and its branch's reflog remember is on the remote's tip
+///      refs/rewritten, and every commit its HEAD reflog and its branch's reflog remember is on the remote's tip, or for a squash merge
+///      in the pull request's head
 ///   9. no stash was made on its branch, or on its HEAD
 /// git runs with no prompt, and the remote has 30 s to answer and 120 s for a fetch.
 MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSString *head, NSString *keptWhy,

@@ -3,6 +3,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Senses/MMSenses.h"
 #import "Core/Store/MMStore.h"
+#import "Core/Know/MMPulls.h"
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -258,16 +259,25 @@ NSString *MMWorktreeUntouchable(NSString *worktree) {
 
 @interface MMWorktreeProof ()
 @property (readwrite, copy) NSString *whyNot, *repo, *worktree, *head, *branch, *remote, *defaultBranch, *remoteTip;
+@property (readwrite, copy) NSString *via, *mergeCommit;
+@property (readwrite) NSInteger pullRequest;
 @property (readwrite) BOOL fetched;
 @end
 
 @implementation MMWorktreeProof
+static NSString *Short(NSString *sha) { return sha.length > 12 ? [sha substringToIndex:12] : sha ?: @"?"; }
+- (BOOL)squashed { return [self.via isEqualToString:@"pull request"]; }
 - (NSString *)words {
-    NSString *h = self.head.length > 12 ? [self.head substringToIndex:12] : self.head ?: @"?";
-    return [NSString stringWithFormat:@"deleted permanently; the code is on %@ at %@", self.defaultBranch ?: @"main", h];
+    if (self.squashed)
+        return [NSString stringWithFormat:@"deleted permanently; the code is on %@ at %@, the merge of pull request #%ld at its head %@",
+                self.defaultBranch ?: @"main", Short(self.mergeCommit), (long)self.pullRequest, Short(self.head)];
+    return [NSString stringWithFormat:@"deleted permanently; the code is on %@ at %@", self.defaultBranch ?: @"main", Short(self.head)];
 }
+- (NSString *)fetchRef { return self.squashed ? [NSString stringWithFormat:@"refs/pull/%ld/head", (long)self.pullRequest] : nil; }
 - (NSString *)recreate {
-    return [NSString stringWithFormat:@"git -C %@ worktree add %@ %@", self.repo ?: @"<repo>", self.worktree ?: @"<path>", self.head ?: @"<commit>"];
+    NSString *add = [NSString stringWithFormat:@"git -C %@ worktree add %@ %@", self.repo ?: @"<repo>", self.worktree ?: @"<path>", self.head ?: @"<commit>"];
+    // A squash merge leaves the head commit off main: the forge keeps it as the pull request's head.
+    return self.squashed ? [NSString stringWithFormat:@"git -C %@ fetch origin %@ && %@", self.repo ?: @"<repo>", self.fetchRef, add] : add;
 }
 @end
 
@@ -317,10 +327,12 @@ static NSString *GitStateWhyNot(MMWorktreeProof *p) {
     NSMutableString *in = [NSMutableString new];
     for (NSString *sha in seen) [in appendFormat:@"%@\n", sha];
     [in appendFormat:@"^%@\n", p.remoteTip];
+    // Squash-merged: the commits of the merged pull request are its head's, which the forge keeps.
+    if ([p.via isEqualToString:@"pull request"]) [in appendFormat:@"^%@\n", p.head];
     if (GitRun(wt, @[@"rev-list", @"--count", @"--stdin"], ProofEnvironment(), [in dataUsingEncoding:NSUTF8StringEncoding], 60, &out) != 0)
         return @"cannot verify: git could not walk its reflog";
-    if (out.integerValue != 0) return [NSString stringWithFormat:@"its reflog remembers %ld commit%@ not on %@ on the remote", (long)out.integerValue,
-                                       out.integerValue == 1 ? @"" : @"s", p.defaultBranch];
+    if (out.integerValue != 0) return [NSString stringWithFormat:@"its reflog remembers %ld commit%@ not on %@ on the remote%@", (long)out.integerValue,
+                                       out.integerValue == 1 ? @"" : @"s", p.defaultBranch, [p.via isEqualToString:@"pull request"] ? @" nor in its pull request" : @""];
     return nil;
 }
 
@@ -337,8 +349,11 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     if (![out isEqualToString:p.head]) return @"its HEAD moved since it was checked";
     NSString *branch = GitOut(wt, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &out) == 0 && [out hasPrefix:@"refs/heads/"] ? [out substringFromIndex:11] : nil;
     if (!(branch == p.branch || [branch isEqualToString:p.branch])) return @"its branch changed since it was checked";
-    int anc = GitOut(wt, @[@"merge-base", @"--is-ancestor", p.head, p.remoteTip], 60, NULL);
-    if (anc == 1) return [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", p.defaultBranch];
+    // Its HEAD, or for a squash merge the merge commit of the pull request merged at exactly that HEAD, on the tip.
+    BOOL squashed = [p.via isEqualToString:@"pull request"];
+    int anc = GitOut(wt, @[@"merge-base", @"--is-ancestor", squashed ? p.mergeCommit : p.head, p.remoteTip], 60, NULL);
+    if (anc == 1) return squashed ? [NSString stringWithFormat:@"the merge of pull request #%ld is not on %@ on the remote", (long)p.pullRequest, p.defaultBranch]
+                                  : [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", p.defaultBranch];
     if (anc != 0) return @"cannot verify: git could not compare it with the remote";
     // Every untracked file, whatever status.showUntrackedFiles says, and the submodules' own changes. And the files
     // themselves against HEAD, as diff reads them.
@@ -414,6 +429,28 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
         if (GitOut(repo, @[@"cat-file", @"-e", commit], 30, NULL) != 0)
             return Refused(p, [NSString stringWithFormat:@"cannot verify: %@ on the remote could not be fetched", def]);
     }
+    // Merged by ancestry, or squash-merged: then the forge must say a pull request into that branch was merged at
+    // exactly this HEAD, and its merge commit must be on the tip. Anything less, or no answer, keeps a way back.
+    int anc = GitOut(worktree, @[@"merge-base", @"--is-ancestor", p.head, tip], 60, NULL);
+    if (anc != 0 && anc != 1) return Refused(p, @"cannot verify: git could not compare it with the remote");
+    if (anc == 0) p.via = @"ancestry";
+    else {
+        NSString *notOn = [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", def];
+        if (!p.branch.length) return Refused(p, [notOn stringByAppendingString:@", and a detached HEAD has no pull request"]);
+        NSString *forge = nil;
+        NSArray<NSDictionary *> *pulls = MMPullsMergedNow(worktree, p.branch, &forge);
+        if (!pulls) return Refused(p, [NSString stringWithFormat:@"%@, and no merged pull request could be read: %@", notOn, forge ?: @"no answer"]);
+        NSDictionary *hit = nil;
+        for (NSDictionary *x in pulls) {
+            NSDictionary *mc = [x[@"mergeCommit"] isKindOfClass:NSDictionary.class] ? x[@"mergeCommit"] : nil;
+            if ([x[@"state"] isEqual:@"MERGED"] && [x[@"headRefOid"] isEqual:p.head] && [x[@"baseRefName"] isEqual:def]
+                && [x[@"number"] isKindOfClass:NSNumber.class] && [mc[@"oid"] isKindOfClass:NSString.class] && IsSha(mc[@"oid"])) { hit = x; break; }
+        }
+        if (!hit) return Refused(p, [notOn stringByAppendingFormat:@", and no pull request into %@ was merged at this HEAD", def]);
+        p.via = @"pull request"; p.pullRequest = [hit[@"number"] integerValue]; p.mergeCommit = hit[@"mergeCommit"][@"oid"];
+        if (GitOut(repo, @[@"cat-file", @"-e", [p.mergeCommit stringByAppendingString:@"^{commit}"]], 30, NULL) != 0)
+            return Refused(p, [NSString stringWithFormat:@"the merge of pull request #%ld is not in the repo", (long)p.pullRequest]);
+    }
     NSString *local = LocalWhyNot(p, cacheNames);
     return local ? Refused(p, local) : p;
 }
@@ -440,6 +477,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     MMWorktreeProof *moved = [MMWorktreeProof new];
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
+    moved.via = p.via; moved.mergeCommit = p.mergeCommit; moved.pullRequest = p.pullRequest;
     why = LocalWhyNot(moved, cacheNames);
     NSString *named = why ? nil : ProcessNaming(wt, YES);
     if (named) why = [@"a running process uses it: " stringByAppendingString:named];

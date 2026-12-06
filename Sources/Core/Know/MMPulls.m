@@ -118,6 +118,11 @@ MMPullAnswer *MMPullParse(NSData *json) {
     return answer;
 }
 
+NSArray<NSString *> *MMPullMergedArguments(NSString *branch) {
+    return @[@"pr", @"list", @"--head", branch ?: @"", @"--state", @"merged", @"--limit", @"5",
+             @"--json", @"state,number,headRefOid,mergeCommit,baseRefName"];
+}
+
 NSArray<NSString *> *MMPullArguments(NSString *branch) {
     return @[@"pr", @"list", @"--head", branch ?: @"", @"--state", @"all", @"--limit", @"1",
              @"--json", @"number,title,state,isDraft,url,reviewDecision,statusCheckRollup,mergedAt,updatedAt,milestone"];
@@ -370,3 +375,27 @@ static NSString *KeptFile(void) { return [MMExpertDir(@"workforest") stringByApp
 #endif
 
 @end
+
+#pragma mark Before a delete for good
+
+NSArray<NSDictionary *> *MMPullsMergedNow(NSString *folder, NSString *branch, NSString **why) {
+    NSString *no = nil;
+    NSString *gh = nil;
+    if (NSThread.isMainThread) no = @"cannot verify on the main thread";
+    else if (!folder.length || !branch.length) no = @"it has no branch to ask about";
+    else if (![MMPulls enabled]) no = @"Pull requests is off, so GitHub is not asked";
+    else if (!(gh = FindGh())) no = @"gh is not installed";
+    else if (!LoggedIn()) no = @"gh is not logged in";
+    if (no) { if (why) *why = no; return nil; }
+    NSData *out = nil, *err = nil;
+    MMRunResult r = MMRun(gh, MMPullMergedArguments(branch), nil, GhEnvironment(gh), folder, 15, &out, &err);
+    if (!r.didRun || r.timedOut || r.status != 0) {
+        if (why) *why = r.timedOut ? @"GitHub did not answer within 15 seconds" : @"gh could not ask GitHub";
+        return nil;
+    }
+    id list = out.length ? [NSJSONSerialization JSONObjectWithData:out options:0 error:nil] : nil;
+    if (![list isKindOfClass:NSArray.class]) { if (why) *why = @"gh gave no list"; return nil; }
+    NSMutableArray *pulls = [NSMutableArray new];
+    for (id x in list) if ([x isKindOfClass:NSDictionary.class]) [pulls addObject:x];
+    return pulls;
+}

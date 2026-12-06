@@ -15,6 +15,8 @@
 #   off       merged and clean, with the setting off: a way back
 #   ks        merged, with an ignored keystore alone in a tracked build folder: no cache, so a way back that saves it
 #   amend     merged, with a commit amended away that only the reflog remembers: a way back
+#   pq        squash-merged, and a fake gh says its pull request was merged at exactly this HEAD: deleted for good
+#   pm, pc, pu squash-merged, and the pull request was merged at an older head, closed, or GitHub is out of reach: a way back
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
 echo "== deleted for good: a merged worktree, proven right before it goes"
 fg_o="$wf/fg-origin.git"; FB="$wf/code/fg"; FW="$wf/code/fg.worktrees"
@@ -160,8 +162,61 @@ check "stale: the facts say merged by ancestry and on a remote" "ancestor 0" "$(
 check "stale: since its HEAD is not on main on the remote" yes "$(fg_last "'yes' if 'is not on main on the remote' in r['removal'].get('notForGood', '') else r")"
 "$WF" restore "$FW/stale" >/dev/null 2>&1;                                  check "stale: and restore brings it back" "0 stale work" "$? $(G -C "$FW/stale" log -1 --format=%s 2>/dev/null)"
 
+echo "-- squash-merged: only a pull request the forge says was merged at exactly this HEAD proves it"
+# A fake gh inside the test home, as MMPulls finds one there: pr list --head <branch> prints that branch's answer from
+# $wf/fgh, or fails as an unreachable GitHub would. It writes each call it gets to a log.
+fg_ghd="$MINMACS_HOME/bin"; mkdir -p "$fg_ghd" "$wf/fgh"
+cat >"$fg_ghd/gh" <<GH
+#!/bin/sh
+echo "\$*" >>"$wf/fgh/calls"
+[ "\$1 \$2" = "pr list" ] || exit 2
+b=""; while [ \$# -gt 0 ]; do [ "\$1" = --head ] && b=\$2; shift; done
+[ -n "\$b" ] && [ -f "$wf/fgh/\$b.json" ] || { echo "could not reach GitHub" >&2; exit 1; }
+cat "$wf/fgh/\$b.json"
+GH
+chmod +x "$fg_ghd/gh"
+fg_gh() { PATH="$fg_ghd:$PATH" GH_TOKEN=fixture "$@"; }
+# A branch of one commit, pushed, squash-merged into main as a pull request does, and its remote branch deleted.
+fg_squash() {
+  fg_wt "$1"; fg_commit "$1" 1; fg_push "$1"
+  ( cd "$FB" && G merge -q --squash "$1" >/dev/null && G commit -qm "squashed $1" && G push -q origin main 2>/dev/null )
+  G -C "$FB" push -q origin --delete "$1" 2>/dev/null; G -C "$FB" fetch -q --prune origin 2>/dev/null
+}
+fg_answer() { # branch, state, head, number: the forge's answer for that branch
+  printf '[{"state": "%s", "number": %s, "headRefOid": "%s", "mergeCommit": {"oid": "%s"}, "baseRefName": "main"}]\n' \
+    "$2" "$4" "$3" "$(G -C "$FB" rev-parse main)" >"$wf/fgh/$1.json"
+}
+export GIT_AUTHOR_DATE="2025-01-01T12:00:00" GIT_COMMITTER_DATE="2025-01-01T12:00:00"
+fg_squash pq; FG_PQ=$(G -C "$FW/pq" rev-parse HEAD); FG_PQ_MERGE=$(G -C "$FB" rev-parse main); fg_answer pq MERGED "$FG_PQ" 41
+# pm: the pull request was merged at its first head, and a commit came after it here.
+fg_squash pm; fg_answer pm MERGED "$(G -C "$FW/pm" rev-parse HEAD)" 42; ( cd "$FW/pm" && G commit -q --allow-empty -m "after the merge" )
+fg_squash pc; fg_answer pc CLOSED "$(G -C "$FW/pc" rev-parse HEAD)" 43
+fg_squash pu
+unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+for n in pq pm pc pu; do fg_age "$FW/$n"; done
+L=$("$WF" list --json)
+check "squash: the fixtures are squash-merged, their remote branches gone" "squash squash squash squash" \
+  "$(fg_get pq "['merged']") $(fg_get pm "['merged']") $(fg_get pc "['merged']") $(fg_get pu "['merged']")"
+fg_gh "$WF" remove "$FW/pq" --yes >/dev/null 2>&1;                          check "squash: merged at exactly this HEAD, says the forge: deleted for good" "0 no permanent True pull request 41" \
+  "$? $(wf_has "$FW/pq") $(fg_last "'%s %s %s %s' % (r['removal']['choice'], r['removal']['deleted'], r['removal']['via'], r['removal']['pullRequest'])")"
+check "squash: the record names the merge commit on main and the pull request at its head" \
+  "deleted permanently; the code is on main at $(printf %.12s "$FG_PQ_MERGE"), the merge of pull request #41 at its head $(printf %.12s "$FG_PQ")" \
+  "$(fg_last "r['removal']['why']")"
+check "squash: and how to make it again from the forge's head of that pull request" yes \
+  "$(fg_last "'yes' if r['removal']['recreate'] == 'git -C $FB fetch origin refs/pull/41/head && git -C $FB worktree add $FW/pq $FG_PQ' else r['removal']['recreate']")"
+check "squash: gh was asked for that branch's merged pull requests" 1 "$(grep -c '^pr list --head pq --state merged ' "$wf/fgh/calls")"
+"$WF" restore "$FW/pq" >/dev/null 2>&1;                                     check "squash: Undo makes it again at its head" "0 $FG_PQ" "$? $(G -C "$FW/pq" rev-parse HEAD 2>/dev/null)"
+fg_gh "$WF" remove "$FW/pm" --yes >/dev/null 2>&1;                          check "squash: a commit after the merge: a way back, and it says why" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no pull request into main was merged at this HEAD' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+check "squash: that commit went into a git bundle" True "$("$WF" removed --json | json "j[0]['bundle']")"
+fg_gh "$WF" remove "$FW/pc" --yes >/dev/null 2>&1;                          check "squash: a pull request closed, not merged: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no pull request into main was merged at this HEAD' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+fg_gh "$WF" remove "$FW/pu" --yes >/dev/null 2>&1;                          check "squash: GitHub out of reach: a way back" "0 trash yes" \
+  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'no merged pull request could be read: gh could not ask GitHub' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+"$WF" restore "$FW/pu" >/dev/null 2>&1;                                     check "squash: and restore brings it back from its bundle" "0 pu 1" "$? $(G -C "$FW/pu" log -1 --format=%s 2>/dev/null)"
+
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale ks amend pq pm pc pu; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null

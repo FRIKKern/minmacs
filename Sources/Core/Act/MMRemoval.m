@@ -124,7 +124,9 @@ void MMRemovalNotePermanent(MMUndoRecord *record, MMWorktreeProof *proof) {
     [MMUndo.shared note:record payload:@{@"removal": @{@"choice": @"permanent", @"wants": @YES, @"deleted": @NO, @"why": proof.words,
                                                        @"head": proof.head ?: @"", @"defaultBranch": proof.defaultBranch ?: @"",
                                                        @"remoteTip": proof.remoteTip ?: @"", @"fetched": @(proof.fetched),
-                                                       @"recreate": proof.recreate, @"ignored": ignored}}];
+                                                       @"recreate": proof.recreate, @"ignored": ignored, @"via": proof.via ?: @"ancestry",
+                                                       @"pullRequest": proof.pullRequest ? @(proof.pullRequest) : NSNull.null,
+                                                       @"mergeCommit": proof.mergeCommit ?: NSNull.null}}];
 }
 
 void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths) {

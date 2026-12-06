@@ -453,8 +453,11 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         MMRemovalNotePermanent(record, proof);
         // Undo still recreates the folder from that commit, which the remote's default branch holds, and fetches it
         // from there when the repo lost it.
-        [u note:record payload:@{@"worktree": @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head,
-                                                @"branch": proof.branch ?: @"", @"fetch": @"origin"}}];
+        NSMutableDictionary *back = [@{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head,
+                                       @"branch": proof.branch ?: @"", @"fetch": @"origin"} mutableCopy];
+        // Squash-merged: its head is not on main, and the forge keeps it as the pull request's head.
+        if (proof.fetchRef) back[@"fetchRef"] = proof.fetchRef;
+        [u note:record payload:@{@"worktree": back}];
         // The record is written. Core sets it aside, looks again and only then lets git delete it: a commit or a
         // change since is not deleted, and it stays.
         if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, &deleted, &err)) {
