@@ -95,8 +95,11 @@ if [ -n "$HOOK" ]; then
   say "Signing through $HOOK"
   "$HOOK" sign "$APP" || die "the signing hook failed"
   codesign --verify --deep --strict "$APP" 2>/dev/null || die "the signed app fails codesign --verify --strict"
-  codesign -d --entitlements - "$APP" 2>/dev/null | grep -q com.apple.security.automation.apple-events \
-    || die "the signed app lacks the Apple events entitlement; sign with --entitlements packaging/MinMacs.entitlements"
+  # The signature holds exactly packaging/MinMacs.entitlements: not a stale copy, not a broader one.
+  codesign -d --entitlements - --xml "$APP" 2>/dev/null | python3 -I -c 'import plistlib,sys
+sys.exit(0 if plistlib.loads(sys.stdin.buffer.read() or b"<plist><dict/></plist>") == plistlib.load(open(sys.argv[1], "rb")) else 1)' \
+    packaging/MinMacs.entitlements 2>/dev/null \
+    || die "the signed app's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"
 fi
 
 ZIP="MinMacs-$V.zip"
