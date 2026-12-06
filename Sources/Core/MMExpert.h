@@ -189,3 +189,7 @@ void MMRegisterExpert(id<MMExpert> expert);
 /// The registered experts, in menu bar order.
 NSArray<id<MMExpert>> *MMExperts(void);
 id<MMExpert> MMExpertNamed(NSString *expertID);
+/// The plain name text prints for an expert, so it names what the expert looks after, not an old app: "Servers" for
+/// locohost, "Worktrees" for workforest. The id itself for an expert with no plain name. In Core, so every binary
+/// that links a verb printing it, the app's or a test's, links its words too.
+NSString *MMExpertPlainName(NSString *expertID);
