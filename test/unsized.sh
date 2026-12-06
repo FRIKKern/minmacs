@@ -24,6 +24,9 @@ with open(sys.argv[1], "w") as f:
     f.write(json.dumps({"type": "user", "timestamp": t, "cwd": sys.argv[2], "sessionId": "unsized-feat",
                         "message": {"role": "user", "content": "Finish the fixture work"}}) + "\n")
 PY
+# MinMacs takes a transcript's last activity from its file time, so the file is dated two hours back too: written
+# just now, it read as a session active seconds ago, which keeps the worktree from the removal below.
+touch -t "$(date -v-2H +%Y%m%d%H%M.%S)" "$un_s/unsized-$$.jsonl"
 mkdir -p "$un_dir/claude/sessions"
 printf '{"pid":%s,"sessionId":"unsized-live-%s","cwd":"%s","startedAt":%s000,"kind":"interactive","status":"idle","statusUpdatedAt":%s000}\n' \
   "$$" "$$" "$un_code/shop" "$(date +%s)" "$(date +%s)" >"$un_dir/claude/sessions/$$.json"
