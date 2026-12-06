@@ -4,6 +4,7 @@
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
 #import "UI/MMFormat.h"
+#import "UI/Window/MMWindowModel.h"
 
 static NSString *Last(MMHistoryRing *r, BOOL cpu) {
     if (!r) return nil;
@@ -33,6 +34,23 @@ static NSString *Held(NSArray *values, NSString *name, BOOL disk) {
             (unsigned long)values.count, (long)((NSInteger)values.count - first), now];
 }
 
+/// The disk's trend in one sentence: how much free space fell or grew, how much a day, and when the disk is full at that
+/// pace. Under a day of kept hours it says how many it has and claims nothing. Sizes count in thousands, DESIGN.md rule 10.
+static NSString *DiskTrend(MMHistoryWeekTrend t) {
+    if (!t.measured)
+        return [NSString stringWithFormat:@"Disk trend: not measured yet. It needs a day of kept hours and has %ld of %d.",
+                (long)t.hours, MMHistoryWeekTrendHours];
+    NSString *span = t.spanHours < 48 ? MMPlural(t.spanHours, @"hour") : MMPlural(lround(t.spanHours / 24.0), @"day");
+    double perDay = fabs(t.perDayBytes);
+    if (perDay < 1e8) return [NSString stringWithFormat:@"Disk free held steady over %@, within 100 MB a day.", span];
+    NSString *moved = MMWindowSizeText((uint64_t)llround(perDay * t.spanHours / 24.0), YES);
+    NSString *line = [NSString stringWithFormat:@"Disk free %@ %@ in %@, about %@ a day.", t.perDayBytes < 0 ? @"fell" : @"grew",
+                      moved, span, MMWindowSizeText((uint64_t)llround(perDay), YES)];
+    if (t.fullInDays < 0) return line;
+    NSString *full = t.fullInDays < 1 ? @"within a day" : [NSString stringWithFormat:@"in about %@", MMPlural(lround(t.fullInDays), @"day")];
+    return [NSString stringWithFormat:@"%@ At that pace the disk is full %@.", line, full];
+}
+
 static int Week(MMArgs *a, NSString *d) {
     NSScanner *sc = [NSScanner scannerWithString:d];
     NSInteger days = 0;
@@ -52,7 +70,9 @@ static int Week(MMArgs *a, NSString *d) {
     [a print:@"The last %ld day%@, one value an hour, kept in the log. An hour with none is one the Mac was off or asleep, or MinMacs was not running.",
              (long)days, days == 1 ? @"" : @"s"];
     [a print:@"%@", Held(MMHistoryWeekHours(log, MMHistoryWeekMemory, now, days, NULL), @"Memory used", NO)];
-    [a print:@"%@", Held(MMHistoryWeekHours(log, MMHistoryWeekDisk, now, days, NULL), @"Disk free", YES)];
+    NSArray *disk = MMHistoryWeekHours(log, MMHistoryWeekDisk, now, days, NULL);
+    [a print:@"%@", Held(disk, @"Disk free", YES)];
+    [a print:@"%@", DiskTrend(MMHistoryWeekTrendOf(disk))];
     return 0;
 }
 
