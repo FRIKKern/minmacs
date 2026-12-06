@@ -1,0 +1,10 @@
+{
+  "id": "fake-statefile",
+  "name": "Fake State File",
+  "surfaces": [ { "kind": "tui", "process": { "names": ["fakeagent"] }, "session_id_args": ["--session"] } ],
+  "session_store": { "per_session": "~/.claude/statefile-fixture/{session_id}/events/event-*.json", "format": "json" },
+  "working_signals": [ { "signal": "tree_cpu", "floor_percent": 0, "meaning": "always fires, so a check can show the state file overruling it" } ],
+  "waiting_signals": [ { "signal": "state_file", "file": "base_state.json", "field": "execution_status", "value": "waiting_for_confirmation", "meaning": "the fixture's waiting state, shaped as OpenHands's" } ],
+  "sources": [ { "claim": "test fixture", "evidence": "tools/fakeagent.c", "kind": "source-code" } ],
+  "confidence": "documented"
+}
