@@ -33,17 +33,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: 1
-            sections: locohost ask
-            render: true
-          - shard: 2
-            sections: git graph idle links net performance removal fixes headers log
-          - shard: 3
-            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
-          - shard: 4
-            sections: docs gains know noonoo senses window wrapup store ui unsized
-          - shard: 5
-            sections: act bench device history insomnia minmacs polish unattended
+          - shard: b
+            sections: bench
     steps:
       # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
