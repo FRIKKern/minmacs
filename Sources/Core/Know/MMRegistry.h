@@ -53,6 +53,9 @@ typedef NS_ENUM(NSInteger, MMAgentSignal) {
 /// Rows from each folder in turn. A later row with the same id replaces an earlier one. For tests and --rows.
 - (instancetype)initWithRowDirectories:(NSArray<NSString *> *)dirs;
 @property (readonly) NSArray<MMAgentRow *> *rows;
+/// Each .json file the folders held that is not a row, @[its path, why], in the order read: "it is not JSON",
+/// "it has no surfaces list". Such a file is skipped. Core's start names the user's folder's in one notice.
+@property (readonly) NSArray<NSArray<NSString *> *> *skipped;
 /// Every agent in the sample. Runs on the graph queue. A state holds for holdSeconds after its last working signal.
 - (NSArray<MMAgent *> *)agentsIn:(MMSample *)s power:(MMPower *)p;
 /// The agent whose process tree holds pid, or nil.
