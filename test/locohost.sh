@@ -46,6 +46,10 @@ LH_PY='import http.server, os, signal, sys
 open(os.path.join(sys.argv[3], "pid-%d" % os.getpid()), "w").close()
 if sys.argv[2] == "stubborn": signal.signal(signal.SIGTERM, signal.SIG_IGN)
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()'
+# The cap on each wait for a fixture to listen or answer. locohost ready polls and returns as soon as the server is
+# up, so a fast run pays nothing; the cap only ends a wait for a server that never comes. It is long because a busy
+# Mac can take many seconds to start python3. A cap on a readiness poll, not a product deadline.
+LH_READY=60
 lh_serve() { # port, [stubborn], [seconds to wait before starting]
   ( ( sleep "${3:-0}"; cd "$lh/app" && exec python3 -c "$LH_PY" "$1" "${2:-plain}" "$lh/pids" --api-key SUPERSECRET123 DATABASE_URL=postgres://user:hunter2@db/x ) >/dev/null 2>&1 & )
 }
@@ -54,7 +58,7 @@ lh_stop_all() { for f in "$lh"/pids/pid-*; do [ -e "$f" ] && kill -9 "${f##*pid-
 # A fresh instance of the fixture on its port, so the fingerprint cache sends it to the model again.
 # close takes a port or a pid. With nothing on the port, it would match a process whose pid equals the port, so it runs
 # only while the fixture listens.
-lh_fresh() { [ "$(lh_listening "$P")" = yes ] && "$LH" close "$P" --yes --force >/dev/null 2>&1; lh_stop_all; lh_serve "$P" "${1:-plain}"; "$LH" ready "$P" --timeout 10 >/dev/null; }
+lh_fresh() { [ "$(lh_listening "$P")" = yes ] && "$LH" close "$P" --yes --force >/dev/null 2>&1; lh_stop_all; lh_serve "$P" "${1:-plain}"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null; }
 
 # The project folder: a package.json, a README, a secret .env and an agent session that started just before the server.
 APPDIR=$(cd "$lh/app" && pwd -P)
@@ -103,7 +107,7 @@ for v in "list --mode bogus --json" "hosts --mode bogus --json"; do
 done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_serve "$P" plain 1
-"$LH" ready "$P" --http --timeout 15 >/dev/null;                    check "ready --http waits for the server" 0 "$?"
+"$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"
 "$LH" who "$P" | grep -q "Python http.server";                       check "who names the framework" 0 "$?"
 r=$("$LH" list --json | json "[h['kind'] for h in j['hosts'] if $P in h['ports']][0]")
@@ -159,7 +163,7 @@ check "and the port is free" no "$(lh_listening "$P")"
 "$LH" stopped --json | grep -q "http.server";                       check "stopped keeps its restart command" 0 "$?"
 
 echo "== Sol when Opus is out of usage"
-lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout 10 >/dev/null
+lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null
 # The idle verdict above was for the stopped instance. The new one on the same port and folder has the same finding id.
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "a verdict for an earlier instance makes no candidate" 0 "$r"
@@ -237,7 +241,7 @@ r=$(lh_plan eager);                                                  check "eage
 check "and the port is free" no "$(lh_listening "$P")"
 r=$("$LH" stopped --json | json "j[0]['by']");                       check "stopped records the mode" eager "$r"
 "$LH" restart "$P" >/dev/null;                                       check "restart starts it again from its recorded command" 0 "$?"
-"$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
+"$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                     check "and it answers again" 0 "$?"
 RV_TEST_GO=":$P" "$LH" review --mode eager --port "$P" >/dev/null 2>&1
 "$LH" keep "$P" four --dry-run >/dev/null 2>&1;                       check "keep refuses hours that are not a number" 2 "$?"
 "$LH" keep "$P" --hours x --dry-run >/dev/null 2>&1;                 check "keep refuses --hours that is not a number" 2 "$?"
@@ -266,7 +270,7 @@ sed "s/\"fakeagent\"/\"$lh_an\"/; s/\"fake-agent\"/\"lh-agent\"/; s/\"Fake Agent
 check "the fixture agent's row passes the validator" 0 "$(python3 tools/validate_row.py "$MINMACS_HOME/registry/agents/lh-agent.json" >/dev/null 2>&1; echo $?)"
 AP=$("$LH" free $((P + 1)))
 ( (cd "$lh/app" && exec "$lh/bin/$lh_an" --listen "$AP" --pidfile "$lh/agent.pid") >/dev/null 2>&1 & )
-"$LH" ready "$AP" --timeout 10 >/dev/null;                            check "the fixture agent listens on a port below 49152" "0 yes" "$? $([ "$AP" -lt 49152 ] && echo yes || echo no)"
+"$LH" ready "$AP" --timeout "$LH_READY" >/dev/null;                            check "the fixture agent listens on a port below 49152" "0 yes" "$? $([ "$AP" -lt 49152 ] && echo yes || echo no)"
 lh_apid=$(cat "$lh/agent.pid" 2>/dev/null); procs="$procs $lh_apid"
 lh_ah() { "$LH" list --json | json "(lambda h: ' | '.join(str(h[k]) for k in ('kind', 'framework', 'agent', 'agentPid', 'launcher')))([h for h in j['hosts'] if $AP in h['ports']][0])"; }
 r=$(lh_ah)
@@ -293,7 +297,7 @@ echo "== where a server runs"
 W=$("$LH" free $((P + 1)))
 # A shell that stays above the server, as a tmux pane's shell does. The fake tmux names that shell's pid as a pane.
 ( ( cd "$lh/app" && exec sh -c "python3 -c '$LH_PY' $W plain '$lh/pids' & echo \$\$ > '$lh/pane.pid'; wait" ) >/dev/null 2>&1 & )
-"$LH" ready "$W" --timeout 10 >/dev/null
+"$LH" ready "$W" --timeout "$LH_READY" >/dev/null
 printf '%s\t%%7\tlocohost-test-%s\t0\tfixture\t0\n' "$(cat "$lh/pane.pid")" "$$" > "$lh/tmux.panes"
 r=$("$LH" where "$W" --json | json "j.get('kind','none')")
 check "where names the tmux pane a server runs in" tmux "$r"
@@ -322,7 +326,7 @@ r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candida
 "$LH" close "$P" --yes >/dev/null;                                   check "close <port> --yes stops one server" 0 "$?"
 
 echo "== a server that ignores SIGTERM"
-lh_stop_all; lh_serve "$P" stubborn; "$LH" ready "$P" --timeout 10 >/dev/null
+lh_stop_all; lh_serve "$P" stubborn; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null
 "$LH" close "$P" --yes >/dev/null; rc=$?;                            check "close leaves it running, exit 1" 1 "$rc"
 check "still listening" yes "$(lh_listening "$P")"
 "$LH" close "$P" --yes --force >/dev/null;                           check "close --force kills it, exit 0" 0 "$?"
@@ -332,7 +336,7 @@ echo "== D3: nobody at the terminal, and nothing waits"
 # script gives a command a TTY of its own, so a check can tell a person at a terminal from none. Its input stays
 # open a few seconds with nothing in it, since script ends its command when its own input ends. Each run has a limit.
 lh_t() { perl -e 'alarm shift; exec @ARGV' 30 "$@"; }
-lh_up() { lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout 10 >/dev/null; }
+lh_up() { lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null; }
 lh_up
 lh_t "$LH" close "$P" </dev/null >/dev/null 2>&1;                    check "D3: close with no TTY and no --yes stops it as --yes does" "0 no" "$? $(lh_listening "$P")"
 lh_up
@@ -361,7 +365,7 @@ check "every 1.x verb is registered" 0 "$(for v in list who explain ready free w
 check "the 1.x verbs say so in their usage" 0 "$(awk -F'\t' '$1!="hosts" && $1!="where" && $1!="review" && $1!="restore" && $1!="legacyName" && $1!="registered" && $3 !~ /^locohost /' "$lh/verbs.txt" | grep -c .)"
 check "the legacy name is locohost" locohost "$(awk -F'\t' '$1=="legacyName" {print $2}' "$lh/verbs.txt")"
 check "LocoHost registers itself with Core" yes "$(awk -F'\t' '$1=="registered" {print $2}' "$lh/verbs.txt")"
-lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout 10 >/dev/null
+lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null
 r=$("$LH" hosts "$P" --json | json "j['framework']");                check "hosts <port> explains one port" "Python http.server" "$r"
 check "hosts <port> names no LocoHost" 0 "$("$LH" hosts "$P" | grep -c LocoHost)"
 r=$("$LH" hosts "$P" --json | json "'SUPERSECRET123' in json.dumps(j['reviewFacts'])")
@@ -371,7 +375,7 @@ r=$("$LH" hosts --json | json "any($P in h['ports'] for h in j['hosts'])"); chec
 LH_LONG="$lh/a-project-folder-with-a-name-far-too-long-for-its-column"
 mkdir -p "$LH_LONG"; LP=$("$LH" free $((P + 7)))
 ( ( cd "$LH_LONG" && exec python3 -c "$LH_PY" "$LP" plain "$lh/pids" ) >/dev/null 2>&1 & )
-"$LH" ready "$LP" --timeout 10 >/dev/null
+"$LH" ready "$LP" --timeout "$LH_READY" >/dev/null
 # Each column of the text table starts where its header does, counted in characters, for every row.
 r=$("$LH" hosts | python3 -c "
 import sys
@@ -405,7 +409,7 @@ MINMACS_COLD=1 "$lh/real/locohost" restore "$P" >/dev/null 2>&1;     check "cold
 # close checks its words before it asks for the app (a39cdafa4); the shell fixture's fake close cannot show that.
 MINMACS_COLD=1 "$lh/real/locohost" close >/dev/null 2>"$lh/close.err"; check "cold, locohost close with no port exits 2 with its usage" "2 1" "$? $(grep -c '^usage: locohost close' "$lh/close.err")"
 "$LH" restore "$rid" >/dev/null;                                     check "restore <record id> starts it again" 0 "$?"
-"$LH" ready "$P" --http --timeout 15 >/dev/null;                     check "and it answers again" 0 "$?"
+"$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                     check "and it answers again" 0 "$?"
 r=$("$LH" stopped --json | json "[x['state'] for x in j if x['rid'] == '$rid'][0]"); check "the record reads restored" restored "$r"
 "$LH" restore "$rid" >/dev/null 2>&1;                                check "a second restore of the same record is refused" 1 "$?"
 r=$("$LH" restore "$rid" --dry-run 2>/dev/null); rc=$?
