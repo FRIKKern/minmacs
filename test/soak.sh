@@ -113,7 +113,9 @@ sk_swing() {
   mkdir -p "$1"; : >"$1/samples.jsonl"; sk_n=0
   for sk_c in $2; do
     sk_n=$((sk_n + 1))
-    printf '{"n": %d, "elapsed": %d, "leaksExit": 0, "leaks": %d}\n' "$sk_n" "$((sk_n * 10))" "$sk_c" >>"$1/samples.jsonl"
+    # A row holds every key run.sh writes for a sample. proc is null, as in a sample where procstat found no process.
+    printf '{"n": %d, "elapsed": %d, "proc": null, "leaksExit": 0, "leaks": %d, "leaksSeconds": 1, "leaksFrom": %d, "leaksTo": %d}\n' \
+      "$sk_n" "$((sk_n * 10))" "$sk_c" "$((sk_n * 10))" "$((sk_n * 10 + 1))" >>"$1/samples.jsonl"
     { printf 'Process 1: %d leaks\n\n    %d (%d bytes) << TOTAL >>\n' "$sk_c" "$sk_c" "$((sk_c * 16))"
       sk_i=0; while [ "$sk_i" -lt "$sk_c" ]; do sk_i=$((sk_i + 1)); printf '\n      1 (16 bytes) <NSObject 0x%x>\n' "$((4096 * sk_i))"; done
     } >"$1/leaks-$sk_n.txt"
