@@ -245,13 +245,20 @@ static NSString *StateWord(MMAgentState s) {
         _lastSignal = [NSMutableDictionary new];
         _lastEvent = [NSMutableDictionary new];
         NSMutableDictionary<NSString *, MMAgentRow *> *byID = [NSMutableDictionary new];
+        NSMutableArray<NSArray<NSString *> *> *skipped = [NSMutableArray new];
         for (NSString *dir in dirs) {
             for (NSString *f in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
                 if (![f.pathExtension isEqualToString:@"json"]) continue;
-                NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
-                NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-                if (![j isKindOfClass:NSDictionary.class] || ![j[@"id"] isKindOfClass:NSString.class]) continue;
-                if (![j[@"surfaces"] isKindOfClass:NSArray.class] || ![j[@"working_signals"] isKindOfClass:NSArray.class]) continue;
+                NSString *path = [dir stringByAppendingPathComponent:f];
+                NSData *d = [NSData dataWithContentsOfFile:path];
+                id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                NSString *why = !d ? @"MinMacs could not read it"
+                              : !j ? @"it is not JSON"
+                              : ![j isKindOfClass:NSDictionary.class] ? @"it is not a JSON object"
+                              : ![j[@"id"] isKindOfClass:NSString.class] ? @"it has no id"
+                              : ![j[@"surfaces"] isKindOfClass:NSArray.class] ? @"it has no surfaces list"
+                              : ![j[@"working_signals"] isKindOfClass:NSArray.class] ? @"it has no working_signals list" : nil;
+                if (why) { [skipped addObject:@[path, why]]; continue; }
                 MMAgentRow *row = [MMAgentRow new];
                 row.harnessID = j[@"id"];
                 row.name = [j[@"name"] isKindOfClass:NSString.class] ? j[@"name"] : j[@"id"];
@@ -259,6 +266,7 @@ static NSString *StateWord(MMAgentState s) {
                 byID[row.harnessID] = row;
             }
         }
+        _skipped = [skipped copy];
         _rows = [byID.allValues sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"harnessID" ascending:YES]]];
         [self indexSurfaces];
         __weak MMRegistry *weak = self;

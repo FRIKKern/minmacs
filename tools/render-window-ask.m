@@ -35,6 +35,24 @@ static NSArray<NSView *> *AskKeyOrder(NSView *from, NSInteger most) {
     return out;
 }
 
+/// A key as a person types it: its characters with the modifiers and without them.
+static NSEvent *AskKey(unsigned short code, NSEventModifierFlags flags, NSString *chars, NSString *bare) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0 windowNumber:0
+                             context:nil characters:chars charactersIgnoringModifiers:bare isARepeat:NO keyCode:code];
+}
+
+/// Whether the key, typed with the keyboard on no field, went into Ask MinMacs: taken, and the field has the keyboard.
+static BOOL AskTypes(NSEvent *key) {
+    MMWindowView *v = PolishView(@"ask-empty");
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:v.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    w.releasedWhenClosed = NO;
+    w.contentView = v;
+    [w makeFirstResponder:v];
+    BOOL before = AskMiddle(v).askBar.focused, took = [v typeIntoAsk:key], focused = AskMiddle(v).askBar.focused;
+    [w close];
+    return !before && took && focused;
+}
+
 static void WindowAskChecks(void) {
     // Every string of every answer, in both looks: no ellipsis, none past its box, none leaves its view.
     NSMutableArray<NSString *> *faults = [NSMutableArray new];
@@ -243,5 +261,17 @@ static void WindowAskChecks(void) {
           @"window ask: Tab goes from Back to the log to the answer's button and its entries, then to the field, then to the dock",
           [NSString stringWithFormat:@"back %lu keep %lu field %lu dock %lu of %lu", (unsigned long)back, (unsigned long)keep, (unsigned long)at, (unsigned long)fix, (unsigned long)order.count]);
     [win close];
+
+    // A key typed with the keyboard on no field: Option-L's @ and the dead key Option-E go into the field, with
+    // Shift too; Command-L, Control-L and Option with an arrow keep their own work.
+    NSEventModifierFlags opt = NSEventModifierFlagOption, arrow = NSEventModifierFlagFunction | NSEventModifierFlagNumericPad;
+    unichar left = NSLeftArrowFunctionKey;
+    NSString *leftArrow = [NSString stringWithCharacters:&left length:1];
+    BOOL atSign = AskTypes(AskKey(37, opt, @"@", @"l")), dead = AskTypes(AskKey(14, opt, @"", @"e")), shifted = AskTypes(AskKey(37, opt | NSEventModifierFlagShift, @"|", @"L"));
+    BOOL command = AskTypes(AskKey(37, NSEventModifierFlagCommand, @"l", @"l")), control = AskTypes(AskKey(37, NSEventModifierFlagControl, @"\f", @"l"));
+    BOOL optArrow = AskTypes(AskKey(123, opt | arrow, leftArrow, leftArrow)), optSpace = AskTypes(AskKey(49, opt, @"\u00a0", @" "));
+    Check(atSign && dead && shifted && !command && !control && !optArrow && !optSpace,
+          @"window ask: an Option key and a dead key go into the field from anywhere, and Command or Control keys do not",
+          [NSString stringWithFormat:@"@ %d dead %d shift %d command %d control %d option-arrow %d option-space %d", atSign, dead, shifted, command, control, optArrow, optSpace]);
     MMWindowWatchDraws(nil);
 }

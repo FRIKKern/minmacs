@@ -256,3 +256,10 @@ while IFS="$bn_tab" read -r word what value budget ceiling; do
   esac
 done <"$bn/gate.txt"
 check "bench: the gate passes" 0 "$bn_gate"
+
+# The nightly Soak's gate, --daily-tick: a saturated run has no CPU a tick reading, and that fails, not skips.
+bn_day() { printf '{"kind": "idle", "loadAverage": %s, "cores": 18, "inWindow": {"tickCPUms": {"n": 6, "mean": %s, "median": %s}}}\n' "$1" "$2" "$2" >"$bn/day.json"
+  python3 tools/bench/gate.py --daily-tick tools/bench/budgets.json "$bn/day.json" | awk -F'\t' '{print $1, $3}' | cut -d';' -f1; }
+check "bench gate: with --daily-tick a saturated run fails, named as no reading" \
+  "FAIL no unsaturated reading today: load average 42.32 on 18 cores, so the window reads what else runs" "$(bn_day 42.32 47.796)"
+check "bench gate: with --daily-tick a run under its cores is gated" "ok 9.5 ms in mean" "$(bn_day 3.1 9.5)"
