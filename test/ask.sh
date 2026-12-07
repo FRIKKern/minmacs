@@ -165,7 +165,7 @@ ak_out="$ak_dir/render"
 BUILD_DIR="$ak_dir/render-build" tools/render.sh "$ak_out" >"$ak_dir/render.log" 2>&1
 check "ask: the render tool draws the window" 0 "$?"
 check "ask: the field empty and typing, eight answers and the three of tier 1, in dark and Increase Contrast" 22 "$(ls "$ak_out"/window/ask-*.png 2>/dev/null | wc -l | tr -d ' ')"
-# 26: 23 before the link-fill guards for Settings, unfocused drafts and MMWindowHolder panel reuse.
-check "ask: the window's ask checks pass" "26 0" "$(grep -c 'window ask' "$ak_out/checks.txt" 2>/dev/null) $(grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | grep -c 'window ask')"
+# 28: 26 before the Welcome-deferred link-fill and pre-Start close checks.
+check "ask: the window's ask checks pass" "28 0" "$(grep -c 'window ask' "$ak_out/checks.txt" 2>/dev/null) $(grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | grep -c 'window ask')"
 grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | sed 's/^/        /'
 check "ask: no window check fails, the log's and the words' among them" 0 "$([ -f "$ak_out/checks.txt" ] && { grep -c '^FAIL' "$ak_out/checks.txt"; true; } || echo missing)"

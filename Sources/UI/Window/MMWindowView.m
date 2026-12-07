@@ -213,7 +213,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self.window makeFirstResponder:self];
     self.needsDisplay = YES;
     MMWindowWelcomeView *goes = _welcome;
-    if (!self.window.isVisible || !self.layer || MMWindowReduceMotion()) { goes.hidden = YES; [self arriveSoon]; return; }
+    if (!self.window.isVisible || !self.layer || MMWindowReduceMotion()) { goes.hidden = YES; [self applyPendingAskFill]; [self arriveSoon]; return; }
     _main.alphaValue = 0; _gear.alphaValue = 0;
     _main.frame = NSOffsetRect(_main.frame, 0, 10);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
@@ -223,6 +223,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
         goes.hidden = YES;
         self.needsDisplay = YES;
         if (run != self->_startRun) return;   // the window closed meanwhile, and -rest put everything in its place
+        [self applyPendingAskFill];
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
             c.duration = 0.6;
             self->_main.animator.alphaValue = 1; self->_gear.animator.alphaValue = 1;
@@ -239,7 +240,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self performSelector:@selector(arrived) withObject:nil afterDelay:MMWindowStartGuard inModes:@[NSRunLoopCommonModes]];
 }
 
-- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; }
+- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; [self applyPendingAskFill]; [self finishAskFocus]; }
 
 /// The window closed between Start and the end of the guard: the menu is in its place the next time, and still
 /// takes no press. The guard counts from when the person really sees the menu, so -opened starts it over.

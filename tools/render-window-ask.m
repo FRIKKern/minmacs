@@ -351,5 +351,79 @@ static void WindowAskChecks(void) {
           @"window ask: closing and recreating the panel via MMWindowHolder never replays an old link prompt",
           [NSString stringWithFormat:@"first %d letGo %d recreated %d replayed '%@'", firstFilled, letGo, recreated, replayed]);
     [p2 close];
+
+    // First-launch Welcome visible: an Ask link prompt is deferred without focusing or submitting the hidden field,
+    // a newer link replaces it, a subsequent snapshot with askFill == nil preserves it, clicking Start fills and
+    // focuses Ask without auto-sending, and later snapshots never overwrite user edits.
+    AskHost *wh = [AskHost new];
+    MMWindowView *wv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    wv.host = wh;
+    NSWindow *ww = [[NSWindow alloc] initWithContentRect:wv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    ww.releasedWhenClosed = NO;
+    ww.contentView = wv;
+    [ww makeFirstResponder:wv];
+    MMWindowAskBar *wab = AskMiddle(wv).askBar;
+    MMWindowModel *wm1 = MMWindowFixture(@"welcome");
+    wm1.generation = 1;
+    wm1.askFill = @"first welcome prompt";
+    wv.model = wm1;
+    BOOL deferred1 = wv.showsWelcome && wm1.askFill == nil && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    MMWindowModel *wm2 = MMWindowFixture(@"welcome");
+    wm2.generation = 2;
+    wm2.askFill = @"why did you stop :3000";
+    wv.model = wm2;
+    BOOL replaced = wv.showsWelcome && wm2.askFill == nil && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    MMWindowModel *wm3 = MMWindowFixture(@"welcome");
+    wm3.generation = 3;
+    wm3.askFill = nil;
+    wv.model = wm3;
+    BOOL survivedNil = wv.showsWelcome && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    [wv.welcomeView.controls.lastObject performClick:nil];
+    BOOL filledOnStart = !wv.showsWelcome && [wab.field.stringValue isEqualToString:@"why did you stop :3000"] && wh.asks == 0;
+    BOOL guardEnded = SpinUntil(^BOOL { return MMWindowTakesPresses(wab.field); });
+    BOOL focusedAfterGuard = guardEnded && wab.focused && [wab.field.stringValue isEqualToString:@"why did you stop :3000"] && wh.asks == 0;
+    wab.field.stringValue = @"user edited prompt";
+    MMWindowModel *wm4 = MMWindowFixture(@"ask-empty");
+    wm4.generation = 4;
+    wm4.askFill = nil;
+    wv.model = wm4;
+    BOOL editPreserved = [wab.field.stringValue isEqualToString:@"user edited prompt"] && wh.asks == 0;
+    wab.field.stringValue = @"";
+    MMWindowModel *wm5 = MMWindowFixture(@"ask-empty");
+    wm5.generation = 5;
+    wm5.askFill = nil;
+    wv.model = wm5;
+    BOOL noReplayAfterClear = wab.field.stringValue.length == 0 && wh.asks == 0;
+    Check(deferred1 && replaced && survivedNil && filledOnStart && focusedAfterGuard && editPreserved && noReplayAfterClear,
+          @"window ask: a link prompt over Welcome survives nil snapshots, replaces an older deferred prompt, fills and focuses on Start without auto-sending, and never overwrites user edits",
+          [NSString stringWithFormat:@"def1 %d repl %d surv %d fill %d focus %d edit %d noRep %d (text '%@' focused %d asks %ld)",
+           deferred1, replaced, survivedNil, filledOnStart, focusedAfterGuard, editPreserved, noReplayAfterClear, wab.field.stringValue, wab.focused, (long)wh.asks]);
+    [ww close];
+
+    // Welcome visible -> Ask link arrives -> panel closes before Start -> panel reopens -> click Start -> Ask is empty.
+    AskHost *ch2 = [AskHost new];
+    MMWindowPanel *wp = [[MMWindowPanel alloc] initWithHost:ch2];
+    [wp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *cm1 = MMWindowFixture(@"welcome");
+    cm1.generation = 1;
+    cm1.askFill = @"stale before close";
+    [wp show:cm1];
+    MMWindowAskBar *cab = AskMiddle(wp.view).askBar;
+    BOOL heldBeforeClose = wp.view.showsWelcome && cm1.askFill == nil && cab.field.stringValue.length == 0 && !cab.focused;
+    [wp close];
+    [wp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *cm2 = MMWindowFixture(@"welcome");
+    cm2.generation = 2;
+    cm2.askFill = nil;
+    [wp show:cm2];
+    wp.view.welcomeView.arrival = 1;
+    [wp.view.welcomeView.controls.lastObject performClick:nil];
+    BOOL startSettled = SpinUntil(^BOOL { return !wp.view.showsWelcome && MMWindowTakesPresses(cab.field); });
+    BOOL noStaleReplay = cab.field.stringValue.length == 0 && !cab.focused && ch2.asks == 0;
+    Check(heldBeforeClose && startSettled && noStaleReplay,
+          @"window ask: closing the panel before Start clears a deferred link prompt so reopening and clicking Start never replays it",
+          [NSString stringWithFormat:@"held %d settled %d noStale %d (text '%@' focused %d asks %ld)",
+           heldBeforeClose, startSettled, noStaleReplay, cab.field.stringValue, cab.focused, (long)ch2.asks]);
+    [wp close];
     MMWindowWatchDraws(nil);
 }

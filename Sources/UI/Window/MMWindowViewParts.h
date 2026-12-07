@@ -28,7 +28,8 @@
     BOOL _quiet;                        // from Start until the menu has arrived and a moment more: only Quit takes a press
     NSInteger _startRun;                // counts Starts and closes, so a fade that outlived its window changes nothing
     NSInteger _flips;                   // fades between the menu and Settings under way
-    BOOL _focusAsk;                     // a link filled Ask during a fade out of Settings: focus it once the fade ends
+    BOOL _focusAsk;                     // a link filled Ask during a fade or Start guard: focus it once the hold ends
+    NSString *_pendingAskFill;          // a link's question deferred while the welcome shows, applied once it leaves
     NSInteger _answerSeen;              // the serial of the newest answer this view took
 }
 @end

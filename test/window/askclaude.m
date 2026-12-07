@@ -272,6 +272,24 @@ static void AskClaudeController(void) {
     BOOL freshDelivered = Spin(10, ^BOOL { return [models.lastObject.askFill isEqualToString:@"Fresh after reopen"]; });
     T(@"ask claude controller: close and reopen while a link's model waits on main drops the old prompt, and a new link still delivers", @"yes no yes",
       [NSString stringWithFormat:@"%@ %@ %@", YN(mainReopened), YN(mainLeaked), YN(freshDelivered)]);
+    // First-launch Welcome active: askFromLink delivers askFill alongside welcome, a follow-up snapshot has askFill == nil,
+    // and closing before Start keeps reopen clean.
+    [c setOpen:NO];
+    MMSetPref(MMWindowWelcomedKey, nil);
+    [c setOpen:YES];
+    [c take:SnapshotAt(7)];
+    BOOL welcomeShown = Spin(10, ^BOOL { return models.lastObject.generation == 7 && models.lastObject.welcome != nil; });
+    [c askFromLink:@"First-launch welcome prompt"];
+    BOOL welcomeFilled = Spin(10, ^BOOL { return models.lastObject.welcome != nil && [models.lastObject.askFill isEqualToString:@"First-launch welcome prompt"]; });
+    [c take:SnapshotAt(8)];
+    BOOL welcomeNextNil = Spin(10, ^BOOL { return models.lastObject.generation == 8 && models.lastObject.welcome != nil; }) && models.lastObject.askFill == nil;
+    [c setOpen:NO];
+    [c setOpen:YES];
+    [c take:SnapshotAt(9)];
+    BOOL welcomeReopenedClean = Spin(10, ^BOOL { return models.lastObject.generation == 9 && models.lastObject.welcome != nil; }) && models.lastObject.askFill == nil;
+    MMSetPref(MMWindowWelcomedKey, @YES);
+    T(@"ask claude controller: on first launch with Welcome, askFromLink delivers askFill once alongside welcome and close drops it", @"yes yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", YN(welcomeShown), YN(welcomeFilled), YN(welcomeNextNil), YN(welcomeReopenedClean)]);
     T(@"ask claude controller: main ran no query and wrote no row", @"0 0", [NSString stringWithFormat:@"%lu %lu",
       (unsigned long)(MMLogMainThreadQueries() - queries), (unsigned long)(MMLogMainThreadWrites() - writes)]);
     [c setOpen:NO];
