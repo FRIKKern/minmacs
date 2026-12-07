@@ -242,6 +242,36 @@ static void AskClaudeController(void) {
     BOOL closedDropped = Spin(10, ^BOOL { return models.lastObject.generation == 4; }) && models.lastObject.askFill == nil;
     T(@"ask claude controller: askFill is one-shot and a closed controller drops a link's question", @"yes yes",
       [NSString stringWithFormat:@"%@ %@", YN(nextEmpty), YN(closedDropped)]);
+    // Close and reopen while a link waits on the window queue: the stale link must not deliver into the reopened panel.
+    dispatch_queue_t window = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
+    dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+    dispatch_async(window, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+    NSUInteger beforeQueueRace = models.count;
+    [c askFromLink:@"Stale before queue"];
+    [c setOpen:NO];
+    [c setOpen:YES];
+    dispatch_semaphore_signal(hold);
+    dispatch_sync(window, ^{});
+    [c take:SnapshotAt(5)];
+    BOOL queueReopened = Spin(10, ^BOOL { return models.lastObject.generation == 5; });
+    BOOL queueLeaked = NO;
+    for (NSUInteger i = beforeQueueRace; i < models.count; i++) if (models[i].askFill) queueLeaked = YES;
+    T(@"ask claude controller: close and reopen while a link waits on the window queue drops the old prompt", @"yes no",
+      [NSString stringWithFormat:@"%@ %@", YN(queueReopened), YN(queueLeaked)]);
+    // Close and reopen while a built model with askFill waits on main: the stale model must not deliver into the reopened panel.
+    NSUInteger beforeMainRace = models.count;
+    [c askFromLink:@"Stale on main"];
+    dispatch_sync(window, ^{});
+    [c setOpen:NO];
+    [c setOpen:YES];
+    [c take:SnapshotAt(6)];
+    BOOL mainReopened = Spin(10, ^BOOL { return models.lastObject.generation == 6; });
+    BOOL mainLeaked = NO;
+    for (NSUInteger i = beforeMainRace; i < models.count; i++) if (models[i].askFill) mainLeaked = YES;
+    [c askFromLink:@"Fresh after reopen"];
+    BOOL freshDelivered = Spin(10, ^BOOL { return [models.lastObject.askFill isEqualToString:@"Fresh after reopen"]; });
+    T(@"ask claude controller: close and reopen while a link's model waits on main drops the old prompt, and a new link still delivers", @"yes no yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(mainReopened), YN(mainLeaked), YN(freshDelivered)]);
     T(@"ask claude controller: main ran no query and wrote no row", @"0 0", [NSString stringWithFormat:@"%lu %lu",
       (unsigned long)(MMLogMainThreadQueries() - queries), (unsigned long)(MMLogMainThreadWrites() - writes)]);
     [c setOpen:NO];

@@ -25,7 +25,8 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     id _pulls;                                           // main: the observer of MMPulls while open
     uint64_t _shown;                                     // main: the generation of the last model sent
     _Atomic uint64_t _wanted;                            // the newest generation asked for
-    atomic_bool _open, _loginOn;
+    _Atomic uint64_t _openGen;                           // odd while open; bumped on every open/close transition
+    atomic_bool _loginOn;
     // One run at a time. Main sets it at the press, before anything is queued, so a second press that lands right
     // behind the first finds it set. The window queue clears it when the run's end has arrived, or when no run began.
     atomic_bool _busy;
@@ -49,15 +50,20 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     MMWindowAnswer *_askingRules;                        // the rules' answer of that ask, for its Stop
     NSMutableArray<MMAskTurn *> *_turns;                 // the last questions and answers of this open window
     NSString *_linkAsk;                                  // a link's question for the field, sent on the next model, window queue
+    uint64_t _linkAskGen;                                // the opening generation _linkAsk came from, window queue
 }
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
 static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED); }
 
-- (BOOL)open { return atomic_load(&_open); }
+- (BOOL)open { return (atomic_load(&_openGen) & 1) != 0; }
 
 - (void)setOpen:(BOOL)open {
-    if (atomic_exchange(&_open, open) == open) return;
+    uint64_t cur = atomic_load(&_openGen);
+    for (;;) {
+        if (((cur & 1) != 0) == open) return;
+        if (atomic_compare_exchange_weak(&_openGen, &cur, cur + 1)) break;
+    }
     if (!open) {
         [MMGraph.shared stopObserving:_token];
         if (_pulls) [NSNotificationCenter.defaultCenter removeObserver:_pulls];
@@ -67,7 +73,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
                                      // A closed window stops a Claude call that runs, and lets its answer and its conversation go.
                                      [self stopAsking];
-                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; });
+                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; self->_linkAskGen = 0; });
         return;
     }
     atomic_store(&_loginOn, [self.shell loginEnabled]);
@@ -119,7 +125,8 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 /// The window queue. A model of the snapshot held, with the switches and the run as they are now. It builds no
 /// MMPerformance, so a step of a run or a changed rule costs only the feed.
 - (void)send {
-    if (!_s || !_p || !self.open) return;
+    uint64_t gen = atomic_load(&_openGen);
+    if (!_s || !_p || (gen & 1) == 0) return;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:atomic_load(&_loginOn)];
     x.run = _run;
     x.log = MMWindowLogWithUndo([self readLog], _undoing, _undoProblems);
@@ -130,9 +137,12 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     MMWindowModel *m = MMWindowRestModelFrom(_s, _p, x);   // MMWindowModelFrom with the rest's hour and the story that shows
     m.answer = _answer; MMWindowInsidesAttach(m, _s, [MMAppInsides.shared knownFor:MMAppInsidesCmux]);   // memory only
     _built = m;
-    if (_linkAsk) { m.askFill = _linkAsk; _linkAsk = nil; }   // it fills the field, on this model only; it asks nothing
+    if (_linkAsk) {
+        if (_linkAskGen == gen) m.askFill = _linkAsk;   // it fills the field, on this model only; it asks nothing
+        _linkAsk = nil; _linkAskGen = 0;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.open || m.generation < self->_shown) return;
+        if (atomic_load(&self->_openGen) != gen || m.generation < self->_shown) return;
         self->_shown = m.generation; self->_model = m;
         if (self.onModel) self.onModel(m);
     });
@@ -427,10 +437,12 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 
 - (void)askFromLink:(NSString *)question {
     NSString *q = MMAskQuestion(question);
-    if (!q || !self.open) return;
+    uint64_t gen = atomic_load(&_openGen);
+    if (!q || (gen & 1) == 0) return;
     dispatch_async(Queue(), ^{
-        if (!self.open) return;
+        if (atomic_load(&self->_openGen) != gen) return;
         self->_linkAsk = q;
+        self->_linkAskGen = gen;
         if (self->_built) [self send];
     });
 }
