@@ -16,6 +16,8 @@
 #import "Core/Act/MMUndo.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 static NSString *const kMarker = @".minmacs", *const kIgnore = @".gitignore", *const kIgnoreSays = @"*\n";
@@ -190,32 +192,54 @@ NSArray<NSDictionary *> *MMRemovalStranded(MMUndoRecord *r, MMUndoRecord *parent
     return out;
 }
 
+/// The lock lives beside the undo log so all adopters of its records use the same file.
+static int LockStrandedAdoption(void) {
+    NSString *path = [MMSupportDir() stringByAppendingPathComponent:@"staged-adoption.lock"];
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()) {
+        int result;
+        do { result = flock(fd, LOCK_EX); } while (result < 0 && errno == EINTR);
+        if (result == 0) return fd;
+    }
+    close(fd);
+    return -1;
+}
+
 NSUInteger MMRemovalAdoptStranded(MMUndoRecord *given, MMUndoRecord *parent) {
     if (!MMRemovalStranded(given, parent).count) return 0;
     @synchronized (MMUndo.shared) {
-        MMUndoRecord *r = [MMUndo.shared record:given.rid];
-        MMUndoRecord *p = [MMUndo.shared record:r.parentRid];
-        // Never while the process that runs its Wrap Up lives: it may be about to write that very entry itself. Never
-        // into a record that cannot be read, or one restored already, and never for a Wrap Up that has no record.
-        if (!r || r.moveDamage || r.state == MMUndoRestored || !p) return 0;
-        if (p.state == MMUndoPending && MMRemovalOwnerAlive(p) == 1) return 0;
-        NSMutableArray<NSDictionary *> *add = [NSMutableArray new];
-        NSString *in = MMRemovalRealPath(MMRecordString(r.payload, @"stagedIn") ?: @"");
-        for (NSDictionary *x in MMRemovalStranded(r, p)) {
-            NSString *to = x[@"to"], *folder = to.stringByDeletingLastPathComponent;
-            if (in && ![folder isEqualToString:in]) continue;
-            // The one check every staged item passes before MinMacs moves or deletes it: the folder MinMacs made for
-            // this Wrap Up, whose own list says this part staged this very file, by inode and volume UUID.
-            if (MMRemovalStagedItemWhyNot(r, to)) continue;
-            in = in ?: folder;
-            [add addObject:x];
+        // Another process may have adopted it since the first look. Hold the lock from the re-read through the note.
+        int lock = LockStrandedAdoption();
+        if (lock < 0) return 0;
+        @try {
+            MMUndoRecord *r = [MMUndo.shared record:given.rid];
+            MMUndoRecord *p = [MMUndo.shared record:r.parentRid];
+            // Never while the process that runs its Wrap Up lives: it may be about to write that very entry itself. Never
+            // into a record that cannot be read, or one restored already, and never for a Wrap Up that has no record.
+            if (!r || r.moveDamage || r.state == MMUndoRestored || !p) return 0;
+            if (p.state == MMUndoPending && MMRemovalOwnerAlive(p) == 1) return 0;
+            NSMutableArray<NSDictionary *> *add = [NSMutableArray new];
+            NSString *in = MMRemovalRealPath(MMRecordString(r.payload, @"stagedIn") ?: @"");
+            for (NSDictionary *x in MMRemovalStranded(r, p)) {
+                NSString *to = x[@"to"], *folder = to.stringByDeletingLastPathComponent;
+                if (in && ![folder isEqualToString:in]) continue;
+                // The one check every staged item passes before MinMacs moves or deletes it: the folder MinMacs made for
+                // this Wrap Up, whose own list says this part staged this very file, by inode and volume UUID.
+                if (MMRemovalStagedItemWhyNot(r, to)) continue;
+                in = in ?: folder;
+                [add addObject:x];
+            }
+            if (!add.count) return 0;
+            NSMutableArray *staged = [MMRecordList(r.payload, @"staged") mutableCopy] ?: [NSMutableArray new];
+            [staged addObjectsFromArray:add];
+            NSMutableDictionary *more = [@{@"staged": staged} mutableCopy];
+            if (!MMRecordHas(r.payload, @"stagedIn")) more[@"stagedIn"] = in;
+            [MMUndo.shared note:r payload:more];
+            return add.count;
+        } @finally {
+            close(lock);
         }
-        if (!add.count) return 0;
-        NSMutableArray *staged = [MMRecordList(r.payload, @"staged") mutableCopy] ?: [NSMutableArray new];
-        [staged addObjectsFromArray:add];
-        NSMutableDictionary *more = [@{@"staged": staged} mutableCopy];
-        if (!MMRecordHas(r.payload, @"stagedIn")) more[@"stagedIn"] = in;
-        [MMUndo.shared note:r payload:more];
-        return add.count;
     }
 }

@@ -9,9 +9,39 @@
 
 sk="$MINMACS_HOME/soak"
 sk_t0=$(date +%s)
-mkdir -p "$sk/tmp" "$sk/refuse"
+mkdir -p "$sk/tmp" "$sk/refuse" "$sk/tick/claude" "$sk/tick/codex" "$sk/tick/pi"
+
+# The whole process's CPU a tick, once a day. Every CI bench run so far read a load average over the cores and
+# skipped it, so the nightly Soak reads it here, before its own run loads the Mac, and gate.py --daily-tick fails a
+# night with no unsaturated reading. Run alone, the section builds the bench, and the soak links its objects.
+sk_bn="$MINMACS_HOME/bench/bench/bench"
+[ -x "$sk_bn" ] || sk_bn=$(BUILD_DIR="$MINMACS_HOME/bench" tools/bench/build.sh 2>"$sk/bench-build.err")
+# On a saturated Mac, retry after 30 s for up to SOAK_QUIET_WAIT seconds. The default is 1200 in CI and 0 locally.
+sk_wait=0
+if [ -n "${CI:-}" ]; then
+  sk_wait=1200
+fi
+sk_wait=${SOAK_QUIET_WAIT:-$sk_wait}; sk_q0=$(date +%s); sk_tries=0
+while :; do
+  sk_tries=$((sk_tries + 1))
+  env MINMACS_HOME="$sk/tick" CLAUDE_CONFIG_DIR="$sk/tick/claude" CODEX_HOME="$sk/tick/codex" PI_CODING_AGENT_SESSION_DIR="$sk/tick/pi" \
+    MINMACS_NO_BACKOFF=1 MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false \
+    "$sk_bn" idle --warmup 6 --seconds 30 --tick-runs 0 >"$sk/tick.json" 2>"$sk/tick.err"
+  python3 tools/bench/gate.py --daily-tick tools/bench/budgets.json "$sk/tick.json" >"$sk/tick-gate.txt"; sk_g=$?
+  grep -q 'no unsaturated reading' "$sk/tick-gate.txt" || break
+  [ $(( $(date +%s) - sk_q0 + 30 )) -lt "$sk_wait" ] || break
+  sleep 30
+done
+if [ "$sk_tries" -gt 1 ] && grep -q 'no unsaturated reading' "$sk/tick-gate.txt"; then
+  printf '    gate: no quiet 30-second window came in %s s (%s readings): the Mac stayed over its cores\n' "$(( $(date +%s) - sk_q0 ))" "$sk_tries"
+fi
+printf '    gate: %s\n' "$(tr '\t' ' ' <"$sk/tick-gate.txt")"
+# On a person's Mac a busy hour is a note; on CI, where the nightly Soak runs, it fails the night.
+if [ -n "${CI:-}" ] || ! grep -q 'no unsaturated reading' "$sk/tick-gate.txt"; then
+  check "soak: the whole process's CPU a tick is gated, on a Mac under its cores" 0 "$sk_g"
+fi
 # The bench section, which runs before this one, built the same Sources at -O2. Its objects are linked here, so only
-# soak.m compiles. Run alone, the soak builds everything.
+# soak.m compiles. Run alone, the tick reading above built them.
 sk_dir=$(SOAK_OBJS="$MINMACS_HOME/bench/bench/obj" BUILD_DIR="$sk" tools/soak/build.sh 2>"$sk/build.err"); sk_r=$?
 check "soak: the soak, procstat and the fake agent build" 0 "$sk_r"
 check "soak: the build has no warnings" 0 "$(cat "$sk/soak/clang.log" "$sk/build.err" 2>/dev/null | grep -c 'warning:')"
@@ -98,7 +128,9 @@ sk_swing() {
   mkdir -p "$1"; : >"$1/samples.jsonl"; sk_n=0
   for sk_c in $2; do
     sk_n=$((sk_n + 1))
-    printf '{"n": %d, "elapsed": %d, "leaksExit": 0, "leaks": %d}\n' "$sk_n" "$((sk_n * 10))" "$sk_c" >>"$1/samples.jsonl"
+    # A row holds every key run.sh writes for a sample. proc is null, as in a sample where procstat found no process.
+    printf '{"n": %d, "elapsed": %d, "proc": null, "leaksExit": 0, "leaks": %d, "leaksSeconds": 1, "leaksFrom": %d, "leaksTo": %d}\n' \
+      "$sk_n" "$((sk_n * 10))" "$sk_c" "$((sk_n * 10))" "$((sk_n * 10 + 1))" >>"$1/samples.jsonl"
     { printf 'Process 1: %d leaks\n\n    %d (%d bytes) << TOTAL >>\n' "$sk_c" "$sk_c" "$((sk_c * 16))"
       sk_i=0; while [ "$sk_i" -lt "$sk_c" ]; do sk_i=$((sk_i + 1)); printf '\n      1 (16 bytes) <NSObject 0x%x>\n' "$((4096 * sk_i))"; done
     } >"$1/leaks-$sk_n.txt"

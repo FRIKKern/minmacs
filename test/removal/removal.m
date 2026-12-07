@@ -8,6 +8,7 @@
 //        removaltest --stop-in-trash <tree> <path> sends path to the Trash and stops where MINMACS_TEST_STOP_TRASH says
 //        removaltest --stop-second <tree> <a> <b> <point>  sends a, then b, to the Trash for one part, stopping in b's move
 //        removaltest --leave-in-trash <dir>       leaves a file MinMacs sent to the Trash that no record names, for the CLI
+//        removaltest --adopt-stranded <rid> <dir> <first|second>  adopts a staged item, holding the first adopter's note
 // <dir> is inside $MINMACS_HOME. The --wall form runs with MINMACS_HOME set to a folder inside the section's own
 // folder, so the path it is asked to delete is a fixture too, and would only cost a fixture if the wall failed.
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and removal.sh hands each to check.
@@ -325,6 +326,7 @@ int main(int argc, char **argv) {
         if (argc == 4 && !strcmp(argv[1], "--pipe")) return PipeChild(@(argv[2]), @(argv[3]));
         if (argc == 4 && !strcmp(argv[1], "--stop-in-trash")) return StopInTrashChild(@(argv[2]), @(argv[3]));
         if (argc == 6 && !strcmp(argv[1], "--stop-second")) return StopSecondChild(@(argv[2]), @(argv[3]), @(argv[4]), @(argv[5]));
+        if (argc == 5 && !strcmp(argv[1], "--adopt-stranded")) return AdoptStrandedChild(@(argv[2]), @(argv[3]), !strcmp(argv[4], "first"));
         char me[PATH_MAX];
         gSelf = realpath(argv[0], me) ? @(me) : @(argv[0]);
         if (argc == 3 && !strcmp(argv[1], "--leave-in-trash")) return LeaveInTrash(@(argv[2]));
@@ -349,6 +351,7 @@ int main(int argc, char **argv) {
         Unasked();
         TrashRule();
         Stopped();
+        AdoptStrandedOnce();
         Moved();
         Pipes();
         TrashedByMinMacs();

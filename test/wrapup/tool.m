@@ -5,6 +5,7 @@
 //   tool card <path>         the WorkForest card of that worktree, as JSON: its title, status and actions
 //   tool plan <path> <n>     the plan built on main n times, a second apart, as a menu builds it: step and title each
 //   tool walks <path>        whether a plan off main on an older snapshot walks the worktree's disk, and a check does
+//   tool helpers <path> <json>  the finding id and title each helper [process, argv...] in the json list would get
 //   tool _walk               the worker child of P4, which the repo index starts from this same binary
 // Facts are real and fixture-scoped: the Senses sample, Know's sessions under $CLAUDE_CONFIG_DIR, the repo index
 // under $MINMACS_ROOTS with git facts read now, and the clutter catalog scanned under $MINMACS_CLUTTER_ROOT.
@@ -181,6 +182,23 @@ static void PrintJSON(id j) {
     printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
 }
 
+/// tool helpers <worktree> <json>: the json is a list of [process name, argv...], one helper each, in pid order. Prints the
+/// finding each would get, as Wrap Up makes it: [{"id", "title"}].
+static int Helpers(NSString *worktree, NSString *json) {
+    NSArray *list = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![list isKindOfClass:NSArray.class]) { fprintf(stderr, "tool: helpers wants a JSON list\n"); return 2; }
+    NSMutableArray<NSString *> *names = [NSMutableArray new];
+    for (NSArray *h in list) [names addObject:MMMinMacsHelperName(h.firstObject, h.count > 1 ? [h subarrayWithRange:NSMakeRange(1, h.count - 1)] : @[])];
+    NSArray<NSString *> *keys = MMMinMacsHelperKeys(worktree, names);
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSUInteger i = 0; i < names.count; i++) {
+        MMFinding *f = [MMFinding expert:@"minmacs" kind:@"helper" stableKey:keys[i] build:^(MMFindingBuilder *b) { b.title = names[i]; }];
+        [out addObject:@{@"id": f.findingID, @"title": f.title}];
+    }
+    printf("%s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:out options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String);
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "_walk")) return MMWorkerChildMain();
@@ -188,6 +206,7 @@ int main(int argc, const char *argv[]) {
         for (NSString *k in @[@"MINMACS_ROOTS", @"MINMACS_CLUTTER_ROOT"])
             if (!Inside(Env(k), home)) { fprintf(stderr, "tool: %s must sit inside MINMACS_HOME\n", k.UTF8String); return 9; }
         if (argc < 3) { fprintf(stderr, "usage: tool verb <words...> | tool card <path>\n"); return 2; }
+        if (!strcmp(argv[1], "helpers") && argc == 4) return Helpers(@(argv[2]), @(argv[3]));
         MMRegisterExpert(MMLocoHost.shared);
         MMRegisterExpert(MMMinMacsExpert.shared);
         MMRegisterExpert(MMNooNooExpert.shared);

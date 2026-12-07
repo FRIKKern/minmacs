@@ -54,6 +54,47 @@ static NSString *NotAHelper(MMSample *s, MMProc *p, NSString *folder, NSSet<NSNu
     return nil;
 }
 
+NSString *MMMinMacsHelperName(NSString *process, NSArray<NSString *> *args) {
+    static NSSet *interpreters, *exts; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        interpreters = [NSSet setWithArray:@[@"node", @"python", @"python3", @"ruby", @"bun", @"deno", @"perl"]];
+        exts = [NSSet setWithArray:@[@"js", @"mjs", @"cjs", @"ts", @"mts", @"cts", @"jsx", @"tsx", @"py", @"rb", @"pl"]];
+    });
+    NSString *name = process.length ? process : @"helper", *program = name.lowercaseString;
+    if (![interpreters containsObject:program]) return name;
+    NSString *script = nil;
+    for (NSUInteger i = 1; i < args.count && !script; i++) {
+        NSString *a = args[i];
+        if (!a.length || [a hasPrefix:@"-"]) continue;
+        if (([program isEqualToString:@"bun"] || [program isEqualToString:@"deno"]) && [a isEqualToString:@"run"]) continue;
+        script = a;
+    }
+    NSString *base = script.lastPathComponent;
+    if (!base.length || [base isEqualToString:@"/"]) return name;
+    if ([exts containsObject:base.pathExtension.lowercaseString]) base = base.stringByDeletingPathExtension;
+    if ([@[@"index", @"cli", @"main"] containsObject:base]) {
+        NSArray<NSString *> *c = script.pathComponents;
+        NSUInteger at = NSNotFound;
+        for (NSUInteger i = c.count; i-- > 0;) if ([c[i] isEqualToString:@"node_modules"]) { at = i; break; }
+        if (at != NSNotFound && at + 2 < c.count) {
+            base = c[at + 1];
+            if ([base hasPrefix:@"@"] && at + 3 < c.count) base = [base stringByAppendingFormat:@"/%@", c[at + 2]];
+        }
+    }
+    return base.length ? base : name;
+}
+
+NSArray<NSString *> *MMMinMacsHelperKeys(NSString *worktree, NSArray<NSString *> *names) {
+    NSCountedSet *seen = [NSCountedSet new];
+    NSMutableArray *keys = [NSMutableArray new];
+    for (NSString *n in names) {
+        [seen addObject:n];
+        NSUInteger k = [seen countForObject:n];
+        [keys addObject:k > 1 ? [NSString stringWithFormat:@"%@#%@#%lu", worktree, n, (unsigned long)k] : [NSString stringWithFormat:@"%@#%@", worktree, n]];
+    }
+    return keys;
+}
+
 static NSSet<NSNumber *> *AgentPids(MMFacts *facts) {
     NSMutableSet *out = [NSMutableSet new];
     for (MMAgent *a in facts.agents) { [out addObject:@(a.key.pid)]; for (MMAgent *h in a.hosted) [out addObject:@(h.key.pid)]; }
@@ -369,18 +410,26 @@ void MMMinMacsRegisterTabRestore(void) {
     NSSet *agents = AgentPids(s.facts);
     NSMutableArray *parts = [NSMutableArray new];
     NSArray *pids = [sample.procs.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<MMProc *> *helpers = [NSMutableArray new];
+    NSMutableArray<NSString *> *names = [NSMutableArray new];
     for (NSNumber *n in pids) {
         MMProc *p = sample.procs[n];
         if (NotAHelper(sample, p, subject.path, agents) && NotAHelper(sample, p, subject.worktree.path, agents)) continue;
+        [helpers addObject:p];
+        [names addObject:MMMinMacsHelperName(p.name, [sample argsOf:p.pid])];
+    }
+    NSArray<NSString *> *stable = MMMinMacsHelperKeys(subject.path, names);
+    for (NSUInteger i = 0; i < helpers.count; i++) {
+        MMProc *p = helpers[i];
+        NSString *name = names[i];
         NSMutableArray *keys = [NSMutableArray new];
         for (NSNumber *t in [sample treeOf:p.pid limit:200]) { MMProc *q = [sample proc:t.intValue]; if (q && q.uid == getuid()) [keys addObject:Box(q.key)]; }
         NSString *cwd = [sample cwdOf:p.pid];
         NSDictionary *facts = @{@"pid": @(p.pid), @"start": @(p.startSec), @"name": p.name ?: @"?", @"cwd": cwd ?: @"",
                                 @"args": [sample argsOf:p.pid] ?: @[], @"worktree": subject.path ?: @""};
-        MMFinding *f = [MMFinding expert:kExpert kind:@"helper" stableKey:[NSString stringWithFormat:@"%@#%@", subject.path, p.name ?: @"?"]
-                                   build:^(MMFindingBuilder *b) {
+        MMFinding *f = [MMFinding expert:kExpert kind:@"helper" stableKey:stable[i] build:^(MMFindingBuilder *b) {
             b.instanceKey = MMProcKeyString(p.key);
-            b.title = p.name ?: @"helper";
+            b.title = name;
             b.path = cwd;
             b.cost = (MMCost){ .ramBytes = [sample treeFootprint:p.pid], .cpuPercent = [sample treeCPU:p.pid] };
             b.procs = keys;
@@ -389,7 +438,7 @@ void MMMinMacsRegisterTabRestore(void) {
         }];
         MMMMHelperStop *a = [MMMMHelperStop new];
         a.finding = f;
-        MMWrapUpPart *part = [MMWrapUpPart step:MMWrapUpHelpers expert:kExpert title:[NSString stringWithFormat:@"Stop %@, left behind", p.name ?: @"helper"]
+        MMWrapUpPart *part = [MMWrapUpPart step:MMWrapUpHelpers expert:kExpert title:[NSString stringWithFormat:@"Stop %@, left behind", name]
                                          action:a policy:HelperPolicy()];
         if (part) [parts addObject:part];
     }

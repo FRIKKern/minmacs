@@ -7,7 +7,8 @@ name: Soak
 # the Studio runner's job-started hook allows only such events. See ci.yml's header for the guards and the off switch.
 on:
   schedule:
-    - cron: "17 2 * * *"
+    # 03:17 UTC, 04:17 in Oslo in winter: the fleet's quiet hour, so the tick window finds the Mac under its cores.
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       seconds:
