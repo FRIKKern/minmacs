@@ -1,4 +1,4 @@
-import { match, ok } from "node:assert/strict"
+import { equal, match, ok } from "node:assert/strict"
 import { test } from "node:test"
 import { createTestApp } from "tui"
 import { keys, stage, view } from "./app.ts"
@@ -38,4 +38,22 @@ test("a long pasted question keeps its answer in the middle panel", () => {
   ok(app.find("Fix Everything would run 5 fixes"))
   ok(app.find("Ask MinMacs"))
   match(app.screen().at(-1)!, /q quit/)
+})
+
+test("a question typed with repeated spaces is normalized at the minimum size", () => {
+  const app = demo(28)
+  app.press("a")
+  app.type("a" + " ".repeat(80) + "b")
+  app.press("enter")
+  ok(app.find("You asked “a b”"))
+  ok(app.find("I can't answer that without"))
+})
+
+test("the wrapped fixture note leaves the middle border intact at the minimum size", () => {
+  const app = demo(28, { ask: "is 6006 still needed" })
+  const note = app.find("demo: the fixture's answer")
+  ok(note)
+  equal(app.cell(81, note.y).text, "│")
+  equal(app.cell(81, note.y + 1).text, "│")
+  equal(app.screen()[note.y + 1]?.slice(note.x, note.x + 4), "made")
 })

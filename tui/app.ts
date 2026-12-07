@@ -760,7 +760,8 @@ function drawStory(frame: Frame, r: Row, x: number, y: number, width: number, bo
 
 // ---------------------------------------------------------------- the middle: Ask MinMacs
 function ask(q: string) {
-  const got = answerFor(q)
+  const question = q.replace(/\s+/gu, " ").trim()
+  const got = answerFor(question)
   pressed = null
   answerOffset = 0
   if ("row" in got) {
@@ -770,7 +771,7 @@ function ask(q: string) {
       answer = null
       return
     }
-    answer = { question: q, answer: "I can't answer that without the model yet.", entries: [] }
+    answer = { question, answer: "I can't answer that without the model yet.", entries: [] }
     return
   }
   answer = got
@@ -787,21 +788,25 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
   const back = ASK_BACK
   const room = width - len(back) - 2
   const askedLines = wrap(asked.slice(0, room * 3).join(""), room)
-  if (askedLines.length > 2 || asked.length > room * 3) {
-    askedLines.length = 2
-    askedLines[1] = `${[...askedLines[1]!].slice(0, room - 4).join("").trimEnd()}...”`
+  const visibleLines = askedLines.slice(0, 2)
+  if (visibleLines.length < askedLines.length || asked.length > room * 3) {
+    const lastLine = visibleLines.pop() ?? ""
+    visibleLines.push(`${[...lastLine].slice(0, room - 4).join("").trimEnd()}...”`)
   }
-  askedLines.forEach((l, i) => put(frame, x, y + i, l, FAINT))
+  visibleLines.forEach((l, i) => put(frame, x, y + i, l, FAINT))
   put(frame, x + width - len(back), y, back, MUTED, { underline: true })
   hit(x + width - len(back), x + width - 1, y, () => (answer = null))
-  let cy = y + askedLines.length + (compact ? 0 : 1)
-  for (const l of wrap(a.answer, width)) put(frame, x, cy++, l, INK)
-  if (a.byline) {
-    put(frame, x, cy++, a.byline, FAINT)
-    if (a.demoNote) put(frame, x, cy++, a.demoNote, FAINT)
+  let cy = y + visibleLines.length + (compact ? 0 : 1)
+  const intro: [string | undefined, number][] = [[a.answer, INK], [a.byline, FAINT], [a.demoNote, FAINT]]
+  for (const [text, ink] of intro) {
+    if (!text) continue
+    for (const line of wrap(text, width)) {
+      if (cy >= bottom) break
+      put(frame, x, cy++, line, ink)
+    }
   }
   if (!compact) cy++
-  if (a.suggest) {
+  if (a.suggest && cy + (pressed ? 2 : 1) <= bottom) {
     if (pressed) {
       put(frame, x, cy, a.suggest === "Undo" ? "Taking it back." : "Kept. No rule acts on it until then.", MUTED)
       put(frame, x, cy + 1, "demo: nothing changed on this Mac", FAINT)
@@ -815,8 +820,9 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
     }
   }
   if (a.examples) {
-    put(frame, x, cy++, "It can answer questions like these:", MUTED)
+    if (cy < bottom) put(frame, x, cy++, "It can answer questions like these:", MUTED)
     for (const q of a.examples) {
+      if (cy >= bottom) break
       const e = put(frame, x + 2, cy, q, INK, { underline: true })
       hit(x + 2, e - 1, cy, () => ask(q))
       cy++
