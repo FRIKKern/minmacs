@@ -16,10 +16,12 @@ mkdir -p "$sk/tmp" "$sk/refuse" "$sk/tick/claude" "$sk/tick/codex" "$sk/tick/pi"
 # night with no unsaturated reading. Run alone, the section builds the bench, and the soak links its objects.
 sk_bn="$MINMACS_HOME/bench/bench/bench"
 [ -x "$sk_bn" ] || sk_bn=$(BUILD_DIR="$MINMACS_HOME/bench" tools/bench/build.sh 2>"$sk/bench-build.err")
-# A shared runner is busy at times, so the window waits for a quiet one: a reading on a saturated Mac is taken again
-# after 30 s, for up to SOAK_QUIET_WAIT seconds (default 1200). The gate itself is unchanged: a night with no reading
-# under the cores still fails, and says how long it waited.
-sk_wait=${SOAK_QUIET_WAIT:-1200}; sk_q0=$(date +%s); sk_tries=0
+# On a saturated Mac, retry after 30 s for up to SOAK_QUIET_WAIT seconds. The default is 1200 in CI and 0 locally.
+sk_wait=0
+if [ -n "${CI:-}" ]; then
+  sk_wait=1200
+fi
+sk_wait=${SOAK_QUIET_WAIT:-$sk_wait}; sk_q0=$(date +%s); sk_tries=0
 while :; do
   sk_tries=$((sk_tries + 1))
   env MINMACS_HOME="$sk/tick" CLAUDE_CONFIG_DIR="$sk/tick/claude" CODEX_HOME="$sk/tick/codex" PI_CODING_AGENT_SESSION_DIR="$sk/tick/pi" \
@@ -30,8 +32,9 @@ while :; do
   [ $(( $(date +%s) - sk_q0 + 30 )) -lt "$sk_wait" ] || break
   sleep 30
 done
-grep -q 'no unsaturated reading' "$sk/tick-gate.txt" &&
+if [ "$sk_tries" -gt 1 ] && grep -q 'no unsaturated reading' "$sk/tick-gate.txt"; then
   printf '    gate: no quiet 30-second window came in %s s (%s readings): the Mac stayed over its cores\n' "$(( $(date +%s) - sk_q0 ))" "$sk_tries"
+fi
 printf '    gate: %s\n' "$(tr '\t' ' ' <"$sk/tick-gate.txt")"
 # On a person's Mac a busy hour is a note; on CI, where the nightly Soak runs, it fails the night.
 if [ -n "${CI:-}" ] || ! grep -q 'no unsaturated reading' "$sk/tick-gate.txt"; then
