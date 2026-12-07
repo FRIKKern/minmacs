@@ -14,6 +14,7 @@ m=[i for i in j['items'] if i['path']==sys.argv[1]]
 print(m[0].get(sys.argv[2],'') if m else 'absent')" "$1" "$2"; }
 nf_undo() { nff undo | python3 -c "import json,sys; j=json.load(sys.stdin); print($1)" "${2:-}"; }
 nf_count() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" 2>/dev/null | wc -l | tr -d ' '; }
+nff opt-in temp on
 
 echo "-- a temp-folder family, member by member"
 (cd "$nf_T" && python3 -c "
@@ -31,7 +32,7 @@ check "noonoo: a family with fresh members is a leftover for its old ones" "left
   "$(nf_item "$nf_fam" section) $(nf_item "$nf_fam" state) $(nf_item "$nf_fam" members) $(nf_item "$nf_fam" leftovers)"
 check "noonoo: its why says the split" "2000 old and empty, 3 empty and written in the last 60 minutes, 1 in use" "$(nf_item "$nf_fam" why)"
 nff modes >"$nf/modes.txt" 2>/dev/null
-check "noonoo: Proactive and Eager take the family's leftovers" "go go" \
+check "noonoo: Proactive and Eager leave the family's leftovers to an explicit request" "keep keep" \
   "$(awk '$1=="tmpdir-families" && $2=="leftovers" {print $3" "$4; exit}' "$nf/modes.txt")"
 check "noonoo: a dry run names the old ones and what stays" yes \
   "$(nff verb clean "$nf_T/ccbuild-100000" --dry-run 2>/dev/null | grep -q 'would move 2000 folders of .* into one folder in the Trash\. 4 folders stay: .*\. Undo moves them back\.' && echo yes || echo no)"

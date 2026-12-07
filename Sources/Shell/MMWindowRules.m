@@ -8,8 +8,24 @@
 // holds, once for every rule: the day is one for every expert.
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMFormat.h"
+#import "UI/MMSettings.h"
 #import "UI/Window/MMPermsModel.h"
+#import "Core/MMCore.h"
+#import "Core/Know/MMClutter.h"
 #import "Core/Senses/MMPermissions.h"
+
+BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by) {
+    MMElevatedScope scope;
+    if ([switchID isEqualToString:MMSettingsMeasureTrash]) scope = MMElevatedTrashMeasurement;
+    else if ([switchID isEqualToString:MMSettingsTempCleanup]) scope = MMElevatedTempCleanup;
+    else return NO;
+    MMSetSetting(MMElevatedPrefKey(scope), @(on), by);
+    dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
+        if (scope == MMElevatedTrashMeasurement) [MMClutterCatalog.shared refreshTrashMeasurement];
+        else [MMClutterCatalog.shared refreshTempCleanup];
+    });
+    return YES;
+}
 
 NSString *MMWindowRuleExpert(NSString *ruleID) {
     return @{@"servers": @"locohost", @"apps": @"minmacs", @"worktrees": @"workforest", @"caches": @"noonoo"}[ruleID ?: @""];
@@ -75,11 +91,13 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     [switches addObject:MMWindowLoginSwitch(extras.loginOn, extras.loginNote)];
     [switches addObject:MMWindowPullsSwitch(extras.pullsOn)];
     [switches addObject:MMWindowAskClaudeSwitch(extras.askClaudeOn)];
-    st.switches = switches;
-    // Permissions, in This Mac: a press that opens the panel, with a line only when Full Disk Access is off.
     st.permissions = YES;
-    NSInteger disk = MMPermFullDiskQuick();
-    st.permissionsNote = MMPermsSettingsNote(disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown);
+    NSInteger disk = MMCoreRunning() ? MMPermFullDiskQuick() : -1;
+    MMPermsLook look = disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown;
+    st.fullDiskNote = MMPermsSettingsNote(look);
+    [switches addObjectsFromArray:MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
+                                                           MMElevatedEnabled(MMElevatedTempCleanup), look)];
+    st.switches = switches;
     return st;
 }
 

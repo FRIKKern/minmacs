@@ -19,6 +19,7 @@
 // carry a process sample taken now.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
 #import "CLI/MMCLI.h"
@@ -31,6 +32,15 @@
 @end
 
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
+
+@interface NNPermProbe : NSObject <MMPermProbe>
+@end
+@implementation NNPermProbe
+- (NSInteger)fullDiskAccess { return Env(@"NN_FULL_DISK").integerValue; }
+- (void)notificationSettings:(void (^)(MMNoteSettings))done { done((MMNoteSettings){0}); }
+- (NSArray<MMAutoTarget *> *)automation { return @[]; }
+- (BOOL)settingsWindow:(CGRect *)frame { return NO; }
+@end
 
 static NSArray<NSString *> *Projects(void) {
     NSMutableArray *out = [NSMutableArray new];
@@ -153,6 +163,13 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
         if (!Env(@"MINMACS_HOME").length || !MMClutterRoot().length) { fprintf(stderr, "tool: MINMACS_HOME and MINMACS_CLUTTER_ROOT inside it must be set\n"); return 9; }
+        MMUsePermProbe([NNPermProbe new]);
+        if ([cmd isEqualToString:@"opt-in"]) {
+            if (args.count != 3 || ![@[@"trash", @"temp"] containsObject:args[1]] || ![@[@"on", @"off"] containsObject:args[2]]) return 2;
+            MMElevatedScope scope = [args[1] isEqualToString:@"trash"] ? MMElevatedTrashMeasurement : MMElevatedTempCleanup;
+            MMSetPref(MMElevatedPrefKey(scope), @([args[2] isEqualToString:@"on"]));
+            return 0;
+        }
         MMClutterCatalog *c = MMClutterCatalog.shared;
         c.projects = Projects();
         MMNooNooExpert *e = MMNooNooExpert.shared;
@@ -178,6 +195,16 @@ int main(int argc, const char *argv[]) {
             [c forgetScanTimes];
             printf("%lu\n", (unsigned long)[c scan].count);
             return 0;
+        }
+        if ([cmd isEqualToString:@"recheck-with-scope-off"] && args.count == 2) {
+            for (MMFinding *f in [[e snapshotNow] findingsFor:@"noonoo"]) {
+                if (![f.path isEqualToString:args[1]]) continue;
+                id<MMAction> action = [e actionFor:f step:MMStopTerm];
+                MMSetPref(MMElevatedPrefKey(MMElevatedTempCleanup), @NO);
+                puts(([action recheck] ?: @"allowed").UTF8String);
+                return action ? 0 : 1;
+            }
+            return 1;
         }
         if ([cmd isEqualToString:@"walls"] && args.count > 1) {
             NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:args[1]];

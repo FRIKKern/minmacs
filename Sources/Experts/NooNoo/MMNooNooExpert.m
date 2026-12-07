@@ -304,7 +304,7 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
                 ? [MMProposal verb:@"clean" title:[@"Clean with " stringByAppendingString:k.cleanupArgs.firstObject] reversibility:MMReversibleToolCommand]
                 : [MMProposal verb:@"remove" title:@"Move to Trash" reversibility:MMReversibleTrash];
         }
-        BOOL goes = proposal && !keep.count && watched && mode != MMModeIdle && k.klass != MMClutterTool &&
+        BOOL goes = proposal && !keep.count && watched && mode != MMModeIdle && k.klass != MMClutterTool && !MMClutterElevatedTemp(k.kindID) &&
                     (section == MMNNFinished || section == MMNNLeftovers || (mode == MMModeEager && k.klass == MMClutterCache));
         // The same item, row, owner, keeps, mode and last dry run, with the same words for its age: the same finding.
         NSDictionary *dry = k.cleanupArgs.count && !k.reportOnly ? MMClutterLastDryRun(k.kindID) : nil;
@@ -482,6 +482,7 @@ static uint64_t NNStr(NSString *s, uint64_t salt) { return NNMix((s ? s.hash ^ (
     NSMutableArray *parts = [NSMutableArray new];
     for (MMFinding *f in [s findingsFor:kExpert]) {
         if (!f.proposal || f.proposal.reversibility != MMReversibleTrash) continue;
+        if (MMClutterElevatedTemp(f.facts[@"kindID"])) continue;
         if (![subject holds:f.ownerPath] && ![subject holds:f.path]) continue;
         id<MMAction> a = [self actionFor:f step:MMStopTerm];
         NSString *title = [NSString stringWithFormat:@"Move %@ to the Trash", f.facts[@"name"] ?: f.title];
@@ -1118,6 +1119,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 /// Proactive takes finished projects and leftovers. Eager adds caches. A tool's cleanup runs only when you ask.
 - (NSString *)modeKeeps:(MMFinding *)f mode:(MMMode)m review:(MMReview *)r {
     NSString *sec = f.facts[@"section"];
+    if (MMClutterElevatedTemp(f.facts[@"kindID"])) return @"Temp cleanup runs only when you ask";
     if (f.proposal.reversibility == MMReversibleToolCommand) return @"A tool's own cleanup runs only when you ask";
     if ([sec isEqual:@"finished"] || [sec isEqual:@"leftovers"]) return nil;
     if (m == MMModeEager && [f.facts[@"class"] isEqual:@"cache"]) return nil;

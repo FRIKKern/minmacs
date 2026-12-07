@@ -17,6 +17,7 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
     MMClutterReport,    // shown with its size and the owner's own command, never acted on, such as the Trash
 };
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
+BOOL MMClutterElevatedTemp(NSString *kindID);
 
 /// P28. One row of registry/clutter/*.json.
 /// Starts from NN's knowledge, seeded from the 52 rows of research track D, plus three leak rows of NN's signatures.
@@ -145,6 +146,9 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 - (void)stop;
 /// Forgets the times of the last scans, so the next scanDue scans every row.
 - (void)forgetScanTimes;
+/// Refresh the selected scope after a setting or macOS permission changes, on the clutter queue.
+- (void)refreshTrashMeasurement;
+- (void)refreshTempCleanup;
 @end
 
 /// P30. A tool's cache folder, read from env vars and config files, never by running the tool.

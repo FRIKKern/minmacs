@@ -94,6 +94,11 @@ static NSString *MMPluralFolders(NSUInteger n);
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMClutterItem *i = self.fresh ?: [self.catalog inspect:self.item];
     if (!i) { if (error) *error = @"it is gone"; return NO; }
+    if (MMClutterElevatedTemp(i.kind.kindID) &&
+        (record.parentRid.length || ![@[@"manual", @"cli"] containsObject:record.by ?: @""])) {
+        if (error) *error = @"Temp cleanup runs only when you ask";
+        return NO;
+    }
     if (self.isFamily && !self.isTool) return [self trashFamily:i record:record error:error];
     NSArray *paths = i.members;
     [MMUndo.shared note:record payload:@{@"kindID": i.kind.kindID, @"paths": paths, @"audit": @{@"before": MMClutterAudit(paths)}}];

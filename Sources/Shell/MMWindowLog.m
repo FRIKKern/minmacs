@@ -4,6 +4,7 @@
 #import "Shell/MMWindowLogParts.h"
 #import "Shell/MMWindowFeed.h"
 #import "Core/MMCore.h"
+#import "Core/Senses/MMPermissions.h"
 #import "CLI/MMCLI.h"
 #import "UI/MMFormat.h"
 
@@ -83,6 +84,8 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
     if ([key isEqualToString:MMAskClaudeKey]) return [NSString stringWithFormat:@"Ask uses Claude turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMPullsPrefKey]) return [NSString stringWithFormat:@"Pull requests turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowLoginKey]) return [NSString stringWithFormat:@"Open at login turned %@.", OnOff(now) ?: @"off"];
+    if ([key isEqualToString:MMElevatedPrefKey(MMElevatedTrashMeasurement)]) return [NSString stringWithFormat:@"Home Trash measurement turned %@.", OnOff(now) ?: @"off"];
+    if ([key isEqualToString:MMElevatedPrefKey(MMElevatedTempCleanup)]) return [NSString stringWithFormat:@"System and agent temp cleanup turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMUnattendedKey]) return [NSString stringWithFormat:@"Unattended turned %@.%@", OnOff(now) ?: @"off",
                                                       [now boolValue] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
     if ([key isEqualToString:@"insomnia.awake"]) return [NSString stringWithFormat:@"Keep awake now turned %@.", OnOff(now) ?: @"off"];

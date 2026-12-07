@@ -131,6 +131,7 @@ NSString *MMWindowFixTitleShown(MMPerformanceFix *fix, NSInteger shown);
 NSString *_Nullable MMWindowRuleExpert(NSString *ruleID);
 /// Settings: one rule per expert that has modes, picked from MMModeFor, and the lid and login switches.
 MMWindowSettings *MMWindowSettingsFrom(MMPerformance *_Nullable p, MMWindowExtras *_Nullable extras);
+BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by);
 
 #pragma mark The welcome, MMWindowRules.m
 

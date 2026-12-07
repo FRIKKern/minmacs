@@ -37,6 +37,18 @@ typedef NS_ENUM(NSInteger, MMPermState) {
 /// "unknown", "notAdded", "addedOff", "granted".
 NSString *MMPermStateWord(MMPermState state);
 
+typedef NS_ENUM(NSInteger, MMElevatedScope) {
+    MMElevatedTrashMeasurement,
+    MMElevatedTempCleanup,
+};
+
+/// MinMacs opt-ins, independent of macOS grants. Only a stored Boolean true enables a scope.
+NSString *MMElevatedPrefKey(MMElevatedScope scope);
+BOOL MMElevatedEnabled(MMElevatedScope scope);
+
+/// Whether a fresh app permission read is enough to enable an opted-in Trash measurement.
+BOOL MMElevatedMayMeasureTrash(MMPermState fullDisk);
+
 /// The ids in the order the panel lists them: required first, then the optional one.
 NSArray<NSString *> *MMPermIDs(void);
 BOOL MMPermOptional(NSString *permID);
@@ -132,6 +144,7 @@ void MMUsePermProbe(id<MMPermProbe> _Nullable probe);
 /// Full Disk Access alone, as the probe's fullDiskAccess answers, kept for a minute: the menu window's Settings says
 /// what its absence holds back while the window is open, and never pays more than one open() a minute for it.
 NSInteger MMPermFullDiskQuick(void);
+extern NSNotificationName const MMPermFullDiskDidChange;
 
 /// One full read through the probe, off main: the block gets the three states in MMPermIDs' order, once, on any queue.
 /// dropped is what the panel saw.

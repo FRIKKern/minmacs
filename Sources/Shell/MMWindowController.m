@@ -7,6 +7,8 @@
 #import "Shell/MMWindowLog.h"
 #import "Shell/MMAsk.h"
 #import "Core/MMCore.h"
+#import "Core/Senses/MMPermissions.h"
+#import "UI/MMSettings.h"
 
 static const NSTimeInterval kEndShows = 4;               // an ended run stays on the model this long, then lets go
 
@@ -23,6 +25,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
 @implementation MMWindowController {
     id _token;                                           // main
     id _pulls;                                           // main: the observer of MMPulls while open
+    id _fullDisk;                                        // main: the observer of permission verification while open
     uint64_t _shown;                                     // main: the generation of the last model sent
     _Atomic uint64_t _wanted;                            // the newest generation asked for
     atomic_bool _open, _loginOn;
@@ -61,7 +64,8 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     if (!open) {
         [MMGraph.shared stopObserving:_token];
         if (_pulls) [NSNotificationCenter.defaultCenter removeObserver:_pulls];
-        _token = nil; _pulls = nil; _model = nil; _shown = 0; [self insidesOpen:NO];
+        if (_fullDisk) [NSNotificationCenter.defaultCenter removeObserver:_fullDisk];
+        _token = nil; _pulls = nil; _fullDisk = nil; _model = nil; _shown = 0; [self insidesOpen:NO];
         atomic_store(&_wanted, 0);
         // The run and its runner stay: a run under way ends on its own and then clears itself.
         dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
@@ -76,6 +80,8 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     // A pull request gh told about, or a look that ended: the same snapshot again, with what is known now.
     _pulls = [NSNotificationCenter.defaultCenter addObserverForName:MMPullsDidChangeNotification object:nil queue:nil
                                                          usingBlock:^(NSNotification *n) { [weak sendSoon]; }];
+    _fullDisk = [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil
+                                                            usingBlock:^(NSNotification *n) { [weak sendSoon]; }];
     MMSnapshot *now = MMGraph.shared.current;
     if (now) { [self take:now]; return; }
     // The first launch: no snapshot yet. The welcome needs none, so it is there with the window.
@@ -284,6 +290,10 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)windowSetSwitch:(NSString *)switchID on:(BOOL)on {
+    if ([switchID isEqualToString:MMSettingsMeasureTrash] || [switchID isEqualToString:MMSettingsTempCleanup]) {
+        dispatch_async(Queue(), ^{ MMWindowSetElevatedSwitch(switchID, on, @"window"); [self send]; });
+        return;
+    }
     if ([switchID isEqualToString:@"login"]) {
         BOOL before = [self.shell loginEnabled];
         [self.shell setLogin:on];

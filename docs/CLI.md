@@ -365,13 +365,37 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 
 #### `permissions`
 
-What macOS lets MinMacs do: Full Disk Access, Notifications and Automation, each granted or what is still off. open shows the panel beside System Settings.
+Show macOS permissions and Elevated Settings status. open shows the panel beside System Settings.
 
 ```
-permissions [open] [--json]
+permissions [open [full-disk]] [--json]
 ```
 
 Flags: `--json`.
+
+#### `settings`
+
+Show Elevated Settings opt-ins and verified Full Disk Access.
+
+```
+settings [--json]
+```
+
+Flags: `--json`.
+
+Both Elevated Settings scopes start off. Change them in the MinMacs Settings pane. Run
+`minmacs permissions open full-disk` to open the Full Disk Access pane in macOS and verify the grant.
+Temp cleanup operates on request and moves eligible folders to the Trash with Undo.
+
+The `elevated` object from `settings --json` and `permissions --json` has these fields.
+
+| Field | Meaning |
+|---|---|
+| `fullDiskAccess` | The running app's macOS permission state. A cold CLI reports `unknown`. |
+| `measureTrash.optedIn` | Whether you enabled measurement of the home Trash. |
+| `measureTrash.active` | Whether the opt-in and verified Full Disk Access are both present. |
+| `tempCleanup.optedIn` | Whether you enabled the startup-volume temp cleanup scope. |
+| `tempCleanup.onRequest` | The scope is available only on request when enabled. |
 
 ### LocoHost
 
