@@ -80,7 +80,7 @@ typedef struct {
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
-/// DerivedData info.plist WorkspacePath, Playwright .links, pnpm .modules.yaml storeDir, simulator device.plist.
+/// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.
 @property (readonly, copy) NSString *ownerPath;
 @property (readonly) BOOL ownerGone;                    // the back-link points at a path that is gone
@@ -134,6 +134,7 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 /// Why path must not be touched, or nil when it may. Only a path a listed row names may ever be acted on.
 /// /System, /Library, /usr, /bin, /sbin, /private/etc, the home folder, its parents and its first level, the
 /// support folder, a symlink, a path of another user and anything a row's "never" protects are always refused.
+/// A Playwright revision also needs fresh evidence that no known install pins it.
 /// kind nil looks the row up with kindFor:.
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind;
 /// whyNot:kind: of each path, read now in one pass, so a family's thousands of members resolve the walls' folders
