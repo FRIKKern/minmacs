@@ -216,6 +216,9 @@ static NSDictionary *MacNet(MMPower *p) {
 
 static int Status(MMArgs *a) {
     MMSnapshot *s = a.snapshot;
+    NSNumber *free = s.facts.power.dataVolumeFreeBytes;
+    NSString *warning = free && free.unsignedLongLongValue < 10000000000ULL
+        ? [NSString stringWithFormat:@"Only %@ free on the data volume (under 10 GB).", MMBytes(free.unsignedLongLongValue)] : nil;
     NSMutableArray *experts = [NSMutableArray new];
     for (id<MMExpert> e in MMExperts()) [experts addObject:ExpertStatus(e, s)];
     NSDictionary *j = @{@"version": @MM_VERSION, @"app": @(a.inApp), @"generation": @(s.generation),
@@ -223,10 +226,12 @@ static int Status(MMArgs *a) {
     if (a.json) {
         NSMutableDictionary *full = [j mutableCopy];
         [full addEntriesFromDictionary:MacNet(s.facts.power)];
+        full[@"warnings"] = warning ? @[warning] : @[];
         [a printJSON:full];
         return 0;
     }
     [a print:@"MinMacs %s, %@", MM_VERSION, a.inApp ? @"app running" : @"no app running, read cold"];
+    if (warning) [a print:@"Warning: %@", warning];
     if (!experts.count) [a print:@"No experts are registered."];
     for (NSDictionary *x in experts) {
         NSMutableArray *parts = [NSMutableArray new];
