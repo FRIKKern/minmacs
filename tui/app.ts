@@ -242,7 +242,7 @@ let hover: string | null = null // the row under the pointer
 let pointerMoved = false
 const offsets = new Map<string, number>() // each group's first item shown
 let logOffset = 0
-const undoing = new Set<number>() // log entries whose Undo was pressed
+const demoUndos = new Set<number>() // log entries whose Undo was played
 let asking = false // the keyboard is in Ask MinMacs
 let field = ""
 let answer: Answer | null = null
@@ -277,12 +277,12 @@ interface Hit {
   x1: number
   y: number
   rows?: number
-  act: () => void
+  act?: () => void
   row?: string
   scroll?: (by: number) => void
 }
 let hits: Hit[] = []
-const hit = (x0: number, x1: number, y: number, act: () => void, extra: Partial<Hit> = {}) => hits.push({ x0, x1, y, act, ...extra })
+const hit = (x0: number, x1: number, y: number, act: Hit["act"], extra: Partial<Hit> = {}) => hits.push({ x0, x1, y, act, ...extra })
 
 // ---------------------------------------------------------------- the lists
 interface Item {
@@ -630,9 +630,9 @@ interface Block {
 function logBlocks(width: number): { day: string; block: Block }[] {
   return model.log.map((e: LogEntry, n) => {
     const lines: Block["lines"] = wrap(e.sentence, width).map((t) => ({ text: t, ink: INK }))
-    const taking = undoing.has(n)
-    const d = taking ? `${detailOf(e)} · taking it back` : detailOf(e)
-    const can = e.canUndo && !taking
+    const undone = demoUndos.has(n)
+    const d = undone ? `${detailOf(e)} · Undo played in the demo` : detailOf(e)
+    const can = e.canUndo && !undone
     const dl = wrap(d, can ? width - 6 : width)
     dl.forEach((t, i) => lines.push({ text: t, ink: FAINT, undo: can && i === dl.length - 1, entry: n }))
     return { day: e.day, block: { lines } }
@@ -662,7 +662,7 @@ function drawLog(frame: Frame, x: number, y: number, width: number, bottom: numb
       if (l.undo) {
         put(frame, e + 2, cy, "Undo", MUTED, { underline: true })
         const n = l.entry!
-        hit(e + 2, e + 5, cy, () => undoing.add(n))
+        hit(e + 2, e + 5, cy, () => demoUndos.add(n))
       }
       cy++
     }
@@ -671,7 +671,7 @@ function drawLog(frame: Frame, x: number, y: number, width: number, bottom: numb
   const below = blocks.length - logOffset - shown
   const foot = below > 0 ? `${below} more below` : logOffset > 0 ? `${logOffset} more above` : ""
   if (foot) put(frame, x + width - len(foot), bottom, foot, MUTED)
-  for (let yy = y; yy <= bottom; yy++) hit(x, x + width - 1, yy, () => {}, { scroll: (by) => (logOffset = Math.max(0, Math.min(blocks.length - 1, logOffset + by))) })
+  for (let yy = y; yy <= bottom; yy++) hit(x, x + width - 1, yy, undefined, { scroll: (by) => (logOffset = Math.max(0, Math.min(blocks.length - 1, logOffset + by))) })
 }
 
 // ---------------------------------------------------------------- the middle: a row's story
@@ -778,21 +778,29 @@ function ask(q: string) {
   active = null
 }
 
-function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number, bottom: number) {
-  const asked = `You asked “${a.question}”`
+function scrollAnswer(by: number) {
+  if (answer) answerOffset = Math.max(0, Math.min(answer.entries.length - 1, answerOffset + by))
+}
+
+function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number, bottom: number, compact: boolean) {
+  const asked = [...`You asked “${a.question}”`]
   const back = ASK_BACK
   const room = width - len(back) - 2
-  const askedLines = wrap(asked, room)
+  const askedLines = wrap(asked.slice(0, room * 3).join(""), room)
+  if (askedLines.length > 2 || asked.length > room * 3) {
+    askedLines.length = 2
+    askedLines[1] = `${[...askedLines[1]!].slice(0, room - 4).join("").trimEnd()}...”`
+  }
   askedLines.forEach((l, i) => put(frame, x, y + i, l, FAINT))
   put(frame, x + width - len(back), y, back, MUTED, { underline: true })
   hit(x + width - len(back), x + width - 1, y, () => (answer = null))
-  let cy = y + askedLines.length + 1
+  let cy = y + askedLines.length + (compact ? 0 : 1)
   for (const l of wrap(a.answer, width)) put(frame, x, cy++, l, INK)
   if (a.byline) {
     put(frame, x, cy++, a.byline, FAINT)
     if (a.demoNote) put(frame, x, cy++, a.demoNote, FAINT)
   }
-  cy++
+  if (!compact) cy++
   if (a.suggest) {
     if (pressed) {
       put(frame, x, cy, a.suggest === "Undo" ? "Taking it back." : "Kept. No rule acts on it until then.", MUTED)
@@ -825,7 +833,7 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
       ...(e.why ? wrap(e.why, width - 2).map((t): [string, number] => [t, MUTED]) : []),
       ...(e.detail ? wrap(e.detail, width - 2).map((t): [string, number] => [t, FAINT]) : []),
     ]
-    if (cy + lines.length > bottom - 1) break
+    if (cy + lines.length > bottom) break
     const row = e.row && rowByKey(e.row)
     put(frame, x, cy, "▸", row ? GROUP[row.kind] ?? MUTED : FAINT)
     lines.forEach(([t, ink], k) => {
@@ -836,7 +844,9 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
     shown++
   }
   const below = entries.length - answerOffset - shown
-  if (below > 0) put(frame, x + width - len(`${below} more below`), bottom, `${below} more below`, MUTED)
+  const foot = below > 0 ? `${below} more below` : answerOffset > 0 ? `${answerOffset} more above` : ""
+  if (foot) put(frame, x + width - len(foot), bottom, foot, MUTED)
+  for (let yy = y; yy <= bottom; yy++) hit(x, x + width - 1, yy, undefined, { scroll: scrollAnswer })
 }
 
 function drawField(frame: Frame, x: number, y: number, width: number) {
@@ -1327,10 +1337,14 @@ function drawMiddle(frame: Frame, x: number, top: number, width: number, bottom:
   const before = hits.length
   const paint = () => {
     if (story) drawStory(frame, story, x, top, width, fieldY - 2)
-    else {
+    else if (answer) {
+      // At the smallest terminal sizes the answer uses the space normally taken by the charts.
+      const compact = fieldY - top < 26
+      const y = compact ? top : drawStrip(frame, x, top, width)
+      drawAnswer(frame, answer, x, y, width, fieldY - 2, compact)
+    } else {
       const y = drawStrip(frame, x, top, width)
-      if (answer) drawAnswer(frame, answer, x, y, width, fieldY - 2)
-      else drawLog(frame, x, y, width, fieldY - 2)
+      drawLog(frame, x, y, width, fieldY - 2)
     }
     drawField(frame, x, fieldY, width)
   }
@@ -1379,8 +1393,8 @@ export function keys(key: Key) {
     hover = under.find((h) => h.row)?.row ?? null
     pillHover = !!under.find((h) => h.act === fixPress)
     if (m.action === "press" && m.button === "left") {
-      const h = under[under.length - 1]
-      if (h) h.act()
+      const act = under.findLast((h) => h.act)?.act
+      if (act) act()
       else if (screen === "window") active = null
     }
     if (m.action === "scroll-up" || m.action === "scroll-down") {
@@ -1410,16 +1424,19 @@ export function keys(key: Key) {
       return true
     }
     if ((key.name === "char" || key.name === "paste") && !key.ctrl) {
-      field += key.base === "space" ? " " : key.text
+      field += key.base === "space" ? " " : key.text.replace(/\s+/gu, " ")
       return true
     }
     return false
   }
   if (key.name === "escape") {
-    // Escape lets go of the most recent thing first: Settings, an answer, the active row
     if (screen === "settings") screen = "window"
-    else if (answer) answer = null
     else if (active) active = null
+    else if (answer) answer = null
+    return true
+  }
+  if (screen === "window" && answer && !active && (key.name === "pageup" || key.name === "pagedown")) {
+    scrollAnswer(key.name === "pagedown" ? 1 : -1)
     return true
   }
   if (key.name === "up" || key.name === "down" || key.name === "left" || key.name === "right") {
@@ -1481,6 +1498,7 @@ export function stage(s: { screen?: Screen; active?: string | null; hover?: stri
   asking = !!s.asking
   field = s.field ?? ""
   offsets.clear()
+  demoUndos.clear()
   logOffset = 0
   settingIndex = s.settingIndex ?? 0
   switchOn.clear()

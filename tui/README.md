@@ -18,6 +18,7 @@ Needs Node 24 or newer (it runs the `.ts` files directly), and a terminal of at 
 ## Keys
 
 - Arrow keys move · Esc goes back · Space switches a setting
+- Page Up, Page Down or the mouse wheel scrolls Ask MinMacs answer entries
 - `f` Fix Everything (played, nothing is touched) · `a` Ask MinMacs · `h` last hour or last 7 days
 - `,` Settings · `q` or Ctrl+C quits
 
