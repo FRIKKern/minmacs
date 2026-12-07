@@ -2,6 +2,7 @@
 // part's record. The staging folder's own list, .minmacs-items, already names the item then, so recovery, the sweep
 // and the waiting list find it from the folder alone, and the Wrap Up's words never say it went back when it did not.
 // Every file is a fixture under <dir>, inside $MINMACS_HOME.
+#import <objc/runtime.h>
 
 static NSString *gSelf;
 
@@ -51,6 +52,66 @@ static void ForgetStaged(MMUndoRecord *part) {
     NSMutableDictionary *p = [[MMUndo.shared record:part.rid].payload mutableCopy];
     [p removeObjectsForKeys:@[@"staged", @"stagedIn"]];
     RewriteBody([MMUndo.shared record:part.rid], @"payload", p);
+}
+
+static int AdoptStrandedChild(NSString *rid, NSString *gates, BOOL first) {
+    alarm(15);
+    MMUndoRecord *part = [MMUndo.shared record:rid];
+    if (MMRemovalStranded(part, nil).count != 1) return 2;
+    if (first) {
+        SEL selector = @selector(note:payload:);
+        Method method = class_getInstanceMethod(MMUndo.class, selector);
+        void (*note)(MMUndo *, SEL, MMUndoRecord *, NSDictionary *) = (void *)method_getImplementation(method);
+        method_setImplementation(method, imp_implementationWithBlock(^(MMUndo *undo, MMUndoRecord *record, NSDictionary *more) {
+            // Hold the first adopter after it has read and decided what to write, but before it writes the note.
+            Write([gates stringByAppendingPathComponent:@"writing"], @"ready");
+            NSString *release = [gates stringByAppendingPathComponent:@"release"];
+            while (!Exists(release)) usleep(10000);
+            note(undo, selector, record, more);
+        }));
+    } else {
+        Write([gates stringByAppendingPathComponent:@"attempting"], @"ready");
+    }
+    NSUInteger adopted = MMRemovalAdoptStranded(part, nil);
+    return adopted == (first ? 1 : 0) ? 0 : 1;
+}
+
+static NSTask *StartAdopter(NSString *rid, NSString *gates, BOOL first) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:gSelf];
+    task.arguments = @[@"--adopt-stranded", rid, gates, first ? @"first" : @"second"];
+    return [task launchAndReturnError:nil] ? task : nil;
+}
+
+static void AdoptStrandedOnce(void) {
+    NSString *base = Path(@"adopt-once"), *tree = [base stringByAppendingPathComponent:@"wt"];
+    NSString *from = [tree stringByAppendingPathComponent:@".env.local"];
+    Write(from, @"KEEP=1");
+    NSArray<NSString *> *rids = [[StopAfterRename(tree, from) firstObject] componentsSeparatedByString:@" "];
+    NSString *rid = rids.count == 2 ? rids[1] : @"";
+    NSString *folder = StagedFolderOf(rids.firstObject ?: @"");
+    NSString *to = [folder stringByAppendingPathComponent:ListedName(folder)];
+    NSUInteger before = [MMLog.shared history:rid].count;
+    NSTask *first = StartAdopter(rid, base, YES);
+    NSString *writing = [base stringByAppendingPathComponent:@"writing"];
+    while (first.running && !Exists(writing)) usleep(10000);
+    NSTask *second = Exists(writing) ? StartAdopter(rid, base, NO) : nil;
+    NSString *attempting = [base stringByAppendingPathComponent:@"attempting"];
+    while (second.running && !Exists(attempting)) usleep(10000);
+    // Without the lock the second adopter can finish while the first is held at its note.
+    for (int i = 0; i < 100 && second.running; i++) usleep(10000);
+    Write([base stringByAppendingPathComponent:@"release"], @"go");
+    [first waitUntilExit];
+    [second waitUntilExit];
+    MMUndoRecord *part = [MMUndo.shared record:rid];
+    NSArray<NSDictionary *> *staged = MMRecordList(part.payload, @"staged");
+    T(@"removal: two adopters name a stranded item once", @"0 0 1 1 yes",
+      [NSString stringWithFormat:@"%d %d %lu %lu %@", first ? first.terminationStatus : -1, second ? second.terminationStatus : -1,
+       (unsigned long)([MMLog.shared history:rid].count - before), (unsigned long)staged.count,
+       YN([MMRecordString(staged.firstObject, @"to") isEqualToString:to])]);
+    if (part) (void)MMRemovalPutBack(@[part]);
+    MMUndoRecord *parent = [MMUndo.shared record:part.parentRid];
+    if (parent) [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
 }
 
 static void Stopped(void) {
