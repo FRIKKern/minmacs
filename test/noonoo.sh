@@ -496,6 +496,26 @@ PY
   check "noonoo: four appearances of the menu and of a card per section" yes \
     "$([ "$(ls "$nn_out"/noonoo-menu-*.png 2>/dev/null | wc -l | tr -d ' ')" = 4 ] && [ "$(ls "$nn_out"/noonoo-card-*.png 2>/dev/null | wc -l | tr -d ' ')" -ge 12 ] && echo yes || echo no)"
 
+  echo "-- Postgres growth with a larger stale database"
+  dd if=/dev/zero of="$nn_pg/base/16384/1259" bs=1048576 count=12 2>/dev/null
+  nn_old "$nn_pg/base/16384"
+  dd if=/dev/zero of="$nn_pg/pg_wal_fixture" bs=1048576 count=8 2>/dev/null
+  nnt record postgres-data 6 1048576 7340032
+  nnt scan >/dev/null 2>&1
+  nn_pg_list=$(nnt verb clutter list --json 2>/dev/null)
+  check "noonoo: the larger stale database sorts before the Postgres cluster with its trend" "barkpark_test_old True False True" \
+    "$(printf '%s' "$nn_pg_list" | python3 -c '
+import json, sys
+rows = [i for i in json.load(sys.stdin)["items"] if i["kindID"] == "postgres-data"]
+db = rows[0]
+cluster = next(i for i in rows if "databaseName" not in i)
+print(db.get("databaseName"), db["allocated"] > cluster["allocated"], db["trend"]["ok"], cluster["trend"]["ok"])
+')"
+  check "noonoo: clutter list reports Postgres growth after the larger stale database" True \
+    "$(printf '%s' "$nn_pg_list" | json 'j["growthLine"].startswith("The Postgres data folder grew ")')"
+  check "noonoo: clutter trends reports Postgres growth after the larger stale database" True \
+    "$(nnt verb clutter trends --json 2>/dev/null | json 'j["growthLine"].startswith("The Postgres data folder grew ")')"
+
   echo "-- a row's own cleanup command, for good, only when pressed: designs 74 and 75"
   # Fixture rows in $nn/rows name a fake tool unique to this run. The section runs last, since its rows add items.
   nnx_tool="nnfake$$"; nnx_app="no.example.nnfake$$"; nnx_dir="$nnh/.nnfake"

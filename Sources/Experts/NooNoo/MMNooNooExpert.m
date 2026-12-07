@@ -781,7 +781,7 @@ static void RunOffMain(dispatch_block_t block) {
         [made setObject:@[row, f.keepReasons, f.proposal ?: NSNull.null, f.findingID] forKey:x];
         [rows addObject:row];
         NSDictionary *t = x[@"trend"];
-        if (![seenKinds containsObject:x[@"kindID"]]) {
+        if ([t[@"ok"] boolValue] && ![seenKinds containsObject:x[@"kindID"]]) {
             [seenKinds addObject:x[@"kindID"]];
             NSString *line = MMNNGrowthLine(x[@"kindTitle"], [t[@"ok"] boolValue], [t[@"bytesPerDay"] doubleValue], [t[@"windowDays"] integerValue],
                                             [t[@"firstBytes"] doubleValue], [t[@"lastBytes"] doubleValue], [t[@"weekRatio"] doubleValue], minBytes);
