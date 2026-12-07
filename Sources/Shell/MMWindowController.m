@@ -427,10 +427,11 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 
 - (void)askFromLink:(NSString *)question {
     NSString *q = MMAskQuestion(question);
-    if (!q) return;
+    if (!q || !self.open) return;
     dispatch_async(Queue(), ^{
+        if (!self.open) return;
         self->_linkAsk = q;
-        if (self.open && self->_built) [self send];
+        if (self->_built) [self send];
     });
 }
 

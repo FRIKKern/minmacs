@@ -668,6 +668,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     if (!MMWindowMode() || !one) { [self showSettings:nil]; return; }
     [NSApp activateIgnoringOtherApps:YES];
     [self makeWindow];
+    if (self.windowPanel.view.showsSettings) self.windowPanel.view.showsSettings = NO;
     [self.windowPanel holdOpen:MMWindowRouteHold];
     if (!self.windowPanel.isOpen) [self toggleWindow:one.item.button];
     [self.windowController askFromLink:question];

@@ -12,7 +12,13 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 @interface MMWindowAskText : NSTextField
 @end
 @implementation MMWindowAskText
-- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; self.superview.needsDisplay = YES; return ok; }
+- (BOOL)acceptsFirstResponder { return MMWindowTakesPresses(self) && [super acceptsFirstResponder]; }
+- (BOOL)becomeFirstResponder {
+    if (!MMWindowTakesPresses(self)) return NO;
+    BOOL ok = [super becomeFirstResponder];
+    self.superview.needsDisplay = YES;
+    return ok;
+}
 - (void)textDidEndEditing:(NSNotification *)n { [super textDidEndEditing:n]; self.superview.needsDisplay = YES; }
 /// Tab reaches it while the window takes presses, as it reaches the window's buttons.
 - (BOOL)canBecomeKeyView { return self.isEditable && MMWindowTakesPresses(self); }
@@ -67,15 +73,29 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
     [editor keyDown:key];
 }
 
-- (void)fill:(NSString *)question {
-    // What the person is writing stays: a link never swaps the words under their Return.
-    if (self.focused && _field.stringValue.length) return;
-    _field.stringValue = question;
-    if ([self.window makeFirstResponder:_field]) {
-        NSText *editor = _field.currentEditor;
-        editor.selectedRange = NSMakeRange(editor.string.length, 0);
-    }
+- (BOOL)hasDraft {
+    NSString *s = _field.currentEditor ? _field.currentEditor.string : _field.stringValue;
+    return s.length > 0;
+}
+
+- (BOOL)focus {
+    if (!MMWindowTakesPresses(_field)) return NO;
+    if (![self.window makeFirstResponder:_field]) return NO;
+    NSText *editor = _field.currentEditor;
+    editor.selectedRange = NSMakeRange(editor.string.length, 0);
     self.needsDisplay = YES;
+    return YES;
+}
+
+- (BOOL)fill:(NSString *)question {
+    // What the person wrote stays: a link never replaces an unfinished draft, even after focus moved.
+    if ([self hasDraft]) return NO;
+    // A hidden field (Settings or Welcome showing) never takes a link's question or steals focus.
+    if (self.isHiddenOrHasHiddenAncestor) return NO;
+    _field.stringValue = question;
+    [self focus];
+    self.needsDisplay = YES;
+    return YES;
 }
 
 - (void)rest {
@@ -91,6 +111,7 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 /// Return asks and Escape clears: the field editor's commands, so an input method that is composing keeps its own
 /// Return and Escape, and the question goes only once it is written.
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
+    if (!MMWindowTakesPresses(_field)) return NO;
     if (command == @selector(insertNewline:)) {
         NSString *q = [_field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (q.length && self.onAsk) { _field.stringValue = @""; self.onAsk(q); }

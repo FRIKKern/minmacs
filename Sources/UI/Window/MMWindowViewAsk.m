@@ -18,7 +18,7 @@
 }
 
 - (void)ask:(NSString *)question {
-    if (_quiet || _flips > 0) return;
+    if (_quiet || _flips > 0 || self.showsSettings || self.showsWelcome) return;
     id<MMWindowHost> h = self.host;
     // "keep this" means the row whose story shows now, the one under the pointer or the active one.
     if ([h respondsToSelector:@selector(windowAsk:row:)]) [h windowAsk:question row:_hovered ?: _active];
@@ -52,7 +52,18 @@
 
 - (void)takeAskFill {
     NSString *q = self.model.askFill;
-    if (q.length) [_middle.askBar fill:q];
+    if (!q.length) return;
+    // Consume once so a later pass over the same model or a recreated panel never replays it.
+    self.model.askFill = nil;
+    if (self.showsWelcome) return;
+    if (self.showsSettings) self.showsSettings = NO;
+    if ([_middle.askBar fill:q] && _flips > 0) _focusAsk = YES;
+}
+
+- (void)finishAskFocus {
+    if (!_focusAsk) return;
+    _focusAsk = NO;
+    if (!self.showsSettings && !self.showsWelcome && !_quiet) [_middle.askBar focus];
 }
 
 - (void)takeAnswer {
@@ -100,6 +111,6 @@
     return action && [NSApp sendAction:action to:nil from:self];
 }
 
-- (void)restAsk { [_middle.askBar rest]; _middle.putAway = 0; }
+- (void)restAsk { _focusAsk = NO; [_middle.askBar rest]; _middle.putAway = 0; }
 
 @end

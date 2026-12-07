@@ -273,5 +273,83 @@ static void WindowAskChecks(void) {
     Check(atSign && dead && shifted && !command && !control && !optArrow && !optSpace,
           @"window ask: an Option key and a dead key go into the field from anywhere, and Command or Control keys do not",
           [NSString stringWithFormat:@"@ %d dead %d shift %d command %d control %d option-arrow %d option-space %d", atSign, dead, shifted, command, control, optArrow, optSpace]);
+
+    // Link fill while Settings is open: Settings leaves cleanly to reveal Ask, and a hidden Ask field never steals
+    // keyboard focus or submits on Return.
+    AskHost *sh2 = [AskHost new];
+    MMWindowView *sv = PolishView(@"ask-empty");
+    sv.host = sh2;
+    NSWindow *sw = [[NSWindow alloc] initWithContentRect:sv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    sw.releasedWhenClosed = NO;
+    sw.contentView = sv;
+    [sw makeFirstResponder:sv];
+    sv.showsSettings = YES;
+    MMWindowAskBar *sab = AskMiddle(sv).askBar;
+    [sab fill:@"hidden prompt"];
+    BOOL hiddenBlocked = !sab.focused && sab.field.stringValue.length == 0;
+    sab.field.stringValue = @"hidden draft";
+    [sab.field.delegate control:sab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL hiddenNoSubmit = sh2.asks == 0 && [sab.field.stringValue isEqualToString:@"hidden draft"];
+    sab.field.stringValue = @"";
+    MMWindowModel *sm = MMWindowFixture(@"ask-empty");
+    sm.askFill = @"what is :6006";
+    sv.model = sm;
+    BOOL leftSettings = !sv.showsSettings && [sab.field.stringValue isEqualToString:@"what is :6006"] && sab.focused && sh2.asks == 0;
+    sv.showsSettings = YES;
+    BOOL resignedOnSettings = !sab.focused;
+    [sab.field.delegate control:sab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL noSubmitAfterSettings = sh2.asks == 0;
+    Check(hiddenBlocked && hiddenNoSubmit && leftSettings && resignedOnSettings && noSubmitAfterSettings,
+          @"window ask: a link leaves Settings to show Ask, and a hidden field never takes focus or submits on Return",
+          [NSString stringWithFormat:@"hiddenBlocked %d hiddenNoSubmit %d leftSettings %d resigned %d noSubmit %d (showsSettings %d focused %d asks %ld text '%@')",
+           hiddenBlocked, hiddenNoSubmit, leftSettings, resignedOnSettings, noSubmitAfterSettings, sv.showsSettings, sab.focused, (long)sh2.asks, sab.field.stringValue]);
+    [sw close];
+
+    // Unfinished draft in Ask: moving focus elsewhere in the panel still protects the draft from a later link fill,
+    // while an empty field takes a subsequent link fill.
+    MMWindowView *dv = PolishView(@"ask-empty");
+    NSWindow *dw = [[NSWindow alloc] initWithContentRect:dv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    dw.releasedWhenClosed = NO;
+    dw.contentView = dv;
+    MMWindowAskBar *dab = AskMiddle(dv).askBar;
+    [dw makeFirstResponder:dab.field];
+    dab.field.stringValue = @"my unfinished draft";
+    [dw makeFirstResponder:dv];
+    BOOL unfocusedDraft = !dab.focused && [dab.field.stringValue isEqualToString:@"my unfinished draft"];
+    MMWindowModel *dm1 = MMWindowFixture(@"ask-empty");
+    dm1.askFill = @"from a web page";
+    dv.model = dm1;
+    BOOL draftKept = !dab.focused && [dab.field.stringValue isEqualToString:@"my unfinished draft"];
+    dab.field.stringValue = @"";
+    MMWindowModel *dm2 = MMWindowFixture(@"ask-empty");
+    dm2.askFill = @"after clear";
+    dv.model = dm2;
+    BOOL filledWhenEmpty = [dab.field.stringValue isEqualToString:@"after clear"] && dab.focused;
+    Check(unfocusedDraft && draftKept && filledWhenEmpty,
+          @"window ask: a link never overwrites an unfinished draft after focus moved, and fills once the field is empty",
+          [NSString stringWithFormat:@"unfocused %d kept %d filledEmpty %d text '%@'", unfocusedDraft, draftKept, filledWhenEmpty, dab.field.stringValue]);
+    [dw close];
+
+    // Closed panel recreated via MMWindowHolder: a one-shot link fill delivered before close is never replayed.
+    MMWindowHolder *holder = [[MMWindowHolder alloc] initWithHost:nil];
+    holder.rest = 0.05;
+    MMWindowPanel *p1 = holder.panel;
+    [p1 openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *hm = MMWindowFixture(@"ask-empty");
+    hm.askFill = @"one shot from link";
+    [holder show:hm];
+    BOOL firstFilled = [AskMiddle(p1.view).askBar.field.stringValue isEqualToString:@"one shot from link"];
+    [p1 close];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (holder.madePanel && until.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    BOOL letGo = holder.madePanel == nil;
+    MMWindowPanel *p2 = holder.panel;
+    BOOL recreated = holder.made == 2 && p2 != p1;
+    NSString *replayed = AskMiddle(p2.view).askBar.field.stringValue;
+    Check(firstFilled && letGo && recreated && replayed.length == 0,
+          @"window ask: closing and recreating the panel via MMWindowHolder never replays an old link prompt",
+          [NSString stringWithFormat:@"first %d letGo %d recreated %d replayed '%@'", firstFilled, letGo, recreated, replayed]);
+    [p2 close];
     MMWindowWatchDraws(nil);
 }

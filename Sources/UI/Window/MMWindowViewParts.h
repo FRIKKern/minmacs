@@ -28,6 +28,7 @@
     BOOL _quiet;                        // from Start until the menu has arrived and a moment more: only Quit takes a press
     NSInteger _startRun;                // counts Starts and closes, so a fade that outlived its window changes nothing
     NSInteger _flips;                   // fades between the menu and Settings under way
+    BOOL _focusAsk;                     // a link filled Ask during a fade out of Settings: focus it once the fade ends
     NSInteger _answerSeen;              // the serial of the newest answer this view took
 }
 @end

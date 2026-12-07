@@ -233,6 +233,15 @@ static void AskClaudeController(void) {
     T(@"ask claude controller: a link's question fills the field and asks nothing, not even Claude", @"yes 0 no",
       [NSString stringWithFormat:@"%@ %ld %@", YN(filled), (long)(FakeCalls() - calls),
        YN(models.lastObject.answer.serial != serial || [models.lastObject.answer.question isEqualToString:@"Hey from a web page"])]);
+    [c take:SnapshotAt(3)];
+    BOOL nextEmpty = Spin(10, ^BOOL { return models.lastObject.generation == 3; }) && models.lastObject.askFill == nil;
+    [c setOpen:NO];
+    [c askFromLink:@"Sent while closed"];
+    [c setOpen:YES];
+    [c take:SnapshotAt(4)];
+    BOOL closedDropped = Spin(10, ^BOOL { return models.lastObject.generation == 4; }) && models.lastObject.askFill == nil;
+    T(@"ask claude controller: askFill is one-shot and a closed controller drops a link's question", @"yes yes",
+      [NSString stringWithFormat:@"%@ %@", YN(nextEmpty), YN(closedDropped)]);
     T(@"ask claude controller: main ran no query and wrote no row", @"0 0", [NSString stringWithFormat:@"%lu %lu",
       (unsigned long)(MMLogMainThreadQueries() - queries), (unsigned long)(MMLogMainThreadWrites() - writes)]);
     [c setOpen:NO];
