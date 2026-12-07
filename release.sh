@@ -26,6 +26,16 @@ ROOT=$(pwd -P)
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+RELEASE_DONE=0; ZIP=""; CHECK=""
+cleanup_incomplete() {
+  if [ -n "$CHECK" ]; then rm -rf "$CHECK"; fi
+  if [ "$RELEASE_DONE" != 1 ] && [ -n "$OUT" ] && [ -n "$ZIP" ]; then
+    rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"
+  fi
+}
+trap cleanup_incomplete EXIT
+trap 'exit 1' HUP INT TERM
+
 OUT=""; CHANGELOG="$ROOT/CHANGELOG.md"; TESTS=1; DIRTY_OK=0; GIVEN=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -90,10 +100,22 @@ ARCHS=$(lipo -archs "$APP/Contents/MacOS/MinMacs")
 # 6. Signing and notarizing, issue #40. Only through the hook.
 HOOK="${MINMACS_SIGN_HOOK:-}"
 SIGNING="ad-hoc, not notarized"
-check_entitlements() {
-  # The signature holds exactly packaging/MinMacs.entitlements: not a stale copy, not a broader one, and exact types.
-  ent_xml=$(codesign -d --entitlements - --xml "$1" 2>/dev/null) || return 1
-  printf '%s' "$ent_xml" | python3 -I -c 'import plistlib, sys
+check_entitlements() (
+  # The signature holds exactly packaging/MinMacs.entitlements on every architecture slice:
+  # not a stale copy, not a broader one, and exact types.
+  set -f
+  exec_name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$1/Contents/Info.plist" 2>/dev/null) || exit 1
+  [ -n "$exec_name" ] || exit 1
+  case "$exec_name" in */*) exit 1 ;; esac
+  exec_bin="$1/Contents/MacOS/$exec_name"
+  [ -f "$exec_bin" ] || exit 1
+  archs=$(lipo -archs "$exec_bin" 2>/dev/null) || exit 1
+  arch_count=0
+  for arch in $archs; do
+    case "$arch" in ""|-*) exit 1 ;; esac
+    arch_count=$((arch_count + 1))
+    ent_xml=$(codesign -d --architecture "$arch" --entitlements - --xml "$1" 2>/dev/null) || exit 1
+    printf '%s' "$ent_xml" | python3 -I -c 'import plistlib, sys
 def same(a, b):
   if type(a) is not type(b): return False
   if isinstance(a, dict): return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
@@ -102,8 +124,10 @@ def same(a, b):
 got = plistlib.loads(sys.stdin.buffer.read() or b"<plist><dict/></plist>")
 with open(sys.argv[1], "rb") as f:
   want = plistlib.load(f)
-sys.exit(0 if same(got, want) else 1)' packaging/MinMacs.entitlements 2>/dev/null
-}
+sys.exit(0 if same(got, want) else 1)' "$ROOT/packaging/MinMacs.entitlements" 2>/dev/null || exit 1
+  done
+  [ "$arch_count" -gt 0 ] || exit 1
+)
 if [ -n "$HOOK" ]; then
   [ -x "$HOOK" ] || die "MINMACS_SIGN_HOOK=$HOOK is not an executable"
   say "Signing through $HOOK"
@@ -114,7 +138,7 @@ if [ -n "$HOOK" ]; then
 fi
 
 ZIP="MinMacs-$V.zip"
-zipit() { rm -f "$OUT/$ZIP"; ditto -c -k --keepParent "$APP" "$OUT/$ZIP" || die "ditto could not zip the app"; }
+zipit() { rm -f "$OUT/$ZIP"; ditto -c -k --keepParent "$APP" "$OUT/$ZIP" || { rm -f "$OUT/$ZIP"; die "ditto could not zip the app"; }; }
 zipit
 
 if [ -n "$HOOK" ]; then
@@ -128,12 +152,14 @@ if [ -n "$HOOK" ]; then
 fi
 
 # 7. The checksum, in shasum's own format, so shasum -c checks it.
-(cd "$OUT" && shasum -a 256 "$ZIP" > "$ZIP.sha256")
-SHA=$(awk '{print $1}' "$OUT/$ZIP.sha256")
+(cd "$OUT" && shasum -a 256 "$ZIP" > "$ZIP.sha256") || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "shasum could not hash the zip"; }
+SHA=$(awk '{print $1}' "$OUT/$ZIP.sha256") || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "could not read the zip checksum"; }
+[ -n "$SHA" ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "could not read the zip checksum"; }
 
 # 8. A check of the zip itself: it unpacks to the same app.
-CHECK=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-release-check.XXXXXX")
-ditto -x -k "$OUT/$ZIP" "$CHECK" || { rm -rf "$CHECK" "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the zip does not unpack"; }
+CHECK=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-release-check.XXXXXX") \
+  || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "could not make a temporary folder to check the zip"; }
+ditto -x -k "$OUT/$ZIP" "$CHECK" || { rm -rf "$CHECK" "$OUT/$ZIP" "$OUT/$ZIP.sha256"; CHECK=""; die "the zip does not unpack"; }
 got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/MinMacs.app/Contents/Info.plist" 2>/dev/null) || got=""
 signed=0
 ent_ok=0
@@ -144,6 +170,7 @@ else
   codesign --verify "$CHECK/MinMacs.app" 2>/dev/null || signed=$?
 fi
 rm -rf "$CHECK"
+CHECK=""
 [ "$got" = "$V" ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the zip holds version '$got', not $V"; }
 [ "$signed" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip fails codesign --verify${HOOK:+ --deep --strict}"; }
 [ "$ent_ok" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"; }
@@ -185,6 +212,7 @@ grep -q '@[A-Z0-9_]*@' "$OUT/minmacs.rb" && die "packaging/minmacs.rb.in has a p
   printf 'built=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$OUT/release.txt"
 rm -rf "$OUT/build"
+RELEASE_DONE=1
 
 say "Release $V is in $OUT"
 say "Nothing was published. packaging/README.md lists the steps: tag v$V, make the GitHub release, copy minmacs.rb into the tap."

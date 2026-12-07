@@ -204,6 +204,55 @@ printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "
 rl_rel --out "$rl/out-notarize-strip" --app "$APP"
 check "release: a notarize hook that drops entitlements stops the release" 1 "$?"
 check "release: and leaves no stripped zip" no "$([ -e "$rl/out-notarize-strip/$rl_zip" ] && echo yes || echo no)"
+cat >"$rl/mix-arch.sh" <<EOF
+#!/bin/sh
+set -eu
+app="\$1"; work="\$2"
+bin="\$app/Contents/MacOS/MinMacs"
+rm -rf "\$work"; mkdir -p "\$work"
+lipo "\$bin" -thin arm64 -output "\$work/arm64"
+lipo "\$bin" -thin x86_64 -output "\$work/x86_64"
+cp "\$work/arm64" "\$bin"
+codesign --force --sign - --entitlements "$ROOT/packaging/MinMacs.entitlements" "\$app" 2>/dev/null
+cp "\$bin" "\$work/arm64.signed"
+cp "\$work/x86_64" "\$bin"
+codesign --force --sign - --entitlements "$rl/int.entitlements" "\$app" 2>/dev/null
+cp "\$bin" "\$work/x86_64.signed"
+lipo -create "\$work/arm64.signed" "\$work/x86_64.signed" -output "\$bin"
+EOF
+chmod +x "$rl/mix-arch.sh"
+printf '#!/bin/sh\n[ "$1" = sign ] && "%s" "$2" "%s"\nexit 0\n' "$rl/mix-arch.sh" "$rl/slice-sign" >"$rl_hook"
+rl_rel --out "$rl/out-slice-sign" --app "$APP"
+check "release: bad x86_64 slice entitlement at sign stops the release" 1 "$?"
+check "release: and leaves no mixed-slice zip or checksum" "no no" \
+  "$([ -e "$rl/out-slice-sign/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-slice-sign/$rl_zip.sha256" ] && echo yes || echo no)"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && "%s" "$3" "%s"\nexit 0\n' \
+  "$ROOT/packaging/MinMacs.entitlements" "$rl/mix-arch.sh" "$rl/slice-notarize" >"$rl_hook"
+rl_rel --out "$rl/out-slice-notarize" --app "$APP"
+check "release: bad x86_64 slice entitlement at notarize stops the release" 1 "$?"
+check "release: and removes zip and checksum after bad notarize slice" "no no" \
+  "$([ -e "$rl/out-slice-notarize/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-slice-notarize/$rl_zip.sha256" ] && echo yes || echo no)"
+mkdir -p "$rl/fake-ditto"
+cat >"$rl/fake-ditto/ditto" <<EOF
+#!/bin/sh
+if [ "\$1" = "-x" ]; then
+  /usr/bin/ditto "$rl/out-slice-sign/build/MinMacs.app" "\$4/MinMacs.app"
+  exit \$?
+fi
+exec /usr/bin/ditto "\$@"
+EOF
+chmod +x "$rl/fake-ditto/ditto"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+PATH="$rl/fake-ditto:$rl_fake:$PATH" HOME="$rl_home" MINMACS_SIGN_HOOK="$rl_hook" \
+  ./release.sh --no-tests --allow-dirty --out "$rl/out-slice-zip" --app "$APP" >"$rl/rel.txt" 2>&1
+check "release: bad x86_64 slice entitlement in unpacked zip stops the release" 1 "$?"
+check "release: and removes zip and checksum after bad zip slice" "no no" \
+  "$([ -e "$rl/out-slice-zip/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-slice-zip/$rl_zip.sha256" ] && echo yes || echo no)"
+printf '#!/bin/sh\nif [ "$1" = sign ]; then printf "#!/bin/sh\\nexit 0\\n" >"$2/Contents/MacOS/MinMacs"; chmod +x "$2/Contents/MacOS/MinMacs"; codesign --force --sign - --entitlements "%s" "$2"; fi\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+rl_rel --out "$rl/out-nonmacho" --app "$APP"
+check "release: non-Mach-O executable fails entitlement arch check closed" 1 "$?"
+check "release: and leaves no non-Mach-O zip or checksum" "no no" \
+  "$([ -e "$rl/out-nonmacho/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-nonmacho/$rl_zip.sha256" ] && echo yes || echo no)"
 printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-ent" --app "$APP"
 check "release: a signature with exactly the entitlements file goes on" 0 "$?"
@@ -212,6 +261,22 @@ rl_rel --out "$rl/out-badhook" --app "$APP"
 check "release: a failing hook stops the release" 1 "$?"
 check "release: and leaves no checksum" no "$([ -e "$rl/out-badhook/$rl_zip.sha256" ] && echo yes || echo no)"
 rl_hook=""
+
+mkdir -p "$rl/fake-mktemp"
+cat >"$rl/fake-mktemp/mktemp" <<EOF
+#!/bin/sh
+if [ -e "$rl/out-mktemp/$rl_zip" ] && [ -e "$rl/out-mktemp/$rl_zip.sha256" ]; then
+  printf 'both-existed\n' >"$rl/mktemp.seen"
+fi
+exit 1
+EOF
+chmod +x "$rl/fake-mktemp/mktemp"
+PATH="$rl/fake-mktemp:$rl_fake:$PATH" HOME="$rl_home" MINMACS_SIGN_HOOK="" \
+  ./release.sh --no-tests --allow-dirty --out "$rl/out-mktemp" --app "$APP" >"$rl/rel.txt" 2>&1
+check "release: mktemp failure during zip check stops the release" 1 "$?"
+check "release: zip and checksum existed when mktemp ran" both-existed "$(cat "$rl/mktemp.seen" 2>/dev/null)"
+check "release: mktemp failure removes both zip and checksum" "no no" \
+  "$([ -e "$rl/out-mktemp/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-mktemp/$rl_zip.sha256" ] && echo yes || echo no)"
 
 echo "-- install.sh from the release zip"
 rl_z="$rl/prefix-zip"; mkdir -p "$rl_z"
