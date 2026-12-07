@@ -1,6 +1,6 @@
 // The Know checks' tool. It links all of Sources/Core, so samples come from the real Senses, and prints JSON.
 // Usage: knowtool <command> [args]
-//   rows <dir>...                         rows loaded, in order, later folders winning
+//   rows <dir>...                         rows loaded, in order, later folders winning, and the files skipped with why
 //   agents [--rows <dir>]... [--hold s] [--events s]   detected agents. --events starts the cmux reader first
 //   sessions [--pid n] [--id x] [--latest-in dir] [--open-at epoch --folders a,b]
 //   where <pid>                           MMWhereIs with wait YES
@@ -246,7 +246,9 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             MMRegistry *r = [[MMRegistry alloc] initWithRowDirectories:rest];
             NSMutableArray *names = [NSMutableArray new];
             for (MMAgentRow *row in r.rows) [names addObject:[NSString stringWithFormat:@"%@=%@", row.harnessID, row.name]];
-            Print(@{ @"count": @(r.rows.count), @"rows": names, @"defaults": MMRegistry.defaultRowDirectories });
+            NSMutableArray *skipped = [NSMutableArray new];
+            for (NSArray<NSString *> *x in r.skipped) [skipped addObject:[NSString stringWithFormat:@"%@: %@", x[0].lastPathComponent, x[1]]];
+            Print(@{ @"count": @(r.rows.count), @"rows": names, @"skipped": skipped, @"defaults": MMRegistry.defaultRowDirectories });
             return 0;
         }
         if ([cmd isEqualToString:@"agents"]) return Agents(rest);

@@ -2,6 +2,7 @@
 // ScriptingBridge is loaded when a tab is first read, so build.sh links no extra framework
 // and an app that never trims a browser never loads it.
 #import <AppKit/AppKit.h>
+#import <arpa/inet.h>
 #import "Experts/MinMacs/MMMinMacs.h"
 
 @implementation MMMinMacsTab
@@ -37,7 +38,13 @@ BOOL MMMinMacsIsBrowser(NSString *b) { return MMMinMacsCanTrim(b) || [Untrimmabl
 BOOL MMMinMacsIsLocalHost(NSString *host) {
     NSString *h = host.lowercaseString;
     if ([h hasPrefix:@"["] && [h hasSuffix:@"]"] && h.length > 2) h = [h substringWithRange:NSMakeRange(1, h.length - 2)];
-    return [h isEqualToString:@"localhost"] || [h isEqualToString:@"127.0.0.1"] || [h isEqualToString:@"::1"];
+    if ([h isEqualToString:@"::1"]) return YES;
+    if ([h hasSuffix:@"."]) h = [h substringToIndex:h.length - 1];   // localhost. is localhost
+    // Browsers send localhost and any name under it to loopback.
+    if ([h isEqualToString:@"localhost"] || ([h hasSuffix:@".localhost"] && h.length > 10)) return YES;
+    // Any address in 127.0.0.0/8, written as four numbers.
+    struct in_addr a;
+    return [h hasPrefix:@"127."] && inet_pton(AF_INET, h.UTF8String, &a) == 1 && (ntohl(a.s_addr) >> 24) == 127;
 }
 
 NSInteger MMMinMacsPortOf(NSString *url) {

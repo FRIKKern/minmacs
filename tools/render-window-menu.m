@@ -119,4 +119,30 @@ static void WindowMenuChecks(void) {
     v.showsSettings = NO;
     Check(!inSettings, @"window menu: Settings opens no row's menu", MenuLine(inSettings));
     MMWindowMenuPops = nil;
+
+    // Home and End go to the first and last row of the active row's side; Page Down and Page Up go the rows its group
+    // shows now, stop at the group's end, then go on into the next group. Each row is scrolled into view and told.
+    MMWindowView *k = PolishView(@"busy");
+    MMWindowListView *left = WindowLists(k).firstObject;
+    NSArray<NSString *> *keys = left.rowKeys, *servers = [left drawnOrder:0], *agents = [left drawnOrder:1];
+    BOOL (^shows)(NSString *) = ^BOOL(NSString *key) {
+        return [k.activeRow isEqualToString:key] && !NSIsEmptyRect([left frameOfRow:key]) && [PressMiddle(k).row.key isEqualToString:key];
+    };
+    k.activeRow = @"server:6006";
+    [k keyDown:MenuKeyEvent(119, 0, NSEndFunctionKey)];
+    BOOL end = shows(keys.lastObject);
+    [k keyDown:MenuKeyEvent(115, 0, NSHomeFunctionKey)];
+    BOOL home = shows(keys.firstObject);
+    NSInteger shown = MAX((NSInteger)[left shownKeys:0].count, 1), last = (NSInteger)servers.count - 1;
+    [k keyDown:MenuKeyEvent(121, 0, NSPageDownFunctionKey)];
+    BOOL paged = last >= 0 && shows(servers[(NSUInteger)MIN(shown, last)]);
+    // The presses that bring the first group to its end, the last one stopping short of a whole page.
+    for (NSInteger r = MIN(shown, last); r < last; r += shown) [k keyDown:MenuKeyEvent(121, 0, NSPageDownFunctionKey)];
+    BOOL stops = shows(servers.lastObject);
+    [k keyDown:MenuKeyEvent(121, 0, NSPageDownFunctionKey)];
+    BOOL on = agents.count && shows(agents.firstObject);
+    [k keyDown:MenuKeyEvent(116, 0, NSPageUpFunctionKey)];
+    BOOL back = shows(servers.lastObject);
+    Check(end && home && paged && stops && on && back, @"window keys: Home, End, Page Down and Page Up move the active row and scroll it into view",
+          [NSString stringWithFormat:@"end %d, home %d, paged %d, stops %d, on %d, back %d (%@)", end, home, paged, stops, on, back, k.activeRow]);
 }
