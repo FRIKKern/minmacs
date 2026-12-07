@@ -3,10 +3,12 @@
 # Copy it to packaging/sign.sh, fill in the identity and the notary profile, and pass it as MINMACS_SIGN_HOOK.
 #   MINMACS_SIGN_IDENTITY   "Developer ID Application: <name> (<team id>)"
 #   MINMACS_NOTARY_PROFILE  a keychain profile made once with: xcrun notarytool store-credentials
+# The hardened runtime refuses Apple events without com.apple.security.automation.apple-events, so the signature
+# carries MinMacs.entitlements from this folder. Keep the copy next to it.
 set -eu
 case "${1:-}" in
   sign)
-    codesign --force --options runtime --timestamp --sign "$MINMACS_SIGN_IDENTITY" "$2"
+    codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign "$MINMACS_SIGN_IDENTITY" "$2"
     ;;
   notarize)
     xcrun notarytool submit "$2" --keychain-profile "$MINMACS_NOTARY_PROFILE" --wait
