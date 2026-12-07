@@ -9,9 +9,41 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 
 #pragma mark - The field
 
+@interface MMWindowAskEditor : NSTextView
+@property (nonatomic, readonly) BOOL repeatKey;
+@end
+@implementation MMWindowAskEditor
+- (void)keyDown:(NSEvent *)e {
+    BOOL prev = _repeatKey;
+    _repeatKey = e.type == NSEventTypeKeyDown && e.isARepeat;
+    @try { [super keyDown:e]; }
+    @finally { _repeatKey = prev; }
+}
+@end
+
+@interface MMWindowAskCell : NSTextFieldCell
+@end
+@implementation MMWindowAskCell {
+    MMWindowAskEditor *_editor;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    MMWindowAskCell *c = [super copyWithZone:zone];
+    c->_editor = nil;
+    return c;
+}
+- (NSTextView *)fieldEditorForView:(NSView *)controlView {
+    if (!_editor) {
+        _editor = [MMWindowAskEditor new];
+        _editor.fieldEditor = YES;
+    }
+    return _editor;
+}
+@end
+
 @interface MMWindowAskText : NSTextField
 @end
 @implementation MMWindowAskText
++ (Class)cellClass { return MMWindowAskCell.class; }
 - (BOOL)acceptsFirstResponder { return MMWindowTakesPresses(self) && [super acceptsFirstResponder]; }
 - (BOOL)becomeFirstResponder {
     if (!MMWindowTakesPresses(self)) return NO;
@@ -132,6 +164,7 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
     if (!MMWindowTakesPresses(_field)) return NO;
     if (command == @selector(insertNewline:)) {
+        if ([tv isKindOfClass:MMWindowAskEditor.class] && ((MMWindowAskEditor *)tv).repeatKey) return YES;
         NSString *raw = _field.currentEditor ? _field.currentEditor.string : _field.stringValue;
         NSString *q = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (q.length && self.onAsk) {

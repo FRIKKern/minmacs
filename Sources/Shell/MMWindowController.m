@@ -26,6 +26,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     uint64_t _shown;                                     // main: the generation of the last model sent
     _Atomic uint64_t _wanted;                            // the newest generation asked for
     _Atomic uint64_t _openGen;                           // odd while open; bumped on every open/close transition
+    _Atomic uint64_t _linkAskSeq;                        // bumped on every accepted askFromLink: to drop superseded fills
     atomic_bool _loginOn;
     // One run at a time. Main sets it at the press, before anything is queued, so a second press that lands right
     // behind the first finds it set. The window queue clears it when the run's end has arrived, or when no run began.
@@ -51,6 +52,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     NSMutableArray<MMAskTurn *> *_turns;                 // the last questions and answers of this open window
     NSString *_linkAsk;                                  // a link's question for the field, sent on the next model, window queue
     uint64_t _linkAskGen;                                // the opening generation _linkAsk came from, window queue
+    uint64_t _linkAskSeqQueued;                          // _linkAskSeq of _linkAsk, window queue
 }
 
 static dispatch_queue_t AskQueue(void) { return MMQueue(@"core", @"ask", QOS_CLASS_USER_INITIATED); }
@@ -73,7 +75,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
                                      // A closed window stops a Claude call that runs, and lets its answer and its conversation go.
                                      [self stopAsking];
-                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; self->_linkAskGen = 0; });
+                                     self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; self->_linkAskGen = 0; self->_linkAskSeqQueued = 0; });
         return;
     }
     atomic_store(&_loginOn, [self.shell loginEnabled]);
@@ -137,12 +139,14 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     MMWindowModel *m = MMWindowRestModelFrom(_s, _p, x);   // MMWindowModelFrom with the rest's hour and the story that shows
     m.answer = _answer; MMWindowInsidesAttach(m, _s, [MMAppInsides.shared knownFor:MMAppInsidesCmux]);   // memory only
     _built = m;
+    uint64_t askSeq = 0;
     if (_linkAsk) {
-        if (_linkAskGen == gen) m.askFill = _linkAsk;   // it fills the field, on this model only; it asks nothing
-        _linkAsk = nil; _linkAskGen = 0;
+        if (_linkAskGen == gen) { m.askFill = _linkAsk; askSeq = _linkAskSeqQueued; }   // it fills the field, on this model only; it asks nothing
+        _linkAsk = nil; _linkAskGen = 0; _linkAskSeqQueued = 0;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (atomic_load(&self->_openGen) != gen || m.generation < self->_shown) return;
+        if (m.askFill && askSeq < atomic_load(&self->_linkAskSeq)) m.askFill = nil;
         self->_shown = m.generation; self->_model = m;
         if (self.onModel) self.onModel(m);
     });
@@ -439,11 +443,21 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     NSString *q = MMAskQuestion(question);
     uint64_t gen = atomic_load(&_openGen);
     if (!q || (gen & 1) == 0) return;
-    dispatch_async(Queue(), ^{
-        if (atomic_load(&self->_openGen) != gen) return;
-        self->_linkAsk = q;
-        self->_linkAskGen = gen;
-        if (self->_built) [self send];
+    uint64_t seq = atomic_fetch_add(&_linkAskSeq, 1) + 1;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (atomic_load(&self->_openGen) != gen || atomic_load(&self->_linkAskSeq) != seq) return;
+        if (self->_model && self->_model.generation > 0) {
+            self->_model.askFill = q;
+            if (self.onModel) self.onModel(self->_model);
+            return;
+        }
+        dispatch_async(Queue(), ^{
+            if (atomic_load(&self->_openGen) != gen || atomic_load(&self->_linkAskSeq) != seq) return;
+            self->_linkAsk = q;
+            self->_linkAskGen = gen;
+            self->_linkAskSeqQueued = seq;
+            if (self->_built) [self send];
+        });
     });
 }
 

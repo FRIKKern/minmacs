@@ -305,31 +305,52 @@ static BOOL SpinMainUntil(NSTimeInterval seconds, BOOL (^done)(void)) {
     return done();
 }
 
-/// Studio Sol P2 race repro: Welcome visible -> Link A delivered -> Start pressed -> window queue busy -> Link B
-/// queued before Start guard expires -> guard ends so Link A fills Ask -> queue released -> Link B arrives and
-/// replaces unedited Link A (in both field and currentEditor, focused with caret at end) and Return submits Link B.
-static void CheckAskLinkQueueRace(MMArgs *a) {
+static NSEvent *ReturnKey(NSWindow *w, BOOL repeat) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                        windowNumber:w ? w.windowNumber : 0 context:nil characters:@"\r"
+         charactersIgnoringModifiers:@"\r" isARepeat:repeat keyCode:36];
+}
+
+static MMWindowPanel *OpenAskWelcome(MMWindowController **outC, FAskRaceHost **outLogin, NSInteger *models) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     MMSetPref(MMWindowWelcomedKey, nil);
+    MMSetPref(MMAskClaudeKey, @NO);
     MMWindowController *c = [MMWindowController new];
-    FAskRaceHost *host = [FAskRaceHost new];
-    host.controller = c;
-    c.shell = host;
-    MMWindowPanel *panel = [[MMWindowPanel alloc] initWithHost:host];
-    __block NSInteger models = 0;
-    c.onModel = ^(MMWindowModel *m) { models++; [panel show:m]; };
+    FAskRaceHost *login = [FAskRaceHost new];
+    login.controller = c;
+    c.shell = login;
+    MMWindowPanel *panel = [[MMWindowPanel alloc] initWithHost:c];
+    __block NSInteger *mc = models;
+    c.onModel = ^(MMWindowModel *m) { if (mc) (*mc)++; [panel show:m]; };
     [panel openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
     [c setOpen:YES];
     MMFacts *facts = [MMFacts generation:1 sample:nil power:nil agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
-    MMSnapshot *snap = [MMSnapshot snapshotFrom:facts experts:@[] reviews:nil holds:nil];
-    [c take:snap];
+    [c take:[MMSnapshot snapshotFrom:facts experts:@[] reviews:nil holds:nil]];
+    *outC = c; *outLogin = login;
+    return panel;
+}
+
+static void CloseAskWelcome(MMWindowController *c, MMWindowPanel *panel) {
+    dispatch_queue_t wq = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
+    [c setOpen:NO];
+    [panel emptyOut];
+    dispatch_sync(wq, ^{});
+    MMSetPref(MMWindowWelcomedKey, nil);
+    MMSetPref(MMAskClaudeKey, nil);
+}
+
+/// P2-1: Link A on Welcome -> Start -> window queue blocked -> Link B before Start guard ends -> Return immediately
+/// after guard ends while queue is STILL held -> release queue -> controller must answer "link B", field empty.
+static void CheckAskLinkQueueRace(MMArgs *a) {
+    __block NSInteger models = 0;
+    MMWindowController *c = nil; FAskRaceHost *login = nil;
+    MMWindowPanel *panel = OpenAskWelcome(&c, &login, &models);
     BOOL welcomeReady = SpinMainUntil(5, ^BOOL { return panel.view.showsWelcome && panel.view.model.generation == 1; });
     MMWindowAskBar *bar = FindAskBar(panel.view);
     NSInteger beforeA = models;
     [c askFromLink:@"link A"];
     BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome && bar.field.stringValue.length == 0 && !bar.focused;
-    // Hold the window queue before Start so Link B waits behind it while the Start guard finishes and Link A fills Ask.
     panel.view.welcomeView.arrival = 1;
     [panel.view.welcomeView.controls.lastObject performClick:nil];
     dispatch_queue_t wq = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
@@ -337,28 +358,93 @@ static void CheckAskLinkQueueRace(MMArgs *a) {
     dispatch_async(wq, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
     BOOL stillGuarded = !MMWindowTakesPresses(bar.field);
     [c askFromLink:@"link B"];
-    __block BOOL bDelivered = NO;
-    dispatch_async(wq, ^{ dispatch_async(dispatch_get_main_queue(), ^{ bDelivered = YES; }); });
     BOOL guardEnded = SpinMainUntil(5, ^BOOL { return MMWindowTakesPresses(bar.field); });
-    BOOL filledA = guardEnded && bar.focused && [bar.field.stringValue isEqualToString:@"link A"]
-                   && [bar.field.currentEditor.string isEqualToString:@"link A"] && !bDelivered && host.asks == 0;
+    BOOL readyToSubmit = guardEnded && bar.focused && bar.field.currentEditor != nil;
+    // Press Return immediately while the window queue is STILL held.
+    [bar.field.currentEditor keyDown:ReturnKey(panel, NO)];
     dispatch_semaphore_signal(hold);
-    BOOL arrivedB = SpinMainUntil(5, ^BOOL { return bDelivered; });
-    NSText *ed = bar.field.currentEditor;
-    BOOL replacedB = arrivedB && bar.focused && ed != nil
-                     && [bar.field.stringValue isEqualToString:@"link B"]
-                     && [ed.string isEqualToString:@"link B"]
-                     && NSEqualRanges(ed.selectedRange, NSMakeRange(@"link B".length, 0))
-                     && host.asks == 0;
-    [bar.field.delegate control:bar.field textView:(NSTextView *)ed doCommandBySelector:@selector(insertNewline:)];
-    BOOL submittedB = host.asks == 1 && [host.lastAsk isEqualToString:@"link B"] && bar.field.stringValue.length == 0;
-    [c setOpen:NO];
-    [panel emptyOut];
+    BOOL answered = SpinMainUntil(5, ^BOOL { return panel.view.model.answer != nil; });
     dispatch_sync(wq, ^{});
-    MMSetPref(MMWindowWelcomedKey, nil);
-    C(a, @"window: queued link B after Start replaces unedited link A once window queue delivers and Return submits B",
+    SpinMainUntil(0.1, ^BOOL { return NO; });
+    BOOL answeredB = answered && [panel.view.model.answer.question isEqualToString:@"link B"]
+                     && bar.field.stringValue.length == 0 && (!bar.field.currentEditor || bar.field.currentEditor.string.length == 0);
+    CloseAskWelcome(c, panel);
+    C(a, @"window: Return after Start guard while window queue is blocked submits superseding link B and leaves Ask empty",
+      @"1 1 1 1 1",
+      [NSString stringWithFormat:@"%d %d %d %d %d", welcomeReady, gotA, stillGuarded, readyToSubmit, answeredB]);
+}
+
+/// Companion check: once Link A has filled unedited after Start guard, a later Link B still replaces unedited Link A,
+/// while a user-edited draft stays protected against a subsequent Link C.
+static void CheckAskLinkLaterReplace(MMArgs *a) {
+    __block NSInteger models = 0;
+    MMWindowController *c = nil; FAskRaceHost *login = nil;
+    MMWindowPanel *panel = OpenAskWelcome(&c, &login, &models);
+    BOOL welcomeReady = SpinMainUntil(5, ^BOOL { return panel.view.showsWelcome && panel.view.model.generation == 1; });
+    MMWindowAskBar *bar = FindAskBar(panel.view);
+    NSInteger beforeA = models;
+    [c askFromLink:@"link A"];
+    BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome;
+    panel.view.welcomeView.arrival = 1;
+    [panel.view.welcomeView.controls.lastObject performClick:nil];
+    BOOL filledA = SpinMainUntil(5, ^BOOL {
+        return MMWindowTakesPresses(bar.field) && bar.focused && [bar.field.stringValue isEqualToString:@"link A"]
+               && [bar.field.currentEditor.string isEqualToString:@"link A"];
+    });
+    NSInteger beforeB = models;
+    [c askFromLink:@"link B"];
+    BOOL gotB = SpinMainUntil(5, ^BOOL { return models > beforeB; });
+    NSTextView *ed = (NSTextView *)bar.field.currentEditor;
+    BOOL replacedB = gotB && bar.focused && ed != nil && [bar.field.stringValue isEqualToString:@"link B"]
+                     && [ed.string isEqualToString:@"link B"]
+                     && NSEqualRanges(ed.selectedRange, NSMakeRange(@"link B".length, 0));
+    [ed insertText:@"!" replacementRange:NSMakeRange(ed.string.length, 0)];
+    NSInteger beforeC = models;
+    [c askFromLink:@"link C"];
+    BOOL gotC = SpinMainUntil(5, ^BOOL { return models > beforeC; });
+    BOOL keptDraft = gotC && [bar.field.stringValue isEqualToString:@"link B!"]
+                     && [bar.field.currentEditor.string isEqualToString:@"link B!"];
+    CloseAskWelcome(c, panel);
+    C(a, @"window: a later link replaces an unedited link fill after Start while a user-edited draft stays preserved",
+      @"1 1 1 1 1",
+      [NSString stringWithFormat:@"%d %d %d %d %d", welcomeReady, gotA, filledA, replacedB, keptDraft]);
+}
+
+/// P2-2: Holding Return on Welcome must not auto-submit the deferred link via key-repeat events once Ask takes focus,
+/// while a fresh non-repeat Return submits it.
+static void CheckAskHoldReturnWelcome(MMArgs *a) {
+    __block NSInteger models = 0;
+    MMWindowController *c = nil; FAskRaceHost *login = nil;
+    MMWindowPanel *panel = OpenAskWelcome(&c, &login, &models);
+    BOOL welcomeReady = SpinMainUntil(5, ^BOOL { return panel.view.showsWelcome && panel.view.model.generation == 1; });
+    MMWindowAskBar *bar = FindAskBar(panel.view);
+    NSInteger beforeA = models;
+    [c askFromLink:@"link A"];
+    BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome;
+    panel.view.welcomeView.arrival = 1;
+    // Key-repeat Return on Welcome does not start onboarding; a non-repeat Return does.
+    [panel.view keyDown:ReturnKey(panel, YES)];
+    BOOL repeatWelcomeIgnored = panel.view.showsWelcome && MMWindowTakesPresses(panel.view.welcomeView.controls.lastObject);
+    [panel.view keyDown:ReturnKey(panel, NO)];
+    BOOL ready = SpinMainUntil(5, ^BOOL {
+        return MMWindowTakesPresses(bar.field) && bar.focused && [bar.field.stringValue isEqualToString:@"link A"];
+    });
+    NSEvent *repeatRet = ReturnKey(panel, YES);
+    [bar.field.currentEditor keyDown:repeatRet];
+    [panel sendEvent:repeatRet];
+    dispatch_sync(MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED), ^{});
+    SpinMainUntil(0.1, ^BOOL { return NO; });
+    BOOL repeatAskIgnored = ready && panel.view.model.answer == nil
+                            && [bar.field.stringValue isEqualToString:@"link A"]
+                            && [bar.field.currentEditor.string isEqualToString:@"link A"];
+    [bar.field.currentEditor keyDown:ReturnKey(panel, NO)];
+    BOOL freshAnswered = SpinMainUntil(5, ^BOOL { return panel.view.model.answer != nil; })
+                         && [panel.view.model.answer.question isEqualToString:@"link A"]
+                         && bar.field.stringValue.length == 0;
+    CloseAskWelcome(c, panel);
+    C(a, @"window: key-repeat Return never starts Welcome or submits a deferred link while fresh Return submits it",
       @"1 1 1 1 1 1",
-      [NSString stringWithFormat:@"%d %d %d %d %d %d", welcomeReady, gotA, stillGuarded, filledA, replacedB, submittedB]);
+      [NSString stringWithFormat:@"%d %d %d %d %d %d", welcomeReady, gotA, repeatWelcomeIgnored, ready, repeatAskIgnored, freshAnswered]);
 }
 
 static NSString *RouteWords(NSString *url) {
@@ -437,6 +523,8 @@ static int SelfTest(MMArgs *a) {
     C(a, @"experts: MMExpertNamed finds one", @"LocoHost", MMExpertNamed(@"locohost").name);
     C(a, @"socket: the path is in the support folder", @"core.sock", MMCoreSocketPath().lastPathComponent);
     CheckAskLinkQueueRace(a);
+    CheckAskLinkLaterReplace(a);
+    CheckAskHoldReturnWelcome(a);
     return 0;
 }
 @end
