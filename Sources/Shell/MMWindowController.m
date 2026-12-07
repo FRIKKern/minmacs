@@ -1,4 +1,5 @@
 // The window's controller, MMWindowController.h.
+#import <os/lock.h>
 #import <stdatomic.h>
 #import "Shell/MMWindowController.h"
 #import "Shell/MMWindowControllerInsides.h"   // the feed, and cmux's insides
@@ -27,6 +28,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     _Atomic uint64_t _wanted;                            // the newest generation asked for
     _Atomic uint64_t _openGen;                           // odd while open; bumped on every open/close transition
     _Atomic uint64_t _linkAskSeq;                        // bumped on every accepted askFromLink: to drop superseded fills
+    os_unfair_lock _linkLock;                            // serializes _openGen transitions against askFromLink: seq bumps
     atomic_bool _loginOn;
     // One run at a time. Main sets it at the press, before anything is queued, so a second press that lands right
     // behind the first finds it set. The window queue clears it when the run's end has arrived, or when no run began.
@@ -61,11 +63,11 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 - (BOOL)open { return (atomic_load(&_openGen) & 1) != 0; }
 
 - (void)setOpen:(BOOL)open {
+    os_unfair_lock_lock(&_linkLock);
     uint64_t cur = atomic_load(&_openGen);
-    for (;;) {
-        if (((cur & 1) != 0) == open) return;
-        if (atomic_compare_exchange_weak(&_openGen, &cur, cur + 1)) break;
-    }
+    if (((cur & 1) != 0) == open) { os_unfair_lock_unlock(&_linkLock); return; }
+    atomic_store(&_openGen, cur + 1);
+    os_unfair_lock_unlock(&_linkLock);
     if (!open) {
         [MMGraph.shared stopObserving:_token];
         if (_pulls) [NSNotificationCenter.defaultCenter removeObserver:_pulls];
@@ -441,9 +443,12 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 
 - (void)askFromLink:(NSString *)question {
     NSString *q = MMAskQuestion(question);
+    if (!q) return;
+    os_unfair_lock_lock(&_linkLock);
     uint64_t gen = atomic_load(&_openGen);
-    if (!q || (gen & 1) == 0) return;
-    uint64_t seq = atomic_fetch_add(&_linkAskSeq, 1) + 1;
+    uint64_t seq = (gen & 1) ? atomic_fetch_add(&_linkAskSeq, 1) + 1 : 0;
+    os_unfair_lock_unlock(&_linkLock);
+    if (!seq) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (atomic_load(&self->_openGen) != gen || atomic_load(&self->_linkAskSeq) != seq) return;
         if (self->_model && self->_model.generation > 0) {

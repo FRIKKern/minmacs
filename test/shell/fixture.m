@@ -447,6 +447,67 @@ static void CheckAskHoldReturnWelcome(MMArgs *a) {
       [NSString stringWithFormat:@"%d %d %d %d %d %d", welcomeReady, gotA, repeatWelcomeIgnored, ready, repeatAskIgnored, freshAnswered]);
 }
 
+/// P2 TOCTOU: concurrent background askFromLink: calls racing with close/reopen must never drop or overwrite the
+/// reopened window's fresh link fill.
+static void CheckAskLinkCloseReopenRace(MMArgs *a) {
+    MMSetPref(MMWindowWelcomedKey, @YES);
+    MMWindowController *c = [MMWindowController new];
+    FAskRaceHost *login = [FAskRaceHost new];
+    login.controller = c;
+    c.shell = login;
+    __block NSString *seenFill = nil;
+    __block BOOL sawStale = NO;
+    c.onModel = ^(MMWindowModel *m) {
+        if (!m.askFill) return;
+        if ([m.askFill isEqualToString:@"stale"]) sawStale = YES;
+        seenFill = m.askFill;
+    };
+    dispatch_queue_t wq = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
+    dispatch_queue_t bg = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    uint64_t snapGen = MMGraph.shared.current.generation + 1;
+    MMFacts *facts = [MMFacts generation:snapGen sample:nil power:nil agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+    MMSnapshot *snap = [MMSnapshot snapshotFrom:facts experts:@[] reviews:nil holds:nil];
+    [c setOpen:YES];
+    NSInteger cycles = 60, freshOK = 0, staleSeen = 0;
+    for (NSInteger i = 0; i < cycles; i++) {
+        seenFill = nil;
+        sawStale = NO;
+        dispatch_group_t g = dispatch_group_create();
+        for (int t = 0; t < 4; t++) {
+            dispatch_group_async(g, bg, ^{
+                for (int k = 0; k < 8; k++) [c askFromLink:@"stale"];
+            });
+        }
+        [c setOpen:NO];
+        [c setOpen:YES];
+        dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
+        if (i & 1) {
+            [c take:snap];
+            dispatch_sync(wq, ^{});
+            [c askFromLink:@"fresh"];
+        } else {
+            [c askFromLink:@"fresh"];
+            [c take:snap];
+        }
+        BOOL got = SpinMainUntil(5, ^BOOL { return [seenFill isEqualToString:@"fresh"]; });
+        dispatch_sync(wq, ^{});
+        __block BOOL drained = NO;
+        dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+        SpinMainUntil(2, ^BOOL { return drained; });
+        if (got && [seenFill isEqualToString:@"fresh"] && !sawStale) freshOK++;
+        if (sawStale) staleSeen++;
+    }
+    [c setOpen:NO];
+    dispatch_sync(wq, ^{});
+    __block BOOL done = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+    SpinMainUntil(2, ^BOOL { return done; });
+    MMSetPref(MMWindowWelcomedKey, nil);
+    C(a, @"window: concurrent background askFromLink racing close/reopen delivers every reopened fresh fill without stale fills",
+      [NSString stringWithFormat:@"%ld 0", (long)cycles],
+      [NSString stringWithFormat:@"%ld %ld", (long)freshOK, (long)staleSeen]);
+}
+
 static NSString *RouteWords(NSString *url) {
     MMRoute *r = MMRouteURL([NSURL URLWithString:url], nil);
     NSArray *kinds = @[@"none", @"quit", @"login-on", @"login-off", @"settings", @"expert", @"ask"];
@@ -525,6 +586,7 @@ static int SelfTest(MMArgs *a) {
     CheckAskLinkQueueRace(a);
     CheckAskLinkLaterReplace(a);
     CheckAskHoldReturnWelcome(a);
+    CheckAskLinkCloseReopenRace(a);
     return 0;
 }
 @end
