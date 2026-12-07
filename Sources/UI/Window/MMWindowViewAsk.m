@@ -50,17 +50,13 @@
     for (NSInteger i = 0; i < (NSInteger)entries.count; i++) if ([entries[(NSUInteger)i].key isEqualToString:key]) { log.first = i; break; }
 }
 
-- (void)applyAskFill:(NSString *)q {
-    if (!q.length || self.showsWelcome) return;
-    if (self.showsSettings) self.showsSettings = NO;
-    if ([_middle.askBar fill:q] && (_flips > 0 || _quiet)) _focusAsk = YES;
-}
+- (BOOL)holdsAskFill { return self.showsWelcome || _quiet || _flips > 0; }
 
 - (void)applyPendingAskFill {
-    if (!_pendingAskFill.length || self.showsWelcome) return;
+    if (!_pendingAskFill.length || self.holdsAskFill || self.showsSettings) return;
     NSString *q = _pendingAskFill;
     _pendingAskFill = nil;
-    [self applyAskFill:q];
+    [_middle.askBar fill:q];
 }
 
 - (void)takeAskFill {
@@ -68,12 +64,13 @@
     if (q.length) {
         // Consume once so a later pass over the same model or a recreated panel never replays it.
         self.model.askFill = nil;
-        if (self.showsWelcome) { _pendingAskFill = [q copy]; return; }
+        if (!self.showsWelcome && self.showsSettings) self.showsSettings = NO;
+        if (self.holdsAskFill) { _pendingAskFill = [q copy]; return; }
         _pendingAskFill = nil;
-        [self applyAskFill:q];
+        if (!self.showsSettings) [_middle.askBar fill:q];
         return;
     }
-    if (!self.showsWelcome) [self applyPendingAskFill];
+    if (!self.holdsAskFill) [self applyPendingAskFill];
 }
 
 - (void)finishAskFocus {

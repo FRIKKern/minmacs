@@ -512,7 +512,7 @@ typedef NS_ENUM(NSInteger, MMWindowButtonKind) { MMWindowButtonClear = 0, MMWind
 - (void)takeAnswer;
 /// A link's question in the model, askFill: it goes into the field and waits there for the person's Return.
 - (void)takeAskFill;
-/// Applies a link's question deferred while the welcome showed, once the welcome is gone.
+/// Applies a link's question deferred while Welcome, the Start guard, or a Settings fade held Ask.
 - (void)applyPendingAskFill;
 /// Focuses Ask once a Settings fade or Start guard ends when a link filled the field during the hold.
 - (void)finishAskFocus;

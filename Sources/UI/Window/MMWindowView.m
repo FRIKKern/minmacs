@@ -213,7 +213,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self.window makeFirstResponder:self];
     self.needsDisplay = YES;
     MMWindowWelcomeView *goes = _welcome;
-    if (!self.window.isVisible || !self.layer || MMWindowReduceMotion()) { goes.hidden = YES; [self applyPendingAskFill]; [self arriveSoon]; return; }
+    if (!self.window.isVisible || !self.layer || MMWindowReduceMotion()) { goes.hidden = YES; [self arriveSoon]; return; }
     _main.alphaValue = 0; _gear.alphaValue = 0;
     _main.frame = NSOffsetRect(_main.frame, 0, 10);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
@@ -223,7 +223,6 @@ BOOL MMWindowTakesPresses(NSView *view) {
         goes.hidden = YES;
         self.needsDisplay = YES;
         if (run != self->_startRun) return;   // the window closed meanwhile, and -rest put everything in its place
-        [self applyPendingAskFill];
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
             c.duration = 0.6;
             self->_main.animator.alphaValue = 1; self->_gear.animator.alphaValue = 1;
@@ -385,7 +384,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     if (([fr isKindOfClass:NSView.class] && [(NSView *)fr isDescendantOf:goes]) || (on && _middle.askBar.focused)) [self.window makeFirstResponder:self];
     BOOL fade = self.window.isVisible && self.layer && !MMWindowReduceMotion();
     comes.hidden = NO;
-    if (!fade) { comes.alphaValue = 1; goes.alphaValue = 1; goes.hidden = YES; return; }
+    if (!fade) { comes.alphaValue = 1; goes.alphaValue = 1; goes.hidden = YES; if (!on) [self applyPendingAskFill]; return; }
     // As 197-b: what goes is gone at once, and what comes rises 6 points into its place over 0.3 s, fast at first.
     NSRect home = comes.frame;
     home.origin.y = self.bandTop;
@@ -396,7 +395,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     // the display is off, and a window driven with the display asleep or the lid closed must not stay deaf to presses.
     _flips++;
     __block BOOL held = YES;
-    void (^release)(void) = ^{ if (!held) return; held = NO; if (!--self->_flips) [self finishAskFocus]; };
+    void (^release)(void) = ^{ if (!held) return; held = NO; if (!--self->_flips) { [self applyPendingAskFill]; [self finishAskFocus]; } };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFlip + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), release);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
         c.duration = kFlip;
