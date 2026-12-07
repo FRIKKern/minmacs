@@ -20,8 +20,7 @@ static NSString *Env(const char *key) {
     const char *v = getenv(key);
     return v && *v ? @(v) : nil;
 }
-/// A LOCOHOST_*_MINUTES switch, honoured only in a test run, with MINMACS_HOME set, issue #132.
-/// Anywhere else the environment never decides when a server is stopped.
+/// LOCOHOST_* test switches count only with MINMACS_HOME set.
 static NSString *TestEnv(const char *key) {
     return Env("MINMACS_HOME") ? Env(key) : nil;
 }
@@ -436,15 +435,23 @@ static NSString *LocalAddr(const MMSocket *s) {
     }
 }
 
-/// LOCOHOST_TEST_PORTS, comma separated, honoured only in a test run, with MINMACS_HOME set: a check that reads the
+/// LOCOHOST_TEST_PORTS, comma separated, in a test build with MINMACS_HOME set: a check that reads the
 /// whole menu sees only the servers on its fixture's ports. A runner Mac also serves ports of its own, which would
 /// otherwise fill the check's sections. nil when it is not set.
 static NSSet<NSNumber *> *TestPorts(void) {
+#ifdef MM_TESTS
     NSString *v = TestEnv("LOCOHOST_TEST_PORTS");
     if (!v.length) return nil;
-    NSMutableSet *ports = [NSMutableSet new];
-    for (NSString *p in [v componentsSeparatedByString:@","]) if (p.integerValue > 0) [ports addObject:@(p.integerValue)];
+    NSMutableSet<NSNumber *> *ports = [NSMutableSet new];
+    for (NSString *part in [v componentsSeparatedByString:@","]) {
+        NSScanner *scanner = [NSScanner scannerWithString:part];
+        NSInteger port;
+        if ([scanner scanInteger:&port] && scanner.isAtEnd && port > 0 && port <= UINT16_MAX) [ports addObject:@(port)];
+    }
     return ports;
+#else
+    return nil;
+#endif
 }
 
 - (NSArray<MMLHHost *> *)hostsFrom:(MMFacts *)facts ignored:(NSArray<NSDictionary *> **)ignoredOut read:(MMLHRead)read {
@@ -454,12 +461,6 @@ static NSSet<NSNumber *> *TestPorts(void) {
         if (_cachedSample == s && _cachedHosts) { if (ignoredOut) *ignoredOut = _cachedIgnored; return _cachedHosts; }
         NSArray *ignored = nil;
         NSArray *hosts = [self build:facts ignored:&ignored read:read];
-        NSSet *only = TestPorts();
-        if (only) {
-            NSMutableArray *kept = [NSMutableArray new];
-            for (MMLHHost *h in hosts) if ([only intersectsSet:[NSSet setWithArray:h.ports ?: @[]]]) [kept addObject:h];
-            hosts = kept;
-        }
         _cachedSample = s; _cachedHosts = hosts; _cachedIgnored = ignored;
         if (ignoredOut) *ignoredOut = ignored;
         return hosts;
@@ -480,11 +481,14 @@ static NSSet<NSNumber *> *TestPorts(void) {
     NSUInteger sc = 0;
     const MMSocket *sv = [s sockets:&sc];
     // Listeners by pid. A forked worker that shares its parent's port rolls up into the parent.
+    NSSet<NSNumber *> *only = TestPorts();
     NSMutableDictionary<NSNumber *, NSMutableDictionary<NSNumber *, NSString *> *> *listen = [NSMutableDictionary new];
     for (NSUInteger i = 0; i < sc; i++) if (sv[i].state == MMSocketListen) {
+        NSNumber *port = @(sv[i].localPort);
+        if (only && ![only containsObject:port]) continue;
         NSMutableDictionary *m = listen[@(sv[i].pid)] ?: (listen[@(sv[i].pid)] = [NSMutableDictionary new]);
-        NSString *prev = m[@(sv[i].localPort)], *a = LocalAddr(&sv[i]);
-        m[@(sv[i].localPort)] = (!prev || [a isEqualToString:@"*"]) ? a : prev;
+        NSString *prev = m[port], *a = LocalAddr(&sv[i]);
+        m[port] = (!prev || [a isEqualToString:@"*"]) ? a : prev;
     }
     for (NSNumber *pid in listen.allKeys) {
         NSSet *mine = [NSSet setWithArray:listen[pid].allKeys];
