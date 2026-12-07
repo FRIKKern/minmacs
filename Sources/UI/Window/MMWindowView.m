@@ -417,7 +417,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     } completionHandler:finish];
 }
 
-#pragma mark Presses and keys
+#pragma mark Presses
 
 - (void)pressFix:(id)sender {
     if (_dock.phase == MMWindowDockRunning) [self.host windowStopRun];
@@ -426,36 +426,6 @@ BOOL MMWindowTakesPresses(NSView *view) {
 
 - (void)pressGear:(id)sender { self.showsSettings = !self.showsSettings; }
 - (void)pressPower:(id)sender { [self.host windowQuit]; }
-
-- (BOOL)performKeyEquivalent:(NSEvent *)e {
-    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    // Only the key window's keys are the window's own. AppKit also offers a key no window took to every other window.
-    if (self.window.isKeyWindow && (flags & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand) {
-        NSString *key = e.charactersIgnoringModifiers.lowercaseString;
-        // The welcome has no Settings behind it: its two choices are on it.
-        if ([key isEqualToString:@","]) { if (!self.showsWelcome && !_quiet) self.showsSettings = !self.showsSettings; return YES; }
-        if ([key isEqualToString:@"q"]) { [self.host windowQuit]; return YES; }
-        if ([self editKey:e]) return YES;
-    }
-    return [super performKeyEquivalent:e];
-}
-
-- (void)keyDown:(NSEvent *)e {
-    // Return presses Start, wherever the keyboard is in the welcome.
-    if (self.showsWelcome && !_started && (e.keyCode == 36 || e.keyCode == 76)) { [_welcome pressStart]; return; }
-    // Until the menu has arrived no key reaches it, Tab among them. Escape still closes the window.
-    if (_quiet && e.keyCode != 53) return;
-    // The Menu key and Shift-F10 open the active row's menu, as a right-click does.
-    if (_model && !self.showsWelcome && !self.showsSettings && [self menuKey:e]) return;
-    if (e.keyCode == 53 && self.window.isKeyWindow) [self cancelOperation:nil];
-    else if (!(_model && !self.showsWelcome && !self.showsSettings && [self arrow:e.keyCode]) && ![self typeIntoAsk:e]) [super keyDown:e];
-}
-
-/// Escape leaves Settings first, then lets go of the active row, then puts an answer away, and else closes the window.
-- (void)cancelOperation:(id)sender {
-    if (!self.window.isKeyWindow) return;
-    [self escape];
-}
 
 - (void)escape {
     if (self.showsSettings) self.showsSettings = NO;
