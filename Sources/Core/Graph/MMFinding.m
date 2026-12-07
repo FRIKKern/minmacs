@@ -231,6 +231,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     NSArray *_agents, *_sessions, *_worktrees, *_clutter;
     NSDictionary<NSString *, MMGitFacts *> *_git;
     NSArray *_remote;
+    MMChromeCloneInventory *_chromeCloneInventory;
 }
 
 + (instancetype)generation:(uint64_t)generation sample:(MMSample *)sample power:(MMPower *)power
@@ -256,6 +257,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
 - (NSArray<MMSession *> *)sessions { return _sessions; }
 - (NSArray<MMWorktree *> *)worktrees { return _worktrees; }
 - (NSArray<MMClutterItem *> *)clutter { return _clutter; }
+- (MMChromeCloneInventory *)chromeCloneInventory { return _chromeCloneInventory; }
 - (MMGitFacts *)gitFor:(MMWorktree *)w { return w.path ? _git[w.path] : nil; }
 - (NSArray<MMRemoteHost *> *)remoteHosts { return _remote ?: @[]; }
 
@@ -263,6 +265,16 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
                            worktrees:_worktrees clutter:_clutter git:_git];
     f->_remote = [hosts copy] ?: @[];
+    f->_chromeCloneInventory = _chromeCloneInventory;
+    return f;
+}
+
+- (MMFacts *)withChromeCloneInventory:(MMChromeCloneInventory *)inventory {
+    if (inventory == _chromeCloneInventory) return self;
+    MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
+                           worktrees:_worktrees clutter:_clutter git:_git];
+    f->_remote = _remote;
+    f->_chromeCloneInventory = inventory;
     return f;
 }
 
@@ -284,6 +296,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
                            worktrees:trees clutter:_clutter git:git];
     f->_remote = _remote;
+    f->_chromeCloneInventory = _chromeCloneInventory;
     return f;
 }
 

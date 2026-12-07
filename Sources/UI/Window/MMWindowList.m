@@ -9,6 +9,9 @@
 // the header once the group is scrolled. A side with room to spare keeps its rows one line high, and with more than
 // 84 points still left it closes, right under its rows, with what it holds in all.
 static const CGFloat kHead = 24, kRow = 24, kGap = 2, kFade = 22, kTopFade = 16, kTall = 36, kSumLeast = 84, kSumRow = 22;
+static const CGFloat kNote = 28;
+
+static CGFloat HeaderHeight(MMWindowGroup *g) { return kHead + (g.note.length ? kNote : 0); }
 
 static BOOL HasHour(MMWindowGroup *g) {
     for (MMWindowRow *r in g.rows) if (MMWindowHourSpan(r.hour, NULL, NULL, NULL)) return YES;
@@ -143,7 +146,8 @@ static BOOL HasHour(MMWindowGroup *g) {
     _rowHeight = kRow; _sumTop = -1;
     NSInteger n = (NSInteger)_groups.count;
     if (!n) return;
-    CGFloat H = self.bounds.size.height, room = H - kGap * (n - 1) - kHead * n, gap = kGap, total = 0;
+    CGFloat H = self.bounds.size.height, room = H - kGap * (n - 1), gap = kGap, total = 0;
+    for (MMWindowGroup *g in _groups) room -= HeaderHeight(g);
     NSMutableArray<NSNumber *> *give = [NSMutableArray new], *pick = [NSMutableArray new], *least = [NSMutableArray new];
     NSMutableArray *plans = [NSMutableArray new], *projects = [NSMutableArray new], *heights = [NSMutableArray new];
     for (NSInteger i = 0; i < n; i++) {
@@ -158,7 +162,7 @@ static BOOL HasHour(MMWindowGroup *g) {
         [self arrange:i plan:groupPlans.lastObject projects:byProject heights:rowH];
         // A group with no rows keeps one line under its header, for the words that say so. Any other ends on a row.
         if (!byProject) for (NSUInteger k = 1; k < _tops[i].count; k++) [steps addObject:_tops[i][k]];
-        if (!steps.count) [steps addObject:@(kRow)];
+        if (!steps.count) [steps addObject:@(g.note.length && !g.emptyNote.length ? 0 : kRow)];
         [_steps addObject:steps]; [plans addObject:groupPlans ?: NSNull.null]; [projects addObject:byProject ?: NSNull.null]; [heights addObject:rowH];
         [pick addObject:@(steps.count - 1)];
         // The least a group with projects takes: every project with its first row, where the plans have that one.
@@ -238,12 +242,12 @@ static BOOL HasHour(MMWindowGroup *g) {
     CGFloat y = 0;
     for (NSInteger i = 0; i < n; i++) {
         MMWindowGroup *g = _groups[i];
-        CGFloat h = kHead + give[i].doubleValue;
+        CGFloat header = HeaderHeight(g), h = header + give[i].doubleValue;
         [_frames addObject:[NSValue valueWithRect:NSMakeRect(0, y, self.bounds.size.width, h)]];
         y += h + gap;
         // A scrolled group keeps the row it showed first, whatever grew or went above it. While the fingers still move
         // it, a new model leaves it where they have it. Else it rests on a whole row, as far as its rows still reach.
-        CGFloat most = [self maxOffset:i box:h - kHead], was = MIN(MAX(_offsets[g.key].doubleValue, 0), most);
+        CGFloat most = [self maxOffset:i box:h - header], was = MIN(MAX(_offsets[g.key].doubleValue, 0), most);
         if (![_scrolling isEqualToString:g.key]) {
             NSString *anchor = _anchors[g.key];
             NSInteger at = anchor ? [self drawnIndexOf:anchor in:i] : -1;
@@ -305,7 +309,11 @@ static BOOL HasHour(MMWindowGroup *g) {
     if (changed) [self place];
 }
 
-- (NSRect)boxOf:(NSInteger)i { NSRect f = _frames[i].rectValue; return NSMakeRect(f.origin.x, f.origin.y + kHead, f.size.width, f.size.height - kHead); }
+- (NSRect)boxOf:(NSInteger)i {
+    NSRect f = _frames[i].rectValue;
+    CGFloat header = HeaderHeight(_groups[i]);
+    return NSMakeRect(f.origin.x, f.origin.y + header, f.size.width, f.size.height - header);
+}
 
 - (NSInteger)groupAt:(NSPoint)p {
     for (NSInteger i = 0; i < (NSInteger)_frames.count; i++) if (NSPointInRect(p, _frames[i].rectValue)) return i;
@@ -420,6 +428,7 @@ static void Fade(CGContextRef cg, CGFloat from, CGFloat to) {
     // header says what they are sorted by.
     NSString *more = [self headerWord:i];
     if (more) MMWindowDraw(MMWindowText(more, 11, NSFontWeightRegular, below > 0 || above > 0 ? t2 : t3), f.size.width - 14, f.origin.y + kHead / 2, 1);
+    if (g.note.length) MMWindowDrawBlock(g.note, 11, 10, NSFontWeightRegular, t2, 14, f.origin.y + kHead, f.size.width - 28, -1, 0, kNote);
     if (box.size.height <= 0) return;
     if (!g.rows.count) {
         if (g.emptyNote.length) MMWindowDrawBlock(g.emptyNote, 12, 10, NSFontWeightRegular, t3, 14, box.origin.y + kRow / 2, f.size.width - 28, -1, 0, 26);

@@ -401,6 +401,8 @@ NSString *_Nullable MMWindowEmptyNote(NSString *groupKey, MMWindowLooked looked)
 @property (copy) NSArray<MMWindowRow *> *rows;
 /// The one quiet line under the header when the group has no rows, from MMWindowEmptyNote: "No worktrees found".
 @property (copy, nullable) NSString *emptyNote;
+/// A line about the inventory, shown under the header with or without rows.
+@property (copy, nullable) NSString *note;
 /// How many of its rows have no measured size yet.
 @property (readonly) NSInteger unmeasured;
 /// The Worktrees group: its rows come by project, MMWindowByProject, and its header says "by activity". With two

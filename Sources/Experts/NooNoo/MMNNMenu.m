@@ -111,13 +111,14 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
     m.headerLine = [line componentsJoinedByString:@" · "];
 
     NSMutableArray *summary = [NSMutableArray new];
+    if (v.chromeCloneLine.length) [summary addObject:v.chromeCloneLine];
     if (v.growthLine.length) [summary addObject:v.growthLine];
     if (v.watchingLeft > 0)
         [summary addObject:[NSString stringWithFormat:@"Watching %@. First acts in %@.", MMPlural((NSInteger)v.rows.count, @"item"),
                             MMShortDuration(v.watchingLeft)]];
     else if (finished.count)
         [summary addObject:@"Build output of merged worktrees goes first."];
-    else if (!v.rows.count) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
+    else if (!v.rows.count && !v.chromeCloneLine.length) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
     m.summary = [summary componentsJoinedByString:@" "];
 
     NSMutableArray *actions = [NSMutableArray new];

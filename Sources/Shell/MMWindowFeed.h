@@ -35,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// folder to look in, which is MMRepoIndex's roots being empty, and not yet until its first walk ended. Caches:
 /// nowhere where the catalog scans nothing, in a test home with no clutter root, and not yet before its first scan.
 @property MMWindowLooked worktreesLooked, cachesLooked;
+/// A fresh comparison when a CLI request is building the window. The app uses the snapshot's comparison.
+@property (strong, nullable) MMChromeCloneInventory *chromeCloneInventory;
+@property BOOL readChromeCloneInventory;
 /// The welcome, from MMWindowWelcomeNow, while the person has not pressed Start. The controller sets it. nil in the CLI.
 @property (strong, nullable) MMWindowWelcome *welcome;
 /// The log for the middle, Shell/MMWindowLog.h. The controller reads it while open. nil in the CLI.

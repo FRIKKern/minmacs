@@ -7,7 +7,7 @@
 #import <Foundation/Foundation.h>
 #import "CLI/MMArgs.h"
 
-@class MMSnapshot, MMVerbSpec;
+@class MMChromeCloneInventory, MMClutterItem, MMSnapshot, MMVerbSpec;
 @protocol MMExpert, MMFactSource;
 
 // The version shown by `minmacs version` and in the menu. build.sh passes it from Info.plist.
@@ -74,6 +74,8 @@ NSDictionary *MMCLIReply(NSDictionary *request);
 /// the graph's fact source when one is set, else from a one-time sample of Senses and Know.
 extern NSExceptionName const MMCLIBusyException;
 MMSnapshot *MMCLISnapshot(BOOL inApp);
+/// The directory-only clone count compared with the same snapshot the verb is printing.
+MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items);
 /// The same, after a second sample. Cold, it hands the first sample to every expert's findings, waits a second and
 /// builds from a second one, so CPU and new connections count. In the app, the graph's latest.
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp);

@@ -75,7 +75,7 @@ NSArray<MMWindowGroup *> *MMWindowTreeGroups(NSArray<MMWindowGroup *> *groups, C
             [rows addObjectsFromArray:tree];
         }
         MMWindowGroup *x = [MMWindowGroup new];
-        x.key = g.key; x.title = g.title; x.side = g.side; x.rows = rows; x.emptyNote = g.emptyNote; x.byProject = g.byProject;
+        x.key = g.key; x.title = g.title; x.side = g.side; x.rows = rows; x.emptyNote = g.emptyNote; x.note = g.note; x.byProject = g.byProject;
         [out addObject:x];
     }
     return out;

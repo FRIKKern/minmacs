@@ -179,6 +179,11 @@ int main(int argc, const char *argv[]) {
             printf("%lu\n", (unsigned long)[c scan].count);
             return 0;
         }
+        if ([cmd isEqualToString:@"scan-due"]) {
+            BOOL changed = [c scanDue];
+            PrintJSON(@{@"changed": @(changed), @"chromeClones": c.chromeCloneInventory.json ?: NSNull.null});
+            return 0;
+        }
         if ([cmd isEqualToString:@"walls"] && args.count > 1) {
             NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:args[1]];
             NSString *rel;

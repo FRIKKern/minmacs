@@ -8,6 +8,7 @@
 #import <AppKit/AppKit.h>
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
+#import "CLI/MMCLI.h"
 #import "UI/MMFormat.h"
 
 static NSString *const kExpert = @"noonoo";
@@ -593,7 +594,7 @@ static void RunOffMain(dispatch_block_t block) {
     };
     h.scanNow = ^{
         MMClutterCatalog *c = me.catalog;
-        dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c forgetScanTimes]; [c scanDue]; });
+        dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
     };
     return h;
 }
@@ -761,6 +762,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 - (MMNNView *)makeView:(MMSnapshot *)s {
     MMNNView *v = [MMNNView new];
+    v.chromeCloneLine = s.facts.chromeCloneInventory.line;
     NSMutableArray *rows = [NSMutableArray new];
     NSString *growth = nil;
     double best = 0, minBytes;
@@ -811,7 +813,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 - (NSString *)badgeFor:(MMSnapshot *)s { return nil; }
 - (NSString *)accessibilityStateFor:(MMSnapshot *)s { return MMNNAccessibility([self viewFor:s]); }
-- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0; }
+- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0 && !s.facts.chromeCloneInventory.stale; }
 
 #pragma mark Verbs
 
@@ -865,14 +867,13 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             else [a print:@"would scan every clutter row now"];
             return MMExitOK;
         }
-        [c forgetScanTimes];
         if (a.inApp && MMGraph.shared.latest) {
-            dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scanDue]; });
+            dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
             if (a.json) [a printJSON:@{@"started": @YES}];
             else [a print:@"Scan of every row started"];
             return MMExitOK;
         }
-        [c scanDue];
+        [c scan];
         if (a.json) [a printJSON:@{@"items": @(c.items.count)}];
         else [a print:@"Scanned every row and found %@", MMPlural((NSInteger)c.items.count, @"item")];
         return MMExitOK;
@@ -934,13 +935,17 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     if (![sub isEqualToString:@"list"]) return [a usageError];
-    MMNNView *v = [self viewFor:s];
+    MMNNView *v = [self makeView:s];
+    MMChromeCloneInventory *inventory = MMCLIChromeCloneInventory(s.facts.clutter);
     if (a.json) {
         NSMutableArray *items = [NSMutableArray new];
         for (MMFinding *f in fs) [items addObject:ItemJSON(f)];
-        [a printJSON:@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"", @"trashBytes": @(v.trashBytes)}];
+        NSMutableDictionary *out = [@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"", @"trashBytes": @(v.trashBytes)} mutableCopy];
+        if (inventory) out[@"chromeClones"] = inventory.json;
+        [a printJSON:out];
         return MMExitOK;
     }
+    v.chromeCloneLine = inventory.line;
     MMMenuSpec *m = MMNNMenuFor(v, nil);
     [a print:@"Disk: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
     if (m.summary.length) [a print:@"%@", m.summary];

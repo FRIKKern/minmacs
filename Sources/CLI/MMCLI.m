@@ -309,6 +309,16 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
     return ColdSnapshot(ColdSource());
 }
 
+MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items) {
+    MMClutterCatalog *catalog = MMClutterCatalog.shared;
+    if (!NSThread.isMainThread) return [catalog readChromeCloneInventoryAgainst:items];
+    __block MMChromeCloneInventory *inventory;
+    dispatch_sync(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
+        inventory = [catalog readChromeCloneInventoryAgainst:items];
+    });
+    return inventory;
+}
+
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
     if (inApp) {
         MMSnapshot *s = AppSnapshot();
