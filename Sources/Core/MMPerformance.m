@@ -66,6 +66,7 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 @end
 
 @implementation MMPerformanceRow
+- (BOOL)sizePermissionDenied { return self.unmeasured && [self.finding.facts[@"permissionDenied"] boolValue]; }
 - (NSDictionary *)json {
     return @{@"key": self.key ?: @"", @"findingID": self.findingID ?: @"", @"expert": self.expert ?: @"", @"group": self.group ?: @"",
              // A number not measured yet is null, never 0.
@@ -83,6 +84,10 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 
 @implementation MMPerformanceGroup
 - (NSInteger)unmeasured { NSInteger n = 0; for (MMPerformanceRow *r in self.rows) if (r.unmeasured) n++; return n; }
+- (BOOL)hasSizePermissionDenied {
+    for (MMPerformanceRow *r in self.rows) if (r.sizePermissionDenied) return YES;
+    return NO;
+}
 - (NSDictionary *)json {
     NSMutableArray *rows = [NSMutableArray arrayWithCapacity:self.rows.count];
     for (MMPerformanceRow *r in self.rows) [rows addObject:r.json];

@@ -7,7 +7,7 @@ typedef struct {
     uint64_t allocated;          // what du reports
     uint64_t freedIfDeleted;     // private bytes, with a clone id counted once when all its holders are in the set
     NSInteger files, errors;
-    BOOL permissionDenied;      // the walk encountered EPERM or EACCES
+    BOOL permissionDenied;      // access to the walk's root failed with EPERM or EACCES
 } MMSize;
 
 /// P16. Three tiers. Starts from NN internal/sizer, with getattrlistbulk as the periodic tier.

@@ -49,7 +49,7 @@ static int OpenRoot(const char *path) {
     return open(path, flags);
 }
 
-static void WalkError(MMSize *size, int error) {
+static void RootError(MMSize *size, int error) {
     size->errors++;
     if (error == EPERM || error == EACCES) size->permissionDenied = YES;
 }
@@ -81,7 +81,7 @@ static BOOL Unpack(const char *entry, MMFileFacts *f, fsobj_type_t *type, const 
 
 /// Walks the folder dirfd with getattrlistbulk, calls visit for every regular file, and stays on device dev.
 /// Symlinks are never followed. A folder it cannot open counts one error.
-static void WalkDir(int dirfd, dev_t dev, MMSize *size, BOOL (^stop)(void), MMFileVisit visit) {
+static void WalkDir(int dirfd, dev_t dev, BOOL atRoot, MMSize *size, BOOL (^stop)(void), MMFileVisit visit) {
     struct attrlist al = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
         .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID,
@@ -94,7 +94,12 @@ static void WalkDir(int dirfd, dev_t dev, MMSize *size, BOOL (^stop)(void), MMFi
     for (;;) {
         if (stop && stop()) break;
         int n = getattrlistbulk(dirfd, &al, buf, kBuf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED);
-        if (n < 0) { if (errno == EINTR) continue; WalkError(size, errno); break; }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (atRoot) RootError(size, errno);
+            else size->errors++;
+            break;
+        }
         if (n == 0) break;
         const char *entry = buf;
         for (int i = 0; i < n; i++) {
@@ -106,8 +111,8 @@ static void WalkDir(int dirfd, dev_t dev, MMSize *size, BOOL (^stop)(void), MMFi
             if (type == VREG) visit(&f, dirfd, name);
             else if (type == VDIR) {
                 int sub = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-                if (sub < 0) { WalkError(size, errno); continue; }
-                WalkDir(sub, dev, size, stop, visit);
+                if (sub < 0) { size->errors++; continue; }
+                WalkDir(sub, dev, NO, size, stop, visit);
                 close(sub);
             }
         }
@@ -120,11 +125,11 @@ static void WalkRoot(NSString *root, MMSize *size, BOOL (^stop)(void), MMFileVis
     const char *path = root.fileSystemRepresentation;
     struct stat st;
     if (!path) { size->errors++; return; }
-    if (lstat(path, &st) != 0) { WalkError(size, errno); return; }
+    if (lstat(path, &st) != 0) { RootError(size, errno); return; }
     if (S_ISDIR(st.st_mode)) {
         int fd = OpenRoot(path);
-        if (fd < 0) { WalkError(size, errno); return; }
-        WalkDir(fd, st.st_dev, size, stop, visit);
+        if (fd < 0) { RootError(size, errno); return; }
+        WalkDir(fd, st.st_dev, YES, size, stop, visit);
         close(fd);
         return;
     }
@@ -137,7 +142,7 @@ static void WalkRoot(NSString *root, MMSize *size, BOOL (^stop)(void), MMFileVis
         .forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONE_REFCNT,
     };
     char buf[4096];
-    if (getattrlist(path, &al, buf, sizeof buf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW) != 0) { WalkError(size, errno); return; }
+    if (getattrlist(path, &al, buf, sizeof buf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW) != 0) { RootError(size, errno); return; }
     MMFileFacts f = {0}; fsobj_type_t type; const char *name;
     Unpack(buf, &f, &type, &name);
     visit(&f, AT_FDCWD, path);   // an absolute path, so openat ignores the folder

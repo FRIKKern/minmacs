@@ -4,6 +4,7 @@
 // MMClutterRoot refuses a root outside MINMACS_HOME, and MMClutterToolPath runs only the fakes in $MINMACS_TOOLS.
 //   tool verb <clutter|clean> [words...]          one verb, as `minmacs <verb>` runs it
 //   tool scan                                     every row now, then the item count
+//   tool scan-due                                 only due rows, then 1 if the catalog changed or 0 if it did not
 //   tool walls <dir>                              every path under dir that the walls let through, one per line
 //   tool record <kind> <days> <from> <to>         a recorded trend: one point a day for days back, today left out
 //   tool points <kind>                            how many points the log holds for the row
@@ -195,6 +196,10 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"scan"]) {
             [c forgetScanTimes];
             printf("%lu\n", (unsigned long)[c scan].count);
+            return 0;
+        }
+        if ([cmd isEqualToString:@"scan-due"]) {
+            printf("%d\n", [c scanDue]);
             return 0;
         }
         if ([cmd isEqualToString:@"walls"] && args.count > 1) {

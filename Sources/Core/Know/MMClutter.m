@@ -1459,6 +1459,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
             total.freedIfDeleted += [s[@"freedIfDeleted"] unsignedLongLongValue];
             total.files += [s[@"files"] integerValue];
             total.errors += [s[@"errors"] integerValue];
+            // The Sizer flags denial at the root. Unreadable descendants leave the bytes already measured intact.
             if (trash && [s[@"permissionDenied"] boolValue]) total.permissionDenied = YES;
         }
         if (total.permissionDenied) {
@@ -1632,7 +1633,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSMutableArray *due = [NSMutableArray new];
     @synchronized (self) {
-        for (MMClutterKind *k in _kinds) if (now - _scanned[k.kindID].doubleValue >= k.every) [due addObject:k];
+        // A permission may change while the app is down, so retry cached denials on the shortest scan interval.
+        NSMutableSet<NSString *> *denied = [NSMutableSet new];
+        for (MMClutterItem *i in _items) if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
+        for (MMClutterKind *k in _kinds) {
+            NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : k.every;
+            if (now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
+        }
     }
     if (!due.count) return NO;
     NSArray *before = [self.items valueForKey:@"json"];

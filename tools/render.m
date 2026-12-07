@@ -737,7 +737,7 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
         for (NSArray *shot in shots) {
             MMWindowView *v = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
             v.drawsBacking = YES;
-            v.model = MMWindowFixture(shot[0]);
+            v.model = PolishFixture(shot[0]);
             if ([shot[2] length]) v.pointedRow = shot[2];
             v.showsSettings = [shot[1] isEqualToString:@"settings"];
             v.pointsAtFix = [shot[1] isEqualToString:@"fix"];

@@ -44,9 +44,12 @@ static void Unmeasured(void) {
     // The sums: a sum over rows not all measured says so, and a fix that removes one gives back that much or more.
     uint64_t sum = 0;
     for (MMWindowRow *r in trees.rows) sum += r.bytes;
-    T(@"unmeasured: the group's sum is of the measured rows and says so far", @"456 MB so far", MMWindowSumText(MMWindowSizeText(sum, YES), (NSInteger)trees.rows.count, trees.unmeasured));
+    T(@"unmeasured: the group's sum is of the measured rows and says so far", @"456 MB so far", MMWindowSumText(MMWindowSizeText(sum, YES), (NSInteger)trees.rows.count, trees.unmeasured, NO));
     T(@"unmeasured: with every row measured the sum stands alone, and with none it is the word",
-      @"456 MB | measuring", [NSString stringWithFormat:@"%@ | %@", MMWindowSumText(@"456 MB", 5, 0), MMWindowSumText(@"0 MB", 3, 3)]);
+      @"456 MB | measuring", [NSString stringWithFormat:@"%@ | %@", MMWindowSumText(@"456 MB", 5, 0, NO), MMWindowSumText(@"0 MB", 3, 3, NO)]);
+    T(@"unmeasured: a sum with a permission denial says which sizes are available",
+      @"456 MB measured (some sizes unavailable) | size unavailable",
+      [NSString stringWithFormat:@"%@ | %@", MMWindowSumText(@"456 MB", 2, 1, YES), MMWindowSumText(@"0 MB", 1, 1, YES)]);
     MMWindowFix *wrap = nil, *remove = nil, *trash = nil;
     for (MMWindowFix *f in m.fixes) {
         if ([f.key hasPrefix:@"wrapup:"]) wrap = f;

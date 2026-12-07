@@ -113,7 +113,6 @@ static NSString *StateOf(MMFinding *f, MMWindowKind kind) {
             if (Str(x[@"merged"])) return @"merged";
             return [Num(x[@"protected"]) boolValue] ? @"kept" : nil;
         case MMWindowCache:
-            if ([Num(x[@"permissionDenied"]) boolValue]) return @"permission denied";
             if ([state isEqualToString:@"kept"]) return @"kept";
             return [state isEqualToString:@"live"] ? @"in use" : nil;
         case MMWindowSystem: return nil;   // the rest of the memory has rows of its own, MMWindowRest.m
@@ -286,6 +285,7 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
     row.needsYou = r.needsYou;
     if (r.unit == MMPerformanceTabs) row.tabs = (NSInteger)r.number; else row.bytes = r.number;
     row.unmeasured = r.unmeasured;
+    row.sizePermissionDenied = r.sizePermissionDenied;
     if (!f) return row;
     NSDictionary *x = f.facts;
     switch (row.kind) {
@@ -294,7 +294,7 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
         case MMWindowApp: case MMWindowTabs: row.iconHint = Str(x[@"bundleID"]); break;
         default: break;
     }
-    row.state = StateOf(f, row.kind);
+    row.state = row.sizePermissionDenied ? @"permission denied" : StateOf(f, row.kind);
     // CPU is a fact of a process only. A worktree or a cache has none, and its cost holds 0 there, not a reading.
     BOOL runs = row.kind == MMWindowServer || row.kind == MMWindowAgent || row.kind == MMWindowApp || row.kind == MMWindowHelper;
     row.cpuPercent = runs && f.cost.cpuPercent >= 0 ? f.cost.cpuPercent : -1;
