@@ -11,7 +11,32 @@
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
 #import "Shell/MMShell.h"
+#import "Shell/MMWindowController.h"
+#import "Shell/MMWindowFeed.h"
 #import "UI/MMStatusItem.h"
+#import "UI/Window/MMWindowParts.h"
+
+@interface MMWindowController (RaceTest)
+- (void)take:(MMSnapshot *)s;
+@end
+
+@interface FAskRaceHost : NSObject <MMWindowHost, MMWindowLogin>
+@property (weak) MMWindowController *controller;
+@property NSInteger asks;
+@property (copy) NSString *lastAsk;
+@end
+@implementation FAskRaceHost
+- (BOOL)loginEnabled { return NO; }
+- (void)setLogin:(BOOL)on {}
+- (void)windowRunFixEverything {}
+- (void)windowStopRun {}
+- (void)windowSetRule:(NSString *)ruleID picked:(NSInteger)choice {}
+- (void)windowSetSwitch:(NSString *)switchID on:(BOOL)on {}
+- (void)windowWelcomeStart:(BOOL)openAtLogin { [self.controller windowWelcomeStart:openAtLogin]; }
+- (void)windowQuit {}
+- (void)windowUndo:(NSString *)rid {}
+- (void)windowAsk:(NSString *)question row:(NSString *)rowKey { self.asks++; self.lastAsk = [question copy]; }
+@end
 
 /// The shell's way to Settings, which its header keeps to itself.
 @protocol EarlySettings
@@ -264,6 +289,78 @@ static NSDictionary *Row(MMFinding *f) {
 
 static void C(MMArgs *a, NSString *name, id want, id got) { [a print:@"%@\t%@\t%@", name, want ?: @"nil", got ?: @"nil"]; }
 
+static MMWindowAskBar *FindAskBar(NSView *root) {
+    if ([root isKindOfClass:MMWindowAskBar.class]) return (MMWindowAskBar *)root;
+    for (NSView *v in root.subviews) {
+        MMWindowAskBar *found = FindAskBar(v);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL SpinMainUntil(NSTimeInterval seconds, BOOL (^done)(void)) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (!done() && until.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return done();
+}
+
+/// Studio Sol P2 race repro: Welcome visible -> Link A delivered -> Start pressed -> window queue busy -> Link B
+/// queued before Start guard expires -> guard ends so Link A fills Ask -> queue released -> Link B arrives and
+/// replaces unedited Link A (in both field and currentEditor, focused with caret at end) and Return submits Link B.
+static void CheckAskLinkQueueRace(MMArgs *a) {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    MMSetPref(MMWindowWelcomedKey, nil);
+    MMWindowController *c = [MMWindowController new];
+    FAskRaceHost *host = [FAskRaceHost new];
+    host.controller = c;
+    c.shell = host;
+    MMWindowPanel *panel = [[MMWindowPanel alloc] initWithHost:host];
+    __block NSInteger models = 0;
+    c.onModel = ^(MMWindowModel *m) { models++; [panel show:m]; };
+    [panel openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    [c setOpen:YES];
+    MMFacts *facts = [MMFacts generation:1 sample:nil power:nil agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+    MMSnapshot *snap = [MMSnapshot snapshotFrom:facts experts:@[] reviews:nil holds:nil];
+    [c take:snap];
+    BOOL welcomeReady = SpinMainUntil(5, ^BOOL { return panel.view.showsWelcome && panel.view.model.generation == 1; });
+    MMWindowAskBar *bar = FindAskBar(panel.view);
+    NSInteger beforeA = models;
+    [c askFromLink:@"link A"];
+    BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome && bar.field.stringValue.length == 0 && !bar.focused;
+    // Hold the window queue before Start so Link B waits behind it while the Start guard finishes and Link A fills Ask.
+    panel.view.welcomeView.arrival = 1;
+    [panel.view.welcomeView.controls.lastObject performClick:nil];
+    dispatch_queue_t wq = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
+    dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+    dispatch_async(wq, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+    BOOL stillGuarded = !MMWindowTakesPresses(bar.field);
+    [c askFromLink:@"link B"];
+    __block BOOL bDelivered = NO;
+    dispatch_async(wq, ^{ dispatch_async(dispatch_get_main_queue(), ^{ bDelivered = YES; }); });
+    BOOL guardEnded = SpinMainUntil(5, ^BOOL { return MMWindowTakesPresses(bar.field); });
+    BOOL filledA = guardEnded && bar.focused && [bar.field.stringValue isEqualToString:@"link A"]
+                   && [bar.field.currentEditor.string isEqualToString:@"link A"] && !bDelivered && host.asks == 0;
+    dispatch_semaphore_signal(hold);
+    BOOL arrivedB = SpinMainUntil(5, ^BOOL { return bDelivered; });
+    NSText *ed = bar.field.currentEditor;
+    BOOL replacedB = arrivedB && bar.focused && ed != nil
+                     && [bar.field.stringValue isEqualToString:@"link B"]
+                     && [ed.string isEqualToString:@"link B"]
+                     && NSEqualRanges(ed.selectedRange, NSMakeRange(@"link B".length, 0))
+                     && host.asks == 0;
+    [bar.field.delegate control:bar.field textView:(NSTextView *)ed doCommandBySelector:@selector(insertNewline:)];
+    BOOL submittedB = host.asks == 1 && [host.lastAsk isEqualToString:@"link B"] && bar.field.stringValue.length == 0;
+    [c setOpen:NO];
+    [panel emptyOut];
+    dispatch_sync(wq, ^{});
+    MMSetPref(MMWindowWelcomedKey, nil);
+    C(a, @"window: queued link B after Start replaces unedited link A once window queue delivers and Return submits B",
+      @"1 1 1 1 1 1",
+      [NSString stringWithFormat:@"%d %d %d %d %d %d", welcomeReady, gotA, stillGuarded, filledA, replacedB, submittedB]);
+}
+
 static NSString *RouteWords(NSString *url) {
     MMRoute *r = MMRouteURL([NSURL URLWithString:url], nil);
     NSArray *kinds = @[@"none", @"quit", @"login-on", @"login-off", @"settings", @"expert", @"ask"];
@@ -339,6 +436,7 @@ static int SelfTest(MMArgs *a) {
     C(a, @"experts: a second registration is ignored", @"2", [@(MMExperts().count) description]);
     C(a, @"experts: MMExpertNamed finds one", @"LocoHost", MMExpertNamed(@"locohost").name);
     C(a, @"socket: the path is in the support folder", @"core.sock", MMCoreSocketPath().lastPathComponent);
+    CheckAskLinkQueueRace(a);
     return 0;
 }
 @end

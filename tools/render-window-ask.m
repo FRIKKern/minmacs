@@ -458,8 +458,8 @@ static void WindowAskChecks(void) {
     [qw close];
 
     // Animated Settings fade (_flips > 0): Link A closes Settings and defers filling while the fade runs, Link B
-    // arriving during the fade replaces Link A once the fade ends, and Return submits Link B; a pre-existing user
-    // draft typed before Settings opened is never overwritten.
+    // arriving during the fade (or immediately under Reduce Motion, replacing unedited Link A) wins once Ask takes
+    // input, and Return submits Link B; a pre-existing user draft typed before Settings opened is never overwritten.
     BOOL askMotion = !MMWindowReduceMotion();
     AskHost *sfh = [AskHost new];
     MMWindowView *sfv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
@@ -477,7 +477,7 @@ static void WindowAskChecks(void) {
     sfm2.askFill = @"link B during settings fade";
     sfv.model = sfm2;
     BOOL sfSettled = SpinUntil(^BOOL { return MMWindowTakesPresses(sfab.field); });
-    NSString *sfWant = askMotion ? @"link B during settings fade" : @"link A from settings";
+    NSString *sfWant = @"link B during settings fade";
     BOOL sfGot = sfSettled && sfab.focused && [sfab.field.stringValue isEqualToString:sfWant] && sfh.asks == 0;
     [sfab.field.delegate control:sfab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
     BOOL sfSubmitted = sfh.asks == 1 && [sfh.lastAsk isEqualToString:sfWant] && sfab.field.stringValue.length == 0;
@@ -522,5 +522,80 @@ static void WindowAskChecks(void) {
           [NSString stringWithFormat:@"welcomeHid %d quietBefore %d settled %d clean %d (text '%@' focused %d asks %ld)",
            welcomeHid, quietBeforeClose, qcpSettled, qcpClean, qcab.field.stringValue, qcab.focused, (long)qch.asks]);
     [qcp close];
+
+    // Already-focused field replacement: Link A fills & focuses Ask, then Link B arrives while focused -> BOTH
+    // field.stringValue and field.currentEditor.string become "B" with caret at end, and Return submits "B".
+    AskHost *frh = [AskHost new];
+    MMWindowView *frv = PolishView(@"ask-empty");
+    frv.host = frh;
+    NSWindow *frw = [[NSWindow alloc] initWithContentRect:frv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    frw.releasedWhenClosed = NO;
+    frw.contentView = frv;
+    [frw makeFirstResponder:frv];
+    MMWindowAskBar *frab = AskMiddle(frv).askBar;
+    MMWindowModel *frm1 = MMWindowFixture(@"ask-empty");
+    frm1.askFill = @"A";
+    frv.model = frm1;
+    NSText *frEd1 = frab.field.currentEditor;
+    BOOL frGotA = frab.focused && frEd1 != nil && [frab.field.stringValue isEqualToString:@"A"] && [frEd1.string isEqualToString:@"A"]
+                  && NSEqualRanges(frEd1.selectedRange, NSMakeRange(1, 0)) && frh.asks == 0;
+    MMWindowModel *frm2 = MMWindowFixture(@"ask-empty");
+    frm2.askFill = @"B";
+    frv.model = frm2;
+    NSText *frEd2 = frab.field.currentEditor;
+    BOOL frGotB = frab.focused && frEd2 != nil && [frab.field.stringValue isEqualToString:@"B"] && [frEd2.string isEqualToString:@"B"]
+                  && NSEqualRanges(frEd2.selectedRange, NSMakeRange(1, 0)) && frh.asks == 0;
+    [frab.field.delegate control:frab.field textView:(NSTextView *)frEd2 doCommandBySelector:@selector(insertNewline:)];
+    BOOL frSubB = frh.asks == 1 && [frh.lastAsk isEqualToString:@"B"] && frab.field.stringValue.length == 0
+                  && (!frab.field.currentEditor || frab.field.currentEditor.string.length == 0);
+    Check(frGotA && frGotB && frSubB,
+          @"window ask: a newer link replaces an unedited link prompt while focused, updating both field and editor with caret at end, and Return submits it",
+          [NSString stringWithFormat:@"gotA %d gotB %d subB %d (field '%@' editor '%@' sel %@ lastAsk '%@' asks %ld focused %d)",
+           frGotA, frGotB, frSubB, frab.field.stringValue, frab.field.currentEditor.string ?: @"(nil)",
+           NSStringFromRange(frab.field.currentEditor.selectedRange), frh.lastAsk ?: @"", (long)frh.asks, frab.focused]);
+    [frw close];
+
+    // User edit protection after Link A: once a person edits the filled text (via controlTextDidChange:, even if
+    // reverted to the exact same string, or via typeKey: while unfocused), a later link never overwrites it.
+    AskHost *ueh = [AskHost new];
+    MMWindowView *uev = PolishView(@"ask-empty");
+    uev.host = ueh;
+    NSWindow *uew = [[NSWindow alloc] initWithContentRect:uev.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    uew.releasedWhenClosed = NO;
+    uew.contentView = uev;
+    [uew makeFirstResponder:uev];
+    MMWindowAskBar *ueab = AskMiddle(uev).askBar;
+    MMWindowModel *uem1 = MMWindowFixture(@"ask-empty");
+    uem1.askFill = @"link A";
+    uev.model = uem1;
+    NSTextView *ueEd = (NSTextView *)ueab.field.currentEditor;
+    BOOL ueFilledA = ueab.focused && ueEd != nil && [ueEd.string isEqualToString:@"link A"];
+    // Edit and revert to the exact same string through the field editor so controlTextDidChange: fires.
+    [ueEd insertText:@"!" replacementRange:NSMakeRange(ueEd.string.length, 0)];
+    [ueEd deleteBackward:nil];
+    BOOL ueReverted = [ueab.field.stringValue isEqualToString:@"link A"] && [ueEd.string isEqualToString:@"link A"];
+    MMWindowModel *uem2 = MMWindowFixture(@"ask-empty");
+    uem2.askFill = @"link B after edit";
+    uev.model = uem2;
+    BOOL ueKeptAfterEdit = [ueab.field.stringValue isEqualToString:@"link A"] && [ueab.field.currentEditor.string isEqualToString:@"link A"] && ueh.asks == 0;
+    // Unfocused typeKey: path after Link A (even a dead key before a character lands) also protects against Link B.
+    [ueab rest];
+    MMWindowModel *uem3 = MMWindowFixture(@"ask-empty");
+    uem3.askFill = @"link A unfocused";
+    uev.model = uem3;
+    [uew makeFirstResponder:uev];
+    BOOL ueUnfocused = !ueab.focused && [ueab.field.stringValue isEqualToString:@"link A unfocused"];
+    BOOL ueTyped = [uev typeIntoAsk:AskKey(14, NSEventModifierFlagOption, @"", @"e")];
+    MMWindowModel *uem4 = MMWindowFixture(@"ask-empty");
+    uem4.askFill = @"link B after typeKey";
+    uev.model = uem4;
+    BOOL ueKeptAfterTypeKey = ueTyped && ueab.focused && [ueab.field.stringValue isEqualToString:@"link A unfocused"]
+                              && [ueab.field.currentEditor.string isEqualToString:@"link A unfocused"] && ueh.asks == 0;
+    Check(ueFilledA && ueReverted && ueKeptAfterEdit && ueUnfocused && ueKeptAfterTypeKey,
+          @"window ask: editing a link prompt or typing into an unfocused link prompt protects it from later links, even if reverted to the same string",
+          [NSString stringWithFormat:@"fillA %d rev %d keptEdit %d unfocus %d keptType %d (field '%@' editor '%@' focused %d)",
+           ueFilledA, ueReverted, ueKeptAfterEdit, ueUnfocused, ueKeptAfterTypeKey,
+           ueab.field.stringValue, ueab.field.currentEditor.string ?: @"(nil)", ueab.focused]);
+    [uew close];
     MMWindowWatchDraws(nil);
 }

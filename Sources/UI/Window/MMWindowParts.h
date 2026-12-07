@@ -288,7 +288,8 @@ static const CGFloat MMWindowAskBand = 44;
 /// Focuses the field with the caret at its end when it takes presses. NO when hidden or held back.
 - (BOOL)focus;
 /// A link's question in the field, with the keyboard there and the caret at its end. It asks nothing: Return does.
-/// Any words already in the field stay, even after focus moved, and a hidden field takes neither words nor focus.
+/// Any words the person wrote or edited stay, even after focus moved, while an unedited link prompt gives way to a
+/// newer link; a hidden field takes neither words nor focus.
 - (BOOL)fill:(NSString *)question;
 - (void)rest;                                                        // the window closed: an empty field
 @end
