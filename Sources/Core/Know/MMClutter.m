@@ -567,7 +567,14 @@ static NSSet<NSString *> *OpenUnder(NSArray<NSString *> *roots, NSMutableSet<NSS
             if (name.length) [running addObject:name];
         }
         char exe[PROC_PIDPATHINFO_MAXSIZE];
-        if (proc_pidpath(pid, exe, sizeof exe) > 0) see(exe);
+        if (proc_pidpath(pid, exe, sizeof exe) > 0) {
+            see(exe);
+            // p_comm can truncate the name before the compiler guard has matched it.
+            if (running) {
+                NSString *name = @(exe).lastPathComponent;
+                if (name.length) [running addObject:name];
+            }
+        }
         struct proc_vnodepathinfo vp;
         if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vp, sizeof vp) == sizeof vp) see(vp.pvi_cdir.vip_path);
         int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
@@ -1300,11 +1307,13 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 }
             continue;
         }
-        NSArray *patterns = k.isAgedCache ? [k.guardedPatterns.allKeys sortedArrayUsingSelector:@selector(compare:)] : k.leafPatterns;
+        BOOL guarded = k.isAgedCache;
+        NSMutableSet<NSString *> *seen = guarded ? [NSMutableSet new] : nil;
+        NSArray *patterns = guarded ? [k.guardedPatterns.allKeys sortedArrayUsingSelector:@selector(compare:)] : k.leafPatterns;
         for (NSString *pat in patterns) {
             NSArray *paths;
             BOOL directory = k.guardedPatterns[pat].boolValue;
-            if (k.isAgedCache) {
+            if (guarded) {
                 NSArray *parts = pat.pathComponents;
                 if (![parts.firstObject isEqualToString:@"/"] || [parts containsObject:@".."] || [parts containsObject:@"."] ||
                     [self wallFor:pat]) continue;
@@ -1313,8 +1322,13 @@ static BOOL NeverHits(NSString *never, NSString *p) {
             for (NSString *p in paths) @autoreleasepool {
                 struct stat st;
                 if (lstat(p.fileSystemRepresentation, &st) != 0 || S_ISLNK(st.st_mode)) continue;
-                if (k.isAgedCache && !(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) continue;
+                if (guarded) {
+                    if (!(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) || [seen containsObject:p]) continue;
+                    // A literal parent can match with either spelling on a case-insensitive volume.
+                    if (![RealInPass(p) isEqualToString:Clean(p)]) continue;
+                }
                 if ([self kindFor:p projects:projects] != k) continue;
+                [seen addObject:p];
                 MMClutterItem *i = [MMClutterItem new];
                 i.kind = k; i.path = p; i.members = @[p];
                 [out addObject:i];

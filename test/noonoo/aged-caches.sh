@@ -20,7 +20,7 @@ nac_old_image="$nac_colima/_cache/download/base.qcow2"
 nac_native_image="$nac_home/Library/Caches/colima/caches/$nac_hash"
 nac_dmg="$nac_codex/Downloads/Codex-old.dmg"
 nac_held="$nac_codex/Downloads/Codex-held.dmg"
-nac_compiler="clang-$$"
+nac_compiler="clang-cache-fixture-$$"
 
 mkdir -p "$nac_crx" "${nac_pkg%/*}" "$nac_google/Current/GoogleUpdater.app/Contents" "$nac_codex/Downloads" "$nac_sparkle" \
   "$nac_home/.codex/packages/standalone" "$nac_colima/default" "$nac_colima/_cache/download" \
@@ -62,6 +62,14 @@ check "noonoo: Google Updater finds its stale packages and keeps recent CRXs, co
   "$(nac_item "$nac_pkg" "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_crx/$nac_link_hash" "$nac_google/Current/GoogleUpdater.app")"
 check "noonoo: the Codex DMG, Sparkle update and stranded CLI archive have a guarded row" "codex-installer-downloads free|codex-installer-downloads free|codex-installer-downloads free|absent" \
   "$(nac_item "$nac_dmg" "$nac_sparkle" "$nac_installer" "$nac_home/.codex/packages/standalone/Codex.dmg")"
+check "noonoo: download globs list each payload once with its on-disk spelling" "1 1 1" \
+  "$(python3 -c 'import json,sys
+paths=[i["path"] for i in json.load(open(sys.argv[1]))["items"]]
+matches=[]
+for path in sys.argv[2:]:
+    variants=[p for p in paths if p.lower() == path.lower()]
+    matches.append(int(variants == [path]))
+print(*matches)' "$nac/list.json" "$nac_pkg" "$nac_dmg" "$nac_held")"
 check "noonoo: broader Codex and temp cleanup cannot pick up guarded installers" "codex-app-cache kept|5" \
   "$(nac_item "$nac_codex")|$(python3 -c 'import json,sys; print(next(i["leftovers"] for i in json.load(open(sys.argv[1]))["items"] if i["path"]==sys.argv[2]))' "$nac/list.json" "$nac_tmp/tmp.*")"
 check "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads free|colima-image-downloads free|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
@@ -79,8 +87,8 @@ if [ "$nac_compiled" = 0 ]; then
   nac_pid=$!; procs="$procs $nac_pid"
   sleep 0.3
   nn_old "$nac_held"
-  check "noonoo: fresh Clang cleanup refuses while a compiler runs" "1 yes" \
-    "$(nac_tool verb clean "$nac_modules" >"$nac/compiler.txt" 2>&1; echo $?) $(grep -q 'is running and may use this cache' "$nac/compiler.txt" && echo yes || echo no)"
+  check "noonoo: fresh Clang cleanup recognizes the full executable name of a running compiler" "1 yes" \
+    "$(nac_tool verb clean "$nac_modules" >"$nac/compiler.txt" 2>&1; echo $?) $(grep -Fq "$nac_compiler is running and may use this cache" "$nac/compiler.txt" && echo yes || echo no)"
   check "noonoo: fresh Codex cleanup refuses a held payload" "1 yes" \
     "$(nac_tool verb clean "$nac_held" >"$nac/held.txt" 2>&1; echo $?) $(grep -q 'has a file open in it' "$nac/held.txt" && echo yes || echo no)"
   kill "$nac_pid" 2>/dev/null; wait "$nac_pid" 2>/dev/null
@@ -90,8 +98,17 @@ fi
 touch -m "$nac_dmg"
 check "noonoo: a write after the scan keeps a Codex download" "1 yes" \
   "$(nac_tool verb clean "$nac_dmg" >/dev/null 2>&1; echo $?) $([ -f "$nac_dmg" ] && echo yes || echo no)"
-nac_tool verb clean "$nac_crx/$nac_hash" >/dev/null 2>&1
-check "noonoo: stale payload cleanup moves only the named file to the fixture Trash" "0 yes yes" \
-  "$? $([ ! -e "$nac_crx/$nac_hash" ] && [ -f "$nac_crx/metadata.json" ] && echo yes || echo no) $([ -f "$nac/Trash/$nac_hash" ] && echo yes || echo no)"
-nac_tool verb clean --undo >/dev/null 2>&1
-check "noonoo: the guarded payload can be restored" "0 fixture" "$? $(cat "$nac_crx/$nac_hash")"
+nn_old "$nac_crx/$nac_new_hash"
+nac_tool scan >/dev/null 2>&1
+nac_tool verb clean google-updater-downloads --json >"$nac/clean.json" 2>/dev/null
+check "noonoo: cleaning the Google downloads row moves its three payloads once" "0 3 True" \
+  "$? $(python3 -c 'import json,sys; results=json.load(sys.stdin); print(len(results), all(r["ok"] and r["canRestore"] for r in results))' <"$nac/clean.json")"
+check "noonoo: row cleanup moves the fixture payloads to the Trash and keeps the metadata" "yes yes" \
+  "$([ ! -e "$nac_pkg" ] && [ ! -e "$nac_crx/$nac_hash" ] && [ ! -e "$nac_crx/$nac_new_hash" ] && [ -f "$nac_crx/metadata.json" ] && echo yes || echo no) \
+$([ -f "$nac/Trash/Google.pkg" ] && [ -f "$nac/Trash/$nac_hash" ] && [ -f "$nac/Trash/$nac_new_hash" ] && echo yes || echo no)"
+nac_restored=0
+for nac_record in $(python3 -c 'import json,sys; print(*(r["rid"] for r in json.load(sys.stdin) if r["ok"]))' <"$nac/clean.json"); do
+  if nac_tool verb clean --undo "$nac_record" >/dev/null 2>&1; then nac_restored=$((nac_restored + 1)); fi
+done
+check "noonoo: undo restores the three guarded payloads" "3 yes" \
+  "$nac_restored $([ -f "$nac_pkg" ] && [ -f "$nac_crx/$nac_hash" ] && [ -f "$nac_crx/$nac_new_hash" ] && echo yes || echo no)"
