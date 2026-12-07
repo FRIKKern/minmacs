@@ -44,9 +44,9 @@ NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, 
 /// "beside" when it has none. Empty for a row with neither, whose folders are then never proven.
 @property (readonly) NSArray<NSString *> *rebuiltFrom;
 @property (readonly) BOOL walk;                         // NO for a mount that must never be walked, such as simulator runtimes
-/// NN's leak signature: "agent-scratch", "open", "aged" or "family". nil for a row with none.
+/// A leak signature: "agent-scratch", "open", "aged", "family", or "aged-cache" for guarded downloaded/build caches.
 @property (readonly, copy) NSString *signature;
-@property (readonly) NSTimeInterval minAge;             // the newest file must be this old before a leak goes
+@property (readonly) NSTimeInterval minAge;             // the newest write or guarded cache access must be this old
 @property (readonly) NSTimeInterval every;              // the shortest time between two scans of this row
 @property (readonly) NSDictionary *json;
 @end
@@ -94,7 +94,7 @@ typedef struct {
 /// What the item holds, less any other item that lies inside it, so a sum over the items counts no byte twice.
 /// -inspect: reads the whole folder again, since removing the item takes all of it.
 @property (readonly) MMSize size;
-@property (readonly) NSDate *lastUsed;                  // the newest modification in the tree
+@property (readonly) NSDate *lastUsed;                  // newest modification, also file access for guarded caches
 @property (readonly) MMClutterState state;
 @property (readonly, copy) NSString *why;               // why it is live or kept, or why it may go
 @property (readonly) MMClutterTrend trend;              // the growth of this item's row

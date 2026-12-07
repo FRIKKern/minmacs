@@ -671,6 +671,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
        MINMACS_TOOLS="$nn/tools" CLAUDE_CONFIG_DIR="$nnc/claude" CODEX_HOME="$nnc/codex" GIT_CONFIG_NOSYSTEM=1 \
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
 
+  . ./test/noonoo/aged-caches.sh
+
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh
 

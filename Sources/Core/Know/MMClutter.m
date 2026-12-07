@@ -159,6 +159,8 @@ NSString *MMCachePathOf(NSString *tool) {
     if ([tool isEqualToString:@"cargo"]) return EnvPath(@"CARGO_HOME") ?: h(@".cargo");
     if ([tool isEqualToString:@"brew"]) return EnvPath(@"HOMEBREW_CACHE") ?: h(@"Library/Caches/Homebrew");
     if ([tool isEqualToString:@"colima"]) return EnvPath(@"COLIMA_HOME") ?: h(@".colima");
+    if ([tool isEqualToString:@"colima-downloads"])
+        return EnvPath(@"COLIMA_CACHE_HOME") ?: (xdg ? [xdg stringByAppendingPathComponent:@"colima"] : h(@"Library/Caches/colima"));
     if ([tool isEqualToString:@"ollama"]) return EnvPath(@"OLLAMA_MODELS") ?: h(@".ollama/models");
     if ([tool isEqualToString:@"hf"]) return EnvPath(@"HF_HOME") ?: (xdg ? [xdg stringByAppendingPathComponent:@"huggingface"] : h(@".cache/huggingface"));
     return nil;
@@ -170,7 +172,7 @@ NSString *MMClutterExpand(NSString *pattern) {
     NSString *p = pattern;
     if ([p hasPrefix:@"/"]) p = [root stringByAppendingString:p];                 // rebased in a test, as is on a Mac
     else if ([p isEqualToString:@"~"] || [p hasPrefix:@"~/"]) p = [home stringByAppendingString:[p substringFromIndex:1]];
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\\$\\{([a-z]+)(?::([a-z-]+))?\\}" options:0 error:nil];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\\$\\{([a-z][a-z0-9]*)(?::([a-z-]+))?\\}" options:0 error:nil];
     NSTextCheckingResult *m;
     while ((m = [re firstMatchInString:p options:0 range:NSMakeRange(0, p.length)])) {
         NSString *name = [p substringWithRange:[m rangeAtIndex:1]];
@@ -180,6 +182,10 @@ NSString *MMClutterExpand(NSString *pattern) {
         else if ([name isEqualToString:@"claude"]) v = EnvPath(@"CLAUDE_CONFIG_DIR") ?: [home stringByAppendingPathComponent:@".claude"];
         else if ([name isEqualToString:@"codex"]) v = EnvPath(@"CODEX_HOME") ?: [home stringByAppendingPathComponent:@".codex"];
         else if ([name isEqualToString:@"support"]) v = Real(MMSupportDir());
+        else if ([name isEqualToString:@"sha256"]) {
+            NSString *digit = @"[0-9a-fA-F]";
+            v = [@"" stringByPaddingToLength:64 * digit.length withString:digit startingAtIndex:0];
+        }
         if (!v.length) return nil;
         p = [p stringByReplacingCharactersInRange:m.range withString:v];
     }
@@ -223,6 +229,38 @@ static BOOL Match(NSString *pattern, NSString *path) {
     return fnmatch(pattern.fileSystemRepresentation, path.fileSystemRepresentation, FNM_PATHNAME) == 0;
 }
 
+/// The guarded rows' globs walk one component at a time, so even a wildcard parent cannot lead through a link.
+/// A parent cleanup treats unreadable branches as possibly containing a guarded entry.
+static NSArray<NSString *> *PhysicalMatches(NSString *root, NSArray<NSString *> *components, BOOL *uncertain) {
+    NSArray<NSString *> *parents = @[root];
+    for (NSUInteger i = 0; i < components.count && parents.count; i++) {
+        NSString *part = components[i];
+        BOOL wildcard = [part rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*?["]].location != NSNotFound;
+        BOOL last = i + 1 == components.count;
+        NSMutableArray<NSString *> *next = [NSMutableArray new];
+        for (NSString *parent in parents) {
+            NSArray *names = wildcard ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:parent error:nil] : @[part];
+            if (!names && uncertain) *uncertain = YES;
+            for (NSString *name in names) {
+                if (wildcard && (([name hasPrefix:@"."] && ![part hasPrefix:@"."]) || !Match(part, name))) continue;
+                NSString *path = [parent stringByAppendingPathComponent:name];
+                struct stat st;
+                if (lstat(path.fileSystemRepresentation, &st) != 0) {
+                    if (uncertain && errno != ENOENT) *uncertain = YES;
+                    continue;
+                }
+                if (S_ISLNK(st.st_mode)) {
+                    if (uncertain) *uncertain = YES;
+                    continue;
+                }
+                if (last || S_ISDIR(st.st_mode)) [next addObject:path];
+            }
+        }
+        parents = next;
+    }
+    return parents;
+}
+
 NSString *MMClutterToolPath(NSString *name) {
     if (!name.length || [name containsString:@"/"]) return nil;
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -257,6 +295,9 @@ NSString *MMClutterToolPath(NSString *name) {
 @property NSString *reportOnlyWhen;
 @property NSDictionary *session, *family;
 @property NSArray<NSString *> *leafCache, *neverCache;
+@property NSArray<NSString *> *keepWhileRunning;
+@property NSDictionary<NSString *, NSNumber *> *guardedPatterns;   // bare pattern -> requires a directory
+- (BOOL)isAgedCache;
 @end
 
 static NSArray<NSString *> *Strings(id v) {
@@ -297,6 +338,11 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
     k.rebuilt = j[@"rebuilt"] == (id)kCFBooleanTrue && (k.klass == MMClutterCache || k.klass == MMClutterBuild || k.klass == MMClutterTool);
     k.walk = Flag(j[@"walk"], YES);
     k.minAge = MAX(0, Num(j[@"minAge"], 0));
+    if (k.isAgedCache) {
+        k.keepWhileRunning = Strings(j[@"keepWhileRunning"]);
+        if (k.klass != MMClutterLeak || k.minAge < 86400 ||
+            (j[@"keepWhileRunning"] && !k.keepWhileRunning.count)) k.reportOnly = YES;
+    }
     k.every = MAX(kMinEvery, Num(j[@"every"], 0));
     k.session = [j[@"session"] isKindOfClass:NSDictionary.class] ? j[@"session"] : nil;
     k.family = [j[@"family"] isKindOfClass:NSDictionary.class] ? j[@"family"] : nil;
@@ -304,6 +350,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 }
 - (BOOL)isFamily { return [self.signature isEqualToString:@"family"]; }
 - (BOOL)isScratch { return [self.signature isEqualToString:@"agent-scratch"]; }
+- (BOOL)isAgedCache { return [self.signature isEqualToString:@"aged-cache"]; }
 /// The leaf patterns this row may act on, expanded for this Mac. A session row adds its scratch entries.
 - (NSArray<NSString *> *)leafPatterns {
     @synchronized (self) { if (self.leafCache) return self.leafCache; }
@@ -483,7 +530,7 @@ static void OpenRootsHit(const MMOpenRoot *rs, size_t n, BOOL slashRoot, const c
     }
 }
 
-NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
+static NSSet<NSString *> *OpenUnder(NSArray<NSString *> *roots, NSMutableSet<NSString *> *running, BOOL requireProcessList) {
     NSMutableSet *hit = [NSMutableSet new];
     if (!roots.count) return hit;
     NSMutableDictionary<NSString *, NSString *> *byReal = [NSMutableDictionary new];
@@ -505,14 +552,20 @@ NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
         OpenRootsHit(rs, n, slashRoot, cpath, mark);
     };
     int count = proc_listallpids(NULL, 0);
-    pid_t *pids = calloc((size_t)MAX(count, 0) + 64, sizeof(pid_t));
-    count = count > 0 ? proc_listallpids(pids, (int)(((size_t)count + 64) * sizeof(pid_t))) : 0;
+    int capacity = MAX(count, 0) + 64;
+    pid_t *pids = calloc((size_t)capacity, sizeof(pid_t));
+    count = count > 0 ? proc_listallpids(pids, (int)(capacity * sizeof(pid_t))) : 0;
     uid_t me = getuid();
     for (int i = 0; i < count; i++) {
         pid_t pid = pids[i];
         if (pid <= 0) continue;
         struct proc_bsdshortinfo bi;
         if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &bi, sizeof bi) != sizeof bi || bi.pbsi_uid != me) continue;
+        if (running) {
+            NSString *name = [[NSString alloc] initWithBytes:bi.pbsi_comm length:strnlen(bi.pbsi_comm, sizeof bi.pbsi_comm)
+                                                  encoding:NSUTF8StringEncoding];
+            if (name.length) [running addObject:name];
+        }
         char exe[PROC_PIDPATHINFO_MAXSIZE];
         if (proc_pidpath(pid, exe, sizeof exe) > 0) see(exe);
         struct proc_vnodepathinfo vp;
@@ -532,26 +585,44 @@ NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
     for (size_t i = 0; i < n; i++) free(rs[i].path);
     free(rs);
     [held enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { [hit addObject:byReal[reals[i]]]; }];
-    return hit;
+    return !requireProcessList || (count > 0 && count < capacity) ? hit : nil;
+}
+
+NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
+    return OpenUnder(roots, nil, NO);
 }
 
 #pragma mark - Walks
 
-typedef struct { NSTimeInterval newest; NSUInteger entries; BOOL special, tooBig, failed; } MMTreeFacts;
+typedef struct { NSTimeInterval newest; NSUInteger entries; BOOL special, unsafe, tooBig, failed; } MMTreeFacts;
 
 /// NN treeFacts: the newest mtime in the tree and whether it holds a socket, FIFO or device. Never follows a symlink.
-static MMTreeFacts TreeFacts(NSString *path) {
+static MMTreeFacts TreeFacts(NSString *path, BOOL guarded) {
     MMTreeFacts t = {0};
     char *argv[] = { (char *)path.fileSystemRepresentation, NULL };
     FTS *fts = fts_open(argv, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) { t.failed = YES; return t; }
-    FTSENT *e;
-    while ((e = fts_read(fts))) {
+    dev_t device = 0;
+    for (;;) {
+        errno = 0;
+        FTSENT *e = fts_read(fts);
+        if (!e) { if (errno) t.failed = YES; break; }
         if (e->fts_info == FTS_DP) continue;
         if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS) { t.failed = YES; continue; }
         if (++t.entries > kWalkMax) { t.tooBig = YES; break; }
         struct stat *st = e->fts_statp;
-        if (!st) continue;
+        if (!st) { if (guarded) t.failed = YES; continue; }
+        if (guarded) {
+            if (e->fts_level == 0) device = st->st_dev;
+            if (st->st_dev != device || st->st_uid != getuid() || (!S_ISDIR(st->st_mode) && !S_ISREG(st->st_mode))) {
+                t.unsafe = YES;
+                break;
+            }
+            // Clang can reuse a PCM without writing it, and Lima can read an image without replacing it.
+            // Only files count here. Reading the directory for this scan can update its atime.
+            if (S_ISREG(st->st_mode))
+                t.newest = MAX(t.newest, st->st_atimespec.tv_sec + st->st_atimespec.tv_nsec / 1e9);
+        }
         double m = st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
         if (m > t.newest) t.newest = m;
         if (S_ISSOCK(st->st_mode) || S_ISFIFO(st->st_mode) || S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode)) t.special = YES;
@@ -626,7 +697,7 @@ static NSArray<MMClutterItem *> *StalePostgresDatabases(MMClutterItem *cluster, 
         struct stat st;
         if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_dev != clusterStat.st_dev ||
             ![Real(path) isEqual:[realCluster stringByAppendingPathComponent:relative]]) continue;
-        MMTreeFacts t = TreeFacts(path);
+        MMTreeFacts t = TreeFacts(path, NO);
         if (t.failed || t.tooBig || t.special || t.newest <= 0 || now.timeIntervalSince1970 - t.newest <= 86400) continue;
         MMClutterItem *item = [MMClutterItem new];
         item.kind = cluster.kind; item.path = path; item.members = @[path]; item.databaseName = name;
@@ -828,6 +899,16 @@ static MMClutterWallPlan *WallPlan(void) {
     return w;
 }
 
+/// For a guarded row a trailing slash names a directory. A pattern without one names a flat file.
+static BOOL CachePathMatches(MMClutterKind *kind, NSString *path, mode_t mode) {
+    for (NSString *pattern in kind.guardedPatterns) {
+        BOOL directory = kind.guardedPatterns[pattern].boolValue;
+        if (mode && !(directory ? S_ISDIR(mode) : S_ISREG(mode))) continue;
+        if (Match(pattern, path)) return YES;
+    }
+    return NO;
+}
+
 #pragma mark - The catalog
 
 @implementation MMClutterCatalog {
@@ -838,6 +919,7 @@ static MMClutterWallPlan *WallPlan(void) {
     dispatch_source_t _timer;
     BOOL _loaded;
     NSSet<NSString *> *_allNames;
+    NSDictionary<NSNumber *, NSArray<NSArray *> *> *_agedCacheParents;
 }
 
 + (NSArray<NSString *> *)defaultRowDirectories {
@@ -870,12 +952,34 @@ static MMClutterWallPlan *WallPlan(void) {
                 MMClutterKind *k = d ? [MMClutterKind fromJSON:[NSJSONSerialization JSONObjectWithData:d options:0 error:nil]] : nil;
                 if (k && [k.kindID isEqualToString:f.stringByDeletingPathExtension]) byID[k.kindID] = k;
             }
-        // Families last: a temp folder another row names belongs to that row.
+        // Guarded caches win over broader matches. A temp family only picks up what no ordinary row names.
         _kinds = [byID.allValues sortedArrayUsingComparator:^NSComparisonResult(MMClutterKind *a, MMClutterKind *b) {
+            if (a.isAgedCache != b.isAgedCache) return a.isAgedCache ? NSOrderedAscending : NSOrderedDescending;
             if (a.isFamily != b.isFamily) return a.isFamily ? NSOrderedDescending : NSOrderedAscending;
             return [a.kindID compare:b.kindID];
         }];
         _byID = [byID copy];
+        // A broader row must not pick up a guarded entry as part of a parent move. Index possible parents
+        // by depth so a wall check only looks for descendants when the parent's path matches a prefix.
+        NSMutableDictionary<NSNumber *, NSMutableArray<NSArray *> *> *parents = [NSMutableDictionary new];
+        for (MMClutterKind *k in _kinds) {
+            if (!k.isAgedCache) continue;
+            NSMutableDictionary *guarded = [NSMutableDictionary new];
+            for (NSString *pattern in k.leafPatterns) {
+                BOOL directory = [pattern hasSuffix:@"/"];
+                NSString *bare = directory ? [pattern substringToIndex:pattern.length - 1] : pattern;
+                guarded[bare] = @(directory);
+                NSArray *parts = bare.pathComponents;
+                for (NSUInteger depth = 2; depth < parts.count; depth++) {
+                    NSNumber *key = @(depth);
+                    if (!parents[key]) parents[key] = [NSMutableArray new];
+                    NSString *prefix = [NSString pathWithComponents:[parts subarrayWithRange:NSMakeRange(0, depth)]];
+                    [parents[key] addObject:@[prefix, [parts subarrayWithRange:NSMakeRange(depth, parts.count - depth)]]];
+                }
+            }
+            k.guardedPatterns = guarded;
+        }
+        _agedCacheParents = parents;
         _items = @[];
         _scanned = [NSMutableDictionary new];
     }
@@ -988,6 +1092,7 @@ static NSString *ProjectOf(NSString *path, NSArray<NSString *> *projects) {
 - (BOOL)path:(NSString *)path matches:(MMClutterKind *)k projects:(NSArray<NSString *> *)projects {
     if (k.names.count) return [self named:path kind:k projects:projects];
     if (k.isFamily) return [self familyMember:path kind:k];
+    if (k.isAgedCache) return CachePathMatches(k, path, 0);
     for (NSString *p in k.leafPatterns) if (Match(p, path)) return YES;
     return NO;
 }
@@ -1093,6 +1198,16 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     // The row that claims it first decides, so a path two rows match is judged once.
     if (first && first != k) return [NSString stringWithFormat:@"it belongs to the %@ row", first.title];
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
+    if (k.isAgedCache) {
+        if (![p isEqualToString:raw]) return @"its path goes through a link or alias";
+        if (!CachePathMatches(k, raw, st.st_mode)) return @"it is not the file or directory its cache row lists";
+    }
+    for (NSArray *pair in _agedCacheParents[@(p.pathComponents.count)]) {
+        if (!Match(pair[0], p) || !S_ISDIR(st.st_mode)) continue;
+        BOOL uncertain = NO;
+        NSArray *entries = PhysicalMatches(p, pair[1], &uncertain);
+        if (entries.count || uncertain) return @"it may contain guarded cache downloads or build caches";
+    }
     if (k.skipWhenTracked) {
         // dist and build are part of a project when git tracks them, research track D recommendation 6.
         int status = -1;
@@ -1185,15 +1300,26 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 }
             continue;
         }
-        for (NSString *pat in k.leafPatterns)
-            for (NSString *p in Glob(pat)) @autoreleasepool {
+        NSArray *patterns = k.isAgedCache ? [k.guardedPatterns.allKeys sortedArrayUsingSelector:@selector(compare:)] : k.leafPatterns;
+        for (NSString *pat in patterns) {
+            NSArray *paths;
+            BOOL directory = k.guardedPatterns[pat].boolValue;
+            if (k.isAgedCache) {
+                NSArray *parts = pat.pathComponents;
+                if (![parts.firstObject isEqualToString:@"/"] || [parts containsObject:@".."] || [parts containsObject:@"."] ||
+                    [self wallFor:pat]) continue;
+                paths = PhysicalMatches(@"/", [parts subarrayWithRange:NSMakeRange(1, parts.count - 1)], NULL);
+            } else paths = Glob(pat);
+            for (NSString *p in paths) @autoreleasepool {
                 struct stat st;
                 if (lstat(p.fileSystemRepresentation, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+                if (k.isAgedCache && !(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) continue;
                 if ([self kindFor:p projects:projects] != k) continue;
                 MMClutterItem *i = [MMClutterItem new];
                 i.kind = k; i.path = p; i.members = @[p];
                 [out addObject:i];
             }
+        }
     }
     return out;
 }
@@ -1293,8 +1419,8 @@ static BOOL IsUUID(NSString *s) {
     return nil;
 }
 
-/// The state of one item on what the disk and the kernel say now. open is the set MMOpenUnder found, or nil to ask.
-- (void)judge:(MMClutterItem *)i open:(NSSet<NSString *> *)open sample:(MMSample *)sample projects:(NSArray<NSString *> *)projects {
+/// The state of one item on what the disk and the kernel say now.
+- (void)judge:(MMClutterItem *)i open:(NSSet<NSString *> *)open running:(NSSet<NSString *> *)running sample:(MMSample *)sample {
     MMClutterKind *k = i.kind;
     i.state = MMClutterFree; i.why = nil;
     i.unproven = [self unprovenFor:i];
@@ -1316,8 +1442,9 @@ static BOOL IsUUID(NSString *s) {
     if (leak) {
         double newest = 0;
         for (NSString *m in i.members) {
-            MMTreeFacts t = TreeFacts(m);
+            MMTreeFacts t = TreeFacts(m, k.isAgedCache);
             if (t.failed || t.tooBig) { i.state = MMClutterLive; i.why = t.tooBig ? @"it is too large to prove quiet" : @"part of it cannot be read"; return; }
+            if (t.unsafe) { i.state = MMClutterKept; i.why = @"it contains a link, a mount, or an entry that cannot be verified as your cache"; return; }
             if (t.special) { i.state = MMClutterLive; i.why = @"it holds a socket or a pipe, so it is not plain scratch"; return; }
             newest = MAX(newest, t.newest);
         }
@@ -1347,11 +1474,23 @@ static BOOL IsUUID(NSString *s) {
                 if (age < dead) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
             }
         } else if (age < k.minAge) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
-    } else if ([sig isEqualToString:@"aged"]) {
-        if (age < k.minAge) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
+    } else if ([sig isEqualToString:@"aged"] || k.isAgedCache) {
+        if (k.isAgedCache && tf.newest <= 0) { i.state = MMClutterKept; i.why = @"its age cannot be verified"; return; }
+        if (age < k.minAge) {
+            NSString *verb = k.isAgedCache ? @"used" : @"written";
+            i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was %@ %@ ago", verb, Span(age)]; return;
+        }
     }
     // Nothing held open: a process's cwd, executable or open file under it keeps it, in every class.
-    NSSet *held = open ?: MMOpenUnder(i.members);
+    NSMutableSet *runningNow = !running && k.keepWhileRunning.count ? [NSMutableSet new] : nil;
+    NSSet *held = open ?: OpenUnder(i.members, runningNow, k.isAgedCache);
+    if (k.isAgedCache && !held) { i.state = MMClutterKept; i.why = @"running processes could not be checked"; return; }
+    if (k.keepWhileRunning.count) {
+        for (NSString *name in (running ?: runningNow)) for (NSString *pattern in k.keepWhileRunning) {
+            if (!Match(pattern, name)) continue;
+            i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"%@ is running and may use this cache", name]; return;
+        }
+    }
     for (NSString *m in i.members) if ([held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
     if (leak) i.why = [NSString stringWithFormat:@"nothing has used it for %@", Span(age)];
 }
@@ -1393,7 +1532,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     for (NSString *m in i.members) @autoreleasepool {
         NSString *w = [self whyNot:m kind:k];
         if (w) { walled++; firstWall = firstWall ?: w; continue; }
-        MMTreeFacts t = TreeFacts(m);
+        MMTreeFacts t = TreeFacts(m, NO);
         if (t.failed || t.tooBig) { unread++; continue; }
         if (t.special) { special++; continue; }
         newest = MAX(newest, t.newest);
@@ -1519,13 +1658,15 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         }
         i.members = members;
     } else {
+        if (old.kind.isAgedCache &&
+            ([self wallFor:old.path] || ![Real(old.path) isEqualToString:Clean(old.path)])) return nil;
         struct stat st;
         if (lstat(old.path.fileSystemRepresentation, &st) != 0) return nil;
         i.members = @[old.path];
     }
     if (!i.members.count) return nil;
     [self linkOwner:i projects:projects];
-    [self judge:i open:nil sample:[self sampleForLiveness] projects:projects];
+    [self judge:i open:nil running:nil sample:[self sampleForLiveness]];
     [self size:@[i]];
     i.trend = old.trend;
     return i;
@@ -1544,9 +1685,16 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     WithScanMemoProjects(projects, ^{
         found = [self discover:kinds projects:projects];
         NSMutableArray *candidates = [NSMutableArray new];
-        for (MMClutterItem *i in found) @autoreleasepool { [self linkOwner:i projects:projects]; [candidates addObjectsFromArray:i.members]; }
-        NSSet *open = MMOpenUnder(candidates);
-        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open sample:sample projects:projects]; }
+        NSMutableSet *running = nil;
+        BOOL guarded = NO;
+        for (MMClutterItem *i in found) @autoreleasepool {
+            [self linkOwner:i projects:projects];
+            [candidates addObjectsFromArray:i.members];
+            if (i.kind.keepWhileRunning.count && !running) running = [NSMutableSet new];
+            if (i.kind.isAgedCache) guarded = YES;
+        }
+        NSSet *open = OpenUnder(candidates, running, guarded);
+        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open running:open ? running : nil sample:sample]; }
     });
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;
@@ -1578,10 +1726,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         i.trend = t;
     }
     NSSet *scannedIDs = [NSSet setWithArray:[kinds valueForKey:@"kindID"]];
+    NSMutableSet<NSString *> *guardedPaths = [NSMutableSet new];
+    for (MMClutterItem *i in found) if (i.kind.isAgedCache) [guardedPaths addObject:i.path];
     BOOL changed = NO;
     @synchronized (self) {
         NSMutableArray *keep = [NSMutableArray new];
-        for (MMClutterItem *i in _items) if (![scannedIDs containsObject:i.kind.kindID]) [keep addObject:i];
+        for (MMClutterItem *i in _items)
+            if (![scannedIDs containsObject:i.kind.kindID] && ![guardedPaths containsObject:i.path]) [keep addObject:i];
         NSArray *before = [[_items valueForKey:@"json"] copy];
         [keep addObjectsFromArray:found];
         keep = [[self countedOnce:keep] mutableCopy];
