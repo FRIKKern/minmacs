@@ -22,7 +22,8 @@ print(" ".join(items.get(name, {}).get(sys.argv[1], "absent") for name in sys.ar
 }
 nnp_scan() { nnp_run scan >/dev/null 2>&1; }
 
-for nnp_name in chromium-1180 chromium-1194 chromium-1199 chromium-1217 chromium_headless_shell-1217 firefox-1180 webkit_mac14_arm64_special-2251; do
+for nnp_name in chromium-1180 chromium-1194 chromium-1199 chromium-1217 chromium_headless_shell-1217 firefox-1180 \
+  webkit_mac14_arm64_special-2251 webkit_mac10.15_special-1616 webkit_ubuntu20.04_x64_special-2092 webkit_mac10..15_special-1616; do
   mkdir -p "$nnp_cache/$nnp_name"
   printf 'browser fixture\n' >"$nnp_cache/$nnp_name/browser"
 done
@@ -37,11 +38,15 @@ nnp_exec="$nnp_npm/_npx/abc/node_modules/playwright-core"
 mkdir -p "$nnp_cache/.links" "$nnp_tool" "$nnp_modules/playwright" "$nnp_pnpm" "$nnp_exec" "${nnp_exec%/*}/playwright"
 printf '%s\n' "$nnp_tool" >"$nnp_cache/.links/tool"
 printf '%s' "$nnp/departed" >"$nnp_cache/.links/dead"
+# Playwright 1.59 browser rows, with the mac10.15 override still present in 1.57.
 cat >"$nnp_tool/browsers.json" <<'EOF'
 {"browsers":[
   {"name":"chromium","revision":"1217","installByDefault":true},
   {"name":"chromium-headless-shell","revision":"1217","installByDefault":false},
-  {"name":"webkit","revision":"2405","revisionOverrides":{"mac14-arm64":"2251"}}
+  {"name":"webkit","revision":"2272","installByDefault":true,"revisionOverrides":{
+    "mac10.15":"1616","mac14":"2251","mac14-arm64":"2251","debian11-x64":"2105","debian11-arm64":"2105",
+    "ubuntu20.04-x64":"2092","ubuntu20.04-arm64":"2092"
+  }}
 ]}
 EOF
 printf '{"browsers":[{"name":"firefox","revision":"1180"}]}\n' >"$nnp_modules/playwright/browsers.json"
@@ -50,6 +55,13 @@ printf '{"browsers":[{"name":"chromium","revision":"1199"}]}\n' >"$nnp_exec/brow
 nnp_scan
 check "noonoo: a linked tool pins Chromium, the optional headless shell and the platform override" "kept kept kept" \
   "$(nnp_items state chromium-1217 chromium_headless_shell-1217 webkit_mac14_arm64_special-2251)"
+check "noonoo: the Chromium 1217 pin names the linked package as its owner" "$nnp_tool" \
+  "$(json "next(i['ownerPath'] for i in j['items'] if i['path'].endswith('/chromium-1217'))" <"$nnp/core/clutter.json")"
+check "noonoo: dotted Playwright cache directories are kept because their revisions are pinned" \
+  "a local Playwright install pins this browser revision a local Playwright install pins this browser revision" \
+  "$(nnp_items why webkit_mac10.15_special-1616 webkit_ubuntu20.04_x64_special-2092)"
+check "noonoo: a cache directory with consecutive dots is refused" "its Playwright browser revision is unknown" \
+  "$(nnp_items why webkit_mac10..15_special-1616)"
 check "noonoo: unlinked pnpm, npm exec and checkout installs all contribute pins" "kept kept kept" \
   "$(nnp_items state chromium-1194 chromium-1199 firefox-1180)"
 check "noonoo: an old Chromium revision stays eligible even when Firefox pins the same number" free \
@@ -78,6 +90,13 @@ printf '{"browsers":[{"name":"chromium","revision":"1217"},{"name":"chromium","r
 nnp_scan
 check "noonoo: a malformed entry makes a partly valid manifest unsafe to use for cleanup" kept \
   "$(nnp_items state chromium-1180)"
+for nnp_platform in '..' '../mac10.15' '.mac10.15' 'mac10/15'; do
+  printf '{"browsers":[{"name":"webkit","revision":"2272","revisionOverrides":{"%s":"1616"}}]}\n' \
+    "$nnp_platform" >"$nnp_core/browsers.json"
+  nnp_scan
+  check "noonoo: invalid Playwright platform $nnp_platform leaves unpinned revisions unverified" \
+    "local Playwright browser revisions could not be verified" "$(nnp_items why chromium-1180)"
+done
 printf '{"browsers":[{"name":"chromium","revision":"1217"}]}\n' >"$nnp_core/browsers.json"
 nnp_scan
 check "noonoo: a complete replacement manifest makes the unpinned revision eligible again" free \

@@ -804,9 +804,14 @@ static BOOL PlaywrightRevision(NSString *s) {
     return s.length && [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location == NSNotFound;
 }
 
+static BOOL PlaywrightName(NSString *name) {
+    // Platforms can include dotted versions such as ubuntu20.04 and mac10.15.
+    return name.length && ![name hasPrefix:@"."] && ![name containsString:@".."] &&
+        [name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-_."] invertedSet]].location == NSNotFound;
+}
+
 static NSString *PlaywrightDirectoryName(NSString *name, NSString *revision) {
-    if (!name.length || !PlaywrightRevision(revision) ||
-        [name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-_"] invertedSet]].location != NSNotFound) return nil;
+    if (!PlaywrightName(name) || !PlaywrightRevision(revision)) return nil;
     return [NSString stringWithFormat:@"%@-%@", [name stringByReplacingOccurrencesOfString:@"-" withString:@"_"], revision];
 }
 
@@ -825,6 +830,7 @@ static NSArray<NSString *> *PlaywrightReadManifest(NSString *path) {
         id overrides = browser[@"revisionOverrides"];
         if (overrides && ![overrides isKindOfClass:NSDictionary.class]) return nil;
         for (NSString *platform in overrides) {
+            if (!PlaywrightName(platform)) return nil;
             // Keep declared platform variants too. A cache may be shared by native and Rosetta clients.
             NSString *prefix = [NSString stringWithFormat:@"%@_%@_special", name, platform];
             NSString *variant = PlaywrightDirectoryName(prefix, Str(overrides[platform]));
