@@ -90,15 +90,26 @@ ARCHS=$(lipo -archs "$APP/Contents/MacOS/MinMacs")
 # 6. Signing and notarizing, issue #40. Only through the hook.
 HOOK="${MINMACS_SIGN_HOOK:-}"
 SIGNING="ad-hoc, not notarized"
+check_entitlements() {
+  # The signature holds exactly packaging/MinMacs.entitlements: not a stale copy, not a broader one, and exact types.
+  ent_xml=$(codesign -d --entitlements - --xml "$1" 2>/dev/null) || return 1
+  printf '%s' "$ent_xml" | python3 -I -c 'import plistlib, sys
+def same(a, b):
+  if type(a) is not type(b): return False
+  if isinstance(a, dict): return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+  if isinstance(a, list): return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+  return a == b
+got = plistlib.loads(sys.stdin.buffer.read() or b"<plist><dict/></plist>")
+with open(sys.argv[1], "rb") as f:
+  want = plistlib.load(f)
+sys.exit(0 if same(got, want) else 1)' packaging/MinMacs.entitlements 2>/dev/null
+}
 if [ -n "$HOOK" ]; then
   [ -x "$HOOK" ] || die "MINMACS_SIGN_HOOK=$HOOK is not an executable"
   say "Signing through $HOOK"
   "$HOOK" sign "$APP" || die "the signing hook failed"
   codesign --verify --deep --strict "$APP" 2>/dev/null || die "the signed app fails codesign --verify --strict"
-  # The signature holds exactly packaging/MinMacs.entitlements: not a stale copy, not a broader one.
-  codesign -d --entitlements - --xml "$APP" 2>/dev/null | python3 -I -c 'import plistlib,sys
-sys.exit(0 if plistlib.loads(sys.stdin.buffer.read() or b"<plist><dict/></plist>") == plistlib.load(open(sys.argv[1], "rb")) else 1)' \
-    packaging/MinMacs.entitlements 2>/dev/null \
+  check_entitlements "$APP" \
     || die "the signed app's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"
 fi
 
@@ -108,8 +119,10 @@ zipit
 
 if [ -n "$HOOK" ]; then
   say "Notarizing through $HOOK"
-  "$HOOK" notarize "$OUT/$ZIP" "$APP" || die "the notarizing hook failed"
-  codesign --verify --deep --strict "$APP" 2>/dev/null || die "the notarized app fails codesign --verify --strict"
+  "$HOOK" notarize "$OUT/$ZIP" "$APP" || { rm -f "$OUT/$ZIP"; die "the notarizing hook failed"; }
+  codesign --verify --deep --strict "$APP" 2>/dev/null || { rm -f "$OUT/$ZIP"; die "the notarized app fails codesign --verify --strict"; }
+  check_entitlements "$APP" \
+    || { rm -f "$OUT/$ZIP"; die "the notarized app's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"; }
   zipit   # again, so the zip holds the stapled app
   SIGNING="signed and notarized through the hook"
 fi
@@ -120,12 +133,20 @@ SHA=$(awk '{print $1}' "$OUT/$ZIP.sha256")
 
 # 8. A check of the zip itself: it unpacks to the same app.
 CHECK=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-release-check.XXXXXX")
-ditto -x -k "$OUT/$ZIP" "$CHECK" || { rm -rf "$CHECK"; die "the zip does not unpack"; }
-got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/MinMacs.app/Contents/Info.plist" 2>/dev/null)
-codesign --verify "$CHECK/MinMacs.app" 2>/dev/null; signed=$?
+ditto -x -k "$OUT/$ZIP" "$CHECK" || { rm -rf "$CHECK" "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the zip does not unpack"; }
+got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/MinMacs.app/Contents/Info.plist" 2>/dev/null) || got=""
+signed=0
+ent_ok=0
+if [ -n "$HOOK" ]; then
+  codesign --verify --deep --strict "$CHECK/MinMacs.app" 2>/dev/null || signed=$?
+  check_entitlements "$CHECK/MinMacs.app" || ent_ok=$?
+else
+  codesign --verify "$CHECK/MinMacs.app" 2>/dev/null || signed=$?
+fi
 rm -rf "$CHECK"
-[ "$got" = "$V" ] || die "the zip holds version '$got', not $V"
-[ "$signed" = 0 ] || die "the app in the zip fails codesign --verify"
+[ "$got" = "$V" ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the zip holds version '$got', not $V"; }
+[ "$signed" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip fails codesign --verify${HOOK:+ --deep --strict}"; }
+[ "$ent_ok" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"; }
 
 # 9. The release notes.
 if [ "$SIGNING" = "ad-hoc, not notarized" ]; then

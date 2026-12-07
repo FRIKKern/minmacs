@@ -186,6 +186,24 @@ cp packaging/MinMacs.entitlements "$rl/broad.entitlements"
 printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/broad.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-broad" --app "$APP"
 check "release: a signature with an extra entitlement stops the release" 1 "$?"
+cat >"$rl/int.entitlements" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.automation.apple-events</key>
+	<integer>1</integer>
+</dict>
+</plist>
+EOF
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/int.entitlements" >"$rl_hook"
+rl_rel --out "$rl/out-intent" --app "$APP"
+check "release: a signature with integer 1 instead of true stops the release" 1 "$?"
+check "release: and leaves no wrong-type zip" no "$([ -e "$rl/out-intent/$rl_zip" ] && echo yes || echo no)"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && codesign --force --options runtime --sign - "$3"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+rl_rel --out "$rl/out-notarize-strip" --app "$APP"
+check "release: a notarize hook that drops entitlements stops the release" 1 "$?"
+check "release: and leaves no stripped zip" no "$([ -e "$rl/out-notarize-strip/$rl_zip" ] && echo yes || echo no)"
 printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-ent" --app "$APP"
 check "release: a signature with exactly the entitlements file goes on" 0 "$?"
