@@ -418,6 +418,7 @@ NSRunningApplication *MMOwningApp(MMSample *s, pid_t pid) {
 @property (readwrite) NSProcessInfoThermalState thermal;
 @property (readwrite) NSInteger memoryPressure;
 @property (readwrite) uint64_t diskFree, diskTotal;
+@property (readwrite) NSNumber *dataVolumeFreeBytes;
 @property (readwrite) MMNet *net;
 @property (readwrite) NSDictionary<NSNumber *, NSArray<NSDictionary *> *> *assertionsByPid;
 @end
@@ -496,10 +497,14 @@ static MMPower *ReadPowerFromSystem(void) {
     if (sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &len, NULL, 0) != 0) level = 1;
     p.memoryPressure = level;
     struct statfs fs;
-    if (statfs(NSHomeDirectory().fileSystemRepresentation, &fs) == 0) {
+    const char *dataVolume = "/System/Volumes/Data";
+    BOOL readHome = statfs(NSHomeDirectory().fileSystemRepresentation, &fs) == 0;
+    if (readHome) {
         p.diskFree = (uint64_t)fs.f_bavail * fs.f_bsize;
         p.diskTotal = (uint64_t)fs.f_blocks * fs.f_bsize;
     }
+    if ((readHome && strcmp(fs.f_mntonname, dataVolume) == 0) || statfs(dataVolume, &fs) == 0)
+        p.dataVolumeFreeBytes = @((uint64_t)fs.f_bavail * fs.f_bsize);
     CFDictionaryRef byPid = NULL;
     if (IOPMCopyAssertionsByProcess(&byPid) == kIOReturnSuccess && byPid) {
         NSDictionary *d = CFBridgingRelease(byPid);

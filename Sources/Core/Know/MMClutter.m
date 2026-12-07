@@ -333,6 +333,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 @interface MMClutterItem ()
 @property (readwrite) MMClutterKind *kind;
 @property (readwrite, copy) NSString *path, *ownerPath, *sessionID, *why, *unproven;
+@property (readwrite, copy) NSString *databaseName;
 @property (readwrite) NSArray<NSString *> *members;
 @property (readwrite) NSArray<NSString *> *leftovers;
 @property (readwrite) BOOL ownerGone;
@@ -357,6 +358,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
                                 @"state": StateName(self.state), @"ownerGone": @(self.ownerGone)} mutableCopy];
     if (self.ownerPath) j[@"ownerPath"] = self.ownerPath;
     if (self.sessionID) j[@"sessionID"] = self.sessionID;
+    if (self.databaseName) j[@"databaseName"] = self.databaseName;
     if (self.why) j[@"why"] = self.why;
     if (self.unproven) j[@"unproven"] = self.unproven;
     // A family's leftovers by name, since they all sit in the family's folder.
@@ -381,6 +383,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
         i.leftovers = left;
     }
     i.ownerPath = Str(j[@"ownerPath"]); i.sessionID = Str(j[@"sessionID"]); i.why = Str(j[@"why"]);
+    i.databaseName = Str(j[@"databaseName"]);
     i.ownerGone = [j[@"ownerGone"] boolValue];
     i.unproven = Str(j[@"unproven"]);
     i.size = (MMSize){ [j[@"allocated"] unsignedLongLongValue], [j[@"freed"] unsignedLongLongValue], [j[@"files"] integerValue], 0 };
@@ -555,6 +558,84 @@ static MMTreeFacts TreeFacts(NSString *path) {
     }
     fts_close(fts);
     return t;
+}
+
+static NSString *PostgresClient(NSString *cluster) {
+    NSString *psql = MMClutterToolPath(@"psql");
+    if (psql || Env(@"MINMACS_HOME")) return psql;
+    // Versioned Homebrew installs can be keg-only. Postgres.app also ships its own client.
+    NSString *version = cluster.lastPathComponent;
+    if (![version hasPrefix:@"postgresql@"]) version = @"postgresql";
+    for (NSString *dir in @[@"/opt/homebrew/opt", @"/usr/local/opt"]) {
+        for (NSString *formula in @[version, @"libpq"]) {
+            NSString *path = [[dir stringByAppendingPathComponent:formula] stringByAppendingPathComponent:@"bin/psql"];
+            if ([NSFileManager.defaultManager isExecutableFileAtPath:path]) return path;
+        }
+    }
+    psql = @"/Applications/Postgres.app/Contents/Versions/latest/bin/psql";
+    return [NSFileManager.defaultManager isExecutableFileAtPath:psql] ? psql : nil;
+}
+
+/// Report databases from this cluster's local socket. The server identifies its data directory so a stale PID file
+/// or a reused socket cannot map names to the wrong on-disk folders.
+static NSArray *PostgresDatabases(NSString *cluster) {
+    NSArray<NSString *> *pid = [ToolText([cluster stringByAppendingPathComponent:@"postmaster.pid"]) componentsSeparatedByString:@"\n"];
+    if (pid.count < 5 || ![pid[1] isAbsolutePath] || ![Real(pid[1]) isEqual:Real(cluster)]) return nil;
+    NSString *port = pid[3], *socket = pid[4];
+    int n = port.intValue;
+    if (n < 1 || n > 65535 || ![port isEqualToString:[NSString stringWithFormat:@"%d", n]]) return nil;
+    if (!socket.isAbsolutePath || [socket containsString:@","]) return nil;
+
+    NSString *psql = PostgresClient(cluster);
+    if (!psql) return nil;
+    NSString *sql = @"SELECT json_build_object('dataDirectory', current_setting('data_directory'), "
+                     "'databases', json_agg(json_build_object('oid', d.oid::bigint, 'name', d.datname, 'connected', "
+                     "EXISTS (SELECT FROM pg_stat_activity AS a WHERE a.datid = d.oid)))) "
+                     "FROM pg_database AS d JOIN pg_tablespace AS t ON t.oid = d.dattablespace "
+                     "WHERE NOT d.datistemplate AND t.spcname = 'pg_default' "
+                     "AND d.datname ~ '^(barkpark_test_[A-Za-z0-9_-]+|bench)$'";
+    NSDictionary *env = @{@"PGPASSFILE": @"/dev/null", @"PGCONNECT_TIMEOUT": @"2",
+                          @"PGOPTIONS": @"-c default_transaction_read_only=on -c statement_timeout=2000 -c search_path=pg_catalog"};
+    NSData *out = nil;
+    MMRunResult run = MMRun(psql, @[@"-X", @"-w", @"-At", @"-h", socket, @"-p", port, @"-d", @"postgres", @"-c", sql],
+                           nil, env, nil, 5, &out, NULL);
+    if (run.status != 0 || run.timedOut || !out.length) return nil;
+    NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:out options:0 error:nil];
+    if (![reply isKindOfClass:NSDictionary.class] || ![Real(Str(reply[@"dataDirectory"])) isEqual:Real(cluster)]) return nil;
+    return [reply[@"databases"] isKindOfClass:NSArray.class] ? reply[@"databases"] : nil;
+}
+
+/// A name and no sessions come from PostgreSQL. The newest mtime comes from that database's files. With custom
+/// tablespaces the base folder may hold only part of a database, so those clusters stay as one data-folder report.
+static NSArray<MMClutterItem *> *StalePostgresDatabases(MMClutterItem *cluster, NSDate *now) {
+    NSArray *tablespaces = [NSFileManager.defaultManager contentsOfDirectoryAtPath:
+                            [cluster.path stringByAppendingPathComponent:@"pg_tblspc"] error:nil];
+    if (!tablespaces || tablespaces.count) return @[];
+    struct stat clusterStat;
+    if (lstat(cluster.path.fileSystemRepresentation, &clusterStat) != 0) return @[];
+    NSString *realCluster = Real(cluster.path);
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSDictionary *db in PostgresDatabases(cluster.path)) {
+        if (![db isKindOfClass:NSDictionary.class] || ![db[@"connected"] isEqual:@NO]) continue;
+        NSString *name = Str(db[@"name"]);
+        NSNumber *oid = [db[@"oid"] isKindOfClass:NSNumber.class] ? db[@"oid"] : nil;
+        unsigned long long number = oid.unsignedLongLongValue;
+        if (!name || !number || number > UINT32_MAX) continue;
+        NSString *relative = [NSString stringWithFormat:@"base/%llu", number];
+        NSString *path = [cluster.path stringByAppendingPathComponent:relative];
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_dev != clusterStat.st_dev ||
+            ![Real(path) isEqual:[realCluster stringByAppendingPathComponent:relative]]) continue;
+        MMTreeFacts t = TreeFacts(path);
+        if (t.failed || t.tooBig || t.special || t.newest <= 0 || now.timeIntervalSince1970 - t.newest <= 86400) continue;
+        MMClutterItem *item = [MMClutterItem new];
+        item.kind = cluster.kind; item.path = path; item.members = @[path]; item.databaseName = name;
+        item.lastUsed = [NSDate dateWithTimeIntervalSince1970:t.newest];
+        item.state = MMClutterKept;
+        item.why = @"PostgreSQL reports no connections, and its files were last changed over a day ago";
+        [out addObject:item];
+    }
+    return out;
 }
 
 /// The newest mtime of a folder and its first level, for rows that only show when they were last used.
@@ -1468,11 +1549,17 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open sample:sample projects:projects]; }
     });
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
+    NSDate *now = NSDate.date;
+    NSMutableArray<MMClutterItem *> *databases = [NSMutableArray new];
+    for (MMClutterItem *i in found)
+        if ([i.kind.kindID isEqualToString:@"postgres-data"] && i.kind.reportOnly && i.kind.walk)
+            [databases addObjectsFromArray:StalePostgresDatabases(i, now)];
+    found = [found arrayByAddingObjectsFromArray:databases];
     [self size:found];
     // Trends: one point a day per row, its total on disk, and the fit over the last 30 days.
-    NSDate *now = NSDate.date;
     NSMutableDictionary<NSString *, NSNumber *> *totals = [NSMutableDictionary new];
-    for (MMClutterItem *i in found) totals[i.kind.kindID] = @(totals[i.kind.kindID].doubleValue + (double)i.size.allocated);
+    for (MMClutterItem *i in found)
+        if (!i.databaseName) totals[i.kind.kindID] = @(totals[i.kind.kindID].doubleValue + (double)i.size.allocated);
     NSMutableDictionary<NSString *, NSValue *> *trends = [NSMutableDictionary new];
     for (NSString *kid in totals) {
         if (!_byID[kid].walk) continue;
@@ -1484,6 +1571,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     uint64_t used = MMClutterVolumeUsed();
     if (used) [MMLog.shared addPoint:MMClutterSeries(MMClutterVolumeKind) value:(double)used at:now bucket:86400];
     for (MMClutterItem *i in found) {
+        if (i.databaseName) continue;
         NSValue *v = trends[i.kind.kindID];
         if (!v) continue;
         MMClutterTrend t; [v getValue:&t size:sizeof t];

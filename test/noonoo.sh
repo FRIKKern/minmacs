@@ -132,6 +132,24 @@ nn_pg="$nnr/opt/homebrew/var/postgresql@16"
 mkdir -p "$nn_pg/base/16384"
 printf '16\n' >"$nn_pg/PG_VERSION"
 dd if=/dev/zero of="$nn_pg/base/16384/1259" bs=1024 count=64 2>/dev/null
+mkdir -p "$nn_pg/base/16385" "$nn_pg/base/16386" "$nn_pg/base/16387" "$nn_pg/pg_tblspc" "$nn/pg-socket"
+for nn_oid in 16385 16386 16387; do dd if=/dev/zero of="$nn_pg/base/$nn_oid/1259" bs=1024 count=64 2>/dev/null; done
+nn_old "$nn_pg/base/16384" "$nn_pg/base/16385" "$nn_pg/base/16386"
+printf '1\n%s\n1\n5432\n%s\n' "$nn_pg" "$nn/pg-socket" >"$nn_pg/postmaster.pid"
+cat >"$nn/tools/psql" <<'SH'
+#!/bin/sh
+# A fixture response with an idle old database, a connected old one, and a recent one.
+[ "$1 $2 $3 $4" = "-X -w -At -h" ] || exit 2
+case "$5" in */pg-socket) ;; *) exit 2 ;; esac
+[ "$PGPASSFILE" = /dev/null ] || exit 2
+case "${11}" in *pg_stat_activity*pg_database*) ;; *) exit 2 ;; esac
+printf '{"dataDirectory":"%s/root/opt/homebrew/var/postgresql@16","databases":[' "${5%/pg-socket}"
+printf '%s' '{"oid":16384,"name":"barkpark_test_old","connected":false},'
+printf '%s' '{"oid":16385,"name":"barkpark_test_connected","connected":true},'
+printf '%s' '{"oid":16386,"name":"bench","connected":false},'
+printf '%s\n' '{"oid":16387,"name":"barkpark_test_recent","connected":false}]}'
+SH
+chmod +x "$nn/tools/psql"
 
 nn_dev="$nnh/Library/Developer/CoreSimulator/Devices"
 nn_gone=11111111-2222-3333-4444-555555555555; nn_keep=66666666-7777-8888-9999-AAAAAAAAAAAA
@@ -223,6 +241,10 @@ o=by.get(sys.argv[1],{}); d=by.get(sys.argv[2],{})
 print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('freed',0) < 3*M else 'no')" "$nn_cm" "$nn_cmd")"
   check "noonoo: a local Postgres data folder is data, kept with its owner's setting, issue #90" "kept data yes" \
     "$(nn_item "$nn_pg" section) $(nn_item "$nn_pg" class) $(nn_item "$nn_pg" why | grep -q dropdb && echo yes || echo no)"
+  check "noonoo: old disconnected test and bench databases have their own sizes" "barkpark_test_old:65536 bench:65536" \
+    "$(printf '%s' "$nn_list" | json '" ".join(sorted(i["databaseName"] + ":" + str(i["allocated"]) for i in j["items"] if "databaseName" in i and "action" not in i))')"
+  check "noonoo: clutter names a disconnected database and shows its allocation" 1 \
+    "$(nnt verb clutter list 2>/dev/null | grep -Ec '^ +barkpark_test_old +64 KB on disk · no connections$')"
   check "noonoo: clean with no target is a usage error" "2 yes" \
     "$(nnt verb clean --dry-run 2>"$nn/u.txt" >/dev/null; echo $?) $(grep -q '^usage: minmacs clean' "$nn/u.txt" && echo yes || echo no)"
   mkdir -p "$nn/cold"
@@ -232,6 +254,26 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   check "noonoo: clean refuses it and leaves every file" "1 16" "$(nnt verb clean "$nn_pg" >/dev/null 2>&1; echo $?) $(cat "$nn_pg/PG_VERSION" 2>/dev/null)"
   check "noonoo: the Trash is reported and never acted on" "kept  yes" \
     "$(nn_item "$nnh/.Trash" section) $(nn_item "$nnh/.Trash" action) $(printf '%s' "$nn_list" | json '"yes" if j["trashBytes"] > 0 else "no"')"
+  # Seed the scan's measured allocation so the fixture needs no multi-GB write.
+  nn_large="$nn/large-trash"
+  mkdir -p "$nn_large/core" "$nn_large/root/home/.Trash"
+  python3 - "$nn_large" <<'PY'
+import json, sys
+home = sys.argv[1]
+root = home + "/root"
+path = root + "/home/.Trash"
+with open(home + "/core/clutter.json", "w") as f:
+    json.dump({"root": root, "items": [{"kind": "trash", "path": path, "state": "kept",
+                                      "allocated": 6 * 1024**3, "freed": 0, "files": 1}]}, f)
+PY
+  nn_large_list=$(MINMACS_HOME="$nn_large" MINMACS_CLUTTER_ROOT="$nn_large/root" MINMACS_ROOTS="$nn_large/root" \
+    MINMACS_COLD=1 "$BIN" clutter 2>/dev/null)
+  check "noonoo: clutter lists a Trash holding more than 5 GB" 1 \
+    "$(printf '%s\n' "$nn_large_list" | grep -Ec '^ +Trash +6[.]0 GB on disk$')"
+  check "noonoo: status warns below 10 GB, including a full data volume" "1 1 0" \
+    "$(NN_DATA_VOLUME_FREE=0 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=9999999999 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=10000000000 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume')"
+  check "noonoo: status JSON exposes the disk space warning" 1 \
+    "$(NN_DATA_VOLUME_FREE=0 nnt verb status --json 2>/dev/null | json 'sum("free on the data volume" in warning for warning in j.get("warnings", []))')"
   check "noonoo: sizes are what deleting frees, from the Sizer" yes \
     "$(printf '%s' "$nn_list" | json '"yes" if [i for i in j["items"] if i["path"].endswith("Caches/pip")][0]["freed"] >= 8*1048576 else "no"')"
 
