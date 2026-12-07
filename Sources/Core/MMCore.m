@@ -300,6 +300,21 @@ void MMRepairedOwnFolders(NSArray<NSString *> *fixed) {
                                         one ? @"folder" : @"folders", names, one ? @"it" : @"them", one ? @"it" : @"them"]);
 }
 
+/// The row files in the person's own registry folder that MinMacs skipped, named in one notice, identical whys folded.
+/// Bundled rows pass tools/validate_row.py at build, so only the person's folder is named.
+static void NoticeSkippedRows(void) {
+    NSString *mine = MMRegistry.defaultRowDirectories.lastObject;
+    NSMutableArray<NSArray<NSString *> *> *skipped = [NSMutableArray new];
+    for (NSArray<NSString *> *x in MMRegistry.shared.skipped)
+        if ([x[0].stringByDeletingLastPathComponent isEqualToString:mine]) [skipped addObject:@[x[0].lastPathComponent, x[1]]];
+    if (!skipped.count) return;
+    BOOL one = skipped.count == 1;
+    os_log(CoreLog(), "skipped %lu agent row(s) in %{public}@", (unsigned long)skipped.count, mine);
+    MMNotice(@"core", one ? @"MinMacs Skipped an Agent Row" : @"MinMacs Skipped Agent Rows",
+             [NSString stringWithFormat:@"MinMacs could not use %@ in %@, so it does not know %@:\n%@",
+                                        one ? @"a row" : @"some rows", mine, one ? @"that agent" : @"those agents", MMNoticeLines(skipped)]);
+}
+
 void MMCoreStart(void) {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStart(); }); return; }
     if (gStarted) return;
@@ -316,6 +331,7 @@ void MMCoreStart(void) {
         // First, before anything below reads or writes there: a folder of MinMacs's own that lost its owner's bits is
         // set back to 0700, and one notice says so. A core/ with no x bit once made every move to the Trash fail.
         MMRepairedOwnFolders(MMRepairOwnFolders());
+        NoticeSkippedRows();   // a row file in the person's registry folder that MinMacs cannot read is named, not lost
         for (NSString *name in MMRemoveStaleFiles()) os_log(CoreLog(), "removed the old %{public}@", name);
         // D2: there is no removal choice any more. An old Smart or Delete in the pref is cleared, so no build reads it.
         if (MMRemovalForgetOldChoice()) os_log(CoreLog(), "cleared the old removal choice: everything keeps a way back");

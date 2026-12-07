@@ -85,6 +85,12 @@ MH=$(norm "$MINMACS_HOME")
 check "the user's rows are read from the support folder" "$MH/registry/agents" "$("$KT" rows | json "__import__('os').path.normpath(j['defaults'][-1])")"
 echo '{"id": "broken"' >"$K/userrows/broken.json"
 check "a broken row file is skipped" "$((valid))" "$("$KT" rows "$bundled" "$K/userrows" | json "j['count']")"
+mkdir -p "$K/skiprows"; cp registry/agents/claude-code.json "$K/skiprows/a-good.json"; echo '{"id": "b-bad"' >"$K/skiprows/b-notjson.json"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['id']='c-nosurf'; del r['surfaces']; json.dump(r, open(sys.argv[2],'w'))" \
+  registry/agents/claude-code.json "$K/skiprows/c-nosurfaces.json"
+check "know: a row that is not JSON and a row with no surfaces are listed as skipped with why, and the good row still loads" \
+  "claude-code | b-notjson.json: it is not JSON, c-nosurfaces.json: it has no surfaces list" \
+  "$("$KT" rows "$K/skiprows" | json "' '.join(x.split('=')[0] for x in j['rows']) + ' | ' + ', '.join(j['skipped'])")"
 
 echo "-- working, waiting and idle signals per row, against tools/agents_probe.py"
 state() { "$KT" agents --rows "$1" | of "$2" state; }
