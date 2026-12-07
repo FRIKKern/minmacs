@@ -198,6 +198,7 @@ static MMWFTree *TreeFrom(MMWorktree *w, MMFacts *facts, NSArray *procs, MMSessi
     t.findingID = [NSString stringWithFormat:@"%@:worktree:%@", kExpert, t.path];
     t.isMain = w.isMain || [t.path isEqualToString:t.repo];
     t.locked = w.locked;
+    t.runnerFolder = MMWorktreeInRunnerFolder(t.path);
     t.missing = w.missing || ![NSFileManager.defaultManager fileExistsAtPath:t.path];
     t.maker = MakerWord(w.maker); t.makerSession = w.makerSession;
     MMGitFacts *g = [facts gitFor:w];
@@ -489,9 +490,16 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
             if (error) *error = [NSString stringWithFormat:@"its ignored files could not all be checked, so it stays: %@", unsure ?: @"git failed"];
             return NO;
         }
-        if (files.count && ![u recover:files from:t.path record:record error:&err]) {
-            if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
-            return NO;
+        if (files.count) {
+            if (![u recover:files from:t.path record:record error:&err]) {
+                if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
+                return NO;
+            }
+            NSArray<NSString *> *skipped = MMRecordStrings(MMRecordDict(record.payload, @"recovery"), @"skipped");
+            if (skipped.count) {
+                if (error) *error = [NSString stringWithFormat:@"an ignored file could not be saved, so the worktree stays: %@", skipped.firstObject];
+                return NO;
+            }
         }
         if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0, &deleted, &err)) {
             if (error) *error = err;

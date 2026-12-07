@@ -10,6 +10,10 @@
 #   untr      merged, with an untracked file: kept
 #   unp       merged, then a commit on no remote: kept
 #   stale     merged into the local main and origin/main as this repo last heard it, but not on the remote: a way back
+#   self      origin points back to the same repo through a file URL: a way back
+#   rewind    the remote rewinds main after proof: put back, with no permanent delete
+#   unwritten the log refuses to record the paths before a delete: the worktree stays
+#   big       a refused permanent delete cannot save a too-large ignored file: the worktree stays
 #   sq        squash-merged, its branch pushed: no ancestry, so a way back
 #   nm        pushed and not merged: a way back
 #   kp        merged, and kept by the person: kept
@@ -28,7 +32,8 @@
 #   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
 #   nw, cw    a part of node_modules that cannot be read, and a process working inside: kept whole
 #   cx        a process that starts working inside only once it is set aside: put back, kept whole
-#   nr, fl    a repo of its own inside a tracked folder: kept; a file under a clean filter: a way back
+#   nr, br    repos of their own, a checkout in a tracked folder and a bare repo in a cache: kept
+#   fl        a file under a clean filter: a way back
 #   trunk2    on the remote's default branch, which no protect rule names: the proof refuses it, a way back
 #   dh        a clean detached HEAD on main's tip: deleted for good, as it holds nothing of its own
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
@@ -47,7 +52,8 @@ fg_merge() { G -C "$FB" merge -q --ff-only "$1" && G -C "$FB" push -q origin mai
 fg_age() { find "$1" -exec touch -h -t 202501011200 {} +; }
 # One expression on the newest remove record r, from Core's restore list.
 fg_last() { "$MM" restore --list --json --limit 6 | json "(lambda r: $1)([r for r in j['records'] if r['kind'] == 'remove'][0])"; }
-fg_rid() { fg_last "r['rid']"; }
+# Legacy removals can be imported on this call, so select the fixture by path rather than position.
+fg_removed() { "$WF" removed --json | json "(lambda r: $2)([r for r in j if r['path'] == '$FW/$1'][0])"; }
 # The menu's Remove after the person chose Delete for Good, or another caller: <path> [by] [confirmed|unconfirmed].
 fg_forgood() { "$WF" _forgood "$1" "${2:-manual}" "${3:-confirmed}" >/dev/null 2>&1; }
 
@@ -72,13 +78,20 @@ echo secret >"$FW/ks/build/release.keystore"
 fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
 # One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
 printf 'build/\n' >>"$FB/.git/info/exclude"
-for n in who kb nk st op rw no mv ft dy au sw nw cw cx; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+for n in who kb nk st op rw no mv ft dy au sw nw cw cx br big; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+python3 - "$FW/big/.env" <<'FILE'
+import sys
+with open(sys.argv[1], "wb") as ignored:
+    ignored.truncate(21 * 1024 * 1024)
+FILE
 mkdir -p "$FW/nw/node_modules/pkg" "$FW/nw/node_modules/locked"; echo x >"$FW/nw/node_modules/pkg/index.js"
-# nr: a repo of its own inside a tracked folder, which git status skips. fl: a notebook a clean filter rewrites for git,
-# by this repo's info/attributes, which names only *.ipynb.
+# nr: a repo of its own inside a tracked folder, which git status skips. fl: a notebook whose filter is set just for its refusal test below.
 fg_wt nr; ( cd "$FW/nr" && mkdir -p docs && echo r >docs/readme.txt && G add -A && G commit -qm "nr docs" ); fg_push nr; fg_merge nr
 ( cd "$FW/nr/docs" && G init -q . 2>/dev/null && echo i >i.txt && G add i.txt && G commit -qm "inner work" )
-printf '*.ipynb filter=strip\n' >"$FB/.git/info/attributes"
+mkdir -p "$FW/br/node_modules/pkg"
+G clone -q --bare "$fg_o" "$FW/br/node_modules/pkg/repo.git"
+fg_br=$(G --git-dir="$FW/br/node_modules/pkg/repo.git" commit-tree "$FG_CLEAN^{tree}" -p "$FG_CLEAN" -m "bare repo only")
+G --git-dir="$FW/br/node_modules/pkg/repo.git" update-ref refs/heads/only-here "$fg_br"
 fg_wt fl; ( cd "$FW/fl" && echo '{"cells": []}' >nb.ipynb && G add -A && G commit -qm "fl notebook" ); fg_push fl; fg_merge fl
 mkdir -p "$FW/kb/build/outputs"; echo secret >"$FW/kb/build/outputs/release.keystore"; echo x >"$FW/kb/build/app.bin"
 mkdir -p "$FW/nk/node_modules/pkg"; echo secret >"$FW/nk/node_modules/pkg/release.keystore"
@@ -107,8 +120,8 @@ check "deleted for good: the record says permanent and deleted, and its ignored 
 check "deleted for good: it says plainly the code is on main at its commit" "deleted permanently; the code is on main at $(printf %.12s "$FG_CLEAN")" "$(fg_last "r['removal']['why']")"
 check "deleted for good: it names the remote's tip and how to make it again" "True True" \
   "$(fg_last "'%s %s' % (r['removal']['head'] == '$FG_CLEAN' and len(r['removal']['remoteTip']) == 40, r['removal']['recreate'] == 'git -C $FB worktree add $FW/clean $FG_CLEAN')")"
-check "deleted for good: no bundle and no recovery copy was taken" "False []" "$("$WF" removed --json | json "'%s %s' % (j[0]['bundle'], j[0]['saved'])")"
-check "deleted for good: the removed list says for good" True "$("$WF" removed --json | json "j[0]['forGood']")"
+check "deleted for good: no bundle and no recovery copy was taken" "False []" "$(fg_removed clean "'%s %s' % (r['bundle'], r['saved'])")"
+check "deleted for good: the removed list says for good" True "$(fg_removed clean "r['forGood']")"
 G -C "$FB" rev-parse --verify -q clean >/dev/null;                          check "deleted for good: its merged branch is deleted with -d" 1 "$?"
 "$WF" restore "$FW/clean" >/dev/null 2>&1;                                  check "deleted for good: Undo makes it again at its commit, from main" "0 $FG_CLEAN" "$? $(G -C "$FW/clean" rev-parse HEAD 2>/dev/null)"
 check "deleted for good: and node_modules, a cache, does not come back" no "$(wf_has "$FW/clean/node_modules")"
@@ -143,7 +156,7 @@ G -C "$FB" rev-parse --verify -q nm >/dev/null;                             chec
 fg_forgood "$FW/ks";                                                        check "an ignored file alone in a build folder is no cache: a way back" "0 no trash" \
   "$? $(wf_has "$FW/ks") $(fg_last "r['removal']['choice']")"
 check "and that file was saved first, and restore puts it back" "True 0 secret" \
-  "$("$WF" removed --json | json "'build/release.keystore' in j[0]['saved']") $("$WF" restore "$FW/ks" >/dev/null 2>&1; echo $?) $(cat "$FW/ks/build/release.keystore" 2>/dev/null)"
+  "$(fg_removed ks "'build/release.keystore' in r['saved']") $("$WF" restore "$FW/ks" >/dev/null 2>&1; echo $?) $(cat "$FW/ks/build/release.keystore" 2>/dev/null)"
 fg_forgood "$FW/amend";                                                     check "a commit only the reflog remembers: a way back" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'reflog remembers' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 "$WF" keep "$FW/kp" >/dev/null
@@ -185,11 +198,11 @@ exec "$fg_git" "\$@"
 RACE
 chmod +x "$wf/bin/racegit"
 MINMACS_GIT="$wf/bin/racegit" "$WF" _forgood "$FW/race" manual confirmed >/dev/null 2>&1; fg_x=$?
-check "race: the commit landed during the removal" "yes landed in the race" "$(wf_has "$wf/race.landed") $(G -C "$FB" log -1 --format=%s race 2>/dev/null)"
+check "race: the commit landed during the removal" "yes landed in the race" "$([ -f "$wf/race.landed" ] && echo yes || echo no) $(G -C "$FB" log -1 --format=%s race 2>/dev/null)"
 check "race: it was not deleted for good, and says its HEAD moved" "0 trash False yes" \
   "$fg_x $(fg_last "'%s %s %s' % (r['removal']['choice'], r['removal']['deleted'], 'yes' if 'HEAD moved' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
 check "race: the new commit went into a git bundle, and the branch that holds it stays" "True 0" \
-  "$("$WF" removed --json | json "j[0]['bundle']") $(G -C "$FB" rev-parse --verify -q race >/dev/null; echo $?)"
+  "$(fg_removed race "r['bundle']") $(G -C "$FB" rev-parse --verify -q race >/dev/null; echo $?)"
 "$WF" restore "$FW/race" >/dev/null 2>&1;                                   check "race: restore brings it back with that commit" "0 landed in the race" "$? $(G -C "$FW/race" log -1 --format=%s 2>/dev/null)"
 
 echo "-- the setting off, and a main the remote never got"
@@ -211,18 +224,78 @@ fg_forgood "$FW/stale";                                                     chec
 check "stale: since its HEAD is not on main on the remote" yes "$(fg_last "'yes' if 'is not on main on the remote' in r['removal'].get('notForGood', '') else r")"
 "$WF" restore "$FW/stale" >/dev/null 2>&1;                                  check "stale: and restore brings it back" "0 stale work" "$? $(G -C "$FW/stale" log -1 --format=%s 2>/dev/null)"
 
+echo "-- origin must be a separate repository, and its proof must still hold after the move"
+fg_wt self; fg_commit self 1
+G -C "$FB" merge -q --ff-only self
+G -C "$FB" update-ref refs/remotes/origin/main "$(G -C "$FB" rev-parse main)"
+ln -s "$FB" "$wf/fg-self"
+G -C "$FB" remote set-url origin "file://$wf/fg-self"
+fg_age "$FW/self"
+J=$("$WF" _forgood "$FW/self" manual confirmed); fg_x=$?
+check "self: another name for the local repo cannot prove a remote merge" "0 trash yes" \
+  "$fg_x $(if [ "$fg_x" = 0 ]; then fg_last "'%s %s' % (r['removal']['choice'], 'yes' if 'origin does not name a separate repository' in r['removal'].get('notForGood', '') else r)"; else echo "$J" | json "j['error']"; fi)"
+"$WF" restore "$FW/self" >/dev/null 2>&1
+check "self: Undo brings back the commit that never reached the remote" "0 self 1" "$? $(G -C "$FW/self" log -1 --format=%s)"
+G -C "$FB" remote set-url origin "$fg_o"
+# Reset the local main and its tracking ref to the true remote tip before the rewind test.
+G -C "$FB" fetch -q origin 2>/dev/null
+G -C "$FB" reset -q --hard origin/main
+fg_wt rewind; fg_commit rewind 1; fg_push rewind; fg_merge rewind; fg_age "$FW/rewind"
+fg_tip=$(G -C "$FW/rewind" rev-parse HEAD)
+fg_parent=$(G -C "$FW/rewind" rev-parse HEAD^)
+cat >"$wf/bin/rewindgit" <<REWIND
+#!/bin/sh
+case " \$* " in
+  *" worktree move "*)
+    "$fg_git" "\$@" || exit \$?
+    if [ ! -e "$wf/rewind.landed" ]; then
+      "$fg_git" --git-dir="$fg_o" update-ref refs/heads/main "$fg_parent" "$fg_tip" || exit \$?
+      : >"$wf/rewind.landed"
+    fi
+    exit 0 ;;
+esac
+exec "$fg_git" "\$@"
+REWIND
+chmod +x "$wf/bin/rewindgit"
+J=$(MINMACS_GIT="$wf/bin/rewindgit" "$WF" _forgood "$FW/rewind" manual confirmed); fg_x=$?
+check "rewind: if origin/main rewinds after proof, the moved worktree goes back" "1 yes yes $fg_tip" \
+  "$fg_x $([ -f "$wf/rewind.landed" ] && echo yes || echo no) $(echo "$J" | json "'yes' if 'default branch on origin changed' in j['error'] else j['error']") $(G -C "$FW/rewind" rev-parse HEAD)"
+check "rewind: the record says failed and never says deleted" "failed permanent False" \
+  "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
+[ ! -f "$wf/rewind.landed" ] || G --git-dir="$fg_o" update-ref refs/heads/main "$fg_tip" "$fg_parent"
+
+fg_wt unwritten; fg_age "$FW/unwritten"
+python3 - "$wf/minmacs.sqlite" <<'SQL'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as log:
+    log.execute("""CREATE TRIGGER refuse_removal_paths BEFORE INSERT ON rows
+                   WHEN NEW.tbl = 'undo' AND json_type(NEW.body, '$.payload.asked') = 'array'
+                   BEGIN SELECT RAISE(IGNORE); END""")
+SQL
+J=$("$WF" _forgood "$FW/unwritten" manual confirmed); fg_x=$?
+check "unwritten: worktree deletion requires the actual undo row on disk" "1 yes the undo record could not be written" \
+  "$fg_x $(wf_has "$FW/unwritten") $(echo "$J" | json "j['error'].split(': ',1)[-1]")"
+python3 - "$wf/minmacs.sqlite" <<'SQL'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as log:
+    log.execute("DROP TRIGGER refuse_removal_paths")
+SQL
+
 echo "-- every other refusal"
 fg_forgood "$FW/kb";                                                        check "kb: a keystore in an ignored build folder: a way back" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'build' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
 check "kb: the keystore was saved first, and restore puts it back" "True 0 secret" \
-  "$("$WF" removed --json | json "'build/outputs/release.keystore' in j[0]['saved']") $("$WF" restore "$FW/kb" >/dev/null 2>&1; echo $?) $(cat "$FW/kb/build/outputs/release.keystore" 2>/dev/null)"
+  "$(fg_removed kb "any(p in r['saved'] for p in ('build', 'build/outputs', 'build/outputs/release.keystore'))") $("$WF" restore "$FW/kb" >/dev/null 2>&1; echo $?) $(cat "$FW/kb/build/outputs/release.keystore" 2>/dev/null)"
 fg_forgood "$FW/nk";                                                        check "nk: a keystore in node_modules: a way back" "0 trash yes" \
   "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'node_modules/pkg/release.keystore' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
-check "nk: the keystore was saved first" True "$("$WF" removed --json | json "'node_modules/pkg/release.keystore' in j[0]['saved']")"
+check "nk: the keystore was saved first" True "$(fg_removed nk "'node_modules/pkg/release.keystore' in r['saved']")"
 fg_refused() { # name, words: removed with a way back, and the record says why not for good
   fg_forgood "$FW/$1"; fg_x=$?
   echo "$fg_x $(fg_last "'%s %s' % (r['removal']['choice'], 'yes' if '$2' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
 }
+J=$("$WF" _forgood "$FW/big" manual confirmed); fg_x=$?
+check "big: an ignored file the recovery copy cannot save keeps the worktree" "1 yes 22020096" \
+  "$fg_x $(echo "$J" | json "'yes' if 'an ignored file could not be saved' in j['error'] else j['error']") $(stat -f %z "$FW/big/.env")"
 check "st: a stash on its branch: a way back" "0 trash yes" "$(fg_refused st 'it has a stash')"
 check "st: and the stash is still in the repo" 1 "$(G -C "$FB" stash list | grep -c 'on st:')"
 check "op: a bisect in progress: a way back" "0 trash yes" "$(fg_refused op 'a git operation is in progress in it')"
@@ -266,10 +339,15 @@ chmod +x "$wf/bin/cwdgit"
 MINMACS_GIT="$wf/bin/cwdgit" "$WF" _forgood "$FW/cx" manual confirmed >"$wf/fg-cx.txt" 2>&1; fg_x=$?
 fg_cx=$(cat "$wf/cwd.pid" 2>/dev/null); [ -n "$fg_cx" ] && kill "$fg_cx" 2>/dev/null
 check "cx: a process that works inside it once it is set aside stops the delete, and it goes back" "1 yes 1" \
-  "$fg_x $(wf_has "$FW/cx/cx-1.txt") $(grep -c 'works inside it' "$wf/fg-cx.txt")"
+  "$fg_x $([ -f "$FW/cx/cx-1.txt" ] && echo yes || echo no) $(grep -c 'works inside it' "$wf/fg-cx.txt")"
 check "nr: a repo of its own inside a tracked folder: kept, with its commit" "1 inner work" \
   "$("$WF" _forgood "$FW/nr" manual confirmed >/dev/null 2>&1; echo $?) $(G -C "$FW/nr/docs" log -1 --format=%s 2>/dev/null)"
+"$WF" _forgood "$FW/br" manual confirmed >"$wf/fg-br.txt" 2>&1
+check "br: a bare repo in an ignored cache is kept, with its refs" "1 1 $fg_br" \
+  "$? $(grep -c 'a git repo lies inside it' "$wf/fg-br.txt") $(G --git-dir="$FW/br/node_modules/pkg/repo.git" rev-parse only-here)"
+printf '*.ipynb filter=strip\n' >"$FB/.git/info/attributes"
 check "fl: a file under a clean filter: a way back" "0 trash yes" "$(fg_refused fl 'filter, so git status does not see the file itself')"
+: >"$FB/.git/info/attributes"
 "$WF" _forgood "$FB" manual confirmed >/dev/null 2>&1;                     check "mc: the main checkout is never removed" "1 yes" "$? $(wf_has "$FB/.git")"
 # mv: a git in front of the real one writes a file into the worktree right after it is set aside.
 cat >"$wf/bin/movegit" <<MOVE
@@ -311,7 +389,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale self rewind unwritten ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

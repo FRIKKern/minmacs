@@ -67,18 +67,23 @@ wu_removal_old() {   # the old value
   wu_fresh
 }
 
-# A Wrap Up whose last part git refuses, the review's must-fix. The worktree holds a submodule, which
-# `git worktree remove` never takes without --force, and nothing before that part can see it. So the caches and
-# config parts run first and the worktree part fails. Nothing they moved may stay away: the worktree stays, so its
-# .env.local and node_modules come back from the Trash.
+# Refuse only the final Git remove, after the earlier parts moved their files. A nested repo would make the plan
+# refuse before any part runs.
 wu_refused_fixture() {
-  SUBR="$wu/sublib"; SW="$W/subw"
-  G init -q "$SUBR" && ( cd "$SUBR" && echo lib >lib.txt && G add -A && G commit -qm lib )
-  ( cd "$A" && G -c protocol.file.allow=always submodule add -q "$SUBR" lib >/dev/null 2>&1 && G commit -qm "add lib" && G push -q origin main 2>/dev/null )
-  G -C "$A" worktree add -q -b subw "$SW" main 2>/dev/null
-  ( cd "$SW" && G -c protocol.file.allow=always submodule update -q --init >/dev/null 2>&1 )
+  SW="$W/refused"
+  G -C "$A" worktree add -q -b refused "$SW" main 2>/dev/null
   printf 'SUB_SECRET=1\n' >"$SW/.env"
-  wu_session "$SW" subw
+  wu_session "$SW" refused
+  wu_git=$(command -v git)
+  cat >"$wu/bin/refuse-worktree-git" <<REFUSE
+#!/bin/sh
+if [ "\$#" = 6 ] && [ "\$4" = worktree ] && [ "\$5" = remove ] && [ "\$6" = "$SW" ]; then
+  echo "fixture refuses the final Git remove" >&2
+  exit 1
+fi
+exec "$wu_git" "\$@"
+REFUSE
+  chmod +x "$wu/bin/refuse-worktree-git"
 }
 wu_refused_fresh() {
   printf 'KEEP=me\n' >"$SW/.env.local"
@@ -94,10 +99,10 @@ wu_removal_refused() {   # an old value of the pref
     "$(echo "$J" | json "str(j['ready']) + ' ' + ' '.join(p['step'] for p in j['parts'])")"
   wu_t0=$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')
   wu_ino0="$(stat -f %i "$SW/.env.local") $(stat -f %i "$SW/node_modules/pkg/index.js")"
-  J=$("$T" verb work wrap-up "$SW" --json); r=$?
+  J=$(MINMACS_GIT="$wu/bin/refuse-worktree-git" "$T" verb work wrap-up "$SW" --json); r=$?
   check "wrapup refused $1: git refuses the worktree part, and the run fails there" "1 failed worktree yes" \
-    "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'git worktree remove refused' in j['error'] else ' ' + j['error'])")"
-  check "wrapup refused $1: the worktree is still there" yes "$(wu_has "$SW/lib/lib.txt")"
+    "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'fixture refuses the final Git remove' in j['error'] else ' ' + j['error'])")"
+  check "wrapup refused $1: the worktree is still there" yes "$(wu_has "$SW")"
   check "wrapup refused $1: its .env.local is still there, as it was" "KEEP=me" "$(cat "$SW/.env.local" 2>/dev/null)"
   check "wrapup refused $1: its node_modules is still there, as it was" "module.exports = 2" "$(cat "$SW/node_modules/pkg/index.js" 2>/dev/null)"
   check "wrapup refused $1: both came back by a rename, the same files and not copies" "$wu_ino0" \

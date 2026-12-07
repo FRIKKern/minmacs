@@ -72,8 +72,8 @@ BOOL MMWorktreeInRunnerFolder(NSString *path);
 ///   2. MMWorktreeUntouchable says nothing, no live process names it or a path in it, it is no main checkout and it
 ///      holds no .gitmodules
 ///   3. HEAD is the head that was listed, on the same branch, and that branch is not the remote's default branch
-///   4. `git ls-remote --symref origin HEAD` says now which branch is the remote's default and where its tip is. The
-///      tip is fetched when the repo lacks it, objects only: no ref, no FETCH_HEAD, no gc
+///   4. A configured origin names a separate repository. `git ls-remote --symref origin HEAD` reads its default
+///      branch and tip. The tip is fetched when the repo lacks it, objects only: no ref, no FETCH_HEAD, no gc
 ///   5. HEAD is an ancestor of that tip, with replace refs off. A squash merge, a patch-id match or a pull request's
 ///      word proves no such thing, so each of those keeps a way back
 ///   6. `git status` lists no change and no untracked file, whatever untracked-files config says, with no fsmonitor
@@ -109,9 +109,8 @@ BOOL MMWorktreeSecretLike(NSString *name);
 /// it holds more than 2,000,000 entries: what was not walked is not proven free of secrets.
 NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error);
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
-/// hidden folder beside it, so nothing written to its path from then on is deleted, looks once more at the moved
-/// folder, asks MMRemovalWallWhyNot of both paths as MMRemovalApply asks it, with MMRemovalRealPath and the record's
-/// "asked", which names both first, MMRemovalAsk, then `git worktree remove`, and
+/// hidden folder beside it, reads origin's default branch and tip again and rechecks the moved folder. Both paths
+/// must pass MMRemovalWallWhyNot and appear in the pending record on disk before Git may remove the worktree. Then
 /// `git branch -d` of the branch the proof read while it still names the proven commit. Anything that fails moves it
 /// back to its path and returns NO with *error.
 BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted,

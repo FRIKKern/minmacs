@@ -11,7 +11,7 @@
 #include <ctype.h>
 #include <fts.h>
 #include <libproc.h>
-#include <sys/proc.h>
+#include <unistd.h>
 #include <errno.h>
 
 /// git through MMGitPath and MMRun, with MMGit's environment, as the undo engine runs it, so $MINMACS_GIT and a
@@ -89,6 +89,16 @@ BOOL MMWorktreeSecretLike(NSString *name) {
 /// At most this many entries are walked. A folder bigger than that is not proven free of secrets.
 static const NSUInteger kWalkLimit = 2000000;
 
+static BOOL Exists(NSString *path);
+
+/// A bare repository has no .git entry. Its HEAD sits beside the object and ref stores.
+static BOOL BareRepoAtHead(FTSENT *entry) {
+    if (entry->fts_info == FTS_D || strcasecmp(entry->fts_name, "HEAD") != 0) return NO;
+    NSString *dir = [@(entry->fts_path) stringByDeletingLastPathComponent];
+    return Exists([dir stringByAppendingPathComponent:@"objects"]) &&
+           (Exists([dir stringByAppendingPathComponent:@"refs"]) || Exists([dir stringByAppendingPathComponent:@"reftable"]));
+}
+
 NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error) {
     if (repo) *repo = NO;
     if (error) *error = nil;
@@ -112,7 +122,7 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
         NSString *name = @(e->fts_name) ?: @"";
         // The path as fts built it from root, so its tail after root is the entry's own place, with no link resolved.
         NSString *inside = e->fts_pathlen > rootLen ? [rel stringByAppendingPathComponent:@(e->fts_path + rootLen + 1)] : rel;
-        if ([name.lowercaseString isEqualToString:@".git"]) { if (repo) *repo = YES; if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }
+        if ([name.lowercaseString isEqualToString:@".git"] || BareRepoAtHead(e)) { if (repo) *repo = YES; if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }
         if (e->fts_level > 0 && MMWorktreeSecretLike(name)) [found addObject:inside];
     }
     // fts_read ends with NULL and errno 0 at the end of the walk, and with errno set when it failed.
@@ -210,8 +220,14 @@ static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, N
     NSString *text = [[NSString alloc] initWithData:o ?: NSData.data encoding:NSUTF8StringEncoding];
     // Output that does not read as UTF-8 is no answer: an empty string in its place would read as nothing found.
     if (!text && o.length) return -1;
-    // A NUL-separated answer is kept byte for byte: a name may begin or end with a space or a return.
-    if (out) *out = [args containsObject:@"-z"] ? (text ?: @"") : [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    // Names and URLs may begin or end with whitespace. Keep path output byte for byte, and remove only Git's
+    // terminating newline from the remote URL.
+    if (out) {
+        if ([args containsObject:@"-z"]) *out = text ?: @"";
+        else if ([args.firstObject isEqualToString:@"remote"] && [args containsObject:@"get-url"])
+            *out = [text hasSuffix:@"\n"] ? [text substringToIndex:text.length - 1] : text;
+        else *out = [text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
     return r.status;
 }
 
@@ -281,12 +297,6 @@ static BOOL UnderRunnerFile(NSString *path) {
     return NO;
 }
 
-/// YES for a process that exited and waits to be reaped: it has no folder and writes nothing.
-static BOOL Zombie(pid_t pid) {
-    struct proc_bsdinfo b;
-    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, sizeof b) == sizeof b && b.pbi_status == SZOMB;
-}
-
 static NSString *FreshCwd(pid_t pid) {
     struct proc_vnodepathinfo v;
     if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) != sizeof v) return nil;
@@ -330,7 +340,13 @@ static NSString *ProcessNaming(NSString *worktree, BOOL under) {
             // Right before a delete for good, a process working inside counts too: it could still write there. Its
             // folder is read now, never the sample's memo, which may be older than a cd.
             NSString *cwd = FreshCwd(p.pid);
-            if (!cwd && kill(p.pid, 0) == 0 && !Zombie(p.pid)) return [NSString stringWithFormat:@"cannot verify: where %@, pid %d, works could not be read", p.name ?: @"a process", p.pid];
+            if (!cwd && MMProcAlive(p.key)) {
+                // A short-lived process can be between exec and exit during this read. Check the same identity again.
+                usleep(10000);
+                cwd = FreshCwd(p.pid);
+                if (!cwd && MMProcAlive(p.key))
+                    return [NSString stringWithFormat:@"cannot verify: where %@, pid %d, works could not be read", p.name ?: @"a process", p.pid];
+            }
             for (NSString *pre in inside)
                 if (cwd.length && ([cwd hasPrefix:pre] || [[cwd stringByAppendingString:@"/"] isEqualToString:pre]))
                     return [NSString stringWithFormat:@"%@, pid %d, works inside it", p.name ?: @"a process", p.pid];
@@ -359,6 +375,7 @@ NSString *MMWorktreeUntouchable(NSString *worktree) {
 @interface MMWorktreeProof ()
 @property (readwrite, copy) NSString *whyNot, *repo, *worktree, *head, *branch, *remote, *defaultBranch, *remoteTip;
 @property (readwrite) BOOL fetched;
+@property (copy) NSString *originURL;
 @end
 
 @implementation MMWorktreeProof
@@ -386,9 +403,11 @@ static NSSet<NSString *> *ForGoodCaches(void) {
 /// file, MMWorktreeSecretLike, and no git repo. .DS_Store is Finder's. Everything else is named.
 static NSArray<NSString *> *NotCaches(NSString *wt) {
     NSString *out = nil;
-    if (GitOut(wt, @[@"ls-files", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 60, &out) != 0) return nil;
+    if (GitOut(wt, @[@"ls-files", @"-z", @"--others", @"--ignored", @"--exclude-standard", @"--directory", @"--no-empty-directory"], 60, &out) != 0) return nil;
     NSMutableArray *bad = [NSMutableArray new];
-    for (NSString *line in Lines(out)) {
+    NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
+    for (NSString *line in [out componentsSeparatedByString:nul]) {
+        if (!line.length) continue;
         BOOL folder = [line hasSuffix:@"/"];
         NSString *rel = folder ? [line substringToIndex:line.length - 1] : line;
         if (!folder && [rel.lastPathComponent isEqualToString:@".DS_Store"]) continue;
@@ -498,6 +517,56 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     return nil;
 }
 
+static NSString *CommonGitDir(NSString *path) {
+    NSString *dir = nil;
+    if (GitOut(path, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], 30, &dir) != 0) return nil;
+    return MMRemovalRealPath(dir);
+}
+
+/// An explicit origin is required. A local bare origin is valid, but a path back to this repo only proves local state.
+static NSString *OriginWhyNot(MMWorktreeProof *p, NSString **url) {
+    if (GitOut(p.repo, @[@"remote", @"get-url", @"origin"], 30, url) != 0 || !(*url).length)
+        return @"cannot verify: there is no configured origin";
+    if (p.originURL && ![p.originURL isEqualToString:*url]) return @"the remote origin changed since it was checked";
+    NSString *local = nil;
+    if ([*url hasPrefix:@"file://"]) {
+        NSURL *u = [NSURL URLWithString:*url];
+        if (u.host.length && ![u.host isEqualToString:@"localhost"]) return @"cannot verify: origin has a non-local file URL";
+        if (!u.path.isAbsolutePath) return @"cannot verify: origin has an invalid file URL";
+        local = u.path;
+    } else {
+        // An SCP-style URL has a colon before any slash. Everything else without a scheme is a local path.
+        NSCharacterSet *delimiters = [NSCharacterSet characterSetWithCharactersInString:@"/:"];
+        NSRange first = [*url rangeOfCharacterFromSet:delimiters];
+        if (first.location == NSNotFound || [*url characterAtIndex:first.location] == '/')
+            local = (*url).isAbsolutePath ? *url : [p.repo stringByAppendingPathComponent:*url];
+    }
+    if (!local) return nil;
+    NSString *target = CommonGitDir(local);
+    if (!target) return @"cannot verify: the remote origin did not answer";
+    NSString *own = CommonGitDir(p.repo);
+    if (!own || [own isEqualToString:target]) return @"cannot verify: origin does not name a separate repository";
+    return nil;
+}
+
+/// Read origin's advertised default and tip together. Neither a local tracking ref nor a detached remote HEAD is proof.
+static NSString *ReadOrigin(MMWorktreeProof *p, NSString **branch, NSString **tip) {
+    NSString *url = nil, *out = nil;
+    NSString *why = OriginWhyNot(p, &url);
+    if (why) return why;
+    if (GitRun(p.repo, @[@"ls-remote", @"--symref", @"origin", @"HEAD"], NetEnvironment(), nil, 30, &out) != 0)
+        return @"cannot verify: the remote origin did not answer";
+    for (NSString *line in Lines(out)) {
+        NSArray *f = [line componentsSeparatedByString:@"\t"];
+        if (f.count != 2 || ![f[1] isEqualToString:@"HEAD"]) continue;
+        if ([f[0] hasPrefix:@"ref: refs/heads/"]) *branch = [f[0] substringFromIndex:16];
+        else if (IsSha(f[0])) *tip = f[0];
+    }
+    if (!(*branch).length || !IsSha(*tip)) return @"cannot verify: the remote origin did not say its default branch";
+    p.originURL = url;
+    return nil;
+}
+
 MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSString *head, NSString *keptWhy, NSArray<NSString *> *cacheNames) {
     MMWorktreeProof *p = [MMWorktreeProof new];
     p.repo = repo; p.worktree = worktree; p.remote = @"origin";
@@ -508,21 +577,16 @@ MMWorktreeProof *MMWorktreeProveMerged(NSString *repo, NSString *worktree, NSStr
     // The head that was listed, read again, and its branch.
     if (GitOut(worktree, @[@"rev-parse", @"--verify", @"--quiet", @"HEAD^{commit}"], 30, &out) != 0 || !IsSha(out))
         return Refused(p, @"cannot verify: its HEAD could not be read");
-    if (head.length && ![out isEqualToString:head]) return Refused(p, @"its HEAD moved since it was listed");
+    if (!IsSha(head) || ![out isEqualToString:head]) return Refused(p, @"its HEAD moved since it was listed");
     p.head = out;
     if (GitOut(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &out) == 0 && [out hasPrefix:@"refs/heads/"])
         p.branch = [out substringFromIndex:11];
-    // The remote's default branch and its tip, both as the remote says them now.
-    if (GitRun(repo, @[@"ls-remote", @"--symref", @"origin", @"HEAD"], NetEnvironment(), nil, 30, &out) != 0)
-        return Refused(p, @"cannot verify: the remote origin did not answer");
+    NSString *own = CommonGitDir(repo);
+    if (!own || ![own isEqualToString:CommonGitDir(worktree)])
+        return Refused(p, @"cannot verify: these folders do not belong to the same repository");
     NSString *def = nil, *tip = nil;
-    for (NSString *line in Lines(out)) {
-        NSArray *f = [line componentsSeparatedByString:@"\t"];
-        if (f.count != 2 || ![f[1] isEqualToString:@"HEAD"]) continue;
-        if ([f[0] hasPrefix:@"ref: refs/heads/"]) def = [f[0] substringFromIndex:16];
-        else if (IsSha(f[0])) tip = f[0];
-    }
-    if (!def.length || !IsSha(tip)) return Refused(p, @"cannot verify: the remote origin did not say its default branch");
+    NSString *remoteWhy = ReadOrigin(p, &def, &tip);
+    if (remoteWhy) return Refused(p, remoteWhy);
     p.defaultBranch = def; p.remoteTip = tip;
     if ([p.branch isEqualToString:def]) return Refused(p, @"it holds the default branch itself");
     NSString *commit = [tip stringByAppendingString:@"^{commit}"];
@@ -566,9 +630,19 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     NSString *aside = [wt.stringByDeletingLastPathComponent stringByAppendingPathComponent:
                        [NSString stringWithFormat:@".%@.minmacs-deleting-%d", wt.lastPathComponent, getpid()]];
     MMRemovalAsk(record, @[wt, aside]);
+    MMUndoRecord *written = [MMUndo.shared record:record.rid];
+    if (!written || written.state != MMUndoPending || ![written.payload isEqualToDictionary:record.payload]) {
+        if (error) *error = @"the undo record could not be written";
+        return NO;
+    }
     NSString *wall = WallWhyNot(wt, record);
     if (wall) { if (error) *error = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
     if (Exists(aside)) { if (error) *error = [@"something is already at " stringByAppendingString:aside]; return NO; }
+    struct stat original;
+    if (lstat(wt.fileSystemRepresentation, &original) != 0 || !S_ISDIR(original.st_mode)) {
+        if (error) *error = @"the worktree folder could not be identified";
+        return NO;
+    }
     // Set aside first, in one rename: nothing written to its path from here on lands in what git deletes.
     if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0) {
         if (error) *error = [@"git worktree move refused, and it is unchanged: " stringByAppendingString:out ?: @""];
@@ -579,11 +653,19 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
     // From here it is set aside: whatever happens, even an exception, it goes back unless git took it whole.
     @try {
-        why = LocalWhyNot(moved, cacheNames);
+        NSString *branch = nil, *tip = nil;
+        why = ReadOrigin(p, &branch, &tip);
+        if (!why && (![branch isEqualToString:p.defaultBranch] || ![tip isEqualToString:p.remoteTip]))
+            why = @"the default branch on origin changed since it was checked";
+        if (!why) why = LocalWhyNot(moved, cacheNames);
         if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
         // Right before git deletes it: a process working in the folder set aside, or naming either place.
         NSString *named = why ? nil : (ProcessNaming(aside, YES) ?: ProcessNaming(wt, YES));
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
+        struct stat current;
+        if (!why && (lstat(aside.fileSystemRepresentation, &current) != 0 || !S_ISDIR(current.st_mode) ||
+                     current.st_dev != original.st_dev || current.st_ino != original.st_ino))
+            why = @"the folder set aside is no longer the worktree that was checked";
         NSString *gone = nil;
         if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
     } @catch (NSException *x) {
@@ -619,8 +701,9 @@ NSString *MMWorktreeNestedRepo(NSString *worktree) {
         if (e->fts_info == FTS_DP) continue;
         if (e->fts_info == FTS_ERR || e->fts_info == FTS_DNR || e->fts_info == FTS_NS) { why = @"its files could not all be checked: a part of it could not be read"; break; }
         if (++n > kWalkLimit) { why = @"its files could not all be checked: it holds too many"; break; }
-        if (strcasecmp(e->fts_name, ".git") != 0) continue;   // .GIT is a repo on a disk that folds case
-        if (e->fts_level == 1) { if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }   // its own
+        BOOL dotGit = strcasecmp(e->fts_name, ".git") == 0;   // .GIT is a repo on a disk that folds case
+        if (!dotGit && !BareRepoAtHead(e)) continue;
+        if (dotGit && e->fts_level == 1) { if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP); continue; }   // its own
         why = [NSString stringWithFormat:@"a git repo lies inside it, at %s, which may hold commits of its own", e->fts_path + MIN(strlen(paths[0]) + 1, e->fts_pathlen)];
         break;
     }

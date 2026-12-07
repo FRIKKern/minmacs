@@ -10,7 +10,7 @@
 @interface MMWFTree : NSObject
 @property (copy) NSString *path, *repo, *branch;          // branch nil when detached
 @property (copy) NSString *findingID;                    // "workforest:worktree:<path>"
-@property BOOL isMain, locked, missing;
+@property BOOL isMain, locked, missing, runnerFolder;
 @property (copy) NSString *maker;                        // person, claude-code, cursor or conductor
 @property (copy) NSString *makerSession;
 // Git, from Know's git facts. gitKnown is NO until the first git facts arrive.

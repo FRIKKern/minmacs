@@ -1,6 +1,5 @@
 // WorkForest's model, words, keeps, menu and cards. See MMWFTree.h. Pure: no git, no disk, no processes.
 #import "Experts/WorkForest/MMWFTree.h"
-#import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
 #import "UI/MMInvestigateUI.h"
 
@@ -34,7 +33,7 @@ static NSDate *Date(id v) { return [v isKindOfClass:NSNumber.class] && [v double
 
 - (NSDictionary *)json {
     return @{@"path": Or(self.path), @"repo": Or(self.repo), @"branch": Or(self.branch), @"findingID": Or(self.findingID),
-             @"main": @(self.isMain), @"locked": @(self.locked), @"missing": @(self.missing), @"maker": Or(self.maker),
+             @"main": @(self.isMain), @"locked": @(self.locked), @"missing": @(self.missing), @"runnerFolder": @(self.runnerFolder), @"maker": Or(self.maker),
              @"makerSession": Or(self.makerSession), @"gitKnown": @(self.gitKnown), @"head": Or(self.head),
              @"defaultBranch": Or(self.defaultBranch), @"merged": Or(self.merged), @"upstream": Or(self.upstream),
              @"dirty": @(self.dirty), @"untracked": @(self.untracked), @"stashes": @(self.stashes), @"unpushed": @(self.unpushed),
@@ -51,6 +50,7 @@ static NSDate *Date(id v) { return [v isKindOfClass:NSNumber.class] && [v double
     MMWFTree *t = [MMWFTree new];
     t.path = j[@"path"]; t.repo = Str(j[@"repo"]); t.branch = Str(j[@"branch"]); t.findingID = Str(j[@"findingID"]);
     t.isMain = [j[@"main"] boolValue]; t.locked = [j[@"locked"] boolValue]; t.missing = [j[@"missing"] boolValue];
+    t.runnerFolder = [j[@"runnerFolder"] boolValue];
     t.maker = Str(j[@"maker"]); t.makerSession = Str(j[@"makerSession"]);
     t.gitKnown = [j[@"gitKnown"] boolValue]; t.head = Str(j[@"head"]); t.defaultBranch = Str(j[@"defaultBranch"]);
     t.merged = Str(j[@"merged"]); t.upstream = Str(j[@"upstream"]);
@@ -131,7 +131,7 @@ NSTimeInterval MMWFProactiveQuiet(void) { return EnvHours("WORKFOREST_PROACTIVE_
 NSString *MMWFWorkKeeps(MMWFTree *t) {
     if (t.isMain) return @"the main checkout";
     if (t.missing) return @"its folder is missing; prune tidies git's record of it";
-    if (MMWorktreeInRunnerFolder(t.path)) return @"a CI runner's work folder, which MinMacs never touches";
+    if (t.runnerFolder) return @"a CI runner's work folder, which MinMacs never touches";
     if ([t.maker isEqualToString:@"cursor"]) return @"Cursor made it, and MinMacs only shows Cursor's worktrees";
     if ([t.maker isEqualToString:@"conductor"]) return @"Conductor made it, and MinMacs only shows Conductor's worktrees";
     if (t.isProtected) return [NSString stringWithFormat:@"%@ is a long-lived branch", t.branch];
@@ -159,7 +159,7 @@ NSString *MMWFWorkKeeps(MMWFTree *t) {
 
 BOOL MMWFLooksMergedForGood(MMWFTree *t) {
     if (t.isMain || t.missing || !t.gitKnown || ![t.merged isEqualToString:@"ancestor"] || !t.onRemote) return NO;
-    if (![t.defaultBranch hasPrefix:@"origin/"] || MMWorktreeInRunnerFolder(t.path)) return NO;
+    if (![t.defaultBranch hasPrefix:@"origin/"] || t.runnerFolder) return NO;
     return t.dirty == 0 && t.untracked == 0 && t.stashes == 0 && t.unpushed == 0;
 }
 

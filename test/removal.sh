@@ -82,8 +82,12 @@ check "removal: a Wrap Up deletes what its parts staged only after the last part
   "$(grep -c 'freed += MMRemovalFinishStaged(ran);' Sources/Core/Act/MMWrapUp.m) $(grep -c 'MMRemovalPutBack(ran);' Sources/Core/Act/MMWrapUp.m)"
 check "removal: git worktree remove never gets --force" 0 "$(grep -rnE '"--force"|@"-f"' Sources/Core/Act Sources/Experts/WorkForest | grep -c .)"
 # The one thing MinMacs deletes for good is a worktree proven merged, and only its own words say so.
-check "removal: no string in the code says for good, but those of a merged worktree deleted for good" 0 \
-  "$(grep -rnE '@"[^"]*for good' Sources --include='*.m' --include='*.h' | grep -vE '^Sources/(Shell/MMWindowLog|Experts/WorkForest/MMWFTree|Experts/WorkForest/MMWFCLI)\.m:[0-9]+:.*@"[^"]*[Dd]eleted [^"]*for good' | grep -c .)"
+check "removal: only the merged-worktree feature says for good" 0 \
+  "$(grep -rniE '@"[^"]*for good' Sources --include='*.m' --include='*.h' |
+     grep -vE '^Sources/Shell/MMWindowLog\.m:[0-9]+:.*Deleted the worktree .* for good' |
+     grep -vE '^Sources/Experts/WorkForest/MM(WFTree|WFCLI|WorkForest)\.m:[0-9]+:.*(deleted .*for good|deleted for good|Delete (the Worktree .* )?for Good|delete it for good)' |
+     grep -vE '^Sources/Core/Act/MMWorktreeAct\.m:[0-9]+:.*(ignored .*for good|only a person deletes it for good|only a press in the app deletes it for good|the Mac runs unattended, so nothing is deleted for good)' |
+     grep -c .)"
 
 if [ "$rm_r" = 0 ]; then
   echo "-- the pref, the decision, the delete and the records"
