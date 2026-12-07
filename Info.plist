@@ -35,6 +35,8 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>MinMacs reads the tabs open in your browser so it can close the ones a Wrap Up or a trim asks for, such as a finished worktree's localhost tabs. It also brings a Terminal or iTerm tab to the front when you pick Go to. It automates no other app.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Frikk Jarl</string>
 </dict>
