@@ -113,6 +113,7 @@ static NSString *StateOf(MMFinding *f, MMWindowKind kind) {
             if (Str(x[@"merged"])) return @"merged";
             return [Num(x[@"protected"]) boolValue] ? @"kept" : nil;
         case MMWindowCache:
+            if ([Num(x[@"permissionDenied"]) boolValue]) return @"permission denied";
             if ([state isEqualToString:@"kept"]) return @"kept";
             return [state isEqualToString:@"live"] ? @"in use" : nil;
         case MMWindowSystem: return nil;   // the rest of the memory has rows of its own, MMWindowRest.m
@@ -284,7 +285,6 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
     row.name = !f ? r.name ?: @"" : row.kind == MMWindowAgent ? AgentName(f, s) : MMWindowNameOf(f);
     row.needsYou = r.needsYou;
     if (r.unit == MMPerformanceTabs) row.tabs = (NSInteger)r.number; else row.bytes = r.number;
-    // A worktree whose size is not measured yet holds 0, which is no reading. The model's row says which, issue #76.
     row.unmeasured = r.unmeasured;
     if (!f) return row;
     NSDictionary *x = f.facts;

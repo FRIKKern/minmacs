@@ -13,6 +13,7 @@
 #import "Core/Store/MMLog.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
+#include <errno.h>
 #include <fnmatch.h>
 #include <fts.h>
 #include <glob.h>
@@ -365,6 +366,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     if (self.kind.isFamily) j[@"leftovers"] = [self.leftovers valueForKey:@"lastPathComponent"] ?: @[];
     if (self.lastUsed) j[@"lastUsed"] = @(self.lastUsed.timeIntervalSince1970);
     MMSize w = self.whole, s = self.size;
+    if (s.permissionDenied) j[@"permissionDenied"] = @YES;
     if (w.allocated != s.allocated || w.freedIfDeleted != s.freedIfDeleted || w.files != s.files)
         j[@"whole"] = @{@"allocated": @(w.allocated), @"freed": @(w.freedIfDeleted), @"files": @(w.files)};
     MMClutterTrend t = self.trend;
@@ -386,9 +388,11 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     i.databaseName = Str(j[@"databaseName"]);
     i.ownerGone = [j[@"ownerGone"] boolValue];
     i.unproven = Str(j[@"unproven"]);
-    i.size = (MMSize){ [j[@"allocated"] unsignedLongLongValue], [j[@"freed"] unsignedLongLongValue], [j[@"files"] integerValue], 0 };
+    i.size = (MMSize){ .allocated = [j[@"allocated"] unsignedLongLongValue], .freedIfDeleted = [j[@"freed"] unsignedLongLongValue],
+                      .files = [j[@"files"] integerValue], .permissionDenied = Flag(j[@"permissionDenied"], NO) };
     NSDictionary *w = [j[@"whole"] isKindOfClass:NSDictionary.class] ? j[@"whole"] : nil;
-    i.whole = w ? (MMSize){ [w[@"allocated"] unsignedLongLongValue], [w[@"freed"] unsignedLongLongValue], [w[@"files"] integerValue], 0 } : i.size;
+    i.whole = w ? (MMSize){ .allocated = [w[@"allocated"] unsignedLongLongValue], .freedIfDeleted = [w[@"freed"] unsignedLongLongValue],
+                           .files = [w[@"files"] integerValue], .permissionDenied = i.size.permissionDenied } : i.size;
     if ([j[@"lastUsed"] doubleValue] > 0) i.lastUsed = [NSDate dateWithTimeIntervalSince1970:[j[@"lastUsed"] doubleValue]];
     NSString *st = Str(j[@"state"]);
     i.state = [st isEqualToString:@"free"] ? MMClutterFree : [st isEqualToString:@"live"] ? MMClutterLive : MMClutterKept;
@@ -1185,15 +1189,21 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 }
             continue;
         }
-        for (NSString *pat in k.leafPatterns)
-            for (NSString *p in Glob(pat)) @autoreleasepool {
+        NSString *trashPath = [k.kindID isEqualToString:@"trash"] ? [ScanMemo().chome stringByAppendingPathComponent:@".Trash"] : nil;
+        for (NSString *pat in k.leafPatterns) {
+            // The Trash's literal path still names an item when macOS denies even the stat. glob would simply drop it.
+            BOOL trash = [pat isEqualToString:trashPath];
+            for (NSString *p in (trash ? @[pat] : Glob(pat))) @autoreleasepool {
                 struct stat st;
-                if (lstat(p.fileSystemRepresentation, &st) != 0 || S_ISLNK(st.st_mode)) continue;
+                if (lstat(p.fileSystemRepresentation, &st) != 0) {
+                    if (!trash || (errno != EPERM && errno != EACCES)) continue;
+                } else if (S_ISLNK(st.st_mode)) continue;
                 if ([self kindFor:p projects:projects] != k) continue;
                 MMClutterItem *i = [MMClutterItem new];
                 i.kind = k; i.path = p; i.members = @[p];
                 [out addObject:i];
             }
+        }
     }
     return out;
 }
@@ -1437,16 +1447,23 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     for (NSString *r in roots) @autoreleasepool {
         if (sizes[r]) continue;
         MMSize s = [MMSizer quick:r];
-        sizes[r] = @{@"allocated": @(s.allocated), @"freedIfDeleted": @(s.freedIfDeleted), @"files": @(s.files), @"errors": @(s.errors)};
+        sizes[r] = @{@"allocated": @(s.allocated), @"freedIfDeleted": @(s.freedIfDeleted), @"files": @(s.files),
+                     @"errors": @(s.errors), @"permissionDenied": @(s.permissionDenied)};
     }
     for (MMClutterItem *i in items) {
         MMSize total = {0};
+        BOOL trash = [i.kind.kindID isEqualToString:@"trash"];
         if (i.kind.walk) for (NSString *m in i.actOn) {
             NSDictionary *s = sizes[m];
             total.allocated += [s[@"allocated"] unsignedLongLongValue];
             total.freedIfDeleted += [s[@"freedIfDeleted"] unsignedLongLongValue];
             total.files += [s[@"files"] integerValue];
             total.errors += [s[@"errors"] integerValue];
+            if (trash && [s[@"permissionDenied"] boolValue]) total.permissionDenied = YES;
+        }
+        if (total.permissionDenied) {
+            total.allocated = total.freedIfDeleted = 0;
+            i.why = @"Full Disk Access is needed to measure the Trash.";
         }
         i.size = total; i.whole = total;
     }
@@ -1561,6 +1578,8 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     for (MMClutterItem *i in found)
         if (!i.databaseName) totals[i.kind.kindID] = @(totals[i.kind.kindID].doubleValue + (double)i.size.allocated);
     NSMutableDictionary<NSString *, NSValue *> *trends = [NSMutableDictionary new];
+    // A denied walk leaves no trend point for its row, even when other paths in the row could be measured.
+    for (MMClutterItem *i in found) if (i.size.permissionDenied) [totals removeObjectForKey:i.kind.kindID];
     for (NSString *kid in totals) {
         if (!_byID[kid].walk) continue;
         [MMLog.shared addPoint:MMClutterSeries(kid) value:totals[kid].doubleValue at:now bucket:86400];

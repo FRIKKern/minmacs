@@ -70,3 +70,4 @@ The header is what deleting frees, then finished projects, what the Trash holds 
 - Docker, Colima, OrbStack and Homebrew rows only report, since their commands change data in place that a recovery copy cannot bring back. The command action could run their commands once their rows become tool rows, which is a registry change.
 - `registry/clutter-schema.json` accepts `quitFirst` on a tool row, but no shipped row uses it yet, so only fixture rows carry it so far.
 - The Trash frees nothing until the person empties it. The header says what it holds.
+- When a scan is denied access to the Trash, `clutter list --json` reports `trashPermissionDenied: true` and `trashBytes: null`. A readable empty Trash reports zero bytes.

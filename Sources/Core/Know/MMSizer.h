@@ -7,6 +7,7 @@ typedef struct {
     uint64_t allocated;          // what du reports
     uint64_t freedIfDeleted;     // private bytes, with a clone id counted once when all its holders are in the set
     NSInteger files, errors;
+    BOOL permissionDenied;      // the walk encountered EPERM or EACCES
 } MMSize;
 
 /// P16. Three tiers. Starts from NN internal/sizer, with getattrlistbulk as the periodic tier.
@@ -20,3 +21,8 @@ typedef struct {
 /// Returns the bytes freed, negative when the volume filled. action returns NO when it failed.
 + (int64_t)freedOnVolume:(NSString *)path by:(BOOL (^)(void))action;
 @end
+
+#ifdef MM_TESTS
+/// Lets a fixture return a macOS permission error from the root directory open.
+void MMUseSizerOpen(int (*openRoot)(const char *path, int flags));
+#endif

@@ -36,6 +36,24 @@ typedef struct {
 
 typedef void (^MMFileVisit)(const MMFileFacts *f, int dirfd, const char *name);
 
+#ifdef MM_TESTS
+static int (*gOpenRoot)(const char *, int);
+void MMUseSizerOpen(int (*openRoot)(const char *, int)) { gOpenRoot = openRoot; }
+#endif
+
+static int OpenRoot(const char *path) {
+    int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+#ifdef MM_TESTS
+    if (gOpenRoot) return gOpenRoot(path, flags);
+#endif
+    return open(path, flags);
+}
+
+static void WalkError(MMSize *size, int error) {
+    size->errors++;
+    if (error == EPERM || error == EACCES) size->permissionDenied = YES;
+}
+
 /// The packed entry of one getattrlistbulk result, in bit order, with FSOPT_PACK_INVAL_ATTRS so the layout is fixed.
 /// Values are read with memcpy, because 8-byte fields sit on 4-byte boundaries.
 static BOOL Unpack(const char *entry, MMFileFacts *f, fsobj_type_t *type, const char **name) {
@@ -63,7 +81,7 @@ static BOOL Unpack(const char *entry, MMFileFacts *f, fsobj_type_t *type, const 
 
 /// Walks the folder dirfd with getattrlistbulk, calls visit for every regular file, and stays on device dev.
 /// Symlinks are never followed. A folder it cannot open counts one error.
-static void WalkDir(int dirfd, dev_t dev, NSInteger *errors, BOOL (^stop)(void), MMFileVisit visit) {
+static void WalkDir(int dirfd, dev_t dev, MMSize *size, BOOL (^stop)(void), MMFileVisit visit) {
     struct attrlist al = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
         .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID,
@@ -72,11 +90,11 @@ static void WalkDir(int dirfd, dev_t dev, NSInteger *errors, BOOL (^stop)(void),
     };
     static const size_t kBuf = 256 * 1024;
     char *buf = malloc(kBuf);
-    if (!buf) { (*errors)++; return; }
+    if (!buf) { size->errors++; return; }
     for (;;) {
         if (stop && stop()) break;
         int n = getattrlistbulk(dirfd, &al, buf, kBuf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED);
-        if (n < 0) { if (errno == EINTR) continue; (*errors)++; break; }
+        if (n < 0) { if (errno == EINTR) continue; WalkError(size, errno); break; }
         if (n == 0) break;
         const char *entry = buf;
         for (int i = 0; i < n; i++) {
@@ -88,8 +106,8 @@ static void WalkDir(int dirfd, dev_t dev, NSInteger *errors, BOOL (^stop)(void),
             if (type == VREG) visit(&f, dirfd, name);
             else if (type == VDIR) {
                 int sub = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-                if (sub < 0) { (*errors)++; continue; }
-                WalkDir(sub, dev, errors, stop, visit);
+                if (sub < 0) { WalkError(size, errno); continue; }
+                WalkDir(sub, dev, size, stop, visit);
                 close(sub);
             }
         }
@@ -97,19 +115,20 @@ static void WalkDir(int dirfd, dev_t dev, NSInteger *errors, BOOL (^stop)(void),
     free(buf);
 }
 
-/// Walks root, a folder or one file. Returns NO when root cannot be read at all.
-static BOOL WalkRoot(NSString *root, NSInteger *errors, BOOL (^stop)(void), MMFileVisit visit) {
+/// Walks root, a folder or one file.
+static void WalkRoot(NSString *root, MMSize *size, BOOL (^stop)(void), MMFileVisit visit) {
     const char *path = root.fileSystemRepresentation;
     struct stat st;
-    if (!path || lstat(path, &st) != 0) { (*errors)++; return NO; }
+    if (!path) { size->errors++; return; }
+    if (lstat(path, &st) != 0) { WalkError(size, errno); return; }
     if (S_ISDIR(st.st_mode)) {
-        int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) { (*errors)++; return NO; }
-        WalkDir(fd, st.st_dev, errors, stop, visit);
+        int fd = OpenRoot(path);
+        if (fd < 0) { WalkError(size, errno); return; }
+        WalkDir(fd, st.st_dev, size, stop, visit);
         close(fd);
-        return YES;
+        return;
     }
-    if (!S_ISREG(st.st_mode)) return YES;
+    if (!S_ISREG(st.st_mode)) return;
     // One file: getattrlist on its folder entry, with the same attributes the bulk walk reads.
     struct attrlist al = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
@@ -118,11 +137,10 @@ static BOOL WalkRoot(NSString *root, NSInteger *errors, BOOL (^stop)(void), MMFi
         .forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONE_REFCNT,
     };
     char buf[4096];
-    if (getattrlist(path, &al, buf, sizeof buf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW) != 0) { (*errors)++; return NO; }
+    if (getattrlist(path, &al, buf, sizeof buf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW) != 0) { WalkError(size, errno); return; }
     MMFileFacts f = {0}; fsobj_type_t type; const char *name;
     Unpack(buf, &f, &type, &name);
     visit(&f, AT_FDCWD, path);   // an absolute path, so openat ignores the folder
-    return YES;
 }
 
 #pragma mark - The clone-id estimate, tier 1
@@ -207,18 +225,15 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
 
 + (MMSize)quick:(NSString *)root {
     MMSizeTally *t = [MMSizeTally new];
-    NSInteger errors = 0;
-    if (root.length) WalkRoot(root.stringByStandardizingPath, &errors, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [t add:f]; });
+    if (root.length) WalkRoot(root.stringByStandardizingPath, &t->size, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [t add:f]; });
     MMSize s = t->size;
     s.freedIfDeleted = [t estimate];
-    s.errors += errors;
     return s;
 }
 
 + (uint64_t)exact:(NSArray<NSString *> *)roots {
     NSDate *start = NSDate.date;
     MMSizeTally *t = [MMSizeTally new];
-    NSInteger errors = 0;
     __block BOOL over = NO;
     BOOL (^stop)(void) = ^BOOL { return over; };
     // Pass 1: the inodes, their links and their clone families, with no file opened.
@@ -231,7 +246,7 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
         for (NSString *w in walked) if ([root isEqualToString:w] || [root hasPrefix:[w stringByAppendingString:@"/"]]) inside = YES;
         if (inside) continue;
         [walked addObject:root];
-        WalkRoot(root, &errors, stop, ^(const MMFileFacts *f, int dirfd, const char *name) {
+        WalkRoot(root, &t->size, stop, ^(const MMFileFacts *f, int dirfd, const char *name) {
             [t add:f];
             if (t->size.files > (NSInteger)kExactMaxFiles || -start.timeIntervalSinceNow > kExactBudget) over = YES;
         });
@@ -239,7 +254,7 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
     if (over) {
         // Too large for the union. The estimate over every root at once.
         MMSizeTally *e = [MMSizeTally new];
-        for (NSString *root in walked) WalkRoot(root, &errors, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [e add:f]; });
+        for (NSString *root in walked) WalkRoot(root, &e->size, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [e add:f]; });
         return [e estimate];
     }
 
@@ -268,7 +283,7 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
     NSMutableData *edges = [NSMutableData new];
     NSMutableSet<NSNumber *> *mapped = [NSMutableSet new];
     for (NSString *root in walked)
-        WalkRoot(root, &errors, nil, ^(const MMFileFacts *f, int dirfd, const char *name) {
+        WalkRoot(root, &t->size, nil, ^(const MMFileFacts *f, int dirfd, const char *name) {
             NSNumber *k = @(f->fileID);
             if ([mapped containsObject:k] || !index[k]) return;
             [mapped addObject:k];

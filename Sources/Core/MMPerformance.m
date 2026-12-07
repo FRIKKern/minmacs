@@ -297,9 +297,8 @@ static MMPerformanceRow *RowFor(MMFinding *f, NSString *group, MMPerformanceSide
         id urls = f.facts[@"urls"];
         r.number = [urls isKindOfClass:NSArray.class] ? [urls count] : 0; r.unit = MMPerformanceTabs;
     } else r.number = side == MMPerformanceMemory ? f.cost.ramBytes : f.cost.diskFreed;
-    // A worktree's size comes from a walk in the background. Until the first one ends its cost holds 0, which is no
-    // reading. A folder that is gone holds nothing, and that 0 is one. A finding with no sized fact keeps its number.
-    if ([group isEqualToString:MMPerformanceWorktrees]) r.unmeasured = f.unmeasured;
+    // A pending worktree walk or a denied Trash scan leaves the size unmeasured.
+    r.unmeasured = f.unmeasured;
     return r;
 }
 
