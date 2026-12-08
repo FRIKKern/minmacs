@@ -9,9 +9,22 @@
 // the dock, the pill, the cards and the field, MinMacs's own dog peeking over the window as it peeks over the
 // menu bar (overhaul D2), its one rose stitch the tongue. Colour is the app's own and only for state or data:
 // memory blue, disk amber, the fix orange, the active row blue, each group's ink on its marks.
-import { type Frame, type Key, matchesShortcut, setCell } from "tui"
+import {
+  clusterAt,
+  clusterEnd,
+  clusterWidth,
+  type Frame,
+  type Key,
+  matchesShortcut,
+  setCell,
+  truncate,
+  widthOf,
+  wrap as wrapCells,
+  write,
+} from "tui"
 import {
   ASK_BACK,
+  ASK_CANNOT,
   ASK_TITLE,
   type Answer,
   answerFor,
@@ -764,6 +777,8 @@ function ask(q: string) {
   const got = answerFor(question)
   pressed = null
   answerOffset = 0
+  // A new answer lets go of the active row unless it opens another story.
+  active = null
   if ("row" in got) {
     // "what is :3001" makes that row the active one, so its story shows
     if (rowByKey(got.row)) {
@@ -771,12 +786,10 @@ function ask(q: string) {
       answer = null
       return
     }
-    answer = { question, answer: "I can't answer that without the model yet.", entries: [] }
+    answer = { question, answer: ASK_CANNOT, entries: [] }
     return
   }
   answer = got
-  // a new answer lets go of the active row, so the answer shows at once
-  active = null
 }
 
 function scrollAnswer(by: number) {
@@ -784,16 +797,21 @@ function scrollAnswer(by: number) {
 }
 
 function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number, bottom: number, compact: boolean) {
-  const asked = [...`You asked “${a.question}”`]
+  const asked = `You asked “${a.question}”`
   const back = ASK_BACK
   const room = width - len(back) - 2
-  const askedLines = wrap(asked.slice(0, room * 3).join(""), room)
+  const { ambiguousWidth } = frame.cells
+  const preview = truncate(asked, room * 3, "", ambiguousWidth)
+  const askedLines = wrapCells(preview, room, ambiguousWidth)
   const visibleLines = askedLines.slice(0, 2)
-  if (visibleLines.length < askedLines.length || asked.length > room * 3) {
+  if (visibleLines.length < askedLines.length || preview !== asked) {
     const lastLine = visibleLines.pop() ?? ""
-    visibleLines.push(`${[...lastLine].slice(0, room - 4).join("").trimEnd()}...”`)
+    const ending = "...”"
+    const line = truncate(lastLine, room - widthOf(ending, ambiguousWidth), "", ambiguousWidth)
+    visibleLines.push(line.trimEnd() + ending)
   }
-  visibleLines.forEach((l, i) => put(frame, x, y + i, l, FAINT))
+  const ink = style(frame, FAINT, PANEL)
+  visibleLines.forEach((l, i) => write(frame.cells, x, y + i, l, ink, x + room))
   put(frame, x + width - len(back), y, back, MUTED, { underline: true })
   hit(x + width - len(back), x + width - 1, y, () => (answer = null))
   let cy = y + visibleLines.length + (compact ? 0 : 1)
@@ -855,12 +873,25 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
   for (let yy = y; yy <= bottom; yy++) hit(x, x + width - 1, yy, undefined, { scroll: scrollAnswer })
 }
 
+/** Keep the last columns of the field without cutting a grapheme in two. */
+function tailByWidth(s: string, columns: number, ambiguousWidth: number) {
+  let width = widthOf(s, ambiguousWidth)
+  let start = 0
+  while (width > columns) {
+    const cluster = clusterAt(s, start, ambiguousWidth)
+    width -= clusterWidth(cluster)
+    start = clusterEnd(cluster)
+  }
+  return s.slice(start)
+}
+
 function drawField(frame: Frame, x: number, y: number, width: number) {
   pill(frame, x, y, width, RAISED)
   if (asking || field) {
-    const room = width - 4
-    const shown = [...field].slice(-room + 1).join("")
-    const e = put(frame, x + 2, y, shown, WHITE)
+    const start = x + 2
+    const room = width - 5 // two cells of padding at each end and one for the cursor
+    const shown = tailByWidth(field, room, frame.cells.ambiguousWidth)
+    const e = write(frame.cells, start, y, shown, style(frame, WHITE, RAISED), start + room)
     if (asking) put(frame, e, y, " ", RAISED, { bg: INK })
     const hint = "return asks · esc clears"
     if (asking && x + width - 2 - len(hint) > e + 2) put(frame, x + width - 2 - len(hint), y, hint, FAINT)

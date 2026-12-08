@@ -544,7 +544,9 @@ export function answerFor(q: string): Answer | { row: string } {
   const s = q.toLowerCase()
   const what = s.match(/what is\s+:?(\d{2,5})/)
   if (what) return { row: `server:${what[1]}` }
-  if (/why/.test(s) && /stop/.test(s)) {
+  const numbers = s.match(/\b\d+\b/g)
+  const port = s.match(/\bstop(?:ped)?\s+:?(\d+)\b/)?.[1] ?? (numbers?.length === 1 ? numbers[0] : undefined)
+  if (/why/.test(s) && /stop/.test(s) && port === "4321") {
     return {
       question: q,
       answer: "The log holds 2 actions on “4321”, newest first, each with its own reason.",

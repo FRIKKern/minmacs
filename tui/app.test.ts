@@ -2,6 +2,7 @@ import { equal, match, ok } from "node:assert/strict"
 import { test } from "node:test"
 import { createTestApp } from "tui"
 import { keys, stage, view } from "./app.ts"
+import { ASK_BACK, ASK_CANNOT, answerFor } from "./data.ts"
 
 function demo(rows: number, state: Parameters<typeof stage>[0] = {}) {
   stage(state)
@@ -28,6 +29,81 @@ test("the fixture answer can be read and scrolled at the minimum size", () => {
   ok(app.find("Its last hour"))
   app.press("escape")
   ok(app.find("Its reason: idle for"))
+})
+
+test("the stop history requires the fixture's port", () => {
+  const stopped = answerFor("Why did you stop :4321 Astro?")
+  ok("entries" in stopped)
+  equal(stopped.entries.length, 2)
+
+  for (const question of [
+    "Why did you stop :3001?",
+    "With :4321 still up, why did you stop :3001?",
+    "With :4321 still up, why did you stop the server on :3001?",
+    "Why did you stop :43210?",
+    "Why did you stop the server?",
+  ]) {
+    const result = answerFor(question)
+    ok("answer" in result)
+    equal(result.answer, ASK_CANNOT, question)
+    equal(result.entries.length, 0, question)
+  }
+})
+
+test("an unknown port answer replaces the open row story", () => {
+  const app = demo(28, { active: "server:4321" })
+  ok(app.find("Its last hour"))
+  app.press("a")
+  app.type("What is :9999?")
+  app.press("enter")
+  ok(app.find("You asked “What is"))
+  ok(app.find(":9999?”"))
+  ok(app.find("I can't answer that without the model"))
+  equal(app.find("Its last hour"), null)
+})
+
+test("the Ask field clips whole glyphs and places the cursor by column", () => {
+  const app = demo(28)
+  const field = app.find("Ask MinMacs")
+  ok(field)
+  const { x, y } = field
+  app.press("a")
+  app.input("\x1b[200~" + "界" + "中".repeat(15) + "👩‍💻e\u0301x" + "\x1b[201~")
+
+  equal(app.cell(x, y).text, "中")
+  equal(app.cell(x + 1, y).text, "")
+  equal(app.cell(x + 30, y).text, "👩‍💻")
+  equal(app.cell(x + 31, y).text, "")
+  equal(app.cell(x + 32, y).text, "e\u0301")
+  equal(app.cell(x + 33, y).text, "x")
+  equal(app.cell(x + 34, y).text, " ")
+  equal(app.cell(x + 34, y).bg, "#ededed")
+  equal(app.cell(x + 37, y).text, "▌")
+})
+
+test("the question echo wraps and truncates by column", () => {
+  const app = demo(28)
+  app.press("a")
+  app.input("\x1b[200~" + "中👩‍💻e\u0301 " + "界".repeat(50) + "\x1b[201~")
+  app.press("enter")
+
+  const echo = app.find("You asked “")
+  ok(echo)
+  const { x, y } = echo
+  equal(app.cell(x + 11, y).text, "中")
+  equal(app.cell(x + 12, y).text, "")
+  equal(app.cell(x + 13, y).text, "👩‍💻")
+  equal(app.cell(x + 14, y).text, "")
+  equal(app.cell(x + 15, y).text, "e\u0301")
+  const back = app.find(ASK_BACK)
+  ok(back)
+  equal(back.y, y)
+  equal(app.cell(back.x - 1, y).text, " ")
+  equal(app.cell(x + 16, y + 1).text, "界")
+  equal(app.cell(x + 17, y + 1).text, "")
+  equal(app.cell(x + 21, y + 1).text, "”")
+  equal(app.cell(back.x - 1, y + 1).text, " ")
+  equal(app.cell(81, y + 1).text, "│")
 })
 
 test("a long pasted question keeps its answer in the middle panel", () => {
