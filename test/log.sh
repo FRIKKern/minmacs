@@ -145,6 +145,14 @@ if [ "$lg_r" = 0 ]; then
   check "log: the row holds what, by, planned, done, skipped and gains" "by done gains planned skipped what|locohost proactive 1 0" \
     "$(/usr/bin/sqlite3 "$lg_pass/minmacs.sqlite" "SELECT (SELECT group_concat(key, ' ') FROM (SELECT key FROM json_each(body) ORDER BY key)) || '|' || json_extract(body, '\$.what') || ' ' || json_extract(body, '\$.by') || ' ' || json_extract(body, '\$.planned') || ' ' || json_extract(body, '\$.done') FROM rows WHERE tbl = 'run'")"
   check "log: nothing was stopped: no undo record was written" 0 "$(/usr/bin/sqlite3 "$lg_pass/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'undo'")"
+  MINMACS_HOME="$lg_dir/recovery" "$lg_pass/bin/pass-$$" recovery >"$lg_dir/recovery.out" 2>"$lg_dir/recovery.err"
+  check "log: the failed-commit and corruption fixture ran" 0 "$?"
+  check "log: a failed commit returns no row and persists no undo record" "0 0" \
+    "$(awk '$1 == "commit" { print $2, $3 }' "$lg_dir/recovery.out")"
+  check "log: writes resume after the WAL can grow and the earlier row survives" "1 1" \
+    "$(awk '$1 == "retry" { print $2, $3 }' "$lg_dir/recovery.out")"
+  check "log: malformed bodies read empty and the good undo body survives" "0 0 1" \
+    "$(awk '$1 == "corrupt" { print $2, $3, $4 }' "$lg_dir/recovery.out")"
 fi
 
 echo "-- the sources"

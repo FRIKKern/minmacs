@@ -2,7 +2,7 @@
 // snapshot from the fixture repos and servers, and clicks through from each side the way a person does: it builds a
 // card from its spec with the kit, picks the card's link row, and opens what the link opens through the shell's
 // MMLinkMenu. The linked card must be the first row below the header. It also renders both cards to PNG.
-// Usage: links <worktree> <port in it> <render folder>. Prints one JSON object.
+// Usage: links <worktree> <port in it> <render folder> | links --ports-only. Prints one JSON object.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
 #import "CLI/MMCLI.h"
@@ -56,25 +56,34 @@ static NSDictionary *Open(NSString *expert, NSString *key, MMSnapshot *s, BOOL o
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "_walk")) return MMWorkerChildMain();   // the worker child is this same binary
-        if (argc < 4) { fprintf(stderr, "usage: links <worktree> <port> <render folder>\n"); return 2; }
+        BOOL portsOnly = argc == 2 && !strcmp(argv[1], "--ports-only");
+        if (!portsOnly && argc != 4) { fprintf(stderr, "usage: links <worktree> <port> <render folder> | links --ports-only\n"); return 2; }
         [NSApplication sharedApplication];
         MMRegisterExpert(MMLocoHost.shared);
         MMRegisterExpert(MMWorkForestExpert.shared);
         MMLHInCLI = YES;
+        MMSnapshot *s = MMCLISettledSnapshot(NO);
+        NSMutableArray<NSNumber *> *seen = [NSMutableArray new];
+        NSArray<MMFinding *> *servers = [s findingsFor:@"locohost"];
+        for (MMFinding *f in servers) [seen addObjectsFromArray:f.facts[@"ports"] ?: @[]];
+        NSMutableDictionary *r = [@{@"locohostPorts": [seen sortedArrayUsingSelector:@selector(compare:)]} mutableCopy];
+        if (portsOnly) {
+            NSData *data = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
+            puts([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
+            return 0;
+        }
         MMSetLinkOpener(^(NSString *expert, NSString *key) { gExpert = expert; gKey = key; });
         NSString *tree = @(argv[1]), *out = @(argv[3]);
         NSInteger port = atoi(argv[2]);
-        MMSnapshot *s = MMCLISettledSnapshot(NO);
         // What the graph queue prepares for each snapshot in the app: the menus and cards read it on main, and main
         // builds no Wrap Up plan and resolves no server folder.
         dispatch_semaphore_t prepared = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [s prepareFor:MMExperts()]; dispatch_semaphore_signal(prepared); });
         dispatch_semaphore_wait(prepared, DISPATCH_TIME_FOREVER);
         NSMutableArray<NSMenu *> *keep = [NSMutableArray new];
-        NSMutableDictionary *r = [NSMutableDictionary new];
 
         MMFinding *server = nil, *wt = nil;
-        for (MMFinding *f in [s findingsFor:@"locohost"]) if ([f.facts[@"ports"] containsObject:@(port)]) server = f;
+        for (MMFinding *f in servers) if ([f.facts[@"ports"] containsObject:@(port)]) server = f;
         for (MMFinding *f in [s findingsFor:@"workforest"]) if ([f.path.lastPathComponent isEqualToString:tree.lastPathComponent]) wt = f;
         r[@"server"] = server.findingID ?: @""; r[@"worktree"] = wt.findingID ?: @"";
         if (!server || !wt) { printf("%s\n", [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:r options:0 error:nil] encoding:NSUTF8StringEncoding].UTF8String); return 1; }
