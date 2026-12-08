@@ -116,6 +116,21 @@ check "git: replacing the gitfile with a main Git directory changes the indexed 
 check "git: fresh and updated history use the main checkout type" "$gr_main_head|none|$gr_main_head|none" \
   "$(printf '%s' "$GO" | json "'|'.join(j[k][f] for k in ('mainFresh', 'mainUpdated') for f in ('head', 'merged'))")"
 
+gr_fresh_root="$G/resilience/fresh-roots"
+gr_fresh_a="$gr_fresh_root/checkout-a"; gr_fresh_b="$gr_fresh_root/checkout-b"
+mkdir -p "$gr_fresh_root"
+gq -C "$gr_repo" worktree add -q --detach "$gr_fresh_a" main
+gq -C "$gr_other" worktree add -q --detach "$gr_fresh_b" main
+for gr_step in freshDirs write; do
+  gr_fresh_alias="$G/resilience/fresh-link-$gr_step"
+  ln -s "$gr_fresh_a" "$gr_fresh_alias"
+  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" retarget-fresh "$gr_fresh_root" "$gr_fresh_alias" "$gr_fresh_b" "$gr_step")
+  check "git: retarget at $gr_step: a fresh read refuses facts for the changed alias" "True|None" \
+    "$(gr_walk "'|'.join(str(j[k]) for k in ('retargeted', 'freshHead'))")"
+  check "git: retarget at $gr_step: the other checkout keeps its repo and detached HEAD in memory and on disk" \
+    "True|$gr_linked_head|$gr_linked_head" "$(gr_walk "'|'.join(str(j[k]) for k in ('sameRepo', 'targetHead', 'savedHead'))")"
+done
+
 gr_invalid="$G/resilience/common-file"; touch "$gr_invalid"
 for gr_common in missing file; do
   gr_invalid_wt="$gr_root/common-$gr_common"

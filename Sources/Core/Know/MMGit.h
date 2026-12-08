@@ -159,8 +159,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
 #ifdef MM_TESTS
-/// Compiled only with -DMM_TESTS. Step "read" runs before the cached status and its drop are read, "write" after
-/// git ran and before the facts are kept, and "walk" with a nil path when the worker's reply is ready to publish.
+/// Compiled only with -DMM_TESTS. Step "freshDirs" runs after a fresh read of the Git directories, "read" before
+/// the cached status and its drop are read, "write" before facts are kept, and "walk" when the worker replies.
 typedef void (^MMRepoIndexStep)(NSString *step, NSString *path);
 extern MMRepoIndexStep MMRepoIndexTestStep;
 #endif

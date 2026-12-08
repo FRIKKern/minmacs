@@ -702,6 +702,11 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 #pragma mark Git facts
 
+static NSString *CheckoutRealPath(NSString *path) {
+    char real[PATH_MAX];
+    return realpath(path.fileSystemRepresentation, real) ? @(real) : nil;
+}
+
 /// When the requested path no longer resolves, check each former name on its own. A missing symlink does not
 /// tell us whether its target still has a checkout. These reads run before taking the status and index locks.
 - (NSSet<NSString *> *)missingAliasesOf:(MMWorktree *)w roots:(NSArray<NSString *> *)roots {
@@ -724,12 +729,14 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 /// Reconcile the walked checkout with what updateOne read, under the status and index locks.
 - (BOOL)recheckTree:(NSString *)readPath real:(NSString *)realPath dirs:(NSDictionary *)dirs branch:(NSString *)branch
-             isMain:(BOOL)isMain locked:(BOOL)locked fresh:(BOOL)fresh missingAliases:(NSSet<NSString *> *)missingAliases {
+             isMain:(BOOL)isMain locked:(BOOL)locked fresh:(BOOL)fresh
+            aliases:(NSSet<NSString *> *)aliases missingAliases:(NSSet<NSString *> *)missingAliases {
     NSMutableArray *trees = nil;
     NSMutableDictionary *realDirs = nil;
     BOOL updateAliases = NO;
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
     NSDictionary *resolved = fresh && dirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil;
+    BOOL directGitDir = fresh && isMain && [gitDir isEqualToString:[realPath stringByAppendingPathComponent:@".git"]];
     // The worker may have sampled the former resolved name even if it was only known under a symlink in the index.
     if (missingAliases) {
         [_walkReconciled addObject:readPath];
@@ -739,10 +746,17 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         MMWorktree *x = _trees[i - 1];
         NSString *path = x.path;
         BOOL exact = [path isEqualToString:readPath];
-        if (!exact && ![x.realPath isEqualToString:realPath] && ![missingAliases containsObject:path]) continue;
+        BOOL sameCheckout = [aliases containsObject:path] && [x.realPath isEqualToString:realPath];
+        if (!exact && !sameCheckout && ![missingAliases containsObject:path]) continue;
+        NSDictionary *nextDirs = exact ? dirs : resolved;
+        if (directGitDir && ![path isEqualToString:realPath]) {
+            NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+            nextDirs = @{@"gitDir": dotgit, @"common": dotgit};
+        }
         NSDictionary *indexedDirs = _dirs[path];
-        BOOL dirsChanged = exact ? (indexedDirs != dirs && ![indexedDirs isEqual:dirs]) : ![_realDirs[path] isEqual:resolved];
-        BOOL checkoutChanged = !dirs || dirsChanged || x.isMain != isMain;
+        BOOL dirsChanged = exact ? (indexedDirs != nextDirs && ![indexedDirs isEqual:nextDirs]) : ![_realDirs[path] isEqual:resolved];
+        NSString *nextRealPath = exact && realPath ? realPath : x.realPath;
+        BOOL checkoutChanged = !dirs || dirsChanged || x.isMain != isMain || ![x.realPath isEqualToString:nextRealPath];
         BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
         if (!checkoutChanged && (!exact || (sameBranch && x.locked == locked))) continue;
 
@@ -750,11 +764,6 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
             if (fresh) {
                 [_walkReconciled addObject:path];
                 if (realPath) [_walkReconciled addObject:realPath];
-            }
-            NSDictionary *nextDirs = exact ? dirs : resolved;
-            if (!exact && isMain && [gitDir isEqualToString:[readPath stringByAppendingPathComponent:@".git"]]) {
-                NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
-                nextDirs = @{@"gitDir": dotgit, @"common": dotgit};
             }
             _dirs[path] = nextDirs;
             if (!realDirs) realDirs = [_realDirs mutableCopy];
@@ -770,7 +779,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         if (dirs) {
             NSString *base = (exact ? common : _dirs[path][@"common"]) ?: common;
             NSString *repo = isMain ? path : [base.lastPathComponent isEqualToString:@".git"] ? base.stringByDeletingLastPathComponent : base;
-            MMWorktree *now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];
+            MMWorktree *now = [MMWorktree path:path real:nextRealPath repo:repo branch:branch locked:locked];
             now.isMain = isMain;
             trees[i - 1] = now;
             if (!exact) updateAliases = YES;
@@ -797,24 +806,41 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     @synchronized (self) { indexedDirs = _dirs[path]; }
     NSArray *roots = [self readRoots];
     BOOL readable = ReadableAt(path, roots);
+    // Resolve first and use that checkout for the whole fresh read. A symlink can move between any two reads.
+    NSString *realPath = force && readable ? CheckoutRealPath(path) : nil;
+    NSString *checkout = force ? realPath : path;
+    if (realPath && !ReadableAt(realPath, roots)) return nil;
     NSDictionary *dirs = readable ? indexedDirs : nil;
-    if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
-    // The checkout folder still resolves after its .git is gone, but a missing link does not name its former target.
-    char real[PATH_MAX];
-    NSString *realPath = force && readable && realpath(path.fileSystemRepresentation, real) ? @(real) : nil;
+    if (readable && (force || !dirs)) dirs = checkout ? MMGitDirsOf(checkout) : nil;
+#ifdef MM_TESTS
+    if (force && MMRepoIndexTestStep) MMRepoIndexTestStep(@"freshDirs", path);
+#endif
     NSSet *missingAliases = force && readable && !dirs && !realPath ? [self missingAliasesOf:w roots:roots] : nil;
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
     BOOL isMain = [gitDir isEqualToString:common];
     struct stat st;
     BOOL locked = dirs && !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
     NSDictionary *files = dirs ? MMGitReadFiles(gitDir, common) : nil;
+    NSMutableSet<NSString *> *aliases = nil;
+    if (realPath) {
+        aliases = [NSMutableSet new];
+        for (MMWorktree *alias in NamesOf(self.worktrees).real[realPath]) {
+            if ([alias.path isEqualToString:path] || !ReadableAt(alias.path, roots)) continue;
+            NSString *other = CheckoutRealPath(alias.path);
+            if ([other isEqualToString:realPath] || (!dirs && !other)) [aliases addObject:alias.path];
+        }
+    }
+    if (force && readable) {
+        NSString *current = CheckoutRealPath(path);
+        if (current != realPath && ![current isEqualToString:realPath]) return nil;
+    }
     BOOL treeChanged;
     NSDictionary *activeDirs;
     @synchronized (_statusLock) {
         @synchronized (self) {
             if (!force && _dirs[path] != indexedDirs) return nil;
             treeChanged = readable && [self recheckTree:path real:realPath dirs:dirs branch:files[@"branch"]
-                                                isMain:isMain locked:locked fresh:force missingAliases:missingAliases];
+                                                isMain:isMain locked:locked fresh:force aliases:aliases missingAliases:missingAliases];
             activeDirs = _dirs[path];
             if (!dirs) {
                 *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
@@ -848,14 +874,14 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     BOOL statusOK = !force && [sfp isEqual:old[@"sfp"]] && [status[@"dirty"] isKindOfClass:NSNumber.class] &&
                     [status[@"untracked"] isKindOfClass:NSNumber.class] && [status[@"dirty"] integerValue] >= 0 &&
                     [status[@"untracked"] integerValue] >= 0;
-    if (!statusOK) { status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
+    if (!statusOK) { status = MMGitStatusOf(checkout, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
     BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
     if (countsKnown && files[@"head"] && files[@"defTip"])
         countsKnown = [history[@"notInDefault"] isKindOfClass:NSNumber.class] && [history[@"notInDefault"] integerValue] >= 0 &&
                       [history[@"behindDefault"] isKindOfClass:NSNumber.class] && [history[@"behindDefault"] integerValue] >= 0;
     if (!countsKnown || ![history[@"merged"] isKindOfClass:NSString.class] ||
-        (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
-        history = MMGitHistoryOf(path, files, isMain, _patchIds, counts);
+        (indexedDirs && ![indexedDirs isEqual:activeDirs]) || ![hfp isEqual:old[@"hfp"]]) {
+        history = MMGitHistoryOf(checkout, files, isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;
     }
@@ -866,6 +892,10 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
+    if (realPath && ![CheckoutRealPath(path) isEqualToString:realPath]) {
+        *changed = NO;
+        return nil;
+    }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no

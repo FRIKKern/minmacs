@@ -310,6 +310,35 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     return 0;
 }
 
+static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, NSString *step) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root, aliasPath];
+    Scan();
+    MMWorktree *alias = TreeAt(aliasPath), *independent = TreeAt(target);
+    NSString *aliasHead = [ix factsFor:alias wait:NO].head;
+    NSString *targetHead = [ix factsFor:independent wait:NO].head;
+    if (!alias || !independent || alias.isMain || independent.isMain ||
+        !aliasHead || !targetHead || [aliasHead isEqualToString:targetHead]) return 2;
+    __block BOOL retargeted = NO;
+    MMRepoIndexTestStep = ^(NSString *at, NSString *path) {
+        if (![at isEqualToString:step] || ![path isEqualToString:alias.path]) return;
+        NSString *pending = [aliasPath stringByAppendingString:@".pending"];
+        retargeted = symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) == 0 &&
+                     rename(pending.fileSystemRepresentation, aliasPath.fileSystemRepresentation) == 0;
+    };
+    MMGitFacts *fresh = ReadFacts(alias, YES);
+    MMRepoIndexTestStep = nil;
+    Settle();
+    MMWorktree *after = TreeAt(target);
+    NSString *nonForced = after ? ReadFacts(after, NO).head : nil;
+    [ix saveCaches];
+    MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    Print(@{@"retargeted": @(retargeted), @"freshHead": fresh.head ?: NSNull.null,
+            @"sameRepo": @([after.repo isEqualToString:independent.repo]),
+            @"targetHead": nonForced ?: NSNull.null, @"savedHead": [saved peek:independent.path][@"files"][@"head"] ?: NSNull.null});
+    return 0;
+}
+
 static int LostCommonDir(NSString *root, NSString *path, NSString *target) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root];
@@ -628,6 +657,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"replace-gitfile"] && a.count == 4) return ReplaceGitfile(a[0], a[1], a[2], a[3]);
         if ([cmd isEqualToString:@"delayed-walk"] && a.count == 5)
             return DelayedWalk(a[0], a[1], a[2], a[3], [a[4] length] ? a[4] : nil);
+        if ([cmd isEqualToString:@"retarget-fresh"] && a.count == 4) return RetargetFresh(a[0], a[1], a[2], a[3]);
         if ([cmd isEqualToString:@"lost-common-dir"] && a.count == 3) return LostCommonDir(a[0], a[1], a[2]);
         fprintf(stderr, "unknown command\n");
         return 2;
