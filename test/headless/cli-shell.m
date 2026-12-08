@@ -274,14 +274,15 @@ static void Ask(void) {
           @"ask quotes undo arguments and separates option-like ids");
 }
 
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (!getenv("MINMACS_HOME") || !getenv("MINMACS_PREFS_TRIPWIRE") || !getenv("CLAUDE_CONFIG_DIR") ||
             !getenv("CODEX_HOME") || !getenv("GIT_CONFIG_GLOBAL")) return 2;
-        MMSetPref(MMAskClaudeKey, @NO);
         MMAddVerb(MMAskVerbSpec());
         MMAddVerb(MMPermsVerbSpec());
         MMAddVerb(MMWindowVerbSpec());
+        if (argc > 1) return MMRunCLI(argc, argv);
+        MMSetPref(MMAskClaudeKey, @NO);
         CLIVerbs();
         SelfSocket();
         WindowJSON();

@@ -427,6 +427,8 @@ static BOOL FormMutates(MMVerbSpec *spec, NSArray<NSString *> *words) {
     if (!spec.mutatingForms.count) return NO;
     NSArray *rest = words.count > 1 ? [words subarrayWithRange:NSMakeRange(1, words.count - 1)] : @[];
     MMArgs *a = [MMArgs verb:spec.verb words:rest usage:spec.usage];
+    // permissions open has a cold preview that does not probe permissions or open the panel.
+    if (a.dryRun && [spec.verb isEqualToString:@"permissions"]) return NO;
     for (NSString *form in spec.mutatingForms) {
         if ([form hasPrefix:@"!"]) { if (![a has:[form substringFromIndex:1]]) return YES; }
         else if ([form hasPrefix:@"-"]) { if ([a has:form]) return YES; }

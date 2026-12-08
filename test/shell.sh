@@ -4,6 +4,57 @@
 # Every verb runs against those experts, cold and through core.sock. The fixture binary and the listener carry
 # this run's pid in their names, so no other run can match them. Nothing here opens the app or a status item.
 
+# Run just the standalone CLI fixture with sh test/shell.sh.
+sh_headless_cli() (
+  set -eu
+  sh_cli_dir=$(mktemp -d "$1/mm-cli.XXXXXX")
+  sh_cli_old=
+  trap 'if [ -n "$sh_cli_old" ]; then kill "$sh_cli_old" 2>/dev/null || :; wait "$sh_cli_old" 2>/dev/null || :; fi; rm -rf "$sh_cli_dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  export MINMACS_HOME="$sh_cli_dir" MINMACS_PREFS_TRIPWIRE="$sh_cli_dir/prefs-tripwire"
+  export CLAUDE_CONFIG_DIR="$sh_cli_dir/claude" CODEX_HOME="$sh_cli_dir/codex"
+  export GIT_CONFIG_GLOBAL="$sh_cli_dir/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  export MINMACS_COLD=0 TMPDIR="$sh_cli_dir/clang-tmp"
+  unset GIT_CONFIG_SYSTEM XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+  mkdir -p "$TMPDIR"
+  sh_cli_bin="$sh_cli_dir/cli-shell"
+  # shellcheck disable=SC2046
+  clang -fobjc-arc -O0 -Wall -Werror -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION='"2.0.0"' \
+    -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+    $(find Sources -name '*.m' ! -path Sources/main.m | LC_ALL=C sort) test/headless/cli-shell.m -o "$sh_cli_bin"
+  "$sh_cli_bin"
+
+  python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_cli_dir/oldapp.log" &
+  sh_cli_old=$!
+  sh_cli_i=0
+  while [ ! -S "$MINMACS_HOME/core.sock" ] && [ "$sh_cli_i" -lt 50 ]; do sleep 0.1; sh_cli_i=$((sh_cli_i+1)); done
+  [ -S "$MINMACS_HOME/core.sock" ] || { echo 'The older-app fixture did not create core.sock' >&2; exit 1; }
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --dry-run --json >"$sh_cli_dir/preview.json" 2>"$sh_cli_dir/preview.err" || {
+    cat "$sh_cli_dir/preview.err" >&2
+    exit 1
+  }
+  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is False and j["opened"] is False' <"$sh_cli_dir/preview.json"
+  grep -q '"cli": \["permissions", "open", "--dry-run", "--json"\]' "$sh_cli_dir/oldapp.log"
+  printf '%s\n' 'permissions open --dry-run --json against older app: exit 0, app=false, opened=false'
+
+  sh_cli_status=0
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --json >"$sh_cli_dir/open.json" 2>"$sh_cli_dir/open.err" || sh_cli_status=$?
+  [ "$sh_cli_status" -eq 3 ] && [ ! -s "$sh_cli_dir/open.json" ] && grep -q 'does not know permissions; update it' "$sh_cli_dir/open.err" || {
+    cat "$sh_cli_dir/open.err" >&2
+    exit 1
+  }
+  printf '%s\n' 'permissions open --json against older app: exit 3'
+  [ ! -s "$MINMACS_PREFS_TRIPWIRE" ]
+)
+
+if ! command -v check >/dev/null 2>&1; then
+  cd "$(dirname "$0")/.." || exit 1
+  sh_headless_cli "${TMPDIR:-/tmp}"
+  exit "$?"
+fi
+sh_headless_cli "$MINMACS_HOME"
+check "shell: the headless CLI fixture passes" 0 "$?"
+
 # A support folder of its own, so undo rows other sections wrote never reach these counts.
 sh_top="$MINMACS_HOME"
 sh_dir="$MINMACS_HOME/shell"
