@@ -58,7 +58,7 @@ MMRoute *MMRouteURL(NSURL *url, NSDictionary<NSString *, NSString *> *legacyName
     }
     NSURLComponents *c = [NSURLComponents new];
     c.scheme = legacy; c.host = cmd;
-    c.query = url.query;
+    c.percentEncodedQuery = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].percentEncodedQuery;
     NSURL *own = c.URL ?: url;
     // The CLI words that do the same, when the expert has no -openURL: for it.
     NSArray *words = nil;
