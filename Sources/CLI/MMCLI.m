@@ -133,9 +133,15 @@ MMVerbSpec *MMFindVerb(NSString *program, NSString *verb) {
     return nil;
 }
 
-/// Verbs that always run in this process: they say who this binary is, they are the worker of P4, or they measure
-/// the app from outside, as self does.
-static BOOL RunsHere(NSString *verb) {
+/// Verbs and forms that run in this process even when the app is running.
+static BOOL RunsHere(MMVerbSpec *spec, NSArray<NSString *> *words) {
+    NSString *verb = spec.verb;
+    if ([verb isEqualToString:@"permissions"]) {
+        // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
+        NSArray *rest = [words subarrayWithRange:NSMakeRange(1, words.count - 1)];
+        MMArgs *args = [MMArgs verb:verb words:rest usage:spec.usage];
+        return args.dryRun && [[args word:0] isEqualToString:@"open"];
+    }
     return [@[@"version", @"help", @"self", @"_walk", @"_serve"] containsObject:verb] || [verb hasPrefix:@"_"];
 }
 
@@ -427,8 +433,6 @@ static BOOL FormMutates(MMVerbSpec *spec, NSArray<NSString *> *words) {
     if (!spec.mutatingForms.count) return NO;
     NSArray *rest = words.count > 1 ? [words subarrayWithRange:NSMakeRange(1, words.count - 1)] : @[];
     MMArgs *a = [MMArgs verb:spec.verb words:rest usage:spec.usage];
-    // permissions open has a cold preview that does not probe permissions or open the panel.
-    if (a.dryRun && [spec.verb isEqualToString:@"permissions"]) return NO;
     for (NSString *form in spec.mutatingForms) {
         if ([form hasPrefix:@"!"]) { if (![a has:[form substringFromIndex:1]]) return YES; }
         else if ([form hasPrefix:@"-"]) { if ([a has:form]) return YES; }
@@ -460,9 +464,9 @@ int MMRunCLI(int argc, const char *argv[]) {
         return MMExitUsage;
     }
     NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
-    // Ask the running app first. MINMACS_COLD=1 skips it, for scripts that want Core cold.
+    // Ask the running app first unless the command runs here or the caller sets MINMACS_COLD=1.
     BOOL cold = [NSProcessInfo.processInfo.environment[@"MINMACS_COLD"] isEqualToString:@"1"];
-    NSDictionary *ping = RunsHere(spec.verb) || cold ? nil : [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.2];
+    NSDictionary *ping = cold || RunsHere(spec, resolved) ? nil : [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.2];
     if ([ping[@"ok"] boolValue]) {
         NSDictionary *r = [MMCoreSocket ask:@{@"verb": @"cli", @"cli": words, @"program": program, @"cwd": cwd ?: @"",
                                               @"noPerson": @(MMNoPersonAtTerminal())} timeout:600];

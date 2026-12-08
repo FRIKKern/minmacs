@@ -24,7 +24,7 @@ sh_headless_cli() (
     $(find Sources -name '*.m' ! -path Sources/main.m | LC_ALL=C sort) test/headless/cli-shell.m -o "$sh_cli_bin"
   "$sh_cli_bin"
 
-  python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_cli_dir/oldapp.log" &
+  python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_cli_dir/oldapp.log" --permissions-open &
   sh_cli_old=$!
   sh_cli_i=0
   while [ ! -S "$MINMACS_HOME/core.sock" ] && [ "$sh_cli_i" -lt 50 ]; do sleep 0.1; sh_cli_i=$((sh_cli_i+1)); done
@@ -33,17 +33,17 @@ sh_headless_cli() (
     cat "$sh_cli_dir/preview.err" >&2
     exit 1
   }
-  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is False and j["opened"] is False' <"$sh_cli_dir/preview.json"
-  grep -q '"cli": \["permissions", "open", "--dry-run", "--json"\]' "$sh_cli_dir/oldapp.log"
+  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is False and j["opened"] is False, j' <"$sh_cli_dir/preview.json"
+  [ ! -s "$sh_cli_dir/oldapp.log" ] || { echo 'The permissions preview reached the older app socket' >&2; exit 1; }
   printf '%s\n' 'permissions open --dry-run --json against older app: exit 0, app=false, opened=false'
 
-  sh_cli_status=0
-  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --json >"$sh_cli_dir/open.json" 2>"$sh_cli_dir/open.err" || sh_cli_status=$?
-  [ "$sh_cli_status" -eq 3 ] && [ ! -s "$sh_cli_dir/open.json" ] && grep -q 'does not know permissions; update it' "$sh_cli_dir/open.err" || {
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --json >"$sh_cli_dir/open.json" 2>"$sh_cli_dir/open.err" || {
     cat "$sh_cli_dir/open.err" >&2
     exit 1
   }
-  printf '%s\n' 'permissions open --json against older app: exit 3'
+  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is True and j["opened"] is True, j' <"$sh_cli_dir/open.json"
+  grep -Fq '"cli": ["permissions", "open", "--json"]' "$sh_cli_dir/oldapp.log"
+  printf '%s\n' 'permissions open --json against older app: exit 0, app=true, opened=true'
   [ ! -s "$MINMACS_PREFS_TRIPWIRE" ]
 )
 
@@ -243,6 +243,9 @@ python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_dir/oldapp.log" >
 sh_old=$!; procs="$procs $sh_old"
 sh_i=0; while [ ! -S "$MINMACS_HOME/core.sock" ] && [ $sh_i -lt 50 ]; do sleep 0.1; sh_i=$((sh_i+1)); done
 check "the fake older app serves core.sock" yes "$([ -S "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
+perl -e 'alarm 10; exec @ARGV' "$BIN" permissions open --json >"$sh_dir/old-perms.json" 2>"$sh_dir/old-perms.err"
+check "permissions open needs an app that knows the verb" "3 1 empty" \
+  "$? $(grep -c 'does not know permissions; update it' "$sh_dir/old-perms.err") $([ -s "$sh_dir/old-perms.json" ] || echo empty)"
 fx hosts --json >"$sh_dir/old-hosts.json" 2>"$sh_dir/old-hosts.err"
 check "a verb that reads runs cold when the app does not know it" "0 False" "$? $(jq_ 'j["inApp"]' <"$sh_dir/old-hosts.json")"
 check "it reads what a cold run reads" "$(MINMACS_COLD=1 fx hosts --json | jq_ 'j["hosts"]')" "$(jq_ 'j["hosts"]' <"$sh_dir/old-hosts.json")"
