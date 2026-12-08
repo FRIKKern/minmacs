@@ -26,6 +26,27 @@ NSData *MMReviewJSON(id obj);
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : nil; }
+static NSNumber *Num(id v) { return [v isKindOfClass:NSNumber.class] && isfinite([v doubleValue]) ? v : nil; }
+
+static NSNumber *ConfidenceNumber(id v) {
+    NSNumber *n = Num(v);
+    return n && CFGetTypeID((__bridge CFTypeRef)n) != CFBooleanGetTypeID() && n.doubleValue >= 0 && n.doubleValue <= 1 ? n : nil;
+}
+
+static double Confidence(id v) { return ConfidenceNumber(v).doubleValue; }
+
+// Used by both review and investigation when loading stored usage.
+MMUsage *MMReviewStoredUsage(id value) {
+    NSDictionary *j = Dict(value);
+    if (!j) return nil;
+    for (NSString *key in @[@"input", @"cache_write_5m", @"cache_write_1h", @"cache_read", @"output", @"thinking",
+                            @"list_cost_usd", @"seconds"]) {
+        if (!j[key]) continue;
+        NSNumber *n = Num(j[key]);
+        if (!n || n.doubleValue < 0 || n.doubleValue >= 0x1p53) return nil;
+    }
+    return [MMUsage fromJSON:j];
+}
 
 static NSString *Now(void) {
     return [NSISO8601DateFormatter stringFromDate:NSDate.date timeZone:NSTimeZone.localTimeZone formatOptions:NSISO8601DateFormatWithInternetDateTime];
@@ -100,7 +121,8 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
 @implementation MMVerdict
 
 - (NSDictionary *)json {
-    NSMutableDictionary *j = [@{@"kind": kKinds[self.kind], @"confidence": @(self.confidence), @"judged": @(self.judged)} mutableCopy];
+    MMVerdictKind kind = self.kind >= MMVerdictUnsure && self.kind <= MMVerdictGo ? self.kind : MMVerdictUnsure;
+    NSMutableDictionary *j = [@{@"kind": kKinds[kind], @"confidence": @(Confidence(@(self.confidence))), @"judged": @(self.judged)} mutableCopy];
     j[@"word"] = self.word; j[@"finding"] = self.findingID; j[@"fingerprint"] = self.fingerprint;
     j[@"about"] = self.about; j[@"reason"] = self.reason; j[@"keep_evidence"] = self.keepEvidence; j[@"decided_by"] = self.decidedBy;
     j[@"instance"] = self.instanceKey; j[@"context"] = self.context;
@@ -114,12 +136,15 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
     MMVerdict *v = [MMVerdict new];
     NSString *k = Str(j[@"kind"]);
     v.kind = [k isEqualToString:@"keep"] ? MMVerdictKeep : [k isEqualToString:@"go"] ? MMVerdictGo : MMVerdictUnsure;
-    v.confidence = [j[@"confidence"] doubleValue]; v.judged = [j[@"judged"] boolValue];
+    NSNumber *confidence = ConfidenceNumber(j[@"confidence"]);
+    if (v.kind == MMVerdictGo && !confidence) return nil;
+    v.confidence = confidence.doubleValue; v.judged = Num(j[@"judged"]).boolValue;
     v.word = Str(j[@"word"]); v.findingID = Str(j[@"finding"]); v.fingerprint = Str(j[@"fingerprint"]);
     v.about = Str(j[@"about"]); v.reason = Str(j[@"reason"]); v.keepEvidence = Str(j[@"keep_evidence"]); v.decidedBy = Str(j[@"decided_by"]);
     v.instanceKey = Str(j[@"instance"]); v.context = Str(j[@"context"]);
     v.investigatedBy = Str(j[@"investigated_by"]); v.evidence = Str(j[@"evidence"]);
-    if ([j[@"made_at"] isKindOfClass:NSNumber.class]) v.madeAt = [NSDate dateWithTimeIntervalSince1970:[j[@"made_at"] doubleValue]];
+    NSNumber *made = Num(j[@"made_at"]);
+    if (made) v.madeAt = [NSDate dateWithTimeIntervalSince1970:made.doubleValue];
     return v;
 }
 
@@ -148,18 +173,18 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
     MMReview *r = [MMReview new];
     r.expert = Str(j[@"expert"]); r.trigger = Str(j[@"trigger"]); r.summary = Str(j[@"summary"]);
     r.error = Str(j[@"error"]); r.judgeError = Str(j[@"judge_error"]); r.note = Str(j[@"note"]); r.summaryWords = Str(j[@"summary_words"]);
-    r.at = [NSDate dateWithTimeIntervalSince1970:[j[@"at"] doubleValue]];
-    r.mode = [j[@"mode"] integerValue];
+    r.at = [NSDate dateWithTimeIntervalSince1970:Num(j[@"at"]).doubleValue];
+    r.mode = Num(j[@"mode"]).integerValue;
     NSMutableDictionary *v = [NSMutableDictionary new];
     NSDictionary *vj = Dict(j[@"verdicts"]) ?: @{};
     for (NSString *k in vj) { MMVerdict *x = [MMVerdict fromJSON:vj[k]]; if (x) v[k] = x; }
     r.verdicts = v;
     NSMutableArray *calls = [NSMutableArray new];
-    for (id c in List(j[@"calls"]) ?: @[]) { MMUsage *u = [MMUsage fromJSON:c]; if (u) [calls addObject:u]; }
+    for (id c in List(j[@"calls"]) ?: @[]) { MMUsage *u = MMReviewStoredUsage(c); if (u) [calls addObject:u]; }
     r.calls = calls;
     r.actions = List(j[@"actions"]) ?: @[];
     r.decided = Dict(j[@"decided"]) ?: @{};
-    r.sent = [j[@"sent"] integerValue];
+    r.sent = Num(j[@"sent"]).integerValue;
     return r;
 }
 
@@ -202,7 +227,7 @@ static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDa
 - (NSDictionary<NSString *, MMUsage *> *)todayByExpert {
     NSMutableDictionary *by = [NSMutableDictionary new];
     for (NSDictionary *row in StoreRows(@"usage", nil, StartOfToday(), 0)) {
-        MMUsage *u = [MMUsage fromJSON:Dict(row[@"usage"])];
+        MMUsage *u = MMReviewStoredUsage(row[@"usage"]);
         NSString *e = Str(row[@"expert"]) ?: @"";
         if (u) by[e] = by[e] ? [by[e] adding:u] : u;
     }
@@ -668,9 +693,10 @@ static NSString *TTLFor(MMReview *prev) {
         dispatch_semaphore_signal(gate);
         [MMBudget.shared record:a.usage expert:q.expert];
         @synchronized (r) {
-            [calls addObject:a.usage];
+            if (a.usage) [calls addObject:a.usage];
             if (a.note && !r.note) r.note = a.note;
-            if (a.json) parse(a.json, batches[i]);
+            NSDictionary *answer = Dict(a.json);
+            if (answer) parse(answer, batches[i]);
             else {
                 [failed addIndex:i];
                 [errors addObject:batches.count > 1 ? [NSString stringWithFormat:@"batch %zu of %lu: %@", i + 1, (unsigned long)batches.count, a.error]
@@ -763,16 +789,16 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
                 parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
             for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
                 MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                if (!f || ![batch containsObject:f]) continue;
+                if (!f || ![batch containsObject:f] || v[f.findingID]) continue;
                 MMVerdict *w = [MMVerdict new];
-                w.confidence = MAX(0, MIN(1, [x[@"confidence"] doubleValue]));
+                w.confidence = Confidence(x[@"confidence"]);
                 w.kind = [words kindFor:x[@"verdict"]];
                 if (w.confidence < MMMinConfidence) w.kind = MMVerdictUnsure;   // below the floor a verdict counts as unsure
                 w.word = [words wordFor:w.kind];
                 w.about = Str(x[@"about"]); w.reason = Str(x[@"reason"]); w.keepEvidence = Str(x[@"keep_evidence"]) ?: @"";
                 w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.decidedBy = @"model";
                 w.instanceKey = f.instanceKey; w.context = contexts[f.findingID]; w.madeAt = now;
-                if (!v[f.findingID]) byModel++;
+                byModel++;
                 v[f.findingID] = w;
                 NSDictionary *d = Dict(x[@"dispatch"]);
                 NSString *to = Str(d[@"to"]);
@@ -903,12 +929,13 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
                                                          system:gather ? kEvidenceSystem : [(q.system ?: @"") stringByAppendingString:kConcludeNote]
                                                          schema:gather ? EvidenceSchema() : ConcludeSchema(words) json:&so error:&err];
         dispatch_semaphore_signal(gate);
-        if (!run || !so) return;
+        if (!run) return;
         @synchronized (r) {
             if (run.usage) [calls addObject:run.usage];
+            if (!run.answer || !Dict(so)) return;
             if (gather) { if (Str(so[@"evidence"]).length) evidence[f.findingID] = so[@"evidence"]; return; }
             MMVerdict *w = [MMVerdict new];
-            w.confidence = MAX(0, MIN(1, [so[@"confidence"] doubleValue]));
+            w.confidence = Confidence(so[@"confidence"]);
             w.kind = [words kindFor:so[@"verdict"]];
             if (w.confidence < MMMinConfidence) w.kind = MMVerdictUnsure;
             w.word = [words wordFor:w.kind];
@@ -940,9 +967,9 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
             parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
                 for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
                     MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                    if (!f || ![batch containsObject:f]) continue;
+                    if (!f || ![batch containsObject:f] || v[f.findingID] != firsts[f.findingID]) continue;
                     MMVerdict *w = [MMVerdict new];
-                    w.confidence = MAX(0, MIN(1, [x[@"confidence"] doubleValue]));
+                    w.confidence = Confidence(x[@"confidence"]);
                     w.kind = [words kindFor:x[@"verdict"]];
                     if (w.confidence < MMMinConfidence) w.kind = MMVerdictUnsure;
                     w.word = [words wordFor:w.kind];
@@ -967,9 +994,8 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     NSMutableDictionary *byID = [NSMutableDictionary new];
     for (MMFinding *f in findings) byID[IDFor(f)] = f;
     NSMutableArray *errors = [NSMutableArray new];
-    NSArray *batches = nil;
-    __block NSInteger judged = 0;
-    NSIndexSet *failed = [self batches:findings request:q review:r system:WithNote(JudgeSystem(q)) schema:JudgeSchema(words) ttl:@"1h"
+    NSMutableSet<NSString *> *answered = [NSMutableSet new];
+    [self batches:findings request:q review:r system:WithNote(JudgeSystem(q)) schema:JudgeSchema(words) ttl:@"1h"
         input:^NSDictionary *(NSArray<MMFinding *> *batch) {
             return BatchInput(batch, q, ^NSDictionary *(MMFinding *f) {
                 MMVerdict *w = first[f.findingID];
@@ -980,37 +1006,38 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
         parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
             for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
                 MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                if (!f || ![batch containsObject:f]) continue;
+                if (!f || ![batch containsObject:f] || [answered containsObject:f.findingID]) continue;
                 NSString *d = Str(x[@"decision"]);
+                NSNumber *confidence = ConfidenceNumber(x[@"confidence"]);
+                if (!confidence) continue;
                 if (![d isEqualToString:words.keep] && ![d isEqualToString:words.go]) continue;
                 MMVerdict *old = v[f.findingID], *w = [MMVerdict new];
                 BOOL keep = [d isEqualToString:words.keep];
                 w.kind = keep ? MMVerdictKeep : MMVerdictGo;
                 w.word = [words wordFor:w.kind];
-                w.confidence = MAX(0, MIN(1, [x[@"confidence"] doubleValue]));
+                w.confidence = confidence.doubleValue;
                 w.keepEvidence = keep ? Str(x[@"evidence"]) ?: @"" : @"";
                 w.reason = Str(x[@"reason"]); w.about = old.about;
                 w.judged = YES; w.decidedBy = @"judge";
                 w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = old.context;
                 w.madeAt = (self.clock ? self.clock() : nil) ?: NSDate.date;
                 v[f.findingID] = w;
-                judged++;
+                [answered addObject:f.findingID];
             }
-        } errors:errors batchesOut:&batches];
-    // A failed judge keeps every finding it was asked about. The next review asks again.
-    [failed enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
-        for (MMFinding *f in batches[i]) {
-            MMVerdict *old = v[f.findingID], *w = [MMVerdict new];
-            w.kind = MMVerdictKeep; w.word = words.keep; w.confidence = old.confidence; w.about = old.about;
-            w.reason = [NSString stringWithFormat:@"The judge failed, so it stays: %@", errors.firstObject ?: @"no answer"];
-            w.keepEvidence = @""; w.decidedBy = @"judge-failed";
-            w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = old.context;
-            v[f.findingID] = w;
-        }
-    }];
-    if (errors.count) r.judgeError = errors.firstObject;
+        } errors:errors batchesOut:nil];
+    // Every finding without a valid judge answer stays. The next review asks again.
+    for (MMFinding *f in findings) {
+        if ([answered containsObject:f.findingID]) continue;
+        MMVerdict *old = v[f.findingID], *w = [MMVerdict new];
+        w.kind = MMVerdictKeep; w.word = words.keep; w.confidence = old.confidence; w.about = old.about;
+        w.reason = [NSString stringWithFormat:@"The judge failed, so it stays: %@", errors.firstObject ?: @"no answer"];
+        w.keepEvidence = @""; w.decidedBy = @"judge-failed";
+        w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = old.context;
+        v[f.findingID] = w;
+    }
+    if (answered.count < findings.count) r.judgeError = errors.firstObject ?: @"the model did not answer";
     r.verdicts = v;
-    [self count:@"judge" expert:q.expert by:judged];
+    [self count:@"judge" expert:q.expert by:(NSInteger)answered.count];
 }
 
 #pragma mark P45, the summary

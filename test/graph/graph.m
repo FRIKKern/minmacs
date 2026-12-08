@@ -9,7 +9,9 @@
 #import <pthread.h>
 #import <stdatomic.h>
 #import "Core/Graph/MMGraph.h"
+#import "Core/Graph/MMHistoryWeek.h"
 #import "Core/MMExpert.h"
+#import "Core/Store/MMStore.h"
 
 static void Check(NSString *name, id want, id got) {
     printf("%s\t%s\t%s\n", name.UTF8String, [[want description] UTF8String], [[got description] UTF8String]);
@@ -227,6 +229,87 @@ static NSString *OwnerOf(MMSnapshot *s, NSString *fid) {
     return f ? (f.owner.parent ? [NSString stringWithFormat:@"%@ in %@", f.owner.ownerID, f.owner.parent.ownerID] : f.owner.ownerID) : @"missing";
 }
 
+static void Resilience(NSArray<TExpert *> *experts) {
+    TWorld *world = [TWorld standard];
+    MMSnapshot *snap = [MMSnapshot snapshotFrom:[world facts:1] experts:[experts arrayByAddingObject:experts.firstObject] reviews:nil holds:nil];
+    NSUInteger servers = 0;
+    for (MMFinding *f in snap.findings) servers += [f.expert isEqualToString:@"locohost"];
+    Check(@"duplicate experts do not erase the findings index", @(servers), @([snap findingsFor:@"locohost"].count));
+    Check(@"a missing expert key has no findings", @0, @([snap findingsFor:nil].count));
+
+    world.procs[@400].ppid = 100;
+    world.procs[@100].ppid = 400;
+    snap = [MMSnapshot snapshotFrom:[world facts:2] experts:experts reviews:nil holds:nil];
+    Check(@"a process cycle does not assign an ancestor owner", @"app:postgres", OwnerOf(snap, @"locohost:server:postgres#dev"));
+    [world.procs removeObjectForKey:@100];
+    [world.agents removeObjectAtIndex:0];
+    snap = [MMSnapshot snapshotFrom:[world facts:3] experts:experts reviews:nil holds:nil];
+    Check(@"a missing parent leaves the live process as owner", @"app:postgres", OwnerOf(snap, @"locohost:server:postgres#dev"));
+
+    world = [TWorld standard];
+    [world.sessions addObject:S(@"claude-code", @"old-session", kOther, 100, 7200)];
+    snap = [MMSnapshot snapshotFrom:[world facts:4] experts:experts reviews:nil holds:nil];
+    Check(@"a session at a reused pid cannot claim a worktree", @NO, @([snap workstreamAt:kOther] != nil));
+
+    NSMutableArray *loop = [NSMutableArray new];
+    MMProcKey key = {42, 1};
+    NSValue *validKey = [NSValue valueWithBytes:&key objCType:@encode(MMProcKey)];
+    MMFinding *f = [MMFinding expert:@"test" kind:@"thing" stableKey:@"one" build:^(MMFindingBuilder *b) {
+        b.facts = @{@"loop": loop, @2: @"not a property-list key"};
+        [loop addObject:b.facts];
+        b.procs = (id)@[NSNull.null, @42, validKey];
+    }];
+    [loop removeAllObjects];
+    Check(@"a cyclic fact becomes a gap in an immutable copy", @YES, @([f.facts[@"loop"] isEqual:@[NSNull.null]]));
+    Check(@"a finding keeps only process-key values", @YES, @([f.procs isEqual:@[validKey]]));
+
+    MMHistory *history = [MMHistory new];
+    __block NSMutableArray *completed = [NSMutableArray new];
+    history.onHour = ^(NSTimeInterval hour, double memory, double disk) { [completed addObject:@[@(hour), @(memory), @(disk)]]; };
+    [history noteMacCPU:10 memoryUsed:1 << 20 diskFree:4 << 20 at:0];
+    Check(@"the minute before the epoch is a gap", @0, @([[history viewAt:0].mac minuteAt:58].passes));
+    Check(@"history from uses signed epoch arithmetic", @(-3540), [history viewAt:0].json[@"from"]);
+    [history noteMacCPU:20 memoryUsed:3 << 20 diskFree:8 << 20 at:3599];
+    [history noteMacCPU:30 memoryUsed:7 << 20 diskFree:8 << 20 at:3600];
+    Check(@"the first epoch hour reaches the keeper with its mean", @YES,
+          @([completed.firstObject isEqual:@[@0, @(2 << 20), @(6 << 20)]]));
+    [history noteMacCPU:10 memoryUsed:6 << 20 diskFree:8 << 20 at:10];
+    [history noteMacCPU:10 memoryUsed:7 << 20 diskFree:8 << 20 at:3600];
+    Check(@"a clock rollback does not mix revisited minutes", @YES,
+          @([completed.lastObject isEqual:@[@0, @(6 << 20), @(8 << 20)]]));
+    NSTimeInterval later = 3600 + 983040 * 60.0; // The low minute tag and physical slot both repeat.
+    Check(@"an old ring cell is still a gap after its minute tag repeats", @0, @([[history viewAt:later].mac minuteAt:59].passes));
+    [history noteMacCPU:60 memoryUsed:9 << 20 diskFree:8 << 20 at:later];
+    Check(@"a sample after a long gap begins a new cell", @1, @([[history viewAt:later].mac minuteAt:59].passes));
+    MMHistory *sparse = [MMHistory new];
+    [sparse noteMacCPU:10 memoryUsed:1 << 20 diskFree:0 at:0];
+    for (NSUInteger m = 1; m <= 983041; m += 30) [sparse noteMacCPU:10 memoryUsed:1 << 20 diskFree:0 at:m * 60.0];
+    Check(@"a skipped cell expires even when the ring keeps receiving new samples", @0,
+          @([[sparse viewAt:983041 * 60.0].mac minuteAt:58].passes));
+    [history noteSubagentStart:@"fixture" session:@"invalid-time" at:NAN];
+    Check(@"nonfinite events cannot reach history JSON", @0, @([history viewAt:later].subagentStarts.count));
+
+    NSString *path = [MMSupportDir() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".sqlite"]];
+    MMLog *log = [[MMLog alloc] initWithPath:path];
+    NSTimeInterval hour = 1730613600; // The US Eastern fall-back hour in 2024.
+    NSTimeInterval now = hour + 1800;
+    MMHistoryWeekWrite(log, hour - 8 * 86400, 0, 11, now);
+    MMHistoryWeekWrite(log, hour - 3600, 17, 23, now);
+    MMHistoryWeekWrite(log, hour - 3600, NAN, INFINITY, now);
+    [log addPoint:MMHistoryWeekDisk value:INFINITY at:[NSDate dateWithTimeIntervalSince1970:hour - 7200] bucket:3600];
+    [log addPoint:MMHistoryWeekDisk value:31 at:[NSDate dateWithTimeIntervalSince1970:hour] bucket:3600];
+    NSTimeZone *zone = NSTimeZone.defaultTimeZone;
+    NSTimeZone.defaultTimeZone = [NSTimeZone timeZoneWithName:@"America/New_York"];
+    NSTimeInterval first;
+    NSArray *week = MMHistoryWeekHours(log, MMHistoryWeekDisk, now, NSIntegerMax, &first);
+    NSTimeZone.defaultTimeZone = zone;
+    Check(@"the oldest retained hour survives pruning through a partial hour", @11, week.firstObject);
+    Check(@"the week window stays on UTC hours through a timezone transition", @YES,
+          @(week.count == 192 && first == hour - 8 * 86400 && [week.lastObject isEqual:@23]));
+    Check(@"corrupt week points are gaps", NSNull.null, week[week.count - 2]);
+    Check(@"a week with nonfinite now still has valid JSON", @YES, @([NSJSONSerialization isValidJSONObject:MMHistoryWeekJSON(log, NAN, 7)]));
+}
+
 static void Shuffle(NSMutableArray *a) {
     for (NSUInteger i = a.count; i > 1; i--) [a exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
 }
@@ -380,6 +463,7 @@ int main(int argc, char **argv) {
         NSArray *experts = Experts();
 
         if (!stressOnly) {
+            Resilience(experts);
             // Owners and workstreams.
             TWorld *w = [TWorld standard];
             MMSnapshot *s = [MMSnapshot snapshotFrom:[w facts:1] experts:experts reviews:nil holds:nil];

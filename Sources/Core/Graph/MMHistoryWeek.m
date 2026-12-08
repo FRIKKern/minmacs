@@ -13,14 +13,20 @@ NSUInteger MMHistoryWeekReads(void) { return atomic_load(&gReads); }
 
 static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"history.week", QOS_CLASS_UTILITY); }
 
+static NSInteger DaysInRange(NSInteger days) { return MIN(MAX(days, 1), MMHistoryWeekKeepDays); }
+static BOOL ValidBytes(double value) { return value >= 0 && value < 0x1p63; }
+static BOOL ValidTime(NSTimeInterval time) { return fabs(time) < 0x1p53; }
+
 void MMHistoryWeekWrite(MMLog *log, NSTimeInterval hourStart, double memoryUsed, double diskFree, NSTimeInterval now) {
-    if (!log) return;
+    if (!log || !ValidTime(now) || !ValidTime(hourStart)) return;
+    NSTimeInterval current = floor(now / 3600) * 3600;
+    if (hourStart >= current) return;
     atomic_fetch_add(&gWrites, 1);
     if (NSThread.isMainThread) atomic_fetch_add(&gMainWrites, 1);
     NSDate *at = [NSDate dateWithTimeIntervalSince1970:hourStart];
-    if (memoryUsed >= 0) [log addPoint:MMHistoryWeekMemory value:memoryUsed at:at bucket:3600];
-    if (diskFree >= 0) [log addPoint:MMHistoryWeekDisk value:diskFree at:at bucket:3600];
-    NSDate *keep = [NSDate dateWithTimeIntervalSince1970:now - MMHistoryWeekKeepDays * 86400.0];
+    if (ValidBytes(memoryUsed)) [log addPoint:MMHistoryWeekMemory value:memoryUsed at:at bucket:3600];
+    if (ValidBytes(diskFree)) [log addPoint:MMHistoryWeekDisk value:diskFree at:at bucket:3600];
+    NSDate *keep = [NSDate dateWithTimeIntervalSince1970:current - MMHistoryWeekKeepDays * 86400.0];
     [log prunePoints:MMHistoryWeekMemory before:keep];
     [log prunePoints:MMHistoryWeekDisk before:keep];
 }
@@ -39,18 +45,22 @@ void MMHistoryWeekStart(void) { MMHistory.shared.onHour = MMHistoryWeekKeeper(ni
 void MMHistoryWeekStop(void) { MMHistory.shared.onHour = nil; }
 
 NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NSInteger days, NSTimeInterval *firstAt) {
-    NSInteger hours = MAX(days, 1) * 24;
+    NSInteger hours = DaysInRange(days) * 24;
+    BOOL valid = ValidTime(now);
+    if (!valid) now = 0;
     long long last = (long long)floor(now / 3600) - 1, first = last - hours + 1;
     if (firstAt) *firstAt = (NSTimeInterval)first * 3600;
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:(NSUInteger)hours];
     for (NSInteger i = 0; i < hours; i++) [out addObject:NSNull.null];
+    if (!valid) return out;
     atomic_fetch_add(&gReads, 1);
     NSData *data = [log points:series since:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)first * 3600]];
     const MMTrendPoint *p = data.bytes;
     for (NSUInteger i = 0; i < data.length / sizeof *p; i++) {
+        if (!ValidTime(p[i].at) || !ValidBytes(p[i].value)) continue;
         long long h = (long long)floor(p[i].at / 3600);
-        if (h < first || h > last || p[i].value < 0) continue;
-        out[(NSUInteger)(h - first)] = @((uint64_t)llround(p[i].value));
+        if (h < first || h > last) continue;
+        out[(NSUInteger)(h - first)] = @((uint64_t)round(p[i].value));
     }
     return out;
 }
@@ -62,6 +72,7 @@ MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values) {
     for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
         if (![values[i] isKindOfClass:NSNumber.class]) continue;
         double x = i, y = [values[i] doubleValue];
+        if (!ValidBytes(y)) continue;
         n++; sx += x; sy += y; sxx += x * x; sxy += x * y;
         if (first < 0) first = i;
         last = i;
@@ -92,9 +103,9 @@ NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days) 
         if (m != NSNull.null || d != NSNull.null) [points addObject:@{@"at": @(from + i * 3600.0), @"memoryUsedMB": m, @"diskFreeMB": d}];
     }
     MMHistoryWeekTrend t = MMHistoryWeekTrendOf(disk);
-    NSDictionary *trend = @{@"hours": @(t.hours), @"perDayBytes": t.measured ? @(llround(t.perDayBytes)) : NSNull.null,
-                            @"fullInDays": t.measured && t.fullInDays >= 0 ? @(round(t.fullInDays * 10) / 10) : NSNull.null};
-    return @{@"days": @(MAX(days, 1)), @"diskTrend": trend, @"hours": @(memory.count), @"stepSeconds": @3600, @"keepDays": @(MMHistoryWeekKeepDays),
+    NSDictionary *trend = @{@"hours": @(t.hours), @"perDayBytes": t.measured ? @(round(t.perDayBytes)) : NSNull.null,
+                            @"fullInDays": t.measured && isfinite(t.fullInDays) && t.fullInDays >= 0 ? @(round(t.fullInDays * 10) / 10) : NSNull.null};
+    return @{@"days": @(DaysInRange(days)), @"diskTrend": trend, @"hours": @(memory.count), @"stepSeconds": @3600, @"keepDays": @(MMHistoryWeekKeepDays),
              @"from": @(from), @"to": @(from + memory.count * 3600.0), @"memoryUsedMB": memoryMB, @"diskFreeMB": diskMB,
              @"held": @{@"memory": @(heldMemory), @"disk": @(heldDisk)}, @"points": points};
 }
