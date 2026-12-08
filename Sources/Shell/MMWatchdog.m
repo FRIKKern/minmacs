@@ -7,8 +7,10 @@
 #import <dlfcn.h>
 #import <stdatomic.h>
 #import <time.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <sys/stat.h>
+#import <unistd.h>
 #import "Core/MMCore.h"
 
 const double MMWatchdogDefaultMs = 50;
@@ -32,7 +34,7 @@ static _Atomic bool gRunning;
 static _Atomic uint64_t gThresholdNs;
 static _Atomic NSUInteger gPasses;
 static _Atomic uint64_t gStallEpoch;
-static os_unfair_lock gStallLogLock = OS_UNFAIR_LOCK_INIT;   // watchdog workers only, including across restarts
+static os_unfair_lock gStallAppendLock = OS_UNFAIR_LOCK_INIT;
 
 #ifdef MM_TESTS
 static void (^gTestHook)(MMWatchdogTestPhase, uint64_t);
@@ -194,11 +196,15 @@ static BOOL CanPublish(MMWatchdogRun *run, uint64_t epoch) {
     return atomic_load(&run->running) && epoch == atomic_load(&gStallEpoch);
 }
 
+// Stop and Reset invalidate in-memory publication first, then wait for any admitted write to finish.
+// The stalls monitor and the append lock are never held together.
+static void DrainStallAppend(void) {
+    os_unfair_lock_lock(&gStallAppendLock);
+    os_unfair_lock_unlock(&gStallAppendLock);
+}
+
 static void AppendStall(MMWatchdogRun *run, uint64_t epoch, uint64_t gen, NSDictionary *stall) {
     NSString *path = StallsPath();
-#ifdef MM_TESTS
-    if (run->testHook) run->testHook(MMWatchdogTestBeforeLog, gen);
-#endif
     NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:stall options:0 error:nil] mutableCopy];
     if (!path || !line || !CanPublish(run, epoch)) return;
     int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW, 0600);
@@ -206,9 +212,23 @@ static void AppendStall(MMWatchdogRun *run, uint64_t epoch, uint64_t gen, NSDict
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return; }
     [line appendBytes:"\n" length:1];
-    NSFileHandle *h = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
-    // The path and descriptor checks can be slow. Admit the append only if the run is still current.
-    if (CanPublish(run, epoch)) [h writeData:line error:nil];
+    const uint8_t *bytes = line.bytes;
+    NSUInteger remaining = line.length;
+    os_unfair_lock_lock(&gStallAppendLock);
+    if (CanPublish(run, epoch)) {
+#ifdef MM_TESTS
+        if (run->testHook) run->testHook(MMWatchdogTestBeforeAppend, gen);
+#endif
+        while (remaining) {
+            ssize_t written = write(fd, bytes, remaining);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) break;
+            bytes += written;
+            remaining -= (NSUInteger)written;
+        }
+    }
+    os_unfair_lock_unlock(&gStallAppendLock);
+    close(fd);
 }
 
 static void Record(MMWatchdogRun *run, uint64_t epoch, uint64_t gen,
@@ -220,14 +240,10 @@ static void Record(MMWatchdogRun *run, uint64_t epoch, uint64_t gen,
         if (!CanPublish(run, epoch)) return;
         [stalls addObject:s];
     }
-    // Main never takes the log lock. An append already admitted finishes before any new run can append.
-    os_unfair_lock_lock(&gStallLogLock);
-    if (CanPublish(run, epoch)) {
-        NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
-              [stack componentsJoinedByString:@"\n  "]);
-        AppendStall(run, epoch, gen, s);
-    }
-    os_unfair_lock_unlock(&gStallLogLock);
+    if (!CanPublish(run, epoch)) return;
+    NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
+          [stack componentsJoinedByString:@"\n  "]);
+    AppendStall(run, epoch, gen, s);
 }
 
 static void SleepNs(uint64_t ns) {
@@ -353,6 +369,7 @@ void MMWatchdogStop(void) {
     if (!NSThread.isMainThread || !gWatch) return;
     @synchronized (Stalls()) { atomic_store(&gWatch->running, false); }
     atomic_store(&gRunning, false);
+    DrainStallAppend();
     CFRunLoopObserverRef *both[] = { &gBegin, &gEnd };
     for (int k = 0; k < 2; k++) {
         if (!*both[k]) continue;
@@ -377,6 +394,7 @@ void MMWatchdogReset(void) {
         atomic_fetch_add(&gStallEpoch, 1);
         [stalls removeAllObjects];
     }
+    DrainStallAppend();
 }
 
 NSUInteger MMWatchdogPasses(void) { return atomic_load(&gPasses); }

@@ -141,28 +141,29 @@ static BOOL DiscardPendingStall(NSString *path, dispatch_block_t boundary) {
     return paused && attempted && MMWatchdogStalls().count == 0 && ![[NSFileManager defaultManager] fileExistsAtPath:path];
 }
 
-static void WatchdogLogEdges(NSString *path) {
+static BOOL FenceLogAppend(NSString *path, dispatch_block_t boundary, NSUInteger stallsAfter) {
     MMWatchdogReset();
     WatchdogStall *stall = [WatchdogStall new];
-    dispatch_semaphore_t logPaused = dispatch_semaphore_create(0), resume = dispatch_semaphore_create(0);
-    __block BOOL released = NO;
+    dispatch_semaphore_t logPaused = dispatch_semaphore_create(0), boundaryReturned = dispatch_semaphore_create(0);
     StartWatchdog(@[stall], ^(MMWatchdogTestPhase phase) {
-        if (phase != MMWatchdogTestBeforeLog) return;
+        if (phase != MMWatchdogTestBeforeAppend) return;
         dispatch_semaphore_signal(logPaused);
-        // A timeout lets a blocked main thread recover and makes the check fail.
-        released = WaitForWatchdog(resume);
+        // A fenced boundary waits until this timeout lets the append finish. An unfenced one returns with an empty log.
+        dispatch_semaphore_wait(boundaryReturned, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
     });
     BOOL paused = Stall(stall) && WaitForWatchdog(logPaused);
-    NSUInteger count = MMWatchdogStalls().count;
-    MMWatchdogStop();
-    MMWatchdogReset();
-    MMWatchdogStart(40);
-    dispatch_semaphore_signal(resume);
+    BOOL readable = MMWatchdogStalls().count == 1;
+    NSData *before = [NSData dataWithContentsOfFile:path];
+    boundary();
+    NSData *atReturn = [NSData dataWithContentsOfFile:path];
+    dispatch_semaphore_signal(boundaryReturned);
     BOOL finished = WaitForWatchdog(stall->finished);
+    NSData *after = [NSData dataWithContentsOfFile:path];
+    BOOL memoryFenced = MMWatchdogStalls().count == stallsAfter;
     MMWatchdogStop();
-    Check(@"watchdog: main reads recorded stalls while the log is paused", paused && finished && released && count == 1);
-    Check(@"watchdog: a paused log append is discarded across restart",
-          paused && finished && MMWatchdogStalls().count == 0 && ![[NSFileManager defaultManager] fileExistsAtPath:path]);
+    unlink(path.fileSystemRepresentation);
+    return paused && readable && before && before.length == 0 && atReturn.length > 0 &&
+           finished && [atReturn isEqualToData:after] && memoryFenced;
 }
 
 static void WatchdogEdges(NSString *home) {
@@ -180,7 +181,8 @@ static void WatchdogEdges(NSString *home) {
     Check(@"watchdog: a blocked log path does not stall the worker", first && second && MMWatchdogStalls().count == 2);
     unlink(path.fileSystemRepresentation);
 
-    WatchdogLogEdges(path);
+    Check(@"watchdog: stop fences an admitted log append", FenceLogAppend(path, ^{ MMWatchdogStop(); }, 1));
+    Check(@"watchdog: reset fences an admitted log append", FenceLogAppend(path, ^{ MMWatchdogReset(); }, 0));
     Check(@"watchdog: stop discards a pending stall", DiscardPendingStall(path, ^{ MMWatchdogStop(); }));
     Check(@"watchdog: reset discards a pending stall from the current worker", DiscardPendingStall(path, ^{ MMWatchdogReset(); }));
     Check(@"watchdog: a stopped worker cannot publish after reset and restart", DiscardPendingStall(path, ^{
