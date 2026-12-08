@@ -305,6 +305,20 @@ expect writes-new 0 toggling Keep Mac Awake leaves the failed clear in backoff
 mark
 fake lid-read-missing on
 step
+set manual on
+step
+expect writes-new 0 turning Keep Mac Awake on without readback does not try to set the override
+mark
+fake lid-read-missing off
+step
+set manual off
+step
+expect lid live the recovered read still sees the override on
+expect writes-new 0 turning Keep Mac Awake off after readback returns does not retry the failed clear
+
+mark
+fake lid-read-missing on
+step
 fake lid-read-missing off
 step
 expect writes-new 0 an unavailable read leaves the clear backoff in place
@@ -317,6 +331,22 @@ fake lid-read-stale off
 fake lid 1
 step
 expect writes-new 0 a read from before the failed clear leaves the backoff in place
+
+mark
+fake lid-read-stale on
+fake lid 0
+step
+set manual on
+step
+expect writes-new 1 the stale off read leads to an opposite set attempt
+expect problem yes the opposite set fails
+mark
+fake lid-read-stale off
+fake lid 1
+step
+set manual off
+step
+expect writes-new 0 a failed opposite set leaves the failed clear in backoff
 
 fake lid 0
 step

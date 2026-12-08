@@ -14,6 +14,11 @@ static NSString *const kExpert = @"insomnia";
 static const NSTimeInterval kWriteMemory = 15;      // a written lid value counts until a sample shows it
 static const NSTimeInterval kRetryAfter = 300;      // a failed lid write waits this long before the same write again
 
+typedef struct {
+    NSDate *at;
+    NSString *reason;
+} MMINLidFailure;
+
 static dispatch_queue_t PowerQueue(void) { return MMQueue(kExpert, @"power", QOS_CLASS_UTILITY); }
 static dispatch_queue_t ActQueue(void) { return MMQueue(kExpert, @"act", QOS_CLASS_USER_INITIATED); }
 
@@ -67,7 +72,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
         pause = !serverPause ? nil : prefs.lid ? pause : serverPause;
     }
     if (pause) return [@"a guard pauses it: " stringByAppendingString:pause];
-    if (p.lidOverride) return @"it is already on";
+    if (p.lidOverrideKnown && p.lidOverride) return @"it is already on";
     return nil;
 }
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r { return nil; }
@@ -79,7 +84,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
     NSMutableDictionary<NSString *, NSDate *> *_last;    // a worker's key to when it last worked
     NSMutableSet<NSString *> *_skipped;                  // keys the person let sleep, until each exits
     NSNumber *_written; NSDate *_writtenAt;              // the last lid value written
-    NSNumber *_failed; NSDate *_failedAt; NSString *_failure;
+    MMINLidFailure _lidFailures[2];                       // one backoff for clear and one for set
     NSDate *_lidAttemptFinishedAt;                       // compared with the Senses sample's time
     BOOL _ours, _darkened, _loaded;
     NSString *_label;
@@ -272,8 +277,9 @@ static MMPower *PowerFor(MMSnapshot *s) {
     st.asserted = MMAwake.held.count;
 
     // The lid override. IOKit says what is set; a value written in the last seconds counts until a sample shows it.
-    BOOL readback = power.lidOverride;
-    BOOL confirmed = power.lidOverrideKnown && power.at && _lidAttemptFinishedAt &&
+    BOOL known = power.lidOverrideKnown;
+    BOOL readback = known && power.lidOverride;
+    BOOL confirmed = known && power.at && _lidAttemptFinishedAt &&
                      [power.at compare:_lidAttemptFinishedAt] == NSOrderedDescending;
     BOOL have = readback;
     if (_written) {
@@ -281,11 +287,12 @@ static MMPower *PowerFor(MMSnapshot *s) {
         else have = _written.boolValue;
     }
     BOOL wantLid = st.lidWanted;
-    if (confirmed && _failed && readback == _failed.boolValue) { _failed = nil; _failure = nil; }
+    if (confirmed) _lidFailures[readback] = (MMINLidFailure){0};
     // Clear only an override this expert set or one its lid mode owns, never one another tool set.
     BOOL mayWrite = !input.otherApp && (wantLid || _ours || prefs.lid);
-    BOOL retry = !_failed || _failed.boolValue != wantLid || [now timeIntervalSinceDate:_failedAt] >= kRetryAfter;
-    if (wantLid != have && mayWrite && retry) {
+    MMINLidFailure *failure = &_lidFailures[wantLid];
+    BOOL retry = !failure->at || [now timeIntervalSinceDate:failure->at] >= kRetryAfter;
+    if (known && wantLid != have && mayWrite && retry) {
         NSString *err = nil;
         MMFinding *f = Subject(@"lid", @"override", wantLid ? @"Lid override on" : @"Lid override off", @{@"want": @(wantLid)});
         MMINLidAction *a = [MMINLidAction new];
@@ -293,14 +300,16 @@ static MMPower *PowerFor(MMSnapshot *s) {
         MMUndoRecord *r = MMRunAction(a, _policy, nil, @"guard", st.pauseReason ?: (wantLid ? @"something keeps the Mac awake" : @"nothing keeps the Mac awake"), &err);
         _lidAttemptFinishedAt = NSDate.date;
         if ((r && r.state == MMUndoDone) || [err hasSuffix:@"it is already on"]) {
-            have = wantLid; _written = @(wantLid); _writtenAt = now; _failed = nil; _failure = nil;
+            have = wantLid; _written = @(wantLid); _writtenAt = now;
+            *failure = (MMINLidFailure){0};
             if (_ours != wantLid) { _ours = wantLid; MMSetPref(@"insomnia.lid.ours", wantLid ? @YES : nil); }
         } else {
-            _failed = @(wantLid); _failedAt = now; _failure = err ?: r.error ?: @"the write failed";
+            *failure = (MMINLidFailure){ .at = now, .reason = err ?: r.error ?: @"the write failed" };
         }
     }
-    if (_failure && !st.lidProblem && wantLid != have) st.lidProblem = _failure;
-    st.lidLive = have;
+    // Keep showing the last state until readback returns.
+    st.lidLive = (known || _written) ? have : self.state.lidLive;
+    if (!st.lidProblem && wantLid != st.lidLive) st.lidProblem = failure->reason;
 
     // Shut and kept awake: the panel would stay lit until the display-sleep timer, so it sleeps now. An open lid wakes it.
     if (!power.lidClosed) _darkened = NO;
@@ -384,7 +393,6 @@ static NSString *SettingWhy(NSString *what, id value) {
         if (!r || r.state != MMUndoDone) problem = err ?: r.error ?: @"it did not change";
         else if ([what isEqualToString:@"manual"])
             MMSetPref(@"insomnia.awakeUntil", [value boolValue] && until ? @(until.timeIntervalSince1970) : nil);
-        if ([what isEqualToString:@"lid"]) { self->_failed = nil; self->_failure = nil; }
         if ([what isEqualToString:@"agents"] && ![value boolValue]) [self->_last removeAllObjects];
         [self pass:MMGraph.shared.latest];
     });
