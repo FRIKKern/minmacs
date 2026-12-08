@@ -40,6 +40,30 @@ GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" lost-gitfile "$gr_root" "$gr_wt"
 check "git: a FIFO lock keeps the worktree locked and returns promptly" "True|None" "$(printf '%s' "$GO" | json "str(j['locked'])+'|'+str(j['reason'])")"
 check "git: fresh facts drop a checkout whose gitfile disappeared after the walk" "True|False" \
   "$(printf '%s' "$GO" | json "str(j['before'])+'|'+str(j['after'])")"
+check "git: a non-forced update leaves the lost checkout evicted while its former Git directory survives" "True|False|False" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(j[k]) for k in ('formerHeadPresent', 'indexed', 'updated'))")"
+mv "$gr_wt/.git.saved" "$gr_wt/.git"
+
+# All three checkouts have detached HEAD and no lock, so changing the repository and checkout type is enough.
+gr_other="$G/resilience/other"; gr_other_wt="$G/resilience/other-wt"; gr_main="$G/resilience/main"
+gq init -q "$gr_other"
+gc "$gr_other" base.txt two replacement
+gq -C "$gr_other" worktree add -q --detach "$gr_other_wt" main
+gq init -q "$gr_main"
+gc "$gr_main" base.txt three standalone
+gq -C "$gr_main" checkout -q --detach
+gr_linked_head=$(git -C "$gr_other_wt" rev-parse HEAD)
+gr_main_head=$(git -C "$gr_main" rev-parse HEAD)
+GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" replace-gitfile "$gr_root" "$gr_wt" "$gr_other_wt/.git" "$gr_main/.git")
+check "git: a fresh read indexes the linked checkout under the replacement repo" "$gr_other" \
+  "$(printf '%s' "$GO" | json "__import__('os').path.realpath(j['linkedRepo'])")"
+check "git: the next update reads the replacement Git directory" "$gr_linked_head|$gr_linked_head" \
+  "$(printf '%s' "$GO" | json "j['linkedFresh']['head']+'|'+j['linkedUpdated']['head']")"
+check "git: replacing the gitfile with a main Git directory changes the indexed checkout type" True \
+  "$(printf '%s' "$GO" | json "j['mainIndexed']")"
+check "git: fresh and updated history use the main checkout type" "$gr_main_head|none|$gr_main_head|none" \
+  "$(printf '%s' "$GO" | json "'|'.join(j[k][f] for k in ('mainFresh', 'mainUpdated') for f in ('head', 'merged'))")"
+
 gq -C "$gr_repo" update-ref -d refs/remotes/origin/main
 printf '%s refs/remotes/origin/main' "$gr_head" >"$gr_repo/.git/packed-refs"
 GO=$("$GT" fresh "$gr_repo")

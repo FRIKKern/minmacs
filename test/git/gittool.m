@@ -19,6 +19,10 @@
 #import <sys/resource.h>
 #import <sys/stat.h>
 
+@interface MMRepoIndex (MMGitFixture)
+- (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed;
+@end
+
 static void Print(id j) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingSortedKeys | NSJSONWritingPrettyPrinted error:nil];
     printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
@@ -141,6 +145,29 @@ static int PatchFailure(NSString *path) {
     return 0;
 }
 
+static MMGitFacts *ReadFacts(MMWorktree *w, BOOL fresh) {
+    __block MMGitFacts *facts;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (fresh) {
+            facts = [MMRepoIndex.shared factsFor:w wait:YES];
+        } else {
+            BOOL ran, changed;
+            facts = [MMRepoIndex.shared updateOne:w force:NO ran:&ran changed:&changed];
+        }
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return facts;
+}
+
+static MMGitFacts *UpdateAt(MMWorktree *w) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    [ix invalidate:[NSSet setWithObject:w.path] subtrees:NO];
+    Settle();
+    return [ix factsFor:w wait:NO];
+}
+
 static int LostGitfile(NSString *root, NSString *path) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root];
@@ -155,24 +182,43 @@ static int LostGitfile(NSString *root, NSString *path) {
     unlink(lock.fileSystemRepresentation);
     NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
     if (![NSFileManager.defaultManager moveItemAtPath:dotgit toPath:[dotgit stringByAppendingString:@".saved"] error:nil]) return 2;
-    __block MMGitFacts *after;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        after = [ix factsFor:w wait:YES];
-        dispatch_semaphore_signal(done);
-    });
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    MMGitFacts *after = ReadFacts(w, YES);
+    // A pass may already hold this checkout when the fresh read evicts it.
+    MMGitFacts *updated = ReadFacts(w, NO);
+    NSString *formerHead = [dirs[@"gitDir"] stringByAppendingPathComponent:@"HEAD"];
     Print(@{ @"before": @((BOOL)(before.head != nil)), @"after": @((BOOL)(after != nil)), @"locked": @(locked.locked),
-             @"reason": locked.lockReason ?: NSNull.null });
+             @"reason": locked.lockReason ?: NSNull.null, @"indexed": @((BOOL)(TreeAt(path) != nil)), @"updated": @((BOOL)(updated != nil)),
+             @"formerHeadPresent": @([NSFileManager.defaultManager fileExistsAtPath:formerHead]) });
+    return 0;
+}
+
+static int ReplaceGitfile(NSString *root, NSString *path, NSString *linkedGitfile, NSString *mainGitdir) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    if (!w || w.isMain) return 2;
+    NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+    NSData *link = [NSData dataWithContentsOfFile:linkedGitfile];
+    if (![link writeToFile:dotgit atomically:YES]) return 2;
+    MMGitFacts *linkedFresh = ReadFacts(w, YES);
+    MMWorktree *linked = TreeAt(path);
+    MMGitFacts *linkedUpdated = UpdateAt(w);
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm removeItemAtPath:dotgit error:nil] || ![fm moveItemAtPath:mainGitdir toPath:dotgit error:nil]) return 2;
+    MMGitFacts *mainFresh = ReadFacts(linked, YES);
+    MMWorktree *main = TreeAt(path);
+    MMGitFacts *mainUpdated = UpdateAt(linked);
+    Print(@{ @"linkedRepo": linked.repo ?: NSNull.null, @"linkedFresh": linkedFresh.json ?: NSNull.null,
+             @"linkedUpdated": linkedUpdated.json ?: NSNull.null, @"mainIndexed": @(main.isMain),
+             @"mainFresh": mainFresh.json ?: NSNull.null, @"mainUpdated": mainUpdated.json ?: NSNull.null });
     return 0;
 }
 
 static int Fresh(NSString *path) {
     MMWorktree *w = [MMRepoIndex.shared worktreeAt:path];
-    __block MMGitFacts *g = nil;
-    dispatch_semaphore_t s = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ g = [MMRepoIndex.shared factsFor:w wait:YES]; dispatch_semaphore_signal(s); });
-    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    MMGitFacts *g = ReadFacts(w, YES);
     MMGitFacts *onMain = [MMRepoIndex.shared factsFor:w wait:YES];
     int st = 0;
     NSString *gitOnMain = MMGit(path, @[@"rev-parse", @"HEAD"], 5, &st);
@@ -463,6 +509,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
+        if ([cmd isEqualToString:@"replace-gitfile"] && a.count == 4) return ReplaceGitfile(a[0], a[1], a[2], a[3]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }

@@ -671,35 +671,43 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 #pragma mark Git facts
 
-/// A change in a known git dir starts no walk, so a branch switch or `git worktree lock` lands here instead.
-/// The checkout is read again from its .git files, with no spawn, and replaces the walked one when its branch
-/// or its lock moved.
-- (void)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs files:(NSDictionary *)files {
-    // Issue #54: from what updateOne already read, the branch from HEAD in files and the lock with one stat,
-    // where CheckoutAt read .git, commondir and HEAD again for every worktree on every pass.
-    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
-    BOOL isMain = [gitDir isEqualToString:common];
-    struct stat st;
-    BOOL locked = !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
-    NSString *branch = files[@"branch"];
-    MMWorktree *now = nil;
-    @synchronized (self) {
-        NSUInteger i = 0;
-        for (MMWorktree *x in _trees) {
-            if ([x.path isEqualToString:path]) {
-                BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
-                if (sameBranch && x.locked == locked) return;
-                NSString *repo = isMain ? path : [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
-                now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];   // no realpath in the lock
-                NSMutableArray *trees = [_trees mutableCopy];
-                trees[i] = now;
-                _trees = [trees copy];   // immutable, as the holder lookups' name table wants
-                break;
+/// Reconcile the walked checkout with what updateOne read, under the status and index locks.
+- (BOOL)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs branch:(NSString *)branch isMain:(BOOL)isMain locked:(BOOL)locked {
+    NSDictionary *indexedDirs = _dirs[path];
+    BOOL dirsChanged = indexedDirs != dirs && ![indexedDirs isEqual:dirs];
+    for (NSUInteger i = 0; i < _trees.count; i++) {
+        MMWorktree *x = _trees[i];
+        if (![x.path isEqualToString:path]) continue;
+        BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
+        if (dirs && !dirsChanged && sameBranch && x.isMain == isMain && x.locked == locked) return NO;
+
+        NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+        if (dirsChanged) {
+            _dirs[path] = dirs;
+            NSMutableDictionary *realDirs = [_realDirs mutableCopy];
+            realDirs[path] = dirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil;
+            _realDirs = realDirs;
+            if (dirs) {
+                // Until this read finishes, neither layer should be reused for the replacement checkout.
+                _facts[path] = NSNull.null;
+                [_git drop:path];
             }
-            i++;
         }
+        NSMutableArray *trees = [_trees mutableCopy];
+        if (dirs) {
+            NSString *repo = isMain ? path : [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+            MMWorktree *now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];
+            now.isMain = isMain;
+            trees[i] = now;
+            if (_marked[path]) _marked[path] = now;
+        } else {
+            [trees removeObjectAtIndex:i];
+            [_marked removeObjectForKey:path];
+        }
+        _trees = [trees copy];   // immutable, as the holder lookups' name table wants
+        return YES;
     }
-    if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return NO;
 }
 
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
@@ -707,22 +715,33 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
     NSString *path = w.path;
     *ran = NO; *changed = NO;
-    NSDictionary *dirs = nil;
-    @synchronized (self) { dirs = _dirs[path]; }
-    NSDictionary *indexedDirs = dirs;
+    NSDictionary *indexedDirs;
+    @synchronized (self) { indexedDirs = _dirs[path]; }
     BOOL readable = ReadableAt(path, [self readRoots]);
+    NSDictionary *dirs = readable ? indexedDirs : nil;
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
-    if (!dirs || !readable) {
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    BOOL isMain = [gitDir isEqualToString:common];
+    struct stat st;
+    BOOL locked = dirs && !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
+    NSDictionary *files = dirs ? MMGitReadFiles(gitDir, common) : nil;
+    BOOL treeChanged;
+    NSDictionary *activeDirs;
+    @synchronized (_statusLock) {
         @synchronized (self) {
-            *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
-            [_dropped removeObject:path];
+            if (!force && _dirs[path] != indexedDirs) return nil;
+            treeChanged = readable && [self recheckTree:path dirs:dirs branch:files[@"branch"] isMain:isMain locked:locked];
+            activeDirs = _dirs[path];
+            if (!dirs) {
+                *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
+                [_dropped removeObject:path];
+                [_git drop:path];
+            }
         }
-        [_git drop:path];
-        return nil;
     }
+    if (treeChanged) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    if (!dirs) return nil;
     [self count:@"fingerprintReads" by:1];
-    NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
-    [self recheckTree:path dirs:dirs files:files];
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"read", path);
 #endif
@@ -731,11 +750,14 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     // and one more in the next pass for the drop itself.
     NSDictionary *old;
     @synchronized (_statusLock) {
-        old = [_git peek:path];
-        @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; [_dropped removeObject:path]; } }
+        @synchronized (self) {
+            if (!force && _dirs[path] != activeDirs) return nil;
+            old = [_git peek:path];
+            if ([_dropped containsObject:path]) { force = YES; [_dropped removeObject:path]; }
+        }
     }
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
-    NSString *sfp = MMGitStatusFingerprint(files), *hfp = MMGitHistoryFingerprint(files, w.isMain);
+    NSString *sfp = MMGitStatusFingerprint(files), *hfp = MMGitHistoryFingerprint(files, isMain);
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = [old[@"status"] isKindOfClass:NSDictionary.class] ? old[@"status"] : nil;
     NSDictionary *history = [old[@"history"] isKindOfClass:NSDictionary.class] ? old[@"history"] : nil;
@@ -749,7 +771,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
                       [history[@"behindDefault"] isKindOfClass:NSNumber.class] && [history[@"behindDefault"] integerValue] >= 0;
     if (!countsKnown || ![history[@"merged"] isKindOfClass:NSString.class] ||
         (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
-        history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
+        history = MMGitHistoryOf(path, files, isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;
     }
@@ -760,14 +782,18 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
+    MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
-        @synchronized (self) { if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"]; }
-        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
+        @synchronized (self) {
+            // A read of the previous checkout can overlap a fresh read on another queue.
+            if (_dirs[path] != activeDirs) return g;
+            if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"];
+            if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
+            _facts[path] = g ?: NSNull.null;
+        }
     }
-    MMGitFacts *g = [MMGitFacts fromValue:value];
-    @synchronized (self) { _facts[path] = g ?: NSNull.null; }
     return g;
 }
 
