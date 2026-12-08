@@ -44,8 +44,8 @@ NSUInteger MMWatchdogPasses(void);
 
 #ifdef MM_TESTS
 typedef NS_ENUM(NSUInteger, MMWatchdogTestPhase) {
-    MMWatchdogTestSampled, MMWatchdogTestBeforePublish, MMWatchdogTestAfterPublish,
+    MMWatchdogTestSampled, MMWatchdogTestBeforePublish, MMWatchdogTestBeforeLog, MMWatchdogTestAfterPublish,
 };
-/// Set on main before starting a run. The worker calls the hook after resuming main and outside the publication lock.
-void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase));
+/// Set on main before starting a run. The worker supplies the pass number outside the in-memory lock.
+void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase, uint64_t pass));
 #endif

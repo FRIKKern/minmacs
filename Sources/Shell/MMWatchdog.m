@@ -32,9 +32,10 @@ static _Atomic bool gRunning;
 static _Atomic uint64_t gThresholdNs;
 static _Atomic NSUInteger gPasses;
 static _Atomic uint64_t gStallEpoch;
+static os_unfair_lock gStallLogLock = OS_UNFAIR_LOCK_INIT;   // watchdog workers only, including across restarts
 
 #ifdef MM_TESTS
-static void (^gTestHook)(MMWatchdogTestPhase);
+static void (^gTestHook)(MMWatchdogTestPhase, uint64_t);
 #endif
 
 @interface MMWatchdogRun : NSObject {
@@ -42,7 +43,7 @@ static void (^gTestHook)(MMWatchdogTestPhase);
     atomic_bool running, parked;
     dispatch_semaphore_t wake;
 #ifdef MM_TESTS
-    void (^testHook)(MMWatchdogTestPhase);
+    void (^testHook)(MMWatchdogTestPhase, uint64_t);
 #endif
 }
 @end
@@ -189,22 +190,44 @@ static NSString *StallsPath(void) {
     return dir.length ? [dir stringByAppendingPathComponent:@"stalls.log"] : nil;
 }
 
-static void Record(NSMutableArray *stalls, double ms, double cpuMs, double readyMs, NSString *state, NSArray *stack, NSString *what) {
-    NSDictionary *s = @{@"ms": @(round(ms * 10) / 10), @"cpuMs": @(round(cpuMs * 10) / 10), @"readyMs": @(round(readyMs * 10) / 10),
-                        @"state": state, @"at": @(round(NSDate.date.timeIntervalSince1970)), @"stack": stack, @"what": what ?: @""};
-    [stalls addObject:s];
-    NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
-          [stack componentsJoinedByString:@"\n  "]);
+static BOOL CanPublish(MMWatchdogRun *run, uint64_t epoch) {
+    return atomic_load(&run->running) && epoch == atomic_load(&gStallEpoch);
+}
+
+static void AppendStall(MMWatchdogRun *run, uint64_t epoch, uint64_t gen, NSDictionary *stall) {
     NSString *path = StallsPath();
-    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:s options:0 error:nil] mutableCopy];
-    if (!path || !line) return;
+#ifdef MM_TESTS
+    if (run->testHook) run->testHook(MMWatchdogTestBeforeLog, gen);
+#endif
+    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:stall options:0 error:nil] mutableCopy];
+    if (!path || !line || !CanPublish(run, epoch)) return;
     int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW, 0600);
     if (fd < 0) return;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return; }
     [line appendBytes:"\n" length:1];
     NSFileHandle *h = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
-    [h writeData:line error:nil];
+    // The path and descriptor checks can be slow. Admit the append only if the run is still current.
+    if (CanPublish(run, epoch)) [h writeData:line error:nil];
+}
+
+static void Record(MMWatchdogRun *run, uint64_t epoch, uint64_t gen,
+                   double ms, double cpuMs, double readyMs, NSString *state, NSArray *stack, NSString *what) {
+    NSDictionary *s = @{@"ms": @(round(ms * 10) / 10), @"cpuMs": @(round(cpuMs * 10) / 10), @"readyMs": @(round(readyMs * 10) / 10),
+                        @"state": state, @"at": @(round(NSDate.date.timeIntervalSince1970)), @"stack": stack, @"what": what ?: @""};
+    NSMutableArray *stalls = Stalls();
+    @synchronized (stalls) {
+        if (!CanPublish(run, epoch)) return;
+        [stalls addObject:s];
+    }
+    // Main never takes the log lock. An append already admitted finishes before any new run can append.
+    os_unfair_lock_lock(&gStallLogLock);
+    if (CanPublish(run, epoch)) {
+        NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
+              [stack componentsJoinedByString:@"\n  "]);
+        AppendStall(run, epoch, gen, s);
+    }
+    os_unfair_lock_unlock(&gStallLogLock);
 }
 
 static void SleepNs(uint64_t ns) {
@@ -270,7 +293,7 @@ static void *Watch(void *arg) {
             thread_resume(gMain);
         }
 #ifdef MM_TESTS
-        if (run->testHook) run->testHook(MMWatchdogTestSampled);
+        if (run->testHook) run->testHook(MMWatchdogTestSampled, gen);
 #endif
         while (atomic_load(&run->running) && atomic_load(&gGen) == gen && atomic_load(&gBusy)) { SleepNs(kLookNs); Look(gen, &seenReady, &last); }
         // Main keeps the end of a pass that ran over the threshold. With none kept there is no stall to publish.
@@ -283,16 +306,11 @@ static void *Watch(void *arg) {
         NSString *what = nil;
         NSArray *stack = Symbols(pcs, n, &what);
 #ifdef MM_TESTS
-        if (run->testHook) run->testHook(MMWatchdogTestBeforePublish);
+        if (run->testHook) run->testHook(MMWatchdogTestBeforePublish, gen);
 #endif
-        // Stop and reset share this lock with every sink, including the log append.
-        NSMutableArray *stalls = Stalls();
-        @synchronized (stalls) {
-            if (atomic_load(&run->running) && epoch == atomic_load(&gStallEpoch))
-                Record(stalls, ms, cpuMs, readyMs, waits ? @"waits" : @"runs", stack, what);
-        }
+        Record(run, epoch, gen, ms, cpuMs, readyMs, waits ? @"waits" : @"runs", stack, what);
 #ifdef MM_TESTS
-        if (run->testHook) run->testHook(MMWatchdogTestAfterPublish);
+        if (run->testHook) run->testHook(MMWatchdogTestAfterPublish, gen);
 #endif
     }
     return NULL;
@@ -364,5 +382,5 @@ void MMWatchdogReset(void) {
 NSUInteger MMWatchdogPasses(void) { return atomic_load(&gPasses); }
 
 #ifdef MM_TESTS
-void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase)) { gTestHook = [hook copy]; }
+void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase, uint64_t)) { gTestHook = [hook copy]; }
 #endif

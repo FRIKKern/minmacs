@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <stdatomic.h>
 #import <sys/stat.h>
 #import <unistd.h>
 #import "CLI/MMRouter.h"
@@ -80,39 +81,88 @@ static BOOL WaitForWatchdog(dispatch_semaphore_t signal) {
     return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
 }
 
-static void StartWatchdog(dispatch_semaphore_t sampled, dispatch_semaphore_t finished, dispatch_block_t beforePublish) {
-    MMWatchdogSetTestHook(^(MMWatchdogTestPhase phase) {
-        switch (phase) {
-            case MMWatchdogTestSampled: dispatch_semaphore_signal(sampled); break;
-            case MMWatchdogTestBeforePublish: if (beforePublish) beforePublish(); break;
-            case MMWatchdogTestAfterPublish: dispatch_semaphore_signal(finished); break;
+@interface WatchdogStall : NSObject {
+@public
+    _Atomic uint64_t pass;
+    dispatch_semaphore_t sampled, finished;
+}
+@end
+
+@implementation WatchdogStall
+- (instancetype)init {
+    if ((self = [super init])) {
+        atomic_init(&pass, 0);
+        sampled = dispatch_semaphore_create(0);
+        finished = dispatch_semaphore_create(0);
+    }
+    return self;
+}
+@end
+
+static void StartWatchdog(NSArray<WatchdogStall *> *stalls, void (^onPhase)(MMWatchdogTestPhase)) {
+    MMWatchdogSetTestHook(^(MMWatchdogTestPhase phase, uint64_t pass) {
+        for (WatchdogStall *stall in stalls) {
+            if (pass != atomic_load(&stall->pass)) continue;
+            if (phase == MMWatchdogTestSampled) dispatch_semaphore_signal(stall->sampled);
+            if (phase == MMWatchdogTestAfterPublish) dispatch_semaphore_signal(stall->finished);
+            if (onPhase) onPhase(phase);
+            break;
         }
     });
     MMWatchdogStart(40);
     MMWatchdogSetTestHook(nil);
 }
 
-static BOOL Stall(dispatch_semaphore_t sampled) {
+static BOOL Stall(WatchdogStall *stall) {
     __block BOOL caught = NO;
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{ caught = WaitForWatchdog(sampled); });
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
+        // Only a sample from the pass executing this block can release it.
+        atomic_store(&stall->pass, MMWatchdogPasses());
+        caught = WaitForWatchdog(stall->sampled);
+    });
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
     return caught;
 }
 
 static BOOL DiscardPendingStall(NSString *path, dispatch_block_t boundary) {
     MMWatchdogReset();
-    dispatch_semaphore_t sampled = dispatch_semaphore_create(0), finished = dispatch_semaphore_create(0);
+    WatchdogStall *stall = [WatchdogStall new];
     dispatch_semaphore_t pending = dispatch_semaphore_create(0), resume = dispatch_semaphore_create(0);
-    StartWatchdog(sampled, finished, ^{
+    StartWatchdog(@[stall], ^(MMWatchdogTestPhase phase) {
+        if (phase != MMWatchdogTestBeforePublish) return;
         dispatch_semaphore_signal(pending);
         dispatch_semaphore_wait(resume, DISPATCH_TIME_FOREVER);
     });
-    BOOL paused = Stall(sampled) && WaitForWatchdog(pending);
+    BOOL paused = Stall(stall) && WaitForWatchdog(pending);
     boundary();
     dispatch_semaphore_signal(resume);
-    BOOL attempted = WaitForWatchdog(finished);
+    BOOL attempted = WaitForWatchdog(stall->finished);
     MMWatchdogStop();
     return paused && attempted && MMWatchdogStalls().count == 0 && ![[NSFileManager defaultManager] fileExistsAtPath:path];
+}
+
+static void WatchdogLogEdges(NSString *path) {
+    MMWatchdogReset();
+    WatchdogStall *stall = [WatchdogStall new];
+    dispatch_semaphore_t logPaused = dispatch_semaphore_create(0), resume = dispatch_semaphore_create(0);
+    __block BOOL released = NO;
+    StartWatchdog(@[stall], ^(MMWatchdogTestPhase phase) {
+        if (phase != MMWatchdogTestBeforeLog) return;
+        dispatch_semaphore_signal(logPaused);
+        // A timeout lets a blocked main thread recover and makes the check fail.
+        released = WaitForWatchdog(resume);
+    });
+    BOOL paused = Stall(stall) && WaitForWatchdog(logPaused);
+    NSUInteger count = MMWatchdogStalls().count;
+    MMWatchdogStop();
+    MMWatchdogReset();
+    MMWatchdogStart(40);
+    dispatch_semaphore_signal(resume);
+    BOOL finished = WaitForWatchdog(stall->finished);
+    MMWatchdogStop();
+    Check(@"watchdog: main reads recorded stalls while the log is paused", paused && finished && released && count == 1);
+    Check(@"watchdog: a paused log append is discarded across restart",
+          paused && finished && MMWatchdogStalls().count == 0 && ![[NSFileManager defaultManager] fileExistsAtPath:path]);
 }
 
 static void WatchdogEdges(NSString *home) {
@@ -122,14 +172,15 @@ static void WatchdogEdges(NSString *home) {
         return;
     }
     NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) {}];
-    dispatch_semaphore_t sampled = dispatch_semaphore_create(0), finished = dispatch_semaphore_create(0);
-    StartWatchdog(sampled, finished, nil);
-    BOOL first = Stall(sampled) && WaitForWatchdog(finished);
-    BOOL second = Stall(sampled) && WaitForWatchdog(finished);
+    WatchdogStall *firstStall = [WatchdogStall new], *secondStall = [WatchdogStall new];
+    StartWatchdog(@[firstStall, secondStall], nil);
+    BOOL first = Stall(firstStall) && WaitForWatchdog(firstStall->finished);
+    BOOL second = Stall(secondStall) && WaitForWatchdog(secondStall->finished);
     MMWatchdogStop();
     Check(@"watchdog: a blocked log path does not stall the worker", first && second && MMWatchdogStalls().count == 2);
     unlink(path.fileSystemRepresentation);
 
+    WatchdogLogEdges(path);
     Check(@"watchdog: stop discards a pending stall", DiscardPendingStall(path, ^{ MMWatchdogStop(); }));
     Check(@"watchdog: reset discards a pending stall from the current worker", DiscardPendingStall(path, ^{ MMWatchdogReset(); }));
     Check(@"watchdog: a stopped worker cannot publish after reset and restart", DiscardPendingStall(path, ^{
@@ -138,10 +189,9 @@ static void WatchdogEdges(NSString *home) {
         MMWatchdogStart(40);
     }));
     for (NSUInteger i = 0; i < 12; i++) { MMWatchdogStart(40); MMWatchdogStop(); }
-    sampled = dispatch_semaphore_create(0);
-    finished = dispatch_semaphore_create(0);
-    StartWatchdog(sampled, finished, nil);
-    BOOL recorded = Stall(sampled) && WaitForWatchdog(finished);
+    WatchdogStall *restartedStall = [WatchdogStall new];
+    StartWatchdog(@[restartedStall], nil);
+    BOOL recorded = Stall(restartedStall) && WaitForWatchdog(restartedStall->finished);
     MMWatchdogStop();
     NSString *line = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
