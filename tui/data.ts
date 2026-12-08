@@ -538,13 +538,20 @@ export const ASK_TITLE = "Ask MinMacs"
 export const ASK_BACK = "Back to the log"
 export const ASK_CANNOT = "I can't answer that without the model yet."
 const EXAMPLES = ["Why did you stop :4321 Astro?", "What would you clean now?", "What is :3001 Next.js?"]
+const STOP_TARGET = "(?:(?:the )?(?:(?:astro|dev) )?server (?:on|at) )?(?::|port )4321(?: astro)?"
+const STOP_CONTRAST = ",? (?:rather than|instead of) .+"
+const OTHER_STOP_PORT = "(?::|port )[0-9]{1,5}"
+const ACTIVE_STOP = new RegExp(
+  `^why (?:did|would) (?:you|minmacs) stop ${STOP_TARGET}(?:${STOP_CONTRAST}| as opposed to stopping ${OTHER_STOP_PORT}|, and did you also stop ${OTHER_STOP_PORT})?[?!.]*$`,
+)
+const PASSIVE_STOP = new RegExp(
+  `^why (?:was|is|got) ${STOP_TARGET} stopped(?:${STOP_CONTRAST}| when you stopped ${OTHER_STOP_PORT})?[?!.]*$`,
+)
 
 /** Tier 0 as the demo can play it: the fixture's answers, picked by the words asked. */
 export function answerFor(q: string): Answer | { row: string } {
   const s = q.toLowerCase().trim().replace(/\s+/g, " ")
-  const activeStop = /^why (?:did|would) (?:you|minmacs) stop (?:(?:the )?(?:(?:astro|dev) )?server (?:on|at) )?(?::|port )4321(?= |[?!.;,](?: |$)|$)/.test(s)
-  const passiveStop = /^why (?:was|is|got) (?:(?:the )?(?:(?:astro|dev) )?server (?:on|at) )?(?::|port )4321(?: astro)? stopped\b/.test(s)
-  if (activeStop || passiveStop) {
+  if (ACTIVE_STOP.test(s) || PASSIVE_STOP.test(s)) {
     return {
       question: q,
       answer: "The log holds 2 actions on “4321”, newest first, each with its own reason.",

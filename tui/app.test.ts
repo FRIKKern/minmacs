@@ -69,6 +69,9 @@ test("the stop history requires the fixture's port as the direct stop target", (
     "Why did you stop 4321?",
     "Why did you stop :43210?",
     "Why did you stop :4321's proxy?",
+    "Why did you stop port 4321 traffic?",
+    "Why was port 4321 stopped from shutting down?",
+    "Why did you stop :4321 from restarting?",
     "Why did you stop the server?",
     "Why did you stop :3001 given that :6006 was still running?",
   ]) {
