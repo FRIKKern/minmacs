@@ -86,9 +86,9 @@ account = str(home) if str(home.parent) in ("/Users", "/System/Volumes/Data/User
 dev, api = fixture["findings"][:2]
 dev["id"] = f"privatenames:server:{account}-fixture-build-agent/code#dev"
 api["id"] = f"privatenames:server:{home}/fixture-code#api"
-dev["facts"]["command"] = "DATABASE_PASSWORD=fixture-first,fixture-second npm start"
+dev["facts"]["command"] = "export DATABASE_PASSWORD=fixture-first,fixture-second=fixture-third"
 dev["facts"]["agent_session"]["first_prompt"] = '{"password":\n  "fixture-json-value"}'
-dev["facts"]["project"]["description"] = "password:\n  fixture-yaml-value\nmode: test"
+dev["facts"]["project"]["description"] = "password:\n  fixture-yaml-first\n  fixture-yaml-second\nmode: test"
 path.write_text(json.dumps(fixture))
 PY
 "$RV" review "$rv_dir/privatenames.json" --model opus --batch 2 --judge >"$rv_dir/out.json"
@@ -119,7 +119,7 @@ print(set(verdicts) == original and all(v['decided_by'] == 'judge' for v in verd
 PY
 )"
 check "review: shell, JSON and YAML secrets are redacted in outbound facts" True \
-  "$(rv_sent "any(f.get('command') == 'DATABASE_PASSWORD=<redacted> npm start' and
+  "$(rv_sent "any(f.get('command') == 'export DATABASE_PASSWORD=<redacted>' and
                 f['agent_session']['first_prompt'] == '{\"password\":\\n  \"<redacted>\"}' and
                 f['project']['description'] == 'password:\\n  <redacted>\\nmode: test' for f in items)")"
 

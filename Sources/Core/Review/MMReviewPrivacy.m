@@ -7,6 +7,8 @@ static NSRegularExpression *MMPrivacyPattern(NSString *pattern) {
     return [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
 }
 
+static NSString *const MMCredentialReplacement = @"$1$2$4<redacted>$3$5";
+
 /// Match a path in prose, a finding ID, or a local file URL.
 static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?i:(?<=(?<![\\w+.-])file://(?:localhost)?)))";
 // Remember the opening quote, including before a local file URL, when looking for its closer.
@@ -50,7 +52,7 @@ static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
 
 static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *homes) {
     if (![text isKindOfClass:NSString.class]) return nil;
-    static NSRegularExpression *otherHome;
+    static NSRegularExpression *otherHome, *declaration, *declaredArgument;
     static NSArray<NSArray *> *rules;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -66,7 +68,7 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
         NSString *quoted = [NSString stringWithFormat:@"(\")%@(\")?|(')%@(')?", doubleQuoted, singleQuoted];
         NSString *bare = @"\\\\[^\\r\\n]|[^\\s'\"<>;&\\\\%@]";
         NSString *pairValue = [NSString stringWithFormat:@"(?:%@|(?:%@)+)", quoted,
-                               [NSString stringWithFormat:bare, @",}\\]"]];
+                               [NSString stringWithFormat:bare, @",}\\])"]];
         // A shell word can continue before or after each fragment. Keep quotes around a standalone quoted value.
         NSString *continuations = @"(?:\\\\\\r?\\n)*";
         NSString *shellBare = [NSString stringWithFormat:bare, @"|()"];
@@ -76,34 +78,53 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
         NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*(?:['\"]\\s*:\\s*|['\"]?\\h*[:=]\\h*))"
                                                     "(?:(?:bearer|basic)\\h+)?%@",
                           key, pairValue];
-        // With an unquoted key, require deeper indentation before treating the next line as its value.
-        NSString *yaml = [NSString stringWithFormat:@"(?im)(^(?<indent>\\h*)[\\w.-]*%@[\\w.-]*\\h*:\\h*\\R"
-                                                     "(?:\\h*\\R)*\\k<indent>\\h++)"
-                                                     "(?:%@|[^\\s'\"{\\[|>#][^\\r\\n]*?(?=\\h*(?:\\h#|$)))", key, quoted];
-        // Spaces after a list separator still belong to the list. A comma followed by another key
+        // A plain YAML scalar can continue across blank lines while it stays deeper than the key.
+        NSString *yamlIndent = @"(?:\\h*\\R)+\\k<indent>\\h++";
+        NSString *yamlLineTail = @"(?:[^\\h\\r\\n]++|\\h++(?!#|$))*";
+        NSString *yaml = [NSString stringWithFormat:@"(?im)(^(?<indent>\\h*)[\\w.-]*%@[\\w.-]*\\h*:%@)"
+                                                     "(?:%@|[^\\s'\"{\\[|>#]%@(?>%@[^\\s#]%@)*)",
+                          key, yamlIndent, quoted, yamlLineTail, yamlIndent, yamlLineTail];
+        NSString *assignmentKey = [NSString stringWithFormat:@"(?=[a-z_][a-z0-9_]*=)\\w*%@\\w*=", key];
+        // Explicit assignment commands give commas in all their arguments shell meaning.
+        NSString *shellWord = [NSString stringWithFormat:@"%@(?:%@%@)+", continuations, shellFragment, continuations];
+        NSString *shellGap = [NSString stringWithFormat:@"%@(?:\\h%@)+", continuations, continuations];
+        declaration = MMPrivacyPattern([NSString stringWithFormat:@"(?<![\\w./-])(?:export|env|readonly|local|declare|typeset)(?:%@%@)+",
+                                       shellGap, shellWord]);
+        declaredArgument = MMPrivacyPattern([NSString stringWithFormat:@"(?i)(%@%@)%@|%@%@",
+                                             shellGap, assignmentKey, shellValue, shellGap, shellWord]);
+        // A list separator can be followed by spaces or line breaks. A comma followed by another key
         // also marks a list, unless the assignment word is followed by a shell command.
-        NSString *assignmentStart = @"(?:(?<![\\h,\\[{])\\h++|(?<![^\\r\\n;|(])|(?<=&&))";
+        NSString *assignmentStart = @"(?:(?<![\\s,\\[{(])\\s++|(?<![^;|])|(?<=&&))";
         NSString *command = @"\\h+(?:[a-z_][a-z0-9_]*=[^\\s]+\\h+)*[\\w./-]+(?=$|[\\s;|&()])";
-        NSString *assignment = [NSString stringWithFormat:@"(?i)(%@(?=[a-z_][a-z0-9_]*=)[\\w]*%@[\\w]*=)"
-                                                           "(?:(?!(?:%@)*,\\h*[\\w.-]+\\h*[:=])|(?=(?:%@)+%@))%@",
-                                assignmentStart, key, shellBare, shellBare, command, shellValue];
+        NSString *assignment = [NSString stringWithFormat:@"(?i)(%@%@)"
+                                                           "(?:(?!(?:%@)*,\\h*[\\w.-]+\\h*[:=])|(?=(?>%@)%@))%@",
+                                assignmentStart, assignmentKey, shellBare, shellWord, command, shellValue];
         NSString *flagSpace = [NSString stringWithFormat:@"\\h+(?!%@--[A-Za-z])", continuations];
         NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|%@))"
                                                     "(?:(?:bearer|basic)%@)?%@",
                           key, flagSpace, flagSpace, shellValue];
         rules = @[
             // Match the shell argument before a shorter key/value or URL match inside it.
-            @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
-            @[MMPrivacyPattern(assignment), @"$1$2$4<redacted>$3$5"],
+            @[MMPrivacyPattern(flag), MMCredentialReplacement],
+            @[MMPrivacyPattern(assignment), MMCredentialReplacement],
             @[MMPrivacyPattern(@"(://)[^/\\s:@]+:[^/\\s@]+@"), @"$1<redacted>@"],
             @[MMPrivacyPattern(yaml), @"$1$3$5<redacted>$4$6"],
-            @[MMPrivacyPattern(pair), @"$1$2$4<redacted>$3$5"],
+            @[MMPrivacyPattern(pair), MMCredentialReplacement],
             @[MMPrivacyPattern(@"(?i)(\\bbearer\\h+)[A-Za-z0-9._~+/\\-]+=*"), @"$1<redacted>"],
             @[MMPrivacyPattern(@"(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}"), @"<redacted>"],
             @[MMPrivacyPattern(@"[A-Za-z0-9+_\\-]{40,}"), @"<redacted>"],
         ];
     });
     NSMutableString *out = [text mutableCopy];
+    NSArray<NSTextCheckingResult *> *declarations = [declaration matchesInString:out options:0 range:NSMakeRange(0, out.length)];
+    for (NSTextCheckingResult *match in declarations.reverseObjectEnumerator) {
+        NSArray<NSTextCheckingResult *> *arguments = [declaredArgument matchesInString:out options:0 range:match.range];
+        for (NSTextCheckingResult *argument in arguments.reverseObjectEnumerator) {
+            if ([argument rangeAtIndex:1].location == NSNotFound) continue;
+            NSString *replacement = [declaredArgument replacementStringForResult:argument inString:out offset:0 template:MMCredentialReplacement];
+            [out replaceCharactersInRange:argument.range withString:replacement];
+        }
+    }
     for (NSArray *rule in rules)
         [rule[0] replaceMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:rule[1]];
     for (NSRegularExpression *pattern in homes)

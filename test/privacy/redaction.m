@@ -112,6 +112,15 @@ int main(int argc, const char *argv[]) {
                  "parent:\r\n  api-key:\r\n\r\n    '<redacted>'\r\n  enabled: true");
         Redacts("a YAML label does not swallow same-indent prose",
                 @"  api_key:\n  unrelated prose\n  mode: test", @"  api_key:\n  unrelated prose\n  mode: test");
+        Redacts("a folded YAML credential redacts every indented line",
+                @"password:\n  fixture-first\n  fixture-second\nmode: test",
+                @"password:\n  <redacted>\nmode: test");
+        Redacts("nested YAML scalar continuations keep the comment and sibling key",
+                @"outer:\r\n  api-key:\r\n    fixture-first\r\n\r\n      fixture-second # fixture comment\r\n  enabled: true",
+                @"outer:\r\n  api-key:\r\n    <redacted> # fixture comment\r\n  enabled: true");
+        Redacts("a folded YAML value under a non-credential key stays visible",
+                @"description:\n  fixture-first\n  fixture-second\nmode: test",
+                @"description:\n  fixture-first\n  fixture-second\nmode: test");
         Redacts("bare shell assignment redacts the entire comma-separated word",
                 @"DATABASE_PASSWORD=first,second npm start", @"DATABASE_PASSWORD=<redacted> npm start");
         Redacts("shell assignments with mixed quotes and shell separators",
@@ -122,6 +131,15 @@ int main(int argc, const char *argv[]) {
                 @"TOKEN=<redacted> API_KEY='<redacted>' npm start");
         Redacts("a shell word can contain an equals sign after a comma",
                 @"PWD=first,second=third MODE=test npm start", @"PWD=<redacted> MODE=test npm start");
+        Redacts("an equals sign after a comma can precede a quoted shell fragment",
+                @"PWD=first,second=\"third part\" npm start", @"PWD=<redacted> npm start");
+        Redacts("export redacts the entire shell word before end of line",
+                @"export DATABASE_PASSWORD=first,second=third", @"export DATABASE_PASSWORD=<redacted>");
+        Redacts("export handles multiple assignments and continued arguments",
+                @"export -- MODE=test \\\r\n  TOKEN=first,second=third API_KEY='comma, equals=value'; npm start",
+                @"export -- MODE=test \\\r\n  TOKEN=<redacted> API_KEY='<redacted>'; npm start");
+        Redacts("env redacts an assignment even without a following executable",
+                @"env MODE=test PWD=first,second=third", @"env MODE=test PWD=<redacted>");
         Redacts("a standalone shell assignment keeps an escaped comma in the value",
                 @"API_KEY=first\\,second=third", @"API_KEY=<redacted>");
         Redacts("shell credentials with quoted or escaped spaces",
@@ -178,6 +196,14 @@ int main(int argc, const char *argv[]) {
                 @"[{token=fixture}, password=fixture]", @"[{token=<redacted>}, password=<redacted>]");
         Redacts("spaces inside a structured list do not start a shell word",
                 @"[ token=fixture], { password=fixture}", @"[ token=<redacted>], { password=<redacted>}");
+        Redacts("multiline structured pairs keep their closing bracket, brace and parenthesis",
+                @"[\ntoken=fixture]\n{\r\n  password=fixture}\n(\n  api_key=fixture)",
+                @"[\ntoken=<redacted>]\n{\r\n  password=<redacted>}\n(\n  api_key=<redacted>)");
+        Redacts("an indented pair keeps its closing bracket",
+                @"[\n  token=fixture]", @"[\n  token=<redacted>]");
+        Redacts("a multiline list keeps its commas and neighboring fields",
+                @"[\n  mode=test,\n  token=fixture,\n  api_key=fixture]",
+                @"[\n  mode=test,\n  token=<redacted>,\n  api_key=<redacted>]");
         Redacts("Bearer header and standalone JWT",
                 @"Authorization: Bearer abc.def/ghi+=; request uses bEaReR abc.def.ghi.",
                 @"Authorization: <redacted>; request uses bEaReR <redacted>");
