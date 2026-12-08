@@ -159,8 +159,24 @@ int main(int argc, const char *argv[]) {
             return @{pullKey: @{@"at": @(NSDate.date.timeIntervalSince1970), @"head": @"aaaa", @"pull": @{@"number": @7}}};
         }];
         out[@"wf.pullHead"] = WorktreeExplanation(repo, @"aaaa")[@"pullRequest"][@"pull"][@"number"] ?: NSNull.null;
-        out[@"wf.pullMoved"] = @((BOOL)(WorktreeExplanation(repo, @"bbbb")[@"pullRequest"] != nil));
         out[@"wf.pullUnknown"] = @((BOOL)(WorktreeExplanation(repo, nil)[@"pullRequest"] != nil));
+
+        // Hold the gh queue so the new request stays pending throughout the CLI read.
+        dispatch_queue_t pullsQueue = MMQueue(@"workforest", @"prs", QOS_CLASS_UTILITY);
+        dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+        dispatch_async(pullsQueue, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+        dispatch_group_t explaining = dispatch_group_create();
+        dispatch_group_async(explaining, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            [MMPulls.shared want:repo repo:repo branch:@"feat" head:@"bbbb"];
+            MMPullAnswer *old = [MMPulls.shared knownFor:repo branch:@"feat" head:@"bbbb"];
+            BOOL refreshPending = old.known == MMPullFound && old.pull.number == 7 && [old.head isEqualToString:@"aaaa"];
+            out[@"wf.pullRefreshPending"] = @(refreshPending);
+            out[@"wf.pullMoved"] = @((BOOL)(WorktreeExplanation(repo, @"bbbb")[@"pullRequest"] != nil));
+        });
+        dispatch_group_wait(explaining, DISPATCH_TIME_FOREVER);
+        dispatch_semaphore_signal(hold);
+        dispatch_sync(pullsQueue, ^{});
+
         out[@"kinds"] = @((BOOL)(cache && tool && build));
         __block uint64_t n0 = [nn inputDigestFrom:[f facts]], w0 = [wf inputDigestFrom:[f facts]];
         out[@"nnSame"] = @((BOOL)([nn inputDigestFrom:[f facts]] == n0));

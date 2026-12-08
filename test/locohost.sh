@@ -108,6 +108,7 @@ done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
 lh_ready=$(cd "$lh/app" && python3 -I "$ROOT/test/locohost/readiness.py" "$LH")
 check "ready --http accepts an IPv6-only listener" True "$(printf '%s' "$lh_ready" | json 'j["ipv6"]')"
+check "ready --http finds IPv6 even when IPv4 is silent on the same port" True "$(printf '%s' "$lh_ready" | json 'j["dual"]')"
 check "ready --http respects a short timeout on a silent listener" True "$(printf '%s' "$lh_ready" | json 'j["timeout"]')"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"

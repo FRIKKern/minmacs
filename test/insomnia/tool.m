@@ -23,6 +23,7 @@
 //   waitgraph                  waits up to 3 seconds for the graph to carry a hold
 //   A word $<id> in a cli line becomes that process's pid.
 //   fake lid 0|1 | fake rule on|off | fake fail on|off | fake other on|off
+//   fake lid-read-missing on|off | fake lid-read-stale on|off
 //   keep on|off                the fresh check a lid write meets right before it runs, for expect keep
 //   step                       one pass
 //   wait held <n>              waits up to 3 seconds for MMAwake to hold n
@@ -79,7 +80,8 @@ static NSTimeInterval gOffset;
 - (MMPower *)read {
     NSMutableDictionary *d;
     @synchronized (gPower) { d = [gPower mutableCopy]; }
-    d[@"lidOverride"] = @([Read(@"lid") isEqualToString:@"1"]);
+    if (!Exists(@"lid-read-missing")) d[@"lidOverride"] = @([Read(@"lid") isEqualToString:@"1"]);
+    if (Exists(@"lid-read-stale")) d[@"at"] = gBase;
     return MMPowerFrom(d);
 }
 @end

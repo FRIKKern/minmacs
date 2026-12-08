@@ -413,7 +413,7 @@ NSRunningApplication *MMOwningApp(MMSample *s, pid_t pid) {
 
 @interface MMPower ()
 @property (readwrite) NSDate *at;
-@property (readwrite) BOOL onAC, lidClosed, lowPowerMode, lidOverride, online;
+@property (readwrite) BOOL onAC, lidClosed, lowPowerMode, lidOverride, lidOverrideKnown, online;
 @property (readwrite) int batteryPercent;
 @property (readwrite) NSProcessInfoThermalState thermal;
 @property (readwrite) NSInteger memoryPressure;
@@ -426,12 +426,10 @@ NSRunningApplication *MMOwningApp(MMSample *s, pid_t pid) {
 @implementation MMPower
 @end
 
-static BOOL RootDomainBool(io_service_t rd, CFStringRef key) {
-    if (!rd) return NO;
-    CFTypeRef v = IORegistryEntryCreateCFProperty(rd, key, kCFAllocatorDefault, 0);
-    BOOL on = v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue(v);
-    if (v) CFRelease(v);
-    return on;
+static NSNumber *RootDomainBool(io_service_t rd, CFStringRef key) {
+    if (!rd) return nil;
+    id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(rd, key, kCFAllocatorDefault, 0));
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() ? value : nil;
 }
 
 static io_service_t RootDomain(void) {
@@ -487,8 +485,10 @@ static MMPower *ReadPowerFromSystem(void) {
     if (info) CFRelease(info);
 
     io_service_t rd = RootDomain();
-    p.lidClosed = RootDomainBool(rd, CFSTR("AppleClamshellState"));
-    p.lidOverride = RootDomainBool(rd, CFSTR("SleepDisabled"));
+    p.lidClosed = RootDomainBool(rd, CFSTR("AppleClamshellState")).boolValue;
+    NSNumber *override = RootDomainBool(rd, CFSTR("SleepDisabled"));
+    p.lidOverride = override.boolValue;
+    p.lidOverrideKnown = override != nil;
     p.online = HasDefaultRoute();
     NSProcessInfo *pi = NSProcessInfo.processInfo;
     p.lowPowerMode = pi.isLowPowerModeEnabled;
@@ -530,6 +530,7 @@ void MMUsePowerSource(id<MMPowerSource> source) {
 MMPower *MMPowerFrom(NSDictionary *facts) {
     MMPower *p = [MMPower new];
     p.at = NSDate.date; p.onAC = YES; p.online = YES; p.batteryPercent = -1; p.memoryPressure = 1; p.assertionsByPid = @{};
+    p.lidOverrideKnown = facts[@"lidOverride"] != nil;
     for (NSString *k in facts) [p setValue:facts[k] forKey:k];
     return p;
 }
@@ -1079,7 +1080,7 @@ static MMProc *MakeProc(const struct kinfo_proc *k, size_t commLen, NSString *na
     if (DiskBand(a.diskFree) != DiskBand(b.diskFree)) c |= MMSignalDisk;
     if (a.thermal != b.thermal) c |= MMSignalThermal;
     if (a.onAC != b.onAC || a.batteryPercent != b.batteryPercent || a.lowPowerMode != b.lowPowerMode || a.online != b.online) c |= MMSignalPower;
-    if (a.lidClosed != b.lidClosed || a.lidOverride != b.lidOverride) c |= MMSignalLid;
+    if (a.lidClosed != b.lidClosed || a.lidOverride != b.lidOverride || a.lidOverrideKnown != b.lidOverrideKnown) c |= MMSignalLid;
     return c;
 }
 
