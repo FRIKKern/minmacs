@@ -676,6 +676,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh
 
+  . ./test/noonoo/playwright.sh
+
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.
   . ./test/noonoo/removal.sh
 fi
