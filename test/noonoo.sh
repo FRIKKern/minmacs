@@ -673,6 +673,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
 
   . ./test/noonoo/aged-caches.sh
 
+  . ./test/noonoo/trash.sh
+
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh
 

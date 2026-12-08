@@ -70,8 +70,9 @@ NSString *MMWindowReadyNote(NSInteger ready) {
     return [NSString stringWithFormat:@"%ld ready. %@ for your press.", (long)ready, ready == 1 ? @"It waits" : @"They wait"];
 }
 
-NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured) {
+NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured, BOOL permissionDenied) {
     if (unmeasured <= 0) return size;
+    if (permissionDenied) return unmeasured >= count ? @"size unavailable" : [size stringByAppendingString:@" measured (some sizes unavailable)"];
     return unmeasured >= count ? MMWindowMeasuring : [size stringByAppendingString:@" so far"];
 }
 
