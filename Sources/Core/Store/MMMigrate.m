@@ -9,7 +9,9 @@
 #import "Core/Act/MMNotice.h"
 #import "Core/Know/MMGit.h"
 #import <objc/message.h>
+#include <fcntl.h>
 #include <sqlite3.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -24,6 +26,50 @@ static NSString *const kLidModeOwns = @"MinMacs's own lid mode sets it now";
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : nil; }
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
+
+static double MMTimeValue(id value) {
+    double time;
+    if ([value isKindOfClass:NSNumber.class]) time = [value doubleValue];
+    else {
+        NSString *string = Str(value);
+        if (!string.length) return 0;
+        NSScanner *scanner = [NSScanner scannerWithString:string];
+        if (![scanner scanDouble:&time] || !scanner.isAtEnd) return 0;
+    }
+    return isfinite(time) ? time : 0;
+}
+
+static BOOL MMLegacyPathComponent(NSString *component) {
+    return component.length && ![component containsString:@"/"] && ![component isEqualToString:@"."] &&
+           ![component isEqualToString:@".."] &&
+           [component rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]].location == NSNotFound;
+}
+
+static NSString *MMResolvedLegacyHome(NSString *home) {
+    char resolved[PATH_MAX];
+    if (!realpath(home.fileSystemRepresentation, resolved)) return home;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+}
+
+static int MMOpenLegacyFile(NSString *path) {
+    if ([path rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]].location != NSNotFound) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) < 0) return -1;
+    if (!S_ISREG(st.st_mode)) { errno = EINVAL; return -1; }
+    int fd;
+    do {
+        fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return -1;
+    int error = fstat(fd, &st) < 0 ? errno : S_ISREG(st.st_mode) ? 0 : EINVAL;
+    if (!error) return fd;
+    close(fd);
+    errno = error;
+    return -1;
+}
 
 static id ReadJSON(NSString *path) {
     NSData *d = [NSData dataWithContentsOfFile:path];
@@ -121,7 +167,8 @@ static NSDictionary *LocoHostPlan(NSString *home) {
             if (![c isKindOfClass:NSDictionary.class]) continue;
             NSString *subject = [[NSString stringWithFormat:@":%@ %@", c[@"port"] ?: @"", c[@"project"] ?: @""]
                                  stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            NSString *rid = [NSString stringWithFormat:@"legacy.locohost.%.0f.%@", [c[@"at"] doubleValue], c[@"port"] ?: @""];
+            double at = MMTimeValue(c[@"at"]);
+            NSString *rid = [NSString stringWithFormat:@"legacy.locohost.%.0f.%@", at, c[@"port"] ?: @""];
             NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithObject:c forKey:@"legacy"];
             if ([c[@"restart"] isKindOfClass:NSString.class] && [c[@"restart"] length]) payload[@"restart"] = @{@"command": c[@"restart"]};
             // LocoHost wrote "you" for a stop the person asked for, and the mode's name for the rest.
@@ -130,7 +177,7 @@ static NSDictionary *LocoHostPlan(NSString *home) {
             NSDictionary *body = @{@"rid": rid, @"state": @"done", @"kind": @"stop", @"expert": @"locohost", @"subject": subject,
                                    @"findingID": [@"locohost:host:" stringByAppendingString:[c[@"port"] description] ?: @""],
                                    @"why": [c[@"why"] isKindOfClass:NSString.class] ? c[@"why"] : @"", @"by": by,
-                                   @"at": @([c[@"at"] doubleValue]), @"payload": payload, @"from": @"LocoHost closed.json"};
+                                   @"at": @(at), @"payload": payload, @"from": @"LocoHost closed.json"};
             [plan[@"rows"] addObject:@{@"table": @"undo", @"rid": rid, @"expert": @"locohost",
                                        @"subject": subject, @"state": @"done", @"body": body}];
         }
@@ -141,7 +188,7 @@ static NSDictionary *LocoHostPlan(NSString *home) {
     if ([review isKindOfClass:NSDictionary.class]) {
         [sources addObject:reviewPath];
         NSMutableDictionary *body = [review mutableCopy]; body[@"from"] = @"LocoHost review.json";
-        [plan[@"rows"] addObject:@{@"table": @"review", @"rid": [NSString stringWithFormat:@"legacy.locohost.review.%.0f", [review[@"at"] doubleValue]],
+        [plan[@"rows"] addObject:@{@"table": @"review", @"rid": [NSString stringWithFormat:@"legacy.locohost.review.%.0f", MMTimeValue(review[@"at"])],
                                    @"expert": @"locohost", @"subject": @"localhosts", @"state": @"done", @"body": body}];
     }
     return plan;
@@ -219,7 +266,7 @@ static NSDictionary *WorkForestPlan(NSString *home) {
     if ([review isKindOfClass:NSDictionary.class]) {
         [sources addObject:reviewPath];
         NSMutableDictionary *body = [review mutableCopy]; body[@"from"] = @"WorkForest review.json";
-        [plan[@"rows"] addObject:@{@"table": @"review", @"rid": [NSString stringWithFormat:@"legacy.workforest.review.%.0f", [review[@"at"] doubleValue]],
+        [plan[@"rows"] addObject:@{@"table": @"review", @"rid": [NSString stringWithFormat:@"legacy.workforest.review.%.0f", MMTimeValue(review[@"at"])],
                                    @"expert": @"workforest", @"subject": @"worktrees", @"state": @"done", @"body": body}];
     }
 
@@ -233,17 +280,20 @@ static NSDictionary *WorkForestPlan(NSString *home) {
         [sources addObject:removedPath];
         NSDictionary *seen = Dict([[MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"] read]) ?: @{};
         NSMutableDictionary *map = [NSMutableDictionary new];
-        for (NSDictionary *r in removed.reverseObjectEnumerator) {
-            NSString *lid = Str(Dict(r)[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
-            if (!lid.length || !path.length || !repo.length || seen[lid] || map[lid]) continue;
+        for (id item in removed.reverseObjectEnumerator) {
+            NSDictionary *r = Dict(item);
+            NSString *lid = Str(r[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
+            if (!MMLegacyPathComponent(lid) || !path.length || !repo.length || seen[lid] || map[lid]) continue;
             NSString *rid = [@"legacy.workforest." stringByAppendingString:lid];
             NSString *branch = Str(r[@"branch"]) ?: @"", *head = Str(r[@"head"]) ?: @"";
             NSMutableDictionary *payload = [NSMutableDictionary new];
             payload[@"legacyID"] = lid;
             payload[@"worktree"] = @{@"repo": repo, @"worktree": path, @"head": head, @"branch": branch};
             payload[@"removed"] = @{@"path": path, @"repo": repo, @"branch": branch, @"head": head, @"merged": Str(r[@"merged"]) ?: @"",
-                                    @"diskBytes": r[@"diskBytes"] ?: @0, @"at": r[@"at"] ?: @0};
-            payload[@"branchDeleted"] = r[@"branchDeleted"] ?: @NO;
+                                    @"diskBytes": [r[@"diskBytes"] isKindOfClass:NSNumber.class] ? r[@"diskBytes"] : @(MMTimeValue(r[@"diskBytes"])),
+                                    @"at": @(MMTimeValue(r[@"at"]))};
+            id branchDeleted = r[@"branchDeleted"];
+            payload[@"branchDeleted"] = @([branchDeleted respondsToSelector:@selector(boolValue)] && [branchDeleted boolValue]);
             payload[@"legacy"] = r;
             NSArray *saved = List(r[@"saved"]) ?: @[];
             if (saved.count) payload[@"recovery"] = @{@"dir": [[[dir stringByAppendingPathComponent:@"removed"] stringByAppendingPathComponent:lid]
@@ -253,7 +303,7 @@ static NSDictionary *WorkForestPlan(NSString *home) {
             NSDictionary *body = @{@"rid": rid, @"state": @"done", @"kind": @"remove", @"expert": @"workforest", @"subject": subject,
                                    @"findingID": [@"workforest:worktree:" stringByAppendingString:path],
                                    @"why": Str(r[@"why"]) ?: @"removed by WorkForest 0.1", @"by": WorkForestBy(Str(r[@"by"])),
-                                   @"at": @([r[@"at"] doubleValue]), @"payload": payload, @"freedBytes": @0, @"from": @"WorkForest removed.json"};
+                                   @"at": @(MMTimeValue(r[@"at"])), @"payload": payload, @"freedBytes": @0, @"from": @"WorkForest removed.json"};
             [plan[@"rows"] addObject:@{@"table": @"undo", @"rid": rid, @"expert": @"workforest", @"subject": subject,
                                        @"state": @"done", @"body": body}];
             map[lid] = rid;
@@ -291,6 +341,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 @implementation MMTOMLReader {
     NSString *_s;
     NSUInteger _i;
+    BOOL _tooDeep;
 }
 
 - (instancetype)initWithString:(NSString *)s { if ((self = [super init])) { _s = s ?: @""; } return self; }
@@ -351,15 +402,25 @@ static NSDictionary *InsomniaPlan(NSString *home) {
     NSMutableArray *parts = [NSMutableArray new];
     for (;;) {
         NSString *k = [self key];
-        if (!k.length) return parts;
+        if (!k.length) return nil;
         [parts addObject:k];
         [self skipSpace];
         if ([self peek] != '.') return parts;
+        if (parts.count == 64) {
+            _tooDeep = YES;
+            _i = _s.length;
+            return nil;
+        }
         _i++;
     }
 }
 
-- (id)value {
+- (id)value:(NSUInteger)depth {
+    if (depth == 64) {
+        _tooDeep = YES;
+        _i = _s.length;
+        return nil;
+    }
     [self skipSpace];
     unichar c = [self peek];
     if (c == '"' || c == '\'') return [self quoted:c];
@@ -371,7 +432,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             if ([self peek] == ']') { _i++; return a; }
             if (_i >= _s.length) return a;
             NSUInteger before = _i;
-            id v = [self value];
+            id v = [self value:depth + 1];
             if (v) [a addObject:v];
             [self skipBlank];
             if ([self peek] == ',') _i++;
@@ -389,7 +450,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             [self skipSpace];
             if (!path.count || [self peek] != '=') { _i++; continue; }
             _i++;
-            [self set:[self value] path:path in:t];
+            [self set:[self value:depth + 1] path:path in:t];
             [self skipBlank];
             if ([self peek] == ',') _i++;
         }
@@ -409,7 +470,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
     long long n; double d;
     if ([sc scanLongLong:&n] && sc.isAtEnd) return @(n);
     sc = [NSScanner scannerWithString:num];
-    if ([sc scanDouble:&d] && sc.isAtEnd) return @(d);
+    if ([sc scanDouble:&d] && sc.isAtEnd && isfinite(d)) return @(d);
     return tok.length ? tok : nil;   // a date or a time stays as written
 }
 
@@ -435,8 +496,15 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             BOOL arrayTable = [self peek] == '[';
             if (arrayTable) _i++;
             NSArray *path = [self keyPath];
+            BOOL closed = [self peek] == ']';
+            if (closed) _i++;
+            if (arrayTable) closed = closed && [self peek] == ']';
+            if (arrayTable && closed) _i++;
+            [self skipSpace];
+            unichar end = [self peek];
+            closed = closed && (!end || end == '\n' || end == '\r' || end == '#');
             [self skipLine];
-            if (arrayTable || !path.count) { current = [NSMutableDictionary new]; continue; }   // read past, kept nowhere
+            if (arrayTable || !closed || !path.count) { current = [NSMutableDictionary new]; continue; }
             current = root;
             for (NSString *k in path) {
                 NSMutableDictionary *next = [current[k] isKindOfClass:NSMutableDictionary.class] ? current[k] : nil;
@@ -449,41 +517,50 @@ static NSDictionary *InsomniaPlan(NSString *home) {
         [self skipSpace];
         if (!path.count || [self peek] != '=') { [self skipLine]; continue; }
         _i++;
-        [self set:[self value] path:path in:current];
+        [self set:[self value:0] path:path in:current];
         [self skipSpace];
         if ([self peek] == '#') [self skipLine];
     }
-    return root;
+    return _tooDeep ? nil : root;
 }
 
 @end
 
-/// Rows of one query on Noo-Noo's store.db, opened read-only and immutable, so SQLite writes no journal, WAL or
-/// shm file next to it. Each row is a dictionary of column name to value.
-static NSArray<NSDictionary *> *StoreRows(NSString *path, NSString *sql) {
-    NSString *uri = [[NSURL fileURLWithPath:path].absoluteString stringByAppendingString:@"?immutable=1"];
-    sqlite3 *db = NULL;
+/// Rows of one query on Noo-Noo's store.db. A store from before auto-clean may have only the actions table.
+static NSArray<NSDictionary *> *StoreRows(sqlite3 *db, NSString *sql, BOOL *failed) {
     NSMutableArray *out = [NSMutableArray new];
-    if (sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL) != SQLITE_OK) { sqlite3_close(db); return nil; }
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) == SQLITE_OK) {
-        while (sqlite3_step(st) == SQLITE_ROW) {
-            NSMutableDictionary *row = [NSMutableDictionary new];
-            for (int c = 0; c < sqlite3_column_count(st); c++) {
-                NSString *name = @(sqlite3_column_name(st, c));
-                switch (sqlite3_column_type(st, c)) {
-                    case SQLITE_INTEGER: row[name] = @(sqlite3_column_int64(st, c)); break;
-                    case SQLITE_FLOAT: row[name] = @(sqlite3_column_double(st, c)); break;
-                    case SQLITE_TEXT: row[name] = @((const char *)sqlite3_column_text(st, c)) ?: @""; break;
-                    default: break;
+    int rc = sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL);
+    if (rc != SQLITE_OK) {
+        if (rc != SQLITE_ERROR) *failed = YES;
+        return nil;
+    }
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        NSMutableDictionary *row = [NSMutableDictionary new];
+        for (int c = 0; c < sqlite3_column_count(st); c++) {
+            NSString *name = @(sqlite3_column_name(st, c));
+            switch (sqlite3_column_type(st, c)) {
+                case SQLITE_INTEGER: row[name] = @(sqlite3_column_int64(st, c)); break;
+                case SQLITE_FLOAT: {
+                    double v = sqlite3_column_double(st, c);
+                    if (isfinite(v)) row[name] = @(v);
+                    break;
                 }
+                case SQLITE_TEXT: {
+                    const unsigned char *bytes = sqlite3_column_text(st, c);
+                    int length = sqlite3_column_bytes(st, c);
+                    row[name] = bytes ? [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] ?: @"" : @"";
+                    break;
+                }
+                default: break;
             }
-            [out addObject:row];
         }
-    } else out = nil;
+        [out addObject:row];
+    }
     sqlite3_finalize(st);
-    sqlite3_close(db);
-    return out;
+    if (rc == SQLITE_DONE) return out;
+    *failed = YES;
+    return nil;
 }
 
 /// Noo-Noo's DATETIME text, such as "2026-05-02 03:00:00+00:00", as seconds since 1970. 0 when unreadable.
@@ -505,11 +582,23 @@ static double StoreTime(id v) {
 
 /// store.db's rows as log rows, history in table "legacy". Its cleans removed files for good, so there is nothing to
 /// restore, and never undo rows, so Undo Last Clean never picks one.
-static NSArray<NSDictionary *> *NooNooStoreRows(NSString *storePath) {
-    NSArray *actions = StoreRows(storePath, @"SELECT id, ts, module, op, target, size_bytes, evidence_json, outcome FROM actions ORDER BY id DESC LIMIT 500");
-    NSArray *autos = StoreRows(storePath, @"SELECT id, started_at_unix, ended_at_unix, trigger, outcome, skip_reason, target_path, module, "
-                                           "target_size_bytes, freed_bytes, idle_days_at_decision, error_msg FROM auto_clean_events ORDER BY id DESC LIMIT 500");
-    if (!actions && !autos) return nil;
+#ifndef MM_TESTS
+static
+#endif
+NSArray<NSDictionary *> *MMNooNooStoreRows(int fd) {
+    // Darwin's /dev/fd/ duplicates the open descriptor. SQLite cannot reopen a replacement at storePath.
+    NSString *uri = [NSString stringWithFormat:@"file:/dev/fd/%d?immutable=1", fd];
+    sqlite3 *db = NULL;
+    int rc = sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL);
+    NSArray *actions = nil, *autos = nil;
+    BOOL failed = NO;
+    if (rc == SQLITE_OK) {
+        actions = StoreRows(db, @"SELECT id, ts, module, op, target, size_bytes, evidence_json, outcome FROM actions ORDER BY id DESC LIMIT 500", &failed);
+        autos = StoreRows(db, @"SELECT id, started_at_unix, ended_at_unix, trigger, outcome, skip_reason, target_path, module, "
+                              "target_size_bytes, freed_bytes, idle_days_at_decision, error_msg FROM auto_clean_events ORDER BY id DESC LIMIT 500", &failed);
+    }
+    sqlite3_close(db);
+    if (failed || (!actions && !autos)) return nil;
     NSMutableArray *rows = [NSMutableArray new];
     for (NSDictionary *a in actions.reverseObjectEnumerator) {
         NSString *rid = [NSString stringWithFormat:@"legacy.noonoo.action.%@", a[@"id"]];
@@ -528,6 +617,19 @@ static NSArray<NSDictionary *> *NooNooStoreRows(NSString *storePath) {
     return rows;
 }
 
+static NSString *MMConfiguredStorePath(NSString *path, NSString *home, NSString *resolvedHome) {
+    if (!path.length || [path.pathComponents containsObject:@".."]) return nil;
+    if ([path hasPrefix:@"~/"]) return [resolvedHome stringByAppendingPathComponent:[path substringFromIndex:2]];
+    NSString *prefix = [home stringByAppendingString:@"/"];
+    if ([path hasPrefix:prefix]) return [resolvedHome stringByAppendingPathComponent:[path substringFromIndex:prefix.length]];
+    return [path hasPrefix:[resolvedHome stringByAppendingString:@"/"]] ? path : nil;
+}
+
+static void MMMigrationReadError(NSMutableDictionary *plan, NSString *path) {
+    if (!plan[@"errors"]) plan[@"errors"] = [NSMutableDictionary new];
+    plan[@"errors"][path] = @"unreadable";
+}
+
 /// readStore NO leaves store.db's rows out and names the file in plan["store"], so the import reads it off main.
 static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
     NSMutableDictionary *plan = EmptyPlan();
@@ -536,38 +638,46 @@ static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
     NSDictionary *prefs = ReadDomain(home, @"io.noo-noo.app", sources);
     CopyPrefs(prefs, @"noonoo.", @{kOldVisibleKey: MMIconVisibleKey(@"noonoo")}, nil, plan[@"prefs"]);
 
-    NSString *storePath = [home stringByAppendingPathComponent:@"Library/Application Support/noo-noo/store.db"];
+    NSString *resolvedHome = MMResolvedLegacyHome(home);
+    NSString *storePath = [resolvedHome stringByAppendingPathComponent:@"Library/Application Support/noo-noo/store.db"];
     NSString *cfgPath = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
-    NSString *toml = [NSString stringWithContentsOfFile:cfgPath encoding:NSUTF8StringEncoding error:nil];
-    if (toml) {
+    NSError *configError = nil;
+    NSString *toml = [NSString stringWithContentsOfFile:cfgPath encoding:NSUTF8StringEncoding error:&configError];
+    NSDictionary *cfg = toml ? [[MMTOMLReader alloc] initWithString:toml].parse : nil;
+    if (!cfg && configError.code != NSFileReadNoSuchFileError && configError.code != NSFileNoSuchFileError)
+        MMMigrationReadError(plan, cfgPath);
+    if (cfg) {
         [sources addObject:cfgPath];
-        NSDictionary *cfg = [[MMTOMLReader alloc] initWithString:toml].parse;
         // The whole file is kept, so nothing the person set is lost, and the parts 2.0 has a place for move there.
         plan[@"files"][@"noonoo/legacy-config.json"] = cfg;
         NSDictionary *auto_ = Dict(cfg[@"auto_clean"]);
         // Noo-Noo cleaned on its own only with auto_clean on and the risk acknowledged. Off, it only reported.
-        if (auto_[@"enabled"] && !MMPref(@"noonoo.mode")) {
-            BOOL on = [auto_[@"enabled"] boolValue] && Str(auto_[@"risk_acknowledged_at"]).length;
+        id enabled = auto_[@"enabled"];
+        if (enabled && !MMPref(@"noonoo.mode")) {
+            NSString *ack = [Str(auto_[@"risk_acknowledged_at"]) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            BOOL on = enabled == (__bridge id)kCFBooleanTrue && ack.length;
             plan[@"prefs"][@"noonoo.mode"] = on ? @"proactive" : @"idle";
         }
         NSMutableArray *roots = [NSMutableArray new];
         [roots addObjectsFromArray:List(Dict(cfg[@"scan"])[@"roots"]) ?: @[]];
         [roots addObjectsFromArray:List(Dict(cfg[@"worktrees"])[@"roots"]) ?: @[]];
         AddRoots(plan, roots);
-        NSString *own = Str(Dict(cfg[@"daemon"])[@"store_path"]);
         // A store path in the file counts only inside this home, so a copy never reads the person's own store.
-        if (own.length) {
-            NSString *p = [own stringByReplacingOccurrencesOfString:@"~" withString:home options:NSAnchoredSearch range:NSMakeRange(0, own.length)];
-            if ([p.stringByStandardizingPath hasPrefix:[home.stringByStandardizingPath stringByAppendingString:@"/"]]) storePath = p;
-        }
+        storePath = MMConfiguredStorePath(Str(Dict(cfg[@"daemon"])[@"store_path"]), home, resolvedHome) ?: storePath;
     }
 
     // store.db: what Noo-Noo did, as history rows. In the import it is read with the other rows, off main.
-    if ([NSFileManager.defaultManager fileExistsAtPath:storePath]) {
-        if (!readStore) { plan[@"store"] = storePath; [sources addObject:storePath]; }
+    int fd = MMOpenLegacyFile(storePath);
+    if (fd < 0) {
+        if (errno != ENOENT) MMMigrationReadError(plan, storePath);
+    } else {
+        NSArray *rows = readStore ? MMNooNooStoreRows(fd) : @[];
+        close(fd);
+        if (!rows) MMMigrationReadError(plan, storePath);
         else {
-            NSArray *rows = NooNooStoreRows(storePath);
-            if (rows) { [sources addObject:storePath]; [plan[@"rows"] addObjectsFromArray:rows]; }
+            [sources addObject:storePath];
+            [plan[@"rows"] addObjectsFromArray:rows];
+            if (!readStore) plan[@"store"] = storePath;
         }
     }
     return plan;
@@ -606,12 +716,14 @@ static NSDictionary *Merge(NSDictionary *plans, NSArray *names) {
     all[@"names"] = [NSMutableArray new];
     for (NSString *n in names) {
         NSDictionary *p = plans[n];
+        if (!p) continue;
         if ([p[@"sources"] count]) [all[@"names"] addObject:n];
         [all[@"prefs"] addEntriesFromDictionary:p[@"prefs"]];
         for (NSString *path in p[@"files"]) all[@"files"][path] = MergeJSON(all[@"files"][path], p[@"files"][path]);
         for (NSString *path in p[@"merge"]) all[@"merge"][path] = MergeJSON(all[@"merge"][path], p[@"merge"][path]);
         [all[@"rows"] addObjectsFromArray:p[@"rows"]];
         [all[@"sources"] addObjectsFromArray:p[@"sources"]];
+        for (NSString *path in p[@"errors"]) MMMigrationReadError(all, path);
     }
     return all;
 }
@@ -635,6 +747,48 @@ NSDictionary *MMLegacyPlan(NSString *home) {
     return Merge(plans, SourceNames());
 }
 
+static BOOL MMAppendLegacyRow(MMLog *log, NSDictionary *row) {
+    return [log history:row[@"rid"]].count ||
+           [log append:row[@"table"] rid:row[@"rid"] expert:row[@"expert"] subject:row[@"subject"] state:row[@"state"] body:row[@"body"]];
+}
+
+static BOOL MMImportSourceRows(MMLog *log, NSDictionary *plan) {
+    BOOL complete = YES;
+    NSDictionary *ids = plan[@"merge"][@"workforest/legacy-removed.json"];
+    MMStateFile *file = ids.count ? [MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"] : nil;
+    if (file) {
+        // WorkForest's other importer uses this same lock. Publish only ids whose undo rows exist.
+        [file update:^id(id disk) {
+            NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
+            BOOL changed = NO;
+            for (NSDictionary *row in plan[@"rows"]) {
+                if (![row[@"table"] isEqual:@"undo"]) continue;
+                NSString *legacyID = row[@"body"][@"payload"][@"legacyID"];
+                if (!legacyID || map[legacyID]) continue;
+                if (MMAppendLegacyRow(log, row)) { map[legacyID] = row[@"rid"]; changed = YES; }
+            }
+            return changed ? map : nil;
+        }];
+        NSDictionary *saved = Dict([file read]);
+        for (NSString *legacyID in ids) if (!saved[legacyID]) complete = NO;
+    }
+    for (NSDictionary *row in plan[@"rows"]) {
+        if (file && [row[@"table"] isEqual:@"undo"]) continue;
+        if (!MMAppendLegacyRow(log, row)) complete = NO;
+    }
+
+    NSString *store = plan[@"store"];
+    if (store) {
+        int fd = MMOpenLegacyFile(store);
+        if (fd < 0) return NO;
+        NSArray *rows = MMNooNooStoreRows(fd);
+        close(fd);
+        if (!rows) return NO;
+        for (NSDictionary *row in rows) if (!MMAppendLegacyRow(log, row)) complete = NO;
+    }
+    return complete && ![plan[@"errors"] count];
+}
+
 NSDictionary *MMImportLegacy(NSString *home) {
     home = home.length ? home : NSHomeDirectory();
     NSDictionary *done = Marks();
@@ -647,13 +801,14 @@ NSDictionary *MMImportLegacy(NSString *home) {
         plans[n] = PlanFor(n, home, NO);
         if ([plans[n][@"sources"] count]) [todo addObject:n];
     }
-    NSDictionary *plan = Merge(plans, todo);
+    NSDictionary *plan = Merge(plans, SourceNames());
 
     // A mode or the review's model the old apps had is a setting the person did not set here, so each such change is
     // a row of the log's setting table, by the migration. A mode with no pref is Proactive, and the model auto.
     [plan[@"prefs"] enumerateKeysAndObjectsUsingBlock:^(NSString *k, id v, BOOL *stop) {
         BOOL mode = [k hasSuffix:@".mode"], model = [k isEqualToString:MMReviewModelKey];
-        id old = MMPref(k) ?: (mode ? @"proactive" : model ? @"auto" : nil);
+        if (MMPref(k)) return;
+        id old = mode ? @"proactive" : model ? @"auto" : nil;
         MMSetPref(k, v);
         if (mode || model) MMLogSetting(k, old, v, @"migration");
     }];
@@ -661,30 +816,18 @@ NSDictionary *MMImportLegacy(NSString *home) {
         MMStateFile *f = [MMStateFile fileNamed:path.lastPathComponent.stringByDeletingPathExtension expert:path.stringByDeletingLastPathComponent];
         [f update:^id(id disk) { return disk ? nil : json; }];   // a file 2.0 already wrote stays as it is
     }];
-    // A map such as legacy-removed.json gains the keys it lacks. Written now, before the rows, so the WorkForest
-    // expert's own import, which runs later at launch, skips what this one brings.
-    [plan[@"merge"] enumerateKeysAndObjectsUsingBlock:^(NSString *path, NSDictionary *add, BOOL *stop) {
-        MMStateFile *f = [MMStateFile fileNamed:path.lastPathComponent.stringByDeletingPathExtension expert:path.stringByDeletingLastPathComponent];
-        [f update:^id(id disk) {
-            NSMutableDictionary *m = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
-            BOOL changed = NO;
-            for (NSString *k in add) if (!m[k]) { m[k] = add[k]; changed = YES; }
-            return changed ? m : nil;
-        }];
-    }];
     // The rows go to the log off main in the app, and the marker is set after them, so a launch that ends first
     // imports again. A row imported before is skipped by its rid.
     // store.db is read there too, since the app calls the import on main.
-    NSArray *rows = plan[@"rows"];
-    NSArray *names = [todo copy];
-    NSString *store = [todo containsObject:@"noonoo"] ? plans[@"noonoo"][@"store"] : nil;
-    MMLogWhenOpen(^(MMLog *log) {
-        NSArray *all = store ? [rows arrayByAddingObjectsFromArray:NooNooStoreRows(store) ?: @[]] : rows;
-        for (NSDictionary *r in all) {
-            if ([log history:r[@"rid"]].count) continue;   // imported before, under another marker
-            [log append:r[@"table"] rid:r[@"rid"] expert:r[@"expert"] subject:r[@"subject"] state:r[@"state"] body:r[@"body"]];
+    if (todo.count) MMLogWhenOpen(^(MMLog *log) {
+        @synchronized (MarkLock()) {
+            NSDictionary *marked = Marks();
+            NSMutableArray *completed = [NSMutableArray new];
+            for (NSString *name in todo) {
+                if (!marked[name] && MMImportSourceRows(log, plans[name])) [completed addObject:name];
+            }
+            Mark(completed);
         }
-        Mark(names);
     });
     return plan;
 }
@@ -732,13 +875,17 @@ static NSArray<NSArray<NSString *> *> *OldApps(void) {
 }
 
 static NSString *BundleIDAt(NSString *app) {
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    int fd = MMOpenLegacyFile([app stringByAppendingPathComponent:@"Contents/Info.plist"]);
+    if (fd < 0) return nil;
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    NSData *data = [file readDataToEndOfFileAndReturnError:nil];
+    NSDictionary *info = data ? Dict([NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil]) : nil;
     return Str(info[@"CFBundleIdentifier"]);
 }
 
 NSArray<MMLegacyApp *> *MMLegacyApps(NSString *home) {
     home = home.length ? home : NSHomeDirectory();
-    NSMutableArray *dirs = [NSMutableArray arrayWithObject:[home stringByAppendingPathComponent:@"Applications"]];
+    NSMutableArray *dirs = [NSMutableArray arrayWithObject:[MMResolvedLegacyHome(home) stringByAppendingPathComponent:@"Applications"]];
     if (IsOwnHome(home)) [dirs addObject:@"/Applications"];
     NSString *me = NSBundle.mainBundle.bundlePath.stringByStandardizingPath;
     NSMutableArray *out = [NSMutableArray new];
@@ -762,9 +909,10 @@ void MMUseLegacyRunningApps(NSArray<MMApp *> *(^running)(void)) { gRunning = [ru
 #endif
 
 static MMApp *RunningAt(NSString *path, NSString *bundleID) {
-    NSArray<MMApp *> *apps = MMRunningApps();
 #ifdef MM_TESTS
-    if (gRunning) apps = gRunning();
+    NSArray<MMApp *> *apps = gRunning ? gRunning() : MMRunningApps();
+#else
+    NSArray<MMApp *> *apps = MMRunningApps();
 #endif
     for (MMApp *a in apps) {
         if (path && [a.bundlePath.stringByStandardizingPath isEqualToString:path.stringByStandardizingPath]) return a;
@@ -905,7 +1053,11 @@ static NSString *Names(NSArray<NSString *> *names) {
 static NSDictionary *LidPart(NSString *home) {
     NSDictionary *prefs = ReadDomain(home, kInsomniaDomain, nil);
     // Only an override the old Insomnia's lid mode set is turned off. One another tool set stays.
-    if (![prefs[@"insomnia.lid"] boolValue]) { Mark(@[@"insomnia.lid"]); return @{@"state": @"lid mode was off"}; }
+    id lid = prefs[@"insomnia.lid"];
+    if (![lid respondsToSelector:@selector(boolValue)] || ![lid boolValue]) {
+        Mark(@[@"insomnia.lid"]);
+        return @{@"state": @"lid mode was off"};
+    }
     MMMigrateLidOff *a = [MMMigrateLidOff new];
     a.finding = Subject(@"insomnia", @"lid", @"migrate", @"Lid override off", nil, MMReversibleNotNeeded);
     NSString *err = nil;

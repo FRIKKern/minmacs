@@ -19,6 +19,7 @@
 ///   rows    log rows as dictionaries with table, rid, expert, subject, state and body
 ///   sources the files and domains it read
 ///   names   the sources that had something to read
+///   errors  file paths to read errors, when present
 NSDictionary *MMLegacyPlan(NSString *home);
 /// Applies MMLegacyPlan once per source and records that in the core.migrated pref. A file that already exists
 /// in 2.0 is left as it is. Returns the plan it applied, with nothing in it on a second run. A source already
@@ -72,6 +73,7 @@ NSDictionary *MMMigrateFollowUp(NSString *home, MMMigrateAsk ask);
 NSDictionary *MMMigrateFollowUpUnasked(NSString *home);
 
 #ifdef MM_TESTS
+NSArray<NSDictionary *> *MMNooNooStoreRows(int fd);
 /// Stands in for +[SMAppService statusForLegacyURL:] in tests. nil goes back to the real call.
 void MMUseNooNooAgentStatus(NSInteger (^)(NSURL *plist));
 @class MMApp;

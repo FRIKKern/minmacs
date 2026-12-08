@@ -1,0 +1,256 @@
+#import <Foundation/Foundation.h>
+#import "Core/Act/MMAct.h"
+#import "Core/Act/MMNotice.h"
+#import "Core/Know/MMGit.h"
+#import "Core/Store/MMLog.h"
+#import "Core/Store/MMStore.h"
+#include <fcntl.h>
+#include <sqlite3.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int passed, failed;
+
+static void MMCheck(BOOL ok, const char *name) {
+    if (ok) passed++;
+    else { failed++; fprintf(stderr, "FAIL %s\n", name); }
+}
+
+// Abort if the fixture reaches a migration action or a live system probe.
+MMUndoRecord *MMRunAction(id<MMAction> action, id<MMExpertPolicy> policy, MMReview *review, NSString *by, NSString *why, NSString **error) { abort(); }
+NSArray<NSValue *> *MMQuitApps(NSArray<NSValue *> *keys, MMStopStep step, NSTimeInterval grace) { abort(); }
+NSArray<MMApp *> *MMRunningApps(void) { abort(); }
+BOOL MMProcAlive(MMProcKey key) { abort(); }
+void MMNotice(NSString *expert, NSString *title, NSString *text) { abort(); }
+MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,
+                  NSString *cwd, NSTimeInterval limit, NSData **out, NSData **err) { abort(); }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wincomplete-implementation"
+@implementation MMUndo
++ (instancetype)shared { abort(); }
+@end
+@implementation MMLidOverride
++ (BOOL)set:(BOOL)on error:(NSString **)error { abort(); }
++ (NSString *)unavailableReason { abort(); }
+@end
+#pragma clang diagnostic pop
+
+static void MMLegacyFixtureWrite(NSString *path, NSData *data) {
+    if (!data || ![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                         withIntermediateDirectories:YES attributes:nil error:NULL] ||
+        ![data writeToFile:path atomically:YES]) abort();
+}
+
+static void MMWriteJSON(NSString *path, id json) {
+    MMLegacyFixtureWrite(path, [NSJSONSerialization dataWithJSONObject:json options:0 error:NULL]);
+}
+
+static void MMWritePlist(NSString *path, NSDictionary *plist) {
+    MMLegacyFixtureWrite(path, [NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL]);
+}
+
+static void MMWriteText(NSString *path, NSString *text) { MMLegacyFixtureWrite(path, [text dataUsingEncoding:NSUTF8StringEncoding]); }
+
+static void MMSQL(NSString *path, const char *sql) {
+    sqlite3 *db = NULL;
+    if (sqlite3_open(path.fileSystemRepresentation, &db) != SQLITE_OK || sqlite3_exec(db, sql, NULL, NULL, NULL) != SQLITE_OK) {
+        fprintf(stderr, "fixture SQL: %s\n", sqlite3_errmsg(db));
+        abort();
+    }
+    sqlite3_close(db);
+}
+
+static void MMStoreFixture(NSString *path) {
+    if (![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                  withIntermediateDirectories:YES attributes:nil error:NULL]) abort();
+    MMSQL(path, "CREATE TABLE actions(id INTEGER PRIMARY KEY, ts TEXT, module TEXT, op TEXT, target TEXT, size_bytes INTEGER,"
+                " evidence_json TEXT, outcome TEXT);"
+                "INSERT INTO actions VALUES (101,'2026-05-02 03:00:00+00:00','dev','clean','fixture',5,'{}','done');"
+                "INSERT INTO actions VALUES (102,'bad time','dev','clean',CAST(X'FF' AS TEXT),5,'{}','done');");
+}
+
+static NSDictionary *MMRow(NSDictionary *plan, NSString *rid) {
+    for (NSDictionary *row in plan[@"rows"]) if ([row[@"rid"] isEqual:rid]) return row;
+    return nil;
+}
+
+static void MMCheckRecords(NSString *home) {
+    NSString *loco = [home stringByAppendingPathComponent:@"Library/Application Support/LocoHost"];
+    NSString *forest = [home stringByAppendingPathComponent:@"Library/Application Support/WorkForest"];
+    NSString *prefs = [home stringByAppendingPathComponent:@"Library/Preferences/no.guerrilla.locohost.plist"];
+    MMWritePlist(prefs, @{@"locohost.mode": @"eager", @"NSStatusItem Visible Item-0": @NO});
+    MMWriteJSON([loco stringByAppendingPathComponent:@"closed.json"], @[
+        NSNull.null, @[], @{@"at": @{}, @"port": @1234}, @{@"at": @"33.25", @"port": @1235, @"restart": @"fixture"},
+    ]);
+    MMWriteJSON([loco stringByAppendingPathComponent:@"review.json"], @{@"at": NSNull.null});
+    MMWriteJSON([forest stringByAppendingPathComponent:@"removed.json"], @[
+        NSNull.null, @42, @{@"id": @"../outside", @"path": @"/fixture", @"repo": @"/repo"},
+        @{@"id": @"fixture-id", @"path": @"/fixture", @"repo": @"/repo", @"at": @[], @"branchDeleted": NSNull.null,
+          @"diskBytes": @9007199254740993LL, @"saved": @[@".env"]},
+    ]);
+    MMWriteJSON([forest stringByAppendingPathComponent:@"review.json"], @{@"at": @21, @"payload": NSNull.null});
+    NSDictionary *plan = MMLegacyPlan(home);
+    MMCheck([plan[@"names"] isEqual:@[@"locohost", @"workforest"]] && [plan[@"prefs"][@"locohost.mode"] isEqual:@"eager"] &&
+            [plan[@"prefs"][MMIconVisibleKey(@"locohost")] isEqual:@NO], "legacy plist and names");
+    MMCheck([plan[@"rows"] count] == 5 && MMRow(plan, @"legacy.workforest.../outside") == nil, "bad worktree records are skipped");
+    MMCheck([MMRow(plan, @"legacy.locohost.0.1234")[@"body"][@"at"] isEqual:@0] &&
+            [MMRow(plan, @"legacy.locohost.review.0")[@"body"][@"at"] isEqual:NSNull.null], "invalid old timestamps cannot stop planning");
+    MMCheck([MMRow(plan, @"legacy.locohost.33.1235")[@"body"][@"payload"][@"restart"][@"command"] isEqual:@"fixture"],
+            "valid legacy restart command remains available");
+    NSDictionary *forestRow = MMRow(plan, @"legacy.workforest.fixture-id")[@"body"];
+    MMCheck([forestRow[@"payload"][@"recovery"][@"dir"] hasSuffix:@"/removed/fixture-id/files"] &&
+            [forestRow[@"payload"][@"removed"][@"diskBytes"] isEqual:@9007199254740993LL] &&
+            [forestRow[@"payload"][@"branchDeleted"] isEqual:@NO], "worktree recovery payload and integer sizes");
+
+    NSString *db = [MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"];
+    MMLog *log = MMLog.shared;
+    MMSQL(db, "CREATE TRIGGER fixture_fail BEFORE INSERT ON rows WHEN NEW.rid = 'legacy.workforest.fixture-id' "
+              "BEGIN SELECT RAISE(ABORT, 'fixture rejects worktree row'); END;");
+    MMImportLegacy(home);
+    MMStateFile *map = [MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"];
+    MMCheck(![map read][@"fixture-id"] && !MMPref(MMMigratedKey)[@"workforest"] &&
+            ![log history:@"legacy.workforest.fixture-id"].count, "failed undo append leaves no map or marker");
+    MMCheck(MMPref(MMMigratedKey)[@"locohost"] != nil && [log history:@"legacy.workforest.review.21"].count == 1,
+            "other sources and valid rows persist after an append error");
+    MMSQL(db, "DROP TRIGGER fixture_fail;");
+    MMImportLegacy(home);
+    MMCheck([[map read][@"fixture-id"] isEqual:@"legacy.workforest.fixture-id"] &&
+            MMPref(MMMigratedKey)[@"workforest"] != nil && [log history:@"legacy.workforest.fixture-id"].count == 1,
+            "retry publishes WorkForest map after the undo row");
+    MMCheck([log history:@"legacy.workforest.review.21"].count == 1 &&
+            [MMImportLegacy(home)[@"names"] count] == 0, "retry skips rows and sources already stored");
+}
+
+static void MMCheckStore(NSString *home, NSString *outside) {
+    NSString *path = [home stringByAppendingPathComponent:@"Library/Application Support/noo-noo/store.db"];
+    NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
+    if (![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                                 withIntermediateDirectories:YES attributes:nil error:NULL]) abort();
+    MMWriteText(config, @"[auto_clean]\nenabled = { wrong = true }\nrisk_acknowledged_at = '2026-05-02'\n"
+                        "[scan]\nroots = ['~/code', '~/code']\n");
+    if (mkfifo(path.fileSystemRepresentation, 0600)) abort();
+    NSDictionary *plan = MMLegacyPlan(home);
+    MMCheck([plan[@"errors"][path] isEqual:@"unreadable"] && [plan[@"rows"] count] == 0, "FIFO reported unreadable with no writer");
+    MMCheck([plan[@"prefs"][@"noonoo.mode"] isEqual:@"idle"] && [plan[@"files"][@"core/rules.json"][@"roots"] isEqual:@[@"~/code"]],
+            "malformed auto-clean value stays idle, roots deduplicate");
+    MMCheck([MMImportLegacy(home)[@"errors"][path] isEqual:@"unreadable"] && !MMPref(MMMigratedKey)[@"noonoo"],
+            "FIFO does not mark Noo-Noo complete");
+    if (unlink(path.fileSystemRepresentation)) abort();
+
+    MMWriteText(path, @"This is not SQLite.");
+    MMCheck([MMLegacyPlan(home)[@"errors"][path] isEqual:@"unreadable"], "corrupt database is reported");
+    MMImportLegacy(home);
+    MMCheck(!MMPref(MMMigratedKey)[@"noonoo"], "deferred read error leaves Noo-Noo retryable");
+    if (unlink(path.fileSystemRepresentation)) abort();
+
+    NSString *escaped = [outside stringByAppendingPathComponent:@"outside.db"];
+    MMStoreFixture(escaped);
+    NSString *link = [home stringByAppendingPathComponent:@"linked"];
+    if (symlink(outside.fileSystemRepresentation, link.fileSystemRepresentation) != 0) abort();
+    MMWriteText(config, @"[daemon]\nstore_path = '~/linked/outside.db'\n");
+    NSString *linked = [link stringByAppendingPathComponent:@"outside.db"];
+    plan = MMLegacyPlan(home);
+    MMCheck([plan[@"errors"][linked] isEqual:@"unreadable"] && [plan[@"rows"] count] == 0,
+            "custom store cannot follow a parent symlink");
+    if (symlink(escaped.fileSystemRepresentation, path.fileSystemRepresentation) != 0) abort();
+    MMWriteText(config, @"[daemon]\nstore_path = '~/../outside/outside.db'\n");
+    plan = MMLegacyPlan(home);
+    MMCheck([plan[@"errors"][path] isEqual:@"unreadable"] && [plan[@"rows"] count] == 0, "traversal and final-component links are refused");
+    if (unlink(path.fileSystemRepresentation)) abort();
+
+    NSString *custom = [home stringByAppendingPathComponent:@"custom-store.db"];
+    MMStoreFixture(custom);
+    MMWriteText(config, @"[daemon]\nstore_path = '~/custom-store.db'\n");
+    NSData *before = [NSData dataWithContentsOfFile:custom];
+    plan = MMLegacyPlan(home);
+    MMCheck([plan[@"sources"] containsObject:custom] &&
+            [MMRow(plan, @"legacy.noonoo.action.101")[@"subject"] isEqual:@"fixture"] &&
+            [MMRow(plan, @"legacy.noonoo.action.101")[@"body"][@"at"] doubleValue] > 0, "valid override and older actions-only schema");
+    MMCheck([MMRow(plan, @"legacy.noonoo.action.102")[@"subject"] isEqual:@""] &&
+            [MMRow(plan, @"legacy.noonoo.action.102")[@"body"][@"at"] isEqual:@0], "invalid SQLite text and date");
+    MMImportLegacy(home);
+    MMCheck(MMPref(MMMigratedKey)[@"noonoo"] != nil &&
+            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "repaired legacy store imports on retry");
+    MMCheck([before isEqual:[NSData dataWithContentsOfFile:custom]] &&
+            ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-wal"]] &&
+            ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-shm"]] &&
+            ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-journal"]], "store and sidecars stay untouched");
+
+    NSString *aliasHome = [home substringFromIndex:@"/private".length];
+    MMCheck([MMLegacyPlan(aliasHome)[@"sources"] containsObject:custom], "standard macOS temporary path alias still works");
+    int fd = open(custom.fileSystemRepresentation, O_RDONLY | O_NONBLOCK);
+    if (fd < 0 || unlink(custom.fileSystemRepresentation) || mkfifo(custom.fileSystemRepresentation, 0600)) abort();
+    NSDictionary *first = MMNooNooStoreRows(fd).firstObject;
+    close(fd);
+    MMCheck([first[@"rid"] isEqual:@"legacy.noonoo.action.101"], "SQLite reads the checked file after its path becomes a FIFO");
+}
+
+static void MMCheckTOML(NSString *home) {
+    NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
+    MMWriteText(config, @"[auto_clean\nenabled = true\nrisk_acknowledged_at = 'date'\n"
+                        "[scan]\nroots = ['~/one']\ninvalid. = 1\n[tools]\ninline = { count = 1_000, name = 'fixture' }\n");
+    NSDictionary *plan = MMLegacyPlan(home);
+    NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
+    MMCheck(!parsed[@"auto_clean"] && !parsed[@"scan"][@"invalid"] && [parsed[@"scan"][@"roots"] isEqual:@[@"~/one"]],
+            "malformed header and dotted key do not enter the plan");
+    MMCheck([parsed[@"tools"][@"inline"] isEqual:@{@"count": @1000, @"name": @"fixture"}], "valid inline TOML table");
+    NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
+    MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
+    plan = MMLegacyPlan(home);
+    MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !plan[@"files"][@"noonoo/legacy-config.json"], "deeply nested TOML is bounded");
+    unsigned char invalid[] = {0xff, 0xfe, 0xfd};
+    MMLegacyFixtureWrite(config, [NSData dataWithBytes:invalid length:sizeof invalid]);
+    MMCheck([MMLegacyPlan(home)[@"errors"][config] isEqual:@"unreadable"], "invalid UTF-8 config is reported");
+}
+
+static void MMCheckAppPaths(NSString *home, NSString *outside) {
+    NSString *apps = [home stringByAppendingPathComponent:@"Applications"];
+    NSString *loco = [apps stringByAppendingPathComponent:@"LocoHost.app/Contents/Info.plist"];
+    NSString *forest = [apps stringByAppendingPathComponent:@"WorkForest.app/Contents/Info.plist"];
+    NSString *foreign = [outside stringByAppendingPathComponent:@"app-info.plist"];
+    MMWritePlist(loco, @{@"CFBundleIdentifier": @"no.guerrilla.locohost"});
+    MMWritePlist(foreign, @{@"CFBundleIdentifier": @"no.guerrilla.workforest"});
+    if (![NSFileManager.defaultManager createDirectoryAtPath:forest.stringByDeletingLastPathComponent withIntermediateDirectories:YES
+                                                 attributes:nil error:NULL] || symlink(foreign.fileSystemRepresentation, forest.fileSystemRepresentation)) abort();
+    NSString *otherApps = [outside stringByAppendingPathComponent:@"Applications"];
+    MMWritePlist([otherApps stringByAppendingPathComponent:@"Insomnia.app/Contents/Info.plist"],
+                 @{@"CFBundleIdentifier": @"no.guerrilla.insomnia"});
+    NSString *insomnia = [apps stringByAppendingPathComponent:@"Insomnia.app"];
+    if (symlink([otherApps stringByAppendingPathComponent:@"Insomnia.app"].fileSystemRepresentation, insomnia.fileSystemRepresentation)) abort();
+    NSArray<MMLegacyApp *> *found = MMLegacyApps(home);
+    MMCheck(found.count == 1 && [found.firstObject.name isEqual:@"LocoHost"], "app discovery skips linked bundles and linked metadata");
+    NSString *linkedHome = [home stringByAppendingPathComponent:@"linked-home"];
+    if (![NSFileManager.defaultManager createDirectoryAtPath:linkedHome withIntermediateDirectories:YES attributes:nil error:NULL] ||
+        symlink(otherApps.fileSystemRepresentation, [linkedHome stringByAppendingPathComponent:@"Applications"].fileSystemRepresentation)) abort();
+    MMCheck(MMLegacyApps(linkedHome).count == 0, "linked Applications directory is not scanned");
+
+    NSString *prefs = [home stringByAppendingPathComponent:@"Library/Preferences/no.guerrilla.insomnia.plist"];
+    MMWritePlist(prefs, @{@"insomnia.lid": @[]});
+    MMUseNooNooAgentStatus(^NSInteger(NSURL *url) { return [url.path isEqual:MMNooNooAgentPath(home)] ? 3 : -1; });
+    __block NSDictionary *result;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        result = MMMigrateFollowUp(home, ^BOOL(NSString *title, NSString *body, NSString *yes, NSString *no) { return NO; });
+        dispatch_semaphore_signal(done);
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0) abort();
+    NSDictionary *app = [result[@"apps"] firstObject];
+    MMCheck([result[@"insomnia.lid"][@"state"] isEqual:@"lid mode was off"] && [result[@"noonoo.agent"][@"status"] isEqual:@3] &&
+            [app[@"state"] isEqual:@"kept"], "malformed lid pref and fake follow-up remain inert");
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc != 2) return 2;
+        NSString *root = @(argv[1]);
+        if (setenv("MINMACS_HOME", [root stringByAppendingPathComponent:@"support"].fileSystemRepresentation, 1)) return 2;
+        NSString *outside = [root stringByAppendingPathComponent:@"outside"];
+        MMCheckRecords([root stringByAppendingPathComponent:@"records"]);
+        MMCheckStore([root stringByAppendingPathComponent:@"store"], outside);
+        MMCheckTOML([root stringByAppendingPathComponent:@"config"]);
+        MMCheckAppPaths([root stringByAppendingPathComponent:@"apps"], outside);
+        printf("Migration: %d passed / %d failed\n", passed, failed);
+        return failed != 0;
+    }
+}
