@@ -102,16 +102,46 @@ static void Volumes(NSString *root) {
     mountPath = network;
     Check("volumes: replacing a checked directory with a link is detected",
           moved && linked == 0 && [MMPathGuardedWhy(leaf) hasPrefix:@"on a network volume"]);
-    NSString *caseVariant = [[root stringByAppendingPathComponent:@"NETWORK"] stringByAppendingPathComponent:@"child"];
-    Check("volumes: an alternate spelling of a mount stays guarded", [MMPathGuardedWhy(caseVariant) hasPrefix:@"on a network volume"]);
     NSString *mountAlias = [@"/System/Volumes/Data" stringByAppendingString:[network stringByAppendingPathComponent:@"child"]];
     Check("volumes: the Data alias also guards a network mount", [MMPathGuardedWhy(mountAlias) hasPrefix:@"on a network volume"]);
+
+    NSString *localLeaf = [root stringByAppendingPathComponent:@"work/child"];
+    made = [fm createDirectoryAtPath:localLeaf withIntermediateDirectories:YES attributes:nil error:nil];
+    mountPath = [root stringByAppendingPathComponent:@"Work"];
+    __block long caseSensitive = 1;
+    __block BOOL sawParent = NO, sawOtherPath = NO, sawLocalLeaf = NO;
+    MMVolumesUseCaseSensitivityReader(^long(const char *parent) {
+        if (strcmp(parent, root.fileSystemRepresentation) == 0) sawParent = YES;
+        else sawOtherPath = YES;
+        return caseSensitive;
+    });
+    MMVolumesUseClassifier(^NSString *(NSString *prefix) {
+        if ([prefix isEqualToString:localLeaf]) sawLocalLeaf = YES;
+        return nil;
+    });
+    BOOL needsAccess = YES;
+    NSString *why = MMBackgroundReadWhyNotWithHint(localLeaf, &needsAccess);
+    Check("volumes: a case-sensitive parent lets the differently cased local directory be walked",
+          made && !why && !needsAccess && sawLocalLeaf);
+    Check("volumes: the exact network mount spelling is guarded on a case-sensitive parent",
+          [MMPathGuardedWhy(mountPath) hasPrefix:@"on a network volume"]);
+    caseSensitive = 0;
+    sawLocalLeaf = NO;
+    Check("volumes: a case-insensitive parent guards the alternate spelling before descending",
+          [MMPathGuardedWhy(localLeaf) hasPrefix:@"on a network volume"] && !sawLocalLeaf);
+    caseSensitive = -1;
+    Check("volumes: unknown case sensitivity keeps the alternate spelling guarded",
+          [MMPathGuardedWhy(localLeaf) hasPrefix:@"on a network volume"]);
+    Check("volumes: the case sensitivity check only queries the enclosing directory", sawParent && !sawOtherPath);
+    MMVolumesUseClassifier(nil);
+    MMVolumesUseCaseSensitivityReader(nil);
+
+    mountPath = network;
     mountFlags = MNT_LOCAL | MNT_REMOVABLE;
     Check("volumes: the kernel's removable flag guards the mount", [MMPathGuardedWhy(leaf) hasPrefix:@"on a removable volume"]);
     mountFlags = MNT_LOCAL;
     malformedMount = YES;
-    BOOL needsAccess = YES;
-    NSString *why = MMBackgroundReadWhyNotWithHint(leaf, &needsAccess);
+    why = MMBackgroundReadWhyNotWithHint(leaf, &needsAccess);
     Check("volumes: malformed mount metadata skips without asking for Full Disk Access", why.length && !needsAccess);
     malformedMount = NO;
     // The Data alias reports a local mount at this fixture directory, but lstat still sees the underlying device.

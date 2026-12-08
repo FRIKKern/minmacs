@@ -32,6 +32,8 @@ void MMVolumesUseClassifier(NSString *_Nullable (^_Nullable classify)(NSString *
 struct statfs;
 typedef int (*MMMountTableReader)(struct statfs *_Nullable *_Nonnull mounts, int flags);
 void MMVolumesUseMountReader(MMMountTableReader _Nullable reader);
+/// Supplies _PC_CASE_SENSITIVE for a parent directory. nil restores pathconf.
+void MMVolumesUseCaseSensitivityReader(long (^_Nullable reader)(const char *parent));
 /// Drops every kept answer.
 void MMVolumesForget(void);
 #endif

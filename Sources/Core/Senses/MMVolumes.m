@@ -18,6 +18,7 @@ static NSMutableDictionary<NSString *, NSString *> *gSkips;
 #ifdef MM_TESTS
 static NSString *_Nullable (^gClassify)(NSString *);
 static MMMountTableReader gMountReader;
+static long (^gReadCaseSensitivity)(const char *);
 #endif
 
 /// The folders macOS asks about inside the home folder, including when reached through the startup Data volume.
@@ -41,16 +42,50 @@ static const char *DataRelative(const char *path) {
     return strncasecmp(path, kDataPrefix, length) == 0 && path[length] == '/' ? path + length : path;
 }
 
+static BOOL ParentIsCaseSensitive(const char *parent) {
+#ifdef MM_TESTS
+    os_unfair_lock_lock(&gLock);
+    long (^read)(const char *) = gReadCaseSensitivity;
+    os_unfair_lock_unlock(&gLock);
+    if (read) return read(parent) > 0;
+#endif
+    // If the filesystem cannot answer, keep guarding alternate spellings.
+    return pathconf(parent, _PC_CASE_SENSITIVE) > 0;
+}
+
+static BOOL MountSpellingMatches(const char *mountName, const char *path, const char *suffix) {
+    if (strcasecmp(mountName, suffix) != 0) return NO;
+    if (strcmp(mountName, suffix) == 0) return YES;
+    // Only query parents already cleared by the walk. Each differing component can be on a different volume.
+    for (const char *part = suffix + 1; *part; ) {
+        size_t length = strcspn(part, "/");
+        if (memcmp(mountName + (part - suffix), part, length) != 0) {
+            size_t parentLength = MAX(1, part - path - 1);
+            char parent[PATH_MAX];
+            if (parentLength >= sizeof parent) return YES;
+            memcpy(parent, path, parentLength);
+            parent[parentLength] = 0;
+            if (ParentIsCaseSensitive(parent)) return NO;
+        }
+        part += length;
+        if (*part == '/') part++;
+    }
+    return YES;
+}
+
 static const struct statfs *MountAt(const struct statfs *mounts, int count, const char *path) {
     const char *relative = DataRelative(path);
+    const struct statfs *folded = NULL;
     const struct statfs *alias = NULL;
     for (int i = 0; i < count; i++) {
         const char *at = mounts[i].f_mntonname;
         if (at[0] != '/' || strnlen(at, sizeof mounts[i].f_mntonname) == sizeof mounts[i].f_mntonname) continue;
-        if (strcasecmp(at, path) == 0) return &mounts[i];
-        if (strcasecmp(DataRelative(at), relative) == 0) alias = &mounts[i];
+        if (strcmp(at, path) == 0) return &mounts[i];
+        if (MountSpellingMatches(at, path, path)) folded = &mounts[i];
+        const char *relativeAt = DataRelative(at);
+        if ((relativeAt != at) != (relative != path) && MountSpellingMatches(relativeAt, path, relative)) alias = &mounts[i];
     }
-    return alias;
+    return folded ?: alias;
 }
 
 static const struct statfs *MountOf(const struct statfs *mounts, int count, dev_t dev) {
@@ -235,6 +270,13 @@ void MMVolumesUseClassifier(NSString *_Nullable (^classify)(NSString *)) {
 void MMVolumesUseMountReader(MMMountTableReader reader) {
     os_unfair_lock_lock(&gLock);
     gMountReader = reader;
+    os_unfair_lock_unlock(&gLock);
+    MMVolumesForget();
+}
+
+void MMVolumesUseCaseSensitivityReader(long (^reader)(const char *)) {
+    os_unfair_lock_lock(&gLock);
+    gReadCaseSensitivity = reader;
     os_unfair_lock_unlock(&gLock);
     MMVolumesForget();
 }
