@@ -95,7 +95,7 @@ static MMWorktreeMaker MakerOf(NSString *path) {
 }
 
 + (instancetype)path:(NSString *)path repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked {
-    char real[PATH_MAX];   // once per checkout, on the queue that stores it: the walk's reply or a read of .git
+    char real[PATH_MAX];   // on the queue reading this checkout's .git
     return [self path:path real:path.length && realpath(path.fileSystemRepresentation, real) ? @(real) : path
                  repo:repo branch:branch locked:locked];
 }
@@ -501,19 +501,20 @@ static NSArray<NSString *> *DefaultRoots(void) {
             [self count:@"walksDone" by:1];
             return;
         }
+#ifdef MM_TESTS
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"walk", nil);
+#endif
         NSMutableArray *trees = [NSMutableArray new];
         NSMutableDictionary *dirs = [NSMutableDictionary new];
         for (NSDictionary *e in found) {
-            if (![e isKindOfClass:NSDictionary.class] || ![e[@"path"] isKindOfClass:NSString.class]) continue;
-            [trees addObject:[MMWorktree path:e[@"path"] repo:e[@"repo"] ?: e[@"path"]
+            if (![e isKindOfClass:NSDictionary.class] || ![e[@"path"] isKindOfClass:NSString.class] ||
+                ![e[@"realPath"] isKindOfClass:NSString.class]) continue;
+            [trees addObject:[MMWorktree path:e[@"path"] real:e[@"realPath"] repo:e[@"repo"] ?: e[@"path"]
                                        branch:[e[@"branch"] isKindOfClass:NSString.class] ? e[@"branch"] : nil
                                        locked:[e[@"locked"] boolValue]]];
             if ([e[@"gitDir"] isKindOfClass:NSString.class] && [e[@"common"] isKindOfClass:NSString.class])
                 dirs[e[@"path"]] = @{@"gitDir": e[@"gitDir"], @"common": e[@"common"]};
         }
-#ifdef MM_TESTS
-        if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"walk", nil);
-#endif
         [self finish:trees dirs:dirs];
     }];
 }
@@ -707,12 +708,17 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     MMWorktreeNames *names = NamesOf(self.worktrees);
     NSString *former = (names.named[w.path] ?: w).realPath;
     if (!former.length) return nil;
-    NSMutableSet<NSString *> *paths = [NSMutableSet setWithObject:former];
+    // Standardizing a missing path can leave /private in place. Check the equivalent spelling too, as a
+    // fixture's readable roots can name it by /var or /tmp.
+    NSString *shorter = ([former hasPrefix:@"/private/var/"] || [former hasPrefix:@"/private/tmp/"]) ?
+                        [former substringFromIndex:@"/private".length] : former;
+    NSMutableSet<NSString *> *paths = [NSMutableSet setWithObjects:former, shorter, nil];
     for (MMWorktree *alias in names.real[former]) [paths addObject:alias.path];
     [paths removeObject:w.path];
     NSMutableSet<NSString *> *missing = [NSMutableSet new];
     for (NSString *path in paths)
         if (ReadableAt(path, roots) && !MMGitDirsOf(path)) [missing addObject:path];
+    if ([shorter isEqualToString:w.path] || [missing containsObject:shorter]) [missing addObject:former];
     return missing;
 }
 

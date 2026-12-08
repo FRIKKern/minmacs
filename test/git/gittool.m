@@ -217,7 +217,7 @@ static int ReplaceGitfile(NSString *root, NSString *path, NSString *linkedGitfil
     return 0;
 }
 
-static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPath, NSString *mainGitdir, BOOL moveFolder) {
+static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPath, NSString *mainGitdir, NSString *newRoot) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root];
     Scan();
@@ -227,6 +227,11 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     if (!lostAlias || !replacedAlias || lostAlias == lost || replacedAlias == replaced ||
         lostAlias.isMain || replacedAlias.isMain ||
         ![ix factsFor:lostAlias wait:NO].head || ![ix factsFor:replacedAlias wait:NO].head) return 2;
+    NSString *newLost = [newRoot stringByAppendingPathComponent:lost.path.lastPathComponent].stringByStandardizingPath;
+    if (newRoot) {
+        if (TreeAt(newLost)) return 2;
+        ix.roots = @[root, newRoot];
+    }
     NSMutableArray *formerHeads = [NSMutableArray new];
     for (MMWorktree *w in @[lost, replaced]) {
         NSString *gitDir = MMGitDirsOf(w.path)[@"gitDir"];
@@ -240,7 +245,7 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
         if (![step isEqualToString:@"walk"]) return;
         // The worker already read both gitfiles. Reconcile the two changes before its reply is published.
         for (MMWorktree *w in @[lost, replaced]) {
-            NSString *from = moveFolder && w == lost ? w.path : [w.path stringByAppendingPathComponent:@".git"];
+            NSString *from = newRoot && w == lost ? w.path : [w.path stringByAppendingPathComponent:@".git"];
             if (![fm moveItemAtPath:from toPath:[from stringByAppendingString:@".saved"] error:nil]) return;
         }
         NSString *replacement = [replaced.path stringByAppendingPathComponent:@".git"];
@@ -269,7 +274,7 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     BOOL formerHeadsPresent = YES;
     for (NSString *head in formerHeads) if (![fm fileExistsAtPath:head]) formerHeadsPresent = NO;
     BOOL keptResolved = NO;
-    if (moveFolder) {
+    if (newRoot) {
         // Losing the scan root itself still leaves an independently readable checkout at the resolved name.
         MMWorktree *viaLink = TreeAt(replaced.path), *viaTarget = TreeAt(replacedAlias.path);
         NSString *aside = [root stringByAppendingString:@".saved"];
@@ -281,7 +286,31 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     Print(@{ @"freshIndexed": freshIndexed ?: @[], @"freshHead": freshHead ?: NSNull.null,
              @"formerHeadsPresent": @(formerHeadsPresent), @"lostIndexed": lostIndexed, @"mainIndexed": mainIndexed,
              @"updatedHeads": updatedHeads, @"lostSavedHeads": lostSavedHeads, @"mainSavedHeads": mainSavedHeads,
-             @"keptResolved": @(keptResolved) });
+             @"keptResolved": @(keptResolved), @"newIndexed": @((BOOL)(TreeAt(newLost) != nil)),
+             @"newSavedHead": newLost ? [saved peek:newLost][@"files"][@"head"] ?: NSNull.null : NSNull.null,
+             @"newRootScanned": @((BOOL)(TreeAt([newRoot stringByAppendingPathComponent:lost.repo.lastPathComponent]) != nil)) });
+    return 0;
+}
+
+static int LostCommonDir(NSString *root, NSString *path, NSString *target) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    NSString *gitDir = MMGitDirsOf(path)[@"gitDir"];
+    NSString *head = [ix factsFor:w wait:NO].head;
+    if (!w || w.isMain || !gitDir || !head) return 2;
+    NSString *commondir = [gitDir stringByAppendingPathComponent:@"commondir"];
+    if (![target writeToFile:commondir atomically:YES encoding:NSUTF8StringEncoding error:nil]) return 2;
+    BOOL evicted = !ReadFacts(w, YES) && !TreeAt(path);
+    Scan();
+    [ix saveCaches];
+    MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL gitfilePresent = [fm fileExistsAtPath:[path stringByAppendingPathComponent:@".git"]];
+    BOOL adminHeadPresent = [fm fileExistsAtPath:[gitDir stringByAppendingPathComponent:@"HEAD"]];
+    Print(@{ @"evicted": @(evicted), @"gitfilePresent": @(gitfilePresent), @"adminHeadPresent": @(adminHeadPresent),
+             @"indexed": @((BOOL)(TreeAt(path) != nil)), @"savedHead": [saved peek:w.path][@"files"][@"head"] ?: NSNull.null });
     return 0;
 }
 
@@ -580,7 +609,8 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         if ([cmd isEqualToString:@"replace-gitfile"] && a.count == 4) return ReplaceGitfile(a[0], a[1], a[2], a[3]);
         if ([cmd isEqualToString:@"delayed-walk"] && a.count == 5)
-            return DelayedWalk(a[0], a[1], a[2], a[3], [a[4] isEqualToString:@"folder"]);
+            return DelayedWalk(a[0], a[1], a[2], a[3], [a[4] length] ? a[4] : nil);
+        if ([cmd isEqualToString:@"lost-common-dir"] && a.count == 3) return LostCommonDir(a[0], a[1], a[2]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }

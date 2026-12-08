@@ -248,9 +248,12 @@ static NSString *BranchIn(NSString *gitDir) {
     return [head hasPrefix:@"ref: refs/heads/"] ? [head substringFromIndex:16] : nil;
 }
 
-/// gitDir and common go back too, so the index needs no read of its own to map a change to the worktree, issue #54.
+/// Send the resolved checkout path with its Git directories. An alias may stop resolving before the reply arrives.
 static NSDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSString *common, BOOL locked) {
-    NSMutableDictionary *e = [@{@"path": path, @"repo": repo, @"locked": @(locked), @"gitDir": gitDir, @"common": common} mutableCopy];
+    char real[PATH_MAX];
+    if (!realpath(path.fileSystemRepresentation, real)) return nil;
+    NSMutableDictionary *e = [@{@"path": path, @"realPath": @(real), @"repo": repo, @"locked": @(locked),
+                                @"gitDir": gitDir, @"common": common} mutableCopy];
     NSString *b = BranchIn(gitDir);
     if (b) e[@"branch"] = b;
     return e;
@@ -267,8 +270,9 @@ static NSDictionary *Linked(NSString *dir) {
     if (!common.length) return nil;
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
     common = common.stringByStandardizingPath;
-    NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     struct stat st;
+    if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     BOOL locked = stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
     return Entry(dir, repo, gitDir, common, locked);
 }
@@ -290,8 +294,11 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
         }
     }
     NSMutableArray *out = [NSMutableArray new];
-    for (NSString *repo in [mains.allObjects sortedArrayUsingSelector:@selector(compare:)])
-        [out addObject:Entry(repo, repo, [repo stringByAppendingPathComponent:@".git"], [repo stringByAppendingPathComponent:@".git"], NO)];
+    for (NSString *repo in [mains.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *gitDir = [repo stringByAppendingPathComponent:@".git"];
+        NSDictionary *e = Entry(repo, repo, gitDir, gitDir, NO);
+        if (e) [out addObject:e];
+    }
     for (NSString *dir in [linked.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
         NSDictionary *e = Linked(dir);
         if (e) [out addObject:e];

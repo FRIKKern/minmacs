@@ -56,12 +56,15 @@ gr_linked_head=$(git -C "$gr_other_wt" rev-parse HEAD)
 gr_main_head=$(git -C "$gr_main" rev-parse HEAD)
 
 gr_alias="$G/resilience/root-link"; ln -s "$gr_root" "$gr_alias"
+gr_new_alias="$G/resilience/second-root-link"; ln -s "$gr_root" "$gr_new_alias"
 gr_walk() { printf '%s' "$GO" | json "$1"; }
 for gr_loss in gitfile folder; do
   gr_lost="walk-lost-$gr_loss"; gr_replaced="walk-replaced-$gr_loss"
   gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_lost" main
   gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_replaced" main
-  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/$gr_lost" "$gr_alias/$gr_replaced" "$gr_main/.git" "$gr_loss")
+  gr_extra_root=""
+  if [ "$gr_loss" = folder ]; then gr_extra_root="$gr_new_alias"; fi
+  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/$gr_lost" "$gr_alias/$gr_replaced" "$gr_main/.git" "$gr_extra_root")
   check "git: lost $gr_loss: fresh reads reconcile both names before the delayed walk publishes" "True|$gr_main_head|True" \
     "$(gr_walk "'|'.join(map(str, [j['freshIndexed'] == [True] * 4, j['freshHead'], j['formerHeadsPresent']]))")"
   check "git: lost $gr_loss: the delayed walk preserves eviction and replacement type under both names" "True|True" \
@@ -71,6 +74,8 @@ for gr_loss in gitfile folder; do
     "$(gr_walk "'|'.join(str(j[k]) for k in ('updatedHeads', 'lostSavedHeads', 'mainSavedHeads'))")"
 done
 check "git: losing a symlink root keeps the live checkout at its resolved name" True "$(gr_walk "j['keptResolved']")"
+check "git: the delayed reply and non-forced update leave the new alias evicted" "True|False|None" \
+  "$(gr_walk "'|'.join(str(j[k]) for k in ('newRootScanned', 'newIndexed', 'newSavedHead'))")"
 
 GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" replace-gitfile "$gr_root" "$gr_wt" "$gr_other_wt/.git" "$gr_main/.git")
 check "git: a fresh read indexes the linked checkout under the replacement repo" "$gr_other" \
@@ -81,6 +86,17 @@ check "git: replacing the gitfile with a main Git directory changes the indexed 
   "$(printf '%s' "$GO" | json "j['mainIndexed']")"
 check "git: fresh and updated history use the main checkout type" "$gr_main_head|none|$gr_main_head|none" \
   "$(printf '%s' "$GO" | json "'|'.join(j[k][f] for k in ('mainFresh', 'mainUpdated') for f in ('head', 'merged'))")"
+
+gr_invalid="$G/resilience/common-file"; touch "$gr_invalid"
+for gr_common in missing file; do
+  gr_invalid_wt="$gr_root/common-$gr_common"
+  gq -C "$gr_repo" worktree add -q --detach "$gr_invalid_wt" main
+  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" lost-common-dir "$gr_root" "$gr_invalid_wt" "$G/resilience/common-$gr_common")
+  check "git: a fresh read evicts a worktree with a $gr_common common directory target despite its gitfile and HEAD" "True|True|True" \
+    "$(gr_walk "'|'.join(str(j[k]) for k in ('evicted', 'gitfilePresent', 'adminHeadPresent'))")"
+  check "git: a subsequent walk cannot restore the $gr_common common directory worktree or its cached HEAD" "False|None" \
+    "$(gr_walk "'|'.join(str(j[k]) for k in ('indexed', 'savedHead'))")"
+done
 
 gq -C "$gr_repo" update-ref -d refs/remotes/origin/main
 printf '%s refs/remotes/origin/main' "$gr_head" >"$gr_repo/.git/packed-refs"
