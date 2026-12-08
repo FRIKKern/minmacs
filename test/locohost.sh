@@ -106,6 +106,9 @@ for v in "list --mode bogus --json" "hosts --mode bogus --json"; do
     grep -q 'usage: locohost list' "$lh/badmode.out";                 check "$v is a usage error, exit 2" "2 0" "$rc $?"
 done
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout x >/dev/null 2>&1; check "ready refuses a timeout that is not a number" 2 "$?"
+lh_ready=$(cd "$lh/app" && python3 -I "$ROOT/test/locohost/readiness.py" "$LH")
+check "ready --http accepts an IPv6-only listener" True "$(printf '%s' "$lh_ready" | json 'j["ipv6"]')"
+check "ready --http respects a short timeout on a silent listener" True "$(printf '%s' "$lh_ready" | json 'j["timeout"]')"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"

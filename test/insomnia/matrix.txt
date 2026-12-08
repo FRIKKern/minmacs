@@ -281,6 +281,25 @@ clock +6
 step
 expect lid paused it is tried again after five minutes
 
+section lid readback and recovery
+set manual on
+step
+fake lid 0
+step
+expect lid live a change after confirmed readback is corrected immediately
+step
+fake fail on
+set manual off
+step
+expect problem yes the failed clear is reported
+fake lid 0
+step
+expect problem none the next read sees that the override cleared
+fake fail off
+fake lid 1
+step
+expect lid paused a new clear can run without waiting for the earlier backoff
+
 section the sudoers rule
 set lid off
 fake rule off
