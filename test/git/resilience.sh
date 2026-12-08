@@ -129,6 +129,10 @@ for gr_step in freshDirs write; do
     "$(gr_walk "'|'.join(str(j[k]) for k in ('retargeted', 'freshHead'))")"
   check "git: retarget at $gr_step: the other checkout keeps its repo and detached HEAD in memory and on disk" \
     "True|$gr_linked_head|$gr_linked_head" "$(gr_walk "'|'.join(str(j[k]) for k in ('sameRepo', 'targetHead', 'savedHead'))")"
+  check "git: retarget at $gr_step: memory, disk and the delayed reply discard the old alias" \
+    "None|None|False" "$(gr_walk "'|'.join(str(j[k]) for k in ('cachedAlias', 'savedBeforeUpdate', 'aliasIndexed'))")"
+  check "git: retarget at $gr_step: lookup, a non-forced alias read and its saved HEAD all use the new checkout" \
+    "$gr_linked_head|$gr_linked_head|$gr_linked_head" "$(gr_walk "'|'.join(str(j[k]) for k in ('lookedUp', 'aliasUpdated', 'savedAlias'))")"
 done
 
 gr_invalid="$G/resilience/common-file"; touch "$gr_invalid"

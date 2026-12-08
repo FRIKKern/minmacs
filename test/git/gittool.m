@@ -319,23 +319,42 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
     NSString *targetHead = [ix factsFor:independent wait:NO].head;
     if (!alias || !independent || alias.isMain || independent.isMain ||
         !aliasHead || !targetHead || [aliasHead isEqualToString:targetHead]) return 2;
+    [ix saveCaches];
+    MMFactCache *original = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    if (![aliasHead isEqualToString:[original peek:alias.path][@"files"][@"head"]]) return 2;
     __block BOOL retargeted = NO;
+    __block MMGitFacts *fresh;
+    __block NSString *cachedAlias, *savedBeforeUpdate;
     MMRepoIndexTestStep = ^(NSString *at, NSString *path) {
+        if ([at isEqualToString:@"walk"]) {
+            // The worker sampled the old alias. Retarget it during a fresh read before that reply publishes.
+            fresh = ReadFacts(alias, YES);
+            cachedAlias = [ix factsFor:alias wait:NO].head;
+            [ix saveCaches];
+            MMFactCache *invalidated = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+            savedBeforeUpdate = [invalidated peek:alias.path][@"files"][@"head"];
+            return;
+        }
         if (![at isEqualToString:step] || ![path isEqualToString:alias.path]) return;
         NSString *pending = [aliasPath stringByAppendingString:@".pending"];
         retargeted = symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) == 0 &&
                      rename(pending.fileSystemRepresentation, aliasPath.fileSystemRepresentation) == 0;
     };
-    MMGitFacts *fresh = ReadFacts(alias, YES);
+    Scan();
     MMRepoIndexTestStep = nil;
-    Settle();
+    BOOL aliasIndexed = TreeAt(aliasPath) != nil;
+    NSString *lookedUp = [ix factsFor:[ix worktreeAt:aliasPath] wait:NO].head;
+    NSString *aliasUpdated = ReadFacts(alias, NO).head;
     MMWorktree *after = TreeAt(target);
     NSString *nonForced = after ? ReadFacts(after, NO).head : nil;
     [ix saveCaches];
     MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
     Print(@{@"retargeted": @(retargeted), @"freshHead": fresh.head ?: NSNull.null,
             @"sameRepo": @([after.repo isEqualToString:independent.repo]),
-            @"targetHead": nonForced ?: NSNull.null, @"savedHead": [saved peek:independent.path][@"files"][@"head"] ?: NSNull.null});
+            @"targetHead": nonForced ?: NSNull.null, @"savedHead": [saved peek:independent.path][@"files"][@"head"] ?: NSNull.null,
+            @"cachedAlias": cachedAlias ?: NSNull.null, @"savedBeforeUpdate": savedBeforeUpdate ?: NSNull.null, @"aliasIndexed": @(aliasIndexed),
+            @"lookedUp": lookedUp ?: NSNull.null, @"aliasUpdated": aliasUpdated ?: NSNull.null,
+            @"savedAlias": [saved peek:alias.path][@"files"][@"head"] ?: NSNull.null});
     return 0;
 }
 

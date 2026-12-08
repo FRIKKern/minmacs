@@ -313,6 +313,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSDictionary<NSString *, NSDictionary *> *_realDirs;       // path: {gitDir, common}, resolved as text
     BOOL _walking, _again;              // a walk is in flight; another was asked for meanwhile
     NSMutableSet<NSString *> *_walkReconciled;                 // checkout identities reconciled while the worker runs
+    NSMutableDictionary<NSString *, NSString *> *_walkRetargeted; // replacement path pairs learned during a walk
     NSDate *_lastWalk;
     BOOL _walked;                      // a walk ended with an answer
     // Git facts and sizes.
@@ -489,12 +490,14 @@ static NSArray<NSString *> *DefaultRoots(void) {
     @synchronized (self) {
         _realRoots = realRoots;
         _walkReconciled = walkRoots.count ? [NSMutableSet new] : nil;
+        _walkRetargeted = nil;
     }
     if (!walkRoots.count) { [self finish:@[] dirs:@{}]; return; }
     [MMSharedWorker() findWorktrees:walkRoots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSError *error) {
         if (!found) {   // the worker failed: keep what was known
             @synchronized (self) {
                 self->_walkReconciled = nil;
+                self->_walkRetargeted = nil;
                 self->_walking = NO;
                 self->_lastWalk = NSDate.date;
             }
@@ -560,6 +563,9 @@ static NSArray<NSString *> *DefaultRoots(void) {
         _walkReconciled = nil;
         realRoots = _realRoots ?: @[];
         NSMutableArray<NSArray<NSString *> *> *pairs = [NSMutableArray new];
+        // A fresh read may have corrected a root's target after the walk recorded its pairs.
+        for (NSString *p in _walkRetargeted) [pairs addObject:@[p, _walkRetargeted[p]]];
+        _walkRetargeted = nil;
         for (NSUInteger i = 0; i < roots.count && i < realRoots.count; i++)
             if (![roots[i] isEqualToString:realRoots[i]]) [pairs addObject:@[roots[i], realRoots[i]]];
         for (MMWorktree *w in sorted) if (![w.path isEqualToString:w.realPath]) [pairs addObject:@[w.path, w.realPath]];
@@ -797,6 +803,39 @@ static NSString *CheckoutRealPath(NSString *path) {
     return trees != nil;
 }
 
+/// Drop a path's facts while the status and index locks are held.
+- (BOOL)dropFactsAt:(NSString *)path {
+    BOOL hadFacts = _facts[path] && _facts[path] != NSNull.null;
+    _facts[path] = NSNull.null;
+    [_dropped removeObject:path];
+    [_git drop:path];
+    return hadFacts;
+}
+
+/// The requested name moved during a read. Discard that name and keep the two checkouts' own entries.
+- (BOOL)forgetMovedAlias:(NSString *)path real:(NSString *)current {
+    BOOL treeChanged, factsChanged;
+    @synchronized (_statusLock) {
+        @synchronized (self) {
+            // A reply that sampled this name before it moved must leave it out too.
+            [_walkReconciled addObject:path];
+            treeChanged = [self recheckTree:path real:nil dirs:nil branch:nil isMain:NO locked:NO
+                                           fresh:YES aliases:nil missingAliases:nil];
+            NSString *target = current ?: path;
+            NSMutableDictionary *pairs = [_pairs mutableCopy] ?: [NSMutableDictionary new];
+            pairs[path] = target;
+            _pairs = pairs;
+            if (_walkReconciled) {
+                if (!_walkRetargeted) _walkRetargeted = [NSMutableDictionary new];
+                _walkRetargeted[path] = target;
+            }
+            factsChanged = [self dropFactsAt:path];
+        }
+    }
+    if (treeChanged) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return factsChanged;
+}
+
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
 /// no checkout. ran is YES when git ran, changed when the facts differ from the cached ones.
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
@@ -806,12 +845,14 @@ static NSString *CheckoutRealPath(NSString *path) {
     @synchronized (self) { indexedDirs = _dirs[path]; }
     NSArray *roots = [self readRoots];
     BOOL readable = ReadableAt(path, roots);
-    // Resolve first and use that checkout for the whole fresh read. A symlink can move between any two reads.
-    NSString *realPath = force && readable ? CheckoutRealPath(path) : nil;
-    NSString *checkout = force ? realPath : path;
+    BOOL fresh = force;
+    BOOL readDirs = fresh || !indexedDirs;
+    // Pin the checkout whenever reading its directories from disk, including after discarding a moved alias.
+    NSString *realPath = readDirs && readable ? CheckoutRealPath(path) : nil;
+    NSString *checkout = readDirs ? realPath : path;
     if (realPath && !ReadableAt(realPath, roots)) return nil;
     NSDictionary *dirs = readable ? indexedDirs : nil;
-    if (readable && (force || !dirs)) dirs = checkout ? MMGitDirsOf(checkout) : nil;
+    if (readable && readDirs) dirs = checkout ? MMGitDirsOf(checkout) : nil;
 #ifdef MM_TESTS
     if (force && MMRepoIndexTestStep) MMRepoIndexTestStep(@"freshDirs", path);
 #endif
@@ -822,7 +863,7 @@ static NSString *CheckoutRealPath(NSString *path) {
     BOOL locked = dirs && !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
     NSDictionary *files = dirs ? MMGitReadFiles(gitDir, common) : nil;
     NSMutableSet<NSString *> *aliases = nil;
-    if (realPath) {
+    if (fresh && realPath) {
         aliases = [NSMutableSet new];
         for (MMWorktree *alias in NamesOf(self.worktrees).real[realPath]) {
             if ([alias.path isEqualToString:path] || !ReadableAt(alias.path, roots)) continue;
@@ -830,9 +871,12 @@ static NSString *CheckoutRealPath(NSString *path) {
             if ([other isEqualToString:realPath] || (!dirs && !other)) [aliases addObject:alias.path];
         }
     }
-    if (force && readable) {
+    if (readDirs && readable) {
         NSString *current = CheckoutRealPath(path);
-        if (current != realPath && ![current isEqualToString:realPath]) return nil;
+        if (current != realPath && ![current isEqualToString:realPath]) {
+            *changed = [self forgetMovedAlias:path real:current];
+            return nil;
+        }
     }
     BOOL treeChanged;
     NSDictionary *activeDirs;
@@ -842,11 +886,7 @@ static NSString *CheckoutRealPath(NSString *path) {
             treeChanged = readable && [self recheckTree:path real:realPath dirs:dirs branch:files[@"branch"]
                                                 isMain:isMain locked:locked fresh:force aliases:aliases missingAliases:missingAliases];
             activeDirs = _dirs[path];
-            if (!dirs) {
-                *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
-                [_dropped removeObject:path];
-                [_git drop:path];
-            }
+            if (!dirs) *changed = [self dropFactsAt:path];
         }
     }
     if (treeChanged) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
@@ -892,9 +932,12 @@ static NSString *CheckoutRealPath(NSString *path) {
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
-    if (realPath && ![CheckoutRealPath(path) isEqualToString:realPath]) {
-        *changed = NO;
-        return nil;
+    if (realPath) {
+        NSString *current = CheckoutRealPath(path);
+        if (![current isEqualToString:realPath]) {
+            *changed = [self forgetMovedAlias:path real:current];
+            return nil;
+        }
     }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (_statusLock) {
@@ -902,7 +945,7 @@ static NSString *CheckoutRealPath(NSString *path) {
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
         @synchronized (self) {
             // A read of the previous checkout can overlap a fresh read on another queue.
-            if (_dirs[path] != activeDirs) return g;
+            if (_dirs[path] != activeDirs) return fresh ? g : nil;
             if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"];
             if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
             _facts[path] = g ?: NSNull.null;
@@ -1000,10 +1043,13 @@ static size_t UpdateWidth(void) {
     @synchronized (self) { g = _facts[w.path]; marked = _marked[w.path] != nil; }
     if (!g && [self loadCaches]) {
         // Facts from the last launch, until this launch has read the fingerprints.
-        g = [MMGitFacts fromValue:[_git peek:w.path]];
         @synchronized (self) {
-            if (g && !_facts[w.path]) _facts[w.path] = g;
-            if (!g) _marked[w.path] = w;
+            id current = _facts[w.path];
+            g = current ?: [MMGitFacts fromValue:[_git peek:w.path]];
+            if (!current) {
+                if (g) _facts[w.path] = g;
+                else _marked[w.path] = w;
+            }
         }
         if (!g) marked = YES;
     }
