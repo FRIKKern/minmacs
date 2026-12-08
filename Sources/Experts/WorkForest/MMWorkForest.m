@@ -759,9 +759,10 @@ NSInteger MMWFImportLegacy(void) {
     __block NSInteger added = 0;
     [state update:^id(id disk) {
         NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
-        for (NSDictionary *r in records.reverseObjectEnumerator) {
-            NSString *lid = Str(Dict(r)[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
-            if (!lid.length || !path.length || !repo.length || map[lid]) continue;
+        for (id item in records.reverseObjectEnumerator) {
+            NSDictionary *r = Dict(item);
+            NSString *lid = Str(r[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
+            if (!MMLegacyPathComponent(lid) || !path.length || !repo.length || map[lid]) continue;
             NSString *branch = Str(r[@"branch"]);
             NSMutableDictionary *payload = [NSMutableDictionary new];
             payload[@"legacyID"] = lid;

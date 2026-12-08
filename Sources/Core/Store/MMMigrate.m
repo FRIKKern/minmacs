@@ -39,7 +39,7 @@ static double MMTimeValue(id value) {
     return isfinite(time) ? time : 0;
 }
 
-static BOOL MMLegacyPathComponent(NSString *component) {
+BOOL MMLegacyPathComponent(NSString *component) {
     return component.length && ![component containsString:@"/"] && ![component isEqualToString:@"."] &&
            ![component isEqualToString:@".."] &&
            [component rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]].location == NSNotFound;
@@ -815,9 +815,22 @@ NSDictionary *MMImportLegacy(NSString *home) {
         MMSetPref(k, v);
         if (mode || model) MMLogSetting(k, old, v, @"migration");
     }];
+    NSDictionary *nooNooRules = plans[@"noonoo"][@"files"][@"core/rules.json"];
+    __block BOOL nooNooRootsSaved = YES;
     [plan[@"files"] enumerateKeysAndObjectsUsingBlock:^(NSString *path, id json, BOOL *stop) {
         MMStateFile *f = [MMStateFile fileNamed:path.lastPathComponent.stringByDeletingPathExtension expert:path.stringByDeletingLastPathComponent];
-        [f update:^id(id disk) { return disk ? nil : json; }];   // a file 2.0 already wrote stays as it is
+        BOOL mergeRoots = nooNooRules && [path isEqualToString:@"core/rules.json"];
+        [f update:^id(id disk) {
+            if (!disk) return json;
+            if (!mergeRoots) return nil;
+            id merged = MergeJSON(disk, nooNooRules);
+            return [merged isEqual:disk] ? nil : merged;
+        }];
+        if (mergeRoots) {
+            // A failed rules write must leave Noo-Noo eligible for another import.
+            NSArray *saved = List(Dict([f read])[@"roots"]) ?: @[];
+            nooNooRootsSaved = [[NSSet setWithArray:nooNooRules[@"roots"]] isSubsetOfSet:[NSSet setWithArray:saved]];
+        }
     }];
     // The rows go to the log off main in the app, and the marker is set after them, so a launch that ends first
     // imports again. A row imported before is skipped by its rid.
@@ -827,7 +840,8 @@ NSDictionary *MMImportLegacy(NSString *home) {
             NSDictionary *marked = Marks();
             NSMutableArray *completed = [NSMutableArray new];
             for (NSString *name in todo) {
-                if (!marked[name] && MMImportSourceRows(log, plans[name])) [completed addObject:name];
+                if (marked[name] || !MMImportSourceRows(log, plans[name])) continue;
+                if (nooNooRootsSaved || ![name isEqualToString:@"noonoo"]) [completed addObject:name];
             }
             Mark(completed);
         }

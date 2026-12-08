@@ -16,6 +16,9 @@ mg_run_id=$$
 mg_saved_home="$MINMACS_HOME"
 mg_tab=$(printf '\t')
 
+sh test/headless/senses-migrate.sh --migrate-only
+check "migrate: the headless migration regressions pass" 0 "$?"
+
 mg_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2086
 $mg_cc $(find Sources/Core Sources/UI Sources/CLI -name '*.m' | LC_ALL=C sort) test/migrate/tool.m \
@@ -205,6 +208,34 @@ check "migrate: and writes no lid override, even with it on" "" "$(diff "$mg_dir
 check "migrate: and does not touch the agent or the apps again" "yes yes" \
   "$([ -f "$mg_lib/LaunchAgents/io.noo-noo.d.plist" ] && echo yes || echo no) $([ -d "$mg_old/Applications/LocoHost.app" ] && echo yes || echo no)"
 check "migrate: and adds no log row" "$mg_rows" "$(sqlite3 "$mg_db" 'SELECT COUNT(*) FROM rows;')"
+
+# A repaired Noo-Noo config adds its roots to the core rules WorkForest already populated.
+mg_retry_old="$mg_dir/retry-old"
+mg_retry_cfg="$mg_retry_old/.config/noo-noo/config.toml"
+mg_retry_wf="$mg_retry_old/Library/Application Support/WorkForest"
+mg_home="$mg_dir/retry-new"
+mkdir -p "$mg_home" "$(dirname "$mg_retry_cfg")" "$mg_retry_wf"
+printf '%s\n' '{"roots":["~/forest"]}' >"$mg_retry_wf/rules.json"
+printf '\377\n' >"$mg_retry_cfg"
+mg import "$mg_retry_old" >"$mg_dir/retry-first.json" 2>"$mg_dir/retry-first.err"
+check "migrate: Noo-Noo's unreadable config leaves WorkForest's roots" "~/forest" \
+  "$(json '",".join(j["roots"])' <"$mg_home/core/rules.json")"
+check "migrate: only WorkForest is marked after the config read fails" "1 0" \
+  "$(mg_pref core.migrated | grep -c 'workforest =') $(mg_pref core.migrated | grep -c 'noonoo =')"
+
+printf '%s\n' '[scan]' 'roots = ["~/noonoo", "~/forest"]' '[worktrees]' 'roots = ["~/noonoo-worktrees"]' >"$mg_retry_cfg"
+printf '%s\n' '{"roots":"~/keep"}' >"$mg_home/core/rules.json"
+mg import "$mg_retry_old" >"$mg_dir/retry-blocked.json" 2>"$mg_dir/retry-blocked.err"
+check "migrate: an incompatible roots value is kept and Noo-Noo stays retryable" "~/keep 0" \
+  "$(json 'j["roots"]' <"$mg_home/core/rules.json") $(mg_pref core.migrated | grep -c 'noonoo =')"
+
+printf '%s\n' '{"roots":["~/forest","~/mine"],"protect":["~/keep"],"_defaults":{"roots":["~/mine"]}}' >"$mg_home/core/rules.json"
+mg import "$mg_retry_old" >"$mg_dir/retry-second.json" 2>"$mg_dir/retry-second.err"
+check "migrate: repaired scan and worktree roots join the existing roots once" "~/forest,~/mine,~/noonoo,~/noonoo-worktrees" \
+  "$(json '",".join(j["roots"])' <"$mg_home/core/rules.json")"
+check "migrate: adding Noo-Noo roots preserves other core settings" "~/keep ~/mine" \
+  "$(json '",".join(j["protect"])+" "+",".join(j["_defaults"]["roots"])' <"$mg_home/core/rules.json")"
+check "migrate: Noo-Noo is marked after its roots are saved" 1 "$(mg_pref core.migrated | grep -c 'noonoo =')"
 
 # ----- No: the person keeps the agent and the apps, and is not asked again -----
 mg_home="$mg_dir/new-no"; mkdir -p "$mg_home/migrate-fake"; echo 0 >"$mg_home/migrate-fake/lid"

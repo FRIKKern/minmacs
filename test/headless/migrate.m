@@ -200,8 +200,10 @@ static void MMCheckStore(NSString *home, NSString *outside) {
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-shm"]] &&
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-journal"]], "store and sidecars stay untouched");
 
-    NSString *aliasHome = [home substringFromIndex:@"/private".length];
-    MMCheck([MMLegacyPlan(aliasHome)[@"sources"] containsObject:custom], "standard macOS temporary path alias still works");
+    NSString *aliasHome = [home stringByAppendingPathComponent:@"."];
+    if ([home hasPrefix:@"/private/var/"] || [home hasPrefix:@"/private/tmp/"])
+        aliasHome = [home substringFromIndex:@"/private".length];
+    MMCheck([MMLegacyPlan(aliasHome)[@"sources"] containsObject:custom], "a noncanonical home path still works");
     int fd = open(custom.fileSystemRepresentation, O_RDONLY | O_NONBLOCK);
     if (fd < 0 || unlink(custom.fileSystemRepresentation) || mkfifo(custom.fileSystemRepresentation, 0600)) abort();
     NSDictionary *first = MMNooNooStoreRows(fd).firstObject;
