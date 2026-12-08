@@ -28,6 +28,7 @@ static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts 
 @property (readwrite, copy) NSString *agent, *sessionID, *title, *cwd, *branch, *transcript, *liveStatus;
 @property (readwrite) NSDate *started, *lastActive;
 @property (readwrite) pid_t pid;
+@property (readwrite) uint64_t pidStart;
 @property (readwrite, copy) NSArray<NSNumber *> *toolUseTimes;
 @property (readwrite, copy) NSDictionary<NSString *, NSNumber *> *edits;
 @property (readwrite) NSDate *activityFrom;
@@ -67,10 +68,6 @@ static NSString *PiSessionsDir(void) {
 /// no session file. NSFileHandle's open of a pipe waited for a writer, and held every refresh behind it.
 static NSData *Head(NSString *path, NSUInteger max) { return MMReadPlain(path, max, MMPlainHead); }
 
-static NSString *Text(NSData *d) {
-    return d ? ([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding]) : nil;
-}
-
 /// The last bytes of a file, for keys an agent appends late, such as Claude Code's aiTitle.
 static NSData *Tail(NSString *path, NSUInteger max) { return MMReadPlain(path, max, MMPlainTail); }
 
@@ -86,12 +83,6 @@ static BOOL PlainOrMissing(NSString *path, BOOL *exists) {
     return S_ISREG(st.st_mode);
 }
 
-/// Issue #52. The value of the first or last `"key":` in d whose string value is whole, as the pattern
-/// "key":\s*"((?:[^"\\]|\\.)*)" found it in the decoded text before, or with plain "key":\s*"([^"]+)". It reads the
-/// bytes where they lie: before, a transcript's 64 KB head and 512 KB tail were each decoded to a string and searched
-/// with a regular expression on every write to it, which was most of a rebuild's CPU while an agent worked.
-/// The quotes and backslashes it looks for are ASCII, so no UTF-8 sequence holds one, and the value's bytes are the
-/// ones the text held. The value is decoded alone, as UTF-8 or else Latin-1, as Text decodes a whole read.
 /// memmem with a Horspool skip. Every needle here starts with a quote, which JSON holds every few bytes, and libc's
 /// memmem stops at each one, so a 512 KB tail took about 1 ms; this one skips by the needle's length, issue #52.
 static const char *Find(const char *h, size_t hn, const char *n, size_t nn) {
@@ -109,46 +100,12 @@ static const char *Find(const char *h, size_t hn, const char *n, size_t nn) {
     return NULL;
 }
 
-static NSString *JSONValueIn(NSData *d, const char *key, BOOL last, BOOL plain) {
-    if (!d.length) return nil;
-    char needle[64];
-    int nl = snprintf(needle, sizeof needle, "\"%s\":", key);
-    if (nl <= 0 || nl >= (int)sizeof needle) return nil;
-    const char *b = d.bytes, *end = b + d.length;
-    NSString *found = nil;
-    for (const char *at = b; at < end; ) {
-        const char *hit = Find(at, (size_t)(end - at), needle, (size_t)nl);
-        if (!hit) break;
-        at = hit + 1;
-        const char *q = hit + nl;
-        while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == '\f' || *q == '\v')) q++;
-        if (q >= end || *q != '"') continue;
-        const char *v = ++q;
-        BOOL whole = NO;
-        while (q < end) {
-            if (*q == '"') { whole = plain ? q > v : YES; break; }
-            if (!plain && *q == '\\') {
-                if (q + 1 >= end || q[1] == '\n' || q[1] == '\r') break;   // a regex's . takes no line end
-                q += 2;
-                continue;
-            }
-            q++;
-        }
-        if (!whole) continue;
-        NSData *raw = [NSData dataWithBytesNoCopy:(void *)v length:(NSUInteger)(q - v) freeWhenDone:NO];
-        found = Text(raw);
-        if (!last) return found;
-        at = q + 1;   // a key inside a matched value always follows a backslash, so it can be no match
-    }
-    return found;
-}
+static NSDictionary *Dict(id value) { return [value isKindOfClass:NSDictionary.class] ? value : nil; }
 
-/// A JSON string value as written, with its escapes undone.
-static NSString *Unescape(NSString *raw) {
-    if (!raw) return nil;
-    NSString *wrapped = [NSString stringWithFormat:@"[\"%@\"]", raw];
-    NSArray *a = [NSJSONSerialization JSONObjectWithData:[wrapped dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-    return [a.firstObject isKindOfClass:NSString.class] ? a.firstObject : raw;
+static NSDictionary *JSONLine(const char *line, const char *end) {
+    if (line == end) return nil;
+    NSData *bytes = [NSData dataWithBytesNoCopy:(void *)line length:(NSUInteger)(end - line) freeWhenDone:NO];
+    return Dict([NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil]);
 }
 
 /// The form every agent writes, 2026-11-24T21:47:01.123Z or with an offset, read with timegm. NSISO8601DateFormatter
@@ -158,6 +115,7 @@ static BOOL FastISO(NSString *s, double *out) {
     char b[40];
     if (s.length < 20 || s.length >= sizeof b || ![s getCString:b maxLength:sizeof b encoding:NSASCIIStringEncoding]) return NO;
     size_t n = strlen(b);
+    if (n != s.length) return NO;
     int v[6]; const int at[6] = {0, 5, 8, 11, 14, 17}, len[6] = {4, 2, 2, 2, 2, 2};
     if (b[4] != '-' || b[7] != '-' || (b[10] != 'T' && b[10] != 't') || b[13] != ':' || b[16] != ':') return NO;
     for (int i = 0; i < 6; i++) {
@@ -209,8 +167,28 @@ static NSDate *ISODate(NSString *s) {
     return s ? ([f dateFromString:s] ?: [g dateFromString:s]) : nil;
 }
 
-static NSDate *Millis(id v) { return [v isKindOfClass:NSNumber.class] && [v doubleValue] > 0 ? [NSDate dateWithTimeIntervalSince1970:[v doubleValue] / 1000] : nil; }
+static BOOL Number(id v) {
+    return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() && isfinite([v doubleValue]);
+}
+static NSDate *Millis(id v) { return Number(v) && [v doubleValue] > 0 ? [NSDate dateWithTimeIntervalSince1970:[v doubleValue] / 1000] : nil; }
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
+
+static pid_t FilePid(NSString *s) {
+    if (!s.length || s.length > 10) return 0;
+    uint64_t pid = 0;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < '0' || c > '9') return 0;
+        pid = pid * 10 + c - '0';
+    }
+    return pid > 1 && pid <= INT_MAX ? (pid_t)pid : 0;
+}
+
+static pid_t JSONPid(id value) {
+    if (!Number(value)) return 0;
+    double pid = [value doubleValue];
+    return pid > 1 && pid <= INT_MAX && floor(pid) == pid ? (pid_t)pid : 0;
+}
 
 /// The start time of a running pid in seconds, from the process table. 0 when no such process runs.
 static uint64_t StartSec(pid_t pid) {
@@ -223,19 +201,24 @@ static uint64_t StartSec(pid_t pid) {
 /// procStart as Claude Code writes it, such as "Wed Oct 21 09:13:03 2026". The files on this Mac hold UTC: a session
 /// that ps shows starting at 11:13:03 local time, UTC+2, holds 09:13:03. utc picks the reading. 0 when it does not parse.
 static uint64_t ParseProcStart(NSString *s, BOOL utc) {
-    if (!s.length) return 0;
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    const char *text = s.UTF8String;
+    if (!text || strlen(text) != [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return 0;
     struct tm tm; memset(&tm, 0, sizeof tm);
-    if (!strptime(s.UTF8String, "%a %b %d %H:%M:%S %Y", &tm)) return 0;
+    const char *end = strptime(text, "%a %b %d %H:%M:%S %Y", &tm);
+    if (!end || *end) return 0;
     tm.tm_isdst = -1;
     time_t t = utc ? timegm(&tm) : mktime(&tm);
     return t > 0 ? (uint64_t)t : 0;
 }
 
 /// YES when procStart names the process that runs now, read as UTC or as local time, within a second.
-static BOOL SameStart(uint64_t running, NSString *procStart) {
+static BOOL SameStart(uint64_t running, id rawStart) {
     if (!running) return NO;
+    if (!rawStart) return YES;   // Older status files name a pid without a start time.
+    NSString *procStart = Str(rawStart);
+    if (!procStart) return NO;
     uint64_t u = ParseProcStart(procStart, YES), l = ParseProcStart(procStart, NO);
-    if (!u && !l) return YES;   // no procStart to check: the pid runs, which is all the file says
     for (int i = 0; i < 2; i++) {
         uint64_t c = i ? l : u;
         if (c && (running > c ? running - c : c - running) <= 1) return YES;
@@ -243,21 +226,13 @@ static BOOL SameStart(uint64_t running, NSString *procStart) {
     return NO;
 }
 
-/// The modification time and size of path from one stat, with no extended attributes read. NO when it is missing, or
+/// The modification time of path from one stat. NO when it is missing, or
 /// when it is no plain file, issue #96: a named pipe, a socket or a device under a session's name is no session.
-static BOOL StatOf(NSString *path, NSTimeInterval *mtime, unsigned long long *size) {
+static BOOL StatOf(NSString *path, NSTimeInterval *mtime) {
     struct stat st;
     if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return NO;
     if (mtime) *mtime = st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9;
-    if (size) *size = (unsigned long long)st.st_size;
     return YES;
-}
-
-static NSString *FileFingerprint(NSString *path, NSDate **mtime) {
-    NSTimeInterval m; unsigned long long size;
-    if (!StatOf(path, &m, &size)) return nil;
-    if (mtime) *mtime = [NSDate dateWithTimeIntervalSince1970:m];
-    return [NSString stringWithFormat:@"%.0f:%llu", m, size];
 }
 
 /// The read under way, so a stuck one names where it sits. Touched only on the read queue.
@@ -299,53 +274,64 @@ static const NSUInteger kTailBytes = 512 * 1024;
 /// The tool names whose input names a file the agent wrote.
 static BOOL EditTool(NSString *name) { return [@[@"Edit", @"Write", @"MultiEdit", @"NotebookEdit"] containsObject:name ?: @""]; }
 
-/// What a session did in the hour before its newest line, from the tail already read for its title, so no byte more is
-/// read: the time of each tool use, and each file an edit tool wrote with the time it last did. Only a line that holds
-/// a tool use has its time read. Anything older than that hour can never be recent, so it is not kept, and an idle
-/// transcript keeps next to nothing. `whole` says the tail is the whole file; else its first line is cut and skipped,
-/// and tailFrom is the time of its first whole line: the tail says nothing of what came before it.
-/// YES when the "tool_use" at `at` is the value of a "type" key, with or without space around the colon.
-static BOOL IsToolType(const char *start, const char *at) {
-    const char *p = at - 1;
-    while (p >= start && (*p == ' ' || *p == '\t')) p--;
-    if (p < start || *p != ':') return NO;
-    p--;
-    while (p >= start && (*p == ' ' || *p == '\t')) p--;
-    return p - 5 >= start && !memcmp(p - 5, "\"type\"", 6);
-}
-
-static void TailActivity(NSData *tail, BOOL whole, NSMutableDictionary *f) {
+/// Read whole JSON objects from the tail. Most lines have no tool use or title, so use the literal keys to
+/// find candidates before decoding. A tool's input belongs to its own content block.
+static void ClaudeTailFacts(NSData *tail, BOOL whole, NSMutableDictionary *f) {
     if (!tail.length) return;
-    const char *b = tail.bytes, *end = b + tail.length, *line = b;
-    if (!whole) { const char *nl = memchr(b, '\n', (size_t)(end - b)); if (!nl) return; line = nl + 1; }
-    static const char kTool[] = "\"tool_use\"";
+    const char *start = tail.bytes, *end = start + tail.length, *line = start;
+    if (!whole) {
+        const char *nl = memchr(start, '\n', (size_t)(end - start));
+        if (!nl) return;
+        start = line = nl + 1;
+    }
+    static const char kTool[] = "\"tool_use\"", kTitle[] = "\"aiTitle\"", kTime[] = "\"timestamp\"";
     NSMutableArray<NSNumber *> *tools = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSNumber *> *edits = [NSMutableDictionary new];
-    double first = 0, newest = 0;
-    const char *lastLine = NULL, *lastEnd = NULL;
+    double newest = 0;
+    const char *lastTimeLine = NULL;
     while (line < end) {
-        const char *nl = memchr(line, '\n', (size_t)(end - line));
-        if (!nl) break;   // the line being written is not whole yet
-        NSData *d = [NSData dataWithBytesNoCopy:(void *)line length:(NSUInteger)(nl - line) freeWhenDone:NO];
-        if (!first && !whole) first = ISODate(JSONValueIn(d, "timestamp", YES, YES)).timeIntervalSince1970;
-        if (nl > line) { lastLine = line; lastEnd = nl; }
-        if (Find(line, (size_t)(nl - line), kTool, sizeof kTool - 1)) {
-            double t = ISODate(JSONValueIn(d, "timestamp", YES, YES)).timeIntervalSince1970;
-            for (const char *at = line; t > 0 && (at = Find(at, (size_t)(nl - at), kTool, sizeof kTool - 1)); at += sizeof kTool - 1) {
-                if (!IsToolType(line, at)) continue;
-                [tools addObject:@(t)];
-                NSData *rest = [NSData dataWithBytesNoCopy:(void *)at length:(NSUInteger)(nl - at) freeWhenDone:NO];
-                if (!EditTool(JSONValueIn(rest, "name", NO, YES))) continue;
-                NSString *file = Unescape(JSONValueIn(rest, "file_path", NO, NO) ?: JSONValueIn(rest, "notebook_path", NO, NO));
-                if (file.length) edits[file] = @(MAX(t, [edits[file] doubleValue]));
+        const char *nl = memchr(line, '\n', (size_t)(end - line)) ?: end;
+        size_t length = (size_t)(nl - line);
+        BOOL tool = Find(line, length, kTool, sizeof kTool - 1) != NULL;
+        BOOL title = Find(line, length, kTitle, sizeof kTitle - 1) != NULL;
+        BOOL time = Find(line, length, kTime, sizeof kTime - 1) != NULL;
+        if (time) lastTimeLine = line;
+        if (tool || title || (time && !whole && !f[@"tailFrom"])) {
+            @autoreleasepool {
+                NSDictionary *j = JSONLine(line, nl);
+                NSString *name = Str(j[@"aiTitle"]);
+                if (name) f[@"title"] = name;
+                double t = ISODate(Str(j[@"timestamp"])).timeIntervalSince1970;
+                if (t > 0) {
+                    if (!whole && !f[@"tailFrom"]) f[@"tailFrom"] = @(t);
+                    newest = MAX(newest, t);
+                    NSArray *content = Dict(j[@"message"])[@"content"];
+                    if (tool && [content isKindOfClass:NSArray.class]) for (id value in content) {
+                        NSDictionary *item = Dict(value);
+                        if (![item[@"type"] isEqual:@"tool_use"]) continue;
+                        [tools addObject:@(t)];
+                        if (!EditTool(Str(item[@"name"]))) continue;
+                        NSDictionary *input = Dict(item[@"input"]);
+                        NSString *file = Str(input[@"file_path"]) ?: Str(input[@"notebook_path"]);
+                        if (file) edits[file] = @(MAX(t, [edits[file] doubleValue]));
+                    }
+                }
             }
-            newest = MAX(newest, t);
         }
+        if (nl == end) break;
         line = nl + 1;
     }
-    if (lastLine) {
-        NSData *d = [NSData dataWithBytesNoCopy:(void *)lastLine length:(NSUInteger)(lastEnd - lastLine) freeWhenDone:NO];
-        newest = MAX(newest, ISODate(JSONValueIn(d, "timestamp", YES, YES)).timeIntervalSince1970);
+    // The newest complete timestamp sets the window even when the last write was a user message.
+    // A malformed or unfinished final object cannot hide the timestamp of the line before it.
+    const char *lastEnd = end;
+    for (line = lastTimeLine; line; ) {
+        const char *nl = memchr(line, '\n', (size_t)(lastEnd - line)) ?: lastEnd;
+        double t = ISODate(Str(JSONLine(line, nl)[@"timestamp"])).timeIntervalSince1970;
+        if (t > 0) { newest = MAX(newest, t); break; }
+        if (line == start) break;
+        lastEnd = line - 1;
+        line = lastEnd;
+        while (line > start && line[-1] != '\n') line--;
     }
     double since = newest - 3600;
     NSMutableArray<NSNumber *> *recent = [NSMutableArray new];
@@ -354,24 +340,34 @@ static void TailActivity(NSData *tail, BOOL whole, NSMutableDictionary *f) {
     for (NSString *k in edits) if (edits[k].doubleValue >= since) wrote[k] = edits[k];
     f[@"toolTimes"] = recent;
     f[@"edits"] = wrote;
-    if (first > 0) f[@"tailFrom"] = @(first);
 }
 
 /// One transcript's facts, read once per change of size or time through the fact cache.
 static NSDictionary *ClaudeTranscriptFacts(NSString *path) {
     NSData *head = Head(path, 64 * 1024);
+    if (!head) return nil;
     NSMutableDictionary *f = [NSMutableDictionary new];
     f[@"id"] = path.lastPathComponent.stringByDeletingPathExtension;
-    NSString *cwd = Unescape(JSONValueIn(head, "cwd", NO, NO));
-    if (cwd) f[@"cwd"] = cwd;
-    NSString *branch = Unescape(JSONValueIn(head, "gitBranch", NO, NO));
-    if (branch) f[@"branch"] = branch;
-    NSDate *start = ISODate(JSONValueIn(head, "timestamp", NO, YES));
-    if (start) f[@"started"] = @(start.timeIntervalSince1970);
-    NSData *tail = Tail(path, kTailBytes);
-    NSString *title = Unescape(JSONValueIn(tail, "aiTitle", YES, NO));
-    if (title) f[@"title"] = title;
-    TailActivity(tail, tail.length < kTailBytes, f);   // a shorter file is read whole
+    const char *line = head.bytes, *end = line ? line + head.length : NULL;
+    while (line && line < end && (!f[@"cwd"] || !f[@"branch"] || !f[@"started"])) {
+        const char *nl = memchr(line, '\n', (size_t)(end - line)) ?: end;
+        size_t length = (size_t)(nl - line);
+        if ((!f[@"cwd"] && Find(line, length, "\"cwd\"", 5)) ||
+            (!f[@"branch"] && Find(line, length, "\"gitBranch\"", 11)) ||
+            (!f[@"started"] && Find(line, length, "\"timestamp\"", 11))) {
+            @autoreleasepool {
+                NSDictionary *j = JSONLine(line, nl);
+                if (!f[@"cwd"]) f[@"cwd"] = Str(j[@"cwd"]);
+                if (!f[@"branch"]) f[@"branch"] = Str(j[@"gitBranch"]);
+                NSDate *start = f[@"started"] ? nil : ISODate(Str(j[@"timestamp"]));
+                if (start) f[@"started"] = @(start.timeIntervalSince1970);
+            }
+        }
+        if (nl == end) break;
+        line = nl + 1;
+    }
+    NSData *tail = Tail(path, kTailBytes + 1);
+    ClaudeTailFacts(tail, tail.length <= kTailBytes, f);
     return f;
 }
 
@@ -379,9 +375,14 @@ static NSDictionary *ClaudeTranscriptFacts(NSString *path) {
 
 /// The header line of a pi session: {"type":"session","id":...,"cwd":...,"timestamp":...}, as LocoHost's Intel reads it.
 static NSDictionary *PiFacts(NSString *path) {
-    NSString *head = Text(Head(path, 16 * 1024));
-    NSString *first = [head componentsSeparatedByString:@"\n"].firstObject;
-    NSDictionary *j = first ? [NSJSONSerialization JSONObjectWithData:[first dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+    NSData *head = Head(path, 16 * 1024);
+    if (!head) return nil;
+    NSDictionary *j = nil;
+    if (head.length) {
+        const char *first = head.bytes;
+        const char *nl = memchr(first, '\n', head.length);
+        j = JSONLine(first, nl ?: first + head.length);
+    }
     NSMutableDictionary *f = [NSMutableDictionary new];
     if ([j isKindOfClass:NSDictionary.class] && [j[@"type"] isEqual:@"session"]) {
         if (Str(j[@"id"])) f[@"id"] = j[@"id"];
@@ -402,13 +403,9 @@ static NSDictionary *PiFacts(NSString *path) {
 
 /// A path as a SQLite URI path: only the characters a URI gives meaning to are escaped.
 static NSString *URIPath(NSString *path) {
-    NSMutableString *s = [NSMutableString new];
-    for (NSUInteger i = 0; i < path.length; i++) {
-        unichar c = [path characterAtIndex:i];
-        if (c == '%' || c == '?' || c == '#' || c == ' ') [s appendFormat:@"%%%02X", c];
-        else [s appendFormat:@"%C", c];
-    }
-    return s;
+    NSMutableCharacterSet *allowed = [NSCharacterSet.URLPathAllowedCharacterSet mutableCopy];
+    [allowed removeCharactersInString:@"%?#"];
+    return [path stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
 /// TESTS.md question 10. mode=ro needs the -shm file, which exists while Codex has the database open.
@@ -434,7 +431,8 @@ static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut) {
 
 static NSString *Col(sqlite3_stmt *st, int i) {
     const unsigned char *t = sqlite3_column_text(st, i);
-    return t ? @((const char *)t) : nil;
+    int length = sqlite3_column_bytes(st, i);
+    return t && !memchr(t, 0, (size_t)length) ? [[NSString alloc] initWithBytes:t length:(NSUInteger)length encoding:NSUTF8StringEncoding] : nil;
 }
 
 /// Every thread updated in the window, with its newest turn's status. Read-only, and it never walks rollout folders.
@@ -453,7 +451,7 @@ static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             MMSession *s = [MMSession new];
             s.agent = @"codex";
-            s.sessionID = Col(st, 0);
+            s.sessionID = Str(Col(st, 0));
             s.cwd = Col(st, 1);
             s.title = Str(Col(st, 2));
             s.branch = Str(Col(st, 3));
@@ -480,7 +478,7 @@ static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
                 if (!s) continue;
                 s.liveStatus = Col(st, 1);
                 double t = MAX(sqlite3_column_double(st, 2), sqlite3_column_double(st, 3));
-                if (t > s.lastActive.timeIntervalSince1970) s.lastActive = [NSDate dateWithTimeIntervalSince1970:t];
+                if (isfinite(t) && t > s.lastActive.timeIntervalSince1970) s.lastActive = [NSDate dateWithTimeIntervalSince1970:t];
             }
         }
         sqlite3_finalize(st);
@@ -607,7 +605,7 @@ static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to tra
                 if (![f hasSuffix:@".jsonl"]) continue;
                 NSString *p = [d stringByAppendingPathComponent:f];
                 NSTimeInterval m;
-                if (StatOf(p, &m, NULL)) [list addObject:@[p, @(m)]];
+                if (StatOf(p, &m)) [list addObject:@[p, @(m)]];
             }
             files = list;
             _listing[key] = files;
@@ -626,7 +624,7 @@ static const NSTimeInterval kTranscriptsWait = 15;   // how long a change to tra
 
 static void SessionsChanged(ConstFSEventStreamRef stream, void *info, size_t n, void *paths,
                             const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
-    [(__bridge MMSessions *)info noteChanges:n paths:(char **)paths flags:flags];
+    [(__bridge MMSessions *)info noteChanges:n from:stream paths:(char **)paths flags:flags];
 }
 
 /// FSEvents names /var and /tmp by their real paths under /private. Both sides drop that, so they compare.
@@ -638,7 +636,7 @@ static NSString *Plain(NSString *p) {
 /// YES when a change at path can move the index: Claude Code's project or status folders, Codex's databases in its
 /// home folder itself, or a pi session folder. Codex's rollout folders and the rest of ~/.claude are left out.
 /// dirs holds those four folders as startWatching found them. A folder that was missing then counts once it exists.
-static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSString *> *missing) {
+static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSString *> *missing, BOOL *appeared) {
     NSString *p = Plain(path);
     for (NSUInteger i = 0; i < dirs.count; i++) {
         NSString *d = dirs[i];
@@ -648,43 +646,48 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
     for (NSString *d in missing.allObjects)
         if ([d hasPrefix:[p stringByAppendingString:@"/"]] && [NSFileManager.defaultManager fileExistsAtPath:d]) {
             [missing removeObject:d];
+            *appeared = YES;
             return YES;
         }
     return NO;
 }
 
-- (void)noteChanges:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags {
-    NSArray<NSString *> *dirs;
-    NSMutableSet<NSString *> *missing;
-    @synchronized (self) { dirs = _watchDirs; missing = _missingDirs; }
-    if (dirs.count != 4) return;
-    BOOL any = NO;
-    for (size_t i = 0; i < n && !any; i++) {
-        if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged |
-                        kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) { any = YES; break; }
-        any = Matters(@(paths[i]), dirs, missing);   // the watch queue is serial, so missing needs no lock
-    }
-    if (!any) return;
+- (void)noteChanges:(size_t)n from:(ConstFSEventStreamRef)stream paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags {
     // Issue #52. The post says whether only Claude Code's transcripts changed, so Core can leave such a change to the
     // next pass's build: an agent at work appends to its transcript every second or so.
-    NSString *projects = [dirs[0] stringByAppendingString:@"/"];
     BOOL transcriptsOnly = YES;
     @synchronized (self) {
-        BOOL wasDirty = atomic_load(&_dirty);
+        if (_stream != stream || _watchDirs.count != 4) return;
+        NSString *projects = [_watchDirs[0] stringByAppendingString:@"/"];
+        BOOL any = NO;
         for (size_t i = 0; i < n; i++) {
-            NSString *p = Plain(@(paths[i]));
             if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged |
-                            kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) { _allDirty = YES; transcriptsOnly = NO; }
-            // A path that cannot move the index, such as a Codex rollout under its home folder, or anything under the
-            // folder a missing one is watched from, says nothing about what changed.
-            if (![p hasPrefix:projects] && Matters(p, dirs, missing)) transcriptsOnly = NO;
+                            kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) {
+                _allDirty = YES; transcriptsOnly = NO; any = YES;
+            }
+            NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:paths[i] length:strlen(paths[i])];
+            if (!path || !Matters(path, _watchDirs, _missingDirs, &_allDirty)) continue;
+            NSString *p = Plain(path);
+            any = YES;
+            if (![p hasPrefix:projects]) transcriptsOnly = NO;
             [_dirtyDirs addObject:p];
         }
-        _transcriptsOnly = (wasDirty ? _transcriptsOnly : YES) && transcriptsOnly;
+        if (!any) return;
+        _transcriptsOnly = (!atomic_load(&_dirty) || _transcriptsOnly) && transcriptsOnly;
+        atomic_store(&_dirty, true);
     }
-    atomic_store(&_dirty, true);
     [NSNotificationCenter.defaultCenter postNotificationName:MMSessionsDidChangeNotification object:self
                                                       userInfo:@{MMSessionsTranscriptsOnlyKey: @(transcriptsOnly)}];
+}
+
+static char kWatchQueue;
+static dispatch_queue_t WatchQueue(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = MMQueue(@"core", @"sessions.watch", QOS_CLASS_UTILITY);
+        dispatch_queue_set_specific(q, &kWatchQueue, &kWatchQueue, NULL);
+    });
+    return q;
 }
 
 - (void)startWatching {
@@ -716,7 +719,7 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
         }
         _unwatched = [unwatched copy];
         if (!roots.count) return;
-        _watchQ = MMQueue(@"core", @"sessions.watch", QOS_CLASS_UTILITY);
+        _watchQ = WatchQueue();
         FSEventStreamContext ctx = { .info = (__bridge void *)self };
         _stream = FSEventStreamCreate(NULL, SessionsChanged, &ctx, (__bridge CFArrayRef)roots, kFSEventStreamEventIdSinceNow,
                                       1.0, kFSEventStreamCreateFlagNoDefer);
@@ -734,7 +737,8 @@ static BOOL Matters(NSString *path, NSArray<NSString *> *dirs, NSMutableSet<NSSt
     if (!s) return;
     FSEventStreamStop(s);
     FSEventStreamInvalidate(s);
-    dispatch_sync(_watchQ, ^{ FSEventStreamRelease(s); });   // no callback runs once this returns
+    if (dispatch_get_specific(&kWatchQueue)) dispatch_async(WatchQueue(), ^{ FSEventStreamRelease(s); });
+    else dispatch_sync(WatchQueue(), ^{ FSEventStreamRelease(s); });
 }
 
 /// YES when the last read still holds: the watch runs, no change came, every live status file's process runs with
@@ -788,21 +792,37 @@ static const NSTimeInterval kGrownParseEvery = 60;
 static const NSTimeInterval kGrownParseLooking = 15;
 NSTimeInterval MMSessionsGrownParseEvery(void) { return MMSomeoneLooks() ? kGrownParseLooking : kGrownParseEvery; }
 
+static BOOL TranscriptFactsValid(NSDictionary *facts) {
+    if (!Str(facts[@"id"])) return NO;
+    id times = facts[@"toolTimes"], edits = facts[@"edits"];
+    if (times && ![times isKindOfClass:NSArray.class]) return NO;
+    if (edits && ![edits isKindOfClass:NSDictionary.class]) return NO;
+    for (id time in times) if (!Number(time)) return NO;
+    for (id path in edits) if (!Str(path) || !Number(edits[path])) return NO;
+    return YES;
+}
+
 - (NSDictionary *)factsFor:(NSString *)path reader:(NSDictionary *(^)(NSString *))reader mtime:(NSDate **)mtime {
     struct stat st;
-    BOOL known = stat(path.fileSystemRepresentation, &st) == 0;
-    NSString *fp = FileFingerprint(path, mtime);
-    if (!fp) return nil;
+    if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+    if (mtime) *mtime = [NSDate dateWithTimeIntervalSince1970:st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9];
     NSArray *last = _parsed[path];
     double now = NSDate.date.timeIntervalSince1970;
-    if (!_parseAll && known && last && [last[0] unsignedLongLongValue] == (uint64_t)st.st_ino &&
-        (uint64_t)st.st_size >= [last[1] unsignedLongLongValue] &&
+    if (!_parseAll && last && [last[0] unsignedLongLongValue] == st.st_ino &&
+        (uint64_t)st.st_size > [last[1] unsignedLongLongValue] &&
         now - [last[2] doubleValue] < MMSessionsGrownParseEvery()) return last[3];
-    // "a2": the facts gained what a session did in its last hour, so a value kept by an older MinMacs is read again.
-    NSDictionary *facts = [_facts valueFor:path fingerprint:[fp stringByAppendingString:@":a2"] orCompute:^NSDictionary *{ Opening(path); return reader(path); } wait:YES];
+    NSString *fp = [NSString stringWithFormat:@"a3:%d:%llu:%lld:%ld.%ld:%ld.%ld",
+                    st.st_dev, st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec,
+                    st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec];
+    NSDictionary *facts = [_facts changed:path fingerprint:fp] ? nil : Dict([_facts peek:path]);
+    if (!facts || (facts != last.lastObject && !TranscriptFactsValid(facts))) {
+        Opening(path);
+        facts = reader(path);
+        [_facts setValue:facts for:path fingerprint:fp];
+    }
     if (!_parsed) _parsed = [NSMutableDictionary new];
-    if (known && facts) _parsed[path] = @[@((uint64_t)st.st_ino), @((uint64_t)st.st_size), @(now), facts];
-    else [_parsed removeObjectForKey:path];
+    if (facts && facts != last.lastObject) _parsed[path] = @[@(st.st_ino), @(st.st_size), @(now), facts];
+    else if (!facts) [_parsed removeObjectForKey:path];
     return facts;
 }
 
@@ -873,10 +893,10 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
 }
 
 - (void)readLocked:(BOOL)wantAll {
-    atomic_store(&_dirty, false);   // a change from now on asks for another read
     NSSet<NSString *> *dirty;
     BOOL everything;
     @synchronized (self) {
+        atomic_store(&_dirty, false);   // a change from now on asks for another read
         everything = wantAll || _allDirty || !_stream || !_fullAt || -_fullAt.timeIntervalSinceNow >= kFullReadEvery;
         dirty = [_dirtyDirs copy];
         [_dirtyDirs removeAllObjects];
@@ -889,7 +909,6 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     NSMutableDictionary<NSString *, MMSession *> *byID = [NSMutableDictionary new];
     NSMutableDictionary<NSNumber *, MMSession *> *byPid = [NSMutableDictionary new];
     NSMutableSet<NSString *> *live = [NSMutableSet new];
-    NSMutableDictionary<NSString *, NSString *> *claudeFiles = [NSMutableDictionary new];   // session id: transcript
 
     // P19. Claude Code transcripts: <config>/projects/<folder>/<session>.jsonl.
     NSString *claude = ClaudeDir();
@@ -899,18 +918,18 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     for (NSString *f in listed) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return ClaudeTranscriptFacts(p); } mtime:&m];
-        if (!facts[@"id"]) continue;
+        NSString *sid = Str(facts[@"id"]);
+        if (!sid) continue;
         [live addObject:f];
         MMSession *s = [MMSession new];
-        s.agent = @"claude-code"; s.sessionID = facts[@"id"]; s.cwd = facts[@"cwd"]; s.branch = facts[@"branch"];
-        s.title = facts[@"title"]; s.transcript = f; s.lastActive = m;
-        s.started = facts[@"started"] ? [NSDate dateWithTimeIntervalSince1970:[facts[@"started"] doubleValue]] : m;
+        s.agent = @"claude-code"; s.sessionID = sid; s.cwd = Str(facts[@"cwd"]); s.branch = Str(facts[@"branch"]);
+        s.title = Str(facts[@"title"]); s.transcript = f; s.lastActive = m;
+        s.started = Number(facts[@"started"]) ? [NSDate dateWithTimeIntervalSince1970:[facts[@"started"] doubleValue]] : m;
         s.toolUseTimes = [facts[@"toolTimes"] isKindOfClass:NSArray.class] ? facts[@"toolTimes"] : nil;
         s.edits = [facts[@"edits"] isKindOfClass:NSDictionary.class] ? facts[@"edits"] : nil;
-        s.activityFrom = [facts[@"tailFrom"] isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[facts[@"tailFrom"] doubleValue]] : nil;
+        s.activityFrom = Number(facts[@"tailFrom"]) ? [NSDate dateWithTimeIntervalSince1970:[facts[@"tailFrom"] doubleValue]] : nil;
         MMSession *old = byID[s.sessionID];
         if (!old || [s.lastActive compare:old.lastActive] == NSOrderedDescending) byID[s.sessionID] = s;
-        claudeFiles[s.sessionID] = f;
     }
 
     // P20. Live status files: <config>/sessions/<pid>.json. A file counts for its pid only while that pid runs
@@ -923,10 +942,12 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     NSMutableDictionary<NSString *, NSArray *> *statusRead = [NSMutableDictionary new];
     for (NSString *name in _statusNames) {
         if (![name.pathExtension isEqualToString:@"json"]) continue;
+        pid_t pid = FilePid(name.stringByDeletingPathExtension);
+        if (!pid) continue;
         NSString *path = [sdir stringByAppendingPathComponent:name];
         // The JSON of the file's last read while it is the same file with the same size and change time: one stat.
         struct stat st;
-        if (stat(path.fileSystemRepresentation, &st) != 0) continue;
+        if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         uint64_t ctime = (uint64_t)st.st_ctimespec.tv_sec * NSEC_PER_SEC + (uint64_t)st.st_ctimespec.tv_nsec;
         NSArray *was = everything ? nil : _statusRead[path];
         NSDictionary *j = nil;
@@ -940,13 +961,13 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
         }
         if (!j) continue;
         statusRead[path] = @[@((uint64_t)st.st_ino), @((long long)st.st_size), @(ctime), j];
-        pid_t pid = [j[@"pid"] isKindOfClass:NSNumber.class] ? [j[@"pid"] intValue] : name.stringByDeletingPathExtension.intValue;
+        if (j[@"pid"] && JSONPid(j[@"pid"]) != pid) continue;
         NSString *sid = Str(j[@"sessionId"]);
         if (!sid) continue;
         uint64_t running = StartSec(pid);
-        BOOL alive = SameStart(running, Str(j[@"procStart"]));
-        if (alive) liveStarts[@(pid)] = @(running);
+        BOOL alive = SameStart(running, j[@"procStart"]);
         MMSession *s = byID[sid] ?: [MMSession new];
+        if (s.pid && (!alive || running <= s.pidStart)) continue;
         s.agent = @"claude-code"; s.sessionID = sid;
         s.cwd = Str(j[@"cwd"]) ?: s.cwd;
         s.title = s.title ?: Str(j[@"name"]);
@@ -954,9 +975,11 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
         NSDate *upd = Millis(j[@"statusUpdatedAt"]) ?: Millis(j[@"updatedAt"]);
         if (upd && (!s.lastActive || [upd compare:s.lastActive] == NSOrderedDescending)) s.lastActive = upd;
         s.lastActive = s.lastActive ?: s.started;
-        s.transcript = s.transcript ?: claudeFiles[sid];
         if (alive) {
+            if (s.pid) { [byPid removeObjectForKey:@(s.pid)]; [liveStarts removeObjectForKey:@(s.pid)]; }
             s.pid = pid;
+            s.pidStart = running;
+            liveStarts[@(pid)] = @(running);
             // TESTS.md question 9: busy, waiting, idle and shell. Any other word is kept and reads unknown.
             s.liveStatus = Str(j[@"status"]);
             byPid[@(pid)] = s;
@@ -974,11 +997,12 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     for (NSString *f in MMBackgroundReadWhyNot(pi) ? @[] : [self jsonlIn:pi since:since all:everything dirty:dirty]) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return PiFacts(p); } mtime:&m];
-        if (!facts[@"id"]) continue;
+        NSString *sid = Str(facts[@"id"]);
+        if (!sid) continue;
         [live addObject:f];
         MMSession *s = [MMSession new];
-        s.agent = @"pi"; s.sessionID = facts[@"id"]; s.cwd = facts[@"cwd"]; s.transcript = f; s.lastActive = m;
-        s.started = facts[@"started"] ? [NSDate dateWithTimeIntervalSince1970:[facts[@"started"] doubleValue]] : m;
+        s.agent = @"pi"; s.sessionID = sid; s.cwd = Str(facts[@"cwd"]); s.transcript = f; s.lastActive = m;
+        s.started = Number(facts[@"started"]) ? [NSDate dateWithTimeIntervalSince1970:[facts[@"started"] doubleValue]] : m;
         byID[s.sessionID] = s;
     }
 
@@ -1001,6 +1025,7 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
 static BOOL Inside(NSString *cwd, NSString *folder) {
     if (!cwd.length || !folder.length) return NO;
     NSString *f = [folder hasSuffix:@"/"] && folder.length > 1 ? [folder substringToIndex:folder.length - 1] : folder;
+    if ([f isEqualToString:@"/"]) return [cwd hasPrefix:f];
     return [cwd isEqualToString:f] || [cwd hasPrefix:[f stringByAppendingString:@"/"]];
 }
 
@@ -1067,6 +1092,7 @@ static BOOL CmuxModeOK(void) {
     NSMutableDictionary<NSUUID *, void (^)(MMAgentEvent *)> *_observers;
     NSTask *_task;
     NSMutableData *_buffer;
+    BOOL _discardFrame;
     BOOL _started;
     NSString *_why;
 }
@@ -1116,19 +1142,31 @@ static BOOL CmuxModeOK(void) {
 /// in the support folder resumes where the last launch stopped. When the child ends anyway, it starts again later.
 - (void)launch {
     @synchronized (self) { if (!_started || _task) return; }
+    NSString *cmux = CmuxPath();
+    if (!cmux) {
+        @synchronized (self) { _started = NO; _why = @"cmux is not installed"; }
+        return;
+    }
     NSString *cursor = [MMSupportDir() stringByAppendingPathComponent:@"cmux.cursor"];
     NSTask *t = [NSTask new];
-    t.executableURL = [NSURL fileURLWithPath:CmuxPath()];
+    t.executableURL = [NSURL fileURLWithPath:cmux];
     t.arguments = @[@"events", @"--category", @"agent", @"--cursor-file", cursor, @"--reconnect", @"--no-heartbeat", @"--no-ack"];
     NSPipe *out = [NSPipe pipe];
     t.standardOutput = out;
     t.standardError = [NSFileHandle fileHandleWithNullDevice];
     t.standardInput = [NSFileHandle fileHandleWithNullDevice];
     __weak MMAgentEvents *weak = self;
+    __weak NSTask *task = t;
     out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
         NSData *d = h.availableData;
         if (!d.length) { h.readabilityHandler = nil; return; }
-        dispatch_async(MMQueue(@"core", @"events", QOS_CLASS_UTILITY), ^{ [weak take:d]; });
+        dispatch_async(MMQueue(@"core", @"events", QOS_CLASS_UTILITY), ^{
+            MMAgentEvents *me = weak;
+            NSTask *source = task;
+            if (!me || !source) return;
+            @synchronized (me) { if (me->_task != source) return; }
+            [me take:d];
+        });
     };
     t.terminationHandler = ^(NSTask *ended) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), MMQueue(@"core", @"events", QOS_CLASS_UTILITY), ^{
@@ -1138,21 +1176,30 @@ static BOOL CmuxModeOK(void) {
             [me launch];
         });
     };
-    if (![t launchAndReturnError:nil]) { @synchronized (self) { _why = @"cmux events did not start"; } return; }
     @synchronized (self) {
-        if (!_started) { [t terminate]; return; }
+        if (!_started) return;
+        if (![t launchAndReturnError:nil]) {
+            out.fileHandleForReading.readabilityHandler = nil;
+            _started = NO;
+            _why = @"cmux events did not start";
+            return;
+        }
+        [_buffer setLength:0];
+        _discardFrame = NO;
         _task = t;
     }
 }
 
 /// Splits the stream into lines and keeps only the event name, session id, cwd, parent pid and time.
 - (void)take:(NSData *)d {
+    static const NSUInteger kMaxFrame = 1024 * 1024;
     [_buffer appendData:d];
     NSData *nl = [NSData dataWithBytes:"\n" length:1];
     for (;;) {
         NSRange r = [_buffer rangeOfData:nl options:0 range:NSMakeRange(0, _buffer.length)];
         if (r.location == NSNotFound) break;
-        NSData *line = [_buffer subdataWithRange:NSMakeRange(0, r.location)];
+        NSData *line = !_discardFrame && r.location <= kMaxFrame ? [_buffer subdataWithRange:NSMakeRange(0, r.location)] : nil;
+        _discardFrame = NO;
         [_buffer replaceBytesInRange:NSMakeRange(0, r.location + 1) withBytes:NULL length:0];
         MMAgentEvent *e = [MMAgentEvents eventFromFrame:line];
         if (!e) continue;
@@ -1160,14 +1207,17 @@ static BOOL CmuxModeOK(void) {
         @synchronized (_observers) { blocks = _observers.allValues; }
         for (void (^b)(MMAgentEvent *) in blocks) b(e);
     }
-    if (_buffer.length > 1024 * 1024) [_buffer setLength:0];   // a line this long is not an event frame
+    if (_buffer.length > kMaxFrame) {
+        [_buffer setLength:0];
+        _discardFrame = YES;   // discard this frame's remaining bytes through its newline
+    }
 }
 
 + (MMAgentEvent *)eventFromFrame:(NSData *)line {
     NSDictionary *j = line.length ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
     if (![j isKindOfClass:NSDictionary.class]) return nil;
     NSString *name = Str(j[@"name"]);
-    if (![name hasPrefix:@"agent.hook."]) return nil;
+    if (![name hasPrefix:@"agent.hook."] || name.length == @"agent.hook.".length) return nil;
     NSDictionary *p = [j[@"payload"] isKindOfClass:NSDictionary.class] ? j[@"payload"] : @{};
     MMAgentEvent *e = [MMAgentEvent new];
     e.event = [name substringFromIndex:@"agent.hook.".length];
@@ -1176,8 +1226,9 @@ static BOOL CmuxModeOK(void) {
     e.sessionID = Str(p[@"session_id"]);
     e.cwd = Str(p[@"cwd"]);
     id pp = p[@"_ppid"];
-    e.ppid = [pp respondsToSelector:@selector(intValue)] ? [pp intValue] : 0;
-    e.at = ISODate(Str(j[@"occurred_at"])) ?: NSDate.date;
+    e.ppid = [pp isKindOfClass:NSString.class] ? FilePid(pp) : JSONPid(pp);
+    e.at = j[@"occurred_at"] ? ISODate(Str(j[@"occurred_at"])) : NSDate.date;
+    if (!e.at) return nil;
     return e;
 }
 
