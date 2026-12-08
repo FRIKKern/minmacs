@@ -64,6 +64,21 @@ static MMWorktree *TreeAt(NSString *path) {
     return nil;
 }
 
+static int Worker(void) {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *entry = [env[@"MM_GIT_TEST_RETARGET_ENTRY"] stringByStandardizingPath], *root = env[@"MM_GIT_TEST_RETARGET_ROOT"];
+    NSString *target = env[@"MM_GIT_TEST_RETARGET_TO"];
+    if (entry.length && root.length && target.length) {
+        MMWorkerTestResolvedLinked = ^(NSString *path) {
+            if (![path isEqualToString:entry]) return;
+            NSString *pending = [root stringByAppendingString:@".pending"];
+            if (symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) != 0 ||
+                rename(pending.fileSystemRepresentation, root.fileSystemRepresentation) != 0) _exit(2);
+        };
+    }
+    return MMWorkerChildMain();
+}
+
 static NSDictionary *AllFacts(void) {
     NSMutableDictionary *out = [NSMutableDictionary new];
     for (MMWorktree *w in MMRepoIndex.shared.worktrees) {
@@ -257,6 +272,8 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     };
     Scan();    // the delayed reply publishes and its non-forced update pass runs
     MMRepoIndexTestStep = nil;
+    NSString *target = NSProcessInfo.processInfo.environment[@"MM_GIT_TEST_RETARGET_TO"];
+    BOOL retargeted = target.length && [target isEqualToString:[fm destinationOfSymbolicLinkAtPath:newRoot error:nil]];
     [ix saveCaches];
     MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
     NSMutableArray *lostIndexed = [NSMutableArray new], *mainIndexed = [NSMutableArray new];
@@ -288,7 +305,8 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
              @"updatedHeads": updatedHeads, @"lostSavedHeads": lostSavedHeads, @"mainSavedHeads": mainSavedHeads,
              @"keptResolved": @(keptResolved), @"newIndexed": @((BOOL)(TreeAt(newLost) != nil)),
              @"newSavedHead": newLost ? [saved peek:newLost][@"files"][@"head"] ?: NSNull.null : NSNull.null,
-             @"newRootScanned": @((BOOL)(TreeAt([newRoot stringByAppendingPathComponent:lost.repo.lastPathComponent]) != nil)) });
+             @"newRootScanned": @((BOOL)(TreeAt([newRoot stringByAppendingPathComponent:lost.repo.lastPathComponent]) != nil)),
+             @"retargeted": @(retargeted) });
     return 0;
 }
 
@@ -593,7 +611,7 @@ int main(int argc, const char **argv) {
         NSString *cmd = @(argv[1]);
         NSMutableArray<NSString *> *a = [NSMutableArray new];
         for (int i = 2; i < argc; i++) [a addObject:@(argv[i])];
-        if ([cmd isEqualToString:@"_walk"]) return MMWorkerChildMain();
+        if ([cmd isEqualToString:@"_walk"]) return Worker();
         if ([cmd isEqualToString:@"facts"] && a.count == 1) return Facts(a[0]);
         if ([cmd isEqualToString:@"fresh"] && a.count == 1) return Fresh(a[0]);
         if ([cmd isEqualToString:@"watch"] && a.count == 3) return Watch(a[0], a[1], a[2]);

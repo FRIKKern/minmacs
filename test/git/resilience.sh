@@ -58,13 +58,36 @@ gr_main_head=$(git -C "$gr_main" rev-parse HEAD)
 gr_alias="$G/resilience/root-link"; ln -s "$gr_root" "$gr_alias"
 gr_new_alias="$G/resilience/second-root-link"; ln -s "$gr_root" "$gr_new_alias"
 gr_walk() { printf '%s' "$GO" | json "$1"; }
-for gr_loss in gitfile folder; do
+gr_run_retarget() {
+  MM_GIT_TEST_RETARGET_ENTRY="$gr_retarget_entry" MM_GIT_TEST_RETARGET_ROOT="$gr_new_alias" \
+    MM_GIT_TEST_RETARGET_TO="$gr_retarget_to" "$@"
+}
+for gr_loss in gitfile folder retarget; do
   gr_lost="walk-lost-$gr_loss"; gr_replaced="walk-replaced-$gr_loss"
   gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_lost" main
   gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_replaced" main
-  gr_extra_root=""
-  if [ "$gr_loss" = folder ]; then gr_extra_root="$gr_new_alias"; fi
-  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/$gr_lost" "$gr_alias/$gr_replaced" "$gr_main/.git" "$gr_extra_root")
+  gr_extra_root=""; gr_retarget_entry=""; gr_retarget_to=""
+  if [ "$gr_loss" != gitfile ]; then gr_extra_root="$gr_new_alias"; fi
+  if [ "$gr_loss" = retarget ]; then
+    gr_retarget_entry="$gr_new_alias/$gr_lost"; gr_retarget_to="$G/resilience/new-target"
+    mkdir -p "$gr_retarget_to/$gr_lost"
+    gr_worker_gitdir=$("$GT" dirs "$gr_root/$gr_lost" | json "j['dirs']['gitDir']")
+    gr_worker_reply=$(printf '{"id":1,"method":"findWorktrees","args":{"roots":["%s"]}}\n' "$gr_new_alias" |
+      gr_run_retarget perl -e 'alarm shift; exec @ARGV' 15 "$GT" _walk)
+    check "git: the worker reads the resolved checkout after the new alias is retargeted" True \
+      "$(printf '%s' "$gr_worker_reply" | python3 -c '
+import json, os, sys
+alias, checkout, gitdir, target = sys.argv[1:]
+suffix = "/" + os.path.basename(os.path.dirname(alias)) + "/" + os.path.basename(alias)
+rows = json.load(sys.stdin)["result"]
+print(os.readlink(os.path.dirname(alias)) == target and
+      any(row["path"].endswith(suffix) and row["realPath"] == os.path.realpath(checkout)
+          and os.path.realpath(row["gitDir"]) == os.path.realpath(gitdir) for row in rows))
+' "$gr_retarget_entry" "$gr_root/$gr_lost" "$gr_worker_gitdir" "$gr_retarget_to")"
+    rm "$gr_new_alias"
+    ln -s "$gr_root" "$gr_new_alias"
+  fi
+  GO=$(gr_run_retarget perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/$gr_lost" "$gr_alias/$gr_replaced" "$gr_main/.git" "$gr_extra_root")
   check "git: lost $gr_loss: fresh reads reconcile both names before the delayed walk publishes" "True|$gr_main_head|True" \
     "$(gr_walk "'|'.join(map(str, [j['freshIndexed'] == [True] * 4, j['freshHead'], j['formerHeadsPresent']]))")"
   check "git: lost $gr_loss: the delayed walk preserves eviction and replacement type under both names" "True|True" \
@@ -72,10 +95,16 @@ for gr_loss in gitfile folder; do
   check "git: lost $gr_loss: the non-forced update only keeps the replacement HEAD under both names" \
     "['$gr_main_head', '$gr_main_head']|[None, None]|['$gr_main_head', '$gr_main_head']" \
     "$(gr_walk "'|'.join(str(j[k]) for k in ('updatedHeads', 'lostSavedHeads', 'mainSavedHeads'))")"
+  if [ "$gr_loss" = folder ]; then
+    check "git: lost folder: the delayed reply and update leave the new alias evicted" "True|False|None" \
+      "$(gr_walk "'|'.join(str(j[k]) for k in ('newRootScanned', 'newIndexed', 'newSavedHead'))")"
+  elif [ "$gr_loss" = retarget ]; then
+    check "git: the delayed reply and update do not index or cache the retargeted alias" "False|None" \
+      "$(gr_walk "'|'.join(str(j[k]) for k in ('newIndexed', 'newSavedHead'))")"
+  fi
 done
 check "git: losing a symlink root keeps the live checkout at its resolved name" True "$(gr_walk "j['keptResolved']")"
-check "git: the delayed reply and non-forced update leave the new alias evicted" "True|False|None" \
-  "$(gr_walk "'|'.join(str(j[k]) for k in ('newRootScanned', 'newIndexed', 'newSavedHead'))")"
+check "git: the worker retargeted the new alias before publishing the delayed reply" True "$(gr_walk "j['retargeted']")"
 
 GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" replace-gitfile "$gr_root" "$gr_wt" "$gr_other_wt/.git" "$gr_main/.git")
 check "git: a fresh read indexes the linked checkout under the replacement repo" "$gr_other" \

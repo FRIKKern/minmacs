@@ -248,23 +248,36 @@ static NSString *BranchIn(NSString *gitDir) {
     return [head hasPrefix:@"ref: refs/heads/"] ? [head substringFromIndex:16] : nil;
 }
 
-/// Send the resolved checkout path with its Git directories. An alias may stop resolving before the reply arrives.
-static NSDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSString *common, BOOL locked) {
+static NSString *ResolvedCheckout(NSString *path) {
     char real[PATH_MAX];
-    if (!realpath(path.fileSystemRepresentation, real)) return nil;
-    NSMutableDictionary *e = [@{@"path": path, @"realPath": @(real), @"repo": repo, @"locked": @(locked),
+    return realpath(path.fileSystemRepresentation, real) ? @(real) : nil;
+}
+
+/// Send the resolved checkout path with its Git directories. An alias may stop resolving before the reply arrives.
+static NSDictionary *Entry(NSString *path, NSString *realPath, NSString *repo, NSString *gitDir, NSString *common,
+                           NSString *branch, BOOL locked) {
+    NSMutableDictionary *e = [@{@"path": path, @"realPath": realPath, @"repo": repo, @"locked": @(locked),
                                 @"gitDir": gitDir, @"common": common} mutableCopy];
-    NSString *b = BranchIn(gitDir);
-    if (b) e[@"branch"] = b;
+    if (branch) e[@"branch"] = branch;
     return e;
 }
 
+#ifdef MM_TESTS
+void (^MMWorkerTestResolvedLinked)(NSString *path);
+#endif
+
 /// A linked worktree read from its .git file, with no git spawn: gitdir, then commondir.
 static NSDictionary *Linked(NSString *dir) {
-    NSString *line = ReadLine([dir stringByAppendingPathComponent:@".git"]);
+    NSString *realPath = ResolvedCheckout(dir);
+    if (!realPath) return nil;
+#ifdef MM_TESTS
+    if (MMWorkerTestResolvedLinked) MMWorkerTestResolvedLinked(dir);
+#endif
+    // A root link can be retargeted while this row is read. Keep its identity and Git files on the same path.
+    NSString *line = ReadLine([realPath stringByAppendingPathComponent:@".git"]);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.isAbsolutePath) gitDir = [dir stringByAppendingPathComponent:gitDir];
+    if (!gitDir.isAbsolutePath) gitDir = [realPath stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
     NSString *common = ReadLine([gitDir stringByAppendingPathComponent:@"commondir"]);
     if (!common.length) return nil;
@@ -274,7 +287,7 @@ static NSDictionary *Linked(NSString *dir) {
     if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     BOOL locked = stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
-    return Entry(dir, repo, gitDir, common, locked);
+    return Entry(dir, realPath, repo, gitDir, common, BranchIn(gitDir), locked);
 }
 
 static id FindWorktrees(NSDictionary *args, NSString **error) {
@@ -295,9 +308,11 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
     }
     NSMutableArray *out = [NSMutableArray new];
     for (NSString *repo in [mains.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *realPath = ResolvedCheckout(repo);
+        if (!realPath) continue;
         NSString *gitDir = [repo stringByAppendingPathComponent:@".git"];
-        NSDictionary *e = Entry(repo, repo, gitDir, gitDir, NO);
-        if (e) [out addObject:e];
+        NSString *branch = BranchIn([realPath stringByAppendingPathComponent:@".git"]);
+        [out addObject:Entry(repo, realPath, repo, gitDir, gitDir, branch, NO)];
     }
     for (NSString *dir in [linked.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
         NSDictionary *e = Linked(dir);
