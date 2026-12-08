@@ -292,6 +292,22 @@ fake fail on
 set manual off
 step
 expect problem yes the failed clear is reported
+mark
+fake lid-read-missing on
+step
+fake lid-read-missing off
+step
+expect writes-new 0 an unavailable read leaves the clear backoff in place
+
+mark
+fake lid-read-stale on
+fake lid 0
+step
+fake lid-read-stale off
+fake lid 1
+step
+expect writes-new 0 a read from before the failed clear leaves the backoff in place
+
 fake lid 0
 step
 expect problem none the next read sees that the override cleared
@@ -299,6 +315,15 @@ fake fail off
 fake lid 1
 step
 expect lid paused a new clear can run without waiting for the earlier backoff
+mark
+fake lid-read-missing on
+step
+fake lid-read-missing off
+fake lid 1
+step
+expect writes-new 0 an unavailable read does not retire a remembered clear
+fake lid 0
+step
 
 section the sudoers rule
 set lid off

@@ -80,6 +80,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
     NSMutableSet<NSString *> *_skipped;                  // keys the person let sleep, until each exits
     NSNumber *_written; NSDate *_writtenAt;              // the last lid value written
     NSNumber *_failed; NSDate *_failedAt; NSString *_failure;
+    NSDate *_lidAttemptFinishedAt;                       // compared with the Senses sample's time
     BOOL _ours, _darkened, _loaded;
     NSString *_label;
     MMSnapshot *_seen;                                   // the snapshot of the last pass
@@ -271,13 +272,16 @@ static MMPower *PowerFor(MMSnapshot *s) {
     st.asserted = MMAwake.held.count;
 
     // The lid override. IOKit says what is set; a value written in the last seconds counts until a sample shows it.
-    BOOL have = power.lidOverride;
+    BOOL readback = power.lidOverride;
+    BOOL confirmed = power.lidOverrideKnown && power.at && _lidAttemptFinishedAt &&
+                     [power.at compare:_lidAttemptFinishedAt] == NSOrderedDescending;
+    BOOL have = readback;
     if (_written) {
-        if ((power && have == _written.boolValue) || [now timeIntervalSinceDate:_writtenAt] >= kWriteMemory) _written = nil;
+        if ((confirmed && readback == _written.boolValue) || [now timeIntervalSinceDate:_writtenAt] >= kWriteMemory) _written = nil;
         else have = _written.boolValue;
     }
     BOOL wantLid = st.lidWanted;
-    if (power && have == wantLid) { _failed = nil; _failure = nil; }
+    if (confirmed && readback == wantLid) { _failed = nil; _failure = nil; }
     // Clear only an override this expert set or one its lid mode owns, never one another tool set.
     BOOL mayWrite = !input.otherApp && (wantLid || _ours || prefs.lid);
     BOOL retry = !_failed || _failed.boolValue != wantLid || [now timeIntervalSinceDate:_failedAt] >= kRetryAfter;
@@ -287,6 +291,7 @@ static MMPower *PowerFor(MMSnapshot *s) {
         MMINLidAction *a = [MMINLidAction new];
         a.finding = f; a.want = wantLid;
         MMUndoRecord *r = MMRunAction(a, _policy, nil, @"guard", st.pauseReason ?: (wantLid ? @"something keeps the Mac awake" : @"nothing keeps the Mac awake"), &err);
+        _lidAttemptFinishedAt = NSDate.date;
         if ((r && r.state == MMUndoDone) || [err hasSuffix:@"it is already on"]) {
             have = wantLid; _written = @(wantLid); _writtenAt = now; _failed = nil; _failure = nil;
             if (_ours != wantLid) { _ours = wantLid; MMSetPref(@"insomnia.lid.ours", wantLid ? @YES : nil); }

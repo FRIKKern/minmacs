@@ -37,6 +37,8 @@ with IPv6HTTPServer(("::1", 0), Handler) as server, socket.socket() as blocked_i
     thread.start()
     try:
         ipv6 = ready(port, "--http", "--timeout", "2")
+        blocked_ipv4.listen()
+        dual = ready(port, "--http", "--timeout", "2")
     finally:
         server.shutdown()
         thread.join()
@@ -50,8 +52,10 @@ with socket.socket() as silent, socket.socket(socket.AF_INET6) as blocked_ipv6:
     stalled = ready(port, "--http", "--timeout", "0.2")
 
 reply = json.loads(ipv6.stdout)
+dual_reply = json.loads(dual.stdout)
 timed = json.loads(stalled.stdout)
 print(json.dumps({
     "ipv6": ipv6.returncode == 0 and reply["ready"] and reply["http"] == 204,
+    "dual": dual.returncode == 0 and dual_reply["ready"] and dual_reply["http"] == 204,
     "timeout": stalled.returncode == 1 and not timed["ready"] and timed["seconds"] < 1.5,
 }))

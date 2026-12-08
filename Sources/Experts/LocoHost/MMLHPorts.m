@@ -63,19 +63,34 @@ NSInteger MMLHFreePort(NSInteger start, NSDictionary<NSNumber *, id> *holds, NSA
     return found;
 }
 
-static NSInteger HTTPStatus(NSString *host, NSInteger port, double timeout) {
+static NSInteger HTTPStatus(NSInteger port, double deadline) {
+    double until = MIN(Uptime() + 2, deadline);
+    double timeout = until - Uptime();
     if (timeout <= 0) return 0;
     __block NSInteger status = 0;
+    NSArray<NSString *> *hosts = @[@"127.0.0.1", @"[::1]"];
+    __block NSUInteger pending = hosts.count;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     cfg.timeoutIntervalForRequest = timeout;
     NSURLSession *s = [NSURLSession sessionWithConfiguration:cfg];
-    [[s dataTaskWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"http://%@:%ld/", host, (long)port]]
-      completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
-        if ([resp isKindOfClass:NSHTTPURLResponse.class]) status = ((NSHTTPURLResponse *)resp).statusCode;
-        dispatch_semaphore_signal(sem);
-    }] resume];
-    BOOL answered = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) == 0;
+    // The session calls completions on a serial queue. The first usable reply wins.
+    for (NSString *host in hosts) {
+        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://%@:%ld/", host, (long)port]];
+        [[s dataTaskWithURL:url completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+            if (status) return;
+            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            if (code > 0 && code < 500) {
+                status = code;
+                dispatch_semaphore_signal(sem);
+            } else if (--pending == 0) {
+                dispatch_semaphore_signal(sem);
+            }
+        }] resume];
+    }
+    double remaining = until - Uptime();
+    BOOL answered = remaining > 0 &&
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC))) == 0;
     [s invalidateAndCancel];
     return answered ? status : 0;
 }
@@ -85,12 +100,12 @@ BOOL MMLHWaitReady(NSInteger port, BOOL http, double timeout, NSInteger *status,
     BOOL ready = NO;
     NSInteger st = 0;
     while (!ready && Uptime() < deadline) {
-        for (int i = 0; i < 2 && !ready; i++) {
-            BOOL ipv6 = i == 1;
-            if (!Connects(ipv6 ? "::1" : "127.0.0.1", ipv6 ? AF_INET6 : AF_INET, port, MIN(kProbeInterval, deadline - Uptime())))
-                continue;
-            st = http ? HTTPStatus(ipv6 ? @"[::1]" : @"127.0.0.1", port, MIN(2, deadline - Uptime())) : 0;
-            ready = !http || (st > 0 && st < 500);
+        if (http) {
+            st = HTTPStatus(port, deadline);
+            ready = st > 0;
+        } else {
+            ready = Connects("127.0.0.1", AF_INET, port, MIN(kProbeInterval, deadline - Uptime())) ||
+                    Connects("::1", AF_INET6, port, MIN(kProbeInterval, deadline - Uptime()));
         }
         double remaining = deadline - Uptime();
         if (!ready && remaining > 0) {
