@@ -143,6 +143,8 @@ In a replay of one simulated day for all five experts, the broker sent an estima
 
 ## License
 
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/park-dark.svg"><img alt="MinMacs Cultural World Park in Jaipur, India, with a Mughal garden and Jali lotus arch." src="docs/brand/park-light.svg"></picture></p>
+
 Made by Frikk Jarl and released under the [MIT license](LICENSE). The knitted lettering and rose stitch are from the Barkpark brand kit.
 
 ### Barkpark ecosystem
