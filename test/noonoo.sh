@@ -266,23 +266,7 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   (nn_disk=-1; nnt scan >/dev/null 2>&1)
   check "noonoo: losing verified Full Disk Access removes the old measurement" absent "$(nn_item "$nnh/.Trash" section)"
   nnt scan >/dev/null 2>&1
-  # Seed the scan's measured allocation so the fixture needs no multi-GB write.
-  nn_large="$nn/large-trash"
-  mkdir -p "$nn_large/core" "$nn_large/root/home/.Trash"
-  MINMACS_HOME="$nn_large" MINMACS_CLUTTER_ROOT="$nn_large/root" "$nn/tool" opt-in trash on
-  python3 - "$nn_large" <<'PY'
-import json, sys
-home = sys.argv[1]
-root = home + "/root"
-path = root + "/home/.Trash"
-with open(home + "/core/clutter.json", "w") as f:
-    json.dump({"root": root, "items": [{"kind": "trash", "path": path, "state": "kept",
-                                      "allocated": 6 * 1024**3, "freed": 0, "files": 1}]}, f)
-PY
-  nn_large_list=$(MINMACS_HOME="$nn_large" MINMACS_CLUTTER_ROOT="$nn_large/root" MINMACS_ROOTS="$nn_large/root" \
-    MINMACS_COLD=1 "$BIN" clutter 2>/dev/null)
-  check "noonoo: clutter lists a Trash holding more than 5 GB" 1 \
-    "$(printf '%s\n' "$nn_large_list" | grep -Ec '^ +Trash +6[.]0 GB on disk$')"
+  . ./test/noonoo/elevated.sh
   check "noonoo: status warns below 10 GB, including a full data volume" "1 1 0" \
     "$(NN_DATA_VOLUME_FREE=0 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=9999999999 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=10000000000 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume')"
   check "noonoo: status JSON exposes the disk space warning" 1 \

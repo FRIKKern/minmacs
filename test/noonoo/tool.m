@@ -31,6 +31,10 @@
 + (instancetype)fromJSON:(NSDictionary *)j kind:(MMClutterKind *)k;
 @end
 
+@interface MMClutterCatalog (NNTest)
+- (BOOL)verifyTrashMeasurement;
+@end
+
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
 
 @interface NNPermProbe : NSObject <MMPermProbe>
@@ -97,6 +101,11 @@ static NSArray<NSString *> *Projects(void) {
 static void PrintJSON(id j) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
+}
+
+static uint64_t TrashBytes(MMClutterCatalog *catalog) {
+    for (MMClutterItem *item in catalog.items) if ([item.kind.kindID isEqualToString:@"trash"]) return item.size.allocated;
+    return 0;
 }
 
 #pragma mark Render
@@ -180,6 +189,13 @@ int main(int argc, const char *argv[]) {
             MMClutterUseRunningApps(^NSArray<NSString *> *{ return apps; });
         }
 
+        if ([cmd isEqualToString:@"trash-cache"]) {
+            uint64_t before = TrashBytes(c);
+            [c scanDue];
+            printf("%llu %llu\n", (unsigned long long)before, (unsigned long long)TrashBytes(c));
+            return 0;
+        }
+        if ([cmd isEqualToString:@"render"] || [cmd isEqualToString:@"verb"]) [c verifyTrashMeasurement];
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"verb"] && args.count > 1) {
             NSArray *verbs = [args[1] isEqualToString:@"status"] ? MMCoreVerbs() : e.verbs;

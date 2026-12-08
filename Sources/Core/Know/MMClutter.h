@@ -19,6 +19,12 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
 BOOL MMClutterElevatedTemp(NSString *kindID);
 
+/// The directory and contents accepted by an elevated temp scope check, held through the Trash move.
+@interface MMClutterTrashCheck : NSObject
+@property (readonly) NSDictionary *identity;
+- (BOOL)matchesPath:(NSString *)path;
+@end
+
 /// P28. One row of registry/clutter/*.json.
 /// Starts from NN's knowledge, seeded from the 52 rows of research track D, plus three leak rows of NN's signatures.
 @interface MMClutterKind : NSObject
@@ -138,9 +144,13 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 /// support folder, a symlink, a path of another user and anything a row's "never" protects are always refused.
 /// kind nil looks the row up with kindFor:.
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind;
+/// Also captures the checked identity of an allowed elevated temp item.
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind trashCheck:(MMClutterTrashCheck **)check;
 /// whyNot:kind: of each path, read now in one pass, so a family's thousands of members resolve the walls' folders
 /// and the checkouts once. Only the refused paths are keys, each with why.
 - (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind;
+- (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind
+                                        trashChecks:(NSMutableDictionary<NSString *, MMClutterTrashCheck *> *)checks;
 /// Starts the scan timer on MMQueue(@"core", @"clutter"): due rows a few minutes after launch, then every 5 minutes.
 - (void)start;
 - (void)stop;

@@ -119,11 +119,14 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalAsk(record, i.members);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
+    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
     for (NSString *m in i.members) {
-        NSString *w = [self.catalog whyNot:m kind:i.kind];
+        MMClutterTrashCheck *check = nil;
+        NSString *w = [self.catalog whyNot:m kind:i.kind trashCheck:scoped ? &check : NULL];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }
         NSError *e = nil;
-        if (MMRemovalApply(m, d, record, &e)) moved++;
+        BOOL ok = scoped ? MMRemovalApplyCheckedTrash(m, check, d, record, &e) : MMRemovalApply(m, d, record, &e);
+        if (ok) moved++;
         else [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, e.localizedDescription ?: @"it could not go to the Trash"]];
     }
     if (refused.count) [MMUndo.shared note:record payload:@{@"refused": refused}];
@@ -162,7 +165,9 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
     MMRemovalDecision *d = MMRemovalDecide(MMRemovalClutter, [MMRemovalFacts clutter:i], record.by);
     MMRemovalNote(record, d, nil);
     NSMutableArray<NSString *> *refused = [NSMutableArray new], *go = [NSMutableArray arrayWithCapacity:left.count];
-    NSDictionary *walls = [self.catalog whyNotEach:left kind:i.kind];
+    NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks =
+        MMClutterElevatedTemp(i.kind.kindID) ? [NSMutableDictionary new] : nil;
+    NSDictionary *walls = [self.catalog whyNotEach:left kind:i.kind trashChecks:checks];
     for (NSString *m in left) {
         if (walls[m]) [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, walls[m]]];
         else [go addObject:m];
@@ -171,7 +176,7 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
     // The folder the members go into is what this finding asks to remove, by its path beside them.
     MMRemovalAsk(record, @[[i.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name]]);
     NSError *e = nil;
-    NSInteger moved = go.count ? MMRemovalApplyHeld(go, name, d, record, refused, &e) : 0;
+    NSInteger moved = go.count ? MMRemovalApplyHeld(go, checks, name, d, record, refused, &e) : 0;
     NSInteger stillThere = 0;
     for (NSString *m in left) { struct stat st; if (lstat(m.fileSystemRepresentation, &st) == 0) stillThere++; }
     NSMutableDictionary *payload = [@{@"audit": @{@"before": before, @"after": @{@"moved": @(moved), @"leftoversStillThere": @(stillThere)}}} mutableCopy];
