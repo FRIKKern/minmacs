@@ -31,8 +31,6 @@ All five experts read the same snapshot of the Mac. Core samples every five seco
 
 Core checks each action again and writes an undo record before acting. Git can restore removed worktrees, and MinMacs saves ignored files such as local configuration before removal. Clutter goes to the Trash. A tool's own cleanup runs after a recovery copy. [How MinMacs works](docs/HOW-IT-WORKS.md)
 
-The exception is a worktree that is merged anyway. When you choose Delete for Good in the menu's confirm, which names it, and its commit is proven, right before it goes, to be on main on its remote, with nothing in it but node_modules or Python caches, it is deleted for good and its disk comes back at once. The CLI, agents, modes and an unattended Mac only ever remove with a way back. Its record says the commit, and Undo makes it again from there. `minmacs trees delete-merged off` turns that off.
-
 ## Install
 
 MinMacs needs macOS 14 or newer and Apple's Command Line Tools. This command installs MinMacs 1.2, the current release.

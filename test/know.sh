@@ -244,8 +244,11 @@ echo "-- a file Know reads that is a named pipe, a socket or a device, issue #96
 
 echo "-- Codex turns, TESTS.md question 10"
 stop "$FA"
+# Use the shipped Codex row without the host rows, which can fold the fixture into the coding agent running this test.
+mkdir -p "$K/codex-row"
+cp "$bundled/codex.json" "$K/codex-row/"
 ( cd "$K/proj" && exec "$K/bin/codex" ) & CX=$!; procs="$procs $CX"; sleep 1
-codexstate() { "$KT" agents --rows "$bundled" | of "$CX" "$1"; }
+codexstate() { "$KT" agents --rows "$K/codex-row" | of "$CX" "$1"; }
 check "a fake codex process matches the codex row" codex "$(codexstate id)"
 check "  newest turn completed: the row signals decide, and it is idle" idle "$(codexstate state)"
 python3 test/know/codexdb.py "$CODEX_HOME" "$K/proj" inProgress
@@ -353,6 +356,9 @@ check "MMRun runs in cwd" /usr "$(rv cwd)"
 check "MMRun stops a child past its time limit" "1:-1:1" "$(rv timed_out):$(rv timed_out_status):$(rv stopped_within_2s)"
 check "MMRun kills a child that ignores SIGTERM" 1 "$(rv term_ignored_killed_within_3s)"
 check "MMRun survives a child that never reads its input" 0 "$(rv unread_input_status)"
+check "MMRun reports input the child did not read" 1 "$(rv unread_input_incomplete)"
+check "MMRun discards partial output on a pipe read error" 1 "$(rv read_capture_failed)"
+check "MMRun discards partial output on a poll error" 1 "$(rv poll_capture_failed)"
 check "MMRun returns when a grandchild holds the pipes past the limit" 1 "$(rv held_pipes_return_within_3s)"
 check "MMRun reports a tool that did not run" "0:-1" "$(rv missing_didRun):$(rv missing_status)"
 echo "-- MMSizer, TESTS.md question 11"

@@ -25,19 +25,20 @@
 #   race      merged, and a commit lands between the proof and the delete: a way back, with a bundle of that commit
 #   off       merged and clean, with the setting off: a way back
 #   ks        merged, with an ignored keystore alone in a tracked build folder: no cache, so a way back that saves it
-#   amend     merged, with a commit amended away that only the reflog remembers: a way back
+#   amend     merged, with a commit amended away that only the reflog remembers: kept with both reflogs
 #   kb, nk    merged, with a keystore in an ignored build folder, or in node_modules: a way back that saves the keystore
 #   st, gm, op, rw  merged, with a stash, a .gitmodules, a bisect in progress, or a ref of its own: a way back
 #   dt, dy, au, sw  a detached commit, a changed tracked file, a change hidden by assume-unchanged or skip-worktree: kept
 #   no        merged, and its remote out of reach: a way back
 #   mv        merged, and a file lands in it once it is set aside: put back where it was, and the record says failed
-#   mi, mg    a late ignored write is kept, and the final Git command cannot accept new entries
+#   mi, mg    late ignored files and late detached commits at the final Git command
+#   crash     an interruption with both write guards installed, followed by startup recovery
 #   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
 #   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
 #   nw, cw    a part of node_modules that cannot be read, and a process working inside: kept whole
 #   cx        a process that starts working inside only once it is set aside: put back, kept whole
 #   nr, br    repos of their own, a checkout in a tracked folder and a bare repo in a cache: kept
-#   fl        a file under a clean filter: a way back
+#   fl        a clean filter hides tracked bytes, so the checkout is kept
 #   trunk2    on the remote's default branch, which no protect rule names: the proof refuses it, a way back
 #   dh        a clean detached HEAD on main's tip: deleted for good, as it holds nothing of its own
 # The one process this file starts is a perl that sleeps and names the slot worktree, and only that pid is stopped.
@@ -79,7 +80,10 @@ fg_wt off; fg_commit off 1; fg_push off; fg_merge off
 printf '*.keystore\n' >>"$FB/.git/info/exclude"
 fg_wt ks; ( cd "$FW/ks" && mkdir -p build && echo keep >build/keep.txt && G add -A && G commit -qm "ks build" ); fg_push ks; fg_merge ks
 echo secret >"$FW/ks/build/release.keystore"
-fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
+fg_wt amend; fg_commit amend 1
+fg_amended=$(G -C "$FW/amend" rev-parse HEAD)
+( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" )
+fg_push amend; fg_merge amend
 # One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
 printf 'build/\n' >>"$FB/.git/info/exclude"
 for n in who kb nk st op rw no mv mi mg ft dy au sw nw cw cx br big; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
@@ -97,7 +101,7 @@ mkdir -p "$FW/br/node_modules/pkg"
 G clone -q --bare "$fg_o" "$FW/br/node_modules/pkg/repo.git"
 fg_br=$(G --git-dir="$FW/br/node_modules/pkg/repo.git" commit-tree "$FG_CLEAN^{tree}" -p "$FG_CLEAN" -m "bare repo only")
 G --git-dir="$FW/br/node_modules/pkg/repo.git" update-ref refs/heads/only-here "$fg_br"
-fg_wt fl; ( cd "$FW/fl" && echo '{"cells": []}' >nb.ipynb && G add -A && G commit -qm "fl notebook" ); fg_push fl; fg_merge fl
+fg_wt fl; ( cd "$FW/fl" && printf '{"cells": [], "outputs": "EMPTY OUTPUT"}\n' >nb.ipynb && G add -A && G commit -qm "fl notebook" ); fg_push fl; fg_merge fl
 mkdir -p "$FW/kb/build/outputs"; echo secret >"$FW/kb/build/outputs/release.keystore"; echo x >"$FW/kb/build/app.bin"
 mkdir -p "$FW/nk/node_modules/pkg"; echo secret >"$FW/nk/node_modules/pkg/release.keystore"
 ( cd "$FW/st" && echo stashed >>st-1.txt && G stash -q )
@@ -128,7 +132,11 @@ check "deleted for good: it names the remote's tip and how to make it again" "Tr
 check "deleted for good: no bundle and no recovery copy was taken" "False []" "$(fg_removed clean "'%s %s' % (r['bundle'], r['saved'])")"
 check "deleted for good: the removed list says for good" True "$(fg_removed clean "r['forGood']")"
 G -C "$FB" rev-parse --verify -q clean >/dev/null;                          check "deleted for good: its merged branch is deleted with -d" 1 "$?"
+fg_recreated=$(G -C "$FB" rev-parse main)
+G -C "$FB" branch clean "$fg_recreated"
 "$WF" restore "$FW/clean" >/dev/null 2>&1;                                  check "deleted for good: Undo makes it again at its commit, from main" "0 $FG_CLEAN" "$? $(G -C "$FW/clean" rev-parse HEAD 2>/dev/null)"
+check "Undo leaves the recreated branch at its new commit and restores detached" "$fg_recreated 1" \
+  "$(G -C "$FB" rev-parse refs/heads/clean) $(G -C "$FW/clean" symbolic-ref --quiet HEAD >/dev/null; echo $?)"
 check "deleted for good: and node_modules, a cache, does not come back" no "$(wf_has "$FW/clean/node_modules")"
 
 echo "-- who may: only the menu's press, confirmed, with a person at the Mac"
@@ -162,8 +170,9 @@ fg_forgood "$FW/ks";                                                        chec
   "$? $(wf_has "$FW/ks") $(fg_last "r['removal']['choice']")"
 check "and that file was saved first, and restore puts it back" "True 0 secret" \
   "$(fg_removed ks "'build/release.keystore' in r['saved']") $("$WF" restore "$FW/ks" >/dev/null 2>&1; echo $?) $(cat "$FW/ks/build/release.keystore" 2>/dev/null)"
-fg_forgood "$FW/amend";                                                     check "a commit only the reflog remembers: a way back" "0 trash yes" \
-  "$? $(fg_last "r['removal']['choice']") $(fg_last "'yes' if 'reflog remembers' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood')")"
+fg_forgood "$FW/amend";                                                     check "a commit only the reflog remembers keeps the checkout" "1 yes" "$? $(wf_has "$FW/amend")"
+check "the amended-away commit is recoverable from both reflogs with its original contents" "1 1 1" \
+  "$(G -C "$FW/amend" reflog show --format=%H HEAD | grep -Fxc "$fg_amended") $(G -C "$FB" reflog show --format=%H refs/heads/amend | grep -Fxc "$fg_amended") $(G -C "$FW/amend" show "$fg_amended:amend-1.txt")"
 "$WF" keep "$FW/kp" >/dev/null
 "$WF" _forgood "$FW/kp" manual confirmed >"$wf/fg-kp.txt" 2>&1;                          check "kept: a worktree you keep is not removed at all" "1 yes 1" "$? $(wf_has "$FW/kp") $(grep -c 'kept by you' "$wf/fg-kp.txt")"
 "$WF" keep "$FW/kp" --off >/dev/null
@@ -434,8 +443,18 @@ check "nr: a repo of its own inside a tracked folder: kept, with its commit" "1 
 check "br: a bare repo in an ignored cache is kept, with its refs" "1 1 $fg_br" \
   "$? $(grep -c 'a git repo lies inside it' "$wf/fg-br.txt") $(G --git-dir="$FW/br/node_modules/pkg/repo.git" rev-parse only-here)"
 printf '*.ipynb filter=strip\n' >"$FB/.git/info/attributes"
-check "fl: a file under a clean filter: a way back" "0 trash yes" "$(fg_refused fl 'filter, so git status does not see the file itself')"
+# Use equal-sized contents so Git's stat check also lets the clean filter decide.
+G -C "$FB" config filter.strip.clean "sed 's/LOCAL OUTPUT/EMPTY OUTPUT/'"
+printf '{"cells": [], "outputs": "LOCAL OUTPUT"}\n' >"$FW/fl/nb.ipynb"
+fg_age "$FW/fl"
+check "fl: the clean filter hides the local notebook bytes from git status" "" "$(G -C "$FW/fl" status --porcelain)"
+"$WF" _forgood "$FW/fl" manual confirmed >"$wf/fg-fl.txt" 2>&1; fg_x=$?
+check "fl: the permanent-delete fallback keeps the hidden notebook output" "1 1 LOCAL OUTPUT" \
+  "$fg_x $(grep -c 'the strip filter' "$wf/fg-fl.txt") $(grep -o 'LOCAL OUTPUT' "$FW/fl/nb.ipynb")"
+"$WF" remove "$FW/fl" --yes >/dev/null 2>&1
+check "fl: ordinary removal also keeps the hidden notebook output" "1 LOCAL OUTPUT" "$? $(grep -o 'LOCAL OUTPUT' "$FW/fl/nb.ipynb")"
 : >"$FB/.git/info/attributes"
+G -C "$FB" config --unset filter.strip.clean
 "$WF" _forgood "$FB" manual confirmed >/dev/null 2>&1;                     check "mc: the main checkout is never removed" "1 yes" "$? $(wf_has "$FB/.git")"
 # mv: a git in front of the real one writes a file into the worktree right after it is set aside.
 cat >"$wf/bin/movegit" <<MOVE
@@ -472,7 +491,10 @@ check "mi: ignored files written after the staged scan go back intact" "1|late r
   "$fg_x|$(cat "$FW/mi/.env" 2>/dev/null)|$(cat "$FW/mi/node_modules/pkg/.env" 2>/dev/null)"
 check "mi: both Git links work, the original ACL is restored, and the record says failed" "mi 1 yes failed False" \
   "$(G -C "$FW/mi" symbolic-ref --short HEAD 2>/dev/null) $(G -C "$FB" worktree list --porcelain | grep -Fxc "worktree $FW/mi") $([ "$(ls -lde "$FW/mi/node_modules/pkg" 2>/dev/null | tail -n +2)" = "$fg_acl" ] && echo yes || echo no) $(fg_last "'%s %s' % (r['state'], r['removal']['deleted'])")"
-# A writer at the actual Git boundary cannot move its file into the staged worktree, at its root or deep in a cache.
+# Writers at the actual Git boundary cannot move files into the checkout or advance its detached HEAD.
+G -C "$FW/mg" checkout -q --detach
+fg_mg_head=$(G -C "$FW/mg" rev-parse HEAD)
+fg_late=$(G -C "$FB" commit-tree "$fg_mg_head^{tree}" -p "$fg_mg_head" -m "late detached commit")
 printf 'late root secret\n' >"$wf/mg-root.env"
 printf 'late cache secret\n' >"$wf/mg-cache.env"
 cat >"$wf/bin/guardgit" <<GUARD
@@ -482,14 +504,126 @@ case " \$* " in
     for aside do :; done
     : >"$wf/mg-at-remove"
     mv "$wf/mg-root.env" "\$aside/.env" 2>/dev/null
-    mv "$wf/mg-cache.env" "\$aside/node_modules/pkg/.env" 2>/dev/null ;;
+    mv "$wf/mg-cache.env" "\$aside/node_modules/pkg/.env" 2>/dev/null
+    "$fg_git" -C "\$aside" -c user.name=fixture -c user.email=fixture@example.com commit --allow-empty -qm 'late detached commit' >"$wf/mg-commit" 2>&1
+    printf '%s\n' "\$?" >"$wf/mg-commit.status"
+    "$fg_git" -C "\$aside" update-ref --no-deref HEAD "$fg_late" >"$wf/mg-update-ref" 2>&1
+    printf '%s\n' "\$?" >"$wf/mg-update-ref.status"
+    "$fg_git" -C "\$aside" rev-parse HEAD >"$wf/mg-final-head" ;;
 esac
 exec "$fg_git" "\$@"
 GUARD
 chmod +x "$wf/bin/guardgit"
-MINMACS_GIT="$wf/bin/guardgit" "$WF" _forgood "$FW/mg" manual confirmed >/dev/null 2>&1; fg_x=$?
+# A process from another test can exit during the live cwd check. Retry only that refusal, with a fresh fixture
+# checkout if the recoverable removal already ran. The checks below still require reaching Git's remove command.
+for fg_try in 1 2 3; do
+  MINMACS_GIT="$wf/bin/guardgit" "$WF" _forgood "$FW/mg" manual confirmed >"$wf/mg.out" 2>&1; fg_x=$?
+  [ ! -f "$wf/mg-at-remove" ] && [ "$fg_try" -lt 3 ] || break
+  if [ "$fg_x" = 0 ]; then
+    [ "$(fg_last "'cannot verify: where' in r['removal'].get('notForGood', '')")" = True ] || break
+    "$WF" restore "$FW/mg" >/dev/null 2>&1 || break
+    mkdir -p "$FW/mg/node_modules/pkg"
+    printf 'x\n' >"$FW/mg/node_modules/pkg/index.js"
+  else
+    [ -d "$FW/mg" ] && grep -q 'cannot verify: where' "$wf/mg.out" || break
+  fi
+  fg_age "$FW/mg"
+done
 check "mg: Git removes the worktree and both files still hold their contents" "0 yes no|late root secret|late cache secret" \
   "$fg_x $([ -f "$wf/mg-at-remove" ] && echo yes || echo no) $(wf_has "$FW/mg")|$(cat "$wf/mg-root.env" 2>/dev/null)|$(cat "$wf/mg-cache.env" 2>/dev/null)"
+check "mg: a late detached commit and direct HEAD update both fail at the guarded Git directory" "128 128 1 $fg_mg_head" \
+  "$(cat "$wf/mg-commit.status") $(cat "$wf/mg-update-ref.status") $(grep -c 'HEAD.lock.*Permission denied' "$wf/mg-update-ref") $(cat "$wf/mg-final-head")"
+
+# Stop after Git's move and both guards are installed, before the removal command can delete anything.
+fg_interrupt() {
+  MINMACS_GIT="$wf/bin/$1" "$WF" _forgood "$2" manual confirmed >"$wf/$1.out" 2>&1 &
+  fg_pid=$!
+  procs="$procs $fg_pid"
+  printf '%s\n' "$fg_pid" >"$wf/$1.pid"
+  wait "$fg_pid" 2>/dev/null
+  fg_active=""
+  for p in $procs; do [ "$p" = "$fg_pid" ] || fg_active="$fg_active $p"; done
+  procs="$fg_active"
+}
+fg_wt crash
+mkdir -p "$FW/crash/node_modules/pkg"
+printf 'cache\n' >"$FW/crash/node_modules/pkg/index.js"
+fg_age "$FW/crash"
+fg_crash_dir=$(G -C "$FW/crash" rev-parse --absolute-git-dir)
+chmod +a 'everyone allow list,search' "$FW/crash/node_modules/pkg"
+chmod +a 'everyone allow list,search' "$fg_crash_dir"
+fg_cache_acl=$(ls -lde "$FW/crash/node_modules/pkg" | tail -n +2)
+fg_admin_acl=$(ls -lde "$fg_crash_dir" | tail -n +2)
+cat >"$wf/bin/crashgit" <<CRASH
+#!/bin/sh
+case " \$* " in
+  *" worktree remove $FW/".crash.minmacs-deleting-*)
+    for aside do :; done
+    printf '%s\n' "\$aside" >"$wf/crash-aside"
+    [ "\$PPID" -gt 1 ] && [ "\$PPID" = "\$(cat "$wf/crashgit.pid")" ] && kill -TERM "\$PPID"
+    exit 2 ;;
+esac
+exec "$fg_git" "\$@"
+CRASH
+chmod +x "$wf/bin/crashgit"
+fg_interrupt crashgit "$FW/crash"
+fg_crash_aside=$(cat "$wf/crash-aside" 2>/dev/null)
+check "crash: MinMacs stopped with both directory guards installed and its pending record intact" "no yes yes pending" \
+  "$(wf_has "$FW/crash") $([ -n "$fg_crash_aside" ] && ls -lde "$fg_crash_aside/node_modules/pkg" | grep -q 'deny add_file,add_subdirectory' && echo yes || echo no) $(ls -lde "$fg_crash_dir" | grep -q 'deny add_file,add_subdirectory' && echo yes || echo no) $(fg_last "r['state']")"
+check "crash: startup recovery settles the interrupted delete" "1 no yes failed False" \
+  "$("$WF" _recover-forgood) $(wf_has "$fg_crash_aside") $(wf_has "$FW/crash") $(fg_last "'%s %s' % (r['state'], r['removal']['deleted'])")"
+check "crash: the Git links, cache bytes and original ACLs are back and a second recovery leaves the record settled" "crash 1 cache yes yes 0" \
+  "$(G -C "$FW/crash" symbolic-ref --short HEAD) $(G -C "$FB" worktree list --porcelain | grep -Fxc "worktree $FW/crash") $(cat "$FW/crash/node_modules/pkg/index.js") $([ "$(ls -lde "$FW/crash/node_modules/pkg" | tail -n +2)" = "$fg_cache_acl" ] && echo yes || echo no) $([ "$(ls -lde "$fg_crash_dir" | tail -n +2)" = "$fg_admin_acl" ] && echo yes || echo no) $("$WF" _recover-forgood)"
+
+# The Git child may finish after MinMacs itself stops. Recovery waits for Git and records a completed removal.
+fg_after_repo="$wf/code/finished"
+fg_after="$FW/crash-after"
+G clone -q "$fg_o" "$fg_after_repo" 2>/dev/null
+G -C "$fg_after_repo" worktree add -q --detach "$fg_after" main
+fg_age "$fg_after"
+fg_after_head=$(G -C "$fg_after" rev-parse HEAD)
+cat >"$wf/bin/crashaftergit" <<CRASHAFTER
+#!/bin/sh
+case " \$* " in
+  *" worktree remove $FW/".crash-after.minmacs-deleting-*)
+    exec >"$wf/crash-after-git.log" 2>&1
+    [ "\$PPID" -gt 1 ] && [ "\$PPID" = "\$(cat "$wf/crashaftergit.pid")" ] && kill -TERM "\$PPID" || exit 2
+    /bin/sleep 1
+    "$fg_git" "\$@"
+    st=\$?
+    printf '%s\n' "\$st" >"$wf/crash-after-git.status"
+    exit "\$st" ;;
+esac
+exec "$fg_git" "\$@"
+CRASHAFTER
+chmod +x "$wf/bin/crashaftergit"
+fg_interrupt crashaftergit "$fg_after"
+check "crash-after: recovery waits for the Git child and records the finished removal" "1 0 no done True" \
+  "$("$WF" _recover-forgood) $(cat "$wf/crash-after-git.status" 2>/dev/null) $(wf_has "$fg_after") $(fg_last "'%s %s' % (r['state'], r['removal']['deleted'])")"
+"$WF" restore "$fg_after" >/dev/null 2>&1
+check "crash-after: Undo restores the recorded commit" "0 $fg_after_head" "$? $(G -C "$fg_after" rev-parse HEAD 2>/dev/null)"
+
+# Git exits successfully but delivers malformed proof output. Neither removal path may treat it as complete.
+for fg_bad in empty text partial ignored; do
+  fg_wt "bad-$fg_bad"
+  mkdir -p "$FW/bad-$fg_bad/node_modules/pkg"
+  printf 'cache\n' >"$FW/bad-$fg_bad/node_modules/pkg/index.js"
+  fg_age "$FW/bad-$fg_bad"
+  cat >"$wf/bin/incompletegit" <<INCOMPLETE
+#!/bin/sh
+case "$fg_bad | \$* " in
+  "empty | "*" rev-list --count --stdin "*) cat >/dev/null; exit 0 ;;
+  "text | "*" rev-list --count --stdin "*) cat >/dev/null; printf 'nothing\n'; exit 0 ;;
+  "partial | "*" rev-list --count --stdin "*) cat >/dev/null; printf '0'; exit 0 ;;
+  "ignored | "*" ls-files -z --others --ignored "*) printf 'node_modules/'; exit 0 ;;
+esac
+exec "$fg_git" "\$@"
+INCOMPLETE
+  chmod +x "$wf/bin/incompletegit"
+  MINMACS_GIT="$wf/bin/incompletegit" "$WF" _forgood "$FW/bad-$fg_bad" manual confirmed >"$wf/bad-$fg_bad.out" 2>&1
+  check "bad-$fg_bad: incomplete Git output keeps the checkout and its cache" "1 cache" \
+    "$? $(cat "$FW/bad-$fg_bad/node_modules/pkg/index.js" 2>/dev/null)"
+done
 # ft: main moves on the remote from another clone, so the repo lacks the tip until the proof fetches it.
 G clone -q "$fg_o" "$wf/fg-other" 2>/dev/null; ( cd "$wf/fg-other" && echo o >other.txt && G add -A && G commit -qm "elsewhere" && G push -q origin main 2>/dev/null )
 fg_forgood "$FW/ft";                                                        check "ft: the tip is fetched, then it is deleted for good" "0 no permanent True" \
@@ -512,7 +646,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale self rewind linkfail readonly unwritten ks amend who kb nk st op rw no mv mi mg ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale self rewind linkfail readonly unwritten ks amend who kb nk st op rw no mv mi mg crash bad-empty bad-text bad-partial bad-ignored ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

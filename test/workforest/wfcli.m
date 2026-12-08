@@ -6,6 +6,7 @@
 // The name it runs under picks the program, so a symlink named workforest gets WorkForest 0.1's syntax.
 #import <Foundation/Foundation.h>
 #import "Core/MMCore.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "CLI/MMCLI.h"
 #import "Experts/WorkForest/MMWorkForest.h"
 
@@ -18,6 +19,10 @@ int main(int argc, const char *argv[]) {
         if (argc > 1 && !strcmp(argv[1], "_freshkeep")) return WFFreshKeep(argc - 2, argv + 2);
         MMRegisterExpert(MMWorkForestExpert.shared);
         if (argc > 1 && !strcmp(argv[1], "_forgood")) return WFForGood(argc - 2, argv + 2);
+        if (argc == 2 && !strcmp(argv[1], "_recover-forgood")) {
+            printf("%ld\n", (long)MMWorktreeRecoverStagedDeletes());
+            return 0;
+        }
         if (argc > 1 && !strcmp(argv[1], "_verbs")) {
             for (MMVerbSpec *v in MMWorkForestExpert.shared.verbs) printf("%s\t%d\n", v.verb.UTF8String, v.mutates);
             printf("legacyName\t%s\n", MMWorkForestExpert.shared.legacyName.UTF8String);

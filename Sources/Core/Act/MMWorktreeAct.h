@@ -115,3 +115,6 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
 /// worktree back without replacing an entry at its old path. Returns NO with *diagnostic for internal logging.
 BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted,
                             NSString **diagnostic);
+/// Settles interrupted permanent deletes on startup. Restores the exact directories, ACLs and Git links from the
+/// pending record where possible. Runs off main, waits for any Git move/remove still holding the lock, and runs no Git.
+NSInteger MMWorktreeRecoverStagedDeletes(void);

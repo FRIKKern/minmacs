@@ -322,13 +322,15 @@ static int RunTool(NSString *path, NSArray<NSString *> *args, NSString *cwd, NSD
 
 /// git through MMGitPath and MMRun, with MMGit's environment, so $MINMACS_GIT and a test's git config apply here too.
 /// Returns git's status, or -1 when no git is installed, it would not start or it ran past two minutes.
-/// output holds stdout and then stderr, trimmed, for the error tails below.
+/// output holds stdout and then stderr, trimmed, for the error tails below. A count uses stdout as Git wrote it.
 static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
     NSString *git = MMGitPath();
     if (!git) { if (output) *output = @"no git is installed"; return -1; }
     NSData *o = nil, *x = nil;
     MMRunResult r = MMRun(git, [@[@"-C", dir ?: @"/"] arrayByAddingObjectsFromArray:args], nil, MMGitEnvironment(), nil, 120, &o, &x);
-    if (output) {
+    if (output && [args.firstObject isEqualToString:@"rev-list"] && [args containsObject:@"--count"]) {
+        *output = o ? [[NSString alloc] initWithData:o encoding:NSUTF8StringEncoding] : nil;
+    } else if (output) {
         NSMutableData *all = [o ?: NSData.data mutableCopy];
         [all appendData:x ?: NSData.data];
         NSString *out = !r.didRun ? @"git would not start" : r.timedOut ? @"git ran past two minutes"
@@ -660,11 +662,12 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     if (Git(worktree, @[@"symbolic-ref", @"--quiet", @"--short", @"HEAD"], &branch) != 0) branch = nil;
-    if (Git(worktree, @[@"rev-list", @"--count", @"HEAD", @"--not", @"--remotes"], &count) != 0) {
+    NSNumber *commits = Git(worktree, @[@"rev-list", @"--count", @"HEAD", @"--not", @"--remotes"], &count) == 0 ? MMGitParseCount(count) : nil;
+    if (!commits) {
         if (error) *error = @"its commits could not be counted";
         return nil;
     }
-    if (count.integerValue == 0) {
+    if (commits.unsignedLongLongValue == 0) {
         if (error) *error = @"every commit is on a remote, so no bundle is needed";
         return nil;
     }
@@ -680,7 +683,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     NSMutableDictionary *b = [@{@"path": path, @"repo": repo, @"worktree": worktree, @"head": head,
-                                @"commits": @(count.integerValue)} mutableCopy];
+                                @"commits": commits} mutableCopy];
     if (branch.length) b[@"branch"] = branch;
     [self note:record payload:@{@"bundle": b}];
     return path;
@@ -859,11 +862,13 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
         if (Git(repo, @[@"fetch", @"--no-tags", bundle, @"HEAD"], &out) != 0)
             return [@"the commits could not be read back from the bundle: " stringByAppendingString:Tail(out, 300)];
     }
-    NSArray *args;
+    NSArray *args = @[@"worktree", @"add", @"--detach", path, head];
     if (branch.length) {
-        BOOL exists = Git(repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:branch]], nil) == 0;
-        args = exists ? @[@"worktree", @"add", path, branch] : @[@"worktree", @"add", @"-b", branch, path, head];
-    } else args = @[@"worktree", @"add", @"--detach", path, head];
+        NSString *tip = nil;
+        int status = Git(repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:branch]], &tip);
+        if (status == 0 && [tip isEqualToString:head]) args = @[@"worktree", @"add", path, branch];
+        else if (status == 1) args = @[@"worktree", @"add", @"-b", branch, path, head];
+    }
     if (Git(repo, args, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
     return nil;
 }
