@@ -437,7 +437,10 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
         return NO;
     }
-    if (!bundle) [u note:record payload:@{@"worktree": where}];
+    if (!bundle && ![u note:record payload:@{@"worktree": where}]) {
+        if (error) *error = @"it did not run";
+        return NO;
+    }
     NSArray *files = MMWorktreeIgnoredFiles(t.path, MMTreeDisk.shared.cacheNames);
     if (!files) {
         if (error) *error = @"git could not list its ignored files, so it stays";

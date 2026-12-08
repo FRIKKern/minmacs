@@ -8,6 +8,7 @@ fixture=$(cd "$fixture" && pwd -P)
 export MINMACS_HOME="$fixture" MINMACS_PREFS_TRIPWIRE="${MINMACS_PREFS_TRIPWIRE:-$fixture/prefs-tripwire}"
 export HOME="$fixture" CLAUDE_CONFIG_DIR="$fixture/claude" CODEX_HOME="$fixture/codex"
 export GIT_CONFIG_GLOBAL="$fixture/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export WORKFOREST_HOME="$fixture/forest-legacy" MINMACS_ROOTS="$fixture"
 export MINMACS_INSOMNIA_CMD="$fixture/lid-fake"
 cat >"$MINMACS_INSOMNIA_CMD" <<'EOF'
 #!/bin/sh
@@ -30,8 +31,10 @@ esac
 EOF
 chmod 0700 "$MINMACS_INSOMNIA_CMD"
 
-find Sources/Core -name '*.m' -print | LC_ALL=C sort >"$fixture/sources"
+find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Shell/*' -print | LC_ALL=C sort >"$fixture/sources"
+version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 TMPDIR="$fixture" clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter \
-  -Wstrict-prototypes -Werror -DMM_TESTS "@$fixture/sources" test/headless/core-act.m \
-  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$fixture/core-act"
+  -Wstrict-prototypes -Werror -DMM_TESTS -DMM_VERSION="\"$version\"" "@$fixture/sources" test/headless/core-act.m \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore \
+  -lsqlite3 -o "$fixture/core-act"
 perl -e 'alarm shift; exec @ARGV' 90 "$fixture/core-act"

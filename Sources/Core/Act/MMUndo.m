@@ -967,31 +967,118 @@ static NSString *MoveBackWhyNot(NSDictionary *entry, NSString *place, BOOL *back
     return problems.count ? [problems componentsJoinedByString:@"; "] : nil;
 }
 
-static BOOL CheckoutParentMatches(int parent, NSString *parentPath) {
+static BOOL SameDirectory(int a, int b) {
     struct stat held, current;
-    if (fstat(parent, &held) != 0) return NO;
-    int named = OpenRecoveryRoot(parentPath, NO);
+    return fstat(a, &held) == 0 && fstat(b, &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+}
+
+static BOOL DirectoryMatchesPath(int dir, NSString *path) {
+    int named = OpenRecoveryRoot(path, NO);
     if (named < 0) return NO;
-    BOOL same = fstat(named, &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+    BOOL same = SameDirectory(dir, named);
     close(named);
     return same;
 }
 
-static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head, NSString *parentPath, NSString *name, int parent) {
-    if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
+static NSString *ReadWorktreeFile(int dir, const char *name) {
+    struct stat named, held;
+    if (fstatat(dir, name, &named, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(named.st_mode)) return nil;
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nil;
+    char buf[PATH_MAX + 16];
+    BOOL same = fstat(fd, &held) == 0 && named.st_dev == held.st_dev && named.st_ino == held.st_ino && S_ISREG(held.st_mode);
+    ssize_t n = same ? read(fd, buf, sizeof buf) : -1;
+    close(fd);
+    if (n <= 0 || n == (ssize_t)sizeof buf || memchr(buf, 0, (size_t)n)) return nil;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+    return [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+}
+
+/// Follow the held checkout's forward link only as far as a direct registration in this repository.
+static int WorktreeRegistration(int checkout, int common) {
+    NSString *file = ReadWorktreeFile(checkout, ".git"), *prefix = @"gitdir: ";
+    if (![file hasPrefix:prefix]) return -1;
+    NSString *path = [file substringFromIndex:prefix.length], *name = path.lastPathComponent;
+    if (!HasPathBytes(path) || !RelativePath(name)) return -1;
+    int worktrees = openat(common, "worktrees", kRecoveryDirFlags);
+    if (worktrees < 0) return -1;
+    int reg = openat(worktrees, name.fileSystemRepresentation, kRecoveryDirFlags);
+    close(worktrees);
+    if (reg < 0) return -1;
+    int pointed = openat(checkout, path.fileSystemRepresentation, kRecoveryDirFlags);
+    BOOL same = pointed >= 0 && SameDirectory(reg, pointed);
+    if (pointed >= 0) close(pointed);
+    if (same) return reg;
+    close(reg);
+    return -1;
+}
+
+static BOOL BacklinkMatches(int reg, int checkout, NSString *backlink) {
+    if (!HasPathBytes(backlink) || ![backlink.lastPathComponent isEqualToString:@".git"]) return NO;
+    NSString *path = backlink.stringByDeletingLastPathComponent;
+    if ([backlink hasPrefix:@"/"]) return DirectoryMatchesPath(checkout, path);
+    int named = openat(reg, path.fileSystemRepresentation, kRecoveryDirFlags);
+    if (named < 0) return NO;
+    BOOL same = SameDirectory(checkout, named);
+    close(named);
+    return same;
+}
+
+static BOOL ReplaceBacklink(int reg, int checkout, NSString *path) {
+    if (!DirectoryMatchesPath(checkout, path)) return NO;
+    NSString *backlink = [path stringByAppendingPathComponent:@".git"];
+    NSData *line = [[backlink stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *tempName = [@"gitdir.minmacs-write-" stringByAppendingString:NSUUID.UUID.UUIDString];
+    const char *tmp = tempName.fileSystemRepresentation;
+    int fd = openat(reg, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0) return NO;
+    BOOL wrote = write(fd, line.bytes, line.length) == (ssize_t)line.length;
+    BOOL closed = close(fd) == 0;
+    if (wrote && closed && DirectoryMatchesPath(checkout, path) && renameat(reg, tmp, reg, "gitdir") == 0) return YES;
+    (void)unlinkat(reg, tmp, 0);
+    return NO;
+}
+
+/// Git may write a cached absolute path after an ancestor moves. Change only the registration Git locked for this Undo.
+static BOOL ReconcileWorktree(int parent, int common, NSString *path, NSString *head, NSString *lock, BOOL added) {
+    int checkout = openat(parent, path.lastPathComponent.fileSystemRepresentation, kRecoveryDirFlags);
+    if (checkout < 0) return NO;
+    int reg = WorktreeRegistration(checkout, common);
+    BOOL ok = NO;
+    if (reg >= 0) {
+        BOOL ours = [ReadWorktreeFile(reg, "locked") isEqualToString:lock];
+        NSString *current = nil;
+        BOOL correctCommit = added || (RunGit(@[@"rev-parse", @"HEAD"], checkout, &current) == 0 && [current isEqualToString:head]);
+        BOOL atPath = DirectoryMatchesPath(checkout, path);
+        BOOL matches = BacklinkMatches(reg, checkout, ReadWorktreeFile(reg, "gitdir"));
+        if (!matches && ours) {
+            char actual[PATH_MAX];
+            BOOL repaired = fcntl(checkout, F_GETPATH, actual) == 0 && ReplaceBacklink(reg, checkout, @(actual));
+            atPath = repaired && DirectoryMatchesPath(checkout, path);
+            matches = repaired && BacklinkMatches(reg, checkout, ReadWorktreeFile(reg, "gitdir"));
+            // If the held checkout has no verifiable name, park the backlink so Git cannot act on its stale path.
+            // The registration remains locked against pruning and the forward link still identifies it on retry.
+            if (!matches) {
+                NSString *saved = [@"gitdir.minmacs-" stringByAppendingString:NSUUID.UUID.UUIDString];
+                (void)renameatx_np(reg, "gitdir", reg, saved.fileSystemRepresentation, RENAME_EXCL);
+            }
+        }
+        ok = matches && atPath && correctCommit && (!added || ours);
+        if (ok && ours) ok = unlinkat(reg, "locked", 0) == 0;
+        close(reg);
+    }
+    close(checkout);
+    return ok;
+}
+
+static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head, NSString *path, int parent, int common, NSString *lock) {
+    NSString *parentPath = path.stringByDeletingLastPathComponent, *name = path.lastPathComponent;
+    if (!DirectoryMatchesPath(parent, parentPath)) return @"it did not run";
     NSString *branch = MMRecordString(b, @"branch"), *bundle = MMRecordString(b, @"path");
     struct stat st;
     if (fstatat(parent, name.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         // A retry after the worktree was recreated can finish copying its saved files.
-        NSString *path = [parentPath stringByAppendingPathComponent:name];
-        NSString *top = nil, *current = nil, *actual = nil, *expected = nil;
-        NSArray *commonDir = @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"];
-        if (S_ISDIR(st.st_mode) && Git(path, @[@"rev-parse", @"--show-toplevel"], &top) == 0
-            && [MMRemovalRealPath(path) isEqualToString:MMRemovalRealPath(top)]
-            && Git(path, @[@"rev-parse", @"HEAD"], &current) == 0 && [current isEqualToString:head]
-            && Git(path, commonDir, &actual) == 0 && Git(repo, commonDir, &expected) == 0
-            && [MMRemovalRealPath(actual) isEqualToString:MMRemovalRealPath(expected)]
-            && CheckoutParentMatches(parent, parentPath)) return nil;
+        if (S_ISDIR(st.st_mode) && ReconcileWorktree(parent, common, path, head, lock, NO)) return nil;
         return @"something already exists at that path";
     }
     if (errno != ENOENT) return @"it did not run";
@@ -1000,7 +1087,7 @@ static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head
     if (Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0) {
         if (!bundle.length || ![NSFileManager.defaultManager fileExistsAtPath:bundle])
             return bundle.length ? @"the bundle is missing" : @"the commit is gone from the repo, and no bundle was taken";
-        if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
+        if (!DirectoryMatchesPath(parent, parentPath)) return @"it did not run";
         if (Git(repo, @[@"fetch", @"--no-tags", bundle, @"HEAD"], &out) != 0)
             return [@"the commits could not be read back from the bundle: " stringByAppendingString:Tail(out, 300)];
     }
@@ -1009,34 +1096,49 @@ static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head
         return @"not a git worktree";
     // An explicit Git directory keeps Git from discovering a repo through the checkout parent's ancestors.
     // The child starts in the held directory, so the checkout name never needs those ancestors.
+    // Absolute forward links keep locating the registration when the checkout parent moves across directories.
     NSString *leaf = [@"./" stringByAppendingString:name];
+    NSArray *add = @[[@"--git-dir=" stringByAppendingString:gitDir], @"--work-tree=.", @"-c", @"worktree.useRelativePaths=false",
+                     @"worktree", @"add", @"--lock", @"--reason", lock];
     NSArray *args;
     if (branch.length) {
         NSString *tip = nil;
         NSString *ref = [@"refs/heads/" stringByAppendingString:branch];
         if (Git(repo, @[@"rev-parse", @"--verify", @"--quiet", ref], &tip) != 0)
-            args = @[@"worktree", @"add", @"-b", branch, @"--", leaf, head];
-        else if ([tip isEqualToString:head]) args = @[@"worktree", @"add", @"--", leaf, branch];
+            args = @[@"-b", branch, @"--", leaf, head];
+        else if ([tip isEqualToString:head]) args = @[@"--", leaf, branch];
     }
-    if (!args) args = @[@"worktree", @"add", @"--detach", @"--", leaf, head];
-    args = [@[[@"--git-dir=" stringByAppendingString:gitDir], @"--work-tree=."] arrayByAddingObjectsFromArray:args];
-    if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
+    if (!args) args = @[@"--detach", @"--", leaf, head];
+    if (!DirectoryMatchesPath(parent, parentPath)) return @"it did not run";
     if (fstatat(parent, name.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0) return @"something already exists at that path";
     if (errno != ENOENT) return @"it did not run";
-    if (RunGit(args, parent, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
-    return CheckoutParentMatches(parent, parentPath) ? nil : @"it did not run";
+    int status = RunGit([add arrayByAddingObjectsFromArray:args], parent, &out);
+    BOOL registered = ReconcileWorktree(parent, common, path, head, lock, YES);
+    if (status != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
+    return registered ? nil : @"it did not run";
 }
 
 /// Recreates a worktree at its commit, as WFRestore does. The commit comes from the bundle when the repo lost it.
-- (NSString *)unbundle:(NSDictionary *)b {
+- (NSString *)unbundle:(NSDictionary *)b rid:(NSString *)rid {
     NSString *repo = MMRecordString(b, @"repo"), *path = MMRecordString(b, @"worktree"), *head = MMRecordString(b, @"head");
     NSString *parentPath = path.stringByDeletingLastPathComponent, *name = path.lastPathComponent;
     if (![repo hasPrefix:@"/"] || ![path hasPrefix:@"/"] || !HasPathBytes(repo) || !HasPathBytes(path)
         || !head.length || [head hasPrefix:@"-"] || !RelativePath(name)) return @"the record does not say which worktree it was";
     int parent = OpenRecoveryRoot(parentPath, YES);
     if (parent < 0) return @"it did not run";
-    @try { return RestoreWorktree(b, repo, head, parentPath, name, parent); }
-    @finally { close(parent); }
+    int common = -1;
+    @try {
+        NSString *commonPath = nil;
+        if (Git(repo, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], &commonPath) != 0)
+            return @"not a git worktree";
+        commonPath = MMRemovalRealPath([commonPath stringByAppendingString:@"/."]);
+        common = OpenRecoveryRoot(commonPath, NO);
+        if (common < 0) return @"it did not run";
+        return RestoreWorktree(b, repo, head, path, parent, common, [@"minmacs-" stringByAppendingString:rid]);
+    } @finally {
+        if (common >= 0) close(common);
+        close(parent);
+    }
 }
 
 /// Each component is opened relative to the held directory. The final name is handled separately.
@@ -1090,14 +1192,15 @@ static DIR *RecoveryEntries(int dir) {
 
 static BOOL DotEntry(const char *name) { return strcmp(name, ".") == 0 || strcmp(name, "..") == 0; }
 
-/// Copies into a private temporary folder. A link at any depth must match the saved target for its path.
+/// Copies into a private temporary folder without following links. New records verify the recorded target at every depth.
 static BOOL CopyRecovered(int from, int to, const char *name, NSString *rel, NSDictionary *links) {
     struct stat st;
     if (fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return NO;
     NSString *expected = MMRecordString(links, rel);
     if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX + 1];
-        return ReadMatchingRecoveryLink(from, name, target, expected) && symlinkat(target, to, name) == 0;
+        BOOL read = links ? ReadMatchingRecoveryLink(from, name, target, expected) : RecoveryLinkTarget(from, name, target) != nil;
+        return read && symlinkat(target, to, name) == 0;
     }
     if (expected) return NO;
     if (S_ISREG(st.st_mode)) {
@@ -1155,7 +1258,12 @@ static BOOL RestoreRecovered(int from, int to, const char *name, NSString *rel, 
         NSString *expected = MMRecordString(links, rel);
         char target[PATH_MAX + 1];
         // Never write over an existing name. A saved link can already be back after a partial restore.
-        if ((expected || S_ISLNK(st.st_mode)) && !ReadMatchingRecoveryLink(to, name, target, expected)) return NO;
+        if (links) {
+            if ((expected || S_ISLNK(st.st_mode)) && !ReadMatchingRecoveryLink(to, name, target, expected)) return NO;
+        } else if (S_ISLNK(st.st_mode)) {
+            char savedTarget[PATH_MAX + 1];
+            if (![RecoveryLinkTarget(from, name, savedTarget) isEqualToData:RecoveryLinkTarget(to, name, target)]) return NO;
+        }
         return RecoveryDescendantLinksMatch(to, name, rel, links);
     }
     if (errno != ENOENT) return NO;
@@ -1178,10 +1286,12 @@ static BOOL RestoreRecovered(int from, int to, const char *name, NSString *rel, 
     if (![dir hasPrefix:@"/"] || ![root hasPrefix:@"/"] || !HasPathBytes(dir) || !HasPathBytes(root))
         return @"the record does not say where its saved files are";
     int backup = OpenRecoveryRoot(dir, NO), checkout = OpenRecoveryRoot(root, NO);
+    // Older Core and imported WorkForest records have no links field. Present metadata never gets that fallback.
     NSDictionary *links = MMRecordDict(r, @"links");
+    BOOL damagedLinks = r[@"links"] && !links;
     NSMutableArray *missed = [NSMutableArray new];
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
-        if (backup < 0 || checkout < 0 || !RelativePath(rel)) { [missed addObject:rel]; continue; }
+        if (damagedLinks || backup < 0 || checkout < 0 || !RelativePath(rel)) { [missed addObject:rel]; continue; }
         NSArray<NSString *> *names = [rel componentsSeparatedByString:@"/"];
         int from = RecoveryParent(backup, names, NO);
         if (from < 0) { [missed addObject:rel]; continue; }
@@ -1370,10 +1480,10 @@ static NSMutableSet<NSString *> *Restoring(void) {
         NSArray *ps = [@[a ?: @"", b ?: @"", c ?: @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
         problem = ps.count ? [ps componentsJoinedByString:@"; "] : nil;
     }
-    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle")];
+    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle") rid:rid];
     // A removed worktree with no bundle: its commit is still in the repo, so it is recreated from there.
     // A failed removal left the worktree in place, so it is not recreated.
-    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree")];
+    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree") rid:rid];
     if (!problem && MMRecordDict(p, @"recovery")) problem = [self unrecover:MMRecordDict(p, @"recovery")];
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;

@@ -6,6 +6,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
+#import "Experts/WorkForest/MMWorkForest.h"
 #include <sqlite3.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
@@ -178,6 +179,61 @@ static void WorktreeParentSwap(void) {
           @"Git registers the checkout under the held parent");
 }
 
+static void WorktreeBacklinkSwap(void) {
+    NSString *repo = Path(@"backlink/repo"), *tree = Path(@"backlink/original/parent/checkout");
+    NSString *heldTree = Path(@"backlink/moved/parent/checkout"), *decoy = Path(@"backlink/decoy");
+    NSString *decoyTree = [decoy stringByAppendingPathComponent:@"parent/checkout"];
+    Directory(repo);
+    Git(repo, @[@"init", @"-q", @"-b", @"main"]);
+    Write([repo stringByAppendingPathComponent:@"tracked"], @"recorded contents");
+    Git(repo, @[@"add", @"tracked"]);
+    Git(repo, @[@"commit", @"-qm", @"first"]);
+    NSString *head = Git(repo, @[@"rev-parse", @"HEAD"]);
+    Git(repo, @[@"worktree", @"add", @"--detach", tree, head]);
+    MMUndoRecord *r = Record(@"remove", nil, @{@"worktree": @{@"repo": repo, @"worktree": tree, @"head": head}});
+    NSString *error = nil;
+    Require(MMWorktreeRemove(repo, tree, nil, NO, NULL, &error), error);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+
+    Git(repo, @[@"worktree", @"add", @"--detach", decoyTree, head]);
+    NSString *decoyRegistration = Git(decoyTree, @[@"rev-parse", @"--absolute-git-dir"]);
+    NSString *decoyBacklink = [decoyRegistration stringByAppendingPathComponent:@"gitdir"];
+    NSString *oldDecoyBacklink = Read(decoyBacklink);
+    Write([decoyTree stringByAppendingPathComponent:@"sentinel"], @"decoy contents");
+
+    // Real Git calls this after writing gitdir, while worktree add is still running. The rename makes
+    // the pathname Git wrote resolve to the decoy just as a swap before the write would.
+    NSString *hooks = Path(@"backlink/hooks"), *hook = [hooks stringByAppendingPathComponent:@"post-checkout"];
+    Write(hook, @"#!/bin/sh\n"
+          "set -eu\n"
+          "root=$(dirname \"$(dirname \"$0\")\")\n"
+          "registration=$(sed 's/^gitdir: //' .git)\n"
+          "cat \"$registration/gitdir\" > \"$root/written-backlink\"\n"
+          "/bin/mv \"$root/original\" \"$root/moved\"\n"
+          "/bin/ln -s \"$root/decoy\" \"$root/original\"\n");
+    Require(chmod(hook.fileSystemRepresentation, 0700) == 0, hook);
+    Git(repo, @[@"config", @"core.hooksPath", hooks]);
+    NSString *problem = [MMUndo.shared restore:r.rid];
+    NSString *oldBacklink = [tree stringByAppendingPathComponent:@".git\n"];
+    Check([Read(Path(@"backlink/written-backlink")) isEqualToString:oldBacklink],
+          @"Git wrote a backlink that the in-flight ancestor swap redirected to the decoy");
+    Check([problem isEqualToString:@"it did not run"] && [MMUndo.shared record:r.rid].state == MMUndoDone,
+          @"Undo leaves the record retryable after a swap inside Git");
+    NSString *reg = Git(heldTree, @[@"rev-parse", @"--absolute-git-dir"]);
+    NSString *backlink = [reg stringByAppendingPathComponent:@"gitdir"];
+    Check([Read(backlink) isEqualToString:[heldTree stringByAppendingPathComponent:@".git\n"]],
+          @"Undo repairs the new backlink to the held checkout");
+    Check([Read(decoyBacklink) isEqualToString:oldDecoyBacklink]
+          && [Read([decoyTree stringByAppendingPathComponent:@"sentinel"]) isEqualToString:@"decoy contents"],
+          @"Undo leaves the decoy checkout and its separate registration intact");
+
+    Rename(Path(@"backlink/original"), Path(@"backlink/alias"));
+    Rename(Path(@"backlink/moved"), Path(@"backlink/original"));
+    Check([MMUndo.shared restore:r.rid] == nil && [Read(backlink) isEqualToString:oldBacklink]
+          && !Exists([reg stringByAppendingPathComponent:@"locked"]),
+          @"a retry repairs and unlocks the same registration once the original path is back");
+}
+
 static NSString *SavedRootPath(NSString *path) {
     if ([path hasPrefix:@"/private/var/"] || [path hasPrefix:@"/private/tmp/"])
         path = [path substringFromIndex:@"/private".length];
@@ -335,6 +391,30 @@ static void RecoveryDirectoryLinks(void) {
           @"Undo finishes after the recorded nested link is put back");
 }
 
+static void LegacyRecoveryLinks(void) {
+    NSString *tree = Path(@"legacy-recovery/checkout"), *backup = Path(@"legacy-recovery/files");
+    NSString *link = @"ignored/nested/link", *target = @"../../outside";
+    Directory([backup stringByAppendingPathComponent:@"ignored/nested"]);
+    Link(target, [backup stringByAppendingPathComponent:link]);
+    Write([backup stringByAppendingPathComponent:@"outside"], @"target contents");
+    Directory(tree);
+    NSDictionary *recovery = @{@"dir": backup, @"root": tree, @"saved": @[@"ignored"]};
+    for (id links in @[@{}, NSNull.null]) {
+        NSMutableDictionary *newer = [recovery mutableCopy];
+        newer[@"links"] = links;
+        MMUndoRecord *r = Record(@"remove", nil, @{@"recovery": newer});
+        [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+        Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists([tree stringByAppendingPathComponent:link]),
+              @"present links metadata cannot opt into legacy symlink recovery");
+    }
+    MMUndoRecord *r = Record(@"remove", nil, @{@"recovery": recovery});
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    Check([MMUndo.shared restore:r.rid] == nil
+          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:[tree stringByAppendingPathComponent:link] error:nil] isEqualToString:target]
+          && !Exists([tree stringByAppendingPathComponent:@"outside"]),
+          @"an older recovery record restores its nested symlink without following it");
+}
+
 static NSURL *Trash(NSString *name, MMUndoRecord *r) {
     NSString *path = Path(name);
     Write(path, name);
@@ -487,6 +567,72 @@ static void UnwritableUndoLog(void) {
           @"the rejected undo write leaves no record in the log");
 }
 
+static void WorkForestRemoval(void) {
+    NSString *repo = Path(@"forest/repo"), *remote = Path(@"forest/remote.git"), *tree = Path(@"forest/checkout");
+    Directory(repo);
+    Git(repo, @[@"init", @"-q", @"-b", @"main"]);
+    Git(repo, @[@"init", @"-q", @"--bare", remote]);
+    Git(repo, @[@"commit", @"--allow-empty", @"-qm", @"first"]);
+    Git(repo, @[@"remote", @"add", @"origin", remote]);
+    Git(repo, @[@"push", @"-q", @"origin", @"main"]);
+    NSString *head = Git(repo, @[@"rev-parse", @"HEAD"]);
+    Git(repo, @[@"worktree", @"add", @"--detach", tree, head]);
+    Require([Git(tree, @[@"rev-list", @"--count", @"HEAD", @"--not", @"--remotes"]) isEqualToString:@"0"]
+            && [MMWorktreeIgnoredFiles(tree, @[]) isEqualToArray:@[]], @"the linked checkout needs neither a bundle nor a recovery copy");
+
+    MMWFTree *worktree = [MMWFTree new];
+    worktree.path = tree;
+    worktree.repo = repo;
+    worktree.head = head;
+    MMFinding *finding = [MMFinding expert:@"workforest" kind:@"worktree" stableKey:tree build:^(MMFindingBuilder *b) {
+        b.path = tree;
+        b.title = @"checkout";
+        b.facts = worktree.json;
+    }];
+    id<MMAction> action = MMWFRemoveAction(finding);
+    MMUndoRecord *r = [MMUndo.shared begin:@"workforest" kind:action.kind finding:finding.findingID subject:tree
+                                      why:@"fixture" by:@"manual" parent:nil payload:nil];
+    Require(r != nil, @"the initial WorkForest record commits");
+    sqlite3 *db = NULL;
+    Require(sqlite3_open(Path(@"minmacs.sqlite").fileSystemRepresentation, &db) == SQLITE_OK, @"open the WorkForest fixture log");
+    const char *sql = "CREATE TRIGGER fixture_reject_worktree BEFORE INSERT ON rows "
+                      "WHEN NEW.tbl='undo' AND NEW.expert='workforest' AND json_type(NEW.body,'$.payload.worktree')='object' "
+                      "BEGIN SELECT RAISE(ABORT, 'fixture worktree payload refused'); END;";
+    Require(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK, @"reject just the worktree restore payload");
+    NSString *listed = Git(repo, @[@"worktree", @"list", @"--porcelain"]), *error = nil;
+    Check(![action perform:r error:&error] && [error isEqualToString:@"it did not run"],
+          @"WorkForest refuses removal when the worktree note fails");
+    Check(Exists(tree) && [Git(repo, @[@"worktree", @"list", @"--porcelain"]) isEqualToString:listed],
+          @"the checkout and its registration survive the failed note");
+    Check(!MMRecordDict([MMUndo.shared record:r.rid].payload, @"worktree"), @"the failed restore payload is absent from the log");
+    Require(sqlite3_exec(db, "DROP TRIGGER fixture_reject_worktree", NULL, NULL, NULL) == SQLITE_OK, @"accept the worktree note again");
+    sqlite3_close(db);
+
+    BOOL removed = [action perform:r error:&error];
+    [MMUndo.shared finish:r ok:removed freed:0 error:removed ? nil : error];
+    NSDictionary *payload = [MMUndo.shared record:r.rid].payload;
+    Check(removed && !Exists(tree) && [MMRecordString(MMRecordDict(payload, @"worktree"), @"head") isEqualToString:head]
+          && !MMRecordDict(payload, @"bundle") && !MMRecordDict(payload, @"recovery"),
+          @"WorkForest removes the checkout once its worktree note commits");
+    Check([MMUndo.shared restore:r.rid] == nil && [Git(tree, @[@"rev-parse", @"HEAD"]) isEqualToString:head],
+          @"the committed note restores the checkout at its original commit");
+
+    NSString *legacyHome = MMWFLegacyHome(), *legacyTree = Path(@"forest/legacy-checkout");
+    Require([legacyHome isEqualToString:Path(@"forest-legacy")], @"the legacy import uses the fixture folder");
+    NSArray *records = @[@{@"id": @"old", @"path": legacyTree, @"repo": repo, @"head": head, @"saved": @[@"ignored"]}];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:records options:0 error:nil];
+    Write([legacyHome stringByAppendingPathComponent:@"removed.json"], [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]);
+    NSString *link = @"ignored/nested/link", *target = @"../missing";
+    Directory([legacyHome stringByAppendingPathComponent:@"removed/old/files/ignored/nested"]);
+    Link(target, [legacyHome stringByAppendingPathComponent:@"removed/old/files/ignored/nested/link"]);
+    Require(MMWFImportLegacy() == 1, @"import the legacy WorkForest removal record");
+    MMUndoRecord *imported = [MMUndo.shared recent:@"workforest" limit:1].firstObject;
+    Check([MMRecordString(imported.payload, @"legacyID") isEqualToString:@"old"]
+          && !MMRecordDict(imported.payload, @"recovery")[@"links"] && [MMUndo.shared restore:imported.rid] == nil
+          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:[legacyTree stringByAppendingPathComponent:link] error:nil] isEqualToString:target],
+          @"WorkForest's importer keeps a legacy directory's nested symlink restorable");
+}
+
 int main(void) {
     @autoreleasepool {
         Require(NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length && NSProcessInfo.processInfo.environment[@"MINMACS_INSOMNIA_CMD"].length,
@@ -494,13 +640,18 @@ int main(void) {
         PathsAndOutput();
         Worktree();
         WorktreeParentSwap();
+        WorktreeBacklinkSwap();
         RecoveryLinks();
         RecoveryRootAncestors();
         RecoveryDirectoryLinks();
+        LegacyRecoveryLinks();
         TrashUndo();
         Lid();
         UnwritableUndoLog();
         printf("Core Act headless: %lu passed, %lu failed\n", (unsigned long)passed, (unsigned long)failed);
+        NSUInteger corePassed = passed, coreFailed = failed;
+        WorkForestRemoval();
+        printf("WorkForest headless: %lu passed, %lu failed\n", (unsigned long)(passed - corePassed), (unsigned long)(failed - coreFailed));
         return failed ? 1 : 0;
     }
 }
