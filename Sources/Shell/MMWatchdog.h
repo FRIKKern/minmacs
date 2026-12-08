@@ -25,7 +25,7 @@ extern const double MMWatchdogDefaultMs;
 
 /// Starts the watchdog on main's run loop. Call on the main thread. A second call changes only the threshold.
 void MMWatchdogStart(double thresholdMs);
-/// Stops it. Stalls already recorded stay until MMWatchdogReset.
+/// Stops it on the main thread. Stalls already recorded stay until MMWatchdogReset.
 void MMWatchdogStop(void);
 BOOL MMWatchdogRunning(void);
 /// YES in a debug build or with MINMACS_WATCHDOG=1, so MMMain starts it.

@@ -45,8 +45,8 @@ NSString *MMFixStepAction(NSString *kind) {
 - (NSArray<MMFixResult *> *)results { @synchronized (self) { return [_results copy]; } }
 
 - (void)start {
-    if (self.running) return;
-    dispatch_async(MMQueue(@"core", @"fix-everything", QOS_CLASS_USER_INITIATED), ^{ (void)[self run]; });
+    if (atomic_exchange(&_running, true)) return;
+    dispatch_async(MMQueue(@"core", @"fix-everything", QOS_CLASS_USER_INITIATED), ^{ (void)[self runClaimed]; });
 }
 
 - (MMWindowRun *)progress:(NSString *)step { return [self progress:step action:nil]; }
@@ -96,11 +96,21 @@ NSString *MMFixStepAction(NSString *kind) {
 }
 
 - (MMWindowRun *)run {
-    MMWindowRun *end = [MMWindowRun new];
     if (NSThread.isMainThread || atomic_exchange(&_running, true)) {
+        MMWindowRun *end = [MMWindowRun new];
         end.endTitle = MMWindowEndTitle(0, 0); end.endNote = @"Nothing ran.";
         return end;
     }
+    return [self runClaimed];
+}
+
+- (MMWindowRun *)runClaimed {
+    self.endedAt = nil;
+    @synchronized (self) { [_results removeAllObjects]; }
+    [_removed removeAllObjects];
+    [_notReached removeAllObjects];
+    _done = 0; _memoryBack = 0; _diskBack = 0; _diskPlanned = 0;
+    _unmeasuredLeft = 0; _recovered = NO;
     NSMutableArray<MMPerformanceFix *> *fixes = [NSMutableArray new];
     NSInteger needYou = 0;
     for (MMPerformanceFix *f in _p.fixes) {
@@ -179,7 +189,7 @@ NSString *MMFixStepAction(NSString *kind) {
     if (treesMoved) [MMRepoIndex.shared refresh:nil];
     [MMGraph.shared rebuild:@"fix everything"];
 
-    end = [self progress:nil];
+    MMWindowRun *end = [self progress:nil];
     end.running = NO;
     end.endTitle = MMWindowEndTitle(_done, _total);
     end.endNote = [self endNote:needYou notRun:notRun notReached:notReached];
