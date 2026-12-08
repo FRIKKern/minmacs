@@ -44,6 +44,12 @@ int main(int argc, const char *argv[]) {
         Check("bare local home before prose and another path",
               [MMRedactWithHomeForTests(@"home is /Users/alice and /tmp/x", @"/Users/alice")
                   isEqual:@"home is ~ and /tmp/x"]);
+        Check("bare local home before a double-quoted path",
+              [MMRedactWithHomeForTests(@"Check /Users/alice for \"/tmp/x\"", @"/Users/alice")
+                  isEqual:@"Check ~ for \"/tmp/x\""]);
+        Check("bare local home before a single-quoted path",
+              [MMRedactWithHomeForTests(@"Check /Users/alice for '/tmp/x'", @"/Users/alice")
+                  isEqual:@"Check ~ for '/tmp/x'"]);
         Check("bare local home aliases before prose",
               [MMRedactWithHomeForTests(@"file://localhost/Users/alice and /System/Volumes/Data/Users/alice for cache",
                                         @"/Users/alice") isEqual:@"file://localhost~ and ~ for cache"]);
@@ -56,8 +62,16 @@ int main(int argc, const char *argv[]) {
         Check("quoted multi-word account sharing the local account's first word",
               [MMRedactWithHomeForTests(@"\"file://localhost/Users/alice smith  \"", @"/Users/alice")
                   isEqual:@"\"file://localhost<redacted>  \""]);
+        Check("multi-word account in both kinds of quotes and before a subpath",
+              [MMRedactWithHomeForTests(@"\"/Users/alice smith\" and '/Users/alice smith' and \"/Users/alice smith/Desktop\"",
+                                        @"/Users/alice") isEqual:@"\"<redacted>\" and '<redacted>' and \"<redacted>/Desktop\""]);
         Redacts("other account before prose and a separate path",
                 @"Check /Users/fixture and /tmp/x", @"Check <redacted> and /tmp/x");
+        Redacts("other account before later quoted paths",
+                @"Check /Users/fixture for \"/tmp/x\" and /Users/fixture for '/tmp/x'",
+                @"Check <redacted> for \"/tmp/x\" and <redacted> for '/tmp/x'");
+        Redacts("other account before a path with a different quote",
+                @"\"/Users/fixture for '/tmp/x'\"", @"\"<redacted> for '/tmp/x'\"");
         Redacts("trailing spaces after a multi-word account",
                 @"/System/Volumes/Data/Users/Jane Doe  ", @"<redacted>  ");
 
@@ -83,6 +97,15 @@ int main(int argc, const char *argv[]) {
         Redacts("shell credentials with quoted or escaped spaces",
                 @"serve --api-key 'fixture key' --token my\\ token --port 3000",
                 @"serve --api-key '<redacted>' --token <redacted> --port 3000");
+        Redacts("mixed shell flag credentials in space form",
+                @"serve --token prefix\"part]tail\" --token \"pre\"tail --token pre'part]tail' --token a\"b\"'c'd --port 3000",
+                @"serve --token <redacted> --token <redacted> --token <redacted> --token <redacted> --port 3000");
+        Redacts("mixed shell flag credentials in equals form before shell separators",
+                @"serve --token=prefix\"part]tail\"|serve --token=\"pre\"tail; (serve --token=pre'part]tail')",
+                @"serve --token=<redacted>|serve --token=<redacted>; (serve --token=<redacted>)");
+        Redacts("standalone quoted flag credentials retain their quotes",
+                @"serve --token \"abc\" --token='abc' --port 3000",
+                @"serve --token \"<redacted>\" --token='<redacted>' --port 3000");
         Redacts("bare shell flag credentials with commas",
                 @"serve --password first,second --port 3000", @"serve --password <redacted> --port 3000");
         Redacts("bare shell flag equals form with commas",

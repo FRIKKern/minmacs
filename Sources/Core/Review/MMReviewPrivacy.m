@@ -9,6 +9,8 @@ static NSRegularExpression *MMPrivacyPattern(NSString *pattern) {
 
 /// Match a path in prose, a finding ID, or a local file URL.
 static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?i:(?<=(?<![\\w+.-])file://(?:localhost)?)))";
+// Remember the opening quote, including before a local file URL, when looking for its closer.
+static NSString *const MMHomePathQuote = @"(?>(?<=(?<homeQuote>['\"])(?i:file://(?:localhost)?)?)|)";
 static NSString *const MMHomeAccountWord = @"[^/\\p{Cc}\\p{Zs}#?'\"<>,;:|)\\]]+";
 
 static NSString *MMSpacedAccountSuffix(void) {
@@ -34,12 +36,14 @@ static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
 
     NSMutableArray *patterns = [NSMutableArray new];
     NSString *boundary = @"(?=$|[/#?'\"\\s,;:|)\\]>])";
-    // A space can extend an account name when more words lead to a subpath or a closing quote.
-    NSString *otherAccount = [NSString stringWithFormat:@"(?!%@(?:/|\\p{Zs}*['\"]))", MMSpacedAccountSuffix()];
+    // More words can extend the account name up to a subpath or the matching closing quote.
+    NSString *otherAccount = [NSString stringWithFormat:@"(?!%@(?:/|\\p{Zs}*\\k<homeQuote>))", MMSpacedAccountSuffix()];
     for (NSString *path in paths.reverseObjectEnumerator) {
-        [patterns addObject:MMPrivacyPattern([NSString stringWithFormat:@"%@%@%@%@", MMPathStart,
+        BOOL userAccount = [path containsString:@"/Users/"];
+        [patterns addObject:MMPrivacyPattern([NSString stringWithFormat:@"%@%@%@%@%@", MMPathStart,
+                                              userAccount ? MMHomePathQuote : @"",
                                               [NSRegularExpression escapedPatternForString:path], boundary,
-                                              [path containsString:@"/Users/"] ? otherAccount : @""])];
+                                              userAccount ? otherAccount : @""])];
     }
     return patterns;
 }
@@ -52,16 +56,20 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
     dispatch_once(&once, ^{
         // A slash separated by a space starts a new path. Keep trailing spaces outside the match.
         otherHome = MMPrivacyPattern([NSString stringWithFormat:
-            @"%@(?i:(?:/System/Volumes/Data)?/Users/)\\p{Zs}*%@(?:%@(?=/|\\p{Zs}*(?:[\\p{Cc}#?'\"<>,;:|)\\]]|$)))?",
-            MMPathStart, MMHomeAccountWord, MMSpacedAccountSuffix()]);
+            @"%@%@(?i:(?:/System/Volumes/Data)?/Users/)\\p{Zs}*%@"
+             "(?:%@(?=/|\\p{Zs}*(?:[\\p{Cc}#?<>,;:|)\\]]|\\k<homeQuote>|$)))?",
+            MMPathStart, MMHomePathQuote, MMHomeAccountWord, MMSpacedAccountSuffix()]);
         NSString *key = @"(?:token|secret|password|passwd|pwd|api[ _-]?key|auth|credential|private[ _-]?key|session|cookie|bearer)";
         // Quoted values may contain escaped quotes and whitespace.
-        // Bare shell arguments end at shell separators. Structured values end at container delimiters.
-        NSString *value = @"(?:(\")(?:\\\\[\\s\\S]|[^\"\\\\])*(\")?"
-                           "|(')[^']*(')?"
-                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>;&\\\\%@])+)";
-        NSString *pairValue = [NSString stringWithFormat:value, @",}\\]"];
-        NSString *flagValue = [NSString stringWithFormat:value, @"|()"];
+        NSString *doubleQuoted = @"(?:\\\\[\\s\\S]|[^\"\\\\])*";
+        NSString *singleQuoted = @"[^']*";
+        NSString *quoted = [NSString stringWithFormat:@"(\")%@(\")?|(')%@(')?", doubleQuoted, singleQuoted];
+        NSString *bare = @"\\\\[^\\r\\n]|[^\\s'\"<>;&\\\\%@]";
+        NSString *pairValue = [NSString stringWithFormat:@"(?:%@|(?:%@)+)", quoted,
+                               [NSString stringWithFormat:bare, @",}\\]"]];
+        // Keep quotes around a standalone quoted value. Adjacent fragments form one shell word.
+        NSString *flagValue = [NSString stringWithFormat:@"(?:(?>%@)(?=$|[\\s<>;&|()])|(?:%@|\"%@\"?|'%@'?)+)",
+                               quoted, [NSString stringWithFormat:bare, @"|()"], doubleQuoted, singleQuoted];
         NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
                           key, pairValue];
         NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|\\h+(?!--[A-Za-z])))"
