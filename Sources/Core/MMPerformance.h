@@ -172,3 +172,8 @@ NSInteger MMPerformanceFold(NSString *group);
 /// The shape `minmacs performance --json` prints.
 - (NSDictionary *)json;
 @end
+
+#ifdef MM_TESTS
+/// Use this memory total for builds on this thread. Pass 0 to use the host total again.
+void MMPerformanceUseMemoryTotal(uint64_t bytes);
+#endif

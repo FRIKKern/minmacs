@@ -54,6 +54,8 @@ static NSArray<NSString *> *FormsOf(NSArray<NSString *> *trees, NSDictionary<NSS
 
 static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:sizeof k]; return k; }
 
+static uint64_t AddBytes(uint64_t a, uint64_t b) { return a + MIN(b, UINT64_MAX - a); }
+
 #pragma mark - Rows and groups
 
 @interface MMPerformanceRow ()
@@ -110,12 +112,12 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 + (instancetype)side:(MMPerformanceSide)side total:(uint64_t)total used:(uint64_t)used
                order:(NSArray<NSString *> *)order bytes:(NSDictionary<NSString *, NSNumber *> *)bytes {
     MMPerformanceSideRing *r = [MMPerformanceSideRing new];
-    r.side = side; r.total = total; r.used = used;
+    r.side = side; r.total = total; r.used = MIN(used, total);
     NSMutableDictionary *parts = [NSMutableDictionary new];
-    uint64_t left = used, cut = 0;
+    uint64_t left = r.used, cut = 0;
     for (NSString *k in order) {
         uint64_t b = [bytes[k] unsignedLongLongValue], take = MIN(b, left);
-        parts[k] = @(take); left -= take; cut += b - take;
+        parts[k] = @(take); left -= take; cut = AddBytes(cut, b - take);
     }
     parts[MMPerformanceOther] = @(left);
     r.parts = parts; r.cut = cut;
@@ -189,11 +191,25 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 
 /// Memory used from the hour's Mac ring: its newest filled minute, a mean of that minute's passes.
 static uint64_t MemoryUsed(MMHistoryView *h) {
-    for (NSInteger i = MMHistoryMinutes - 1; h.mac && i >= 0; i--) {
-        MMHistoryMinute m = [h.mac minuteAt:(NSUInteger)i];
-        if (m.passes && m.megabytes >= 0) return (uint64_t)((double)m.megabytes * 1048576.0);
+    MMHistoryRing *mac = h.mac;
+    for (NSInteger i = MMHistoryMinutes - 1; mac && i >= 0; i--) {
+        MMHistoryMinute m = [mac minuteAt:(NSUInteger)i];
+        double bytes = (double)m.megabytes * 1048576.0;
+        if (m.passes && bytes >= 0 && bytes < 0x1p64) return (uint64_t)bytes;
     }
     return MMReadHostLoad().memoryUsed;
+}
+
+#ifdef MM_TESTS
+static _Thread_local uint64_t gTestMemoryTotal;
+void MMPerformanceUseMemoryTotal(uint64_t bytes) { gTestMemoryTotal = bytes; }
+#endif
+
+static uint64_t MemoryTotal(void) {
+#ifdef MM_TESTS
+    if (gTestMemoryTotal) return gTestMemoryTotal;
+#endif
+    return NSProcessInfo.processInfo.physicalMemory;
 }
 
 /// The bytes the processes of procs hold that no earlier group claimed: each process tree in the sample, each pid once.
@@ -209,7 +225,7 @@ static uint64_t Claim(MMSample *sample, MMFinding *f, NSMutableSet<NSNumber *> *
         for (NSNumber *t in [sample treeOf:k.pid limit:500]) {
             if ([claimed containsObject:t]) continue;
             [claimed addObject:t];
-            n += [sample proc:t.intValue].footprint;
+            n = AddBytes(n, [sample proc:t.intValue].footprint);
         }
     }
     return seen ? n : f.cost.ramBytes;
@@ -230,14 +246,19 @@ static pid_t AppOwner(MMSample *sample, pid_t pid, NSSet<NSNumber *> *apps) {
     return 0;
 }
 
+/// The app this finding actually refers to in this sample. A reused pid belongs to a different process.
+static pid_t AppPid(MMSample *sample, MMFinding *f) {
+    if (!sample || !f.procs.count) return 0;
+    MMProcKey k = KeyOf(f.procs.firstObject);
+    MMProc *app = [sample proc:k.pid];
+    return app && app.startSec == k.startSec ? k.pid : 0;
+}
+
 /// An app's memory holds every process that rolls up into it. Those an earlier group claimed come off: held maps an
 /// app's pid to the footprint of the claimed processes that roll up into it.
 static uint64_t AppClaim(MMSample *sample, MMFinding *f, NSDictionary<NSNumber *, NSNumber *> *held) {
-    if (!sample || !f.procs.count) return f.cost.ramBytes;
-    MMProcKey k = KeyOf(f.procs.firstObject);
-    MMProc *app = [sample proc:k.pid];
-    if (!app || app.startSec != k.startSec) return f.cost.ramBytes;
-    uint64_t taken = [held[@(k.pid)] unsignedLongLongValue];
+    pid_t pid = AppPid(sample, f);
+    uint64_t taken = pid > 0 ? [held[@(pid)] unsignedLongLongValue] : 0;
     return f.cost.ramBytes > taken ? f.cost.ramBytes - taken : 0;
 }
 
@@ -268,23 +289,26 @@ static uint64_t MemoryBackOnce(MMSample *sample, NSArray<MMPerformanceFix *> *fi
     }
     NSMutableSet<NSNumber *> *claimed = [NSMutableSet new];
     uint64_t n = 0;
-    for (MMFinding *f in others) n += Claim(sample, f, claimed);
+    for (MMFinding *f in others) n = AddBytes(n, Claim(sample, f, claimed));
     NSMutableSet<NSNumber *> *appPids = [NSMutableSet new];
-    for (MMFinding *f in apps) if (f.procs.count) [appPids addObject:@(KeyOf(f.procs.firstObject).pid)];
+    for (MMFinding *f in apps) {
+        pid_t pid = AppPid(sample, f);
+        if (pid > 0) [appPids addObject:@(pid)];
+    }
     NSMutableDictionary<NSNumber *, NSNumber *> *held = [NSMutableDictionary new];
     if (sample && appPids.count)
         for (NSNumber *t in claimed) {
             pid_t owner = AppOwner(sample, t.intValue, appPids);
-            if (owner > 0) held[@(owner)] = @([held[@(owner)] unsignedLongLongValue] + [sample proc:t.intValue].footprint);
+            if (owner > 0) held[@(owner)] = @(AddBytes([held[@(owner)] unsignedLongLongValue], [sample proc:t.intValue].footprint));
         }
     // An app whose own pid sits in a claimed tree is counted whole there already.
     for (MMFinding *f in apps) {
-        if (sample && f.procs.count && [claimed containsObject:@(KeyOf(f.procs.firstObject).pid)]) continue;
-        n += AppClaim(sample, f, held);
+        if ([claimed containsObject:@(AppPid(sample, f))]) continue;
+        n = AddBytes(n, AppClaim(sample, f, held));
     }
     // A tree's footprint now can pass the cost a finding was listed with. The union never says more than the sum.
     uint64_t sum = 0;
-    for (MMPerformanceFix *x in fixes) if (!x.needsYou) sum += x.memoryBack;
+    for (MMPerformanceFix *x in fixes) if (!x.needsYou) sum = AddBytes(sum, x.memoryBack);
     return MIN(n, sum);
 }
 
@@ -379,9 +403,8 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
          includeTrash:(BOOL)includeTrash {
     BOOL was = MMWrapUpOnSnapshot;
     MMWrapUpOnSnapshot = YES;
-    MMPerformance *m = [self build:s history:history lookBack:lookBack includeTrash:includeTrash];
-    MMWrapUpOnSnapshot = was;
-    return m;
+    @try { return [self build:s history:history lookBack:lookBack includeTrash:includeTrash]; }
+    @finally { MMWrapUpOnSnapshot = was; }
 }
 
 + (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
@@ -443,7 +466,7 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
         for (MMWrapUpPart *p in plan.parts) {
             MMFinding *f = p.action.finding;
             if ((p.step == MMWrapUpServers || p.step == MMWrapUpHelpers) && f.findingID && ![counted containsObject:RowKey(f)]) {
-                [counted addObject:RowKey(f)]; x.memoryBack += f.cost.ramBytes;
+                [counted addObject:RowKey(f)]; x.memoryBack = AddBytes(x.memoryBack, f.cost.ramBytes);
             }
             if (byKey[RowKey(f)]) [rows addObject:RowKey(f)];
             if (f.findingID) [inFix addObject:f.findingID];
@@ -485,8 +508,8 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
             [actions addObject:[e actionFor:f step:MMStopTerm]];
             [rows addObject:RowKey(f)];
             x.expert = f.expert; x.policy = [e policy];
-            if ([kind isEqualToString:@"stop"] || [kind isEqualToString:@"quit"]) x.memoryBack += f.cost.ramBytes;
-            else x.diskBack += f.cost.diskFreed;
+            if ([kind isEqualToString:@"stop"] || [kind isEqualToString:@"quit"]) x.memoryBack = AddBytes(x.memoryBack, f.cost.ramBytes);
+            else x.diskBack = AddBytes(x.diskBack, f.cost.diskFreed);
         }
         if (!actions.count) continue;
         x.actions = actions; x.rows = rows;
@@ -510,28 +533,30 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
     NSMutableDictionary<NSString *, NSNumber *> *mem = [NSMutableDictionary new];
     for (NSString *g in @[MMPerformanceServers, MMPerformanceAgents, MMPerformanceHelpers]) {
         uint64_t n = 0;
-        for (MMPerformanceRow *r in groups[g]) n += Claim(sample, r.finding, claimed);
+        for (MMPerformanceRow *r in groups[g]) n = AddBytes(n, Claim(sample, r.finding, claimed));
         mem[g] = @(n);
     }
     NSMutableDictionary<NSNumber *, NSNumber *> *held = [NSMutableDictionary new];
     NSMutableSet<NSNumber *> *appPids = [NSMutableSet new];
-    for (MMPerformanceRow *r in groups[MMPerformanceApps])
-        if (r.finding.procs.count) [appPids addObject:@(KeyOf(r.finding.procs.firstObject).pid)];
+    for (MMPerformanceRow *r in groups[MMPerformanceApps]) {
+        pid_t pid = AppPid(sample, r.finding);
+        if (pid > 0) [appPids addObject:@(pid)];
+    }
     if (sample && appPids.count)
         for (NSNumber *t in claimed) {
             pid_t owner = AppOwner(sample, t.intValue, appPids);
-            if (owner > 0) held[@(owner)] = @([held[@(owner)] unsignedLongLongValue] + [sample proc:t.intValue].footprint);
+            if (owner > 0) held[@(owner)] = @(AddBytes([held[@(owner)] unsignedLongLongValue], [sample proc:t.intValue].footprint));
         }
     uint64_t an = 0;
-    for (MMPerformanceRow *r in groups[MMPerformanceApps]) an += AppClaim(sample, r.finding, held);
+    for (MMPerformanceRow *r in groups[MMPerformanceApps]) an = AddBytes(an, AppClaim(sample, r.finding, held));
     mem[MMPerformanceApps] = @(an);
-    m.memory = [MMPerformanceSideRing side:MMPerformanceMemory total:NSProcessInfo.processInfo.physicalMemory
+    m.memory = [MMPerformanceSideRing side:MMPerformanceMemory total:MemoryTotal()
                                       used:MemoryUsed(history ?: s.history)
                                      order:@[MMPerformanceServers, MMPerformanceAgents, MMPerformanceApps, MMPerformanceHelpers] bytes:mem];
 
     // The disk ring: a cache inside a worktree row counts in caches and clutter, so it comes off that worktree.
     uint64_t clutter = 0, trees = 0;
-    for (MMPerformanceRow *r in groups[MMPerformanceClutter]) clutter += r.number;
+    for (MMPerformanceRow *r in groups[MMPerformanceClutter]) clutter = AddBytes(clutter, r.number);
     for (MMPerformanceRow *t in groups[MMPerformanceWorktrees]) {
         uint64_t inside = 0;
         NSString *at = t.finding.path;   // the tree's names, looked up once: as the finding gives it, then both of the index's
@@ -539,9 +564,9 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
         NSString *kept = [w.path isEqualToString:at] ? nil : w.path, *real = [w.realPath isEqualToString:at] || [w.realPath isEqualToString:kept] ? nil : w.realPath;
         for (MMPerformanceRow *c in groups[MMPerformanceClutter]) {
             NSString *p = c.finding.path;
-            if (PathIn(p, at) || (kept && PathIn(p, kept)) || (real && PathIn(p, real))) inside += c.number;
+            if (PathIn(p, at) || (kept && PathIn(p, kept)) || (real && PathIn(p, real))) inside = AddBytes(inside, c.number);
         }
-        trees += t.number > inside ? t.number - inside : 0;
+        if (t.number > inside) trees = AddBytes(trees, t.number - inside);
     }
     // A worktree not measured yet adds nothing above, so the part is of the measured ones only.
     NSMutableSet<NSString *> *partial = [NSMutableSet new];
