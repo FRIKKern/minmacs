@@ -358,6 +358,10 @@ static NSNumber *MMTOMLNumber(NSString *token) {
     return errno == ERANGE ? nil : @(value);
 }
 
+static BOOL MMTOMLControlNeedsEscape(unichar c) {
+    return (c < 0x20 && c != '\t') || c == 0x7f;
+}
+
 /// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, booleans, arrays and
 /// inline tables. Arrays of tables are unsupported.
 @interface MMTOMLReader : NSObject
@@ -389,25 +393,34 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
 }
 - (unichar)peek { return _i < _s.length ? [_s characterAtIndex:_i] : 0; }
 - (void)skipSpace { while ([self peek] == ' ' || [self peek] == '\t') _i++; }
-- (void)skipLine { while (_i < _s.length && [self peek] != '\n') _i++; }
+- (BOOL)atNewline {
+    unichar c = [self peek];
+    return c == '\n' || (c == '\r' && _i + 1 < _s.length && [_s characterAtIndex:_i + 1] == '\n');
+}
 - (BOOL)consumeNewline {
-    if ([self peek] == '\n') { _i++; return YES; }
-    if ([self peek] == '\r' && _i + 1 < _s.length && [_s characterAtIndex:_i + 1] == '\n') { _i += 2; return YES; }
-    return NO;
+    if (![self atNewline]) return NO;
+    _i += [self peek] == '\r' ? 2 : 1;
+    return YES;
+}
+- (BOOL)skipComment {
+    while (_i < _s.length) {
+        if (MMTOMLControlNeedsEscape([self peek])) return [self atNewline];
+        _i++;
+    }
+    return YES;
 }
 - (BOOL)endStatement {
     [self skipSpace];
-    unichar c = [self peek];
-    if (c == '#') { [self skipLine]; return YES; }
-    return _i == _s.length || c == '\n' || (c == '\r' && _i + 1 < _s.length && [_s characterAtIndex:_i + 1] == '\n');
+    if ([self peek] == '#') return [self skipComment];
+    return _i == _s.length || [self atNewline];
 }
 /// Spaces, newlines and comments, as between array items.
-- (void)skipBlank {
+- (BOOL)skipBlank {
     for (;;) {
-        unichar c = [self peek];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') _i++;
-        else if (c == '#') [self skipLine];
-        else return;
+        [self skipSpace];
+        if ([self consumeNewline]) continue;
+        if ([self peek] != '#') return YES;
+        if (![self skipComment]) return NO;
     }
 }
 
@@ -433,6 +446,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     if (_i == _s.length) return nil;
     switch ([_s characterAtIndex:_i++]) {
         case 'b': return @"\b";
+        case 'e': return @"\x1b";  // Accepted by Noo-Noo's go-toml v2.3.1.
         case 't': return @"\t";
         case 'n': return @"\n";
         case 'f': return @"\f";
@@ -452,9 +466,9 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     return @"";
 }
 
-- (NSString *)quoted:(unichar)q {
+- (NSString *)quoted:(unichar)q allowMultiline:(BOOL)allowMultiline {
     _i++;
-    BOOL multi = _i + 1 < _s.length && [_s characterAtIndex:_i] == q && [_s characterAtIndex:_i + 1] == q;
+    BOOL multi = allowMultiline && _i + 1 < _s.length && [_s characterAtIndex:_i] == q && [_s characterAtIndex:_i + 1] == q;
     if (multi) { _i += 2; [self consumeNewline]; }
     NSMutableString *out = [NSMutableString new];
     NSUInteger start = _i;
@@ -465,7 +479,10 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
             _i += multi ? 3 : 1;
             return out;
         }
-        if ((c == '\n' || c == '\r') && !multi) return nil;
+        if (MMTOMLControlNeedsEscape(c)) {
+            if (!multi || ![self consumeNewline]) return nil;
+            continue;
+        }
         _i++;
         if (c == '\\' && q == '"') {
             [out appendString:[_s substringWithRange:NSMakeRange(start, _i - start - 1)]];
@@ -481,7 +498,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
 - (NSString *)key {
     [self skipSpace];
     unichar c = [self peek];
-    if (c == '"' || c == '\'') return [self quoted:c];
+    if (c == '"' || c == '\'') return [self quoted:c allowMultiline:NO];
     NSUInteger start = _i;
     while (_i < _s.length) {
         c = [self peek];
@@ -509,19 +526,19 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     if (depth == 64) return nil;
     [self skipSpace];
     unichar c = [self peek];
-    if (c == '"' || c == '\'') return [self quoted:c];
+    if (c == '"' || c == '\'') return [self quoted:c allowMultiline:YES];
     if (c == '[') {
         _i++;
         NSMutableArray *a = [NSMutableArray new];
-        [self skipBlank];
+        if (![self skipBlank]) return nil;
         while ([self peek] != ']') {
             id v = [self value:depth + 1];
             if (!v) return nil;
             [a addObject:v];
-            [self skipBlank];
+            if (![self skipBlank]) return nil;
             if ([self peek] != ',') break;
             _i++;
-            [self skipBlank];
+            if (![self skipBlank]) return nil;
         }
         if ([self peek] != ']') return nil;
         _i++;
@@ -530,17 +547,17 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     if (c == '{') {
         _i++;
         NSMutableDictionary *t = [NSMutableDictionary new];
-        [self skipBlank];
+        if (![self skipBlank]) return nil;
         while ([self peek] != '}') {
             NSArray *path = [self keyPath];
             if (!path.count || [self peek] != '=') return nil;
             _i++;
             id v = [self value:depth + 1];
             if (!v || ![self set:v path:path in:t]) return nil;
-            [self skipBlank];
+            if (![self skipBlank]) return nil;
             if ([self peek] != ',') break;
             _i++;
-            [self skipBlank];
+            if (![self skipBlank]) return nil;
         }
         if ([self peek] != '}') return nil;
         _i++;
@@ -586,7 +603,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     NSMutableDictionary *root = [NSMutableDictionary new];
     NSMutableDictionary *current = root;
     while (_i < _s.length) {
-        [self skipBlank];
+        if (![self skipBlank]) return nil;
         if (_i >= _s.length) break;
         if ([self peek] == '[') {
             _i++;

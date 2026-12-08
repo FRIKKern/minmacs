@@ -220,7 +220,8 @@ static void MMCheckTOML(NSString *home) {
                         "numbers = [-9223372036854775808, +42, 0xCA_FE, 0o755, 0b10_10, -2.5e+2]\n"
                         "escaped = \"\\b\\t\\n\\f\\r\\\"\\\\\\u00E5\\U0001F332🌲\"\n"
                         "literal = '~/\\u0063ode'\n"
-                        "multiline = \"\"\"~/\\  \r\n  \\u0063ode\"\"\"\n");
+                        "multiline = \"\"\"~/\\  \r\n  \\u0063ode\"\"\"\n"
+                        "multiline_literal = '''first\r\nsecond\nthird'''\n");
     NSDictionary *plan = MMLegacyPlan(home);
     NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
     MMCheck([plan[@"files"][@"core/rules.json"][@"roots"] isEqual:@[@"~/one", @"~/has trailing space "]], "valid scan roots retain path whitespace");
@@ -231,6 +232,7 @@ static void MMCheckTOML(NSString *home) {
     MMCheck([parsed[@"tools"][@"escaped"] isEqual:@"\b\t\n\f\r\"\\å🌲🌲"], "basic strings decode escapes and preserve Unicode");
     MMCheck([parsed[@"tools"][@"literal"] isEqual:@"~/\\u0063ode"], "literal strings preserve backslashes");
     MMCheck([parsed[@"tools"][@"multiline"] isEqual:@"~/code"], "multiline basic strings decode escapes and continuations");
+    MMCheck([parsed[@"tools"][@"multiline_literal"] isEqual:@"first\r\nsecond\nthird"], "multiline strings preserve LF and CRLF");
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
@@ -265,7 +267,18 @@ static void MMCheckTOML(NSString *home) {
         @"empty root": [@"[scan]\nroots = [\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"whitespace-only root": [@"[worktrees]\nroots = [\"~/partial\", \" \\t\\n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"root containing a NUL": [@"[scan]\nroots = [\"~/scan\\u0000extra\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw U+0001 in a basic root": [@"scan.roots = [\"~/scan\001extra\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw U+0001 in a literal root": [@"scan.roots = ['~/scan\001extra']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw DEL in a multiline root": [@"scan.roots = ['''~/scan\177extra''']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare carriage return in a multiline root": [@"scan.roots = [\"\"\"~/scan\rextra\"\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw control in a quoted key": [@"scan.roots = ['~/scan']\n\"extra.\001key\" = true\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw newline in a quoted key": [@"scan.roots = ['~/scan']\n'''extra\nkey''' = true\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw control in a leading comment": [@"# extra \001 text\r\nscan.roots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw control in a trailing comment": [@"scan.roots = ['~/scan'] # extra \001 text\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"raw control in an array comment": [@"scan.roots = [# extra \001 text\n'~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare carriage return in a comment": [@"# extra\rtext\nscan.roots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"unknown string escape": [@"[scan]\nroots = [\"~/\\z\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"unsupported two-digit hex escape": [@"scan.roots = [\"~/project\\x1B\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"short Unicode escape": [@"[scan]\nroots = [\"~/\\u063\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"non-hex Unicode escape": [@"[scan]\nroots = [\"~/\\u00g3\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"surrogate Unicode escape": [@"[scan]\nroots = [\"~/\\uD800\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -295,6 +308,18 @@ static void MMCheckTOML(NSString *home) {
                 [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/code"]],
                 [[@"repair imports the decoded root and marks Noo-Noo after " stringByAppendingString:reason] UTF8String]);
     }
+
+    MMSetPref(MMMigratedKey, nil);
+    MMSetPref(@"noonoo.mode", nil);
+    MMWriteText(config, @"# legacy\tconfig\r\nscan.roots = [\"~/project\\e\", \"~/escaped\\u0001control\", "
+                        "'~/raw\ttab', \"~/escaped\\ttab\"] # scan\troots\r\nauto_clean.enabled = false\n");
+    plan = MMImportLegacy(home);
+    NSArray *roots = @[@"~/project\033", @"~/escaped\001control", @"~/raw\ttab", @"~/escaped\ttab"];
+    MMCheck(![plan[@"errors"] count] && [plan[@"files"][@"noonoo/legacy-config.json"][@"scan"][@"roots"] isEqual:roots],
+            "legacy escape, escaped controls and raw tabs decode in roots");
+    MMCheck(MMPref(MMMigratedKey)[@"noonoo"] && [MMPref(@"noonoo.mode") isEqual:@"idle"] &&
+            [[rules read][@"roots"] isEqual:[@[@"~/existing", @"~/code"] arrayByAddingObjectsFromArray:roots]],
+            "legacy escape imports roots and settings before marking Noo-Noo complete");
 }
 
 static void MMCheckAppPaths(NSString *home, NSString *outside) {
