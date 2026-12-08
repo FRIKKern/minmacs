@@ -18,7 +18,7 @@ test("the log's Undo button responds to a click", () => {
 })
 
 test("the fixture answer can be read and scrolled at the minimum size", () => {
-  const app = demo(28, { ask: "why did you stop 4321" })
+  const app = demo(28, { ask: "why did you stop :4321" })
   const reason = app.find("Its reason: idle for")
   ok(reason)
   app.wheel(reason.x, reason.y, "down")
@@ -31,15 +31,25 @@ test("the fixture answer can be read and scrolled at the minimum size", () => {
   ok(app.find("Its reason: idle for"))
 })
 
-test("the stop history requires the fixture's port", () => {
-  const stopped = answerFor("Why did you stop :4321 Astro?")
-  ok("entries" in stopped)
-  equal(stopped.entries.length, 2)
+test("the stop history requires the fixture's port in the queried clause", () => {
+  for (const question of [
+    "Why did you stop :4321 Astro?",
+    "Why was :4321 stopped when you stopped :3001?",
+    "Why did you stop the server on port 4321?",
+  ]) {
+    const stopped = answerFor(question)
+    ok("entries" in stopped)
+    equal(stopped.entries.length, 2, question)
+  }
 
   for (const question of [
     "Why did you stop :3001?",
     "With :4321 still up, why did you stop :3001?",
     "With :4321 still up, why did you stop the server on :3001?",
+    "Why was :3001 stopped when you stopped :4321?",
+    "Why did you stop the server after you stopped :4321?",
+    "Why did you stop the server after 4321 seconds?",
+    "Why did you stop 4321?",
     "Why did you stop :43210?",
     "Why did you stop the server?",
   ]) {
@@ -79,6 +89,29 @@ test("the Ask field clips whole glyphs and places the cursor by column", () => {
   equal(app.cell(x + 34, y).text, " ")
   equal(app.cell(x + 34, y).bg, "#ededed")
   equal(app.cell(x + 37, y).text, "▌")
+})
+
+test("Backspace removes whole graphemes from the Ask field", () => {
+  const app = demo(28)
+  const field = app.find("Ask MinMacs")
+  ok(field)
+  const { x, y } = field
+  app.press("a")
+  app.input("\x1b[200~x👩‍💻e\u0301\x1b[201~")
+  equal(app.cell(x + 3, y).text, "e\u0301")
+  equal(app.cell(x + 4, y).bg, "#ededed")
+
+  app.press("backspace")
+  equal(app.cell(x + 1, y).text, "👩‍💻")
+  equal(app.cell(x + 3, y).text, " ")
+  equal(app.cell(x + 3, y).bg, "#ededed")
+
+  app.press("backspace")
+  equal(app.cell(x, y).text, "x")
+  equal(app.cell(x + 1, y).text, " ")
+  equal(app.cell(x + 1, y).bg, "#ededed")
+  app.press("enter")
+  ok(app.find("You asked “x”"))
 })
 
 test("the question echo wraps and truncates by column", () => {

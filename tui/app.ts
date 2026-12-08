@@ -258,6 +258,7 @@ let logOffset = 0
 const demoUndos = new Set<number>() // log entries whose Undo was played
 let asking = false // the keyboard is in Ask MinMacs
 let field = ""
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 let answer: Answer | null = null
 let answerOffset = 0
 let pressed: string | null = null
@@ -1457,7 +1458,8 @@ export function keys(key: Key) {
       return true
     }
     if (key.name === "backspace") {
-      field = [...field].slice(0, -1).join("")
+      const last = graphemes.segment(field).containing(field.length - 1)
+      field = field.slice(0, last?.index ?? 0)
       return true
     }
     if ((key.name === "char" || key.name === "paste") && !key.ctrl) {

@@ -95,7 +95,7 @@ for (const [c, r] of sizes) {
   shot("6-done", c, r, { run: "done" })
   shot("7-settings", c, r, { screen: "settings", settingIndex: 1 })
   shot("8-ask-plan", c, r, { ask: "what would you clean now" })
-  shot("9-ask-why", c, r, { ask: "why did you stop 4321" })
+  shot("9-ask-why", c, r, { ask: "why did you stop :4321" })
   shot("10-week", c, r, { week: true })
   shot("11-asking", c, r, { asking: true, field: "why did you stop" })
 }
