@@ -198,11 +198,12 @@ static MMMMTabRead *ReadTabs(MMProcKey key, NSString *bid) {
     return r;
 }
 
-static NSArray *TabKey(MMMinMacsTab *t) { return @[@(t.windowID), @(t.tabID), t.url ?: @""]; }
+static BOOL CanMatchTab(MMMinMacsTab *t) { return !t.privateWindow && t.url.length && t.windowID && t.tabID; }
+static NSArray *TabKey(MMMinMacsTab *t) { return @[t.windowID, t.tabID, t.url]; }
 
 static NSSet<NSArray *> *TabKeysOf(MMMMTabRead *r) {
     NSMutableSet *out = [NSMutableSet new];
-    for (MMMinMacsTab *t in r.tabs) if (!t.privateWindow && t.url.length) [out addObject:TabKey(t)];
+    for (MMMinMacsTab *t in r.tabs) if (CanMatchTab(t)) [out addObject:TabKey(t)];
     return out;
 }
 
@@ -249,7 +250,7 @@ static MMMMTabRead *TabsOf(MMProcKey k, NSString *bid, BOOL wait) {
 static NSArray<MMMinMacsTab *> *LocalTabs(NSArray<MMMinMacsTab *> *tabs, NSSet<NSNumber *> *ports) {
     NSMutableArray *out = [NSMutableArray new];
     for (MMMinMacsTab *t in tabs) {
-        if (t.privateWindow || !t.url.length || !t.windowID || t.tabID <= 0) continue;
+        if (!CanMatchTab(t)) continue;
         if (!MMMinMacsIsLocalHost([NSURL URLWithString:t.url].host)) continue;
         NSInteger port = MMMinMacsPortOf(t.url);
         if (port && [ports containsObject:@(port)]) [out addObject:t];

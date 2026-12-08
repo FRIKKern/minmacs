@@ -6,9 +6,6 @@
 #import <errno.h>
 #import "Experts/MinMacs/MMMinMacs.h"
 
-@implementation MMMinMacsTab
-@end
-
 static NSSet *Chromium(void) {
     static NSSet *s; static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [NSSet setWithArray:@[@"com.google.Chrome", @"com.google.Chrome.canary", @"org.chromium.Chromium",
@@ -120,21 +117,48 @@ static NSString *HostOf(NSString *url) {
     return [h hasPrefix:@"www."] ? [h substringFromIndex:4] : h;
 }
 
-static NSInteger Identifier(id raw) {
-    if (![raw isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)raw) == CFBooleanGetTypeID()) return 0;
+static id Identifier(id raw) {
+    if ([raw isKindOfClass:NSString.class]) {
+        NSString *text = raw;
+        return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length ? raw : nil;
+    }
+    if (![raw isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)raw) == CFBooleanGetTypeID()) return nil;
     NSInteger value = [raw integerValue];
-    return [raw isEqualToNumber:@(value)] ? value : 0;
+    return value && [raw isEqualToNumber:@(value)] ? raw : nil;
+}
+
+@implementation MMMinMacsTab
+- (void)setWindowID:(id)windowID { _windowID = Identifier(windowID); }
+- (void)setTabID:(id)tabID {
+    id identifier = Identifier(tabID);
+    _tabID = [identifier isKindOfClass:NSNumber.class] && [identifier integerValue] < 0 ? nil : identifier;
+}
+@end
+
+static NSComparisonResult CompareIdentifiers(id a, id b) {
+    if (a == b) return NSOrderedSame;
+    if (!a || !b) return a ? NSOrderedDescending : NSOrderedAscending;
+    if ([a isKindOfClass:NSNumber.class])
+        return [b isKindOfClass:NSNumber.class] ? [a compare:b] : NSOrderedAscending;
+    if ([b isKindOfClass:NSNumber.class]) return NSOrderedDescending;
+    return [a compare:b options:NSLiteralSearch];
 }
 
 /// Apple events through ScriptingBridge, to one process id. The person's permission is asked by macOS
 /// the first time, under Privacy and Security, Automation.
 @interface MMMinMacsAppleEvents : NSObject <MMMinMacsTabBridge>
+#ifdef MM_TESTS
+@property (strong) id fixtureApp;
+#endif
 @end
 
 @implementation MMMinMacsAppleEvents
 
 - (id)appFor:(pid_t)pid {
-    if (pid <= 1) return nil;
+#ifdef MM_TESTS
+    if (self.fixtureApp) return self.fixtureApp;
+#endif
+    if (TestHomeRefuses() || pid <= 1) return nil;
     Class sb = SBApplicationClass();
     // applicationWithProcessIdentifier: takes a pid_t, so it is called through an IMP of the right type.
     SEL sel = NSSelectorFromString(@"applicationWithProcessIdentifier:");
@@ -156,20 +180,19 @@ static NSInteger Identifier(id raw) {
 }
 
 - (NSArray<MMMinMacsTab *> *)tabsOf:(pid_t)pid bundleID:(NSString *)bid error:(NSString **)error {
-    if (TestHomeRefuses()) { if (error) *error = TestHomeRefuses(); return nil; }
     if (!MMMinMacsCanTrim(bid)) { if (error) *error = @"MinMacs cannot read this browser's tabs"; return nil; }
     id app = [self appFor:pid];
-    if (!app) { if (error) *error = @"Apple events are not available"; return nil; }
+    if (!app) { if (error) *error = TestHomeRefuses() ?: @"Apple events are not available"; return nil; }
     BOOL chromium = MMMinMacsHasStableTabIDs(bid);
     NSMutableArray<MMMinMacsTab *> *out = [NSMutableArray new];
     @try {
         id<MMMinMacsSBElements> windows = [app valueForKey:@"windows"];
         NSArray *wids = [windows arrayByApplyingSelector:NSSelectorFromString(@"id")];
         if (![wids isKindOfClass:NSArray.class]) { if (error) *error = @"MinMacs may not read tabs. Allow it in System Settings, Privacy and Security, Automation"; return nil; }
-        for (NSUInteger w = 0; w < wids.count; w++) {
-            NSInteger windowID = Identifier(wids[w]);
+        for (id rawWindowID in wids) {
+            id windowID = Identifier(rawWindowID);
             if (!windowID) continue;
-            id window = [windows objectWithID:wids[w]];
+            id window = [windows objectWithID:windowID];
             // Only Chromium's incognito windows are skipped. Safari's scripting does not say which windows are private.
             if (chromium && ![Get(window, @"mode") isEqual:@"normal"]) continue;
             id<MMMinMacsSBElements> tabs = [window valueForKey:@"tabs"];
@@ -180,13 +203,13 @@ static NSInteger Identifier(id raw) {
                 (chromium && (![ids isKindOfClass:NSArray.class] || ids.count != urls.count))) continue;
             if (![titles isKindOfClass:NSArray.class] || titles.count != urls.count) titles = nil;
             for (NSUInteger i = 0; i < urls.count; i++) {
-                NSInteger tabID = chromium ? Identifier(ids[i]) : (NSInteger)i + 1;
-                if (tabID <= 0 || ![urls[i] isKindOfClass:NSString.class]) continue;
+                if (![urls[i] isKindOfClass:NSString.class]) continue;
                 MMMinMacsTab *t = [MMMinMacsTab new];
+                t.tabID = chromium ? ids[i] : @(i + 1);
+                if (!t.tabID) continue;
                 t.url = urls[i];
                 t.title = i < titles.count && [titles[i] isKindOfClass:NSString.class] ? titles[i] : t.url;
                 t.windowID = windowID;
-                t.tabID = tabID;
                 t.host = HostOf(t.url);
                 [out addObject:t];
             }
@@ -200,23 +223,29 @@ static NSInteger Identifier(id raw) {
 
 - (NSArray<MMMinMacsTab *> *)close:(NSArray<MMMinMacsTab *> *)tabs pid:(pid_t)pid bundleID:(NSString *)bid {
     NSMutableArray<MMMinMacsTab *> *closed = [NSMutableArray new];
-    if (TestHomeRefuses() || !tabs.count || !MMMinMacsCanTrim(bid)) return closed;
+    if (!tabs.count || !MMMinMacsCanTrim(bid)) return closed;
     id app = [self appFor:pid];
     if (!app) return closed;
     BOOL chromium = MMMinMacsHasStableTabIDs(bid);
     // Safari names tabs by index, so each window closes from its highest index down.
     NSArray *ordered = [tabs sortedArrayUsingComparator:^NSComparisonResult(MMMinMacsTab *a, MMMinMacsTab *b) {
-        if (a.windowID != b.windowID) return a.windowID < b.windowID ? NSOrderedAscending : NSOrderedDescending;
-        return a.tabID > b.tabID ? NSOrderedAscending : a.tabID < b.tabID ? NSOrderedDescending : NSOrderedSame;
+        NSComparisonResult windows = CompareIdentifiers(a.windowID, b.windowID);
+        return windows == NSOrderedSame ? CompareIdentifiers(b.tabID, a.tabID) : windows;
     }];
     @try {
         id<MMMinMacsSBElements> windows = [app valueForKey:@"windows"];
         for (MMMinMacsTab *t in ordered) {
-            if (t.privateWindow || !t.windowID || t.tabID <= 0) continue;
-            id window = [windows objectWithID:@(t.windowID)];
+            if (t.privateWindow || !t.windowID || !t.tabID) continue;
+            if (!chromium && ![t.tabID isKindOfClass:NSNumber.class]) continue;
+            id window = [windows objectWithID:t.windowID];
             if (chromium && ![Get(window, @"mode") isEqual:@"normal"]) continue;
             id<MMMinMacsSBElements> wt = [window valueForKey:@"tabs"];
-            id<MMMinMacsSBObject> tab = chromium ? [wt objectWithID:@(t.tabID)] : (t.tabID - 1 < (NSInteger)wt.count ? wt[(NSUInteger)(t.tabID - 1)] : nil);
+            id<MMMinMacsSBObject> tab;
+            if (chromium) tab = [wt objectWithID:t.tabID];
+            else {
+                NSUInteger index = [t.tabID unsignedIntegerValue] - 1;
+                tab = index < wt.count ? wt[index] : nil;
+            }
             if (!tab) continue;
             // A tab that moved on since it was read stays open.
             NSString *now = Get(tab, @"URL");
@@ -270,6 +299,15 @@ static NSInteger Identifier(id raw) {
 }
 
 @end
+
+#ifdef MM_TESTS
+id<MMMinMacsTabBridge> MMMinMacsTabBridgeForTestApp(id app) {
+    if (!app || !TestHomeRefuses()) return nil;
+    MMMinMacsAppleEvents *bridge = [MMMinMacsAppleEvents new];
+    bridge.fixtureApp = app;
+    return bridge;
+}
+#endif
 
 static id<MMMinMacsTabBridge> gBridge;
 void MMMinMacsUseTabBridge(id<MMMinMacsTabBridge> bridge) { @synchronized (MMMinMacsTab.class) { gBridge = bridge; } }

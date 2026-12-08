@@ -44,7 +44,8 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 @interface MMMinMacsTab : NSObject
 @property (copy) NSString *url, *title, *host;
 @property (copy) NSString *verdict;                     // noise, work or other, from the rules
-@property NSInteger windowID, tabID;                    // tabID is the tab's id in Chromium, its index in Safari
+/// AppleScript IDs are strings or numbers. Safari uses a one-based number for the tab position.
+@property (nonatomic, strong) id windowID, tabID;
 /// YES for a tab of a private window. A bridge skips those windows, and the expert drops any such tab it is handed.
 @property BOOL privateWindow;
 @end
@@ -80,6 +81,8 @@ NSString *MMMinMacsReopenTabs(NSString *bundleID, NSString *appPath, NSArray<NSS
 #ifdef MM_TESTS
 /// Treats a fixture app as a Chromium browser, so a test never needs a real browser's bundle id.
 void MMMinMacsAddTestBrowser(NSString *bundleID);
+/// Runs the Apple events bridge against a fixture instead of asking ScriptingBridge for an application.
+id<MMMinMacsTabBridge> MMMinMacsTabBridgeForTestApp(id app);
 #endif
 
 #pragma mark Input

@@ -69,7 +69,7 @@ static NSString *Host(NSString *url) {
         if ((t[@"pid"] ? [t[@"pid"] intValue] : self.defaultPID) != pid || [t[@"mode"] isEqual:@"incognito"]) continue;
         MMMinMacsTab *x = [MMMinMacsTab new];
         x.url = t[@"url"]; x.title = t[@"title"] ?: t[@"url"]; x.host = Host(x.url);
-        x.windowID = [t[@"window"] integerValue]; x.tabID = [t[@"id"] integerValue];
+        x.windowID = t[@"window"]; x.tabID = t[@"id"];
         x.privateWindow = [t[@"private"] boolValue];
         [out addObject:x];
     }
@@ -81,7 +81,7 @@ static NSString *Host(NSString *url) {
     for (MMMinMacsTab *t in tabs) {
         for (NSMutableDictionary *e in [j[@"tabs"] copy]) {
             if ((e[@"pid"] ? [e[@"pid"] intValue] : self.defaultPID) != pid ||
-                [e[@"window"] integerValue] != t.windowID || [e[@"id"] integerValue] != t.tabID) continue;
+                ![e[@"window"] isEqual:t.windowID] || ![e[@"id"] isEqual:t.tabID]) continue;
             if (self.moveHost && [Host(e[@"url"]) isEqualToString:self.moveHost]) e[@"url"] = @"https://moved.example.org/";
             if (![e[@"url"] isEqualToString:t.url]) continue;
             [j[@"tabs"] removeObject:e];
@@ -99,6 +99,120 @@ static NSString *Host(NSString *url) {
     return nil;
 }
 @end
+
+#pragma mark ScriptingBridge fixtures
+
+@interface TScriptElements : NSObject
+- (instancetype)initWithElements:(NSArray *)elements;
+@property (readonly) NSArray *elements;
+@property (readonly) NSMutableArray *idLookups, *indexLookups;
+@end
+
+@interface TScriptElement : NSObject
+@property (strong) id scriptID;
+@property (copy) NSString *mode, *URL, *title, *name;
+@property (strong) TScriptElements *tabs;
+@property BOOL closed;
+@end
+
+@implementation TScriptElement
+- (NSError *)lastError { return nil; }
+- (id)sendEvent:(AEEventClass)eventClass id:(AEEventID)eventID parameters:(DescType)firstParamCode, ... {
+    self.closed = eventClass == 'core' && eventID == 'clos' && firstParamCode == 0;
+    return nil;
+}
+@end
+
+@implementation TScriptElements
+- (instancetype)initWithElements:(NSArray *)elements {
+    if ((self = [super init])) {
+        _elements = [elements copy];
+        _idLookups = [NSMutableArray new];
+        _indexLookups = [NSMutableArray new];
+    }
+    return self;
+}
+- (NSArray *)arrayByApplyingSelector:(SEL)selector {
+    NSString *key = NSStringFromSelector(selector);
+    // As in a bulk ScriptingBridge read, an absent value occupies its slot as NSNull.
+    return [self.elements valueForKey:[key isEqualToString:@"id"] ? @"scriptID" : key];
+}
+- (id)objectWithID:(id)identifier {
+    [self.idLookups addObject:identifier ?: NSNull.null];
+    for (TScriptElement *element in self.elements) if ([element.scriptID isEqual:identifier]) return element;
+    return nil;
+}
+- (NSUInteger)count { return self.elements.count; }
+- (id)objectAtIndexedSubscript:(NSUInteger)index {
+    [self.indexLookups addObject:@(index)];
+    return self.elements[index];
+}
+@end
+
+static int BridgeIDs(NSString *style) {
+    BOOL safari = [style isEqualToString:@"safari"];
+    BOOL text = [style isEqualToString:@"text"];
+    BOOL invalid = [style isEqualToString:@"invalid"];
+    NSString *bundleID = safari ? @"com.apple.Safari" : @"com.google.Chrome";
+    id windowID = text ? @"  window-0042  " : @42;
+    id tabID = text ? @"0007" : @7;
+    TScriptElement *tab = [TScriptElement new];
+    tab.scriptID = tabID;
+    tab.URL = @"http://localhost:3000/one";
+    NSMutableArray *fixtureTabs = [NSMutableArray new], *fixtureWindows = [NSMutableArray new];
+    if (invalid) {
+        NSArray *invalidIDs = @[NSNull.null, @"", @" \t\n", @{}, @[], @YES, @0, @1.5];
+        // The last entry has one omitted ID at each level.
+        for (NSUInteger i = 0; i <= invalidIDs.count; i++) {
+            id identifier = i < invalidIDs.count ? invalidIDs[i] : nil;
+            TScriptElement *badTab = [TScriptElement new], *badWindow = [TScriptElement new];
+            badTab.scriptID = identifier;
+            badTab.URL = tab.URL;
+            badWindow.scriptID = identifier;
+            badWindow.mode = @"normal";
+            badWindow.tabs = [[TScriptElements alloc] initWithElements:@[tab]];
+            [fixtureTabs addObject:badTab];
+            [fixtureWindows addObject:badWindow];
+        }
+    }
+    [fixtureTabs addObject:tab];
+    TScriptElement *second = [TScriptElement new];
+    second.URL = @"http://localhost:3000/two";
+    if (safari) [fixtureTabs addObject:second];
+    TScriptElement *window = [TScriptElement new];
+    window.scriptID = windowID;
+    window.mode = @"normal";
+    window.tabs = [[TScriptElements alloc] initWithElements:fixtureTabs];
+    [fixtureWindows addObject:window];
+    TScriptElements *windows = [[TScriptElements alloc] initWithElements:fixtureWindows];
+    id<MMMinMacsTabBridge> bridge = MMMinMacsTabBridgeForTestApp(@{@"windows": windows});
+    NSString *error = nil;
+    NSArray<MMMinMacsTab *> *read = [bridge tabsOf:getpid() bundleID:bundleID error:&error];
+    if (error || read.count != (safari ? 2 : 1) || ![read.firstObject.url isEqual:tab.URL] ||
+        read.firstObject.windowID != windowID || windows.idLookups.count != 1 || windows.idLookups.firstObject != windowID) {
+        fprintf(stderr, "bridge discovery returned unexpected tabs or window IDs\n");
+        return 1;
+    }
+    if (safari ? ![read.firstObject.tabID isEqual:@1] || ![read.lastObject.tabID isEqual:@2] : read.firstObject.tabID != tabID) {
+        fprintf(stderr, "bridge discovery changed the tab IDs\n");
+        return 1;
+    }
+    [windows.idLookups removeAllObjects];
+    NSArray *targets = read;
+    if (invalid) {
+        MMMinMacsTab *missingID = [MMMinMacsTab new];
+        missingID.windowID = windowID;
+        missingID.url = tab.URL;
+        targets = [read arrayByAddingObject:missingID];
+    }
+    NSArray *closed = [bridge close:targets pid:getpid() bundleID:bundleID];
+    if (closed.count != read.count || !tab.closed || windows.idLookups.count != read.count || windows.idLookups.firstObject != windowID) {
+        fprintf(stderr, "bridge close used unexpected window IDs or closed the wrong tabs\n");
+        return 1;
+    }
+    if (safari) return !second.closed || window.tabs.idLookups.count || ![window.tabs.indexLookups isEqual:@[@1, @0]];
+    return window.tabs.idLookups.count != 1 || window.tabs.idLookups.firstObject != tabID;
+}
 
 #pragma mark Drawing specs with the kit
 
@@ -315,6 +429,7 @@ int main(int argc, const char *argv[]) {
         NSMutableArray<NSString *> *args = [NSMutableArray new];
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
+        if ([cmd isEqualToString:@"bridge-ids"] && args.count == 2) return BridgeIDs(args[1]);
         MMMinMacsExpert *e = MMMinMacsExpert.shared;
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"localtab"] && args.count > 1) {

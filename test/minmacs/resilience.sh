@@ -114,6 +114,15 @@ check "minmacs: Wrap Up closes only a planned tab identity" "['http://localhost:
 check "minmacs: Wrap Up leaves the replacement tab open" "[99]" "$(json "[t['id'] for t in j['tabs']]" <"$mx_edge_tabs")"
 
 cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[
+  {"window":"window-1","id":"99","url":"http://localhost:3000/replaced"},
+  {"window":"window-1","id":"tab-2","url":"http://localhost:3000/unchanged"}
+]}
+EOF
+check "minmacs: Wrap Up matches text IDs and keeps a numeric replacement" "['http://localhost:3000/unchanged'] 1" \
+  "$(mxe wrap-tabs | json "str(j['reopen']['urls']) + ' ' + str(j['kept'])")"
+
+cat >"$mx_edge_tabs" <<'EOF'
 {"tabs":[{"window":1,"id":1,"url":"http://localhost:3000/replaced","title":"Original tab"}]}
 EOF
 check "minmacs: Wrap Up skips index-only Safari tabs" skipped "$(mxe wrap-safari-tabs)"
