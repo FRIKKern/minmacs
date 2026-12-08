@@ -55,13 +55,15 @@ static NSInteger Int(id v, NSInteger dflt) { return [v isKindOfClass:NSNumber.cl
     NSDictionary *h = [v[@"history"] isKindOfClass:NSDictionary.class] ? v[@"history"] : @{};
     MMGitFacts *g = [MMGitFacts new];
     g.branch = Str(f[@"branch"]); g.head = Str(f[@"head"]); g.defaultBranch = Str(f[@"def"]); g.upstream = Str(f[@"up"]);
-    g.upstreamGone = [f[@"gone"] boolValue]; g.upstreamUnknown = [f[@"upUnread"] boolValue];
+    g.upstreamUnknown = Int(f[@"upUnread"], 0) != 0 || (f[@"gone"] && ![f[@"gone"] isKindOfClass:NSNumber.class]) ||
+                        (f[@"upUnread"] && ![f[@"upUnread"] isKindOfClass:NSNumber.class]);
+    g.upstreamGone = !g.upstreamUnknown && Int(f[@"gone"], 0) != 0;
     g.stashes = Int(f[@"stashes"], -1);   // issue #116: not known keeps
     g.dirty = Int(s[@"dirty"], -1); g.untracked = Int(s[@"untracked"], -1);   // not known yet counts as dirty
     g.notInDefault = Int(h[@"notInDefault"], -1); g.unpushed = Int(h[@"unpushed"], -1);
     g.behindDefault = Int(h[@"behindDefault"], -1); g.subject = Str(h[@"subject"]);
     g.ahead = Int(h[@"ahead"], 0); g.behind = Int(h[@"behind"], 0);
-    g.onRemote = [h[@"onRemote"] boolValue];
+    g.onRemote = Int(h[@"onRemote"], 0) != 0;
     NSUInteger m = [MergeWords() indexOfObject:Str(h[@"merged"]) ?: @"none"];
     g.merged = m == NSNotFound ? MMMergedNone : (MMMergeKind)m;
     if ([h[@"lastCommit"] isKindOfClass:NSNumber.class]) g.lastCommit = [NSDate dateWithTimeIntervalSince1970:[h[@"lastCommit"] doubleValue]];
@@ -216,7 +218,10 @@ static NSString *Stamp(NSString *path) { return StampWhy(path, NULL); }
 
 static BOOL IsSha(NSString *s) {
     if (s.length != 40 && s.length != 64) return NO;
-    return [s rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location == NSNotFound;
+    static NSCharacterSet *notHex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ notHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet; });
+    return [s rangeOfCharacterFromSet:notHex].location == NSNotFound;
 }
 
 /// A file git rewrites whole, parsed once per stamp and kept per path; a missing one parses as no bytes. #96, #116: one
@@ -245,12 +250,20 @@ static id Parsed(NSString *path, id (^parse)(NSData *bytes)) {
 /// packed-refs as ref name to sha, or kUnread. A name that is not UTF-8 is kept with U+FFFD, and no lookup asks for it.
 static id PackedRefs(NSString *common) {
     return Parsed([common stringByAppendingPathComponent:@"packed-refs"], ^id(NSData *bytes) {
+        const unsigned char *raw = bytes.bytes;
+        if (bytes.length && raw[bytes.length - 1] != '\n') return kUnread;
         NSMutableDictionary *refs = [NSMutableDictionary new];
         for (NSString *line in FileLines(bytes)) {
-            if (line.length < 42 || [line hasPrefix:@"#"] || [line hasPrefix:@"^"]) continue;
+            if (!line.length || [line hasPrefix:@"#"]) continue;
+            if ([line hasPrefix:@"^"]) {
+                if (!IsSha([line substringFromIndex:1])) return kUnread;
+                continue;
+            }
             NSRange sp = [line rangeOfString:@" "];
-            if (sp.location == NSNotFound) continue;
-            refs[[line substringFromIndex:NSMaxRange(sp)]] = [line substringToIndex:sp.location];
+            if (sp.location == NSNotFound || NSMaxRange(sp) == line.length) return kUnread;
+            NSString *sha = [line substringToIndex:sp.location];
+            if (!IsSha(sha)) return kUnread;
+            refs[[line substringFromIndex:NSMaxRange(sp)]] = sha;
         }
         return refs;
     });
@@ -278,12 +291,11 @@ static id ConfigItems(NSString *path) {
     return Parsed(path, ^id(NSData *bytes) { return MMGitConfigItems(bytes, path); });
 }
 
-/// The stash entries made on branch, from logs/refs/stash: "WIP on <branch>:" or "On <branch>:". -1 when the log is
+/// The stash entries made on branch (or on detached HEAD), from logs/refs/stash. -1 when the log is
 /// there and cannot be read, issue #116. A line that is not UTF-8 still counts, its subject read with U+FFFD, so a
 /// branch whose name is not UTF-8 matches its own entries, and at worst those of a name that reads the same: more,
 /// never fewer.
 static NSInteger StashesOn(NSString *common, NSString *branch) {
-    if (!branch.length) return 0;
     id lines = Parsed([common stringByAppendingPathComponent:@"logs/refs/stash"], ^id(NSData *bytes) {
         NSMutableArray *subjects = [NSMutableArray new];
         for (NSString *line in FileLines(bytes)) {
@@ -310,12 +322,15 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     NSString *gitDir = [line substringFromIndex:8];
     if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
+    if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
     NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
-    return @{@"gitDir": gitDir, @"common": common.stringByStandardizingPath};
+    common = common.stringByStandardizingPath;
+    if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    return @{@"gitDir": gitDir, @"common": common};
 }
 
 /// Everything git's files tell with no spawn, plus the stamps the fingerprints are made of. Issue #116: what cannot be
@@ -332,7 +347,7 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
         if (sha == kUnread) headUnread = YES;
         else if (sha) f[@"head"] = sha;   // nil: a branch with no commit yet
     } else if (IsSha(line)) f[@"head"] = line;
-    else if (line) headUnread = YES;      // a HEAD git does not write
+    else headUnread = YES;
     if (headUnread) f[@"headUnread"] = @YES;
     f[@"index"] = Stamp([gitDir stringByAppendingPathComponent:@"index"]);
 
@@ -368,7 +383,7 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
     }
     f[@"fetched"] = Stamp([common stringByAppendingPathComponent:@"FETCH_HEAD"]);
     f[@"packed"] = Stamp([common stringByAppendingPathComponent:@"packed-refs"]);
-    f[@"stashes"] = @(headUnread && !f[@"branch"] ? -1 : StashesOn(common, f[@"branch"]));
+    f[@"stashes"] = @(headUnread && !f[@"branch"] ? -1 : StashesOn(common, f[@"branch"] ?: @"(no branch)"));
     return f;
 }
 

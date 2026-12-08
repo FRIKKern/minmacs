@@ -35,13 +35,15 @@ static void NonBlocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONB
 /// Reads what fd holds now into d. NO once the writer closed it or it failed.
 static BOOL Drain(int fd, NSMutableData *d) {
     char buf[65536];
-    for (;;) {
+    // Yield to poll even if the child continually writes faster than we drain.
+    for (NSUInteger reads = 0; reads < 8;) {
         ssize_t n = read(fd, buf, sizeof buf);
-        if (n > 0) { [d appendBytes:buf length:(NSUInteger)n]; continue; }
+        if (n > 0) { [d appendBytes:buf length:(NSUInteger)n]; reads++; continue; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) return YES;
         return NO;
     }
+    return YES;
 }
 
 MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData) {
@@ -80,34 +82,37 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     BOOL outOpen = YES, errOpen = YES, inOpen = wfd >= 0;
     if (inOpen && !input.length) { [in.fileHandleForWriting closeFile]; inOpen = NO; }
     NSUInteger written = 0;
-    NSMutableData *o = [NSMutableData new], *x = [NSMutableData new];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(timeout, 0)], *killAt = nil, *stopAt = nil;
+    NSMutableData *o = outData ? [NSMutableData new] : nil, *x = errData ? [NSMutableData new] : nil;
+    double deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 + fmax(timeout, 0);
+    double killAt = 0, stopAt = 0;
 
     for (;;) {
         BOOL running = !exited && t.running;
         if (!outOpen && !errOpen && !inOpen && !running) break;
-        NSDate *now = NSDate.date;
-        if (!r.timedOut && [now compare:deadline] != NSOrderedAscending) {
+        double now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+        if (!r.timedOut && now >= deadline) {
             r.timedOut = YES;
-            if (running) [t terminate];
-            killAt = [now dateByAddingTimeInterval:kKillAfter];
+            if (running) {
+                [t terminate];
+                killAt = now + kKillAfter;
+            }
         }
-        if (killAt && [now compare:killAt] != NSOrderedAscending) {
-            killAt = nil;
+        if (killAt && now >= killAt) {
+            killAt = 0;
             // Only the child this call started, and only while it still runs.
-            if (t.running && pid > 1) kill(pid, SIGKILL);
-            stopAt = [now dateByAddingTimeInterval:kDrainAfter];
+            if (running && pid > 1) kill(pid, SIGKILL);
+            stopAt = now + kDrainAfter;
         }
-        if (stopAt && [now compare:stopAt] != NSOrderedAscending) break;   // a grandchild may hold the pipes
-        if (r.timedOut && !killAt && !stopAt && !running) stopAt = [now dateByAddingTimeInterval:kDrainAfter];
+        if (stopAt && now >= stopAt) break;   // a grandchild may hold the pipes
+        if (r.timedOut && !stopAt && !running) { killAt = 0; stopAt = now + kDrainAfter; }
 
         struct pollfd p[4]; nfds_t n = 0;
         if (kq >= 0 && !exited) p[n++] = (struct pollfd){ .fd = kq, .events = POLLIN };
         if (outOpen) p[n++] = (struct pollfd){ .fd = ofd, .events = POLLIN };
         if (errOpen) p[n++] = (struct pollfd){ .fd = efd, .events = POLLIN };
         if (inOpen) p[n++] = (struct pollfd){ .fd = wfd, .events = POLLOUT };
-        NSDate *next = stopAt ?: killAt ?: deadline;
-        double wait = MIN(MAX(next.timeIntervalSinceNow, 0), 0.05);   // a short step also notices the exit
+        double next = stopAt ?: killAt ?: deadline;
+        double wait = MIN(MAX(next - now, 0), 0.05);   // a short step also notices the exit
         int got = poll(n ? p : NULL, n, (int)ceil(wait * 1000));
         if (got < 0 && errno != EINTR) break;
         if (got <= 0) continue;
@@ -133,7 +138,7 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     [err.fileHandleForReading closeFile];
     if (inOpen) [in.fileHandleForWriting closeFile];
     if (r.timedOut) {
-        if (t.running && pid > 1) kill(pid, SIGKILL);
+        if (!exited && t.running && pid > 1) kill(pid, SIGKILL);
         [t waitUntilExit];
         return r;   // the output of a child that ran past its limit is not used
     }

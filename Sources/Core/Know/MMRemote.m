@@ -5,6 +5,7 @@
 //   available  [ { when: running | established | listening | launchd | attached, ... } ]  any one is enough
 //   attached   [ { children: [names] } | { processes: { names, ... }, parent: "launchd" } ]  each match is a session
 #import "Core/Know/MMRemote.h"
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 #import <mach-o/dyld.h>
 #import <os/lock.h>
@@ -174,7 +175,7 @@ static NSString *How(NSDictionary *a, MMRemoteRow *row) {
             NSArray *files = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)];
             for (NSString *f in files) {
                 if (![f.pathExtension isEqualToString:@"json"]) continue;
-                NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
+                NSData *d = MMReadPlain([dir stringByAppendingPathComponent:f], 1024 * 1024, MMPlainWhole);
                 id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
                 NSString *why = nil;
                 MMRemoteRow *r = [MMRemoteRow rowFrom:j why:&why];
@@ -213,7 +214,6 @@ static NSString *How(NSDictionary *a, MMRemoteRow *row) {
     for (MMRemoteRow *r in _rows) {
         NSDictionary *j = r.json;
         NSArray<NSNumber *> *servers = j[@"server"] ? Find(s, candidates, j[@"server"]) : @[];
-        if (j[@"server"] && !servers.count) continue;
         // Sessions first, since "attached" is one way to be available.
         NSMutableArray<NSNumber *> *sessions = [NSMutableArray new];
         for (NSDictionary *a in j[@"attached"]) {

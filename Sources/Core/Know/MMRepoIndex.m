@@ -707,10 +707,11 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
     NSString *path = w.path;
     *ran = NO; *changed = NO;
-    NSDictionary *dirs;
+    NSDictionary *dirs = nil;
     @synchronized (self) { dirs = _dirs[path]; }
+    NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
-    if (!dirs && readable) dirs = MMGitDirsOf(path);
+    if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
     if (!dirs || !readable) {
         @synchronized (self) {
             *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
@@ -736,10 +737,18 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
     NSString *sfp = MMGitStatusFingerprint(files), *hfp = MMGitHistoryFingerprint(files, w.isMain);
     NSMutableDictionary *counts = [NSMutableDictionary new];
-    NSDictionary *status = old[@"status"], *history = old[@"history"];
-    BOOL statusOK = !force && status && [old[@"sfp"] isEqualToString:sfp];
+    NSDictionary *status = [old[@"status"] isKindOfClass:NSDictionary.class] ? old[@"status"] : nil;
+    NSDictionary *history = [old[@"history"] isKindOfClass:NSDictionary.class] ? old[@"history"] : nil;
+    BOOL statusOK = !force && [sfp isEqual:old[@"sfp"]] && [status[@"dirty"] isKindOfClass:NSNumber.class] &&
+                    [status[@"untracked"] isKindOfClass:NSNumber.class] && [status[@"dirty"] integerValue] >= 0 &&
+                    [status[@"untracked"] integerValue] >= 0;
     if (!statusOK) { status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
-    if (!history || ![old[@"hfp"] isEqualToString:hfp]) {
+    BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
+    if (countsKnown && files[@"head"] && files[@"defTip"])
+        countsKnown = [history[@"notInDefault"] isKindOfClass:NSNumber.class] && [history[@"notInDefault"] integerValue] >= 0 &&
+                      [history[@"behindDefault"] isKindOfClass:NSNumber.class] && [history[@"behindDefault"] integerValue] >= 0;
+    if (!countsKnown || ![history[@"merged"] isKindOfClass:NSString.class] ||
+        (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;
@@ -868,8 +877,9 @@ static size_t UpdateWidth(void) {
     NSString *path = w.path;
     if (!path.length || (wait && NSThread.isMainThread) || !ReadableAt(path, [self readRoots])) return nil;
     if (![self loadCaches]) return nil;   // on main before the caches were read
-    NSDictionary *have = [_sizes peek:path];
-    BOOL stale = [_sizes changed:path fingerprint:@"ok"];
+    id cached = [_sizes peek:path];
+    NSDictionary *have = [cached isKindOfClass:NSDictionary.class] ? cached : nil;
+    BOOL stale = !have || [_sizes changed:path fingerprint:@"ok"];
     if (!wait && !stale) return have;
     if (!wait) {
         @synchronized (self) {

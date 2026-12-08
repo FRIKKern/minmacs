@@ -14,10 +14,10 @@ check "the Know tool builds" 0 "$?"
 check "the Know sources have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$K/clang.log")"
 # The fixtures run under names of their own, so nothing else that looks for a fakeagent can reach them.
 # Other runs on this Mac start fake agents too, so the names carry this run's pid and stay under 16 characters.
-KA="mmka$$"; KH="mmkh$$"
+KA="mmka$$"; KH="mmkh$$"; KC="mmkc$$"
 clang -O1 tools/fakeagent.c -o "$K/bin/$KA" && clang -O1 tools/fakehost.c -o "$K/bin/$KH"
 check "the fake agent and host build" 0 "$?"
-cp "$K/bin/$KA" "$K/bin/codex"
+cp "$K/bin/$KA" "$K/bin/$KC"
 FAKE="$K/bin/$KA"; FHOST="$K/bin/$KH"
 # The fixture rows of tools/fixtures and test/know/rows, with the process names changed to match.
 python3 - "$K/rows" "$KA" "$KH" <<'PYEOF'
@@ -244,8 +244,22 @@ echo "-- a file Know reads that is a named pipe, a socket or a device, issue #96
 
 echo "-- Codex turns, TESTS.md question 10"
 stop "$FA"
-( cd "$K/proj" && exec "$K/bin/codex" ) & CX=$!; procs="$procs $CX"; sleep 1
-codexstate() { "$KT" agents --rows "$bundled" | of "$CX" "$1"; }
+# Use the shipped Codex row with the fixture's name, so a real host row cannot fold the fixture into its own tree.
+mkdir -p "$K/codexrows"
+python3 - "$bundled/codex.json" "$K/codexrows/codex.json" "$KC" <<'PYEOF'
+import json, sys
+
+with open(sys.argv[1]) as source:
+    row = json.load(source)
+for surface in row['surfaces']:
+    process = surface.get('process', {})
+    if 'codex' in process.get('names', []):
+        process['names'] = [sys.argv[3]]
+with open(sys.argv[2], 'w') as dest:
+    json.dump(row, dest)
+PYEOF
+( cd "$K/proj" && exec "$K/bin/$KC" ) & CX=$!; procs="$procs $CX"; sleep 1
+codexstate() { "$KT" agents --rows "$K/codexrows" | of "$CX" "$1"; }
 check "a fake codex process matches the codex row" codex "$(codexstate id)"
 check "  newest turn completed: the row signals decide, and it is idle" idle "$(codexstate state)"
 python3 test/know/codexdb.py "$CODEX_HOME" "$K/proj" inProgress
@@ -324,6 +338,7 @@ printf '%s\t%%8\tfixture-session\t1\tfixture-window-2\t0\n' "$FH2" >>"$K/tmux.pa
 WP=$("$KT" where-prune "$FA2")
 check "Where caches the place of a live pid" "tmux|True" "$(printf '%s' "$WP" | json "j['kind']+'|'+str(j['cachedBefore'])")"
 check "  and drops it once that pid is gone" False "$(printf '%s' "$WP" | json "j['cachedAfter']")"
+check "Where returns no cached place for a pid that just exited" False "$(printf '%s' "$WP" | json "j['returnedAfter']")"
 stop "$FH2"; stop "$FA2"
 printf '%s\t%%7\tfixture-session\t1\tfixture-window\t0\n' "$FH" >"$K/tmux.panes"
 : >"$K/tmux.panes"
@@ -355,6 +370,7 @@ check "MMRun kills a child that ignores SIGTERM" 1 "$(rv term_ignored_killed_wit
 check "MMRun survives a child that never reads its input" 0 "$(rv unread_input_status)"
 check "MMRun returns when a grandchild holds the pipes past the limit" 1 "$(rv held_pipes_return_within_3s)"
 check "MMRun reports a tool that did not run" "0:-1" "$(rv missing_didRun):$(rv missing_status)"
+check "MMRun drains unwanted output without retaining it" 1 "$(rv discarded_output)"
 echo "-- MMSizer, TESTS.md question 11"
 SZ="$K/sizes"; mkdir -p "$SZ/f" "$SZ/h" "$SZ/hout" "$SZ/p" "$SZ/q" "$SZ/q2"
 head -c 65536 /dev/urandom >"$SZ/f/one"; cp -c "$SZ/f/one" "$SZ/f/clone"
@@ -389,6 +405,29 @@ check "  wait NO returns nil, then fills in the background" "nil:v3" "$(cv wait_
 check "  a stale read returns the old value now and the fresh one later" "v3:v4" "$(cv stale_read_returns_old_value):$(cv then_the_fresh_one)"
 check "  forget drops keys that are gone" nil "$(cv forget_drops_dead_keys)"
 check "  persist keeps values across instances" v2 "$(cv persist_survives_a_new_instance)"
+check "  background computes respect writes and drops made while they wait" "new:nil" "$(cv pending_compute_respects_edits)"
 check "  maxAge expires a value" second "$(cv max_age_expires)"
 check "  the cache file is in the support folder" yes "$([ -s "$MINMACS_HOME/know-check.json" ] && echo yes || echo no)"
+
+printf '%s\n' '{"good":{"fp":"one","at":1,"value":"kept"},"bad":{"fp":"two","at":{},"value":"wrong"},"truncated":{"fp":"three","value":"wrong"}}' \
+  >"$MINMACS_HOME/know-corrupt.json"
+check "the fact cache skips malformed entries and keeps valid neighbors" "kept|None|None" \
+  "$("$KT" kept-cache | json "'|'.join(str(j[k]) for k in ('valid','corrupt','truncated'))")"
+printf '%s' '{"good":{"fp":"one","at":1,"value":"unfinished"}' >"$MINMACS_HOME/know-corrupt.json"
+check "truncated fact cache JSON is discarded" None "$("$KT" kept-cache | json "j['valid']")"
+
+mkdir -p "$MINMACS_HOME/workforest"
+printf '%s\n' '{"fixture\nnone":{"at":1,"head":"","pull":null},"fixture\ncorrupt":{"at":1,"head":"","pull":{"number":{}}}}' \
+  >"$MINMACS_HOME/workforest/pulls.json"
+check "a corrupt pull entry is unknown and an explicit empty answer is kept" "nothing|none" \
+  "$("$KT" kept-pulls | json "j['corrupt']+'|'+j['valid']")"
+check "a gh answer that exceeds the result limit is rejected" False "$("$KT" kept-pulls | json "j['overLimit']")"
+
+mkdir -p "$K/remote"
+mkfifo "$K/remote/pipe.json"
+printf '%s\n' '{"id":"fixture","name":"Fixture","kind":"listener","server":{"names":["absent"]},"available":[{"when":"launchd","label":"fixture","default":"enabled"}]}' \
+  >"$K/remote/fixture.json"
+kr=$("$KT" within 2 remote-rows "$K/remote")
+check "remote row loading skips a named pipe without waiting" "1|1" "$(printf '%s' "$kr" | json "str(j['rows'])+'|'+str(j['rejected'])")"
+check "a launchd host can be available without its server process" "True|0" "$(printf '%s' "$kr" | json "str(j['available'])+'|'+str(j['server'])")"
 check "no Know check wrote outside MINMACS_HOME's support folder" no "$([ -e "$REAL_HOME/Library/Application Support/MinMacs/know-check.json" ] && echo yes || echo no)"

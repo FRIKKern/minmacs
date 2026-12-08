@@ -83,7 +83,7 @@ static NSInteger CheckOutcome(NSDictionary *c) {
 MMPullAnswer *MMPullParse(NSData *json) {
     if (!json.length) return nil;
     id a = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
-    if (![a isKindOfClass:NSArray.class]) return nil;
+    if (![a isKindOfClass:NSArray.class] || [a count] > 1) return nil;
     MMPullAnswer *answer = [MMPullAnswer new];
     answer.known = MMPullNone;
     NSDictionary *j = [a count] && [[a firstObject] isKindOfClass:NSDictionary.class] ? [a firstObject] : nil;
@@ -246,14 +246,17 @@ static NSString *KeptFile(void) { return [MMExpertDir(@"workforest") stringByApp
 - (void)load {
     if (_loaded) return;
     _loaded = YES;
-    NSData *d = [NSData dataWithContentsOfFile:KeptFile()];
+    NSData *d = MMReadPlain(KeptFile(), 16u * 1024 * 1024, MMPlainWhole);
     NSDictionary *all = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
     if (![all isKindOfClass:NSDictionary.class]) return;
     for (NSString *key in all) {
         NSDictionary *v = all[key];
         if (![v isKindOfClass:NSDictionary.class] || [Num(v[@"at"]) doubleValue] <= 0 || _answers[key]) continue;
+        MMPull *pull = [MMPull fromJSON:v[@"pull"]];
+        if (!pull && v[@"pull"] != NSNull.null) continue;
         MMPullEntry *e = [MMPullEntry new];
-        e.pull = [MMPull fromJSON:v[@"pull"]]; e.head = Str(v[@"head"]);
+        e.pull = pull;
+        e.head = [v[@"head"] isKindOfClass:NSString.class] ? v[@"head"] : @"";
         e.at = [NSDate dateWithTimeIntervalSince1970:[v[@"at"] doubleValue]];
         _answers[key] = e;
     }
@@ -307,6 +310,7 @@ static NSString *KeptFile(void) { return [MMExpertDir(@"workforest") stringByApp
         if (_noGhUntil && _noGhUntil.timeIntervalSinceNow > 0) return NO;
         if (_failUntil[repo].timeIntervalSinceNow > 0) { _stats[@"backedOff"] = @([_stats[@"backedOff"] integerValue] + 1); return NO; }
         if (!self.gh || !LoggedIn()) { _noGhUntil = [NSDate dateWithTimeIntervalSinceNow:kNoGh]; _stats[@"noGh"] = @([_stats[@"noGh"] integerValue] + 1); return NO; }
+        if (_wanted) [_looking removeObjectForKey:_wanted[@"key"]];
         _wanted = @{@"folder": folder, @"repo": repo, @"branch": branch, @"head": head ?: @"", @"key": key};
         // A branch with no answer yet says it is looking. One with an older answer keeps showing it meanwhile.
         if (!e) { _looking[key] = NSDate.date; look = YES; }
