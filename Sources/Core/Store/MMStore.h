@@ -21,8 +21,12 @@ NSArray<NSString *> *MMRepairOwnFolders(void);
 #ifdef MM_TESTS
 /// A check's seam: the owner MMRepairOwnFolders sees for a folder, from its real owner, so a check can give a fixture
 /// folder another user without root. nil for the real owner.
-void MMUseFolderOwner(uid_t (^)(NSString *path, uid_t owner));
+typedef uid_t (^MMFolderOwner)(NSString *path, uid_t owner);
+void MMUseFolderOwner(MMFolderOwner owner);
 #endif
+
+/// Opens and locks a regular sidecar file. Returns -1 on failure. Closing the descriptor releases the lock.
+int MMLockStoreFile(NSString *path, BOOL exclusive);
 
 /// P35. The one prefs domain. The old apps' domains are read once by the migration in PLAN.md section 8.
 extern NSString *const MMPrefsDomain;                   // @"no.guerrilla.minmacs"
@@ -82,7 +86,7 @@ void MMRulesCheckNow(void);
 - (id)read;                                             // nil when the file is missing or broken
 /// Publishes a complete file only if the path is still absent.
 - (void)createIfMissing:(id)value;
-/// change gets what is on disk now, under the lock, and returns what to write. nil leaves the file as it is.
+/// change runs only under the lock, gets what is on disk now, and returns what to write. nil leaves the file as it is.
 - (void)update:(id (^)(id disk))change;
 @end
 

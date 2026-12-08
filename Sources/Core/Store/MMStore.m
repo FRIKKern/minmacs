@@ -7,7 +7,6 @@
 #import <sys/stat.h>
 #import <fcntl.h>
 #import <unistd.h>
-#import <sys/stat.h>
 
 NSString *const MMPrefsDomain = @"no.guerrilla.minmacs";
 NSString *const MMReviewModelKey = @"review.model";
@@ -67,8 +66,8 @@ NSArray<NSString *> *MMRemoveStaleFiles(void) {
 /// YES when path is a real folder of this uid's, not a link. *repaired says whether it lacked an owner bit and was
 /// set to 0700 now. NO for anything else, which is then neither changed nor looked into.
 #ifdef MM_TESTS
-static uid_t (^gOwnerOf)(NSString *path, uid_t owner);
-void MMUseFolderOwner(uid_t (^owner)(NSString *path, uid_t owner)) { gOwnerOf = [owner copy]; }
+static MMFolderOwner gOwnerOf;
+void MMUseFolderOwner(MMFolderOwner owner) { gOwnerOf = [owner copy]; }
 #endif
 
 static BOOL OwnFolder(NSString *path, BOOL *repaired) {
@@ -120,6 +119,19 @@ NSArray<NSString *> *MMRepairOwnFolders(void) {
 
 #pragma mark Prefs
 
+int MMLockStoreFile(NSString *path, BOOL exclusive) {
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        int rc;
+        do { rc = flock(fd, exclusive ? LOCK_EX : LOCK_SH); } while (rc < 0 && errno == EINTR);
+        if (rc == 0) return fd;
+    }
+    close(fd);
+    return -1;
+}
+
 NSString *MMPrefsTarget(void) {
     NSString *env = HomeEnv();
     if (!env.length) return MMPrefsDomain;
@@ -131,15 +143,15 @@ NSString *MMPrefsTarget(void) {
 /// file alone, under an flock, and never through CFPreferences or cfprefsd, so no test can reach the real domain.
 static NSString *FilePrefsPath(void) {
     NSString *t = MMPrefsTarget();
-    return [t hasPrefix:@"/"] ? t : nil;
+    return [t isEqualToString:MMPrefsDomain] ? nil : t;
 }
 
 /// Runs body with the test plist locked, shared to read and exclusive to write.
 static void WithPrefsFile(NSString *path, BOOL write, void (^body)(void)) {
-    int fd = open([path stringByAppendingString:@".lock"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd >= 0) flock(fd, write ? LOCK_EX : LOCK_SH);
+    int fd = MMLockStoreFile([path stringByAppendingString:@".lock"], write);
+    if (fd < 0) return;
     @try { body(); }
-    @finally { if (fd >= 0) { flock(fd, LOCK_UN); close(fd); } }
+    @finally { close(fd); }
 }
 
 /// The test plist, parsed again only when its inode, change time or size moved. MMSetPref writes it atomically,
@@ -274,14 +286,14 @@ static NSData *MMStateFileJSON(id value) {
 /// flock on a lock file beside the state file, so the app and the CLI take turns. The write goes to a
 /// temp file in the same folder and is renamed over the old one, so a reader never sees half a file.
 - (void)update:(id (^)(id disk))change {
-    NSString *lock = [_path stringByAppendingString:@".lock"];
-    int fd = open(lock.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd >= 0) flock(fd, LOCK_EX);
+    MakeDir(_path.stringByDeletingLastPathComponent);
+    int fd = MMLockStoreFile([_path stringByAppendingString:@".lock"], YES);
+    if (fd < 0) return;
     @try {
         NSData *d = MMStateFileJSON(change([self read]));
         [d writeToFile:_path atomically:YES];
     } @finally {
-        if (fd >= 0) { flock(fd, LOCK_UN); close(fd); }
+        close(fd);
     }
 }
 

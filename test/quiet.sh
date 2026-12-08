@@ -181,6 +181,7 @@ qt_until "j['active'] and j['holders'][0]['pid'] == $qt_s1"
 check "quiet: a hold given --for is active" 0 "$?"
 check "quiet: quiet --json gives its until, 45 minutes after its since" True \
   "$(qt_quiet "abs(j['holders'][0]['until'] - j['holders'][0]['since'] - 2700) <= 2")"
+qt_key=$(json 'next(iter(j["holds"]))' <"$qt/quiet/holds.json")
 # Its time is set to now in holds.json, as if 45 minutes went by. The next read from any process ends it.
 python3 -I -c 'import json, os, sys, time
 p = sys.argv[1]; d = json.load(open(p))
@@ -195,6 +196,30 @@ check "quiet: the held process was not signaled when its time ran out" 0 "$(kill
 qt_env MINMACS_COLD=1 "$BIN" log --json --limit 100 >"$qt/log-expired.json" 2>/dev/null
 check "quiet: the log says its time ran out, with how expired" 1 \
   "$(json "len([e for e in j['entries'] if e['kind'] == 'quiet' and e['who'] == 'when its time ran out' and __import__('re').match(r'Quiet for $qt_reason, pid $qt_s1, [0-9]{2}:[0-9]{2} to [0-9]{2}:[0-9]{2}\. Its time ran out\.$', e['sentence'])])" <"$qt/log-expired.json")"
+
+echo "-- recovery from malformed and unwritable saved holds"
+qt_recover="$qt/recovery"
+mkdir -p "$qt_recover/quiet"
+qt_file="$qt_recover/quiet/holds.json"
+printf '{"holds":{"%s":{"reason":"recovery fixture","since":null,"keeper":"0:0"}}}\n' "$qt_key" >"$qt_file"
+check "quiet: a malformed since value still reads the live hold" "True recovery fixture" \
+  "$(MINMACS_HOME="$qt_recover" "$DQ" cli quiet --json | json "'%s %s' % (j['active'], j['holders'][0]['reason'])")"
+mkdir "$qt_recover/quiet/.lock"
+MINMACS_HOME="$qt_recover" "$DQ" cli quiet release "$qt_s1" >/dev/null 2>"$qt/recover-lock.err"
+check "quiet: a blocked sidecar refuses release and keeps the saved hold" "1 1 1" \
+  "$? $(grep -c 'could not lock' "$qt/recover-lock.err") $(json 'len(j["holds"])' <"$qt_file")"
+rmdir "$qt_recover/quiet/.lock"
+: >"$qt_recover/quiet/.lock"
+printf '{"holds":{"%s":{"reason":"recovery fixture","since":null,"keeper":"0:0"},"%s:1":{"until":1}}}\n' "$qt_key" "$qt_s1" >"$qt_file"
+chmod 0500 "$qt_recover/quiet"
+check "quiet: failed resume takes no assertion" 0 "$(MINMACS_HOME="$qt_recover" "$DQ" resume | json 'len(j)')"
+chmod 0700 "$qt_recover/quiet"
+check "quiet: failed resume preserves both entries" 2 "$(json 'len(j["holds"])' <"$qt_file")"
+check "quiet: failed resume records no expiration" 0 \
+  "$(/usr/bin/sqlite3 "$qt_recover/minmacs.sqlite" "SELECT count(*) FROM sqlite_master WHERE name = 'rows';")"
+check "quiet: resume takes over the live hold once it can save" 1 "$(MINMACS_HOME="$qt_recover" "$DQ" resume | json 'len(j)')"
+check "quiet: successful resume removes the expired entry and records it once" "1 1" \
+  "$(json 'len(j["holds"])' <"$qt_file") $(/usr/bin/sqlite3 "$qt_recover/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'quiet' AND json_extract(body, '\$.how') = 'expired';")"
 
 echo "-- invariants in the source"
 check "quiet: the check sits in the shared plan and run, not in an expert" "1 1" \
