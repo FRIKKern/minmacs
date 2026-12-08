@@ -61,6 +61,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
         errno = 0;
         FTSENT *e = fts_read(fts);
         if (!e) { finished = errno == 0; break; }
+        if (e->fts_info == FTS_DNR || e->fts_info == FTS_NS || e->fts_info == FTS_ERR) break;
         if (e->fts_level == 0 && e->fts_info != FTS_D && e->fts_info != FTS_DP) break;
         if (e->fts_level > 0 && (!strcmp(e->fts_name, ".git") || !strncmp(e->fts_name, ".minmacs-staged-", 16))) {
             if (e->fts_info == FTS_D) fts_set(fts, e, FTS_SKIP);
@@ -82,7 +83,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
             continue;
         }
         if (e->fts_info == FTS_DP) { if (e->fts_level == cacheLevel) cacheLevel = -1; continue; }
-        if (!e->fts_statp || e->fts_info == FTS_NS || e->fts_info == FTS_ERR || e->fts_info == FTS_DNR) continue;
+        if (!e->fts_statp) continue;
         uint64_t b = (uint64_t)e->fts_statp->st_blocks * 512;
         disk += b; files++;
         if (cacheLevel >= 0) cache += b;
@@ -163,7 +164,8 @@ static NSString *WalkPath(NSString *path) {
     MMTreeDiskFacts *f = nil;
     if (stamp) {
         @autoreleasepool { f = Walk(path, [NSSet setWithArray:self.cacheNames]); }
-        if (f && ![stamp isEqualToString:Stamp(path)]) f = nil;
+        if (![stamp isEqualToString:Stamp(path)]) f = nil;
+        else if (!f) return nil;   // Keep the last complete totals when this checkout could not be fully read.
     }
     if (f || [_cache peek:path]) {
         [_cache setValue:f.json for:path fingerprint:stamp];

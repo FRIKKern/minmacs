@@ -174,6 +174,11 @@ static void Sessions(NSString *home) {
         "{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"file_path\":\"/not-an-edit\"}},"
         "{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"/edited\"}}]}}\n"
         "{\"aiTitle\":\"truncated\"");
+    NSString *longMessage = [@"" stringByPaddingToLength:600 * 1024 withString:@"x" startingAtIndex:0];
+    NSString *longLine = [NSString stringWithFormat:@"{\"messageType\":{\"cwd\":\"/nested\"},"
+        "\"cwd\":\"/caf\\u00e9/\\\"work\\\"\",\"gitBranch\":\"topic/long\",\"timestamp\":\"2026-12-08T01:00:00Z\","
+        "\"message\":\"%@\"}\n", longMessage];
+    Put(projects, @"long-first-record.jsonl", longLine);
     Put(projects, @"rewrite.jsonl", @"{\"cwd\":\"/before\"}\n");
     NSString *piHeader = @"{\"type\":\"session\",\"id\":\"pi-valid\",\"cwd\":\"/café\"}\n";
     NSString *piBody = [[@"" stringByPaddingToLength:16383 - [piHeader lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
@@ -193,6 +198,10 @@ static void Sessions(NSString *home) {
     MMSession *transcript = [sessions withID:@"claude"];
     Check([transcript.title isEqualToString:@"Valid title"] && [transcript.cwd isEqualToString:@"/fixture"],
           "malformed JSONL records cannot supply a Claude title or working directory");
+    MMSession *longRecord = [sessions withID:@"long-first-record"];
+    NSDate *started = [NSISO8601DateFormatter.new dateFromString:@"2026-12-08T01:00:00Z"];
+    Check([longRecord.cwd isEqualToString:@"/café/\"work\""] && [longRecord.branch isEqualToString:@"topic/long"] &&
+          [longRecord.started isEqualToDate:started], "Claude keeps metadata within the head of an oversized first record");
     Check(transcript.toolUseTimes.count == 3 && [transcript.edits.allKeys isEqual:@[@"/edited"]],
           "edits use the input of their own content block");
     Check([[sessions withID:@"pi-valid"].cwd isEqualToString:@"/café"], "pi reads UTF-8 in the header independently of the cut head");
@@ -282,6 +291,14 @@ static void TreeDisk(NSString *home) {
     Check(second && second.files == first.files + 1 && [disk lastWalkOf:root].files == second.files,
           "a forced walk replaces a cached result with the same root mtime");
     Check(second && [MMTreeDiskFacts fromJSON:second.json].files == second.files, "a valid disk walk round-trips");
+    uint64_t generation = disk.generation;
+    if (chmod(cache.fileSystemRepresentation, 0000)) err(2, "making fixture cache unreadable");
+    BOOL unreadable = ![Files() contentsOfDirectoryAtPath:cache error:nil];
+    MMTreeDiskFacts *partial = [disk factsFor:root read:MMTreeDiskNow];
+    if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
+    Check(unreadable && !partial, "a forced disk walk refuses an unreadable nested directory");
+    Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "an incomplete disk walk keeps the last complete totals and timestamp");
     struct stat st;
     if (stat(root.fileSystemRepresentation, &st)) err(2, "reading fixture checkout details");
     NSError *error;

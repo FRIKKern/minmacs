@@ -269,6 +269,7 @@ static NSArray<NSString *> *Names(NSString *dir) {
 
 #pragma mark Claude Code
 
+static const NSUInteger kClaudeHeadBytes = 64 * 1024;
 static const NSUInteger kTailBytes = 512 * 1024;
 
 /// The tool names whose input names a file the agent wrote.
@@ -342,13 +343,45 @@ static void ClaudeTailFacts(NSData *tail, BOOL whole, NSMutableDictionary *f) {
     f[@"edits"] = wrote;
 }
 
+/// Close a cut object after its last complete top-level member. Decode that prefix with the same JSON parser
+/// as whole records, so nested keys, escapes and malformed members are handled the same way.
+static NSDictionary *ClaudeHeadPrefix(const char *line, const char *end) {
+    const char *p = line;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++;
+    if (p == end || *p != '{') return nil;
+    NSUInteger depth = 1;
+    BOOL quoted = NO, value = NO;
+    const char *memberEnd = NULL;
+    for (p++; p < end; p++) {
+        char c = *p;
+        if (quoted) {
+            if (c == '\\' && p + 1 < end) p++;
+            else if (c == '"') {
+                quoted = NO;
+                if (depth == 1 && value) memberEnd = p + 1;
+            }
+        } else if (c == '"') quoted = YES;
+        else if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            if (--depth == 0) return nil;
+        } else if (depth == 1 && c == ':') value = YES;
+        else if (depth == 1 && c == ',') { memberEnd = p; value = NO; }
+    }
+    if (!memberEnd) return nil;
+    NSMutableData *prefix = [NSMutableData dataWithBytes:line length:(NSUInteger)(memberEnd - line)];
+    [prefix appendBytes:"}" length:1];
+    return Dict([NSJSONSerialization JSONObjectWithData:prefix options:0 error:nil]);
+}
+
 /// One transcript's facts, read once per change of size or time through the fact cache.
 static NSDictionary *ClaudeTranscriptFacts(NSString *path) {
-    NSData *head = Head(path, 64 * 1024);
+    NSData *head = Head(path, kClaudeHeadBytes + 1);
     if (!head) return nil;
     NSMutableDictionary *f = [NSMutableDictionary new];
     f[@"id"] = path.lastPathComponent.stringByDeletingPathExtension;
-    const char *line = head.bytes, *end = line ? line + head.length : NULL;
+    const char *line = head.bytes, *end = line ? line + MIN(head.length, kClaudeHeadBytes) : NULL;
+    // The extra byte distinguishes a cut record from a complete line ending at the head limit.
+    BOOL cut = head.length > kClaudeHeadBytes && *end != '\n';
     while (line && line < end && (!f[@"cwd"] || !f[@"branch"] || !f[@"started"])) {
         const char *nl = memchr(line, '\n', (size_t)(end - line)) ?: end;
         size_t length = (size_t)(nl - line);
@@ -357,6 +390,7 @@ static NSDictionary *ClaudeTranscriptFacts(NSString *path) {
             (!f[@"started"] && Find(line, length, "\"timestamp\"", 11))) {
             @autoreleasepool {
                 NSDictionary *j = JSONLine(line, nl);
+                if (!j && cut && nl == end) j = ClaudeHeadPrefix(line, nl);
                 if (!f[@"cwd"]) f[@"cwd"] = Str(j[@"cwd"]);
                 if (!f[@"branch"]) f[@"branch"] = Str(j[@"gitBranch"]);
                 NSDate *start = f[@"started"] ? nil : ISODate(Str(j[@"timestamp"]));
@@ -811,7 +845,7 @@ static BOOL TranscriptFactsValid(NSDictionary *facts) {
     if (!_parseAll && last && [last[0] unsignedLongLongValue] == st.st_ino &&
         (uint64_t)st.st_size > [last[1] unsignedLongLongValue] &&
         now - [last[2] doubleValue] < MMSessionsGrownParseEvery()) return last[3];
-    NSString *fp = [NSString stringWithFormat:@"a3:%d:%llu:%lld:%ld.%ld:%ld.%ld",
+    NSString *fp = [NSString stringWithFormat:@"a4:%d:%llu:%lld:%ld.%ld:%ld.%ld",
                     st.st_dev, st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec,
                     st.st_ctimespec.tv_sec, st.st_ctimespec.tv_nsec];
     NSDictionary *facts = [_facts changed:path fingerprint:fp] ? nil : Dict([_facts peek:path]);
