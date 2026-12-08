@@ -45,7 +45,7 @@ check "noonoo: the window reports the same counts" "2 1 True" "$(nn_ch_counts <"
 check "noonoo: the Caches group carries the discrepancy note" "2 Chrome clones on disk. Cached count was 1." \
   "$(json "next(g['note'] for g in j['disk'] if g['key']=='caches')" <"$nn_ch/window.json")"
 
-nn_ch_env "$nn/tool" scan-due >"$nn_ch/due.json"
+nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
 check "noonoo: a scheduled check detects drift inside the Chrome row's one-hour interval" "2 1 True" \
   "$(nn_ch_counts <"$nn_ch/due.json")"
 check "noonoo: the check refreshes the cached paths" "2 2 False" "$(nn_ch_bin clutter list --json | nn_ch_counts)"
@@ -56,13 +56,13 @@ mv "$nn_ch_b" "$nn_ch/moved/"
 mkdir "$nn_ch_d"
 check "noonoo: a clone replaced under a different path still makes the inventory stale" "2 2 True" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
-nn_ch_env "$nn/tool" scan-due >"$nn_ch/due.json"
+nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
 check "noonoo: the scheduled check also reconciles a same-count replacement" "2 2 False" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
 
 if [ "$(id -u)" != 0 ]; then
   chmod 000 "$nn_ch_dir"
-  nn_ch_env "$nn/tool" scan-due >"$nn_ch/due.json"
+  nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
   check "noonoo: an unreadable Chrome directory makes the count unknown" "None" \
     "$(json "j['chromeClones']" <"$nn_ch/due.json")"
   check "noonoo: an unreadable Chrome directory leaves the prior scan on disk" 2 \

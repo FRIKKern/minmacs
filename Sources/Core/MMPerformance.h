@@ -45,10 +45,11 @@ NSInteger MMPerformanceFold(NSString *group);
 /// The one number. Memory rows: the finding's cost.ramBytes. Disk rows: cost.diskFreed. Tabs rows: the tabs.
 /// While unmeasured is YES it holds 0, which is no reading: nothing may show it or count it as one.
 @property (readonly) uint64_t number;
-/// YES for a worktree whose size is not measured yet: its finding's fact sized is NO and its folder is not missing.
-/// A worktree's size comes from a walk in the background, and until the first one ends its cost holds 0. A measured 0
-/// and a folder that is gone are readings. Every other row is measured.
+/// YES when a worktree's first size walk is pending or the Trash's size could not be read. A measured 0 and a
+/// worktree folder that is gone are readings.
 @property (readonly) BOOL unmeasured;
+/// YES when access was denied during measurement of the root.
+@property (readonly) BOOL sizePermissionDenied;
 @property (readonly) MMPerformanceUnit unit;
 /// YES for an agent whose state is waiting on the person, from MMAgent.state.
 @property (readonly) BOOL needsYou;
@@ -64,8 +65,9 @@ NSInteger MMPerformanceFold(NSString *group);
 @property (readonly) MMPerformanceSide side;
 @property (readonly) NSInteger fold;
 @property (readonly) NSArray<MMPerformanceRow *> *rows;
-/// How many of the rows are not measured yet. Above 0, a sum of the rows' numbers is of the measured ones only.
+/// How many of the rows have no measurement. Above 0, a sum of the rows' numbers is of the measured ones only.
 @property (readonly) NSInteger unmeasured;
+@property (readonly) BOOL hasSizePermissionDenied;
 - (NSDictionary *)json;
 @end
 

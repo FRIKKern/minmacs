@@ -17,10 +17,13 @@ static NSString *Disk(uint64_t n) { return MMWindowSizeText(n, YES); }
 
 static void PrintGroup(MMArgs *a, MMWindowGroup *g) {
     uint64_t sum = 0;
-    for (MMWindowRow *r in g.rows) sum += r.bytes;
+    BOOL permissionDenied = NO;
+    for (MMWindowRow *r in g.rows) {
+        sum += r.bytes;
+        permissionDenied |= r.sizePermissionDenied;
+    }
     BOOL disk = g.side == MMWindowDisk;
-    // With rows not measured yet the sum is of the measured ones only, and says so. It is no total.
-    NSString *held = MMWindowSumText(disk ? Disk(sum) : Mem(sum), (NSInteger)g.rows.count, g.unmeasured);
+    NSString *held = MMWindowSumText(disk ? Disk(sum) : Mem(sum), (NSInteger)g.rows.count, g.unmeasured, permissionDenied);
     // An empty group prints its own line, so a look that never ran does not read as a count of none.
     if (!g.rows.count && g.emptyNote.length) { [a print:@"%@  %@", g.title, g.emptyNote]; return; }
     [a print:@"%@  %lu, %@", g.title, (unsigned long)g.rows.count, held];

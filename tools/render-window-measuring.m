@@ -87,4 +87,12 @@ static void WindowMeasuringChecks(void) {
     Check(m.diskBackPartial && [gains isEqualToString:@"+3.16 GB memory | +14.5 GB or more disk"] && [after hasSuffix:@"197 GB or more disk free"],
           @"window measuring: Fix Everything's disk back reads or more while a thing it removes is not measured", [NSString stringWithFormat:@"%@ / %@", gains, after]);
     Check(!MMWindowFixture(@"busy").diskBackPartial && MMWindowFixture(@"busy").diskGroups[0].unmeasured == 0, @"window measuring: a day with every size measured says none of it", @"");
+
+    MMWindowView *denied = PolishView(@"trash-denied");
+    denied.pointedRow = @"cache:trash";
+    NSArray<NSString *> *deniedDrawn = MeasuringDrawn(denied);
+    NSString *deniedDock = [PolishDock(denied).macLines componentsJoinedByString:@" | "];
+    Check(MeasuringCount(deniedDrawn, @"unavailable") >= 1 && MeasuringCount(deniedDrawn, @"Sizeunavailable") >= 1
+          && [deniedDock isEqualToString:@"Trash | Size unavailable"],
+          @"window Trash: the row, story and dock say its size is unavailable after access was denied", deniedDock);
 }

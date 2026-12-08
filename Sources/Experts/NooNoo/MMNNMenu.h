@@ -32,6 +32,7 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 @property BOOL goesOnItsOwn;                            // the mode takes it at the next review
 @property NSInteger members;                            // folders in a temp family, 1 otherwise
 @property BOOL folder;                                  // a named build folder inside a project, such as node_modules
+@property BOOL permissionDenied;
 @end
 
 /// What the menu acts with. Every block runs on main. Any of them may be nil, as in the render tool.
@@ -48,7 +49,8 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 @property (copy) NSString *chromeCloneLine;
 @property (copy) NSArray<MMNNRow *> *rows;
 @property (copy) NSString *growthLine;                  // "The pnpm store grew 9.0 GB in 14 days.", or nil
-@property uint64_t trashBytes;                          // what the Trash holds, 0 when unknown
+@property uint64_t trashBytes;                          // what the readable Trash holds
+@property BOOL trashPermissionDenied;
 @property (copy) NSString *modeName;                    // "Proactive"
 @property NSTimeInterval watchingLeft;                  // seconds before the mode may act, 0 once it may
 @property NSInteger restorable;                         // records Undo can take back

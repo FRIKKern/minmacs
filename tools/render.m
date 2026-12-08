@@ -742,7 +742,7 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
         for (NSArray *shot in shots) {
             MMWindowView *v = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
             v.drawsBacking = YES;
-            MMWindowModel *model = MMWindowFixture(shot[0]);
+            MMWindowModel *model = PolishFixture(shot[0]);
             if ([shot[1] isEqualToString:@"chrome-clones"])
                 model.diskGroups.lastObject.note = kChromeCloneNote;
             v.model = model;

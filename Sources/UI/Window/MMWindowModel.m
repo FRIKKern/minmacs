@@ -426,7 +426,14 @@ NSArray<MMWindowRow *> *MMWindowByProject(NSArray<MMWindowRow *> *rows) {
     return self.kind == MMWindowTabs ? MMWindowTabsName(self.tabs, self.name) : self.name;
 }
 - (BOOL)showsSize { return !self.unmeasured && (self.kind != MMWindowTabs || self.bytes > 0); }
-- (NSString *)sizeWord { return self.unmeasured ? MMWindowMeasuring : nil; }
+- (NSString *)sizeWord {
+    if (!self.unmeasured) return nil;
+    return self.sizePermissionDenied ? @"unavailable" : MMWindowMeasuring;
+}
+- (NSString *)sizeDetail {
+    if (!self.unmeasured) return nil;
+    return self.sizePermissionDenied ? @"Size unavailable" : MMWindowNotMeasured;
+}
 
 - (MMWindowFact *)factLabelled:(NSString *)label {
     for (MMWindowFact *f in self.facts) if ([f.label isEqualToString:label]) return f;

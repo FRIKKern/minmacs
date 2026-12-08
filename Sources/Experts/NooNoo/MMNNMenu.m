@@ -99,7 +99,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
     NSInteger projects = OwnersOf(finished);
     if (projects) [parts addObject:MMPlural(projects, @"finished project")];
     else [parts addObject:MMPlural((NSInteger)v.rows.count, @"item")];
-    if (v.trashBytes) [parts addObject:[NSString stringWithFormat:@"Trash holds %@", MMBytes(v.trashBytes)]];
+    if (v.trashBytes && !v.trashPermissionDenied) [parts addObject:[NSString stringWithFormat:@"Trash holds %@", MMBytes(v.trashBytes)]];
     if (v.modeName.length) [parts addObject:v.modeName];
     if (projects && IDsOf(left).count) [parts addObject:MMPlural((NSInteger)IDsOf(left).count, @"leftover")];
     NSMutableArray *line = [NSMutableArray new];
@@ -112,6 +112,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
 
     NSMutableArray *summary = [NSMutableArray new];
     if (v.chromeCloneLine.length) [summary addObject:v.chromeCloneLine];
+    if (v.trashPermissionDenied) [summary addObject:@"Trash needs Full Disk Access."];
     if (v.growthLine.length) [summary addObject:v.growthLine];
     if (v.watchingLeft > 0)
         [summary addObject:[NSString stringWithFormat:@"Watching %@. First acts in %@.", MMPlural((NSInteger)v.rows.count, @"item"),
@@ -168,7 +169,10 @@ MMCardSpec *MMNNCardFor(MMNNRow *r, MMNNView *v, MMNNHandlers *h) {
     else if (r.owner.length) c.title = [NSString stringWithFormat:@"The %@ of %@", InSentence(r.name), r.owner];
     else c.title = [@"The " stringByAppendingString:InSentence(r.name)];
     c.mark = MarkOf(r);
-    if (r.live) {
+    if (r.permissionDenied) {
+        c.statusWord = @"Permission denied.";
+        c.statusText = r.why;
+    } else if (r.live) {
         c.statusWord = @"Stays.";
         c.statusText = [MMSentence(r.why ?: @"it is in use") stringByAppendingString:@" MinMacs looks again at the next scan."];
     } else if (r.kept) {
@@ -191,7 +195,7 @@ MMCardSpec *MMNNCardFor(MMNNRow *r, MMNNView *v, MMNNHandlers *h) {
         o.linkExpert = r.ownerLinkExpert; o.linkFindingID = r.ownerLinkID;
         [facts addObject:o];
     }
-    [facts addObject:[MMCardFact label:@"Size" value:SizeWords(r)]];
+    if (!r.permissionDenied) [facts addObject:[MMCardFact label:@"Size" value:SizeWords(r)]];
     if (r.members > 1) [facts addObject:[MMCardFact label:@"Holds" value:MMPlural(r.members, @"folder")]];
     if (r.lastUsed) [facts addObject:[MMCardFact label:@"Last used" value:MMAgo(r.lastUsed)]];
     // The first clause only, so the value fits one line: "Pruned packages download again", not the whole row text.
