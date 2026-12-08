@@ -52,12 +52,12 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// P52. The one undo engine for every expert.
 @interface MMUndo : NSObject
 + (instancetype)shared;
-/// Writes a pending record and returns it. Always called before the action starts.
+/// Writes a pending record and returns it, or nil if it could not be written. Called before the action starts.
 /// parent is the rid of a Wrap Up record, or nil. A Wrap Up is one record with a part for each action in it.
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;
-/// Adds to the payload of a pending record, such as the trashed URL once it is known.
-- (void)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
+/// Adds to the payload of a record and returns whether the update was written.
+- (BOOL)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
 /// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.

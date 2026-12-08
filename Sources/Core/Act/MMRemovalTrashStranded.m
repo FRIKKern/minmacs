@@ -50,7 +50,7 @@ NSSet<NSString *> *MMRemovalTrashNamed(NSArray<MMUndoRecord *> *records) {
     NSMutableDictionary<NSString *, MMUndoRecord *> *all = [NSMutableDictionary new];
     for (MMUndoRecord *r in records) if (r.rid.length) all[r.rid] = r;
     for (MMUndoRecord *r in records) {
-        if (r.state == MMUndoRestored) continue;
+        if (r.state == MMUndoRestored || r.moveDamage) continue;
         NSMutableArray<NSDictionary *> *named = [MMRecordTrashed(r.payload) mutableCopy] ?: [NSMutableArray new];
         // A record that still acts may have moved a file and listed it, and not yet named it: issue #113's third review.
         MMUndoRecord *parent = r.parentRid.length ? (all[r.parentRid] ?: [MMUndo.shared record:r.parentRid]) : nil;
@@ -125,8 +125,10 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
             if ((unsigned long long)st.st_ino != ino.unsignedLongLongValue) continue;
             // By its real path: a Trash folder that is a link to elsewhere is no Trash.
             int a = At(p, e);
+            if (a == kThere) a = InATrash(p);
             if (a == kNoVolumeId) refused = refused ?: kNoId;
-            if (a == kThere && InATrash(p) == kThere && ![found containsObject:p]) [found addObject:p];
+            if (a == kUnlooked) refused = refused ?: kRefused;
+            if (a == kThere && ![found containsObject:p]) [found addObject:p];
         }
     }
     if (found.count == 1) x[@"to"] = found.firstObject;
@@ -137,7 +139,7 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
 NSArray<NSDictionary *> *MMRemovalTrashStranded(MMUndoRecord *r, NSSet<NSString *> *named, BOOL *unread) {
     if (unread) *unread = NO;
     // Only a removal, which lists what a fresh finding asked for first, and only one whose lists read.
-    if (!r.rid.length || r.moveDamage || !MMRecordHas(r.payload, @"removal")) return @[];
+    if (!r.rid.length || r.moveDamage || !MMRecordDict(r.payload, @"removal")) return @[];
     NSSet<NSString *> *asked = Asked(r);
     if (!asked.count) return @[];
     BOOL bad = NO;
@@ -150,8 +152,10 @@ NSArray<NSDictionary *> *MMRemovalTrashStranded(MMUndoRecord *r, NSSet<NSString 
     // and trashed it again by hand, issue #113's third review. Its list is never removed, so it still names it. By
     // old path and id together, so a hard link's second name is not hidden by the first, the fourth review.
     NSMutableSet<NSString *> *own = [NSMutableSet new];
-    if (r.state != MMUndoRestored)
-        for (NSDictionary *t in MMRecordTrashed(r.payload)) if (IdKey(t) && MMRecordString(t, @"from")) [own addObject:Named(MMRecordString(t, @"from"), IdKey(t))];
+    for (NSDictionary *t in MMRecordTrashed(r.payload)) {
+        NSString *key = IdKey(t), *from = MMRecordString(t, @"from");
+        if (key && from) [own addObject:Named(from, key)];
+    }
     NSMutableArray<NSDictionary *> *out = [NSMutableArray new];
     for (NSDictionary *e in items) {
         NSString *from = MMRecordString(e, @"from"), *key = IdKey(e);

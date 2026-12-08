@@ -326,6 +326,7 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     }
     MMUndoRecord *record = [MMUndo.shared begin:f.expert kind:action.kind finding:f.findingID subject:f.title
                                             why:why by:by parent:parent payload:parent ? @{@"part": @(index)} : nil];
+    if (!record) { if (error) *error = @"the undo record could not be written"; return nil; }
     // What it frees is read before it runs too, since its folder is gone after: a size measured by now, or none.
     NSNumber *diskBefore = MMGainsDiskBefore(action, f);
     uint64_t before = FreeBytes(f.path);
@@ -349,7 +350,7 @@ static MMUndoRecord *RunActionPooled(id<MMAction> action, id<MMExpertPolicy> pol
     MMUndoRecord *record = nil;
     NSString *problem = nil;
     @autoreleasepool { record = RunAction(action, policy, review, by, why, parent, index, &problem); }
-    if (error && problem) *error = problem;
+    if (error) *error = problem;
     return record;
 }
 
@@ -385,22 +386,26 @@ NSString *MMStopWhyNot(MMProcKey key) {
 /// Kept in core/term-sent.json, so a second request from the CLI counts too. Entries older than a day drop off.
 static NSString *TermPath(void) { return [MMExpertDir(@"core") stringByAppendingPathComponent:@"term-sent.json"]; }
 static NSMutableDictionary *TermAll(void) {
-    NSData *d = [NSData dataWithContentsOfFile:TermPath()];
+    NSData *d = MMReadPlain(TermPath(), 1 << 20, MMPlainWhole);
     id j = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
     return [j isKindOfClass:NSMutableDictionary.class] ? j : [NSMutableDictionary new];
 }
 static NSObject *TermLock(void) { static NSObject *o; static dispatch_once_t once; dispatch_once(&once, ^{ o = [NSObject new]; }); return o; }
+static BOOL RecentTerm(NSDictionary *all, NSString *key, double now) {
+    NSNumber *then = MMRecordNumber(all, key);
+    return then && then.doubleValue <= now && now - then.doubleValue < 86400;
+}
 static void NoteTerm(MMProcKey key) {
     @synchronized (TermLock()) {
         NSMutableDictionary *all = TermAll();
         double now = NSDate.date.timeIntervalSince1970;
-        for (NSString *k in all.allKeys) if (now - [all[k] doubleValue] > 86400) [all removeObjectForKey:k];
+        for (NSString *k in all.allKeys) if (!RecentTerm(all, k, now)) [all removeObjectForKey:k];
         all[MMProcKeyString(key)] = @(now);
         [[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] writeToFile:TermPath() atomically:YES];
     }
 }
 static BOOL TermSent(MMProcKey key) {
-    @synchronized (TermLock()) { return TermAll()[MMProcKeyString(key)] != nil; }
+    @synchronized (TermLock()) { return RecentTerm(TermAll(), MMProcKeyString(key), NSDate.date.timeIntervalSince1970); }
 }
 
 static NSArray<NSValue *> *StillAlive(NSArray<NSValue *> *keys, NSTimeInterval grace) {
@@ -419,10 +424,12 @@ NSArray<NSValue *> *MMStop(NSArray<NSValue *> *keys, MMStopStep step, NSTimeInte
     NSMutableArray *sent = [NSMutableArray new];
     for (NSValue *v in keys) {
         MMProcKey k; [v getValue:&k size:sizeof k];
-        if (MMStopWhyNot(k)) continue;                      // checked right before the signal
         if (step == MMStopKill && !TermSent(k)) continue;   // SIGKILL only on a second request
-        if (step == MMStopTerm) NoteTerm(k);
-        if (kill(k.pid, step == MMStopKill ? SIGKILL : SIGTERM) == 0) [sent addObject:v];
+        if (MMStopWhyNot(k)) continue;                      // checked right before the signal
+        if (kill(k.pid, step == MMStopKill ? SIGKILL : SIGTERM) == 0) {
+            if (step == MMStopTerm) NoteTerm(k);
+            [sent addObject:v];
+        }
     }
     if (sent.count) (void)StillAlive(sent, grace);
     return StillAlive(keys, 0);
@@ -436,8 +443,11 @@ NSArray<NSValue *> *MMQuitApps(NSArray<NSValue *> *keys, MMStopStep step, NSTime
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:k.pid];
         if (!app) continue;                                  // not an app; MMStop is for processes
         if (step == MMStopKill && !TermSent(k)) continue;    // force quit only on a second request
-        if (step == MMStopTerm) NoteTerm(k);
-        if (step == MMStopKill ? [app forceTerminate] : [app terminate]) [sent addObject:v];
+        if (MMStopWhyNot(k)) continue;
+        if (step == MMStopKill ? [app forceTerminate] : [app terminate]) {
+            if (step == MMStopTerm) NoteTerm(k);
+            [sent addObject:v];
+        }
     }
     if (sent.count) (void)StillAlive(sent, grace);
     return StillAlive(keys, 0);
@@ -578,16 +588,16 @@ void MMNotify(NSString *expert, NSString *title, NSString *body, NSString *undoR
     double now = NSDate.date.timeIntervalSince1970, gap = kNotifyGap;
     id g = MMPref(@"act.notifyGap");
     if ([g isKindOfClass:NSNumber.class]) gap = [g doubleValue];
-    id last = MMPref(@"act.lastNotify");
-    if ([last isKindOfClass:NSNumber.class] && now - [last doubleValue] < gap) return;
     while ([title hasSuffix:@"."]) title = [title substringToIndex:title.length - 1];
     id<MMNotifier> n;
     @synchronized (MMUndo.class) {
+        id last = MMPref(@"act.lastNotify");
+        if ([last isKindOfClass:NSNumber.class] && now - [last doubleValue] < gap) return;
         // Only an app bundle can post. The CLI has no bundle id, so it never posts.
         if (!gNotifier && NSBundle.mainBundle.bundleIdentifier.length) gNotifier = [MMSystemNotifier new];
         n = gNotifier;
+        if (!n) return;
+        MMSetPref(@"act.lastNotify", @(now));
     }
-    if (!n) return;
-    MMSetPref(@"act.lastNotify", @(now));
     [n post:title body:body undoRid:undoRid passive:!DiskNearlyFull() expert:expert];
 }

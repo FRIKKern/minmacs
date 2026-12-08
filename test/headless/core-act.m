@@ -1,0 +1,253 @@
+#import "Core/Act/MMAct.h"
+#import "Core/Act/MMClutterAct.h"
+#import "Core/Act/MMNotice.h"
+#import "Core/Act/MMRemoval.h"
+#import "Core/Act/MMWorktreeAct.h"
+#import "Core/Know/MMGit.h"
+#import "Core/Store/MMStore.h"
+#include <sqlite3.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+static NSUInteger passed, failed;
+
+static void Check(BOOL ok, NSString *name) {
+    if (ok) passed++;
+    else { failed++; fprintf(stderr, "FAIL %s\n", name.UTF8String); }
+}
+
+static void Require(BOOL ok, NSString *setup) {
+    if (!ok) { fprintf(stderr, "Fixture setup failed: %s\n", setup.UTF8String); exit(2); }
+}
+
+static NSString *Path(NSString *name) { return [MMSupportDir() stringByAppendingPathComponent:name]; }
+static NSString *Read(NSString *path) { return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]; }
+
+static void Directory(NSString *path) {
+    Require([NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil], path);
+}
+
+static void Write(NSString *path, NSString *contents) {
+    Directory(path.stringByDeletingLastPathComponent);
+    Require([contents writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil], path);
+}
+
+static BOOL Exists(NSString *path) { struct stat st; return lstat(path.fileSystemRepresentation, &st) == 0; }
+
+static void Rename(NSString *from, NSString *to) {
+    Require(renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) == 0, from);
+}
+
+static MMUndoRecord *Record(NSString *kind, NSString *parent, NSDictionary *payload) {
+    MMUndoRecord *r = [MMUndo.shared begin:@"core" kind:kind finding:@"fixture" subject:kind why:@"fixture" by:@"manual" parent:parent payload:payload];
+    Require(r != nil, @"undo record");
+    return r;
+}
+
+static NSString *Git(NSString *dir, NSArray<NSString *> *args) {
+    NSData *out = nil, *err = nil;
+    NSDictionary *env = @{@"HOME": MMSupportDir(), @"GIT_CONFIG_GLOBAL": Path(@"gitconfig"), @"GIT_CONFIG_NOSYSTEM": @"1",
+                          @"GIT_AUTHOR_NAME": @"Fixture", @"GIT_AUTHOR_EMAIL": @"fixture@example.com",
+                          @"GIT_COMMITTER_NAME": @"Fixture", @"GIT_COMMITTER_EMAIL": @"fixture@example.com"};
+    MMRunResult r = MMRun(MMGitPath(), args, nil, env, dir, 10, &out, &err);
+    Require(r.didRun && !r.timedOut && r.status == 0, [[NSString alloc] initWithData:err encoding:NSUTF8StringEncoding] ?: args.description);
+    return [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+}
+
+static void Worktree(void) {
+    NSString *repo = Path(@"repo"), *tree = Path(@"checkout"), *alias = Path(@"repo-alias");
+    Directory(repo);
+    Git(repo, @[@"init", @"-q", @"-b", @"main"]);
+    Write([repo stringByAppendingPathComponent:@".gitignore"], @".env*\nnode_modules/\n");
+    Git(repo, @[@"add", @".gitignore"]);
+    Git(repo, @[@"commit", @"-qm", @"first"]);
+    NSString *head = Git(repo, @[@"rev-parse", @"HEAD"]);
+    Git(repo, @[@"worktree", @"add", @"-qb", @"branch", tree]);
+    Git(repo, @[@"commit", @"--allow-empty", @"-qm", @"second"]);
+    NSString *tip = Git(repo, @[@"rev-parse", @"HEAD"]);
+    Require(symlink(repo.fileSystemRepresentation, alias.fileSystemRepresentation) == 0, alias);
+
+    NSString *error = nil;
+    Check(!MMWorktreeRemove(repo, alias, nil, NO, NULL, &error) && Exists(repo), @"a symlink to the main checkout is refused");
+    NSString *ignored = @".env-é\nline ", *untracked = @" leading tab\t\ntrailing ";
+    Write([tree stringByAppendingPathComponent:ignored], @"private config");
+    Write([tree stringByAppendingPathComponent:@"node_modules/cache"], @"cache");
+    Write([tree stringByAppendingPathComponent:untracked], @"untracked");
+    NSString *linkPath = [tree stringByAppendingPathComponent:@".env.link"];
+    Require(symlink("absent", linkPath.fileSystemRepresentation) == 0, linkPath);
+    NSArray *listed = MMWorktreeIgnoredFiles(tree, @[@"node_modules"]);
+    Check(listed.count == 2 && [listed containsObject:ignored] && [listed containsObject:@".env.link"], @"Git lists ignored names exactly and filters cache directories");
+    Check([MMWorktreeUntrackedFiles(tree) isEqualToArray:@[untracked]], @"Git lists untracked names with whitespace and newlines");
+    Check(!MMWorktreeRemove(repo, tree, nil, NO, NULL, &error) && Exists(tree), @"Git refuses a checkout with untracked files");
+    Rename([tree stringByAppendingPathComponent:untracked], Path(@"saved-untracked"));
+
+    MMUndoRecord *r = Record(@"remove", nil, @{@"worktree": @{@"repo": repo, @"worktree": tree, @"head": head, @"branch": @"branch"}});
+    NSString *backup = [MMUndo.shared recover:@[ignored, @".env.link"] from:tree record:r error:&error];
+    Require(backup != nil, @"recovery directory");
+    Check([Read([backup stringByAppendingPathComponent:ignored]) isEqualToString:@"private config"], @"the ignored file is backed up under its exact name");
+    Check(Exists([backup stringByAppendingPathComponent:@".env.link"]), @"the dangling ignored symlink is backed up");
+    NSString *missing = Path(@"missing-recovery-copy");
+    Rename([backup stringByAppendingPathComponent:ignored], missing);
+    Require(MMWorktreeRemove(repo, tree, nil, NO, NULL, &error), error);
+    Git(repo, @[@"update-ref", @"refs/heads/branch", tip]);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    NSString *problem = [MMUndo.shared restore:r.rid];
+    Check([problem containsString:@"could not be put back"], @"Undo reports an unavailable recovery copy");
+    Check(Exists(tree) && [Git(tree, @[@"rev-parse", @"HEAD"]) isEqualToString:head], @"Undo recreates the recorded commit after the branch advances");
+    Check([Git(repo, @[@"rev-parse", @"refs/heads/branch"]) isEqualToString:tip], @"Undo preserves the advancing branch tip");
+    Rename(missing, [backup stringByAppendingPathComponent:ignored]);
+    Check([MMUndo.shared restore:r.rid] == nil, @"Undo can retry the remaining copies after checkout recreation");
+    Check([Read([tree stringByAppendingPathComponent:ignored]) isEqualToString:@"private config"] && Exists(linkPath), @"retry restores the ignored file and dangling link");
+
+    NSString *elsewhere = Path(@"other-recovery-folder"), *linked = [tree stringByAppendingPathComponent:@"redirected"];
+    Write([elsewhere stringByAppendingPathComponent:@"config"], @"outside the checkout");
+    Require(symlink(elsewhere.fileSystemRepresentation, linked.fileSystemRepresentation) == 0, linked);
+    r = Record(@"remove", nil, nil);
+    [MMUndo.shared recover:@[@"redirected/config"] from:tree record:r error:&error];
+    Check([MMRecordStrings(MMRecordDict(r.payload, @"recovery"), @"skipped") isEqualToArray:@[@"redirected/config"]], @"recovery skips a path through a symlink inside the checkout");
+}
+
+static NSURL *Trash(NSString *name, MMUndoRecord *r) {
+    NSString *path = Path(name);
+    Write(path, name);
+    NSURL *url = [MMUndo.shared trash:[NSURL fileURLWithPath:path] record:r error:nil];
+    Require(url != nil, name);
+    return url;
+}
+
+static void TrashUndo(void) {
+    MMUndoRecord *parent = Record(@"wrapup", nil, nil);
+    MMUndoRecord *first = Record(@"trash", parent.rid, @{@"part": @0});
+    MMUndoRecord *second = Record(@"trash", parent.rid, @{@"part": @1});
+    NSURL *a = Trash(@"undo-first", first), *b = Trash(@"undo-second", second);
+    [MMUndo.shared finish:first ok:YES freed:0 error:nil];
+    [MMUndo.shared finish:second ok:YES freed:0 error:nil];
+    [MMUndo.shared finish:parent ok:YES freed:0 error:nil];
+    NSString *original = Path(@"moved-original"), *replacement = Path(@"stashed-replacement");
+    Rename(a.path, original);
+    Write(a.path, @"replacement");
+    Check([MMUndo.shared restore:parent.rid] != nil, @"Undo refuses a part with a substituted Trash item");
+    Check(Exists(b.path) && !Exists(Path(@"undo-second")), @"the other Wrap Up part stays in the Trash during refusal");
+    Check([Read(a.path) isEqualToString:@"replacement"], @"the substitute stays in place");
+    Rename(a.path, replacement);
+    Rename(original, a.path);
+    Check([MMUndo.shared restore:parent.rid] == nil, @"Undo succeeds after the original Trash item is returned");
+    Check(Exists(Path(@"undo-first")) && Exists(Path(@"undo-second")), @"both authentic entries went back");
+
+    NSString *from = Path(@"interrupted"), *to = [MMTrashFolder() stringByAppendingPathComponent:@"interrupted"];
+    Write(from, @"waiting");
+    MMUndoRecord *stranded = Record(@"trash", nil, @{@"asked": @[from], @"removal": @{@"choice": @"trash"}});
+    NSDictionary *identity = MMFileIdentity(from);
+    Require(MMRemovalTrashListNote(stranded.rid, from, nil, identity) != nil, @"write the interrupted Trash list");
+    Rename(from, to);
+    [MMUndo.shared finish:stranded ok:NO freed:0 error:nil];
+    MMUndoRecord *forged = Record(@"trash", parent.rid, @{@"staged": @[@{@"from": from, @"to": to}]});
+    [MMUndo.shared finish:forged ok:NO freed:0 error:nil];
+    NSString *itemID = [stranded.rid stringByAppendingString:@":trash:interrupted"];
+    MMRemovalWaitingItem *waiting = MMRemovalWaitingFind(itemID);
+    Check(waiting && waiting.why == MMRemovalWaitInTrash, @"an unrelated staged entry cannot hide a stranded Trash item");
+    Check(waiting && !waiting.canDelete && !waiting.canPutBack && Exists(to), @"a stranded Trash item is listed without an operation");
+}
+
+static void PathsAndOutput(void) {
+    NSString *file = Path(@"entry"), *linkPath = Path(@"entry-link"), *hard = Path(@"entry-hardlink");
+    Write(file, @"file");
+    Require(symlink(file.fileSystemRepresentation, linkPath.fileSystemRepresentation) == 0, linkPath);
+    Require(link(file.fileSystemRepresentation, hard.fileSystemRepresentation) == 0, hard);
+    Check([MMRemovalRealPath(linkPath) isEqualToString:linkPath], @"the real path names a symlink itself");
+    Check([MMRemovalRealPath(hard) isEqualToString:hard], @"the real path names the requested hard link");
+    unichar tail[] = {0, 'x'};
+    NSString *embedded = [file stringByAppendingString:[NSString stringWithCharacters:tail length:2]];
+    Check(MMRemovalOpenItem(embedded, NULL) == -1 && !MMRemovalRealPath(embedded), @"embedded NUL does not alias an existing item");
+    Check([MMNoticeLines((id)@[@"bad", @[@1, NSNull.null], @[@"a", @"busy"], @[@"b", @"busy"], @[@"c", @"busy"], @[@"d", @"busy"]])
+           isEqualToString:@"something: it failed\na, b and 2 more: busy"], @"notices handle damaged rows and keep the subject bound");
+    Check(MMClutterFreedFromOutput(@"would free 9223372036854775808 B") == -1, @"a cleanup size above INT64_MAX is rejected");
+    Check(MMClutterFreedFromOutput(@"would free 1.5 KiB") == 1536, @"a representable cleanup size is parsed");
+}
+
+static void Lid(void) {
+    __block BOOL installed, on;
+    __block NSString *error;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *local = nil;
+        installed = [MMLidOverride installRule:&local];
+        on = [MMLidOverride set:YES error:&local];
+        error = local;
+        dispatch_semaphore_signal(done);
+    });
+    Require(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0, @"lid fake answers");
+    Check(installed && [Read(Path(@"script")) containsString:@"printf '%s\\\\n'"], @"the AppleScript preserves the shell printf escape");
+    Check(!on && error.length == 4096, @"lid command failure includes bounded stderr");
+    [MMLidOverride clearWithoutWaiting];
+    for (NSUInteger i = 0; i < 100 && !Read(Path(@"cleared")).intValue; i++) usleep(20000);
+    pid_t child = Read(Path(@"cleared")).intValue;
+    Check(child > 1, @"clearing the lid override launches only the fixture command");
+    // waitid with WNOWAIT observes the child without reaping it on behalf of the code under test.
+    int status = 0;
+    for (NSUInteger i = 0; child > 1 && i < 100; i++) {
+        siginfo_t info = {0};
+        status = waitid(P_PID, (id_t)child, &info, WEXITED | WNOHANG | WNOWAIT);
+        if (status < 0 && errno == ECHILD) break;
+        usleep(20000);
+    }
+    Check(child > 1 && status < 0 && errno == ECHILD, @"the detached lid command is reaped");
+}
+
+@interface MMHeadlessAction : NSObject <MMAction, MMExpertPolicy, MMFactSource>
+@property (strong) MMFinding *finding;
+@property BOOL performed;
+@end
+
+@implementation MMHeadlessAction
+- (NSString *)kind { return @"trash"; }
+- (NSString *)recheck { return nil; }
+- (NSString *)dryRun { return @"fixture"; }
+- (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error { self.performed = YES; return YES; }
+- (NSString *)workKeeps:(MMFinding *)finding facts:(MMFacts *)facts { return nil; }
+- (NSString *)reviewKeeps:(MMFinding *)finding review:(MMReview *)review { return nil; }
+- (MMFacts *)factsFor:(uint64_t)generation {
+    return [MMFacts generation:generation sample:nil power:nil agents:nil sessions:nil worktrees:nil clutter:nil git:nil];
+}
+- (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
+@end
+
+static void UnwritableUndoLog(void) {
+    sqlite3 *db = NULL;
+    Require(sqlite3_open(Path(@"minmacs.sqlite").fileSystemRepresentation, &db) == SQLITE_OK, @"open the fixture log");
+    const char *sql = "CREATE TRIGGER fixture_reject_undo BEFORE INSERT ON rows WHEN NEW.tbl='undo' "
+                      "BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END;";
+    Require(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK, @"make the fixture reject new undo rows");
+    sqlite3_close(db);
+    MMHeadlessAction *action = [MMHeadlessAction new];
+    action.finding = [MMFinding expert:@"core" kind:@"cache" stableKey:@"fixture" build:^(MMFindingBuilder *b) {
+        b.title = @"fixture";
+        b.path = Path(@"audit-target");
+    }];
+    MMGraph.shared.source = action;
+    __block MMUndoRecord *r;
+    __block NSString *error;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *local = nil;
+        r = MMRunAction(action, action, nil, @"manual", @"fixture", &local);
+        error = local;
+        dispatch_semaphore_signal(done);
+    });
+    Require(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0, @"action handles the refused write");
+    Check(r == nil && !action.performed && [error containsString:@"undo record"], @"the action does not run when the log refuses its record");
+}
+
+int main(void) {
+    @autoreleasepool {
+        Require(NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length && NSProcessInfo.processInfo.environment[@"MINMACS_INSOMNIA_CMD"].length,
+                @"run through core-act.sh");
+        PathsAndOutput();
+        Worktree();
+        TrashUndo();
+        Lid();
+        UnwritableUndoLog();
+        printf("Core Act headless: %lu passed, %lu failed\n", (unsigned long)passed, (unsigned long)failed);
+        return failed ? 1 : 0;
+    }
+}
