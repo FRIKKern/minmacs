@@ -35,6 +35,7 @@ static const NSTimeInterval kEndShows = 4;               // an ended run stays o
     void (^_afterRun)(void);                             // main: what waits for the run to end, such as a quit
     // Only on the window queue:
     MMPerformanceLookBack *_lookBack;
+    BOOL _includesTrash;
     MMWindowRun *_run;
     MMFixRunner *_runner;
     NSDate *_endedAt;                                    // when the last run ended: a plan built before it is spent
@@ -101,7 +102,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         // A newer snapshot came while this one waited, so this one is stale.
         if (!self.open || s.generation < atomic_load(&self->_wanted)) return;
         if (!self->_lookBack) self->_lookBack = [MMPerformanceLookBack read:MMGains.shared now:NSDate.date];
-        self->_p = [MMPerformance from:s history:s.history lookBack:self->_lookBack];
+        self->_p = nil;
         self->_s = s;
         [self askPlaces:s];
         [self send];
@@ -122,11 +123,16 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     }
 }
 
-/// The window queue. A model of the snapshot held, with the switches and the run as they are now. It builds no
-/// MMPerformance, so a step of a run or a changed rule costs only the feed.
+/// The window queue. A model of the snapshot held, with the switches and the run as they are now.
+/// A cached performance model stays usable while its snapshot and Trash access still agree.
 - (void)send {
-    if (!_s || !_p || !self.open) return;
+    if (!_s || !self.open) return;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:atomic_load(&_loginOn)];
+    BOOL includeTrash = [MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:_s.facts.clutter];
+    if (!_p || _includesTrash != includeTrash) {
+        _p = [MMPerformance from:_s history:_s.history lookBack:_lookBack includeTrash:includeTrash];
+        _includesTrash = includeTrash;
+    }
     x.run = _run;
     x.log = MMWindowLogWithUndo([self readLog], _undoing, _undoProblems);
     x.stripWeek = MMPrefBool(MMWindowWeekKey, NO);

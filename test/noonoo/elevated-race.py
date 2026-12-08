@@ -1,5 +1,6 @@
 """Change only fixture directories while the clean CLI waits after recheck or before the Trash move."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -74,7 +75,7 @@ results = {
     "familyRecordMatches": members == {p.name for p in family[2:]} == {p.name for p in holder.iterdir()},
 }
 
-for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept"):
+for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept", "scratchReadAfterRecheckKept"):
     home, root, env = fixture(name)
     if name == "scratchWriteAfterRecheckKept":
         env["MINMACS_TEST_HOLD_TRASH"] = "after-recheck"
@@ -84,17 +85,29 @@ for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfter
     leaf.write_text("old data")
     age(session)
     original_inode = session.stat().st_ino
+    original_leaf = leaf.stat()
+    reading = name == "scratchReadAfterRecheckKept"
 
     def change_scratch():
+        if reading:
+            readers.enter_context(leaf.open("rb"))
+            return
         if name == "scratchReplacementKept":
             session.rename(home / "original")
             leaf.parent.mkdir(parents=True)
         leaf.write_text("new data")
 
-    record = clean_during_change(env, session, change_scratch, 1)
+    with ExitStack() as readers:
+        record = clean_during_change(env, session, change_scratch, 1)
     same_directory = session.stat().st_ino == original_inode
-    results[name] = (leaf.read_text() == "new data" and same_directory == (name != "scratchReplacementKept")
+    results[name] = (leaf.read_text() == ("old data" if reading else "new data")
+                     and same_directory == (name != "scratchReplacementKept")
                      and record["state"] == "failed" and not record["canRestore"]
                      and not record["payload"].get("trashed") and not any((home / "Trash").iterdir()))
+    if reading:
+        after = leaf.stat()
+        results[name] = (results[name] and after.st_mtime_ns == original_leaf.st_mtime_ns
+                         and after.st_ctime_ns == original_leaf.st_ctime_ns
+                         and "a running process has a file open in it" in record["error"])
 
 print(json.dumps(results))

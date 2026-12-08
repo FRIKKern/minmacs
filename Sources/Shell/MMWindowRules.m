@@ -92,8 +92,7 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     [switches addObject:MMWindowPullsSwitch(extras.pullsOn)];
     [switches addObject:MMWindowAskClaudeSwitch(extras.askClaudeOn)];
     st.permissions = YES;
-    NSInteger disk = MMCoreRunning() ? MMPermFullDiskQuick() : -1;
-    MMPermsLook look = disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown;
+    MMPermsLook look = extras.fullDiskLook;
     st.fullDiskNote = MMPermsSettingsNote(look);
     [switches addObjectsFromArray:MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
                                                            MMElevatedEnabled(MMElevatedTempCleanup), look)];
@@ -169,6 +168,8 @@ void MMWindowWelcomeDone(void) {
 /// without Sources/Experts, as test/shell.sh builds it. The keys are MMINState's in MMInsomnia.h.
 + (instancetype)readWithLogin:(BOOL)loginOn {
     MMWindowExtras *x = [MMWindowExtras new];
+    NSInteger disk = MMCoreRunning() ? MMPermFullDiskQuick() : -1;
+    x.fullDiskLook = disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown;
     x.loginOn = loginOn;
     x.pullsOn = [MMPulls enabled];
     x.askClaudeOn = MMPrefBool(MMAskClaudeKey, YES);

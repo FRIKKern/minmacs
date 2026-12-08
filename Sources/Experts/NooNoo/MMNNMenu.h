@@ -57,6 +57,7 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 @end
 
 MMMenuSpec *MMNNMenuFor(MMNNView *view, MMNNHandlers *handlers);
+MMMenuSpec *MMNNMenuWithTrash(MMNNView *view, MMNNHandlers *handlers, BOOL includeTrash);
 MMCardSpec *MMNNCardFor(MMNNRow *row, MMNNView *view, MMNNHandlers *handlers);
 /// The status item's accessibility state, such as "3 finished projects, 6.1 GB to free".
 NSString *MMNNAccessibility(MMNNView *view);

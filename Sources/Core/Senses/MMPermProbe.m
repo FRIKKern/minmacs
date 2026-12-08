@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #import "Core/Senses/MMPermissions.h"
+#import "Core/MMCore.h"
 
 @interface MMRealPermProbe : NSObject <MMPermProbe>
 @end
@@ -97,6 +98,7 @@ static id<MMPermProbe> gProbe;
 static NSInteger gFullDisk = -1;
 static NSTimeInterval gFullDiskAt;
 NSNotificationName const MMPermFullDiskDidChange = @"MMPermFullDiskDidChange";
+NSString *const MMPermFullDiskGrantedKey = @"granted";
 
 id<MMPermProbe> MMPermProbeNow(void) {
     @synchronized (MMRealPermProbe.class) {
@@ -116,13 +118,21 @@ static NSInteger ReadFullDisk(id<MMPermProbe> probe) {
     NSInteger got = [probe fullDiskAccess];
     BOOL changed = NO;
     @synchronized (MMRealPermProbe.class) {
-        if (probe == gProbe && at >= gFullDiskAt) {
-            changed = got != gFullDisk;
-            gFullDisk = got;
-            gFullDiskAt = at;
+        if (probe == gProbe) {
+            BOOL app = MMCoreRunning();
+#ifdef MM_TESTS
+            app |= MMClutterRoot().length > 0;
+#endif
+            if (app && got <= 0) [MMClutterCatalog.shared invalidateTrashMeasurement];
+            if (at >= gFullDiskAt) {
+                changed = got != gFullDisk;
+                gFullDisk = got;
+                gFullDiskAt = at;
+            }
         }
     }
-    if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMPermFullDiskDidChange object:nil];
+    if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMPermFullDiskDidChange object:nil
+                                                                  userInfo:@{MMPermFullDiskGrantedKey: @(got > 0)}];
     return got;
 }
 
@@ -130,6 +140,10 @@ NSInteger MMPermFullDiskQuick(void) {
     @synchronized (MMRealPermProbe.class) {
         if (gFullDiskAt && NSProcessInfo.processInfo.systemUptime - gFullDiskAt < 60) return gFullDisk;
     }
+    return MMPermFullDiskFresh();
+}
+
+NSInteger MMPermFullDiskFresh(void) {
     return ReadFullDisk(MMPermProbeNow());
 }
 

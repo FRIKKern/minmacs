@@ -5,7 +5,6 @@
 #import "CLI/MMCLI.h"
 #import "UI/MMFormat.h"
 #import "Core/MMExpert.h"
-#import "Core/Know/MMClutter.h"
 
 static NSString *Word(MMPermsFact *f) {
     if (f.look == MMPermsLookGranted) return @"granted";
@@ -87,8 +86,7 @@ MMVerbSpec *MMSettingsVerbSpec(void) {
     return [MMVerbSpec verb:@"settings" usage:@"settings [--json]   show Elevated Settings opt-ins and verified Full Disk Access"
                     mutates:NO run:^int(MMArgs *a) {
         if (a.words.count) return [a usageError];
-        MMPermState disk = a.inApp ? MMPermFromFullDisk([MMPermProbeNow() fullDiskAccess], NO).state : MMPermUnknown;
-        if (a.inApp && disk != MMPermGranted) [MMClutterCatalog.shared invalidateTrashMeasurement];
+        MMPermState disk = a.inApp ? MMPermFromFullDisk(MMPermFullDiskFresh(), NO).state : MMPermUnknown;
         if (a.json) [a printJSON:@{@"app": @(a.inApp), @"elevated": Elevated(disk)}];
         else PrintElevated(a, disk);
         return MMExitOK;

@@ -403,6 +403,16 @@ static NSError *TrashItemChanged(void) {
     return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: @"it changed since MinMacs looked"}];
 }
 
+static NSError *TrashItemInUse(void) {
+    return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: @"a running process has a file open in it"}];
+}
+
+static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path) {
+    if (!check) return nil;
+    if (MMOpenUnder(@[path]).count) return TrashItemInUse();
+    return [check matchesPath:path] ? nil : TrashItemChanged();
+}
+
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
 static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check, NSError **error) {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -415,7 +425,8 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     }
     if (!check) return [fm moveItemAtPath:item.path toPath:to error:error] ? [NSURL fileURLWithPath:to] : nil;
     NSString *from = item.path;
-    if (![check matchesPath:from]) { if (error) *error = TrashItemChanged(); return nil; }
+    NSError *problem = CheckedTrashProblem(check, from);
+    if (problem) { if (error) *error = problem; return nil; }
     // A checked directory moves in one same-volume rename, without a copy or a fallback lookup.
     if (renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) != 0) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -468,8 +479,11 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     NSURL *to = nil;
     NSString *folder = MMTrashFolder();
     if (folder) to = MoveInto(folder, item, check, error);
-    else if (check && ![check matchesPath:item.path]) { if (error) *error = TrashItemChanged(); }
-    else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
+    else {
+        NSError *problem = CheckedTrashProblem(check, item.path);
+        if (problem) { if (error) *error = problem; }
+        else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
+    }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
     MM_TEST_STOP_TRASH("after-move");
     // The identity in the Trash, written into the list after the move. The record's entry takes what the list holds,
@@ -551,11 +565,15 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     if (vol) held[@"memberVol"] = vol;
     [self note:record payload:@{@"held": held}];
     // One rename each, never over a name the folder holds, and only for the very file the record names.
+    NSSet<NSString *> *inUse = checks ? MMOpenUnder(names) : nil;
     NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:planned.count];
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
         NSString *p = names[i], *n = planned[i][@"name"];
         NSString *dst = [to.path stringByAppendingPathComponent:n];
         MMClutterTrashCheck *check = checks[p];
+        if ([inUse containsObject:p]) {
+            [refused addObject:[NSString stringWithFormat:@"%@: %@", n, TrashItemInUse().localizedDescription]]; continue;
+        }
         struct stat st;
         BOOL same = check ? [check matchesPath:p] :
             lstat(p.fileSystemRepresentation, &st) == 0 && st.st_ino == [planned[i][@"ino"] unsignedLongLongValue];

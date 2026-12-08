@@ -164,8 +164,8 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 - (void)refreshTempCleanup;
 /// Apply a failed Full Disk Access probe from the running app without waiting for a scan.
 - (void)invalidateTrashMeasurement;
-/// Whether the catalog still holds a Trash row it can publish.
-- (BOOL)hasVerifiedTrashMeasurement;
+/// Whether the published Trash rows still match measurements in the verified catalog.
+- (BOOL)hasVerifiedTrashMeasurementIn:(NSArray<MMClutterItem *> *)items;
 @end
 
 /// P30. A tool's cache folder, read from env vars and config files, never by running the tool.

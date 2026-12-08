@@ -101,7 +101,8 @@ static NSArray<NSString *> *Projects(void) {
         [sessions addObject:x];
     }
     NSString *free = Env(@"NN_DATA_VOLUME_FREE");
-    MMPower *power = free ? MMPowerFrom(@{}) : nil;
+    NSString *disk = Env(@"NN_TEST_DISK_TOTAL");
+    MMPower *power = disk ? MMPowerFrom(@{@"diskTotal": @(disk.longLongValue)}) : free ? MMPowerFrom(@{}) : nil;
     if ([power respondsToSelector:NSSelectorFromString(@"dataVolumeFreeBytes")])
         [power setValue:@(free.longLongValue) forKey:@"dataVolumeFreeBytes"];
     return [MMFacts generation:generation sample:sample power:power agents:@[] sessions:sessions
@@ -128,10 +129,23 @@ static NSDictionary *VerbJSON(MMVerbSpec *verb, NSArray<NSString *> *words) {
     return [NSJSONSerialization JSONObjectWithData:[a.outBuffer dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
 }
 
-static int TrashSettings(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *probe) {
-    MMVerbSpec *clutter = nil;
-    for (MMVerbSpec *verb in e.verbs) if ([verb.verb isEqualToString:@"clutter"]) { clutter = verb; break; }
-    if (!clutter) return 2;
+static MMVerbSpec *FindVerb(NSArray<MMVerbSpec *> *verbs, NSString *name) {
+    for (MMVerbSpec *verb in verbs) if ([verb.verb isEqualToString:name]) return verb;
+    return nil;
+}
+
+static NSDictionary *TrashViews(MMVerbSpec *clutter, MMVerbSpec *performance) {
+    NSArray *json = @[@"--json"];
+    NSDictionary *list = VerbJSON(clutter, @[@"list", @"--json"]);
+    NSDictionary *window = VerbJSON(MMWindowVerbSpec(), json);
+    NSDictionary *perf = VerbJSON(performance, json);
+    return list && window && perf ? @{@"clutter": list, @"window": window, @"performance": perf} : nil;
+}
+
+static int TrashRevocation(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *probe, NSString *first) {
+    MMVerbSpec *clutter = FindVerb(e.verbs, @"clutter"), *performance = FindVerb(MMCoreVerbs(), @"performance");
+    BOOL settingsFirst = [first isEqualToString:@"settings"];
+    if (!clutter || !performance || (!settingsFirst && ![first isEqualToString:@"permissions"])) return 2;
     [c verifyTrashMeasurement];
     MMGraph *graph = MMGraph.shared;
     [graph addExpert:e];
@@ -140,14 +154,13 @@ static int TrashSettings(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *pr
     while (!graph.latest && until.timeIntervalSinceNow > 0) [NSThread sleepForTimeInterval:0.01];
     MMSnapshot *published = graph.latest;
     if (!published) return 1;
-    [graph stop];   // Keep the already-published snapshot while the two verbs run.
-    NSArray *list = @[@"list", @"--json"];
-    NSDictionary *before = VerbJSON(clutter, list);
+    [graph stop];   // Keep the already-published snapshot while the verbs run.
+    NSDictionary *before = TrashViews(clutter, performance);
     probe.disk = 0;
-    NSDictionary *settings = VerbJSON(MMSettingsVerbSpec(), @[@"--json"]);
-    NSDictionary *after = VerbJSON(clutter, list);
-    if (!before || !settings || !after) return 1;
-    PrintJSON(@{@"before": before, @"settings": settings, @"after": after, @"sameSnapshot": @(graph.latest == published)});
+    NSDictionary *permission = VerbJSON(settingsFirst ? MMSettingsVerbSpec() : MMPermsVerbSpec(), @[@"--json"]);
+    NSDictionary *after = TrashViews(clutter, performance);
+    if (!before || !permission || !after) return 1;
+    PrintJSON(@{@"before": before, @"permission": permission, @"after": after, @"sameSnapshot": @(graph.latest == published)});
     return 0;
 }
 
@@ -244,7 +257,7 @@ int main(int argc, const char *argv[]) {
             MMClutterUseRunningApps(^NSArray<NSString *> *{ return apps; });
         }
 
-        if ([cmd isEqualToString:@"trash-settings"]) return TrashSettings(c, e, probe);
+        if ([cmd isEqualToString:@"trash-revocation"] && args.count == 2) return TrashRevocation(c, e, probe, args[1]);
         if ([cmd isEqualToString:@"trash-cache"]) {
             uint64_t before = TrashBytes(c);
             [c scanDue];

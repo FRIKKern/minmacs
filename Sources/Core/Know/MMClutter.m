@@ -1353,13 +1353,21 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
     [self applyTrashVerification:NO invalidate:YES since:0];
 }
 
-- (BOOL)hasVerifiedTrashMeasurement {
-    if (!MMElevatedEnabled(MMElevatedTrashMeasurement)) return NO;
+- (BOOL)hasVerifiedTrashMeasurementIn:(NSArray<MMClutterItem *> *)items {
+    if (!items.count || !MMElevatedEnabled(MMElevatedTrashMeasurement)) return NO;
     @synchronized (self) {
-        if (_trashVerified)
-            for (MMClutterItem *i in _items) if (IsTrash(i.kind)) return YES;
+        if (!_trashVerified) return NO;
+        BOOL found = NO;
+        for (MMClutterItem *published in items) {
+            if (!IsTrash(published.kind)) continue;
+            NSUInteger match = [_items indexOfObjectPassingTest:^BOOL(MMClutterItem *item, NSUInteger index, BOOL *stop) {
+                return item == published || (IsTrash(item.kind) && [item.json isEqual:published.json]);
+            }];
+            if (match == NSNotFound) return NO;
+            found = YES;
+        }
+        return found;
     }
-    return NO;
 }
 
 /// Never reads the state file, since menus ask on main. The fact source's read of items loads it first.

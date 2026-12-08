@@ -144,7 +144,10 @@ void MMUsePermProbe(id<MMPermProbe> _Nullable probe);
 /// Full Disk Access alone, as the probe's fullDiskAccess answers, kept for a minute: the menu window's Settings says
 /// what its absence holds back while the window is open, and never pays more than one open() a minute for it.
 NSInteger MMPermFullDiskQuick(void);
+/// Read the current app probe again and apply loss of access before returning.
+NSInteger MMPermFullDiskFresh(void);
 extern NSNotificationName const MMPermFullDiskDidChange;
+extern NSString *const MMPermFullDiskGrantedKey;
 
 /// One full read through the probe, off main: the block gets the three states in MMPermIDs' order, once, on any queue.
 /// dropped is what the panel saw.

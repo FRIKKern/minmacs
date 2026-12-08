@@ -813,10 +813,15 @@ static void RunOffMain(dispatch_block_t block) {
     return v;
 }
 
-- (MMMenuSpec *)menuFor:(MMSnapshot *)s { return MMNNMenuFor([self viewFor:s], [self handlers]); }
+- (MMMenuSpec *)menuFor:(MMSnapshot *)s {
+    BOOL includeTrash = !MMCoreRunning() || [self.catalog hasVerifiedTrashMeasurementIn:s.facts.clutter];
+    return MMNNMenuWithTrash([self viewFor:s], [self handlers], includeTrash);
+}
 
 - (MMCardSpec *)cardFor:(MMFinding *)f snapshot:(MMSnapshot *)s {
     if (![f.expert isEqualToString:kExpert]) return nil;
+    if (MMCoreRunning() && [f.facts[@"kindID"] isEqualToString:@"trash"] &&
+        ![self.catalog hasVerifiedTrashMeasurementIn:s.facts.clutter]) return nil;
     return MMNNCardFor([self rowFor:f], nil, [self handlers]);
 }
 
@@ -907,7 +912,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     NSArray<MMFinding *> *fs = [s findingsFor:kExpert];
     NSPredicate *visible = nil;
     // Invalidation asks the graph to rebuild. A CLI reply can still see the last snapshot in the meantime.
-    if (![c hasVerifiedTrashMeasurement]) {
+    if (![c hasVerifiedTrashMeasurementIn:s.facts.clutter]) {
         visible = [NSPredicate predicateWithBlock:^BOOL(MMFinding *f, id _) {
             return ![f.facts[@"kindID"] isEqualToString:@"trash"];
         }];

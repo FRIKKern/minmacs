@@ -164,6 +164,9 @@ NSInteger MMPerformanceFold(NSString *group);
 /// Builds the model. history is the hour the memory ring reads; nil reads s.history. lookBack may be nil for none.
 /// Reads the snapshot, each expert's actions and policies, and MMMustKeep for each fix, which reads the keeps file.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack;
+/// A live report may have a snapshot whose Trash measurement was revoked since publication.
++ (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+         includeTrash:(BOOL)includeTrash;
 /// The same with s.history and the look-back read from MMGains.shared now. Blocks on disk.
 + (instancetype)from:(MMSnapshot *)s;
 /// The shape `minmacs performance --json` prints.

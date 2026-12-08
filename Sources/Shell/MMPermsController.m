@@ -91,7 +91,8 @@ NSArray<MMPermsFact *> *MMPermsFacts(NSArray<MMPermStatus *> *statuses) {
         else [MMPermsController.shared open:from];
     };
     [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil usingBlock:^(NSNotification *n) {
-        if (!MMCoreRunning() || !MMElevatedEnabled(MMElevatedTrashMeasurement)) return;
+        if (![n.userInfo[MMPermFullDiskGrantedKey] boolValue] || !MMCoreRunning() ||
+            !MMElevatedEnabled(MMElevatedTrashMeasurement)) return;
         dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
             [MMClutterCatalog.shared refreshTrashMeasurement];
         });
