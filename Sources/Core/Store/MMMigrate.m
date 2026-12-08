@@ -355,12 +355,12 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 
 #pragma mark - Noo-Noo 0.7
 
-@interface MMTOMLDateTime : NSObject
+@interface MMTOMLArchiveLiteral : NSObject
 @property (nonatomic, copy, readonly) NSString *literal;
 - (instancetype)initWithLiteral:(NSString *)literal;
 @end
 
-@implementation MMTOMLDateTime
+@implementation MMTOMLArchiveLiteral
 - (instancetype)initWithLiteral:(NSString *)literal {
     if ((self = [super init])) _literal = [literal copy];
     return self;
@@ -393,8 +393,11 @@ static NSString *MMTOMLDateTimeLiteral(NSString *text, NSUInteger start) {
     return [text substringWithRange:match.range];
 }
 
-/// Check the token before removing digit separators or converting it to a JSON number.
-static NSNumber *MMTOMLNumber(NSString *token) {
+/// Keep nonfinite literals typed until archiving and validate finite numbers before conversion.
+static id MMTOMLNumber(NSString *token) {
+    if ([@[@"inf", @"+inf", @"-inf", @"nan", @"+nan", @"-nan"] containsObject:token])
+        return [[MMTOMLArchiveLiteral alloc] initWithLiteral:token];
+
     static NSRegularExpression *number;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -570,7 +573,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     NSUInteger start = _i;
     while (_i < _s.length) {
         c = [self peek];
-        if ([NSCharacterSet.alphanumericCharacterSet characterIsMember:c] || c == '_' || c == '-') _i++;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') _i++;
         else break;
     }
     return _i == start ? nil : [_s substringWithRange:NSMakeRange(start, _i - start)];
@@ -634,7 +637,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     NSString *dateTime = MMTOMLDateTimeLiteral(_s, _i);
     if (dateTime) {
         _i += dateTime.length;
-        return [[MMTOMLDateTime alloc] initWithLiteral:dateTime];
+        return [[MMTOMLArchiveLiteral alloc] initWithLiteral:dateTime];
     }
     NSUInteger start = _i;
     while (_i < _s.length) {
@@ -733,9 +736,9 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
 
 @end
 
-/// Keep the spelling of validated dates and times in the JSON archive.
+/// Keep the spelling of dates, times and nonfinite floats in the JSON archive.
 static id MMTOMLArchiveValue(id value) {
-    if ([value isKindOfClass:MMTOMLDateTime.class]) return [(MMTOMLDateTime *)value literal];
+    if ([value isKindOfClass:MMTOMLArchiveLiteral.class]) return [(MMTOMLArchiveLiteral *)value literal];
     NSArray *items = List(value);
     if (items) {
         NSMutableArray *out = [NSMutableArray arrayWithCapacity:items.count];

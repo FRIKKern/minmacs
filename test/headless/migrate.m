@@ -327,17 +327,31 @@ static void MMCheckTOML(NSString *home) {
     if (unlink(archive.path.fileSystemRepresentation)) abort();
     MMSetPref(MMMigratedKey, nil);
     MMWriteText(config, @"scan.roots = ['~/metadata-root', '2026-05-02']\n"
-                        "[[metadata]]\nname = 'first'\n[metadata.details]\n\"\" = 'note'\nchecked = 2026-05-02\n"
+                        "[[metadata]]\nname = 'first'\n\"café\" = 'note'\n[metadata.details]\n\"\" = 'note'\nchecked = 2026-05-02\n"
                         "[[metadata]]\nname = 'second'\n[metadata.details]\n'' = 'other note'\nchecked = 18:30:00\n");
     plan = MMImportLegacy(home);
     NSArray *entries = @[
-        @{@"name": @"first", @"details": @{@"": @"note", @"checked": @"2026-05-02"}},
+        @{@"name": @"first", @"café": @"note", @"details": @{@"": @"note", @"checked": @"2026-05-02"}},
         @{@"name": @"second", @"details": @{@"": @"other note", @"checked": @"18:30:00"}},
     ];
-    MMCheck([[archive read][@"metadata"] isEqual:entries], "metadata array entries and empty quoted keys are archived");
+    MMCheck([[archive read][@"metadata"] isEqual:entries], "metadata array entries with quoted Unicode and empty keys are archived");
     MMCheck(![plan[@"errors"] count] && MMPref(MMMigratedKey)[@"noonoo"] &&
             [[rules read][@"roots"] isEqual:@[@"~/code", @"~/one", @"~/has trailing space ", @"~/metadata-root", @"2026-05-02"]],
-            "metadata arrays and empty quoted keys allow scan roots, including a quoted date, to import");
+            "metadata arrays with quoted Unicode and empty keys allow scan roots, including a quoted date, to import");
+
+    if (unlink(archive.path.fileSystemRepresentation)) abort();
+    MMSetPref(MMMigratedKey, nil);
+    MMWriteText(config, @"scan.roots = ['~/special-root', 'inf', 'nan']\n"
+                        "[[metadata]]\nratio = inf\nminimum = -inf\ndelta = nan\n"
+                        "signed = { values = [+inf, +nan, -nan] }\n");
+    plan = MMImportLegacy(home);
+    NSArray *special = @[@{@"ratio": @"inf", @"minimum": @"-inf", @"delta": @"nan",
+                           @"signed": @{@"values": @[@"+inf", @"+nan", @"-nan"]}}];
+    MMCheck([[archive read][@"metadata"] isEqual:special], "nonfinite TOML floats retain their spelling in the JSON archive");
+    MMCheck(![plan[@"errors"] count] && MMPref(MMMigratedKey)[@"noonoo"] &&
+            [[rules read][@"roots"] isEqual:@[@"~/code", @"~/one", @"~/has trailing space ", @"~/metadata-root", @"2026-05-02",
+                                             @"~/special-root", @"inf", @"nan"]],
+            "nonfinite metadata allows scan roots, including quoted inf and nan, to import");
 
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
@@ -357,6 +371,7 @@ static void MMCheckTOML(NSString *home) {
         @"array of tables replaces a literal array": [@"scan.roots = ['~/scan']\nmetadata = []\n[[metadata]]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"table replaces an array of tables": [@"scan.roots = ['~/scan']\n[[metadata]]\n[metadata]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate empty quoted key": [@"scan.roots = ['~/scan']\n[[metadata]]\n\"\" = 1\n'' = 2\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare Unicode key": [@"scan.roots = ['~/scan']\n[[metadata]]\ncafé = 'note'\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate scan table": [@"[scan]\nroots = ['~/scan']\n[\"sc\\u0061n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate worktrees table": [@"[worktrees]\nroots = ['~/scan']\n[worktrees]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate roots key": [@"[scan]\nroots = ['~/scan']\nroots = []\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -375,6 +390,8 @@ static void MMCheckTOML(NSString *home) {
         @"scalar scan roots": [@"[scan]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"scalar worktree roots": [@"[worktrees]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"non-string root in array": [@"[scan]\nroots = ['~/partial', 42]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare inf in scan roots": [@"scan.roots = ['~/partial', inf]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare nan in scan roots": [@"scan.roots = ['~/partial', nan]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"bare date in scan roots": [@"[scan]\nroots = ['~/partial', 2026-05-02]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"bare time in scan roots": [@"[scan]\nroots = ['~/partial', 18:30:00]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"bare local date-time in scan roots": [@"scan.roots = ['~/partial', 2026-05-02 18:30:00]\n" dataUsingEncoding:NSUTF8StringEncoding],
