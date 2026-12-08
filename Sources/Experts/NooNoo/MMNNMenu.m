@@ -32,12 +32,14 @@ static BOOL Actable(MMNNRow *r) { return r.actionTitle.length && !r.live && !r.k
 
 /// What deleting frees, and du's figure beside it only when it says much more. DESIGN.md: a size is what deleting frees.
 static NSString *SizeWords(MMNNRow *r) {
+    if (r.reportsDiskUse) return [NSString stringWithFormat:@"%@ on disk", MMBytes(r.allocated)];
     if (r.allocated > r.freed * 2 && r.allocated - r.freed > (64ull << 20))
         return [NSString stringWithFormat:@"%@ freed, %@ on disk", MMBytes(r.freed), MMBytes(r.allocated)];
     return MMBytes(r.freed);
 }
 
 static NSString *StateFact(MMNNRow *r) {
+    if (r.reportsDiskUse) return @"no connections";
     if (r.live && [r.why hasPrefix:@"it was written"] && r.lastUsed) return [@"used " stringByAppendingString:MMAgo(r.lastUsed)];
     if (r.live) return @"in use";
     if (r.kept) return r.ownerSetting.length ? @"its owner keeps it" : @"kept";
@@ -137,7 +139,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
             s.name = r.name; s.findingID = r.findingID; s.mark = MarkOf(r);
             NSMutableArray *facts = [NSMutableArray new];
             if (r.owner.length) [facts addObject:r.owner];
-            [facts addObject:MMBytes(r.freed)];
+            [facts addObject:r.reportsDiskUse ? SizeWords(r) : MMBytes(r.freed)];
             NSString *st = StateFact(r);
             if (st.length) [facts addObject:st];
             s.facts = facts;

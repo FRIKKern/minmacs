@@ -185,6 +185,7 @@ static MMNNSection SectionOf(MMClutterItem *i, NSString *ownerState) {
 }
 
 static NSString *RowName(MMClutterItem *i) {
+    if (i.databaseName.length) return i.databaseName;
     if (i.kind.names.count) return i.path.lastPathComponent;
     if ([i.kind.signature isEqualToString:@"family"]) return [NSString stringWithFormat:@"%@ folders", i.path.lastPathComponent];
     return i.kind.title;
@@ -330,7 +331,8 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
         if (keep.count) fx[@"keep"] = keep.firstObject;
         if (ownerState) fx[@"ownerState"] = ownerState;
         if (i.ownerPath) fx[@"ownerPath"] = i.ownerPath;
-        NSString *ownerName = i.ownerPath.lastPathComponent ?: tree.path.lastPathComponent ?: WildPart(i);
+        NSString *ownerName = i.ownerPath.lastPathComponent ?: tree.path.lastPathComponent;
+        if (!ownerName.length && !i.databaseName) ownerName = WildPart(i);
         if (ownerName.length) fx[@"owner"] = ownerName;
         NSString *treeID = tree.realPath ?: tree.path;   // the form WorkForest's finding id holds, issue #101
         if (treeID) fx[@"worktree"] = treeID;
@@ -348,8 +350,9 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
             if (last) cmd[@"lastDryRun"] = @{@"at": last[@"at"] ?: @0, @"exit": last[@"exit"] ?: @-1, @"wouldFree": last[@"wouldFree"] ?: @-1};
             fx[@"command"] = cmd;
         }
-        if (k.ownerSetting) fx[@"ownerSetting"] = k.ownerSetting;
+        if (k.ownerSetting && !i.databaseName) fx[@"ownerSetting"] = k.ownerSetting;
         if (i.sessionID) fx[@"sessionID"] = i.sessionID;
+        if (i.databaseName) fx[@"databaseName"] = i.databaseName;
         MMFinding *finding = [MMFinding expert:kExpert kind:kKind stableKey:key build:^(MMFindingBuilder *b) {
             b.instanceKey = key;
             b.title = ownerName.length && k.names.count ? [NSString stringWithFormat:@"%@ in %@", RowName(i), ownerName] : RowName(i);
@@ -728,6 +731,7 @@ static void RunOffMain(dispatch_block_t block) {
     NSUInteger s = [@[@"finished", @"leftovers", @"caches", @"kept"] indexOfObject:x[@"section"] ?: @""];
     r.section = s == NSNotFound ? MMNNKept : (MMNNSection)s;
     r.freed = f.cost.diskFreed; r.allocated = f.cost.diskAllocated;
+    r.reportsDiskUse = x[@"databaseName"] != nil;
     if ([x[@"lastUsed"] doubleValue] > 0) r.lastUsed = [NSDate dateWithTimeIntervalSince1970:[x[@"lastUsed"] doubleValue]];
     r.live = [x[@"state"] isEqual:@"live"] || (f.keepReasons.count && ![x[@"reportOnly"] boolValue] && [x[@"state"] isEqual:@"free"]);
     r.kept = [x[@"reportOnly"] boolValue] || [x[@"state"] isEqual:@"kept"];
@@ -777,7 +781,7 @@ static void RunOffMain(dispatch_block_t block) {
         [made setObject:@[row, f.keepReasons, f.proposal ?: NSNull.null, f.findingID] forKey:x];
         [rows addObject:row];
         NSDictionary *t = x[@"trend"];
-        if (![seenKinds containsObject:x[@"kindID"]]) {
+        if ([t[@"ok"] boolValue] && ![seenKinds containsObject:x[@"kindID"]]) {
             [seenKinds addObject:x[@"kindID"]];
             NSString *line = MMNNGrowthLine(x[@"kindTitle"], [t[@"ok"] boolValue], [t[@"bytesPerDay"] doubleValue], [t[@"windowDays"] integerValue],
                                             [t[@"firstBytes"] doubleValue], [t[@"lastBytes"] doubleValue], [t[@"weekRatio"] doubleValue], minBytes);
@@ -835,7 +839,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 static NSDictionary *ItemJSON(MMFinding *f) {
     NSMutableDictionary *j = [NSMutableDictionary new];
-    for (NSString *k in @[@"kindID", @"class", @"section", @"state", @"path", @"owner", @"ownerState", @"why", @"keep", @"members", @"leftovers", @"allocated", @"freed", @"lastUsed", @"trend", @"command"])
+    for (NSString *k in @[@"kindID", @"class", @"section", @"state", @"path", @"owner", @"ownerState", @"why", @"keep", @"members", @"leftovers", @"allocated", @"freed", @"lastUsed", @"trend", @"command", @"databaseName"])
         if (f.facts[k]) j[k] = f.facts[k];
     j[@"id"] = f.findingID; j[@"title"] = f.title ?: @"";
     if (f.proposal) j[@"action"] = f.proposal.title;
@@ -849,7 +853,8 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSString *p = [a word:1];
         if (!p.length) return [a usageError];
         p = [p hasPrefix:@"~"] ? p.stringByExpandingTildeInPath : p;
-        NSString *why = [c whyNot:p kind:nil];
+        __block NSString *why = nil;
+        RunOffMain(^{ why = [c whyNot:p kind:nil]; });
         MMClutterKind *k = [c kindFor:p];
         if (a.json) [a printJSON:@{@"path": p, @"allowed": @(why == nil), @"why": why ?: @"", @"kind": k.kindID ?: @""}];
         else [a print:@"%@", why ? [@"never: " stringByAppendingString:why] : [NSString stringWithFormat:@"may go: the %@ row lists it", k.title]];
@@ -940,9 +945,13 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     MMMenuSpec *m = MMNNMenuFor(v, nil);
     [a print:@"Disk: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
     if (m.summary.length) [a print:@"%@", m.summary];
+    if (v.trashBytes) [a print:@"  %-24@ %@ on disk", @"Trash", MMBytes(v.trashBytes)];
     for (MMSectionSpec *sec in m.sections) {
         [a print:@"%@", sec.title];
-        for (MMRowSpec *r in sec.rows) [a print:@"  %-24@ %@", MMCut(r.name, 24), [r.facts componentsJoinedByString:@" · "]];
+        for (MMRowSpec *r in sec.rows) {
+            NSString *database = [s finding:r.findingID].facts[@"databaseName"];
+            [a print:@"  %-24@ %@", database ?: MMCut(r.name, 24), [r.facts componentsJoinedByString:@" · "]];
+        }
     }
     return MMExitOK;
 }

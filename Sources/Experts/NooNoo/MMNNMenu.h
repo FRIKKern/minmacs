@@ -24,6 +24,7 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 @property uint64_t freed, allocated;
 @property (strong) NSDate *lastUsed;
 @property BOOL live, kept;                              // live: in use now; kept: never acted on
+@property BOOL reportsDiskUse;                           // show allocated space for a reported test database
 @property (copy) NSString *why;                         // why it stays, or why it may go
 @property (copy) NSString *rebuild, *ownerSetting;
 @property (copy) NSString *actionTitle;                 // "Move to Trash", "Clean with pnpm"; nil when it never applies

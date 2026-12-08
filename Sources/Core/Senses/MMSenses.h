@@ -120,6 +120,7 @@ NSArray<MMApp *> *MMRunningApps(void);
 @property (readonly) NSInteger memoryPressure;          // 1 normal, 2 warn, 4 critical, as DISPATCH_MEMORYPRESSURE_*
 @property (readonly) uint64_t diskFree;                 // bytes free on the home volume
 @property (readonly) uint64_t diskTotal;                // the home volume's size, from the same statfs
+@property (readonly) NSNumber *dataVolumeFreeBytes;      // available space on the startup Data volume, nil if unreadable
 /// The whole Mac's network, read in the same pass. A pushed power change keeps the pass's reading.
 /// nil before the first pass, and in a sheet a test built with MMPowerFrom unless it names one.
 @property (readonly) MMNet *net;
