@@ -6,6 +6,7 @@
 #import "UI/MMFormat.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 
 static NSString *Tilde(NSString *s) {
     NSString *home = NSHomeDirectory();
@@ -45,7 +46,7 @@ static void PrintRun(MMArgs *a, MMInvestigation *r, BOOL last) {
 
 int MMInvestigateVerb(MMArgs *a) {
     NSString *name = [a word:0];
-    if (!name.length) return [a usageError];
+    if (!name.length || [a option:@"--yes"]) return [a usageError];
     NSArray *rest = a.words.count > 1 ? [a.words subarrayWithRange:NSMakeRange(1, a.words.count - 1)] : @[];
     NSString *question = rest.count ? [rest componentsJoinedByString:@" "] : nil;
     MMInvestigateSubject *subject = [MMInvestigateSubject named:name snapshot:a.snapshot cwd:a.cwd];
@@ -99,21 +100,33 @@ int MMInvestigateToolsVerb(MMArgs *a) {
     NSMutableArray *candidates = [NSMutableArray new];
     NSString *audit = nil;
     NSArray *all = a.all;
-    for (NSUInteger i = 0; i + 1 < all.count; i++) {
-        if ([all[i] isEqualToString:@"--folder"]) [candidates addObject:all[++i]];
-        else if ([all[i] isEqualToString:@"--audit"]) audit = all[++i];
+    for (NSUInteger i = 0; i < all.count; i++) {
+        NSString *flag = all[i];
+        BOOL folder = [flag isEqualToString:@"--folder"];
+        if ((!folder && (![flag isEqualToString:@"--audit"] || audit)) || i + 1 == all.count) return [a usageError];
+        NSString *path = all[++i];
+        if (!path.length || [path hasPrefix:@"--"]) return [a usageError];
+        if (folder) [candidates addObject:path];
+        else audit = path;
     }
     NSArray *folders = MMInvestigateFolders(candidates);
     if (!folders.count) { [a error:@"no folder to serve"]; return MMExitUsage; }
     __block char *buf = NULL; __block size_t cap = 0;
+    __block BOOL writeFailed = NO;
     int status = MMInvestigateServeTools(folders, audit, ^NSString *{
-        ssize_t n = getline(&buf, &cap, stdin);
+        if (writeFailed) return nil;
+        ssize_t n;
+        do {
+            n = getline(&buf, &cap, stdin);
+            if (n >= 0 || errno != EINTR || !ferror(stdin)) break;
+            clearerr(stdin);
+        } while (YES);
         if (n < 0) return nil;
         return [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding] ?: @"";
     }, ^(NSString *line) {
         [a print:@"%@", line];
-        fflush(stdout);
+        writeFailed = fflush(stdout) == EOF || ferror(stdout);
     });
     free(buf);
-    return status;
+    return writeFailed || !feof(stdin) || ferror(stdin) ? MMExitFailed : status;
 }

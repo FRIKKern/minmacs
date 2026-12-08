@@ -4,8 +4,8 @@
 // parent: macOS, Spotlight, Siri, iCloud, a browser's helpers, developer tools and the rest.
 //
 // What it costs, D11: nothing while the window is closed. It reads the sample MinMacs already took, never samples,
-// and is asked only by the window's feed and by `minmacs window`. A process's category is kept by pid and start time,
-// so a process is looked up once in its life. Its path is read once, and only when its name does not say it. What a
+// and is asked only by the window's feed and by `minmacs window`. A process's category is kept while its pid, start
+// time, name, owner and parent's name match. Its path is read when its name is ambiguous or unknown. What a
 // story shows of one process, its parent, who launched it and since when, is read only while that story shows.
 //
 // macOS runs many of its own processes as other users, root among them. Their memory cannot be read without root,
@@ -83,7 +83,7 @@ typedef NSString *_Nullable (^MMRestPathReader)(pid_t pid);
 
 /// The categories of the processes no row claims, with their sizes. `rest` is the ring's other part: what memory in
 /// use holds that no group does. Busiest first, Everything else last, and only categories that hold something.
-/// Each process is looked up in the kept table by pid and start time, and only a new one is classified.
+/// A process is classified again when its identity or classification inputs change.
 NSArray<MMRestCategory *> *MMRestBuild(MMSample *sample, NSSet<NSNumber *> *claimed, uint64_t rest, MMRestPathReader _Nullable path);
 
 /// How many processes the kept table knows, and how many paths it ever read, for the bench and the checks.
