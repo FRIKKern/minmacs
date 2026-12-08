@@ -262,6 +262,18 @@ static void Events(void) {
     Check(seen == 1, "the end of an oversized event frame is discarded before the next frame");
 }
 
+@interface MMKnowTreeDisk : MMTreeDisk
+@property (copy) dispatch_block_t beforeWalk;
+@end
+
+@implementation MMKnowTreeDisk
+- (NSArray<NSString *> *)cacheNames {
+    // The walk has read the checkout's initial stamp by the time it asks for cache names.
+    if (self.beforeWalk) self.beforeWalk();
+    return super.cacheNames;
+}
+@end
+
 static void TreeDisk(NSString *home) {
     NSDictionary *bad = @{@"allocated": @[], @"freed": @0, @"cache": @0, @"files": @0, @"at": @1};
     NSMutableDictionary *negative = [bad mutableCopy]; negative[@"allocated"] = @(-1);
@@ -281,7 +293,7 @@ static void TreeDisk(NSString *home) {
     Put(home, @"treedisk.json", @"{\"incomplete\":");
     Check(![[MMTreeDisk new] lastWalkOf:root], "a truncated disk cache reads as a miss");
     Write(home, @"treedisk.json", JSON(@{root: @{@"fp": @"old", @"at": @1, @"value": bad}}));
-    MMTreeDisk *disk = [MMTreeDisk new];
+    MMKnowTreeDisk *disk = [MMKnowTreeDisk new];
     Check(![disk lastWalkOf:root], "a corrupt cached walk reads as a miss");
     Check(![disk factsFor:[alias stringByAppendingString:@"/"] read:MMTreeDiskNow], "a linked checkout root is not walked");
     MMTreeDiskFacts *first = [disk factsFor:root read:MMTreeDiskFresh];
@@ -295,12 +307,21 @@ static void TreeDisk(NSString *home) {
     if (chmod(cache.fileSystemRepresentation, 0000)) err(2, "making fixture cache unreadable");
     BOOL unreadable = ![Files() contentsOfDirectoryAtPath:cache error:nil];
     MMTreeDiskFacts *partial = [disk factsFor:root read:MMTreeDiskNow];
-    if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
     Check(unreadable && !partial, "a forced disk walk refuses an unreadable nested directory");
     Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
           "an incomplete disk walk keeps the last complete totals and timestamp");
-    struct stat st;
-    if (stat(root.fileSystemRepresentation, &st)) err(2, "reading fixture checkout details");
+    struct stat before, st;
+    if (stat(root.fileSystemRepresentation, &before)) err(2, "reading fixture checkout details");
+    disk.beforeWalk = ^{ Put(root, @"new", @"new top-level file"); };
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
+    if (stat(root.fileSystemRepresentation, &st)) err(2, "reading changed fixture checkout details");
+    Check(!partial && before.st_dev == st.st_dev && before.st_ino == st.st_ino &&
+          (before.st_mtimespec.tv_sec != st.st_mtimespec.tv_sec || before.st_mtimespec.tv_nsec != st.st_mtimespec.tv_nsec),
+          "the incomplete disk walk sees a changed mtime on the same checkout");
+    Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "an incomplete disk walk with a changed root mtime keeps the last complete totals and timestamp");
     NSError *error;
     if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-tree"] error:&error])
         errx(2, "moving fixture checkout: %s", error.description.UTF8String);

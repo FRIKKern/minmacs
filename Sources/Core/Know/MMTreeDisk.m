@@ -145,10 +145,11 @@ static dispatch_queue_t DiskQueue(void) {
 
 /// The checkout folder's own change time. Adding, removing or renaming a file at its top moves it, so a walk older
 /// than that change is stale at once, before the 15 minutes pass.
-static NSString *Stamp(NSString *path) {
+static NSString *Stamp(NSString *path, struct stat *details) {
     struct stat st;
     const char *name = path.fileSystemRepresentation;
     if (!name || lstat(name, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    if (details) *details = st;
     return [NSString stringWithFormat:@"%d:%llu:%ld.%ld", st.st_dev, (unsigned long long)st.st_ino,
                                       (long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
 }
@@ -160,12 +161,15 @@ static NSString *WalkPath(NSString *path) {
 
 /// Walks now and keeps the answer. On the disk queue.
 - (MMTreeDiskFacts *)walk:(NSString *)path {
-    NSString *stamp = Stamp(path);
+    struct stat before, after;
+    NSString *stamp = Stamp(path, &before);
     MMTreeDiskFacts *f = nil;
     if (stamp) {
         @autoreleasepool { f = Walk(path, [NSSet setWithArray:self.cacheNames]); }
-        if (![stamp isEqualToString:Stamp(path)]) f = nil;
-        else if (!f) return nil;   // Keep the last complete totals when this checkout could not be fully read.
+        NSString *endStamp = Stamp(path, &after);
+        // Keep the last complete totals when the same checkout could not be fully read.
+        if (!f && endStamp && before.st_dev == after.st_dev && before.st_ino == after.st_ino) return nil;
+        if (![stamp isEqualToString:endStamp]) f = nil;
     }
     if (f || [_cache peek:path]) {
         [_cache setValue:f.json for:path fingerprint:stamp];
@@ -185,14 +189,14 @@ static NSString *WalkPath(NSString *path) {
     if (read != MMTreeDiskCached) {
         __block MMTreeDiskFacts *facts;
         dispatch_block_t work = ^{
-            if (read == MMTreeDiskFresh) facts = [self fresh:[self lastWalkOf:path] path:path stamp:Stamp(path)];
+            if (read == MMTreeDiskFresh) facts = [self fresh:[self lastWalkOf:path] path:path stamp:Stamp(path, NULL)];
             if (!facts) facts = [self walk:path];
         };
         if (dispatch_get_specific(&kDiskQueue)) work();
         else dispatch_sync(_queue, work);
         return facts;
     }
-    NSString *stamp = Stamp(path);
+    NSString *stamp = Stamp(path, NULL);
     if (!stamp) return nil;
     MMTreeDiskFacts *old = [self lastWalkOf:path];
     if ([self fresh:old path:path stamp:stamp]) return old;
@@ -202,7 +206,7 @@ static NSString *WalkPath(NSString *path) {
     }
     dispatch_async(_queue, ^{
         uint64_t before = self.generation;
-        if (![self fresh:[self lastWalkOf:path] path:path stamp:Stamp(path)]) [self walk:path];
+        if (![self fresh:[self lastWalkOf:path] path:path stamp:Stamp(path, NULL)]) [self walk:path];
         @synchronized (self->_pending) { [self->_pending removeObject:path]; }
         if (before != self.generation)
             [NSNotificationCenter.defaultCenter postNotificationName:MMTreeDiskDidChangeNotification object:self userInfo:@{@"path": path}];
