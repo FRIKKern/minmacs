@@ -162,6 +162,29 @@ static void MMCheckStore(NSString *home, NSString *outside) {
     NSString *custom = [home stringByAppendingPathComponent:@"custom-store.db"];
     MMStoreFixture(custom);
     MMWriteText(config, @"[daemon]\nstore_path = '~/custom-store.db'\n");
+    MMSQL(custom, "CREATE TABLE auto_clean_events(id INTEGER PRIMARY KEY, started_at_unix INTEGER, ended_at_unix INTEGER,"
+                  " trigger TEXT, outcome TEXT, skip_reason TEXT, target_path TEXT, module TEXT, target_size_bytes INTEGER,"
+                  " freed_bytes INTEGER, idle_days_at_decision REAL, error_msg TEXT);"
+                  "INSERT INTO auto_clean_events (id, started_at_unix, target_path, outcome) VALUES (201, 42, 'auto fixture', 'done');");
+    MMCheck([MMRow(MMLegacyPlan(home), @"legacy.noonoo.autoclean.201")[@"subject"] isEqual:@"auto fixture"],
+            "valid auto-clean events are read");
+
+    MMSQL(custom, "ALTER TABLE actions RENAME COLUMN evidence_json TO old_evidence;");
+    plan = MMLegacyPlan(home);
+    MMImportLegacy(home);
+    MMCheck([plan[@"errors"][custom] isEqual:@"unreadable"] && ![plan[@"rows"] count] &&
+            !MMPref(MMMigratedKey)[@"noonoo"] && ![MMLog.shared history:@"legacy.noonoo.autoclean.201"].count,
+            "failed actions query blocks import even when auto-clean is readable");
+
+    MMSQL(custom, "ALTER TABLE actions RENAME COLUMN old_evidence TO evidence_json;"
+                  "ALTER TABLE auto_clean_events RENAME COLUMN error_msg TO old_error;");
+    plan = MMLegacyPlan(home);
+    MMImportLegacy(home);
+    MMCheck([plan[@"errors"][custom] isEqual:@"unreadable"] && ![plan[@"rows"] count] &&
+            !MMPref(MMMigratedKey)[@"noonoo"] && ![MMLog.shared history:@"legacy.noonoo.action.101"].count,
+            "malformed auto-clean schema blocks import even when actions are readable");
+
+    MMSQL(custom, "DROP TABLE auto_clean_events;");
     NSData *before = [NSData dataWithContentsOfFile:custom];
     plan = MMLegacyPlan(home);
     MMCheck([plan[@"sources"] containsObject:custom] &&
@@ -171,7 +194,7 @@ static void MMCheckStore(NSString *home, NSString *outside) {
             [MMRow(plan, @"legacy.noonoo.action.102")[@"body"][@"at"] isEqual:@0], "invalid SQLite text and date");
     MMImportLegacy(home);
     MMCheck(MMPref(MMMigratedKey)[@"noonoo"] != nil &&
-            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "repaired legacy store imports on retry");
+            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "actions-only store imports on retry and marks Noo-Noo complete");
     MMCheck([before isEqual:[NSData dataWithContentsOfFile:custom]] &&
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-wal"]] &&
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-shm"]] &&

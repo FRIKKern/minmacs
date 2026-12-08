@@ -526,15 +526,12 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 
 @end
 
-/// Rows of one query on Noo-Noo's store.db. A store from before auto-clean may have only the actions table.
-static NSArray<NSDictionary *> *StoreRows(sqlite3 *db, NSString *sql, BOOL *failed) {
+/// Rows of one query on Noo-Noo's store.db, or nil if it could not be read in full.
+static NSArray<NSDictionary *> *StoreRows(sqlite3 *db, NSString *sql) {
     NSMutableArray *out = [NSMutableArray new];
     sqlite3_stmt *st = NULL;
     int rc = sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL);
-    if (rc != SQLITE_OK) {
-        if (rc != SQLITE_ERROR) *failed = YES;
-        return nil;
-    }
+    if (rc != SQLITE_OK) return nil;
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
         NSMutableDictionary *row = [NSMutableDictionary new];
         for (int c = 0; c < sqlite3_column_count(st); c++) {
@@ -558,9 +555,17 @@ static NSArray<NSDictionary *> *StoreRows(sqlite3 *db, NSString *sql, BOOL *fail
         [out addObject:row];
     }
     sqlite3_finalize(st);
-    if (rc == SQLITE_DONE) return out;
-    *failed = YES;
-    return nil;
+    return rc == SQLITE_DONE ? out : nil;
+}
+
+static NSArray<NSDictionary *> *MMAutoCleanStoreRows(sqlite3 *db) {
+    // Older stores have no auto_clean_events. A schema entry still requires a successful read.
+    NSArray *schema = StoreRows(db, @"SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view') "
+                                    "AND name = 'auto_clean_events' COLLATE NOCASE");
+    if (!schema) return nil;
+    if (!schema.count) return @[];
+    return StoreRows(db, @"SELECT id, started_at_unix, ended_at_unix, trigger, outcome, skip_reason, target_path, module, "
+                         "target_size_bytes, freed_bytes, idle_days_at_decision, error_msg FROM auto_clean_events ORDER BY id DESC LIMIT 500");
 }
 
 /// Noo-Noo's DATETIME text, such as "2026-05-02 03:00:00+00:00", as seconds since 1970. 0 when unreadable.
@@ -591,14 +596,12 @@ NSArray<NSDictionary *> *MMNooNooStoreRows(int fd) {
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL);
     NSArray *actions = nil, *autos = nil;
-    BOOL failed = NO;
     if (rc == SQLITE_OK) {
-        actions = StoreRows(db, @"SELECT id, ts, module, op, target, size_bytes, evidence_json, outcome FROM actions ORDER BY id DESC LIMIT 500", &failed);
-        autos = StoreRows(db, @"SELECT id, started_at_unix, ended_at_unix, trigger, outcome, skip_reason, target_path, module, "
-                              "target_size_bytes, freed_bytes, idle_days_at_decision, error_msg FROM auto_clean_events ORDER BY id DESC LIMIT 500", &failed);
+        actions = StoreRows(db, @"SELECT id, ts, module, op, target, size_bytes, evidence_json, outcome FROM actions ORDER BY id DESC LIMIT 500");
+        if (actions) autos = MMAutoCleanStoreRows(db);
     }
     sqlite3_close(db);
-    if (failed || (!actions && !autos)) return nil;
+    if (!actions || !autos) return nil;
     NSMutableArray *rows = [NSMutableArray new];
     for (NSDictionary *a in actions.reverseObjectEnumerator) {
         NSString *rid = [NSString stringWithFormat:@"legacy.noonoo.action.%@", a[@"id"]];
