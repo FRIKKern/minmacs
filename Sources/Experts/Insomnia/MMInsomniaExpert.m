@@ -11,6 +11,7 @@
 #include <sys/sysctl.h>
 
 static NSString *const kExpert = @"insomnia";
+static NSString *const kUnverifiedPower = @"cannot verify the power facts";
 static const NSTimeInterval kWriteMemory = 15;      // a written lid value counts until a sample shows it
 static const NSTimeInterval kRetryAfter = 300;      // a failed lid write waits this long before the same write again
 
@@ -33,7 +34,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
 
 // The lid write, the hold and the setting are in MMINActions.m.
 
-/// The keep checks. A lid write that turns the override on is checked on fresh power facts against the guards.
+/// The keep checks. Both lid writes need fresh readback. Turning the override on also checks the guards.
 @interface MMINPolicy : NSObject <MMExpertPolicy>
 @property (weak) MMInsomniaExpert *expert;
 @end
@@ -55,12 +56,12 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
         return p && [MMProcKeyString(p.key) isEqualToString:f.facts[@"process"]] ? nil : @"that process has exited";
     }
     if (![f.kind isEqualToString:@"lid"]) return nil;
+    MMPower *p = facts.power;
+    if (!p.lidOverrideKnown) return kUnverifiedPower;
     MMInsomniaExpert *e = self.expert;
     // The standalone app may have started since the pass. It owns the override then, both ways.
     if (facts.sample && [e inputFor:facts].otherApp) return @"Insomnia.app runs and sets it";
     if (![f.facts[@"want"] boolValue]) return nil;
-    MMPower *p = facts.power;
-    if (!p) return @"cannot verify the power facts";
     MMINPrefs *prefs = [MMINPrefs current];
     NSDate *now = e.clock ? e.clock() : NSDate.date;
     MMINClocks *c = MMINAdvance([e clocksNow], p, prefs, now);
@@ -72,7 +73,7 @@ static MMFinding *Subject(NSString *kind, NSString *key, NSString *title, NSDict
         pause = !serverPause ? nil : prefs.lid ? pause : serverPause;
     }
     if (pause) return [@"a guard pauses it: " stringByAppendingString:pause];
-    if (p.lidOverrideKnown && p.lidOverride) return @"it is already on";
+    if (p.lidOverride) return @"it is already on";
     return nil;
 }
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r { return nil; }
@@ -298,13 +299,16 @@ static MMPower *PowerFor(MMSnapshot *s) {
         MMINLidAction *a = [MMINLidAction new];
         a.finding = f; a.want = wantLid;
         MMUndoRecord *r = MMRunAction(a, _policy, nil, @"guard", st.pauseReason ?: (wantLid ? @"something keeps the Mac awake" : @"nothing keeps the Mac awake"), &err);
-        _lidAttemptFinishedAt = NSDate.date;
-        if ((r && r.state == MMUndoDone) || [err hasSuffix:@"it is already on"]) {
-            have = wantLid; _written = @(wantLid); _writtenAt = now;
-            *failure = (MMINLidFailure){0};
-            if (_ours != wantLid) { _ours = wantLid; MMSetPref(@"insomnia.lid.ours", wantLid ? @YES : nil); }
-        } else {
-            *failure = (MMINLidFailure){ .at = now, .reason = err ?: r.error ?: @"the write failed" };
+        // If the fresh check lost readback, leave the last attempt and its backoff alone.
+        if (r || ![err isEqualToString:[@"kept: " stringByAppendingString:kUnverifiedPower]]) {
+            _lidAttemptFinishedAt = NSDate.date;
+            if ((r && r.state == MMUndoDone) || [err hasSuffix:@"it is already on"]) {
+                have = wantLid; _written = @(wantLid); _writtenAt = now;
+                *failure = (MMINLidFailure){0};
+                if (_ours != wantLid) { _ours = wantLid; MMSetPref(@"insomnia.lid.ours", wantLid ? @YES : nil); }
+            } else {
+                *failure = (MMINLidFailure){ .at = now, .reason = err ?: r.error ?: @"the write failed" };
+            }
         }
     }
     // Keep showing the last state until readback returns.

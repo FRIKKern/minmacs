@@ -266,6 +266,31 @@ fake other off
 step
 expect lid live once it quits, MinMacs takes over
 
+section readback goes missing during a lid action
+pref insomnia.agents false
+mark
+fake lid-action-read-missing on
+step
+expect lid-read-known no the clear reached the action recheck and readback went missing
+expect writes-new 0 the clear is deferred
+expect problem none the deferred clear does not report a write failure
+fake lid-read-missing off
+step
+expect writes-new 1 the clear runs as soon as readback returns
+expect lid paused the override is off again
+
+pref insomnia.agents true
+mark
+fake lid-action-read-missing on
+step
+expect lid-read-known no the set reached the action recheck and readback went missing
+expect writes-new 0 the set is deferred
+expect problem none the deferred set does not report a write failure
+fake lid-read-missing off
+step
+expect writes-new 1 the set runs as soon as readback returns
+expect lid live the override is on again
+
 section a failed write
 fake fail on
 worker a idle
