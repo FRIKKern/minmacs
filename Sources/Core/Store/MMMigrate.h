@@ -27,6 +27,9 @@ NSDictionary *MMLegacyPlan(NSString *home);
 /// store.db is read there too, so its rows are not in the plan it returns.
 NSDictionary *MMImportLegacy(NSString *home);
 
+/// Imports just WorkForest 0.1's removed.json from its support folder. Returns the number of undo rows added.
+NSInteger MMImportLegacyWorkForestRemoved(NSString *dir);
+
 /// Whether a legacy record ID can be used as one component of its recovery path.
 BOOL MMLegacyPathComponent(NSString *component);
 

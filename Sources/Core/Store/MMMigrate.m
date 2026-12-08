@@ -238,7 +238,65 @@ static NSString *WorkForestBy(NSString *by) {
     return [@[@"idle", @"proactive", @"eager"] containsObject:b ?: @""] ? b : @"manual";
 }
 
-static NSDictionary *WorkForestPlan(NSString *home) {
+static BOOL MMHasCompletedWorkForestUndo(MMLog *log, id value, NSString *legacyID) {
+    NSString *rid = Str(value);
+    if (!rid.length) return NO;
+    // A later restore leaves the completed row in the history.
+    for (MMLogEntry *row in [log history:rid]) {
+        NSDictionary *body = row.body;
+        if ([row.table isEqualToString:@"undo"] && [row.expert isEqualToString:@"workforest"] && [row.state isEqualToString:@"done"] &&
+            [body[@"rid"] isEqual:rid] && [body[@"state"] isEqual:@"done"] && [body[@"expert"] isEqual:@"workforest"] &&
+            [body[@"kind"] isEqual:@"remove"] && [Dict(body[@"payload"])[@"legacyID"] isEqual:legacyID]) return YES;
+    }
+    return NO;
+}
+
+static void MMPlanWorkForestRemoved(NSMutableDictionary *plan, NSString *dir, BOOL checkImported) {
+    // removed.json, newest first: each removal with its repo, head and the files WFRemove saved. Each becomes an undo
+    // row that -[MMUndo restore:] takes back: the worktree is made again at its commit, and the saved files are copied
+    // back from where 0.1 put them, which stay as they are. workforest/legacy-removed.json maps 0.1's id to the rid,
+    // the same map the expert's own import keeps, so a record is imported once whichever ran first.
+    NSString *removedPath = [dir stringByAppendingPathComponent:@"removed.json"];
+    NSArray *removed = List(ReadJSON(removedPath));
+    if (removed) {
+        [plan[@"sources"] addObject:removedPath];
+        // Startup checks the undo rows on the import queue.
+        NSDictionary *seen = checkImported ? Dict([[MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"] read]) : nil;
+        NSMutableDictionary *map = [NSMutableDictionary new];
+        for (id item in removed.reverseObjectEnumerator) {
+            NSDictionary *r = Dict(item);
+            NSString *lid = Str(r[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
+            if (!MMLegacyPathComponent(lid) || !path.length || !repo.length || map[lid]) continue;
+            if (Str(seen[lid]).length && MMHasCompletedWorkForestUndo(MMLog.shared, seen[lid], lid)) continue;
+            NSString *rid = [@"legacy.workforest." stringByAppendingString:lid];
+            NSString *branch = Str(r[@"branch"]) ?: @"", *head = Str(r[@"head"]) ?: @"";
+            NSMutableDictionary *payload = [NSMutableDictionary new];
+            payload[@"legacyID"] = lid;
+            payload[@"worktree"] = @{@"repo": repo, @"worktree": path, @"head": head, @"branch": branch};
+            payload[@"removed"] = @{@"path": path, @"repo": repo, @"branch": branch, @"head": head, @"merged": Str(r[@"merged"]) ?: @"",
+                                    @"diskBytes": [r[@"diskBytes"] isKindOfClass:NSNumber.class] ? r[@"diskBytes"] : @(MMTimeValue(r[@"diskBytes"])),
+                                    @"at": @(MMTimeValue(r[@"at"]))};
+            id branchDeleted = r[@"branchDeleted"];
+            payload[@"branchDeleted"] = @([branchDeleted respondsToSelector:@selector(boolValue)] && [branchDeleted boolValue]);
+            payload[@"legacy"] = r;
+            NSArray *saved = List(r[@"saved"]) ?: @[];
+            if (saved.count) payload[@"recovery"] = @{@"dir": [[[dir stringByAppendingPathComponent:@"removed"] stringByAppendingPathComponent:lid]
+                                                                 stringByAppendingPathComponent:@"files"],
+                                                       @"root": path, @"saved": saved, @"skipped": List(r[@"skipped"]) ?: @[]};
+            NSString *subject = path.stringByAbbreviatingWithTildeInPath;
+            NSDictionary *body = @{@"rid": rid, @"state": @"done", @"kind": @"remove", @"expert": @"workforest", @"subject": subject,
+                                   @"findingID": [@"workforest:worktree:" stringByAppendingString:path],
+                                   @"why": Str(r[@"why"]) ?: @"removed by WorkForest 0.1", @"by": WorkForestBy(Str(r[@"by"])),
+                                   @"at": @(MMTimeValue(r[@"at"])), @"payload": payload, @"freedBytes": @0, @"from": @"WorkForest removed.json"};
+            [plan[@"rows"] addObject:@{@"table": @"undo", @"rid": rid, @"expert": @"workforest", @"subject": subject,
+                                       @"state": @"done", @"body": body}];
+            map[lid] = rid;
+        }
+        if (map.count) plan[@"merge"][@"workforest/legacy-removed.json"] = map;
+    }
+}
+
+static NSDictionary *WorkForestPlan(NSString *home, BOOL checkImported) {
     NSMutableDictionary *plan = EmptyPlan();
     NSMutableArray *sources = plan[@"sources"];
     NSString *dir = [home stringByAppendingPathComponent:@"Library/Application Support/WorkForest"];
@@ -270,46 +328,7 @@ static NSDictionary *WorkForestPlan(NSString *home) {
                                    @"expert": @"workforest", @"subject": @"worktrees", @"state": @"done", @"body": body}];
     }
 
-    // removed.json, newest first: each removal with its repo, head and the files WFRemove saved. Each becomes an undo
-    // row that -[MMUndo restore:] takes back: the worktree is made again at its commit, and the saved files are copied
-    // back from where 0.1 put them, which stay as they are. workforest/legacy-removed.json maps 0.1's id to the rid,
-    // the same map the expert's own import keeps, so a record is imported once whichever ran first.
-    NSString *removedPath = [dir stringByAppendingPathComponent:@"removed.json"];
-    NSArray *removed = List(ReadJSON(removedPath));
-    if (removed) {
-        [sources addObject:removedPath];
-        NSDictionary *seen = Dict([[MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"] read]) ?: @{};
-        NSMutableDictionary *map = [NSMutableDictionary new];
-        for (id item in removed.reverseObjectEnumerator) {
-            NSDictionary *r = Dict(item);
-            NSString *lid = Str(r[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
-            if (!MMLegacyPathComponent(lid) || !path.length || !repo.length || seen[lid] || map[lid]) continue;
-            NSString *rid = [@"legacy.workforest." stringByAppendingString:lid];
-            NSString *branch = Str(r[@"branch"]) ?: @"", *head = Str(r[@"head"]) ?: @"";
-            NSMutableDictionary *payload = [NSMutableDictionary new];
-            payload[@"legacyID"] = lid;
-            payload[@"worktree"] = @{@"repo": repo, @"worktree": path, @"head": head, @"branch": branch};
-            payload[@"removed"] = @{@"path": path, @"repo": repo, @"branch": branch, @"head": head, @"merged": Str(r[@"merged"]) ?: @"",
-                                    @"diskBytes": [r[@"diskBytes"] isKindOfClass:NSNumber.class] ? r[@"diskBytes"] : @(MMTimeValue(r[@"diskBytes"])),
-                                    @"at": @(MMTimeValue(r[@"at"]))};
-            id branchDeleted = r[@"branchDeleted"];
-            payload[@"branchDeleted"] = @([branchDeleted respondsToSelector:@selector(boolValue)] && [branchDeleted boolValue]);
-            payload[@"legacy"] = r;
-            NSArray *saved = List(r[@"saved"]) ?: @[];
-            if (saved.count) payload[@"recovery"] = @{@"dir": [[[dir stringByAppendingPathComponent:@"removed"] stringByAppendingPathComponent:lid]
-                                                                 stringByAppendingPathComponent:@"files"],
-                                                       @"root": path, @"saved": saved, @"skipped": List(r[@"skipped"]) ?: @[]};
-            NSString *subject = path.stringByAbbreviatingWithTildeInPath;
-            NSDictionary *body = @{@"rid": rid, @"state": @"done", @"kind": @"remove", @"expert": @"workforest", @"subject": subject,
-                                   @"findingID": [@"workforest:worktree:" stringByAppendingString:path],
-                                   @"why": Str(r[@"why"]) ?: @"removed by WorkForest 0.1", @"by": WorkForestBy(Str(r[@"by"])),
-                                   @"at": @(MMTimeValue(r[@"at"])), @"payload": payload, @"freedBytes": @0, @"from": @"WorkForest removed.json"};
-            [plan[@"rows"] addObject:@{@"table": @"undo", @"rid": rid, @"expert": @"workforest", @"subject": subject,
-                                       @"state": @"done", @"body": body}];
-            map[lid] = rid;
-        }
-        if (map.count) plan[@"merge"][@"workforest/legacy-removed.json"] = map;
-    }
+    MMPlanWorkForestRemoved(plan, dir, checkImported);
     return plan;
 }
 
@@ -475,8 +494,13 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     while (_i < _s.length) {
         unichar c = [_s characterAtIndex:_i];
         if (c == q && (!multi || (_i + 2 < _s.length && [_s characterAtIndex:_i + 1] == q && [_s characterAtIndex:_i + 2] == q))) {
-            [out appendString:[_s substringWithRange:NSMakeRange(start, _i - start)]];
+            NSUInteger end = _i;
             _i += multi ? 3 : 1;
+            if (multi) {
+                for (NSUInteger extra = 0; extra < 2 && [self peek] == q; extra++) { _i++; end++; }
+                if ([self peek] == q) return nil;
+            }
+            [out appendString:[_s substringWithRange:NSMakeRange(start, end - start)]];
             return out;
         }
         if (MMTOMLControlNeedsEscape(c)) {
@@ -812,12 +836,12 @@ static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
 
 static NSArray<NSString *> *SourceNames(void) { return @[@"insomnia", @"locohost", @"minmacs-1.2", @"noonoo", @"workforest"]; }
 
-static NSDictionary *PlanFor(NSString *name, NSString *home, BOOL readStore) {
+static NSDictionary *PlanFor(NSString *name, NSString *home, BOOL readHistory) {
     if ([name isEqualToString:@"locohost"]) return LocoHostPlan(home);
     if ([name isEqualToString:@"minmacs-1.2"]) return MinMacs12Plan(home);
-    if ([name isEqualToString:@"workforest"]) return WorkForestPlan(home);
+    if ([name isEqualToString:@"workforest"]) return WorkForestPlan(home, readHistory);
     if ([name isEqualToString:@"insomnia"]) return InsomniaPlan(home);
-    if ([name isEqualToString:@"noonoo"]) return NooNooPlan(home, readStore);
+    if ([name isEqualToString:@"noonoo"]) return NooNooPlan(home, readHistory);
     return EmptyPlan();
 }
 
@@ -872,33 +896,60 @@ NSDictionary *MMLegacyPlan(NSString *home) {
     return Merge(plans, SourceNames());
 }
 
+static MMLogEntry *MMWriteLegacyRow(MMLog *log, NSDictionary *row) {
+    return [log append:row[@"table"] rid:row[@"rid"] expert:row[@"expert"] subject:row[@"subject"] state:row[@"state"] body:row[@"body"]];
+}
+
 static BOOL MMAppendLegacyRow(MMLog *log, NSDictionary *row) {
-    return [log history:row[@"rid"]].count ||
-           [log append:row[@"table"] rid:row[@"rid"] expert:row[@"expert"] subject:row[@"subject"] state:row[@"state"] body:row[@"body"]];
+    return [log history:row[@"rid"]].count || MMWriteLegacyRow(log, row);
+}
+
+static NSInteger MMImportWorkForestRows(MMLog *log, NSDictionary *plan, BOOL *complete) {
+    NSDictionary *ids = plan[@"merge"][@"workforest/legacy-removed.json"];
+    if (!ids.count) return 0;
+    MMStateFile *file = [MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"];
+    __block NSInteger added = 0;
+    [file update:^id(id disk) {
+        NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
+        BOOL changed = NO;
+        for (NSDictionary *row in plan[@"rows"]) {
+            if (![row[@"table"] isEqual:@"undo"]) continue;
+            NSString *legacyID = row[@"body"][@"payload"][@"legacyID"];
+            if (MMHasCompletedWorkForestUndo(log, map[legacyID], legacyID)) continue;
+            NSString *rid = row[@"rid"];
+            if (!MMHasCompletedWorkForestUndo(log, rid, legacyID)) {
+                // Read the committed row back. The return value alone does not verify the commit.
+                MMWriteLegacyRow(log, row);
+                if (!MMHasCompletedWorkForestUndo(log, rid, legacyID)) continue;
+                added++;
+            }
+            // A stable rid lets either importer reuse the row if saving the map failed.
+            map[legacyID] = rid;
+            changed = YES;
+        }
+        return changed ? map : nil;
+    }];
+    if (complete) {
+        NSDictionary *saved = Dict([file read]);
+        for (NSString *legacyID in ids) {
+            if (!MMHasCompletedWorkForestUndo(log, saved[legacyID], legacyID)) { *complete = NO; break; }
+        }
+    }
+    return added;
+}
+
+NSInteger MMImportLegacyWorkForestRemoved(NSString *dir) {
+    NSMutableDictionary *plan = EmptyPlan();
+    MMPlanWorkForestRemoved(plan, dir, NO);
+    return [plan[@"rows"] count] ? MMImportWorkForestRows(MMLog.shared, plan, NULL) : 0;
 }
 
 static BOOL MMImportSourceRows(MMLog *log, NSDictionary *plan) {
     BOOL complete = YES;
-    NSDictionary *ids = plan[@"merge"][@"workforest/legacy-removed.json"];
-    MMStateFile *file = ids.count ? [MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"] : nil;
-    if (file) {
-        // WorkForest's other importer uses this same lock. Publish only ids whose undo rows exist.
-        [file update:^id(id disk) {
-            NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
-            BOOL changed = NO;
-            for (NSDictionary *row in plan[@"rows"]) {
-                if (![row[@"table"] isEqual:@"undo"]) continue;
-                NSString *legacyID = row[@"body"][@"payload"][@"legacyID"];
-                if (!legacyID || map[legacyID]) continue;
-                if (MMAppendLegacyRow(log, row)) { map[legacyID] = row[@"rid"]; changed = YES; }
-            }
-            return changed ? map : nil;
-        }];
-        NSDictionary *saved = Dict([file read]);
-        for (NSString *legacyID in ids) if (!saved[legacyID]) complete = NO;
-    }
+    BOOL workForestRows = [plan[@"merge"][@"workforest/legacy-removed.json"] count] != 0;
+    if (workForestRows) MMImportWorkForestRows(log, plan, &complete);
     for (NSDictionary *row in plan[@"rows"]) {
-        if (file && [row[@"table"] isEqual:@"undo"]) continue;
+        if (workForestRows && [row[@"table"] isEqual:@"undo"]) continue;
         if (!MMAppendLegacyRow(log, row)) complete = NO;
     }
 
@@ -938,7 +989,7 @@ NSDictionary *MMImportLegacy(NSString *home) {
         if (mode || model) MMLogSetting(k, old, v, @"migration");
     }];
     NSDictionary *nooNooRules = plans[@"noonoo"][@"files"][@"core/rules.json"];
-    __block BOOL nooNooRootsSaved = YES;
+    __block BOOL nooNooRootsSaved = YES, nooNooArchiveSaved = YES;
     [plan[@"files"] enumerateKeysAndObjectsUsingBlock:^(NSString *path, id json, BOOL *stop) {
         MMStateFile *f = [MMStateFile fileNamed:path.lastPathComponent.stringByDeletingPathExtension expert:path.stringByDeletingLastPathComponent];
         BOOL mergeRoots = nooNooRules && [path isEqualToString:@"core/rules.json"];
@@ -953,6 +1004,7 @@ NSDictionary *MMImportLegacy(NSString *home) {
             NSArray *saved = List(Dict([f read])[@"roots"]) ?: @[];
             nooNooRootsSaved = [[NSSet setWithArray:nooNooRules[@"roots"]] isSubsetOfSet:[NSSet setWithArray:saved]];
         }
+        if ([path isEqualToString:@"noonoo/legacy-config.json"]) nooNooArchiveSaved = [f read] != nil;
     }];
     // The rows go to the log off main in the app, and the marker is set after them, so a launch that ends first
     // imports again. A row imported before is skipped by its rid.
@@ -963,7 +1015,8 @@ NSDictionary *MMImportLegacy(NSString *home) {
             NSMutableArray *completed = [NSMutableArray new];
             for (NSString *name in todo) {
                 if (marked[name] || !MMImportSourceRows(log, plans[name])) continue;
-                if (nooNooRootsSaved || ![name isEqualToString:@"noonoo"]) [completed addObject:name];
+                if ([name isEqualToString:@"noonoo"] && (!nooNooRootsSaved || !nooNooArchiveSaved)) continue;
+                [completed addObject:name];
             }
             Mark(completed);
         }

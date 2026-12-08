@@ -734,58 +734,7 @@ static MMVerdict *Active(NSString *reason) {
     return v;
 }
 
-#pragma mark - Removal records and WorkForest 0.1
-
-NSString *MMWFLegacyHome(void) {
-    NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
-    if (env[@"WORKFOREST_HOME"].length) return env[@"WORKFOREST_HOME"];
-    if (env[@"MINMACS_HOME"].length) return nil;   // a test never reads the person's WorkForest folder
-    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WorkForest"];
-}
-
-/// WorkForest 0.1 wrote "you" or the mode's label as who removed it. 2.0 says manual or the mode's name.
-static NSString *LegacyBy(NSString *by) {
-    NSString *b = by.lowercaseString;
-    return [@[@"idle", @"proactive", @"eager"] containsObject:b ?: @""] ? b : @"manual";
-}
-
-NSInteger MMWFImportLegacy(void) {
-    NSString *home = MMWFLegacyHome();
-    if (!home.length) return 0;
-    NSData *d = [NSData dataWithContentsOfFile:[home stringByAppendingPathComponent:@"removed.json"]];
-    NSArray *records = d ? List([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]) : nil;
-    if (!records.count) return 0;
-    MMStateFile *state = [MMStateFile fileNamed:@"legacy-removed" expert:kExpert];
-    __block NSInteger added = 0;
-    [state update:^id(id disk) {
-        NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
-        for (id item in records.reverseObjectEnumerator) {
-            NSDictionary *r = Dict(item);
-            NSString *lid = Str(r[@"id"]), *path = Str(r[@"path"]), *repo = Str(r[@"repo"]);
-            if (!MMLegacyPathComponent(lid) || !path.length || !repo.length || map[lid]) continue;
-            NSString *branch = Str(r[@"branch"]);
-            NSMutableDictionary *payload = [NSMutableDictionary new];
-            payload[@"legacyID"] = lid;
-            payload[@"worktree"] = @{@"repo": repo, @"worktree": path, @"head": Str(r[@"head"]) ?: @"", @"branch": branch ?: @""};
-            payload[@"removed"] = @{@"path": path, @"repo": repo, @"branch": branch ?: @"", @"head": Str(r[@"head"]) ?: @"",
-                                    @"merged": Str(r[@"merged"]) ?: @"", @"diskBytes": r[@"diskBytes"] ?: @0, @"at": r[@"at"] ?: @0};
-            payload[@"branchDeleted"] = r[@"branchDeleted"] ?: @NO;
-            NSArray *saved = List(r[@"saved"]) ?: @[];
-            // The saved files stay where WorkForest 0.1 put them. Restore copies them back and leaves them there.
-            if (saved.count) payload[@"recovery"] = @{@"dir": [[[home stringByAppendingPathComponent:@"removed"] stringByAppendingPathComponent:lid]
-                                                                 stringByAppendingPathComponent:@"files"],
-                                                       @"root": path, @"saved": saved, @"skipped": List(r[@"skipped"]) ?: @[]};
-            MMUndoRecord *rec = [MMUndo.shared begin:kExpert kind:@"remove" finding:[NSString stringWithFormat:@"%@:worktree:%@", kExpert, path]
-                                             subject:path.stringByAbbreviatingWithTildeInPath why:Str(r[@"why"]) ?: @"removed by WorkForest 0.1"
-                                                  by:LegacyBy(Str(r[@"by"])) parent:nil payload:payload];
-            [MMUndo.shared finish:rec ok:YES freed:0 error:nil];
-            map[lid] = rec.rid;
-            added++;
-        }
-        return added ? map : nil;
-    }];
-    return added;
-}
+#pragma mark - Removal records
 
 /// The records MMWFRemoved reads. prepareFor: asks on every build, so a bounded read is kept until the undo table moves, MMLogTableStamp,
 /// as MinMacs and LocoHost keep theirs, issue #52. A read with no bound, the CLI's, always goes to the log.

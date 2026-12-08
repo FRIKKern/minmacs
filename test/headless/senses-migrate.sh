@@ -22,7 +22,8 @@ fi
 
 mkdir "$mm_headless/migrate"
 mm_compile Sources/Core/Store/MMMigrate.m Sources/Core/Store/MMStore.m Sources/Core/Store/MMLog.m \
-    Sources/Core/Runtime/MMRuntime.m Sources/Core/Graph/MMFinding.m test/headless/migrate.m \
+    Sources/Core/Runtime/MMRuntime.m Sources/Core/Graph/MMFinding.m Sources/Experts/WorkForest/MMWFLegacy.m \
+    test/headless/migrate.m \
     -framework Foundation -lsqlite3 -o "$mm_headless/migrate-test"
 
 perl -e 'alarm shift; exec @ARGV' 10 "$mm_headless/migrate-test" "$mm_headless/migrate"

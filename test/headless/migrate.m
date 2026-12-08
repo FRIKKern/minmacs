@@ -4,6 +4,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
+#import "Experts/WorkForest/MMWorkForest.h"
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
@@ -84,11 +85,13 @@ static void MMCheckRecords(NSString *home) {
         NSNull.null, @[], @{@"at": @{}, @"port": @1234}, @{@"at": @"33.25", @"port": @1235, @"restart": @"fixture"},
     ]);
     MMWriteJSON([loco stringByAppendingPathComponent:@"review.json"], @{@"at": NSNull.null});
-    MMWriteJSON([forest stringByAppendingPathComponent:@"removed.json"], @[
+    NSString *removed = [forest stringByAppendingPathComponent:@"removed.json"];
+    NSArray *records = @[
         NSNull.null, @42, @{@"id": @"../outside", @"path": @"/fixture", @"repo": @"/repo"},
         @{@"id": @"fixture-id", @"path": @"/fixture", @"repo": @"/repo", @"at": @[], @"branchDeleted": NSNull.null,
           @"diskBytes": @9007199254740993LL, @"saved": @[@".env"]},
-    ]);
+    ];
+    MMWriteJSON(removed, records);
     MMWriteJSON([forest stringByAppendingPathComponent:@"review.json"], @{@"at": @21, @"payload": NSNull.null});
     NSDictionary *plan = MMLegacyPlan(home);
     MMCheck([plan[@"names"] isEqual:@[@"locohost", @"workforest"]] && [plan[@"prefs"][@"locohost.mode"] isEqual:@"eager"] &&
@@ -98,35 +101,71 @@ static void MMCheckRecords(NSString *home) {
             [MMRow(plan, @"legacy.locohost.review.0")[@"body"][@"at"] isEqual:NSNull.null], "invalid old timestamps cannot stop planning");
     MMCheck([MMRow(plan, @"legacy.locohost.33.1235")[@"body"][@"payload"][@"restart"][@"command"] isEqual:@"fixture"],
             "valid legacy restart command remains available");
-    NSDictionary *forestRow = MMRow(plan, @"legacy.workforest.fixture-id")[@"body"];
+    NSString *rid = @"legacy.workforest.fixture-id";
+    NSDictionary *forestRow = MMRow(plan, rid)[@"body"];
     MMCheck([forestRow[@"payload"][@"recovery"][@"dir"] hasSuffix:@"/removed/fixture-id/files"] &&
             [forestRow[@"payload"][@"removed"][@"diskBytes"] isEqual:@9007199254740993LL] &&
             [forestRow[@"payload"][@"branchDeleted"] isEqual:@NO], "worktree recovery payload and integer sizes");
 
     NSString *db = [MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"];
     MMLog *log = MMLog.shared;
-    MMSQL(db, "CREATE TRIGGER fixture_fail BEFORE INSERT ON rows WHEN NEW.rid = 'legacy.workforest.fixture-id' "
-              "BEGIN SELECT RAISE(ABORT, 'fixture rejects worktree row'); END;");
-    MMImportLegacy(home);
     MMStateFile *map = [MMStateFile fileNamed:@"legacy-removed" expert:@"workforest"];
+    NSString *pendingID = @"older-pending-id";
+    NSMutableDictionary *pending = [forestRow mutableCopy];
+    pending[@"rid"] = pendingID;
+    pending[@"state"] = @"pending";
+    [log append:@"undo" rid:pendingID expert:@"workforest" subject:@"fixture" state:@"pending" body:pending];
+    MMSQL(db, "CREATE TRIGGER fixture_fail BEFORE INSERT ON rows WHEN NEW.tbl = 'undo' AND NEW.expert = 'workforest' "
+              "BEGIN SELECT RAISE(ABORT, 'fixture rejects worktree row'); END;");
+    if (setenv("WORKFOREST_HOME", forest.fileSystemRepresentation, 1)) abort();
+    MMCheck([MMWFLegacyHome() isEqual:forest] && MMWFImportLegacy() == 0 && ![map read][@"fixture-id"] &&
+            [log latest:@"undo" expert:@"workforest" subject:nil since:nil limit:10].count == 1,
+            "failed WorkForest expert append publishes no map entry");
+    MMImportLegacy(home);
     MMCheck(![map read][@"fixture-id"] && !MMPref(MMMigratedKey)[@"workforest"] &&
-            ![log history:@"legacy.workforest.fixture-id"].count, "failed undo append leaves no map or marker");
+            ![log history:rid].count, "failed undo append leaves no map or marker");
     MMCheck(MMPref(MMMigratedKey)[@"locohost"] != nil && [log history:@"legacy.workforest.review.21"].count == 1,
             "other sources and valid rows persist after an append error");
+    [map update:^id(id disk) { return @{@"fixture-id": pendingID}; }];
+    MMCheck(MMRow(MMLegacyPlan(home), rid) != nil, "the planner retries a mapped record whose undo row is pending");
+    MMImportLegacy(home);
+    MMCheck(!MMPref(MMMigratedKey)[@"workforest"], "a mapped pending undo row leaves WorkForest retryable");
     MMSQL(db, "DROP TRIGGER fixture_fail;");
     MMImportLegacy(home);
-    MMCheck([[map read][@"fixture-id"] isEqual:@"legacy.workforest.fixture-id"] &&
-            MMPref(MMMigratedKey)[@"workforest"] != nil && [log history:@"legacy.workforest.fixture-id"].count == 1,
+    MMCheck([[map read][@"fixture-id"] isEqual:rid] &&
+            MMPref(MMMigratedKey)[@"workforest"] != nil && [[log history:rid].lastObject.state isEqual:@"done"],
             "retry publishes WorkForest map after the undo row");
     MMCheck([log history:@"legacy.workforest.review.21"].count == 1 &&
             [MMImportLegacy(home)[@"names"] count] == 0, "retry skips rows and sources already stored");
+
+    MMWriteJSON(removed, [records arrayByAddingObjectsFromArray:@[
+        @{@"id": @"expert-id", @"path": @"/expert", @"repo": @"/repo"},
+        @{@"id": @"previous-id", @"path": @"/previous", @"repo": @"/repo"},
+    ]]);
+    NSString *previousRID = @"legacy.workforest.previous-id", *oldRID = @"abcdef123456";
+    NSMutableDictionary *previous = [MMRow(MMLegacyPlan(home), previousRID)[@"body"] mutableCopy];
+    previous[@"rid"] = oldRID;
+    [log append:@"undo" rid:oldRID expert:@"workforest" subject:@"previous" state:@"done" body:previous];
+    previous[@"state"] = @"restored";
+    [log append:@"undo" rid:oldRID expert:@"workforest" subject:@"previous" state:@"restored" body:previous];
+    [map update:^id(id disk) { disk[@"expert-id"] = @"missing-undo-id"; disk[@"previous-id"] = oldRID; return disk; }];
+    NSInteger imported = MMWFImportLegacy();
+    NSString *expertRID = [map read][@"expert-id"];
+    plan = MMLegacyPlan(home);
+    MMCheck(imported == 1 && [[log history:expertRID].lastObject.state isEqual:@"done"] &&
+            !MMRow(plan, @"legacy.workforest.expert-id"), "the WorkForest expert repairs a dangling mapping with a completed undo row");
+    MMCheck([[map read][@"previous-id"] isEqual:oldRID] && !MMRow(plan, previousRID),
+            "a restored WorkForest record keeps its previously imported ID");
+    MMCheck(MMWFImportLegacy() == 0 && [log history:expertRID].count == 1 && [log history:rid].count == 1,
+            "the two WorkForest importers keep one completed undo row per legacy record");
 }
 
 static void MMCheckStore(NSString *home, NSString *outside) {
     NSString *path = [home stringByAppendingPathComponent:@"Library/Application Support/noo-noo/store.db"];
     NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
+    MMStateFile *archive = [MMStateFile fileNamed:@"legacy-config" expert:@"noonoo"];
     if (![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
-                                 withIntermediateDirectories:YES attributes:nil error:NULL]) abort();
+                                 withIntermediateDirectories:YES attributes:nil error:NULL] || mkdir(archive.path.fileSystemRepresentation, 0700)) abort();
     MMWriteText(config, @"[auto_clean]\nenabled = { wrong = true }\nrisk_acknowledged_at = '2026-05-02'\n"
                         "[scan]\nroots = ['~/code', '~/code']\n");
     if (mkfifo(path.fileSystemRepresentation, 0600)) abort();
@@ -193,8 +232,13 @@ static void MMCheckStore(NSString *home, NSString *outside) {
     MMCheck([MMRow(plan, @"legacy.noonoo.action.102")[@"subject"] isEqual:@""] &&
             [MMRow(plan, @"legacy.noonoo.action.102")[@"body"][@"at"] isEqual:@0], "invalid SQLite text and date");
     MMImportLegacy(home);
+    MMCheck(!MMPref(MMMigratedKey)[@"noonoo"] && ![archive read] &&
+            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "failed config archive write leaves Noo-Noo retryable after its log saves");
+    if (rmdir(archive.path.fileSystemRepresentation)) abort();
+    MMImportLegacy(home);
     MMCheck(MMPref(MMMigratedKey)[@"noonoo"] != nil &&
-            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "actions-only store imports on retry and marks Noo-Noo complete");
+            [[archive read] isEqual:plan[@"files"][@"noonoo/legacy-config.json"]] &&
+            [MMLog.shared history:@"legacy.noonoo.action.101"].count == 1, "repair saves the config archive and marks Noo-Noo without duplicating log rows");
     MMCheck([before isEqual:[NSData dataWithContentsOfFile:custom]] &&
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-wal"]] &&
             ![NSFileManager.defaultManager fileExistsAtPath:[custom stringByAppendingString:@"-shm"]] &&
@@ -270,6 +314,8 @@ static void MMCheckTOML(NSString *home) {
         @"raw U+0001 in a basic root": [@"scan.roots = [\"~/scan\001extra\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"raw U+0001 in a literal root": [@"scan.roots = ['~/scan\001extra']\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"raw DEL in a multiline root": [@"scan.roots = ['''~/scan\177extra''']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"six closing quotes in a multiline basic string": [@"scan.roots = [\"\"\"~/scan\"\"\"\"\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"six closing quotes in a multiline literal string": [@"scan.roots = ['''~/scan'''''']\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"bare carriage return in a multiline root": [@"scan.roots = [\"\"\"~/scan\rextra\"\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"raw control in a quoted key": [@"scan.roots = ['~/scan']\n\"extra.\001key\" = true\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"raw newline in a quoted key": [@"scan.roots = ['~/scan']\n'''extra\nkey''' = true\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -312,11 +358,13 @@ static void MMCheckTOML(NSString *home) {
     MMSetPref(MMMigratedKey, nil);
     MMSetPref(@"noonoo.mode", nil);
     MMWriteText(config, @"# legacy\tconfig\r\nscan.roots = [\"~/project\\e\", \"~/escaped\\u0001control\", "
-                        "'~/raw\ttab', \"~/escaped\\ttab\"] # scan\troots\r\nauto_clean.enabled = false\n");
+                        "'~/raw\ttab', \"~/escaped\\ttab\", \"\"\"~/basic-one\"\"\"\", \"\"\"~/basic-two\"\"\"\"\", "
+                        "'''~/literal-one'''', '''~/literal-two'''''] # scan\troots\r\nauto_clean.enabled = false\n");
     plan = MMImportLegacy(home);
-    NSArray *roots = @[@"~/project\033", @"~/escaped\001control", @"~/raw\ttab", @"~/escaped\ttab"];
+    NSArray *roots = @[@"~/project\033", @"~/escaped\001control", @"~/raw\ttab", @"~/escaped\ttab",
+                       @"~/basic-one\"", @"~/basic-two\"\"", @"~/literal-one'", @"~/literal-two''"];
     MMCheck(![plan[@"errors"] count] && [plan[@"files"][@"noonoo/legacy-config.json"][@"scan"][@"roots"] isEqual:roots],
-            "legacy escape, escaped controls and raw tabs decode in roots");
+            "legacy escapes, raw tabs and trailing multiline quotes decode in roots");
     MMCheck(MMPref(MMMigratedKey)[@"noonoo"] && [MMPref(@"noonoo.mode") isEqual:@"idle"] &&
             [[rules read][@"roots"] isEqual:[@[@"~/existing", @"~/code"] arrayByAddingObjectsFromArray:roots]],
             "legacy escape imports roots and settings before marking Noo-Noo complete");
