@@ -2,6 +2,7 @@
 // The file keeps 1.2's shape, so the migration's copy of an old rules file works unchanged.
 // It lives in minmacs/rules.json and goes through MMStateFile, which locks it and writes by rename.
 #import "Experts/MinMacs/MMMinMacs.h"
+#import <errno.h>
 #import <sys/stat.h>
 
 // Developer and agent essentials. Never quit, never even offered.
@@ -170,8 +171,7 @@ static MMMinMacsLists *DefaultLists(void) {
 /// #45. Adds each default the file does not mention, on every load, whatever the file's version.
 /// Never removes or moves an entry. A default app the lists already decide, or that is on the unsorted list, is skipped.
 /// So is an ignoreServing default with a !<bundle id> exception, and a host on either host list.
-static BOOL MergeDefaults(MMMinMacsLists *l) {
-    NSUInteger before = l.keep.count + l.close.count + l.noise.count + l.work.count + l.ignore.count;
+static void MergeDefaults(MMMinMacsLists *l) {
     NSMutableArray *k = [l.keep mutableCopy], *c = [l.close mutableCopy];
     MMMinMacsLists *now = [MMMinMacsLists new];
     now.keep = k; now.close = c; now.unsorted = l.unsorted;
@@ -189,7 +189,6 @@ static BOOL MergeDefaults(MMMinMacsLists *l) {
     for (NSString *b in ARR(kDefaultIgnoreServing))
         if (![i containsObject:b] && ![i containsObject:[@"!" stringByAppendingString:b]]) [i addObject:b];
     l.keep = k; l.close = c; l.noise = n; l.work = w; l.ignore = i;
-    return l.keep.count + l.close.count + l.noise.count + l.work.count + l.ignore.count != before;
 }
 
 static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
@@ -233,22 +232,24 @@ static BOOL SameFile(struct stat a, struct stat b) {
 
 - (NSString *)path { return _file.path; }
 
-/// Loads under the file's lock. A missing or broken file gets the defaults. Writes only when something changed.
+/// Only an explicit change saves merged defaults over an existing file. Editors can replace it without taking our lock.
 - (void)reload {
     @synchronized (self) {
-        struct stat before, after;
-        BOOL existed = stat(_file.path.fileSystemRepresentation, &before) == 0;
-        [_file update:^id(id disk) {
-            MMMinMacsLists *l = ListsFrom(disk);
-            if (!l) { _lists = DefaultLists(); return FileFrom(_lists, nil); }
-            BOOL added = MergeDefaults(l);
-            _lists = l;
-            id version = disk[@"version"];
-            return added || ![@(kRulesVersion) isEqual:version] ? FileFrom(l, disk) : nil;
-        }];
-        // A rename during the read (even our own default merge) needs another read before we cache its stamp.
-        _stamped = existed && stat(_file.path.fileSystemRepresentation, &after) == 0 && SameFile(before, after);
-        if (_stamped) _stamp = after;
+        const char *path = _file.path.fileSystemRepresentation;
+        // Retry a replacement during the read. If the file keeps changing, leave the cache unstamped.
+        for (NSUInteger attempt = 0; attempt < 2; attempt++) {
+            struct stat before, after;
+            int status = stat(path, &before);
+            if (status != 0 && errno == ENOENT) {
+                [_file createIfMissing:FileFrom(DefaultLists(), nil)];
+                status = stat(path, &before);
+            }
+            MMMinMacsLists *l = ListsFrom([_file read]);
+            if (l) MergeDefaults(l);
+            _lists = l ?: DefaultLists();
+            _stamped = status == 0 && stat(path, &after) == 0 && SameFile(before, after);
+            if (_stamped) { _stamp = after; break; }
+        }
     }
 }
 

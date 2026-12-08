@@ -32,8 +32,8 @@ static BOOL IsTestBrowser(NSString *b) { @synchronized (TestBrowsers()) { return
 void MMMinMacsAddTestBrowser(NSString *bundleID) { if (bundleID) @synchronized (TestBrowsers()) { [TestBrowsers() addObject:bundleID]; } }
 #endif
 
-static BOOL IsChromium(NSString *b) { return [Chromium() containsObject:b] || IsTestBrowser(b); }
-BOOL MMMinMacsCanTrim(NSString *b) { return b.length && (IsChromium(b) || [b isEqualToString:@"com.apple.Safari"]); }
+BOOL MMMinMacsHasStableTabIDs(NSString *b) { return b.length && ([Chromium() containsObject:b] || IsTestBrowser(b)); }
+BOOL MMMinMacsCanTrim(NSString *b) { return MMMinMacsHasStableTabIDs(b) || [b isEqualToString:@"com.apple.Safari"]; }
 BOOL MMMinMacsIsBrowser(NSString *b) { return MMMinMacsCanTrim(b) || [Untrimmable() containsObject:b]; }
 
 BOOL MMMinMacsIsLocalHost(NSString *host) {
@@ -160,7 +160,7 @@ static NSInteger Identifier(id raw) {
     if (!MMMinMacsCanTrim(bid)) { if (error) *error = @"MinMacs cannot read this browser's tabs"; return nil; }
     id app = [self appFor:pid];
     if (!app) { if (error) *error = @"Apple events are not available"; return nil; }
-    BOOL chromium = IsChromium(bid);
+    BOOL chromium = MMMinMacsHasStableTabIDs(bid);
     NSMutableArray<MMMinMacsTab *> *out = [NSMutableArray new];
     @try {
         id<MMMinMacsSBElements> windows = [app valueForKey:@"windows"];
@@ -203,7 +203,7 @@ static NSInteger Identifier(id raw) {
     if (TestHomeRefuses() || !tabs.count || !MMMinMacsCanTrim(bid)) return closed;
     id app = [self appFor:pid];
     if (!app) return closed;
-    BOOL chromium = IsChromium(bid);
+    BOOL chromium = MMMinMacsHasStableTabIDs(bid);
     // Safari names tabs by index, so each window closes from its highest index down.
     NSArray *ordered = [tabs sortedArrayUsingComparator:^NSComparisonResult(MMMinMacsTab *a, MMMinMacsTab *b) {
         if (a.windowID != b.windowID) return a.windowID < b.windowID ? NSOrderedAscending : NSOrderedDescending;

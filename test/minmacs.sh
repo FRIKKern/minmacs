@@ -90,6 +90,7 @@ if [ "$mx_r" = 0 ]; then
   mkdir -p "$mxh/minmacs"
   mx_rules="$mxh/minmacs/rules.json"
   listed() { mxt list "$1" | grep -qxF "$2" && echo yes || echo no; }
+  check "minmacs rules: a missing file is seeded" 3 "$(mxt verb apps rules >/dev/null && json "j['version']" <"$mx_rules")"
   cat >"$mx_rules" <<'EOF'
 {"version":3,"keep":["com.jetbrains.*"],"close":["com.adobe.*"],"unsorted":[],"tabs":{"noise":[],"work":[]},"ignoreServing":[]}
 EOF
@@ -136,7 +137,9 @@ EOF
   check "minmacs rules #45: a host moved to work stays out of noise" no "$(listed noise netflix.com)"
   check "minmacs rules #45: a default on the unsorted list stays out" unsorted "$(mxt verdict com.apple.Music)"
   check "minmacs rules #45: a default with a ! exception stays out" no "$(mxt serving com.hnc.Discord)"
-  check "minmacs rules: the file is written as version 3"           3 "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$mx_rules")"
+  check "minmacs rules: a read leaves the file at version 2"      2 "$(json "j['version']" <"$mx_rules")"
+  mxt verb apps keep com.example.persisted >/dev/null
+  check "minmacs rules: a change saves the file as version 3"     3 "$(json "j['version']" <"$mx_rules")"
   python3 - "$mx_rules" <<'PY'
 import json,sys
 p=sys.argv[1]; j=json.load(open(p)); j['close'].remove('com.apple.Photos'); j['tabs']['noise'].remove('reddit.com'); json.dump(j,open(p,'w'))

@@ -244,6 +244,13 @@ BOOL MMIconVisible(NSString *expert) { return MMPrefBool(MMIconVisibleKey(expert
 
 #pragma mark State files
 
+static NSData *MMStateFileJSON(id value) {
+    if (!value || ![NSJSONSerialization isValidJSONObject:value]) return nil;
+    return [NSJSONSerialization dataWithJSONObject:value
+                                          options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
+                                            error:nil];
+}
+
 @implementation MMStateFile
 
 + (instancetype)fileNamed:(NSString *)name expert:(NSString *)expert {
@@ -257,6 +264,13 @@ BOOL MMIconVisible(NSString *expert) { return MMPrefBool(MMIconVisibleKey(expert
     return d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
 }
 
+- (void)createIfMissing:(id)value {
+    NSData *d = MMStateFileJSON(value);
+    NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    if ([d writeToFile:temp atomically:YES] && renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) != 0)
+        unlink(temp.fileSystemRepresentation);
+}
+
 /// flock on a lock file beside the state file, so the app and the CLI take turns. The write goes to a
 /// temp file in the same folder and is renamed over the old one, so a reader never sees half a file.
 - (void)update:(id (^)(id disk))change {
@@ -264,13 +278,8 @@ BOOL MMIconVisible(NSString *expert) { return MMPrefBool(MMIconVisibleKey(expert
     int fd = open(lock.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (fd >= 0) flock(fd, LOCK_EX);
     @try {
-        id out = change([self read]);
-        if (out && [NSJSONSerialization isValidJSONObject:out]) {
-            NSData *d = [NSJSONSerialization dataWithJSONObject:out
-                                                        options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
-                                                          error:nil];
-            [d writeToFile:_path atomically:YES];
-        }
+        NSData *d = MMStateFileJSON(change([self read]));
+        [d writeToFile:_path atomically:YES];
     } @finally {
         if (fd >= 0) { flock(fd, LOCK_UN); close(fd); }
     }

@@ -242,7 +242,31 @@ static int ReplaceRules(MMMinMacsRules *rules, NSString *bundleID, NSString *old
     return 0;
 }
 
-static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, BOOL stale) {
+@interface TReplacingRulesFile : MMStateFile
+@property NSUInteger reads;
+@property int renamed;
+@end
+@implementation TReplacingRulesFile
+- (id)read {
+    id disk = [super read];
+    if (++_reads == 1) {
+        NSString *replacement = [self.path stringByAppendingPathExtension:@"replacement"];
+        _renamed = rename(replacement.fileSystemRepresentation, self.path.fileSystemRepresentation);
+    }
+    return disk;
+}
+@end
+
+static int ReplaceRulesDuringReload(MMMinMacsRules *rules, NSString *bundleID) {
+    TReplacingRulesFile *file = [TReplacingRulesFile fileNamed:@"rules" expert:@"minmacs"];
+    [rules setValue:file forKey:@"file"];
+    [rules reload];
+    if (file.renamed != 0 || file.reads != 2) return 1;
+    puts(MMMinMacsVerdictName([rules verdictFor:bundleID]).UTF8String);
+    return 0;
+}
+
+static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, BOOL stale, BOOL safari) {
     __block int result = 1;
     dispatch_group_t group = dispatch_group_create();
     dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -256,10 +280,15 @@ static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, B
             result = 0;
             return;
         }
-        if (!part) return;
+        if (!part && !safari) return;
         NSMutableDictionary *j = [bridge load];
-        j[@"tabs"][0][@"id"] = @99;  // A new tab has the first planned tab's URL.
+        NSMutableDictionary *replacement = [j[@"tabs"][0] mutableCopy];
+        replacement[@"title"] = @"Replacement tab";
+        // The replacement has the same URL and position. Chromium gives it a new ID, Safari reuses its index.
+        if (!safari) replacement[@"id"] = @99;
+        j[@"tabs"][0] = replacement;
         [bridge save:j];
+        if (!part) { puts("skipped"); result = 0; return; }
         NSString *error = nil;
         MMUndoRecord *r = MMRunAction(part.action, part.policy, nil, @"cli", @"fixture", &error);
         if (r.state != MMUndoDone || !r) { fprintf(stderr, "%s\n", error.UTF8String ?: "missing record"); return; }
@@ -305,15 +334,17 @@ int main(int argc, const char *argv[]) {
         if (Env(@"MMM_BROWSER").length) MMMinMacsAddTestBrowser(Env(@"MMM_BROWSER"));
         NSString *only = Env(@"MMM_ONLY");
         if ([Env(@"MMM_HEADLESS_FIXTURES") isEqualToString:@"1"] && bridge && only.length && [Env(@"MMM_BROWSER") hasPrefix:only]) {
+            BOOL safari = [cmd isEqualToString:@"wrap-safari-tabs"];
+            NSString *browser = safari ? @"com.apple.Safari" : Env(@"MMM_BROWSER");
             bridge.defaultPID = getpid();
             e.inputFrom = ^MMMinMacsInput *(MMFacts *facts) {
-                MMMinMacsApp *app = App(getpid(), @"Fixture Browser", Env(@"MMM_BROWSER"), 1, 0, 0, 1);
+                MMMinMacsApp *app = App(getpid(), @"Fixture Browser", browser, 1, 0, 0, 1);
                 app.startSec = [facts.sample proc:getpid()].startSec + [Env(@"MMM_STALE") intValue];
                 MMMinMacsInput *input = [MMMinMacsInput new];
                 input.apps = @[app];
                 return input;
             };
-            if ([cmd isEqualToString:@"wrap-tabs"]) return WrapTabs(e, src, bridge, Env(@"MMM_STALE").intValue != 0);
+            if (safari || [cmd isEqualToString:@"wrap-tabs"]) return WrapTabs(e, src, bridge, Env(@"MMM_STALE").intValue != 0, safari);
             if ([cmd isEqualToString:@"restore-fixture"] && args.count == 2) {
                 NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:[args[1] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
                 if (![payload isKindOfClass:NSDictionary.class]) return 2;
@@ -396,6 +427,7 @@ int main(int argc, const char *argv[]) {
         }
         MMMinMacsRules *rules = MMMinMacsRules.shared;
         if ([cmd isEqualToString:@"replace-rules"] && args.count == 4) return ReplaceRules(rules, args[1], args[2], args[3]);
+        if ([cmd isEqualToString:@"replace-rules-during-reload"] && args.count == 2) return ReplaceRulesDuringReload(rules, args[1]);
         if ([cmd isEqualToString:@"list"] && args.count > 1) {
             NSDictionary *lists = @{@"keep": rules.keep, @"close": rules.close, @"unsorted": rules.unsorted, @"noise": rules.noiseHosts,
                                     @"work": rules.workHosts, @"ignoreServing": rules.ignoreServing};

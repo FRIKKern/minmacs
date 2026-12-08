@@ -495,7 +495,7 @@ void MMMinMacsRegisterTabRestore(void) {
     for (MMFinding *app in [s findingsFor:kExpert]) {
         if (![app.kind isEqualToString:@"app"] || ![app.facts[@"browser"] boolValue]) continue;
         NSString *bid = app.facts[@"bundleID"], *name = app.facts[@"name"] ?: app.title ?: bid;
-        if (!MMMinMacsCanTrim(bid) || BrowserKept(name, app.facts[@"verdict"], app.facts[@"agent"])) continue;
+        if (!MMMinMacsHasStableTabIDs(bid) || BrowserKept(name, app.facts[@"verdict"], app.facts[@"agent"])) continue;
         MMProcKey k = MMMinMacsProcKey(app.instanceKey);
         if (k.pid <= 0) continue;
         NSArray<MMMinMacsTab *> *local = LocalTabs(TabsOf(k, bid, wait).tabs, portSet);

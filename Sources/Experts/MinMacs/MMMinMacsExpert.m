@@ -1059,10 +1059,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
              "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]");
         return 2;
     }
-    if ([sub isEqualToString:@"quit"] && force && !dry && args.noPerson && (![args has:@"--yes"] || [args option:@"--yes"])) {
-        Err(@"not stopped: --force sends SIGKILL, and nobody is at the terminal to confirm it. Add --yes to send it");
-        return 2;
-    }
+    if ([sub isEqualToString:@"quit"] && force && !dry && args.noPerson && (![args has:@"--yes"] || [args option:@"--yes"])) return 2;
     MMSnapshot *s = [self snapshotNow];
     if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
 

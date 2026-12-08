@@ -21,12 +21,30 @@ j["keep"].append("com.example.cache.old")
 p.write_text(json.dumps(j))
 PY
 check "minmacs: a malformed rules version keeps valid rules" keep "$(mxe verdict com.example.cache.old)"
-check "minmacs: repair preserves unknown tab fields" "3 ['preserve']" \
+check "minmacs: a read leaves the malformed version and unknown fields" "{'bad': True} ['preserve']" \
+  "$(json "str(j['version']) + ' ' + str(j['tabs']['future'])" <"$mx_edge_rules")"
+mxe verb apps keep com.example.persisted >/dev/null
+check "minmacs: saving repairs the version and preserves unknown fields" "3 ['preserve']" \
   "$(json "str(j['version']) + ' ' + str(j['tabs']['future'])" <"$mx_edge_rules")"
 check "minmacs: a rules rename with the same size and mtime reloads" "unsorted keep" \
   "$(mxe replace-rules com.example.cache.new com.example.cache.old com.example.cache.new)"
 check "minmacs: a fully qualified work host is still work" work "$(mxe verb apps classify https://github.com./)"
 check "minmacs: a canonical default respects a moved host" noise "$(mxe verb apps classify https://slack.com/)"
+python3 - "$mx_edge_rules" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+j = json.loads(p.read_text())
+j["version"] = {"bad": True}
+j["close"].remove("com.apple.Photos")
+p.write_text(json.dumps(j))
+j["keep"].remove("com.example.cache.new")
+j["close"].append("com.example.cache.new")
+p.with_suffix(".json.replacement").write_text(json.dumps(j))
+PY
+mx_replacement_shasum=$(shasum <"$mx_edge_rules.replacement")
+check "minmacs: reload retries an atomic edit after reading old rules" close \
+  "$(mxe replace-rules-during-reload com.example.cache.new)"
+check "minmacs: reload leaves the replacement bytes intact" "$mx_replacement_shasum" "$(shasum <"$mx_edge_rules")"
 check "minmacs: row facts ignore malformed values and copy strings" "['first', 'second', 'third']" "$(mxe row-facts | json j)"
 check "minmacs: helper keys reserve literal suffixed names" "['/fixture#watch', '/fixture#watch#3', '/fixture#watch#2']" \
   "$(mxe helper-keys | json j)"
@@ -75,7 +93,7 @@ mxe verb apps unsorted "$mx_pid_browse" >/dev/null
 check "minmacs: fresh policy keeps an unsorted app" yes \
   "$(mxe verb apps quit "$mx_pid_browse" --dry-run | grep -q 'kept: on no list' && echo yes || echo no)"
 check "minmacs: unattended Force Quit requires --yes" 2 \
-  "$(MINMACS_UNATTENDED=1 mxe verb apps quit "$mx_pid_browse" --force >/dev/null 2>&1; echo $?)"
+  "$(MINMACS_UNATTENDED=1 mxe verb apps quit "$mx_pid_browse" --force 2>&1; echo $?)"
 mxe verb apps close "$mx_pid_browse" >/dev/null
 
 cat >"$mx_edge_tabs" <<'EOF'
@@ -88,6 +106,14 @@ check "minmacs: Wrap Up skips a stale browser instance" skipped "$(MMM_STALE=1 m
 check "minmacs: Wrap Up closes only a planned tab identity" "['http://localhost:3000/unchanged'] 1" \
   "$(mxe wrap-tabs | json "str(j['reopen']['urls']) + ' ' + str(j['kept'])")"
 check "minmacs: Wrap Up leaves the replacement tab open" "[99]" "$(json "[t['id'] for t in j['tabs']]" <"$mx_edge_tabs")"
+
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[{"window":1,"id":1,"url":"http://localhost:3000/replaced","title":"Original tab"}]}
+EOF
+check "minmacs: Wrap Up skips index-only Safari tabs" skipped "$(mxe wrap-safari-tabs)"
+check "minmacs: a Safari replacement at the same index and URL stays open" \
+  "[(1, 1, 'http://localhost:3000/replaced', 'Replacement tab')] []" \
+  "$(json "str([(t['window'], t['id'], t['url'], t['title']) for t in j['tabs']]) + ' ' + str(j['closed'])" <"$mx_edge_tabs")"
 
 mx_restore_fixture() {
   mx_payload=$(printf '{"bundleID":"%s",%s}' "$mx_pid_browse" "$1")
