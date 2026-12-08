@@ -227,7 +227,10 @@ static NSString *StagedWhyNot(NSDictionary *x, MMUndoRecord *r, NSString **real)
 
 static BOOL DirectoryStillAt(int fd, NSString *path) {
     char real[PATH_MAX];
-    return fd >= 0 && fcntl(fd, F_GETPATH, real) == 0 && [path isEqualToString:@(real)];
+    struct stat held, expected;
+    return fd >= 0 && fstat(fd, &held) == 0 && lstat(path.fileSystemRepresentation, &expected) == 0 &&
+        held.st_dev == expected.st_dev && held.st_ino == expected.st_ino &&
+        fcntl(fd, F_GETPATH, real) == 0 && [path isEqualToString:@(real)];
 }
 
 static int OpenStagingDirectory(NSString *path) {
@@ -302,6 +305,32 @@ static NSDictionary *HeldAt(int held, NSString *to) {
     return now;
 }
 
+/// Returns the item through the verified directory, without following links or replacing a new arrival.
+static NSString *MMRemovalReturnDisplacedItem(int dir, NSString *name, int held, struct stat original, NSString *path) {
+    struct stat staged;
+    NSString *why;
+    if ((held >= 0 && fstat(held, &original) != 0) ||
+        fstatat(dir, name.fileSystemRepresentation, &staged, AT_SYMLINK_NOFOLLOW) != 0 ||
+        staged.st_dev != original.st_dev || staged.st_ino != original.st_ino) {
+        why = @"it is not the file that was staged";
+    } else {
+        if (renameatx_np(dir, name.fileSystemRepresentation, AT_FDCWD, path.fileSystemRepresentation,
+                         RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0) return nil;
+        why = @(strerror(errno));
+    }
+    char actual[PATH_MAX];
+    NSString *place = fcntl(dir, F_GETPATH, actual) == 0 ? [@(actual) stringByAppendingPathComponent:name] : @"MinMacs's staging folder";
+    return [NSString stringWithFormat:@"%@ could not leave %@: %@", path.lastPathComponent, place, why];
+}
+
+#ifdef MM_TESTS
+static void MMRemovalTestReplaceStageDirectory(NSString *folder) {
+    NSString *moved = [folder stringByAppendingString:@".moved"];
+    if (renameatx_np(AT_FDCWD, folder.fileSystemRepresentation, AT_FDCWD, moved.fileSystemRepresentation, RENAME_EXCL) == 0)
+        (void)mkdir(folder.fileSystemRepresentation, 0700);
+}
+#endif
+
 /// One rename into the staging folder. When that cannot be, the item stays where it is, listed as "unstaged": it is
 /// never copied and never deleted here, and the part goes on. git then takes it with the worktree or refuses.
 static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
@@ -309,93 +338,97 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
     if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(@"it is gone"); return NO; }
     NSString *why = nil;
     NSString *folder = StagingFolder(real, record, &why);
-    NSString *to = nil;
     int dir = folder ? MMRemovalStagingMake(folder, record.parentRid) : -1;
     if (folder && dir < 0) why = @"its staging folder could not be made";
     BOOL drop = NO;
     if (dir >= 0) {
-#ifdef MM_TESTS
-        // A fixture takes the staging folder's name after its descriptor has been verified.
-        if (getenv("MINMACS_TEST_REPLACE_STAGE_DIR") && MMRemovalTestHome()) {
-            NSString *moved = [folder stringByAppendingString:@".moved"];
-            if (renameatx_np(AT_FDCWD, folder.fileSystemRepresentation, AT_FDCWD, moved.fileSystemRepresentation, RENAME_EXCL) == 0)
-                (void)mkdir(folder.fileSystemRepresentation, 0700);
-        }
-#endif
-        NSUInteger n = MMRecordList(record.payload, @"staged").count;
-        NSString *name;
-        do { name = [NSString stringWithFormat:@"%lu.%@", (unsigned long)n++, real.lastPathComponent]; }
-        while (fstatat(dir, name.fileSystemRepresentation, &(struct stat){0}, AT_SYMLINK_NOFOLLOW) == 0);
-        to = [folder stringByAppendingPathComponent:name];
-        // The folder's own list says where it was and which part staged it, and says so before the item moves, issue
-        // #75: a stop at any moment leaves the item where it was, or in the folder and named there. An item the list
-        // cannot name could never be put back or deleted by MinMacs, so it does not move. The item is held open across
-        // the rename, a link as the link it is, so the file at the new place can be told to be this very one. A named
-        // pipe, a socket or a device is never opened, issue #81, so held is -1 for one: it moves by its name alone, and
-        // its entry keeps the id read before the rename.
+        // Hold the item open across the rename to verify its identity afterwards, including links. Pipes, sockets
+        // and devices are identified by lstat, issue #81.
         int held = MMRemovalOpenItem(real, NULL);
-        NSDictionary *before = MMFileIdentity(real) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
+        @try {
 #ifdef MM_TESTS
-        // A check has the list hold another id before the rename, as a volume that gives a moved file a new id would.
-        if (getenv("MINMACS_TEST_ID_MOVES_ON_RENAME") && MMRemovalTestHome()) {
-            NSMutableDictionary *other = [before mutableCopy];
-            other[@"ino"] = @(st.st_ino + 1);
-            before = other;
-        }
+            // A fixture takes the staging folder's name after its descriptor has been verified.
+            const char *replace = MMRemovalTestHome() ? getenv("MINMACS_TEST_REPLACE_STAGE_DIR") : NULL;
+            BOOL replaceAtRename = replace && strcmp(replace, "before-rename") == 0;
+            if (replace && !replaceAtRename) MMRemovalTestReplaceStageDirectory(folder);
 #endif
-        BOOL noted = MMRemovalStagingNoteItem(dir, name, real, record.rid, before);
+            NSUInteger n = MMRecordList(record.payload, @"staged").count;
+            NSString *name;
+            do { name = [NSString stringWithFormat:@"%lu.%@", (unsigned long)n++, real.lastPathComponent]; }
+            while (fstatat(dir, name.fileSystemRepresentation, &(struct stat){0}, AT_SYMLINK_NOFOLLOW) == 0);
+            NSString *to = [folder stringByAppendingPathComponent:name];
+            // The list names the item before it moves, issue #75.
+            NSDictionary *before = MMFileIdentity(real) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
 #ifdef MM_TESTS
-        // A fixture arrives at the reserved name between listing it and moving the item.
-        const char *collision = MMRemovalTestHome() ? getenv("MINMACS_TEST_STAGE_COLLISION") : NULL;
-        if (noted && collision) (void)linkat(AT_FDCWD, collision, dir, name.fileSystemRepresentation, 0);
+            // A check has the list hold another id before the rename, as a volume that gives a moved file a new id would.
+            if (getenv("MINMACS_TEST_ID_MOVES_ON_RENAME") && MMRemovalTestHome()) {
+                NSMutableDictionary *other = [before mutableCopy];
+                other[@"ino"] = @(st.st_ino + 1);
+                before = other;
+            }
 #endif
-        if (!noted) {
-            why = @"its staging folder's list could not be written"; to = nil;
-        }
-        else if (!DirectoryStillAt(dir, folder)) {
-            why = @"its staging folder moved";
-            to = nil;
-        }
-        // The held directory anchors the move, and an item that appeared at the destination stays there.
-        else if (renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL) != 0) {
-            why = [NSString stringWithFormat:@"it could not move to the staging folder: %s", strerror(errno)];
-            to = nil;
-        } else {
+            BOOL noted = MMRemovalStagingNoteItem(dir, name, real, record.rid, before);
 #ifdef MM_TESTS
-            // A check stops MinMacs here, as a crash would, between the rename and the record.
-            if (getenv("MINMACS_TEST_STOP_AFTER_RENAME") && MMRemovalTestHome()) _exit(0);
-            // Or puts a fixture of its own in the item's place, as another process could right after the rename.
-            const char *swap = MMRemovalTestHome() ? getenv("MINMACS_TEST_SWAP_AFTER_RENAME") : NULL;
-            if (swap) (void)renameat(AT_FDCWD, swap, dir, name.fileSystemRepresentation);
+            // A fixture arrives at the reserved name between listing it and moving the item.
+            const char *collision = MMRemovalTestHome() ? getenv("MINMACS_TEST_STAGE_COLLISION") : NULL;
+            if (noted && collision) (void)linkat(AT_FDCWD, collision, dir, name.fileSystemRepresentation, 0);
 #endif
-            // Issue #79: a volume may give the file another id where it lies now, as msdosfs does for an empty file.
-            // Put-back and the delete believe only the list, so the list gets the id read at the new place. Only for
-            // the very file held open since before the rename, HeldAt, so the list never comes to name a file MinMacs
-            // did not stage. A stop before this write, or a write that fails, leaves the id from the old place: the
-            // item is then kept and listed, and MinMacs neither moves nor deletes it.
-            NSDictionary *after = HeldAt(held, to);
-            // Only when the inode or the device is another. A volume UUID that read before and does not read now is
-            // no reason to write, and the entry never loses the one it had.
-            if (after && (![after[@"ino"] isEqual:before[@"ino"]] || ![after[@"dev"] isEqual:before[@"dev"]])) (void)MMRemovalStagingNoteIdentity(dir, name, after);
+            BOOL moved = NO;
+            if (!noted) why = @"its staging folder's list could not be written";
+            else if (!DirectoryStillAt(dir, folder)) why = @"its staging folder moved";
+            else {
+#ifdef MM_TESTS
+                if (replaceAtRename) MMRemovalTestReplaceStageDirectory(folder);
+#endif
+                // The held directory anchors the move, and an item that appeared at the destination stays there.
+                moved = renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL) == 0;
+                if (!moved) why = [NSString stringWithFormat:@"it could not move to the staging folder: %s", strerror(errno)];
+            }
+            if (moved) {
+                NSDictionary *identity = nil;
+                if (DirectoryStillAt(dir, folder)) {
+#ifdef MM_TESTS
+                    // A check stops MinMacs here, as a crash would, between the rename and the record.
+                    if (getenv("MINMACS_TEST_STOP_AFTER_RENAME") && MMRemovalTestHome()) _exit(0);
+                    // Or puts a fixture of its own in the item's place, as another process could right after the rename.
+                    const char *swap = MMRemovalTestHome() ? getenv("MINMACS_TEST_SWAP_AFTER_RENAME") : NULL;
+                    if (swap) (void)renameat(AT_FDCWD, swap, dir, name.fileSystemRepresentation);
+#endif
+                    // A volume can give the held file a new id, issue #79. Update the list only for that file, and
+                    // only when the inode or device changed. Recovery keeps an item whose list id no longer matches.
+                    NSDictionary *after = HeldAt(held, to);
+                    if (after && (![after[@"ino"] isEqual:before[@"ino"]] || ![after[@"dev"] isEqual:before[@"dev"]])) (void)MMRemovalStagingNoteIdentity(dir, name, after);
+                    identity = MMFileIdentity(to) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
+                }
+                @synchronized (MMUndo.shared) {
+                    if (identity && DirectoryStillAt(dir, folder)) {
+                        NSMutableArray *staged = [MMRecordList(record.payload, @"staged") mutableCopy] ?: [NSMutableArray new];
+                        NSMutableDictionary *entry = [@{@"from": real, @"to": to} mutableCopy];
+                        [entry addEntriesFromDictionary:identity];
+                        [staged addObject:entry];
+                        [MMUndo.shared note:record payload:@{@"staged": staged, @"stagedIn": folder}];
+                        return YES;
+                    }
+                }
+                why = @"its staging folder moved";
+                NSString *problem = MMRemovalReturnDisplacedItem(dir, name, held, st, real);
+                if (problem) {
+                    // Leave the list with the item if the old path cannot take it back.
+                    if (error) *error = Problem(problem);
+                    return NO;
+                }
+            }
+            if (noted) MMRemovalStagingForgetItem(dir, name);
+            drop = DirectoryStillAt(dir, folder);
+        } @finally {
+            if (held >= 0) close(held);
+            close(dir);
         }
-        if (noted && !to) MMRemovalStagingForgetItem(dir, name);
-        drop = !to && DirectoryStillAt(dir, folder);
-        if (held >= 0) close(held);
-        close(dir);
     }
     @synchronized (MMUndo.shared) {
-        if (to) {
-            NSMutableArray *staged = [MMRecordList(record.payload, @"staged") mutableCopy] ?: [NSMutableArray new];
-            // The very file that now waits there: its inode and its volume's UUID, MMFileIdentity.
-            NSMutableDictionary *entry = [@{@"from": real, @"to": to} mutableCopy];
-            [entry addEntriesFromDictionary:MMFileIdentity(to) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)}];
-            [staged addObject:entry];
-            [MMUndo.shared note:record payload:@{@"staged": staged, @"stagedIn": folder}];
-        } else {
-            NSMutableArray *kept = [MMRecordList(record.payload, @"unstaged") mutableCopy] ?: [NSMutableArray new];
-            [kept addObject:@{@"path": real, @"why": why ?: @"it could not be staged"}];
-            [MMUndo.shared note:record payload:@{@"unstaged": kept}];
-        }
+        NSMutableArray *kept = [MMRecordList(record.payload, @"unstaged") mutableCopy] ?: [NSMutableArray new];
+        [kept addObject:@{@"path": real, @"why": why ?: @"it could not be staged"}];
+        [MMUndo.shared note:record payload:@{@"unstaged": kept}];
     }
     if (drop) MMRemovalDropEmptyStagingFolder(folder, record.parentRid);
     return YES;

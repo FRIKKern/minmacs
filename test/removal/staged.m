@@ -1,6 +1,7 @@
 // Included by wall.m. What a Wrap Up stages, issue #62: a part's delete waits in a folder of MinMacs's own, never in
 // the person's Trash. It is deleted after the last part, put back at its exact old path when a part refuses, and put
 // back after a crash. Every file here is a fixture under <dir>, inside $MINMACS_HOME.
+#import <libproc.h>
 
 static MMUndoRecord *Part(NSString *parent, NSString *subject) {
     return [MMUndo.shared begin:@"removaltest" kind:@"trash" finding:[@"removaltest:" stringByAppendingString:subject] subject:subject
@@ -9,6 +10,11 @@ static MMUndoRecord *Part(NSString *parent, NSString *subject) {
 static NSString *Read(NSString *path) { return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"(none)"; }
 static NSString *StagedRoot(void) { return [MMRemovalRealPath(MMSupportDir()) stringByAppendingPathComponent:@"staged"]; }
 static NSUInteger Holds(NSString *folder) { return [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil].count; }
+static int OpenFDBytes(void) {
+    struct proc_fdinfo fds[256];
+    int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds);
+    return bytes > 0 && (size_t)bytes < sizeof fds ? bytes : -1;
+}
 
 /// A part of parent that stages the file at path under Delete, as a config part does. Returns the finished record.
 static MMUndoRecord *StageOne(MMUndoRecord *parent, NSString *subject, NSString *path) {
@@ -75,6 +81,21 @@ static void StagingOwnership(void) {
     T(@"staging ownership: the list was written in the held folder and the replacement stays empty", @"yes|{}|yes|0",
       [NSString stringWithFormat:@"%@|%@|%@|%lu", YN(MMRemovalStagingMarkerSays(moved, parent.rid)),
        Read([moved stringByAppendingPathComponent:@".minmacs-items"]), YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
+
+    int before = OpenFDBytes();
+    setenv("MINMACS_TEST_REPLACE_STAGE_DIR", "before-rename", 1);
+    part = StageOne(parent, @"staging folder moved during rename", item);
+    unsetenv("MINMACS_TEST_REPLACE_STAGE_DIR");
+    T(@"staging ownership: a move after the path check puts the item back and records it as unstaged", @"KEEP=1|0|no|its staging folder moved",
+      [NSString stringWithFormat:@"%@|%lu|%@|%@", Read(item), (unsigned long)MMRecordList(part.payload, @"staged").count,
+       YN(MMRecordHas(part.payload, @"stagedIn")), MMRecordList(part.payload, @"unstaged").firstObject[@"why"]]);
+    T(@"staging ownership: rollback clears the held folder's list and leaves the replacement empty", @"yes|{}|no|yes|0",
+      [NSString stringWithFormat:@"%@|%@|%@|%@|%lu", YN(MMRemovalStagingMarkerSays(moved, parent.rid)),
+       Read([moved stringByAppendingPathComponent:@".minmacs-items"]), YN(Exists([moved stringByAppendingPathComponent:@"0..env"])),
+       YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    T(@"staging ownership: rollback closes the held descriptors", @"yes", YN(before >= 0 && OpenFDBytes() == before));
     [fm removeItemAtPath:folder error:nil];
     [fm removeItemAtPath:moved error:nil];
     [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
