@@ -23,6 +23,8 @@
 
 // WAL mode is set on its own, outside a transaction, since SQLite allows no other way.
 static const char *kWAL = "PRAGMA journal_mode=WAL;";
+// A successful append can authorize an action. Sync the WAL before reporting success.
+static const char *kSync = "PRAGMA synchronous=FULL;";
 // A WAL past 4 MB is cut back after a checkpoint.
 static const char *kSizeLimit = "PRAGMA journal_size_limit=4194304;";
 // The tables, in one IMMEDIATE transaction. IMMEDIATE takes the write lock first, so two processes that make the
@@ -124,11 +126,16 @@ NSUInteger MMLogMainThreadWrites(void) { return atomic_load(&gMainWrites); }
     }
     // The app and the CLI write at the same time. WAL lets readers run beside a writer, and the timeout waits out a lock.
     sqlite3_busy_timeout(_db, 5000);
-    const char *steps[] = {kWAL, kSizeLimit, kSchema};
+    const char *steps[] = {kWAL, kSync, kSizeLimit, kSchema};
     for (size_t i = 0; i < sizeof steps / sizeof *steps; i++) {
         char *err = NULL;
-        if (ExecPatiently(_db, steps[i], &err) != SQLITE_OK) NSLog(@"MinMacs: log schema: %s", err ?: sqlite3_errmsg(_db));
+        int rc = ExecPatiently(_db, steps[i], &err);
+        if (rc != SQLITE_OK) NSLog(@"MinMacs: log schema: %s", err ?: sqlite3_errmsg(_db));
         sqlite3_free(err);
+        if (rc == SQLITE_OK) continue;
+        sqlite3_close(_db);
+        _db = NULL;
+        break;
     }
     return self;
 }
@@ -147,7 +154,7 @@ static void BindText(sqlite3_stmt *st, int i, NSString *s) {
 
 static NSString *Text(sqlite3_stmt *st, int i) {
     const unsigned char *t = sqlite3_column_text(st, i);
-    return t ? @((const char *)t) : nil;
+    return t ? [[NSString alloc] initWithBytes:t length:sqlite3_column_bytes(st, i) encoding:NSUTF8StringEncoding] : nil;
 }
 
 static MMLogEntry *EntryFrom(sqlite3_stmt *st) {
@@ -185,7 +192,8 @@ static const char *kColumns = "row, rid, tbl, expert, subject, state, at, body";
         MMLogEntry *row = nil;
         if (rc == SQLITE_ROW) {
             row = EntryFrom(st);
-            rc = sqlite3_step(st);   // RETURNING gives the row before the insert commits.
+            // RETURNING yields the row before the implicit transaction commits.
+            rc = sqlite3_step(st);
         }
         int finalized = sqlite3_finalize(st);
         if (row && rc == SQLITE_DONE && finalized == SQLITE_OK) e = row;
@@ -245,7 +253,8 @@ NSUInteger MMLogMainThreadQueries(void) { return gMainQueries; }
 }
 
 - (int64_t)lastRow:(NSString *)table {
-    if (!_db || !table.length) return 0;
+    if (!_db) return -1;
+    if (!table.length) return 0;
     __block int64_t row = 0;
     dispatch_sync(_q, ^{
         sqlite3_stmt *st = NULL;
