@@ -6,7 +6,8 @@
 # With $RV_TEST_FACTS set, the verdict comes from the facts instead, by decide() below, so two layouts of the same
 # facts get the same answer. The day replay of test/review/day.m uses that.
 # Judge, known by "decision" in its schema: ids naming an entry of $RV_TEST_KEEP are kept with evidence, every other
-# one goes. $RV_TEST_JUDGE_ROWS replaces the fields beside the id for matching rows, by id substring.
+# one goes. $RV_TEST_JUDGE_ROWS replaces the fields beside the id for matching rows, by id substring. A list supplies
+# multiple rows for the same id in order.
 # Its input is saved to $RV_TEST_SENT.judge. The summary call after several batches answers with a count of its lines.
 import json, os
 
@@ -121,8 +122,10 @@ def answer(data, schema):
             k = named(i, "RV_TEST_KEEP")
             row = {"decision": keep if k else go, "confidence": 0.9,
                    "evidence": "fixture: a test client still uses it" if k else "", "reason": "the fixture judge says so"}
-            row = next((fields for part, fields in overrides.items() if part in i), row)
-            out.append({"id": i, **row})
+            rows = next((fields for part, fields in overrides.items() if part in i), row)
+            if isinstance(rows, dict):
+                rows = [rows]
+            out.extend({"id": i, **fields} for fields in rows)
         return {list_key: out}
     open(sent, "a").write(data + "\n")
     words = item["verdict"]["enum"]

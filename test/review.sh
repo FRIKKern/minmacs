@@ -221,6 +221,51 @@ for rv_id in dev api docs web; do
 done
 check "the valid judge row still goes with empty evidence" "idle judge 1" \
   "$(rv_get "' '.join(v['word'] + ' ' + v['decided_by'] for k, v in j['verdicts'].items() if k.endswith(':postgres')) + ' ' + str(j['decided'].get('judge'))")"
+rv_fx judgeduplicates "$rv_app" >/dev/null; rv_fresh
+RV_TEST_KEEP=":postgres" RV_TEST_JUDGE_ROWS='{
+  "#dev": [
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"},
+    {"decision":"in_use","confidence":0.9,"evidence":"an active client","reason":"a client uses it"}
+  ],
+  "#api": [
+    {"decision":"in_use","confidence":0.9,"evidence":"an active client","reason":"a client uses it"},
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"},
+    {"decision":"in_use","confidence":0.9,"evidence":"an active client","reason":"a client uses it"}
+  ],
+  "#docs": [
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"},
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"}
+  ]
+}' "$RV" review "$rv_dir/judgeduplicates.json" --model haiku --judge >"$rv_dir/out.json"
+check "a conflicting judge response still returns a partial review" 0 "$?"
+check "judge keeps dev when go comes before keep" "keep judge-failed False" \
+  "$(rv_get "' '.join(v['kind'] + ' ' + v['decided_by'] + ' ' + str(v['judged']) for k, v in j['verdicts'].items() if k.endswith('#dev'))")"
+check "judge keeps api when keep comes before go, even after a third row" "keep judge-failed False" \
+  "$(rv_get "' '.join(v['kind'] + ' ' + v['decided_by'] + ' ' + str(v['judged']) for k, v in j['verdicts'].items() if k.endswith('#api'))")"
+check "identical duplicate judge rows count as one decision" "go judge 3 3" \
+  "$(rv_vd kind docs) $(rv_vd decided_by docs) $(rv_get "j['decided']['judge']") $(rv_get "j['review_decided']['judge']")"
+check "the judge preserves a distinct go and keep" "go judge keep judge fixture: a test client still uses it" \
+  "$(rv_vd kind web) $(rv_vd decided_by web) $(rv_get "' '.join(v['kind'] + ' ' + v['decided_by'] + ' ' + v['keep_evidence'] for k, v in j['verdicts'].items() if k.endswith(':postgres'))")"
+check "conflicting decisions are reported as a judge error" "the model returned conflicting decisions" "$(rv_get "j['judge_error']")"
+rv_fresh
+"$RV" review "$rv_dir/judgeduplicates.json" --model haiku >"$rv_dir/out.json"
+check "only findings with conflicting judge decisions are sent again" "api dev" \
+  "$(rv_sent "' '.join(sorted(f['id'].split('#')[-1] for f in items))")"
+rv_fx judgeincomplete "$rv_app" >/dev/null; rv_fresh
+RV_TEST_JUDGE_ROWS='{
+  "#dev": [
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"},
+    {"decision":"in_use","confidence":0.9,"evidence":"an active client"}
+  ],
+  "#api": [
+    {"decision":"idle","confidence":0.9,"evidence":""},
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"}
+  ]
+}' "$RV" review "$rv_dir/judgeincomplete.json" --model haiku --judge >"$rv_dir/out.json"
+check "an incomplete row with a conflicting decision still keeps the finding" "keep judge-failed" \
+  "$(rv_vd kind dev) $(rv_vd decided_by dev)"
+check "an incomplete duplicate with the same decision lets a valid row stand" "go judge quiet" \
+  "$(rv_vd kind api) $(rv_vd decided_by api) $(rv_vd reason api)"
 rv_fx judgefail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_GO="#dev" RV_TEST_JUDGE_FAIL=1 "$RV" review "$rv_dir/judgefail.json" --model haiku --judge >"$rv_dir/out.json"
 check "a failed judge is reported" True "$(rv_get "'the judge fails' in (j['judge_error'] or '')")"
