@@ -13,6 +13,8 @@ nac_colima="$nac_home/.colima/_lima"
 nac_lima="$nac_home/Library/Caches/lima/download/by-url-sha256"
 nac_xcode="$nac_home/Library/Developer/Xcode/DerivedData"
 nac_modules="$nac_xcode/ModuleCache.noindex"
+nac_lower_modules="$nac_xcode/modulecache.noindex"
+nac_project_modules="$nac_xcode/Project-a/ModuleCache.noindex"
 nac_clang="$nac_root/private/var/folders/ab/cdef/C/clang/ModuleCache"
 nac_hash=$(printf '%064x' 1); nac_new_hash=$(printf '%064x' 2); nac_link_hash=$(printf '%064x' 3)
 nac_image="$nac_lima/$nac_hash"
@@ -22,23 +24,30 @@ nac_dmg="$nac_codex/Downloads/Codex-old.dmg"
 nac_held="$nac_codex/Downloads/Codex-held.dmg"
 nac_compiler="clang-cache-fixture-$$"
 
+mkdir -p "$nac_lower_modules"
+nac_fold=no
+if [ "$nac_modules" -ef "$nac_lower_modules" ]; then
+  nac_fold=yes
+  nac_modules="$nac_lower_modules"
+  nac_project_modules="$nac_xcode/Project-a/modulecache.noindex"
+fi
 mkdir -p "$nac_crx" "${nac_pkg%/*}" "$nac_google/Current/GoogleUpdater.app/Contents" "$nac_codex/Downloads" "$nac_sparkle" \
   "$nac_home/.codex/packages/standalone" "$nac_colima/default" "$nac_colima/_cache/download" \
   "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "${nac_native_image%/*}" "${nac_installer%/*}" \
-  "$nac_modules/SDK" "$nac_clang/SDK" "$nac_xcode/Project-a/ModuleCache.noindex/SDK" "$nac_xcode/Project-b" "$nac/rows"
+  "$nac_modules/SDK" "$nac_clang/SDK" "$nac_project_modules/SDK" "$nac_xcode/Project-b" "$nac/rows"
 for suffix in 0123456781 0123456782 0123456783 0123456784 0123456785; do mkdir "$nac_tmp/tmp.$suffix"; done
 for p in "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_pkg" \
   "$nac_google/Current/GoogleUpdater.app/Contents/GoogleUpdater" "$nac_dmg" "$nac_held" "$nac_sparkle/Codex.zip" \
   "$nac_home/.codex/packages/standalone/Codex.dmg" "$nac_installer" "$nac_native_image" \
   "$nac_image/data" "$nac_lima/$nac_new_hash/data" "$nac_lima/foreign/data" "$nac_old_image" "$nac_colima/default/diffdisk" \
-  "$nac_modules/SDK/old.pcm" "$nac_clang/SDK/recently-read.pcm" "$nac_xcode/Project-a/ModuleCache.noindex/SDK/new.pcm"; do
+  "$nac_modules/SDK/old.pcm" "$nac_clang/SDK/recently-read.pcm" "$nac_project_modules/SDK/new.pcm"; do
   printf 'fixture\n' >"$p"
 done
 ln -s "$nac_google/Current" "$nac_crx/$nac_link_hash"
 ln -s "$nac_colima/default" "$nac_image/bad-link"
 ln -s "$nac_colima/default" "$nac_xcode/Project-b/ModuleCache.noindex"
 nn_old "$nac_root"
-touch -m "$nac_crx/$nac_new_hash" "$nac_lima/$nac_new_hash/data" "$nac_xcode/Project-a/ModuleCache.noindex/SDK/new.pcm"
+touch -m "$nac_crx/$nac_new_hash" "$nac_lima/$nac_new_hash/data" "$nac_project_modules/SDK/new.pcm"
 touch -a "$nac_clang/SDK/recently-read.pcm"
 
 # Give the fixture compiler a unique process name so other builds on the test host cannot hold the fixture.
@@ -75,7 +84,21 @@ check "noonoo: broader Codex and temp cleanup cannot pick up guarded installers"
 check "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads free|colima-image-downloads free|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
   "$(nac_item "$nac_old_image" "$nac_native_image" "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "$nac_colima/default/diffdisk")"
 check "noonoo: Clang keeps recently read or written modules and protects their broader Xcode row" "clang-module-cache free|clang-module-cache live|clang-module-cache live|xcode-derived-data kept|absent" \
-  "$(nac_item "$nac_modules" "$nac_clang" "$nac_xcode/Project-a/ModuleCache.noindex" "$nac_xcode/Project-a" "$nac_xcode/Project-b/ModuleCache.noindex")"
+  "$(nac_item "$nac_modules" "$nac_clang" "$nac_project_modules" "$nac_xcode/Project-a" "$nac_xcode/Project-b/ModuleCache.noindex")"
+if [ "$nac_fold" = yes ]; then
+  check "noonoo: lowercase modulecache.noindex belongs only to Clang on a case-insensitive volume" "clang-module-cache modulecache.noindex" \
+    "$(python3 -c 'import json, os, sys
+for i in json.load(open(sys.argv[1]))["items"]:
+    if i["path"].casefold() == sys.argv[2].casefold():
+        print(i["kindID"], os.path.basename(i["path"]))' "$nac/list.json" "$nac_modules")"
+  touch -m -t "$(date -v-30d '+%Y%m%d%H%M.%S')" "$nac_modules/SDK/old.pcm"
+  check "noonoo: the 31-day quiet period still keeps the lowercase cache after a fresh check" "1 yes yes" \
+    "$(nac_tool verb clean "$nac_modules" --dry-run >"$nac/case-age.txt" 2>&1; echo $?) $(grep -Fq 'it was used' "$nac/case-age.txt" && echo yes || echo no) $([ -f "$nac_modules/SDK/old.pcm" ] && echo yes || echo no)"
+  nn_old "$nac_modules"
+else
+  check "noonoo: on a case-sensitive volume the lowercase directory is a separate Xcode item" "xcode-derived-data" \
+    "$(nac_tool verb clutter check "$nac_lower_modules" --json 2>/dev/null | json 'j["kind"]')"
+fi
 
 # Build the fixture under its own name and hold the payload open without reading it.
 printf '#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n' |

@@ -216,20 +216,40 @@ static NSArray<NSString *> *Glob(NSString *pattern) {
 }
 
 static NSData *PassFSR(NSString *s, size_t *literal);
-static BOOL Match(NSString *pattern, NSString *path) {
+static BOOL MatchWithCase(NSString *pattern, NSString *path, BOOL foldCase) {
     // Within a scan or an inspect pass, each string's file system form is made once: every member of a family is
     // matched against every row's patterns, and the form costs more than fnmatch itself.
     size_t lit = 0;
     // The data, not its bytes, is held here, so a cache cleared by the second call frees neither.
     NSData *da = PassFSR(pattern, &lit), *db = da ? PassFSR(path, NULL) : nil;
     const char *a = da.bytes, *b = db.bytes;
+    int flags = FNM_PATHNAME | (foldCase ? FNM_CASEFOLD : 0);
     if (a && b) {
-        // fnmatch matches the pattern's literal start byte for byte, so a path that does not start with those bytes
-        // cannot match. Most rows' patterns fail there for a TMPDIR's names, before fnmatch's slow multibyte walk.
-        if (strncmp(a, b, lit) != 0) return NO;
-        return fnmatch(a, b, FNM_PATHNAME) == 0;
+        // Most patterns fail the literal prefix before fnmatch's multibyte walk.
+        if (!foldCase && strncmp(a, b, lit) != 0) return NO;
+        return fnmatch(a, b, flags) == 0;
     }
-    return fnmatch(pattern.fileSystemRepresentation, path.fileSystemRepresentation, FNM_PATHNAME) == 0;
+    return fnmatch(pattern.fileSystemRepresentation, path.fileSystemRepresentation, flags) == 0;
+}
+
+static BOOL Match(NSString *pattern, NSString *path) {
+    return MatchWithCase(pattern, path, NO);
+}
+
+/// A significant case difference is determined by the directory containing that component. Only query the
+/// volume for a component that needs folding. Unknown volumes may keep a path, but cannot authorize cleanup.
+static BOOL GuardedPathMatches(NSString *pattern, NSString *path, BOOL protect) {
+    if (Match(pattern, path)) return YES;
+    if (!MatchWithCase(pattern, path, YES)) return NO;
+    NSArray<NSString *> *parts = path.pathComponents, *patterns = pattern.pathComponents;
+    if (parts.count != patterns.count) return NO;
+    for (NSUInteger i = 1; i < parts.count; i++) {
+        if (Match(patterns[i], parts[i])) continue;
+        NSString *parent = [NSString pathWithComponents:[parts subarrayWithRange:NSMakeRange(0, i)]];
+        long sensitive = pathconf(parent.fileSystemRepresentation, _PC_CASE_SENSITIVE);
+        if (sensitive > 0 || (sensitive < 0 && !protect)) return NO;
+    }
+    return YES;
 }
 
 /// The guarded rows' globs walk one component at a time, so even a wildcard parent cannot lead through a link.
@@ -243,9 +263,11 @@ static NSArray<NSString *> *PhysicalMatches(NSString *root, NSArray<NSString *> 
         NSMutableArray<NSString *> *next = [NSMutableArray new];
         for (NSString *parent in parents) {
             NSArray *names = wildcard ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:parent error:nil] : @[part];
+            long sensitive = wildcard ? pathconf(parent.fileSystemRepresentation, _PC_CASE_SENSITIVE) : 1;
+            BOOL foldCase = sensitive == 0 || (sensitive < 0 && uncertain);
             if (!names && uncertain) *uncertain = YES;
             for (NSString *name in names) {
-                if (wildcard && (([name hasPrefix:@"."] && ![part hasPrefix:@"."]) || !Match(part, name))) continue;
+                if (wildcard && (([name hasPrefix:@"."] && ![part hasPrefix:@"."]) || !MatchWithCase(part, name, foldCase))) continue;
                 NSString *path = [parent stringByAppendingPathComponent:name];
                 struct stat st;
                 if (lstat(path.fileSystemRepresentation, &st) != 0) {
@@ -919,7 +941,7 @@ static BOOL CachePathMatches(MMClutterKind *kind, NSString *path, mode_t mode) {
     for (NSString *pattern in kind.guardedPatterns) {
         BOOL directory = kind.guardedPatterns[pattern].boolValue;
         if (mode && !(directory ? S_ISDIR(mode) : S_ISREG(mode))) continue;
-        if (Match(pattern, path)) return YES;
+        if (GuardedPathMatches(pattern, path, mode == 0)) return YES;
     }
     return NO;
 }
@@ -1371,7 +1393,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         if (!CachePathMatches(k, raw, st.st_mode)) return @"it is not the file or directory its cache row lists";
     }
     for (NSArray *pair in _agedCacheParents[@(p.pathComponents.count)]) {
-        if (!Match(pair[0], p) || !S_ISDIR(st.st_mode)) continue;
+        if (!S_ISDIR(st.st_mode) || !GuardedPathMatches(pair[0], p, YES)) continue;
         BOOL uncertain = NO;
         NSArray *entries = PhysicalMatches(p, pair[1], &uncertain);
         if (entries.count || uncertain) return @"it may contain guarded cache downloads or build caches";
@@ -1493,15 +1515,19 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                     [self wallFor:pat]) continue;
                 paths = PhysicalMatches(@"/", [parts subarrayWithRange:NSMakeRange(1, parts.count - 1)], NULL);
             } else paths = trash ? @[pat] : Glob(pat);
-            for (NSString *p in paths) @autoreleasepool {
+            for (NSString *path in paths) @autoreleasepool {
+                NSString *p = path;
                 struct stat st;
                 if (lstat(p.fileSystemRepresentation, &st) != 0) {
                     if (!trash || (errno != EPERM && errno != EACCES)) continue;
                 } else if (S_ISLNK(st.st_mode)) continue;
                 if (guarded) {
-                    if (!(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)) || [seen containsObject:p]) continue;
-                    // A literal parent can match with either spelling on a case-insensitive volume.
-                    if (![RealInPass(p) isEqualToString:Clean(p)]) continue;
+                    if (!(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) continue;
+                    // A literal component can find a differently cased entry. Keep its on-disk spelling once.
+                    char real[PATH_MAX];
+                    if (!realpath(path.fileSystemRepresentation, real)) continue;
+                    p = @(real);
+                    if ([p caseInsensitiveCompare:path] != NSOrderedSame || [seen containsObject:p]) continue;
                 }
                 if ([self kindFor:p projects:projects] != k) continue;
                 [seen addObject:p];
