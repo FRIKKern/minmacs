@@ -14,9 +14,11 @@
 /// The exact tier of the Sizer: the bytes deleting all roots together frees, with clone extents counted once.
 - (void)exactSize:(NSArray<NSString *> *)roots reply:(void (^)(uint64_t freed, NSError *error))reply;
 /// Repo and worktree discovery under roots, P25. Each entry holds path, repo, branch, locked, gitDir and common.
-/// Unreadable directories and gitdir backpointers are returned separately, path to POSIX error. Missing paths are omitted.
+/// Entries found through a backpointer also name the main checkout in discoveredBy. Both error maps hold path to POSIX error.
+/// Discovery errors come from the worktree catalog or its backpointers. Missing paths are omitted.
 - (void)findWorktrees:(NSArray<NSString *> *)roots skip:(NSArray<NSString *> *)names
-                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable, NSError *error))reply;
+                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable,
+                                NSDictionary<NSString *, NSNumber *> *discoveryErrors, NSError *error))reply;
 @end
 
 /// The one worker. It starts on first use and is restarted when it dies. A request in flight then fails with an error.

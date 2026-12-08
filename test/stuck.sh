@@ -176,6 +176,7 @@ path = pathlib.Path(sys.argv[1])
 inventory = json.loads(path.read_text())
 for checkout in inventory['trees'].values():
     checkout.pop('gitDir', None)
+    checkout.pop('discoveredBy', None)
 path.write_text(json.dumps(inventory))
 PY
 chmod 000 "$st_backpointer"
@@ -217,6 +218,76 @@ st_status contexts denied app
 check "roots: a successful cold scan leaves the app denial deduplicated" '0 1' "$? $(st_notices guarded contexts)"
 st_status contexts granted app && st_status contexts denied app
 check "roots: recovery in the app lets it report a subsequent denial" '0 2' "$? $(st_notices guarded contexts)"
+
+echo "-- a cache-only upgrade cannot identify the checkout behind a denied backpointer"
+st_stale="$st_roots/open/stale"
+mkdir -p "$st_roots/cache-only"
+st_seed_caches "$st_roots/cache-only" "$st_extra" "$st_stale"
+chmod 000 "$st_backpointer"
+st_status cache-only granted >"$st_roots/cache-only-denied.json"
+check "roots: a cache-only scan reports the denial with an unknown count" '1 None' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str((j['unreadableWorktreeRoots'] or [{}])[0].get('lastKnownCheckouts'))" <"$st_roots/cache-only-denied.json")"
+check "roots: the first partial scan keeps unresolved cache keys" '2 2' \
+  "$(st_cached "$st_roots/cache-only" "$st_extra" "$st_stale")"
+st_status cache-only granted >/dev/null
+chmod 644 "$st_backpointer"
+check "roots: another partial scan still keeps unresolved cache keys" '2 2' \
+  "$(st_cached "$st_roots/cache-only" "$st_extra" "$st_stale")"
+st_status cache-only granted >"$st_roots/cache-only-recovered.json"
+check "roots: a readable scan verifies the external checkout and prunes stale cache keys" '0 2 0 0' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str($st_wf['findings'])" <"$st_roots/cache-only-recovered.json") $(st_cached "$st_roots/cache-only" "$st_stale")"
+
+echo "-- two roots can reach the same denied backpointer"
+st_alias="$st_roots/alias-root"
+ln -s "$st_roots/guarded" "$st_alias"
+st_status alias granted json "$st_roots/guarded:$st_alias" >/dev/null
+st_seed_caches "$st_roots/alias" "$st_extra"
+chmod 000 "$st_backpointer"
+st_status alias granted json "$st_alias:$st_roots/guarded" >"$st_roots/alias-denied.json"
+st_status alias granted json "$st_roots/guarded" >/dev/null
+chmod 644 "$st_backpointer"
+check "roots: aliased backpointer denials produce one row with the checkout count" '1 1' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str((j['unreadableWorktreeRoots'] or [{}])[0].get('lastKnownCheckouts'))" <"$st_roots/alias-denied.json")"
+check "roots: an alias and its target log the same continuing denial once" 1 "$(st_notices '.git/worktrees/extra/gitdir' alias)"
+check "roots: a denied backpointer reached by aliases retains both cache keys" '1 1' \
+  "$(st_cached "$st_roots/alias" "$st_extra")"
+
+echo "-- a denial listing worktrees leaves the readable main checkout live"
+st_status catalog granted >/dev/null
+st_seed_caches "$st_roots/catalog" "$st_extra"
+chmod 000 "$st_git/worktrees"
+st_status catalog granted >"$st_roots/catalog-denied.json"
+chmod 755 "$st_git/worktrees"
+check "roots: a denied catalog reports only the missing linked checkout" '.git/worktrees 1 1' \
+  "$(json "' '.join([r['path'].split('/repo/')[-1], str(r['lastKnownCheckouts']), str($st_wf['findings'])]) if (r := (j['unreadableWorktreeRoots'] or [{}])[0]) else 'absent'" <"$st_roots/catalog-denied.json")"
+check "roots: a denied catalog keeps the linked checkout in both caches" '1 1' \
+  "$(st_cached "$st_roots/catalog" "$st_extra")"
+
+echo "-- a symlinked .git can name a Git directory outside the denied root"
+st_link_root="$st_roots/link-root"
+st_admin="$st_roots/git-admin"
+st_linked="$st_roots/open/linked-admin"
+mkdir -p "$st_link_root/repo"
+git -C "$st_link_root/repo" -c init.defaultBranch=main init -q
+git -C "$st_link_root/repo" -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false commit -q --allow-empty -m init
+mv "$st_link_root/repo/.git" "$st_admin"
+ln -s "$st_admin" "$st_link_root/repo/.git"
+git -C "$st_link_root/repo" worktree add -qb fixture "$st_linked"
+check "roots: the linked checkout refers to the physical Git directory" 1 "$(grep -Fc "$st_admin/worktrees/" "$st_linked/.git")"
+st_status symlink-git granted json "$st_link_root" >"$st_roots/symlink-git-read.json"
+check "roots: the readable main checkout leads to the external linked checkout" 2 "$(json "$st_wf['findings']" <"$st_roots/symlink-git-read.json")"
+st_seed_caches "$st_roots/symlink-git" "$st_linked"
+st_link_inventory="$st_roots/symlink-git/workforest/repo-scan.json"
+st_link_before=$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_link_inventory")
+chmod 000 "$st_link_root"
+st_status symlink-git granted json "$st_link_root" >"$st_roots/symlink-git-denied.json"
+chmod 755 "$st_link_root"
+check "roots: a denied main root retains the count across a symlinked .git" 'link-root 2 0' \
+  "$(json "' '.join([r['path'].split('/')[-1], str(r['lastKnownCheckouts']), str($st_wf['findings'])]) if (r := (j['unreadableWorktreeRoots'] or [{}])[0]) else 'absent'" <"$st_roots/symlink-git-denied.json")"
+check "roots: a denied main root keeps the linked checkout inventory across a symlinked .git" "$st_link_before" \
+  "$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_link_inventory")"
+check "roots: a denied main root keeps both linked checkout cache keys across a symlinked .git" '1 1' \
+  "$(st_cached "$st_roots/symlink-git" "$st_linked")"
 
 echo "-- the code holds it"
 check "stuck: accepts run on a queue of their own" 1 "$(grep -c 'MMQueue(@"core", @"socket.accept"' Sources/Core/Runtime/MMCoreSocket.m)"

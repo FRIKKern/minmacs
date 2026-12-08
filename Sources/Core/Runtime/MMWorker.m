@@ -180,10 +180,11 @@ static NSString *SelfPath(void) {
 }
 
 - (void)findWorktrees:(NSArray<NSString *> *)roots skip:(NSArray<NSString *> *)names
-                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable, NSError *error))reply {
+                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable,
+                                NSDictionary<NSString *, NSNumber *> *discoveryErrors, NSError *error))reply {
     [self call:@"findWorktrees" args:@{@"roots": roots ?: @[], @"skip": names ?: @[]} done:^(id r, NSError *e) {
-        if (![r isKindOfClass:NSDictionary.class]) { reply(nil, nil, e); return; }
-        reply(r[@"trees"], r[@"unreadable"], e);
+        if (![r isKindOfClass:NSDictionary.class]) { reply(nil, nil, nil, e); return; }
+        reply(r[@"trees"], r[@"unreadable"], r[@"discoveryErrors"], e);
     }];
 }
 
@@ -271,7 +272,7 @@ static NSString *BranchIn(NSString *gitDir) {
 }
 
 /// gitDir and common go back too, so the index needs no read of its own to map a change to the worktree, issue #54.
-static NSDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSString *common, BOOL locked) {
+static NSMutableDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSString *common, BOOL locked) {
     NSMutableDictionary *e = [@{@"path": path, @"repo": repo, @"locked": @(locked), @"gitDir": gitDir, @"common": common} mutableCopy];
     NSString *b = BranchIn(gitDir);
     if (b) e[@"branch"] = b;
@@ -286,7 +287,7 @@ static NSString *LinkedLine(NSString *path, NSString *scope, NSMutableDictionary
 }
 
 /// A linked worktree read from its .git file, with no git spawn: gitdir, then commondir.
-static NSDictionary *Linked(NSString *dir, NSMutableDictionary *unreadable) {
+static NSMutableDictionary *Linked(NSString *dir, NSMutableDictionary *unreadable) {
     NSString *line = LinkedLine([dir stringByAppendingPathComponent:@".git"], dir, unreadable);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
@@ -305,30 +306,37 @@ static NSDictionary *Linked(NSString *dir, NSMutableDictionary *unreadable) {
 static id FindWorktrees(NSDictionary *args, NSString **error) {
     NSSet *skip = [NSSet setWithArray:[args[@"skip"] isKindOfClass:NSArray.class] ? args[@"skip"] : @[]];
     NSMutableSet *mains = [NSMutableSet new], *linked = [NSMutableSet new];
-    NSMutableDictionary *unreadable = [NSMutableDictionary new];
+    NSMutableDictionary *unreadable = [NSMutableDictionary new], *discoveryErrors = [NSMutableDictionary new];
+    NSMutableDictionary<NSString *, NSString *> *discoveredBy = [NSMutableDictionary new];
     for (NSString *root in args[@"roots"])
         if ([root isKindOfClass:NSString.class]) Walk(root.stringByStandardizingPath, kWalkDepth, YES, skip, mains, linked, unreadable);
     // A main checkout names its linked worktrees in .git/worktrees/*/gitdir, also those outside the roots.
-    for (NSString *repo in mains) {
+    NSArray *mainPaths = [mains.allObjects sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *repo in mainPaths) {
         NSString *wts = [repo stringByAppendingPathComponent:@".git/worktrees"];
-        for (NSString *n in WalkNames(wts, repo, unreadable)) {
+        for (NSString *n in WalkNames(wts, wts, discoveryErrors)) {
             NSString *backpointer = [[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"];
-            NSString *gitFile = LinkedLine(backpointer, backpointer, unreadable);
+            NSString *gitFile = LinkedLine(backpointer, backpointer, discoveryErrors);
             NSString *dir = gitFile.stringByStandardizingPath.stringByDeletingLastPathComponent;
             struct stat st;
             if (!dir.length) continue;
-            if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) [linked addObject:dir];
-            else WalkFailure(unreadable, dir, errno);
+            if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) {
+                [linked addObject:dir];
+                if (!discoveredBy[dir]) discoveredBy[dir] = repo;
+            } else WalkFailure(unreadable, dir, errno);
         }
     }
     NSMutableArray *out = [NSMutableArray new];
-    for (NSString *repo in [mains.allObjects sortedArrayUsingSelector:@selector(compare:)])
+    for (NSString *repo in mainPaths)
         [out addObject:Entry(repo, repo, [repo stringByAppendingPathComponent:@".git"], [repo stringByAppendingPathComponent:@".git"], NO)];
     for (NSString *dir in [linked.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
-        NSDictionary *e = Linked(dir, unreadable);
-        if (e) [out addObject:e];
+        NSMutableDictionary *e = Linked(dir, unreadable);
+        if (e) {
+            e[@"discoveredBy"] = discoveredBy[dir];
+            [out addObject:e];
+        }
     }
-    return @{@"trees": out, @"unreadable": unreadable};
+    return @{@"trees": out, @"unreadable": unreadable, @"discoveryErrors": discoveryErrors};
 }
 
 #pragma mark - The child: the loop
