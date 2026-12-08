@@ -5,6 +5,7 @@
 #import "Core/Act/MMClutterAct.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMGit.h"
 #include <fts.h>
@@ -59,8 +60,8 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMClutterItem *now = [self.catalog inspect:self.item];
     if (!now) return @"it is gone";
     if (now.state != MMClutterFree) return now.why ?: @"it is in use";
-    // A family acts on its leftovers only, each judged again just now, the walls first, by inspect:. The rest stay
-    // and are not asked. trashFamily: puts each through the walls once more right before it goes.
+    // A family acts on its leftovers only, each judged again just now, the walls first, by inspect:. The rest stay.
+    // Checked empty folders carry that approval through to the final identity and live-use check at the rename.
     if (self.isFamily && !now.actOn.count) return now.why ?: @"nothing of it may go now";
     if (!self.isFamily && !MMClutterElevatedTemp(k.kindID)) {
         for (NSString *m in now.members) {
@@ -153,10 +154,15 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
 }
 
 /// A temp-folder family: its leftovers, read a moment ago, go to the Trash as one folder through MMRemovalApplyHeld,
-/// one record for the whole family. Each passes the walls once more right before it goes. Its other members stay.
+/// one record for the whole family. Its other members stay.
 /// The record holds the family's path and counts, not a list of every member's size: the folder's own entry in "held"
 /// names each member, and that is what Undo reads.
 - (BOOL)trashFamily:(MMClutterItem *)i record:(MMUndoRecord *)record error:(NSString **)error {
+    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
+    if (scoped && !MMElevatedEnabled(MMElevatedTempCleanup)) {
+        if (error) *error = @"Temp cleanup is off in Elevated Settings";
+        return NO;
+    }
     NSArray<NSString *> *left = i.actOn;
     NSUInteger stays = i.members.count - MIN(left.count, i.members.count);
     NSDictionary *before = @{@"members": @(i.members.count), @"leftovers": @(left.count), @"stay": @(stays),
@@ -165,8 +171,7 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
     MMRemovalDecision *d = MMRemovalDecide(MMRemovalClutter, [MMRemovalFacts clutter:i], record.by);
     MMRemovalNote(record, d, nil);
     NSMutableArray<NSString *> *refused = [NSMutableArray new], *go = [NSMutableArray arrayWithCapacity:left.count];
-    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
-    NSDictionary *walls = [self.catalog whyNotEach:left kind:i.kind];
+    NSDictionary *walls = scoped ? nil : [self.catalog whyNotEach:left kind:i.kind];
     for (NSString *m in left) {
         if (walls[m]) [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, walls[m]]];
         else if (!scoped || i.trashChecks[m]) [go addObject:m];

@@ -81,3 +81,5 @@ check "noonoo: a read-only scratch file opened after manifest matching keeps the
   "$(printf '%s\n' "$nn_race" | json 'j["scratchReadAfterMatchKept"]')"
 check "noonoo: a temp family member opened after the first move stays in place" True \
   "$(printf '%s\n' "$nn_race" | json 'j["familyReadAfterFirstMoveKept"]')"
+check "noonoo: a temp family member entered after the first move stays in place" True \
+  "$(printf '%s\n' "$nn_race" | json 'j["familyCwdAfterFirstMoveKept"]')"

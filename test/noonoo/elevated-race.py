@@ -80,31 +80,34 @@ results = {
     "familyRecordMatches": members == {p.name for p in family[2:]} == {p.name for p in holder.iterdir()},
 }
 
-home, root, env = fixture("family-read-after-first-move")
-family = make_family(root)
-env["MINMACS_TEST_HOLD_TRASH"] = "after-member-move"
-opened = []
+for name in ("familyReadAfterFirstMoveKept", "familyCwdAfterFirstMoveKept"):
+    home, root, env = fixture(name)
+    family = make_family(root)
+    env["MINMACS_TEST_HOLD_TRASH"] = "after-member-move"
+    opened = []
 
+    def open_family_member():
+        remaining = [path for path in family if path.is_dir()]
+        if len(remaining) != 4:
+            raise RuntimeError(f"expected one member already moved, found {len(remaining)} remaining")
+        target = remaining[0]
+        if name == "familyCwdAfterFirstMoveKept":
+            readers.callback(os.chdir, Path.cwd())
+            os.chdir(target)
+        else:
+            readers.callback(os.close, os.open(target, os.O_RDONLY | os.O_DIRECTORY))
+        opened.append(target)
 
-def open_family_member():
-    remaining = [path for path in family if path.is_dir()]
-    if len(remaining) != 4:
-        raise RuntimeError(f"expected one member already moved, found {len(remaining)} remaining")
-    target = remaining[0]
-    readers.callback(os.close, os.open(target, os.O_RDONLY | os.O_DIRECTORY))
-    opened.append(target)
-
-
-with ExitStack() as readers:
-    record = clean_during_change(env, family[0], open_family_member, 0)
-target = opened[0]
-held = record["payload"]["held"]
-results["familyReadAfterFirstMoveKept"] = (
-    target.is_dir()
-    and record["payload"]["refused"] == [f"{target.name}: a running process has a file open in it"]
-    and {m["name"] for m in held["members"]} == {p.name for p in family if p != target}
-    == {p.name for p in Path(held["to"]).iterdir()}
-)
+    with ExitStack() as readers:
+        record = clean_during_change(env, family[0], open_family_member, 0)
+    target = opened[0]
+    held = record["payload"]["held"]
+    results[name] = (
+        target.is_dir()
+        and record["payload"]["refused"] == [f"{target.name}: a running process has a file open in it"]
+        and {m["name"] for m in held["members"]} == {p.name for p in family if p != target}
+        == {p.name for p in Path(held["to"]).iterdir()}
+    )
 
 for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept",
              "scratchReadAfterRecheckKept", "scratchReadAfterMatchKept"):

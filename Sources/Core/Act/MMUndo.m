@@ -407,10 +407,19 @@ static NSError *TrashItemInUse(void) {
     return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: @"a running process has a file open in it"}];
 }
 
-static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path) {
+static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, BOOL emptyDirectory) {
     if (!check) return nil;
-    if (![check matchesPath:path]) return TrashItemChanged();
+    if (!emptyDirectory && ![check matchesPath:path]) return TrashItemChanged();
     MM_TEST_STOP_TRASH("after-match");
+    if (emptyDirectory) {
+        // The family was checked in one census during inspection. Check this empty directory's vnode just before its move.
+        int useError = [check emptyDirectoryUseErrorAtPath:path];
+        if (useError == EBUSY) return TrashItemInUse();
+        if (useError == ESTALE || useError == ENOENT) return TrashItemChanged();
+        if (useError) return [NSError errorWithDomain:@"MMUndo" code:useError
+                                           userInfo:@{NSLocalizedDescriptionKey: @"could not verify that no process has it open"}];
+        return nil;
+    }
     if (MMOpenUnder(@[path]).count) return TrashItemInUse();
     return [check matchesIdentityAtPath:path] ? nil : TrashItemChanged();
 }
@@ -427,7 +436,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     }
     if (!check) return [fm moveItemAtPath:item.path toPath:to error:error] ? [NSURL fileURLWithPath:to] : nil;
     NSString *from = item.path;
-    NSError *problem = CheckedTrashProblem(check, from);
+    NSError *problem = CheckedTrashProblem(check, from, NO);
     if (problem) { if (error) *error = problem; return nil; }
     // A checked directory moves in one same-volume rename, without a copy or a fallback lookup.
     if (renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) != 0) {
@@ -482,7 +491,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     NSString *folder = MMTrashFolder();
     if (folder) to = MoveInto(folder, item, check, error);
     else {
-        NSError *problem = CheckedTrashProblem(check, item.path);
+        NSError *problem = CheckedTrashProblem(check, item.path, NO);
         if (problem) { if (error) *error = problem; }
         else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     }
@@ -571,7 +580,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
         NSString *p = names[i], *n = planned[i][@"name"];
         NSString *dst = [to.path stringByAppendingPathComponent:n];
-        NSError *failure = CheckedTrashProblem(checks[p], p);
+        NSError *failure = CheckedTrashProblem(checks[p], p, YES);
         if (failure) {
             [refused addObject:[NSString stringWithFormat:@"%@: %@", n, failure.localizedDescription]]; continue;
         }
@@ -580,7 +589,8 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
             [refused addObject:[n stringByAppendingString:@": it changed since MinMacs looked"]]; continue;
         }
         // A member on another volume than the Trash fails here with EXDEV and stays where it is: never a copy.
-        if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, RENAME_EXCL) != 0) {
+        unsigned int flags = checks ? RENAME_EXCL | RENAME_NOFOLLOW_ANY : RENAME_EXCL;
+        if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, flags) != 0) {
             [refused addObject:[NSString stringWithFormat:@"%@: %s", n, strerror(errno)]]; continue;
         }
         [moved addObject:planned[i]];

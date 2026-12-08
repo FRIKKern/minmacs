@@ -23,6 +23,7 @@
 #include <glob.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <sys/ioccom.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -218,18 +219,25 @@ static BOOL SameTrashStat(const struct stat *a, const struct stat *b) {
            SameTime(a->st_mtimespec, b->st_mtimespec);
 }
 
-static BOOL EmptyScopedDirectory(NSString *path, const struct stat *expected) {
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return NO;
+static DIR *OpenEmptyScopedDirectory(const char *path, const struct stat *expected) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return NULL;
     DIR *dir = fdopendir(fd);
-    if (!dir) { close(fd); return NO; }
+    if (!dir) { close(fd); return NULL; }
     struct dirent *entry;
     errno = 0;
     while ((entry = readdir(dir)) && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))) {}
     struct stat st;
-    BOOL empty = !entry && errno == 0 && fstat(fd, &st) == 0 && SameTrashStat(&st, expected);
+    if (!entry && errno == 0 && fstat(fd, &st) == 0 && SameTrashStat(&st, expected)) return dir;
     closedir(dir);
-    return empty;
+    return NULL;
+}
+
+static BOOL EmptyScopedDirectory(NSString *path, const struct stat *expected) {
+    DIR *dir = OpenEmptyScopedDirectory(path.fileSystemRepresentation, expected);
+    if (!dir) return NO;
+    closedir(dir);
+    return YES;
 }
 
 /// An env var's folder. In a test only when it points inside MINMACS_HOME, so the person's own caches never count.
@@ -746,6 +754,24 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     if (![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return NO;
     if (_manifest ? !ScopedScratchTree(path, &_root, nil, _manifest, NULL) : !EmptyScopedDirectory(path, &_root)) return NO;
     return [self matchesIdentityAtPath:path];
+}
+
+- (int)emptyDirectoryUseErrorAtPath:(NSString *)path {
+    if (_manifest || ![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return ESTALE;
+    const char *name = path.fileSystemRepresentation;
+    DIR *dir = OpenEmptyScopedDirectory(name, &_root);
+    if (!dir) return ESTALE;
+    // Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
+    // The kernel accounts for this descriptor and returns EBUSY for another vnode reference, including a cwd.
+    static const unsigned long onlyOpenOnce = _IOWR('A', 21, uint32_t);
+    uint32_t unused = 0;
+    int error = ffsctl(dirfd(dir), onlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    closedir(dir);
+    if (error) return error;
+    struct stat st;
+    if (!MMElevatedEnabled(MMElevatedTempCleanup) ||
+        fstatat(AT_FDCWD, name, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) != 0 || !SameTrashStat(&st, &_root)) return ESTALE;
+    return 0;
 }
 
 - (BOOL)matchesIdentityAtPath:(NSString *)path {
@@ -1890,15 +1916,16 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     MMClutterKind *k = i.kind;
     NSInteger minMembers = MAX(2, (NSInteger)Num(k.family[@"minMembers"], 0) ?: 5);
     NSTimeInterval emptyQuiet = EmptyQuiet(k);
-    NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = capture ? [NSMutableDictionary new] : nil;
-    NSDictionary *walls = capture ? [self whyNotEach:i.members kind:k trashChecks:checks] : nil;
+    BOOL scoped = MMClutterElevatedTemp(k.kindID);
+    NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = scoped ? [NSMutableDictionary new] : nil;
+    NSDictionary *walls = scoped ? [self whyNotEach:i.members kind:k trashChecks:checks] : nil;
     NSSet *held = open ?: MMOpenUnder(i.members);
     NSMutableArray<NSString *> *left = [NSMutableArray new];
     NSInteger empty = 0, old = 0, recentEmpty = 0, recentFull = 0, inUse = 0, walled = 0, unread = 0, special = 0;
     NSString *firstWall = nil;
     double newest = 0, youngest = 0;
     for (NSString *m in i.members) @autoreleasepool {
-        NSString *w = capture ? walls[m] : [self whyNot:m kind:k];
+        NSString *w = scoped ? walls[m] : [self whyNot:m kind:k];
         if (w) { walled++; firstWall = firstWall ?: w; continue; }
         MMClutterTrashCheck *check = checks[m];
         MMTreeFacts t = check ? (MMTreeFacts){.newest = check.newest, .entries = 1} : TreeFacts(m);
@@ -1922,7 +1949,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
                               @[@(recentFull), [NSString stringWithFormat:@"written in the last %@", Span(k.minAge)]], @[@(inUse), @"in use"], @[@(walled), @"MinMacs never touches"],
                               @[@(unread), @"that cannot be read"], @[@(special), @"holding a socket or a pipe"]]);
     if (left.count) {
-        if (checks) {
+        if (capture) {
             NSMutableDictionary *approved = [NSMutableDictionary new];
             for (NSString *m in left) if (checks[m]) approved[m] = checks[m];
             i.trashChecks = approved;
@@ -1942,7 +1969,8 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     NSMutableArray *roots = [NSMutableArray new];
     // A family counts what goes: its leftovers. Its other members stay, so deleting frees nothing of theirs.
     for (MMClutterItem *i in items)
-        if (i.kind.walk && !i.size.permissionDenied && (!MMClutterElevatedTemp(i.kind.kindID) || i.state == MMClutterFree))
+        if (i.kind.walk && !i.size.permissionDenied &&
+            (!MMClutterElevatedTemp(i.kind.kindID) || (i.state == MMClutterFree && !i.kind.isFamily)))
             [roots addObjectsFromArray:i.actOn];
     NSMutableDictionary<NSString *, NSDictionary *> *sizes = [NSMutableDictionary new];
     if (self.sizeWithWorker && roots.count) {
@@ -1961,7 +1989,9 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         // A failed discovery stat gave no identity to walk, but its denial is already known.
         MMSize total = i.size.permissionDenied ? i.size : (MMSize){0};
         BOOL trash = [i.kind.kindID isEqualToString:@"trash"];
-        if (i.kind.walk && !total.permissionDenied) for (NSString *m in i.actOn) {
+        // An elevated family's eligible directories were already read and proved empty. The Sizer counts regular files.
+        BOOL emptyFamily = i.kind.isFamily && MMClutterElevatedTemp(i.kind.kindID);
+        if (i.kind.walk && !emptyFamily && !total.permissionDenied) for (NSString *m in i.actOn) {
             NSDictionary *s = sizes[m];
             total.allocated += [s[@"allocated"] unsignedLongLongValue];
             total.freedIfDeleted += [s[@"freedIfDeleted"] unsignedLongLongValue];
