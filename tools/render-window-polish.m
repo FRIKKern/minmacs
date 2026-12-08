@@ -15,7 +15,7 @@ static NSArray<NSArray *> *WindowPolishShots(void) {
              @[@"extreme-running", @"main", @""], @[@"extreme-done", @"main", @""],
              // One worktree measured and the others not yet: the list, a row not measured, the measured one, and Fix Everything.
              @[@"measuring", @"main", @""], @[@"measuring", @"worktree", @"worktree:fix-auth-redirect"], @[@"measuring", @"measured", @"worktree:dogfood"],
-             @[@"measuring", @"fix", @""]];
+             @[@"measuring", @"fix", @""], @[@"trash-denied", @"trash", @"cache:trash"]];
 }
 
 @interface PolishHost : NSObject <MMWindowHost>
@@ -38,9 +38,22 @@ static MMWindowDockView *PolishDock(MMWindowView *v) {
     return nil;
 }
 
+static MMWindowModel *PolishFixture(NSString *name) {
+    if (![name isEqualToString:@"trash-denied"]) return MMWindowFixture(name);
+    MMWindowModel *m = MMWindowFixture(@"calm");
+    MMWindowRow *trash = [MMWindowRow new];
+    trash.key = @"cache:trash"; trash.name = @"Trash"; trash.kind = MMWindowCache;
+    trash.state = @"permission denied"; trash.quiet = YES;
+    trash.unmeasured = YES; trash.sizePermissionDenied = YES;
+    trash.facts = @[MMWindowFactStays(@"Full Disk Access is needed to measure the Trash.")];
+    MMWindowGroup *caches = m.diskGroups.lastObject;
+    caches.rows = [caches.rows arrayByAddingObject:trash];
+    return m;
+}
+
 static MMWindowView *PolishView(NSString *fixture) {
     MMWindowView *v = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
-    v.model = MMWindowFixture(fixture);
+    v.model = PolishFixture(fixture);
     return v;
 }
 

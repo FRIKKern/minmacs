@@ -26,7 +26,7 @@
         say(MMMiddleRingWords(self.model, row), MMMiddleRingRect(x, w));
         BOOL disk = row.kind == MMWindowWorktree || row.kind == MMWindowCache;
         NSMutableArray<NSString *> *numbers = [NSMutableArray new];
-        if (row.sizeWord) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowNotMeasured]];
+        if (row.sizeDetail) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", row.sizeDetail.lowercaseString]];
         else if (row.showsSize) [numbers addObject:[NSString stringWithFormat:@"%@ %@", disk ? @"Disk" : @"Memory", MMWindowBytes(row.bytes, disk)]];
         else [numbers addObject:MMWindowCount(row.tabs, @"tab", @"tabs")];
         if (row.cpuPercent >= 0) [numbers addObject:[NSString stringWithFormat:@"CPU %@%%", MMWindowCPU(row.cpuPercent) ?: @"0"]];

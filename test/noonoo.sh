@@ -1,5 +1,5 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
-# Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions CLI under -DMM_TESTS.
+# Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions and window CLI under -DMM_TESTS.
 # Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
 # a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
@@ -15,7 +15,9 @@ nn_tab=$(printf '\t')
 nn_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2046
 $nn_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/NooNoo -name '*.m' | LC_ALL=C sort) \
-  Sources/Shell/MMPermsCLI.m Sources/Shell/MMPermsController.m test/noonoo/tool.m \
+  Sources/Shell/MMPermsCLI.m Sources/Shell/MMPermsController.m Sources/Shell/MMWindowCLI.m \
+  Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowRules.m \
+  Sources/Shell/MMWindowJSON.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowMenu.m test/noonoo/tool.m \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   -o "$nn/tool" >"$nn/build.log" 2>&1
 nn_r=$?
@@ -677,6 +679,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
     "$(MINMACS_HOME="$nnc" MINMACS_COLD=1 MINMACS_ROOTS="$nnc/code" MINMACS_CLUTTER_ROOT="$nnc/root" MINMACS_CLUTTER_ROWS="$nnc/badrows" \
        MINMACS_TOOLS="$nn/tools" CLAUDE_CONFIG_DIR="$nnc/claude" CODEX_HOME="$nnc/codex" GIT_CONFIG_NOSYSTEM=1 \
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
+
+  . ./test/noonoo/trash.sh
 
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh

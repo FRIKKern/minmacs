@@ -2,8 +2,9 @@
 // It runs as the app does for a handed-over verb: MMArgs says inApp, so a verb that changes things runs here.
 // Every path it reads or acts on sits under $MINMACS_CLUTTER_ROOT or $MINMACS_HOME, which the test made:
 // MMClutterRoot refuses a root outside MINMACS_HOME, and MMClutterToolPath runs only the fakes in $MINMACS_TOOLS.
-//   tool verb <clutter|clean> [words...]          one verb, as `minmacs <verb>` runs it
+//   tool verb <clutter|clean|status|window|performance> [words...]   one verb as the app runs it
 //   tool scan                                     every row now, then the item count
+//   tool scan-due                                 only due rows, then 1 if the catalog changed or 0 if it did not
 //   tool walls <dir>                              every path under dir that the walls let through, one per line
 //   tool record <kind> <days> <from> <to>         a recorded trend: one point a day for days back, today left out
 //   tool points <kind>                            how many points the log holds for the row
@@ -26,6 +27,9 @@
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
 #import "Shell/MMPermsController.h"
+#import "Shell/MMWindowCLI.h"
+#include <errno.h>
+#include <fcntl.h>
 
 // MMClutterItem reads an item back from JSON in its own file; the dryrun command builds one with several members.
 @interface MMClutterItem (NNTest)
@@ -47,6 +51,12 @@ static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment
 - (NSArray<MMAutoTarget *> *)automation { return @[]; }
 - (BOOL)settingsWindow:(CGRect *)frame { return NO; }
 @end
+
+static char gDeniedTrash[PATH_MAX];
+static int OpenWithTrashDenied(const char *path, int flags) {
+    if (strcmp(path, gDeniedTrash) == 0) { errno = EPERM; return -1; }
+    return open(path, flags);
+}
 
 static NSArray<NSString *> *Projects(void) {
     NSMutableArray *out = [NSMutableArray new];
@@ -205,6 +215,15 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
         if (!Env(@"MINMACS_HOME").length || !MMClutterRoot().length) { fprintf(stderr, "tool: MINMACS_HOME and MINMACS_CLUTTER_ROOT inside it must be set\n"); return 9; }
+        BOOL trashWorker = [Env(@"NN_TRASH_WORKER_EPERM") boolValue];
+        if ([cmd isEqualToString:@"_walk"]) {
+            if (trashWorker) {
+                NSString *trash = [MMClutterHome() stringByAppendingPathComponent:@".Trash"].stringByStandardizingPath;
+                strlcpy(gDeniedTrash, trash.fileSystemRepresentation, sizeof gDeniedTrash);
+                MMUseSizerOpen(OpenWithTrashDenied);
+            }
+            return MMWorkerChildMain();
+        }
         NNPermProbe *probe = [NNPermProbe new];
         probe.disk = Env(@"NN_FULL_DISK").integerValue;
         MMUsePermProbe(probe);
@@ -215,6 +234,7 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         MMClutterCatalog *c = MMClutterCatalog.shared;
+        c.sizeWithWorker = trashWorker;
         c.projects = Projects();
         MMNooNooExpert *e = MMNooNooExpert.shared;
         MMGraph.shared.source = [TSource new];
@@ -234,8 +254,13 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"render"] || [cmd isEqualToString:@"verb"]) [c verifyTrashMeasurement];
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"verb"] && args.count > 1) {
-            NSArray *verbs = [args[1] isEqualToString:@"status"] ? MMCoreVerbs() : e.verbs;
-            for (MMVerbSpec *v in verbs) if ([v.verb isEqualToString:args[1]]) {
+            NSString *name = args[1];
+            BOOL window = [name isEqualToString:@"window"], performance = [name isEqualToString:@"performance"];
+            if (window || performance) MMRegisterExpert(e);
+            NSArray *verbs = e.verbs;
+            if (window) verbs = @[MMWindowVerbSpec()];
+            else if (performance || [name isEqualToString:@"status"]) verbs = MMCoreVerbs();
+            for (MMVerbSpec *v in verbs) if ([v.verb isEqualToString:name]) {
                 MMArgs *a = [MMArgs verb:v.verb words:[args subarrayWithRange:NSMakeRange(2, args.count - 2)] usage:v.usage];
                 a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
                 return v.run(a);
@@ -246,6 +271,10 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"scan"]) {
             [c forgetScanTimes];
             printf("%lu\n", (unsigned long)[c scan].count);
+            return 0;
+        }
+        if ([cmd isEqualToString:@"scan-due"]) {
+            printf("%d\n", [c scanDue]);
             return 0;
         }
         if ([cmd isEqualToString:@"recheck-with-scope-off"] && args.count == 2) {
