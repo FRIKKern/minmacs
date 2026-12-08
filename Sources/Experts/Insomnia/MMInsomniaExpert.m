@@ -281,7 +281,7 @@ static MMPower *PowerFor(MMSnapshot *s) {
         else have = _written.boolValue;
     }
     BOOL wantLid = st.lidWanted;
-    if (confirmed && readback == wantLid) { _failed = nil; _failure = nil; }
+    if (confirmed && _failed && readback == _failed.boolValue) { _failed = nil; _failure = nil; }
     // Clear only an override this expert set or one its lid mode owns, never one another tool set.
     BOOL mayWrite = !input.otherApp && (wantLid || _ours || prefs.lid);
     BOOL retry = !_failed || _failed.boolValue != wantLid || [now timeIntervalSinceDate:_failedAt] >= kRetryAfter;

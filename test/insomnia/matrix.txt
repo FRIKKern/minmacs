@@ -292,6 +292,16 @@ fake fail on
 set manual off
 step
 expect problem yes the failed clear is reported
+
+mark
+set manual on
+step
+set manual off
+clock +4
+step
+expect lid live the override stays on through both toggles
+expect writes-new 0 toggling Keep Mac Awake leaves the failed clear in backoff
+
 mark
 fake lid-read-missing on
 step
