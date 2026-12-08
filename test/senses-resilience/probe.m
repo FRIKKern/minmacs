@@ -84,6 +84,47 @@ static int Mounts(struct statfs **out, int flags) {
     return n + 1;
 }
 
+static void HomeGuards(NSString *root) {
+    NSString *home = [root stringByAppendingPathComponent:@"home"];
+    NSString *dataHome = [@"/System/Volumes/Data" stringByAppendingString:home];
+    NSString *documents = [home stringByAppendingPathComponent:@"Documents/child"];
+    NSString *lowercase = [home stringByAppendingPathComponent:@"documents/child"];
+    NSString *dataDocuments = [dataHome stringByAppendingPathComponent:@"Documents/child"];
+    NSString *dataLowercase = [dataHome stringByAppendingPathComponent:@"documents/child"];
+    BOOL made = [NSFileManager.defaultManager createDirectoryAtPath:lowercase
+                                     withIntermediateDirectories:YES attributes:nil error:nil];
+    __block long caseSensitive = 1;
+    __block BOOL sawHome = NO, sawDataHome = NO, sawOtherPath = NO, reachedChild = NO;
+    MMVolumesUseCaseSensitivityReader(^long(const char *parent) {
+        if (strcmp(parent, home.fileSystemRepresentation) == 0) sawHome = YES;
+        else if (strcmp(parent, dataHome.fileSystemRepresentation) == 0) sawDataHome = YES;
+        else sawOtherPath = YES;
+        return caseSensitive;
+    });
+    MMVolumesUseClassifier(^NSString *(NSString *prefix) {
+        if ([prefix isEqualToString:lowercase]) reachedChild = YES;
+        return nil;
+    });
+    Check("volumes: a case-sensitive home lets lowercase documents be walked",
+          made && MMPathGuardedWhy(lowercase) == nil && reachedChild);
+    Check("volumes: a case-sensitive home still guards exact-case Documents",
+          [MMPathGuardedWhy(documents) isEqualToString:@"in Documents"]);
+    Check("volumes: the Data alias follows case-sensitive home guards",
+          MMPathGuardedWhy(dataLowercase) == nil && [MMPathGuardedWhy(dataDocuments) isEqualToString:@"in Documents"]);
+    caseSensitive = 0;
+    reachedChild = NO;
+    Check("volumes: a case-insensitive home guards lowercase documents before descending",
+          [MMPathGuardedWhy(lowercase) isEqualToString:@"in Documents"] && !reachedChild);
+    Check("volumes: the case-insensitive Data alias guards lowercase documents",
+          [MMPathGuardedWhy(dataLowercase) isEqualToString:@"in Documents"]);
+    caseSensitive = -1;
+    Check("volumes: unknown home case sensitivity keeps lowercase documents guarded",
+          [MMPathGuardedWhy(lowercase) isEqualToString:@"in Documents"]);
+    Check("volumes: Documents spelling checks query only the enclosing home", sawHome && sawDataHome && !sawOtherPath);
+    MMVolumesUseClassifier(nil);
+    MMVolumesUseCaseSensitivityReader(nil);
+}
+
 static void Volumes(NSString *root) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *path = [root stringByAppendingPathComponent:@"path"];
@@ -172,10 +213,7 @@ static void Volumes(NSString *root) {
     int restored = chmod(locked.fileSystemRepresentation, 0700);
     Check("volumes: a permission denial skips without asking for Full Disk Access",
           made && blocked == 0 && restored == 0 && (getuid() == 0 || refused));
-    NSString *documents = [NSHomeDirectory() stringByAppendingPathComponent:@"documents/child"];
-    Check("volumes: home folder guards match alternate casing", [MMPathGuardedWhy(documents) isEqualToString:@"in Documents"]);
-    NSString *dataAlias = [@"/System/Volumes/Data" stringByAppendingString:documents];
-    Check("volumes: the startup Data alias keeps Documents guarded", [MMPathGuardedWhy(dataAlias) isEqualToString:@"in Documents"]);
+    HomeGuards(root);
     mountUnavailable = YES;
     why = MMBackgroundReadWhyNotWithHint(root, &needsAccess);
     Check("volumes: an unavailable mount table skips without asking for Full Disk Access", why.length && !needsAccess);

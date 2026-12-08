@@ -21,22 +21,6 @@ static MMMountTableReader gMountReader;
 static long (^gReadCaseSensitivity)(const char *);
 #endif
 
-/// The folders macOS asks about inside the home folder, including when reached through the startup Data volume.
-static NSString *HomeGuardWhy(NSString *p) {
-    static NSDictionary<NSString *, NSString *> *guarded; static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *h = NSHomeDirectory().stringByStandardizingPath.lowercaseString;
-        guarded = @{[h stringByAppendingPathComponent:@"desktop"]: @"in Desktop",
-                    [h stringByAppendingPathComponent:@"documents"]: @"in Documents",
-                    [h stringByAppendingPathComponent:@"downloads"]: @"in Downloads",
-                    [h stringByAppendingPathComponent:@"library/mobile documents"]: @"in iCloud Drive",
-                    [h stringByAppendingPathComponent:@"library/cloudstorage"]: @"in a cloud drive's folder"};
-    });
-    p = p.lowercaseString;
-    if ([p hasPrefix:@"/system/volumes/data/"]) p = [p substringFromIndex:sizeof kDataPrefix - 1];
-    return guarded[p];
-}
-
 static const char *DataRelative(const char *path) {
     size_t length = sizeof kDataPrefix - 1;
     return strncasecmp(path, kDataPrefix, length) == 0 && path[length] == '/' ? path + length : path;
@@ -51,6 +35,42 @@ static BOOL ParentIsCaseSensitive(const char *parent) {
 #endif
     // If the filesystem cannot answer, keep guarding alternate spellings.
     return pathconf(parent, _PC_CASE_SENSITIVE) > 0;
+}
+
+/// The folders macOS asks about inside the home folder, including when reached through the startup Data volume.
+static NSString *HomeGuardWhy(NSString *path) {
+    static NSDictionary<NSString *, NSString *> *guarded;
+    static NSDictionary<NSString *, NSString *> *spellings;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *home = NSHomeDirectory().stringByStandardizingPath;
+        const char *homePath = home.fileSystemRepresentation;
+        if (DataRelative(homePath) != homePath) home = [home substringFromIndex:sizeof kDataPrefix - 1];
+        guarded = @{[home stringByAppendingPathComponent:@"Desktop"]: @"in Desktop",
+                    [home stringByAppendingPathComponent:@"Documents"]: @"in Documents",
+                    [home stringByAppendingPathComponent:@"Downloads"]: @"in Downloads",
+                    [home stringByAppendingPathComponent:@"Library/Mobile Documents"]: @"in iCloud Drive",
+                    [home stringByAppendingPathComponent:@"Library/CloudStorage"]: @"in a cloud drive's folder"};
+        NSMutableDictionary *paths = [NSMutableDictionary dictionaryWithCapacity:guarded.count];
+        for (NSString *folder in guarded) paths[folder.lowercaseString] = folder;
+        spellings = [paths copy];
+    });
+    NSString *folded = path.lowercaseString;
+    BOOL dataAlias = [folded hasPrefix:@"/system/volumes/data/"];
+    if (dataAlias) folded = [folded substringFromIndex:sizeof kDataPrefix - 1];
+    NSString *folder = spellings[folded];
+    if (!folder) return nil;
+    NSString *expected = dataAlias ? [@(kDataPrefix) stringByAppendingString:folder] : folder;
+    NSString *actual = path;
+    // Check only parents the walk already cleared, since a component can cross onto a different volume.
+    while (![actual isEqualToString:expected]) {
+        NSString *parent = actual.stringByDeletingLastPathComponent;
+        if (![actual.lastPathComponent isEqualToString:expected.lastPathComponent] &&
+            ParentIsCaseSensitive(parent.fileSystemRepresentation)) return nil;
+        actual = parent;
+        expected = expected.stringByDeletingLastPathComponent;
+    }
+    return guarded[folder];
 }
 
 static BOOL MountSpellingMatches(const char *mountName, const char *path, const char *suffix) {
