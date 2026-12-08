@@ -223,6 +223,10 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     Scan();
     MMWorktree *lost = TreeAt(lostPath), *replaced = TreeAt(replacedPath);
     if (!lost || !replaced || lost.isMain || replaced.isMain) return 2;
+    MMWorktree *lostAlias = TreeAt(lost.realPath), *replacedAlias = TreeAt(replaced.realPath);
+    if (!lostAlias || !replacedAlias || lostAlias == lost || replacedAlias == replaced ||
+        lostAlias.isMain || replacedAlias.isMain ||
+        ![ix factsFor:lostAlias wait:NO].head || ![ix factsFor:replacedAlias wait:NO].head) return 2;
     NSMutableArray *formerHeads = [NSMutableArray new];
     for (MMWorktree *w in @[lost, replaced]) {
         NSString *gitDir = MMGitDirsOf(w.path)[@"gitDir"];
@@ -230,7 +234,7 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
         [formerHeads addObject:[gitDir stringByAppendingPathComponent:@"HEAD"]];
     }
     NSFileManager *fm = NSFileManager.defaultManager;
-    __block BOOL evicted = NO;
+    __block NSArray *freshIndexed;
     __block NSString *freshHead;
     MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
         if (![step isEqualToString:@"walk"]) return;
@@ -241,21 +245,32 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
         }
         NSString *replacement = [replaced.path stringByAppendingPathComponent:@".git"];
         if (![fm copyItemAtPath:mainGitdir toPath:replacement error:nil]) return;
-        evicted = !ReadFacts(lost, YES) && !TreeAt(lostPath);
-        freshHead = ReadFacts(replaced, YES).head;
+        MMGitFacts *lostFresh = ReadFacts(lost, YES);
+        freshHead = ReadFacts(replacedAlias, YES).head;
+        freshIndexed = @[@(!lostFresh && !TreeAt(lost.path)), @(!TreeAt(lostAlias.path)),
+                         @(TreeAt(replaced.path).isMain), @(TreeAt(replacedAlias.path).isMain)];
     };
     Scan();    // the delayed reply publishes and its non-forced update pass runs
     MMRepoIndexTestStep = nil;
     [ix saveCaches];
     MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
-    MMWorktree *main = TreeAt(replacedPath);
+    NSMutableArray *lostIndexed = [NSMutableArray new], *mainIndexed = [NSMutableArray new];
+    NSMutableArray *updatedHeads = [NSMutableArray new], *lostSavedHeads = [NSMutableArray new], *mainSavedHeads = [NSMutableArray new];
+    for (MMWorktree *w in @[lost, lostAlias]) {
+        [lostIndexed addObject:@(TreeAt(w.path) != nil)];
+        [lostSavedHeads addObject:[saved peek:w.path][@"files"][@"head"] ?: NSNull.null];
+    }
+    for (MMWorktree *w in @[replaced, replacedAlias]) {
+        MMWorktree *main = TreeAt(w.path);
+        [mainIndexed addObject:@(main.isMain)];
+        [updatedHeads addObject:[ix factsFor:main wait:NO].head ?: NSNull.null];
+        [mainSavedHeads addObject:[saved peek:w.path][@"files"][@"head"] ?: NSNull.null];
+    }
     BOOL formerHeadsPresent = YES;
     for (NSString *head in formerHeads) if (![fm fileExistsAtPath:head]) formerHeadsPresent = NO;
-    Print(@{ @"evicted": @(evicted), @"freshHead": freshHead ?: NSNull.null, @"formerHeadsPresent": @(formerHeadsPresent),
-             @"lostIndexed": @((BOOL)(TreeAt(lostPath) != nil)), @"mainIndexed": @(main.isMain),
-             @"updatedHead": [ix factsFor:main wait:NO].head ?: NSNull.null,
-             @"lostSavedHead": [saved peek:lost.path][@"files"][@"head"] ?: NSNull.null,
-             @"mainSavedHead": [saved peek:replaced.path][@"files"][@"head"] ?: NSNull.null });
+    Print(@{ @"freshIndexed": freshIndexed ?: @[], @"freshHead": freshHead ?: NSNull.null,
+             @"formerHeadsPresent": @(formerHeadsPresent), @"lostIndexed": lostIndexed, @"mainIndexed": mainIndexed,
+             @"updatedHeads": updatedHeads, @"lostSavedHeads": lostSavedHeads, @"mainSavedHeads": mainSavedHeads });
     return 0;
 }
 

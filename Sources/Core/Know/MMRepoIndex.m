@@ -540,13 +540,20 @@ static NSArray<NSString *> *DefaultRoots(void) {
     BOOL again, changed;
     NSArray<NSArray *> *early;
     @synchronized (self) {
-        // The worker may have sampled these paths before a fresh read reconciled them. Keep the current tree
-        // and directory entry together, or leave both absent when the fresh read evicted the checkout.
+        // The worker may have sampled any name of a checkout before a fresh read reconciled it. Keep the current
+        // trees and their directory entries together, or leave them all absent if the fresh read evicted them.
         if (_walkReconciled.count) {
             NSMutableArray *merged = [NSMutableArray new];
-            for (MMWorktree *w in sorted) if (![_walkReconciled containsObject:w.path]) [merged addObject:w];
-            for (MMWorktree *w in _trees) if ([_walkReconciled containsObject:w.path]) [merged addObject:w];
-            for (NSString *p in _walkReconciled) dirs[p] = _dirs[p];
+            for (MMWorktree *w in sorted) {
+                if ([_walkReconciled containsObject:w.path] || [_walkReconciled containsObject:w.realPath])
+                    [dirs removeObjectForKey:w.path];
+                else [merged addObject:w];
+            }
+            for (MMWorktree *w in _trees) {
+                if (![_walkReconciled containsObject:w.path] && ![_walkReconciled containsObject:w.realPath]) continue;
+                [merged addObject:w];
+                dirs[w.path] = _dirs[w.path];
+            }
             sorted = [merged sortedArrayUsingComparator:order];
         }
         _walkReconciled = nil;
@@ -695,44 +702,64 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #pragma mark Git facts
 
 /// Reconcile the walked checkout with what updateOne read, under the status and index locks.
-- (BOOL)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs branch:(NSString *)branch
+- (BOOL)recheckTree:(NSString *)readPath real:(NSString *)realPath dirs:(NSDictionary *)dirs branch:(NSString *)branch
              isMain:(BOOL)isMain locked:(BOOL)locked fresh:(BOOL)fresh {
-    NSDictionary *indexedDirs = _dirs[path];
-    BOOL dirsChanged = indexedDirs != dirs && ![indexedDirs isEqual:dirs];
-    for (NSUInteger i = 0; i < _trees.count; i++) {
-        MMWorktree *x = _trees[i];
-        if (![x.path isEqualToString:path]) continue;
+    NSMutableArray *trees = nil;
+    NSMutableDictionary *realDirs = nil;
+    BOOL updateAliases = NO;
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    NSDictionary *resolved = fresh && dirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil;
+    for (NSUInteger i = _trees.count; i > 0; i--) {
+        MMWorktree *x = _trees[i - 1];
+        NSString *path = x.path;
+        BOOL exact = [path isEqualToString:readPath];
+        if (!exact && ![x.realPath isEqualToString:realPath]) continue;
+        NSDictionary *indexedDirs = _dirs[path];
+        BOOL dirsChanged = exact ? (indexedDirs != dirs && ![indexedDirs isEqual:dirs]) : ![_realDirs[path] isEqual:resolved];
+        BOOL checkoutChanged = !dirs || dirsChanged || x.isMain != isMain;
         BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
-        if (dirs && !dirsChanged && sameBranch && x.isMain == isMain && x.locked == locked) return NO;
+        if (!checkoutChanged && (!exact || (sameBranch && x.locked == locked))) continue;
 
-        if (fresh && (!dirs || dirsChanged || x.isMain != isMain)) [_walkReconciled addObject:path];
-        NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
-        if (dirsChanged) {
-            _dirs[path] = dirs;
-            NSMutableDictionary *realDirs = [_realDirs mutableCopy];
-            realDirs[path] = dirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil;
-            _realDirs = realDirs;
-            if (dirs) {
-                // Until this read finishes, neither layer should be reused for the replacement checkout.
+        if (checkoutChanged) {
+            if (fresh) {
+                [_walkReconciled addObject:path];
+                if (realPath) [_walkReconciled addObject:realPath];
+            }
+            NSDictionary *nextDirs = exact ? dirs : resolved;
+            if (!exact && isMain && [gitDir isEqualToString:[readPath stringByAppendingPathComponent:@".git"]]) {
+                NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+                nextDirs = @{@"gitDir": dotgit, @"common": dotgit};
+            }
+            _dirs[path] = nextDirs;
+            if (!realDirs) realDirs = [_realDirs mutableCopy];
+            realDirs[path] = resolved ?: (nextDirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil);
+            // Changing the directory entry also bars an in-flight update from saving facts for the former checkout.
+            // updateOne drops the requested name on eviction and reports whether its facts changed.
+            if (dirs || !exact) {
                 _facts[path] = NSNull.null;
                 [_git drop:path];
             }
         }
-        NSMutableArray *trees = [_trees mutableCopy];
+        if (!trees) trees = [_trees mutableCopy];
         if (dirs) {
-            NSString *repo = isMain ? path : [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+            NSString *base = (exact ? common : _dirs[path][@"common"]) ?: common;
+            NSString *repo = isMain ? path : [base.lastPathComponent isEqualToString:@".git"] ? base.stringByDeletingLastPathComponent : base;
             MMWorktree *now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];
             now.isMain = isMain;
-            trees[i] = now;
-            if (_marked[path]) _marked[path] = now;
+            trees[i - 1] = now;
+            if (!exact) updateAliases = YES;
+            if (!exact || _marked[path]) _marked[path] = now;
         } else {
-            [trees removeObjectAtIndex:i];
+            [trees removeObjectAtIndex:i - 1];
             [_marked removeObjectForKey:path];
+            [_dropped removeObject:path];
         }
-        _trees = [trees copy];   // immutable, as the holder lookups' name table wants
-        return YES;
+        if (!fresh) break;
     }
-    return NO;
+    if (realDirs) _realDirs = realDirs;
+    if (trees) _trees = [trees copy];   // immutable, as the holder lookups' name table wants
+    if (updateAliases) [self updateFacts:nil];
+    return trees != nil;
 }
 
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
@@ -745,6 +772,9 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     BOOL readable = ReadableAt(path, [self readRoots]);
     NSDictionary *dirs = readable ? indexedDirs : nil;
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
+    // The checkout folder still resolves after its .git is gone, but a missing link does not name its former target.
+    char real[PATH_MAX];
+    NSString *realPath = force && readable && realpath(path.fileSystemRepresentation, real) ? @(real) : nil;
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
     BOOL isMain = [gitDir isEqualToString:common];
     struct stat st;
@@ -755,7 +785,8 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     @synchronized (_statusLock) {
         @synchronized (self) {
             if (!force && _dirs[path] != indexedDirs) return nil;
-            treeChanged = readable && [self recheckTree:path dirs:dirs branch:files[@"branch"] isMain:isMain locked:locked fresh:force];
+            treeChanged = readable && [self recheckTree:path real:realPath dirs:dirs branch:files[@"branch"]
+                                                isMain:isMain locked:locked fresh:force];
             activeDirs = _dirs[path];
             if (!dirs) {
                 *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
