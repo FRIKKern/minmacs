@@ -328,11 +328,16 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
     if (![aliasHead isEqualToString:[original peek:alias.path][@"files"][@"head"]]) return 2;
     __block BOOL retargeted = NO;
     __block BOOL readDuringWalk = NO;
+    __block BOOL oldAliasIndexed = NO;
     __block MMGitFacts *fresh;
     __block NSString *cachedAlias, *savedBeforeUpdate;
     MMRepoIndexTestStep = ^(NSString *at, NSString *path) {
         if ([at isEqualToString:@"walk"]) {
-            if (readDuringWalk) return;
+            if (readDuringWalk) {
+                // Check the delayed reply before the rediscovery can publish its replacement.
+                oldAliasIndexed = [TreeAt(aliasPath).realPath isEqualToString:alias.realPath];
+                return;
+            }
             readDuringWalk = YES;
             // The worker sampled the old alias. Retarget it during a fresh read before that reply publishes.
             fresh = ReadFacts(alias, YES);
@@ -345,9 +350,17 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
         if (retargeted || ![at isEqualToString:step] || ![path isEqualToString:alias.path]) return;
         retargeted = RetargetLink(aliasPath, target);
     };
+    NSInteger rediscoveryDone = Stat(@"walksDone") + 2;
     Scan();
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (Stat(@"walksDone") < rediscoveryDone && deadline.timeIntervalSinceNow > 0) usleep(2000);
+    if (Stat(@"walksDone") < rediscoveryDone) {
+        MMRepoIndexTestStep = nil;
+        fprintf(stderr, "alias rediscovery did not finish\n");
+        return 2;
+    }
+    Settle();
     MMRepoIndexTestStep = nil;
-    BOOL oldAliasIndexed = [TreeAt(aliasPath).realPath isEqualToString:alias.realPath];
     NSString *lookedUp = [ix factsFor:[ix worktreeAt:aliasPath] wait:NO].head;
     NSString *aliasUpdated = ReadFacts(alias, NO).head;
     MMWorktree *after = TreeAt(target);
