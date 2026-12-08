@@ -13,6 +13,7 @@
 #   self      origin points back to the same repo through a file URL: a way back
 #   rewind    the remote rewinds main after proof: put back, with no permanent delete
 #   linkfail  git renames the worktree but cannot write its backlink: put back with its links intact
+#   linkoccupied  the same backlink failure with a new entry at the original path: leave the worktree staged
 #   unwritten the log refuses to record the paths before a delete: the worktree stays
 #   big       a refused permanent delete cannot save a too-large ignored file: the worktree stays
 #   sq        squash-merged, its branch pushed: no ancestry, so a way back
@@ -258,41 +259,61 @@ esac
 exec "$fg_git" "\$@"
 REWIND
 chmod +x "$wf/bin/rewindgit"
-J=$(MINMACS_GIT="$wf/bin/rewindgit" "$WF" _forgood "$FW/rewind" manual confirmed); fg_x=$?
+MINMACS_GIT="$wf/bin/rewindgit" "$WF" _forgood "$FW/rewind" manual confirmed > /dev/null 2>"$wf/rewind.err"; fg_x=$?
 check "rewind: if origin/main rewinds after proof, the moved worktree goes back" "1 yes yes $fg_tip" \
-  "$fg_x $([ -f "$wf/rewind.landed" ] && echo yes || echo no) $(echo "$J" | json "'yes' if 'default branch on origin changed' in j['error'] else j['error']") $(G -C "$FW/rewind" rev-parse HEAD)"
+  "$fg_x $([ -f "$wf/rewind.landed" ] && echo yes || echo no) $(grep -q 'default branch on origin changed' "$wf/rewind.err" && echo yes || echo no) $(G -C "$FW/rewind" rev-parse HEAD)"
 check "rewind: the record says failed and never says deleted" "failed permanent False" \
   "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
 [ ! -f "$wf/rewind.landed" ] || G --git-dir="$fg_o" update-ref refs/heads/main "$fg_tip" "$fg_parent"
 
-# Refuse the actual Git write after its rename, leaving the backlink pointing to the old path.
-fg_wt linkfail; fg_age "$FW/linkfail"
-fg_link_dir=$(G -C "$FW/linkfail" rev-parse --absolute-git-dir)
-fg_link_head=$(G -C "$FW/linkfail" rev-parse HEAD)
-cat >"$wf/bin/linkfailgit" <<LINKFAIL
+# Refuse Git's actual backlink write after its rename. An empty directory at the old path tests the exclusive rename.
+for fg_case in linkfail linkoccupied; do
+  fg_wt "$fg_case"; fg_age "$FW/$fg_case"
+  fg_original="$FW/$fg_case"
+  fg_link_dir=$(G -C "$fg_original" rev-parse --absolute-git-dir)
+  fg_link_head=$(G -C "$fg_original" rev-parse HEAD)
+  cat >"$wf/bin/linkfailgit" <<LINKFAIL
 #!/bin/sh
 case " \$* " in
-  *" worktree move $FW/linkfail "*)
+  *" worktree move $fg_original "*)
     for aside do :; done
     chmod a-w "$fg_link_dir/gitdir" || exit 2
     "$fg_git" "\$@"; st=\$?
     chmod u+w "$fg_link_dir/gitdir" || exit 2
-    if [ "\$st" -ne 0 ] && [ ! -e "$FW/linkfail" ] && [ -d "\$aside" ] &&
-       [ "\$(cat "$fg_link_dir/gitdir")" = "$FW/linkfail/.git" ]; then
-      : >"$wf/linkfail.landed"
+    if [ "\$st" -ne 0 ] && [ ! -e "$fg_original" ] && [ -d "\$aside" ] &&
+       [ "\$(cat "$fg_link_dir/gitdir")" = "$fg_original/.git" ]; then
+      if [ "$fg_case" = linkoccupied ]; then
+        mkdir "$fg_original" && stat -f %i "$fg_original" >"$wf/$fg_case.replacement" || exit 2
+      fi
+      printf '%s\n' "\$aside" >"$wf/$fg_case.landed"
     fi
     exit "\$st" ;;
 esac
 exec "$fg_git" "\$@"
 LINKFAIL
-chmod +x "$wf/bin/linkfailgit"
-J=$(MINMACS_GIT="$wf/bin/linkfailgit" "$WF" _forgood "$FW/linkfail" manual confirmed); fg_x=$?
-check "linkfail: Git failed after the rename and the removal refused" "1 yes True" \
-  "$fg_x $([ -f "$wf/linkfail.landed" ] && echo yes || echo no) $(echo "$J" | json "'git worktree move refused' in j['error']")"
-check "linkfail: the original worktree is back and both Git links resolve" "$fg_link_head $fg_link_dir $FW/linkfail/.git" \
-  "$(G -C "$FW/linkfail" rev-parse HEAD 2>/dev/null) $(G -C "$FW/linkfail" rev-parse --absolute-git-dir 2>/dev/null) $(cat "$fg_link_dir/gitdir")"
-check "linkfail: nothing is left aside and the action is recorded as failed" "0 failed permanent False" \
-  "$(ls -a "$FW" | grep -c 'minmacs-deleting') $(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
+  chmod +x "$wf/bin/linkfailgit"
+  J=$(MINMACS_UNATTENDED=0 MINMACS_GIT="$wf/bin/linkfailgit" "$WF" _forgood "$fg_original" manual menu 2>"$wf/$fg_case.err"); fg_x=$?
+  fg_aside=$(cat "$wf/$fg_case.landed" 2>/dev/null)
+  check "$fg_case: Git failed after the rename and logged the reason internally" "1 yes 1" \
+    "$fg_x $([ -n "$fg_aside" ] && echo yes || echo no) $(grep -c 'git worktree move refused' "$wf/$fg_case.err")"
+  fg_aside=${fg_aside:-"$FW/.$fg_case-missing-staging-path"}
+  check "$fg_case: the recorded action failed without deleting" "failed permanent False|it was not removed" \
+    "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")|$(printf '%s' "$J" | json "j['error']")"
+  check "$fg_case: the menu and window log reuse the existing failure wording" \
+    "1 worktree Kept|fg/$fg_case: it was not removed|1 worktree kept. Fg/$fg_case: it was not removed.|Could not remove the worktree fg/$fg_case." \
+    "$(printf '%s' "$J" | json "'|'.join(j[k] for k in ('noticeTitle', 'noticeText', 'noticeLine', 'failureLine'))")"
+  if [ "$fg_case" = linkfail ]; then
+    check "linkfail: the original worktree is back, both Git links resolve and the staging path is gone" \
+      "$fg_link_head $fg_link_dir $fg_original/.git no" \
+      "$(G -C "$fg_original" rev-parse HEAD 2>/dev/null) $(G -C "$fg_original" rev-parse --absolute-git-dir 2>/dev/null) $(cat "$fg_link_dir/gitdir") $(wf_has "$fg_aside")"
+  else
+    check "linkoccupied: the replacement directory is intact and the original worktree is still staged" \
+      "$(cat "$wf/$fg_case.replacement") $fg_link_head $fg_link_dir" \
+      "$(stat -f %i "$fg_original" 2>/dev/null) $(G -C "$fg_aside" rev-parse HEAD 2>/dev/null) $(G -C "$fg_aside" rev-parse --absolute-git-dir 2>/dev/null)"
+    check "linkoccupied: the staging path is in the internal diagnostic" 1 \
+      "$(grep -Fc "It waits at $fg_aside, since it could not go back" "$wf/$fg_case.err")"
+  fi
+done
 
 fg_wt unwritten; fg_age "$FW/unwritten"
 python3 - "$wf/minmacs.sqlite" <<'SQL'
@@ -302,9 +323,9 @@ with sqlite3.connect(sys.argv[1]) as log:
                    WHEN NEW.tbl = 'undo' AND json_type(NEW.body, '$.payload.asked') = 'array'
                    BEGIN SELECT RAISE(IGNORE); END""")
 SQL
-J=$("$WF" _forgood "$FW/unwritten" manual confirmed); fg_x=$?
+"$WF" _forgood "$FW/unwritten" manual confirmed > /dev/null 2>"$wf/unwritten.err"; fg_x=$?
 check "unwritten: worktree deletion requires the actual undo row on disk" "1 yes the undo record could not be written" \
-  "$fg_x $(wf_has "$FW/unwritten") $(echo "$J" | json "j['error'].split(': ',1)[-1]")"
+  "$fg_x $(wf_has "$FW/unwritten") $(grep -o 'the undo record could not be written' "$wf/unwritten.err")"
 python3 - "$wf/minmacs.sqlite" <<'SQL'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as log:
@@ -396,7 +417,7 @@ MINMACS_GIT="$wf/bin/movegit" "$WF" _forgood "$FW/mv" manual confirmed >/dev/nul
 check "mv: a file that lands once it is set aside stops the delete" "1 yes late" "$fg_x $(wf_has "$FW/mv") $(cat "$FW/mv/late.txt" 2>/dev/null)"
 check "mv: and the record, written first, says failed and not deleted" "failed permanent False" \
   "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
-check "mv: nothing is left aside" 0 "$(ls -a "$FW" | grep -c 'minmacs-deleting')"
+check "mv: nothing is left aside" 0 "$(ls -a "$FW" | grep -c '^\.mv\.minmacs-deleting-')"
 # ft: main moves on the remote from another clone, so the repo lacks the tip until the proof fetches it.
 G clone -q "$fg_o" "$wf/fg-other" 2>/dev/null; ( cd "$wf/fg-other" && echo o >other.txt && G add -A && G commit -qm "elsewhere" && G push -q origin main 2>/dev/null )
 fg_forgood "$FW/ft";                                                        check "ft: the tip is fetched, then it is deleted for good" "0 no permanent True" \

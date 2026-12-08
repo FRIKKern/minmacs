@@ -193,7 +193,7 @@ static NSString *BackTime(NSDate *at, NSDate *back, NSString *again, NSDate *now
 /// One undo row's entry. ended holds the records whose done or failed row is in reach, and backAt when each record
 /// read so far, newest first, was taken back: a restore is told in its action's entry, with both times.
 static MMWindowLogEntry *UndoEntry(MMLogEntry *row, NSDictionary<NSString *, NSNumber *> *parts, NSSet<NSString *> *newer, NSSet<NSString *> *ended,
-                                   NSDictionary<NSString *, NSDate *> *backAt, NSDate *now) {
+                                   NSDictionary<NSString *, NSDate *> *backAt, NSDate *now, NSString **failureReason) {
     MMUndoRecord *r = [MMUndoRecord fromBody:row.body hasParts:[parts[row.rid] integerValue] > 0];
     if (!r || r.parentRid.length) return nil;               // a part is told with its Wrap Up
     NSString *done = @"", *todo = @"", *undo = @"", *back = @"", *again = @"";
@@ -216,7 +216,11 @@ static MMWindowLogEntry *UndoEntry(MMLogEntry *row, NSDictionary<NSString *, NSN
             if ([ended containsObject:r.rid]) return nil;
             return MMWindowLogEntryOf(row, @"restored", Sentence(back), who, now);
         case MMUndoFailed: {
-            NSString *err = r.error.length ? [@" " stringByAppendingString:Sentence(r.error)] : @"";
+            // Earlier permanent removal records can contain staging diagnostics. Use the failure sentence alone.
+            NSDictionary *removal = MMRecordDict(r.payload, @"removal");
+            BOOL permanent = [r.kind isEqualToString:@"remove"] && [MMRecordString(removal, @"choice") isEqualToString:@"permanent"];
+            *failureReason = permanent ? nil : r.error;
+            NSString *err = (*failureReason).length ? [@" " stringByAppendingString:Sentence(*failureReason)] : @"";
             MMWindowLogEntry *e = MMWindowLogEntryOf(row, @"failed", [NSString stringWithFormat:@"Could not %@.%@", todo, err], who, now);
             if (backed) e.time = BackTime(row.at, backed, again, now);
             return e;
@@ -417,10 +421,11 @@ MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUIntege
         MMWindowLogEntry *e = nil;
         if ([r.table isEqualToString:@"undo"]) {
             BOOL taken = r.rid && backAt[r.rid];
-            e = UndoEntry(r, parts, newer, ended, backAt, now);
+            NSString *failureReason = nil;
+            e = UndoEntry(r, parts, newer, ended, backAt, now, &failureReason);
             // Identical failures one after another, as a run gives when each thing fails the same way, are one entry:
             // "Could not move 169 groups to the Trash. ..., so they stay where they are." Anything between ends it.
-            if ([e.kind isEqualToString:@"failed"] && !taken && MMWindowLogFoldFailed(&fold, e, r, day, out.lastObject)) {
+            if ([e.kind isEqualToString:@"failed"] && !taken && MMWindowLogFoldFailed(&fold, e, r, day, out.lastObject, failureReason)) {
                 if (r.rid) [newer addObject:r.rid];
                 continue;
             }

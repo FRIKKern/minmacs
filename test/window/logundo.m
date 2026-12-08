@@ -43,6 +43,22 @@ static void LogUndoWords(void) {
                        FakeRow(31, @"undo", @"r-n", @"done", Today(-10), UndoBody(@"r-n", @"trash", @"leftovers in atlas", @"done", @"cli", nil, @{@"trashed": @[@{@"from": @"/a", @"to": @"/b"}]}, nil, nil))];
     T(@"log undo: a restore on the next day says which day", @"Moved leftovers in atlas to the Trash. [23:50, moved back today at 00:10] restored",
       Said(MMWindowLogFrom(night, now, 300, MMWindowLogDays, 0).entries));
+    // Older failed permanent removals can have Git output and the staging path in their saved error.
+    NSDictionary *permanent = @{@"removal": @{@"choice": @"permanent", @"deleted": @NO}};
+    NSDictionary *failed = UndoBody(@"r-stage", @"remove", @"atlas/fix-auth", @"failed", @"manual", nil, permanent, nil,
+                                   @"it changed right before the delete, so it stays: git worktree move refused. It waits at /fixture/staged");
+    MMLogEntry *staged = FakeRow(33, @"undo", @"r-stage", @"failed", Today(12 * 60), failed);
+    T(@"log undo: a failed permanent removal uses the existing failure sentence", @"Could not remove the worktree atlas/fix-auth. [12:00] failed",
+      Said(MMWindowLogFrom(@[staged], now, 300, MMWindowLogDays, 0).entries));
+    NSDictionary *another = UndoBody(@"r-stage2", @"remove", @"atlas/fix-cache", @"failed", @"manual", nil, permanent, nil, failed[@"error"]);
+    MMLogEntry *second = FakeRow(34, @"undo", @"r-stage2", @"failed", Today(12 * 60), another);
+    T(@"log undo: folded permanent removal failures omit saved diagnostics too", @"Could not remove 2 worktrees. [12:00] failed",
+      Said(MMWindowLogFrom(@[second, staged], now, 300, MMWindowLogDays, 0).entries));
+    NSDictionary *recoverable = UndoBody(@"r-recoverable", @"remove", @"atlas/cache", @"failed", @"manual", nil,
+                                        @{@"removal": @{@"choice": @"trash"}}, nil, @"its ignored files could not be saved");
+    MMLogEntry *kept = FakeRow(34, @"undo", @"r-recoverable", @"failed", Today(12 * 60), recoverable);
+    T(@"log undo: a failed recoverable removal still gives its reason", @"Could not remove the worktree atlas/cache. Its ignored files could not be saved. [12:00] failed",
+      Said(MMWindowLogFrom(@[kept], now, 300, MMWindowLogDays, 0).entries));
     // A keep-awake guard names itself and its numbers; Unplugged at 0 is never.
     NSMutableArray *guards = [NSMutableArray new];
     for (NSArray *g in @[@[@"insomnia.lid.minBattery", @30, @20], @[@"insomnia.lid.graceMinutes", @120, @0], @[@"insomnia.lid.thermalGuard", @YES, @NO],

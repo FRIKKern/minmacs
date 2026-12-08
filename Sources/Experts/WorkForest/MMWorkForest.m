@@ -460,10 +460,11 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         // from there when the repo lost it.
         [u note:record payload:@{@"worktree": @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": proof.head,
                                                 @"branch": proof.branch ?: @"", @"fetch": @"origin"}}];
-        // The record is written. Core sets it aside, looks again and only then lets git delete it: a commit or a
-        // change since is not deleted, and it stays.
-        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, record, &deleted, &err)) {
-            if (error) *error = [@"it changed right before the delete, so it stays: " stringByAppendingString:err ?: @"it could not be checked"];
+        // The record is written. Core sets the worktree aside, checks again and reconciles the move if Git refuses.
+        NSString *diagnostic = nil;
+        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, record, &deleted, &diagnostic)) {
+            NSLog(@"MinMacs: worktree removal at %@: %@", t.path, diagnostic);
+            if (error) *error = @"it was not removed";
             return NO;
         }
     } else {
@@ -1244,7 +1245,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     [self remove:c why:@"Clean Up from a link" by:@"url"];
 }
 
-/// Removes on the act queue, each one checked fresh by MMRunAction, then says what stayed.
+/// Removes on the act queue, each one checked fresh by MMRunAction, then reports any failures.
 - (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why { [self remove:fs why:why by:@"manual"]; }
 
 - (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by { [self remove:fs why:why by:by forGood:NO]; }
@@ -1258,7 +1259,11 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
         for (MMFinding *f in fs) {
             NSString *err = nil;
             MMUndoRecord *r = MMRunAction(forGood ? MMWFRemoveActionConfirmedForGood(f) : MMWFRemoveAction(f), MMWFManualPolicy(), nil, by, why, &err);
-            if (!r || r.state != MMUndoDone) [failed addObject:[NSString stringWithFormat:@"%@: %@", f.title, err ?: r.error ?: @"it was not removed"]];
+            if (!r || r.state != MMUndoDone) {
+                NSDictionary *removal = MMRecordDict(r.payload, @"removal");
+                NSString *reason = [MMRecordString(removal, @"choice") isEqualToString:@"permanent"] ? nil : (err ?: r.error);
+                [failed addObject:[NSString stringWithFormat:@"%@: %@", f.title, reason ?: @"it was not removed"]];
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{ self->_removing = NO; self->_view = nil; });
         if (failed.count) Notice([NSString stringWithFormat:@"%@ Kept", MMCapitalized(MMPlural(failed.count, @"worktree"))], [failed componentsJoinedByString:@"\n"]);

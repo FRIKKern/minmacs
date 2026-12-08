@@ -111,7 +111,7 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
 /// hidden folder beside it, reads origin's default branch and tip again and rechecks the moved folder. Both paths
 /// must pass MMRemovalWallWhyNot and appear in the pending record on disk before Git may remove the worktree. Then
-/// `git branch -d` of the branch the proof read while it still names the proven commit. Anything that fails moves it
-/// back to its path and returns NO with *error.
+/// `git branch -d` of the branch the proof read while it still names the proven commit. On failure, tries to move the
+/// worktree back without replacing an entry at its old path. Returns NO with *diagnostic for internal logging.
 BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted,
-                            NSString **error);
+                            NSString **diagnostic);

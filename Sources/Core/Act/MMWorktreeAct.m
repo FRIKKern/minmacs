@@ -636,12 +636,12 @@ static BOOL WorktreeLinkHolds(NSString *path, NSData *saved, BOOL putBack) {
            [MMReadOwnPlain(path, PATH_MAX + 16, NULL) isEqualToData:saved];
 }
 
-BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted, NSString **error) {
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted, NSString **diagnostic) {
     if (branchDeleted) *branchDeleted = NO;
     NSString *why = MMWorktreeProofHolds(p, cacheNames);
-    if (why) { if (error) *error = why; return NO; }
+    if (why) { if (diagnostic) *diagnostic = why; return NO; }
     NSString *wt = p.worktree, *out = nil;
-    if (!record) { if (error) *error = @"there is no record to write first"; return NO; }
+    if (!record) { if (diagnostic) *diagnostic = @"there is no record to write first"; return NO; }
     // The removal wall, as for every delete: never a volume's root, the home folder or a folder at its top, nor
     // MinMacs's own folder, and inside MINMACS_HOME in a test. The record names both places first.
     NSString *aside = [wt.stringByDeletingLastPathComponent stringByAppendingPathComponent:
@@ -649,22 +649,22 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     MMRemovalAsk(record, @[wt, aside]);
     MMUndoRecord *written = [MMUndo.shared record:record.rid];
     if (!written || written.state != MMUndoPending || ![written.payload isEqualToDictionary:record.payload]) {
-        if (error) *error = @"the undo record could not be written";
+        if (diagnostic) *diagnostic = @"the undo record could not be written";
         return NO;
     }
     NSString *wall = WallWhyNot(wt, record);
-    if (wall) { if (error) *error = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
-    if (Exists(aside)) { if (error) *error = [@"something is already at " stringByAppendingString:aside]; return NO; }
+    if (wall) { if (diagnostic) *diagnostic = [@"the removal wall refuses it: " stringByAppendingString:wall]; return NO; }
+    if (Exists(aside)) { if (diagnostic) *diagnostic = [@"something is already at " stringByAppendingString:aside]; return NO; }
     struct stat original;
     if (lstat(wt.fileSystemRepresentation, &original) != 0 || !S_ISDIR(original.st_mode)) {
-        if (error) *error = @"the worktree folder could not be identified";
+        if (diagnostic) *diagnostic = @"the worktree folder could not be identified";
         return NO;
     }
 
     // Git renames first, then writes the links. Keep both originals in case either write is interrupted.
     NSString *gitDir = nil;
     if (GitOut(wt, @[@"rev-parse", @"--absolute-git-dir"], 30, &gitDir) != 0 || !gitDir.isAbsolutePath) {
-        if (error) *error = @"its git folder could not be read";
+        if (diagnostic) *diagnostic = @"its git folder could not be read";
         return NO;
     }
     NSString *dotGit = [wt stringByAppendingPathComponent:@".git"];
@@ -677,7 +677,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     if (linkedPath.length && !linkedPath.isAbsolutePath) linkedPath = [gitDir stringByAppendingPathComponent:linkedPath];
     if (!savedGit.length || ![MMRemovalRealPath(linkedPath) isEqualToString:MMRemovalRealPath(dotGit)] ||
         lstat(gitDir.fileSystemRepresentation, &gitDirectory) != 0 || !S_ISDIR(gitDirectory.st_mode)) {
-        if (error) *error = @"its git links could not be verified";
+        if (diagnostic) *diagnostic = @"its git links could not be verified";
         return NO;
     }
 
@@ -712,9 +712,9 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
             BOOL sameGitDir = SameDirectory(gitDir, &gitDirectory);
             BOOL forward = sameGitDir && WorktreeLinkHolds(dotGit, savedGit, putBack);
             BOOL reverse = sameGitDir && WorktreeLinkHolds(backlink, savedBacklink, putBack);
-            if (error) *error = forward && reverse ? why : [why stringByAppendingString:@". Its folder is at the original path, but its git links could not be verified"];
-        } else if (error) {
-            *error = SameDirectory(aside, &original)
+            if (diagnostic) *diagnostic = forward && reverse ? why : [why stringByAppendingString:@". Its folder is at the original path, but its git links could not be verified"];
+        } else if (diagnostic) {
+            *diagnostic = SameDirectory(aside, &original)
                 ? [NSString stringWithFormat:@"%@. It waits at %@, since it could not go back", why, aside]
                 : [why stringByAppendingString:@". The original worktree folder could not be located"];
         }
