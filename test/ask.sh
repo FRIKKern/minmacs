@@ -58,7 +58,7 @@ fi
 echo "-- CLI and shell regressions"
 ak_ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)
 # shellcheck disable=SC2046
-clang -fobjc-arc -O1 -Wall -Werror -mmacosx-version-min=14.0 -ISources -DMM_VERSION="\"$ak_ver\"" \
+clang -fobjc-arc -O1 -Wall -Werror -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION="\"$ak_ver\"" \
   $(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort) test/ask/edges.m \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore \
   -lsqlite3 -o "$ak_dir/edges-$$" >"$ak_dir/edges-build.log" 2>&1

@@ -37,6 +37,15 @@ BOOL MMWatchdogWanted(NSDictionary<NSString *, NSString *> *env);
 /// lock, and "runs" when it was on the CPU or ready for it. stack is main's frames at the threshold, innermost first, as
 /// "image symbol + offset". what is the innermost frame in MinMacs's own code, or the innermost frame.
 NSArray<NSDictionary *> *MMWatchdogStalls(void);
+/// Clears the in-memory stalls and discards stalls the worker was already preparing.
 void MMWatchdogReset(void);
 /// Passes the watchdog saw start, so a test can tell the observer runs.
 NSUInteger MMWatchdogPasses(void);
+
+#ifdef MM_TESTS
+typedef NS_ENUM(NSUInteger, MMWatchdogTestPhase) {
+    MMWatchdogTestSampled, MMWatchdogTestBeforePublish, MMWatchdogTestAfterPublish,
+};
+/// Set on main before starting a run. The worker calls the hook after resuming main and outside the publication lock.
+void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase));
+#endif

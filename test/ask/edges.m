@@ -76,9 +76,43 @@ static void RunnerEdges(void) {
     Check(@"fix runner: a later run starts with its own totals", planned.count >= 2 && [planned.lastObject isEqual:@42]);
 }
 
-static void Stall(void) {
-    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{ usleep(220000); });
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.24, false);
+static BOOL WaitForWatchdog(dispatch_semaphore_t signal) {
+    return dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
+}
+
+static void StartWatchdog(dispatch_semaphore_t sampled, dispatch_semaphore_t finished, dispatch_block_t beforePublish) {
+    MMWatchdogSetTestHook(^(MMWatchdogTestPhase phase) {
+        switch (phase) {
+            case MMWatchdogTestSampled: dispatch_semaphore_signal(sampled); break;
+            case MMWatchdogTestBeforePublish: if (beforePublish) beforePublish(); break;
+            case MMWatchdogTestAfterPublish: dispatch_semaphore_signal(finished); break;
+        }
+    });
+    MMWatchdogStart(40);
+    MMWatchdogSetTestHook(nil);
+}
+
+static BOOL Stall(dispatch_semaphore_t sampled) {
+    __block BOOL caught = NO;
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{ caught = WaitForWatchdog(sampled); });
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
+    return caught;
+}
+
+static BOOL DiscardPendingStall(NSString *path, dispatch_block_t boundary) {
+    MMWatchdogReset();
+    dispatch_semaphore_t sampled = dispatch_semaphore_create(0), finished = dispatch_semaphore_create(0);
+    dispatch_semaphore_t pending = dispatch_semaphore_create(0), resume = dispatch_semaphore_create(0);
+    StartWatchdog(sampled, finished, ^{
+        dispatch_semaphore_signal(pending);
+        dispatch_semaphore_wait(resume, DISPATCH_TIME_FOREVER);
+    });
+    BOOL paused = Stall(sampled) && WaitForWatchdog(pending);
+    boundary();
+    dispatch_semaphore_signal(resume);
+    BOOL attempted = WaitForWatchdog(finished);
+    MMWatchdogStop();
+    return paused && attempted && MMWatchdogStalls().count == 0 && ![[NSFileManager defaultManager] fileExistsAtPath:path];
 }
 
 static void WatchdogEdges(NSString *home) {
@@ -88,22 +122,31 @@ static void WatchdogEdges(NSString *home) {
         return;
     }
     NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) {}];
-    MMWatchdogStart(40);
-    Stall();
-    Stall();
+    dispatch_semaphore_t sampled = dispatch_semaphore_create(0), finished = dispatch_semaphore_create(0);
+    StartWatchdog(sampled, finished, nil);
+    BOOL first = Stall(sampled) && WaitForWatchdog(finished);
+    BOOL second = Stall(sampled) && WaitForWatchdog(finished);
     MMWatchdogStop();
-    Check(@"watchdog: a blocked log path does not stall the worker", MMWatchdogStalls().count >= 2);
+    Check(@"watchdog: a blocked log path does not stall the worker", first && second && MMWatchdogStalls().count == 2);
     unlink(path.fileSystemRepresentation);
 
-    MMWatchdogReset();
+    Check(@"watchdog: stop discards a pending stall", DiscardPendingStall(path, ^{ MMWatchdogStop(); }));
+    Check(@"watchdog: reset discards a pending stall from the current worker", DiscardPendingStall(path, ^{ MMWatchdogReset(); }));
+    Check(@"watchdog: a stopped worker cannot publish after reset and restart", DiscardPendingStall(path, ^{
+        MMWatchdogStop();
+        MMWatchdogReset();
+        MMWatchdogStart(40);
+    }));
     for (NSUInteger i = 0; i < 12; i++) { MMWatchdogStart(40); MMWatchdogStop(); }
-    MMWatchdogStart(40);
-    Stall();
+    sampled = dispatch_semaphore_create(0);
+    finished = dispatch_semaphore_create(0);
+    StartWatchdog(sampled, finished, nil);
+    BOOL recorded = Stall(sampled) && WaitForWatchdog(finished);
     MMWatchdogStop();
     NSString *line = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
     NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
     NSDictionary *logged = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    Check(@"watchdog: a restart records one stall", MMWatchdogStalls().count == 1 && [logged[@"ms"] doubleValue] >= 40);
+    Check(@"watchdog: a restart records one stall", recorded && MMWatchdogStalls().count == 1 && [logged[@"ms"] doubleValue] >= 40);
     [timer invalidate];
 }
 

@@ -31,11 +31,19 @@ static os_unfair_lock gEndsLock = OS_UNFAIR_LOCK_INIT;
 static _Atomic bool gRunning;
 static _Atomic uint64_t gThresholdNs;
 static _Atomic NSUInteger gPasses;
+static _Atomic uint64_t gStallEpoch;
+
+#ifdef MM_TESTS
+static void (^gTestHook)(MMWatchdogTestPhase);
+#endif
 
 @interface MMWatchdogRun : NSObject {
 @public
     atomic_bool running, parked;
     dispatch_semaphore_t wake;
+#ifdef MM_TESTS
+    void (^testHook)(MMWatchdogTestPhase);
+#endif
 }
 @end
 @implementation MMWatchdogRun
@@ -181,11 +189,10 @@ static NSString *StallsPath(void) {
     return dir.length ? [dir stringByAppendingPathComponent:@"stalls.log"] : nil;
 }
 
-static void Record(double ms, double cpuMs, double readyMs, NSString *state, NSArray *stack, NSString *what) {
+static void Record(NSMutableArray *stalls, double ms, double cpuMs, double readyMs, NSString *state, NSArray *stack, NSString *what) {
     NSDictionary *s = @{@"ms": @(round(ms * 10) / 10), @"cpuMs": @(round(cpuMs * 10) / 10), @"readyMs": @(round(readyMs * 10) / 10),
                         @"state": state, @"at": @(round(NSDate.date.timeIntervalSince1970)), @"stack": stack, @"what": what ?: @""};
-    NSMutableArray *stalls = Stalls();
-    @synchronized (stalls) { [stalls addObject:s]; }
+    [stalls addObject:s];
     NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
           [stack componentsJoinedByString:@"\n  "]);
     NSString *path = StallsPath();
@@ -241,6 +248,7 @@ static void *Watch(void *arg) {
             atomic_store(&run->parked, false);
             continue;
         }
+        uint64_t epoch = atomic_load(&gStallEpoch);
         uint64_t gen = atomic_load(&gGen), begin = atomic_load(&gBeginNs), beginCPU = atomic_load(&gBeginCPU);
         int64_t beginNoCPU = atomic_load(&gBeginNoCPU);
         uint64_t due = begin + atomic_load(&gThresholdNs), now;
@@ -261,20 +269,31 @@ static void *Watch(void *arg) {
             if (atomic_load(&run->running) && atomic_load(&gBusy) && atomic_load(&gGen) == gen) n = Frames(pcs, kMaxFrames);
             thread_resume(gMain);
         }
+#ifdef MM_TESTS
+        if (run->testHook) run->testHook(MMWatchdogTestSampled);
+#endif
         while (atomic_load(&run->running) && atomic_load(&gGen) == gen && atomic_load(&gBusy)) { SleepNs(kLookNs); Look(gen, &seenReady, &last); }
-        // Main keeps the end of a pass that ran over the threshold. With none kept, the pass ended in time by main's
-        // clock and is no stall, unless the watchdog stopped inside it: then it ends now, and nothing counts as ready.
+        // Main keeps the end of a pass that ran over the threshold. With none kept there is no stall to publish.
         // A stall is lost only when kEndsKept later passes ran over the threshold before this thread read its end.
         PassEnd e = {0};
-        BOOL ended = EndOf(gen, &e);
-        if (!ended && atomic_load(&run->running)) continue;
-        uint64_t end = ended ? e.ns : NowNs();
-        double ms = (end - begin) / 1e6, cpuMs = ended && e.cpu > beginCPU ? (e.cpu - beginCPU) / 1e6 : 0;
-        if (end > last) seenReady += end - last;
-        double readyMs = ended ? ReadyMs(ms, cpuMs, seenReady, beginNoCPU, e.noCPU) : 0;
+        if (!EndOf(gen, &e)) continue;
+        double ms = (e.ns - begin) / 1e6, cpuMs = e.cpu > beginCPU ? (e.cpu - beginCPU) / 1e6 : 0;
+        if (e.ns > last) seenReady += e.ns - last;
+        double readyMs = ReadyMs(ms, cpuMs, seenReady, beginNoCPU, e.noCPU);
         NSString *what = nil;
         NSArray *stack = Symbols(pcs, n, &what);
-        Record(ms, cpuMs, readyMs, waits ? @"waits" : @"runs", stack, what);
+#ifdef MM_TESTS
+        if (run->testHook) run->testHook(MMWatchdogTestBeforePublish);
+#endif
+        // Stop and reset share this lock with every sink, including the log append.
+        NSMutableArray *stalls = Stalls();
+        @synchronized (stalls) {
+            if (atomic_load(&run->running) && epoch == atomic_load(&gStallEpoch))
+                Record(stalls, ms, cpuMs, readyMs, waits ? @"waits" : @"runs", stack, what);
+        }
+#ifdef MM_TESTS
+        if (run->testHook) run->testHook(MMWatchdogTestAfterPublish);
+#endif
     }
     return NULL;
 }
@@ -292,6 +311,9 @@ void MMWatchdogStart(double thresholdMs) {
     atomic_init(&run->running, true);
     atomic_init(&run->parked, false);
     run->wake = dispatch_semaphore_create(0);
+#ifdef MM_TESTS
+    run->testHook = gTestHook;
+#endif
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) != 0) return;
     pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
@@ -311,6 +333,7 @@ void MMWatchdogStart(double thresholdMs) {
 
 void MMWatchdogStop(void) {
     if (!NSThread.isMainThread || !gWatch) return;
+    @synchronized (Stalls()) { atomic_store(&gWatch->running, false); }
     atomic_store(&gRunning, false);
     CFRunLoopObserverRef *both[] = { &gBegin, &gEnd };
     for (int k = 0; k < 2; k++) {
@@ -319,7 +342,6 @@ void MMWatchdogStop(void) {
         CFRelease(*both[k]); *both[k] = NULL;
     }
     End();
-    atomic_store(&gWatch->running, false);
     dispatch_semaphore_signal(gWatch->wake);
     gWatch = nil;
 }
@@ -333,7 +355,14 @@ NSArray<NSDictionary *> *MMWatchdogStalls(void) {
 
 void MMWatchdogReset(void) {
     NSMutableArray *stalls = Stalls();
-    @synchronized (stalls) { [stalls removeAllObjects]; }
+    @synchronized (stalls) {
+        atomic_fetch_add(&gStallEpoch, 1);
+        [stalls removeAllObjects];
+    }
 }
 
 NSUInteger MMWatchdogPasses(void) { return atomic_load(&gPasses); }
+
+#ifdef MM_TESTS
+void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase)) { gTestHook = [hook copy]; }
+#endif
