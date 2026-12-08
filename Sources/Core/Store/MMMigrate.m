@@ -1186,11 +1186,28 @@ static NSArray<NSArray<NSString *> *> *OldApps(void) {
              @[@"Insomnia", kInsomniaDomain, @"insomnia"], @[@"Noo-Noo", @"io.noo-noo.app", @"noonoo"]];
 }
 
+static NSData *MMReadLegacyInfoPlist(int fd) {
+    const NSUInteger limit = 1024 * 1024;
+    NSMutableData *data = [NSMutableData new];
+    unsigned char buffer[4096];
+    for (;;) {
+        NSUInteger remaining = limit - data.length;
+        ssize_t n = read(fd, buffer, MIN(sizeof buffer, remaining + 1));
+        if (n == 0) return data;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return nil;
+        }
+        if ((NSUInteger)n > remaining) return nil;
+        [data appendBytes:buffer length:(NSUInteger)n];
+    }
+}
+
 static NSString *BundleIDAt(NSString *app) {
     int fd = MMOpenLegacyFile([app stringByAppendingPathComponent:@"Contents/Info.plist"]);
     if (fd < 0) return nil;
-    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
-    NSData *data = [file readDataToEndOfFileAndReturnError:nil];
+    NSData *data = MMReadLegacyInfoPlist(fd);
+    close(fd);
     NSDictionary *info = data ? Dict([NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil]) : nil;
     return Str(info[@"CFBundleIdentifier"]);
 }
