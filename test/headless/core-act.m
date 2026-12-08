@@ -4,8 +4,10 @@
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
 #include <sqlite3.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -111,8 +113,15 @@ static void Worktree(void) {
     Check([MMRecordStrings(MMRecordDict(r.payload, @"recovery"), @"skipped") isEqualToArray:@[@"redirected/config"]], @"recovery skips a path through a symlink inside the checkout");
 }
 
+static NSString *SavedRootPath(NSString *path) {
+    if ([path hasPrefix:@"/private/var/"] || [path hasPrefix:@"/private/tmp/"])
+        path = [path substringFromIndex:@"/private".length];
+    return [path stringByAppendingString:@"/"];
+}
+
 static void RecoveryLinks(void) {
-    NSString *tree = Path(@"restore-checkout"), *file = [tree stringByAppendingPathComponent:@".env"];
+    NSString *tree = Path(@"restore-checkout");
+    NSString *file = [tree stringByAppendingPathComponent:@".env"];
     NSString *archivedTree = Path(@"archived-checkout"), *archivedBackup = Path(@"archived-recovery");
     NSString *outside = Path(@"outside-recovery"), *sentinel = [outside stringByAppendingPathComponent:@".env"];
     Write(file, @"saved config");
@@ -123,8 +132,8 @@ static void RecoveryLinks(void) {
     NSString *backup = [MMUndo.shared recover:@[@".env", @"ignored", @"nested/deep/config"] from:tree record:r error:nil];
     Require(backup != nil, @"make the copy before substituting a link");
     NSMutableDictionary *recovery = [MMRecordDict(r.payload, @"recovery") mutableCopy];
-    recovery[@"dir"] = [backup stringByAppendingString:@"/"];
-    recovery[@"root"] = [tree stringByAppendingString:@"/"];
+    recovery[@"dir"] = SavedRootPath(backup);
+    recovery[@"root"] = SavedRootPath(tree);
     Require([MMUndo.shared note:r payload:@{@"recovery": recovery}], @"record the directory paths with trailing slashes");
     [MMUndo.shared finish:r ok:YES freed:0 error:nil];
     Rename(tree, archivedTree);
@@ -166,6 +175,76 @@ static void RecoveryLinks(void) {
           && [Read([tree stringByAppendingPathComponent:@"ignored/deep/file"]) isEqualToString:@"saved directory"]
           && [Read([tree stringByAppendingPathComponent:@"nested/deep/config"]) isEqualToString:@"saved nested file"],
           @"Undo restores the saved entries after the substitutions are removed");
+}
+
+static void RecoveryRootAncestors(void) {
+    for (NSString *side in @[@"recovery", @"checkout"]) {
+        BOOL source = [side isEqualToString:@"recovery"];
+        NSString *area = Path([@"ancestor-" stringByAppendingString:side]);
+        NSString *tree = [area stringByAppendingPathComponent:@"parent/checkout"];
+        NSString *file = [tree stringByAppendingPathComponent:@".env"];
+        Write(file, @"saved config");
+        MMUndoRecord *r = Record(@"remove", nil, nil);
+        NSString *backup = [MMUndo.shared recover:@[@".env"] from:tree record:r error:nil];
+        Require(backup != nil, @"capture the file before swapping an ancestor");
+        [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+        Rename(file, [area stringByAppendingPathComponent:@"original-config"]);
+
+        NSString *root = source ? backup : tree;
+        NSString *parent = root.stringByDeletingLastPathComponent;
+        NSString *original = [area stringByAppendingPathComponent:@"original-parent"];
+        NSString *decoy = [area stringByAppendingPathComponent:@"decoy"];
+        NSString *decoyRoot = [decoy stringByAppendingPathComponent:root.lastPathComponent];
+        NSString *decoyFile = [decoyRoot stringByAppendingPathComponent:@".env"];
+        Directory(decoyRoot);
+        if (source) Write(decoyFile, @"redirected source");
+        Rename(parent, original);
+        Link(decoy, parent);
+        Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(source ? file : decoyFile),
+              [NSString stringWithFormat:@"Undo rejects a symlink above the %@ root", side]);
+        Rename(parent, [area stringByAppendingPathComponent:@"ancestor-link"]);
+        Rename(original, parent);
+    }
+}
+
+static void RecoveryDirectoryLinks(void) {
+    NSString *tree = Path(@"directory-link-checkout");
+    NSString *fileName = @"ignored/deep/file", *linkName = @"ignored/deep/link";
+    NSString *linkTarget = @"../absent";
+    Write([tree stringByAppendingPathComponent:fileName], @"saved file");
+    Link(linkTarget, [tree stringByAppendingPathComponent:linkName]);
+    MMUndoRecord *r = Record(@"remove", nil, nil);
+    NSString *backup = [MMUndo.shared recover:@[@"ignored"] from:tree record:r error:nil];
+    Require(backup != nil, @"capture a whole directory");
+    NSDictionary *recovery = MMRecordDict(r.payload, @"recovery");
+    NSString *target = [[linkTarget dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    Check([MMRecordStrings(recovery, @"saved") isEqualToArray:@[@"ignored"]]
+          && [MMRecordString(MMRecordDict(recovery, @"links"), linkName) isEqualToString:target],
+          @"a whole-directory capture records the nested link target");
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    Rename([tree stringByAppendingPathComponent:@"ignored"], Path(@"original-ignored-directory"));
+    NSString *restored = [tree stringByAppendingPathComponent:@"ignored"];
+
+    NSString *savedFile = [backup stringByAppendingPathComponent:fileName];
+    Rename(savedFile, Path(@"original-directory-file"));
+    Link(linkTarget, savedFile);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(restored),
+          @"Undo refuses an unrecorded symlink substituted for a saved child");
+    Rename(savedFile, Path(@"substituted-directory-file"));
+    Rename(Path(@"original-directory-file"), savedFile);
+
+    NSString *savedLink = [backup stringByAppendingPathComponent:linkName];
+    Rename(savedLink, Path(@"original-directory-link"));
+    Link(@"../different", savedLink);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(restored),
+          @"Undo refuses a changed target for a recorded nested link");
+    Rename(savedLink, Path(@"substituted-directory-link"));
+    Rename(Path(@"original-directory-link"), savedLink);
+
+    Check([MMUndo.shared restore:r.rid] == nil
+          && [Read([tree stringByAppendingPathComponent:fileName]) isEqualToString:@"saved file"]
+          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:[tree stringByAppendingPathComponent:linkName] error:nil]
+              isEqualToString:linkTarget], @"Undo restores the original nested link and its sibling");
 }
 
 static NSURL *Trash(NSString *name, MMUndoRecord *r) {
@@ -273,13 +352,14 @@ static void Lid(void) {
 - (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
 @end
 
-static void UnwritableUndoLog(void) {
-    sqlite3 *db = NULL;
-    Require(sqlite3_open(Path(@"minmacs.sqlite").fileSystemRepresentation, &db) == SQLITE_OK, @"open the fixture log");
-    const char *sql = "CREATE TRIGGER fixture_reject_undo BEFORE INSERT ON rows WHEN NEW.tbl='undo' "
-                      "BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END;";
-    Require(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK, @"make the fixture reject new undo rows");
-    sqlite3_close(db);
+static atomic_uint rejectedCommits;
+
+static int RejectCommit(void *context) {
+    atomic_fetch_add(&rejectedCommits, 1);
+    return 1;
+}
+
+static void CheckUndoWriteRefused(NSString *phase) {
     MMHeadlessAction *action = [MMHeadlessAction new];
     action.finding = [MMFinding expert:@"core" kind:@"cache" stableKey:@"fixture" build:^(MMFindingBuilder *b) {
         b.title = @"fixture";
@@ -296,8 +376,27 @@ static void UnwritableUndoLog(void) {
         dispatch_semaphore_signal(done);
     });
     Require(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0, @"action handles the refused write");
-    Check(r == nil && !action.performed, @"the action does not run when the log refuses its record");
-    Check([error isEqualToString:@"it did not run"], @"a refused undo write uses the window's existing failure notice reason");
+    Check(r == nil && !action.performed, [@"the action does not run when the undo write fails " stringByAppendingString:phase]);
+    Check([error isEqualToString:@"it did not run"], [@"the undo write failure uses the existing notice reason " stringByAppendingString:phase]);
+}
+
+static void UnwritableUndoLog(void) {
+    sqlite3 *db = NULL;
+    Require(sqlite3_open(Path(@"minmacs.sqlite").fileSystemRepresentation, &db) == SQLITE_OK, @"open the fixture log");
+    const char *sql = "CREATE TRIGGER fixture_reject_undo BEFORE INSERT ON rows WHEN NEW.tbl='undo' "
+                      "BEGIN SELECT RAISE(ABORT, 'fixture write refused'); END;";
+    Require(sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK, @"make the fixture reject new undo rows");
+    CheckUndoWriteRefused(@"before RETURNING");
+    Require(sqlite3_exec(db, "DROP TRIGGER fixture_reject_undo", NULL, NULL, NULL) == SQLITE_OK, @"remove the insert trigger");
+    sqlite3_close(db);
+
+    // The commit hook runs when SQLite finishes the statement, after it has handed back the RETURNING row.
+    [MMLog.shared setTestCommitHook:RejectCommit];
+    CheckUndoWriteRefused(@"at commit");
+    [MMLog.shared setTestCommitHook:NULL];
+    Check(atomic_load(&rejectedCommits) == 1, @"SQLite attempts and rejects the undo commit");
+    Check([MMLog.shared latest:@"undo" expert:@"core" subject:@"fixture" since:nil limit:1].count == 0,
+          @"the rejected undo write leaves no record in the log");
 }
 
 int main(void) {
@@ -307,6 +406,8 @@ int main(void) {
         PathsAndOutput();
         Worktree();
         RecoveryLinks();
+        RecoveryRootAncestors();
+        RecoveryDirectoryLinks();
         TrashUndo();
         Lid();
         UnwritableUndoLog();

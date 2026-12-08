@@ -369,11 +369,28 @@ static BOOL RelativePath(NSString *path) {
 static const int kRecoveryDirFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 static int OpenRecoveryRoot(NSString *path) {
-    if (![path hasPrefix:@"/"] || !HasPathBytes(path) || [path.pathComponents containsObject:@"."]
-        || [path.pathComponents containsObject:@".."]) return -1;
-    // A trailing slash would tell open to resolve a link as a directory before O_NOFOLLOW can reject it.
-    while (path.length > 1 && [path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
-    return open(path.fileSystemRepresentation, kRecoveryDirFlags);
+    if (![path hasPrefix:@"/"] || !HasPathBytes(path)) return -1;
+    NSArray<NSString *> *names = path.pathComponents;
+    if ([names containsObject:@"."] || [names containsObject:@".."]) return -1;
+    // macOS spells these root aliases with and without /private. Start at the fixed directory and open every name.
+    BOOL systemAlias = names.count > 1 && [@[@"tmp", @"var", @"etc"] containsObject:names[1]];
+    const int flags = O_SEARCH | O_NOFOLLOW | O_CLOEXEC;
+    int dir = open(systemAlias ? "/private" : "/", flags);
+    for (NSUInteger i = 1; dir >= 0 && i < names.count; i++) {
+        NSString *name = names[i];
+        if ([name isEqualToString:@"/"]) break;   // a trailing slash is its own path component
+        int next = openat(dir, name.fileSystemRepresentation, flags);
+        close(dir);
+        dir = next;
+    }
+    return dir;
+}
+
+static NSData *RecoveryLinkTarget(int dir, const char *name, char *target) {
+    ssize_t n = readlinkat(dir, name, target, PATH_MAX);
+    if (n < 0 || n == PATH_MAX) return nil;
+    target[n] = '\0';
+    return [NSData dataWithBytes:target length:(NSUInteger)n];
 }
 
 /// Recovery lists name entries beneath their root. A link inside that root cannot stand in for a directory.
@@ -618,15 +635,12 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
 static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, NSString *rel, NSMutableDictionary *links) {
     if (S_ISLNK(st->st_mode)) {
         char target[PATH_MAX + 1], had[PATH_MAX + 1];
-        ssize_t n = readlink(from.fileSystemRepresentation, target, PATH_MAX);
-        if (n < 0 || n == PATH_MAX) return NO;
-        target[n] = 0;
-        if (symlink(target, to.fileSystemRepresentation) != 0) {
-            ssize_t m = errno == EEXIST ? readlink(to.fileSystemRepresentation, had, PATH_MAX) : -1;
-            if (m != n || memcmp(had, target, (size_t)n) != 0) return NO;
-        }
+        NSData *data = RecoveryLinkTarget(AT_FDCWD, from.fileSystemRepresentation, target);
+        if (!data) return NO;
+        if (symlink(target, to.fileSystemRepresentation) != 0
+            && (errno != EEXIST || ![data isEqualToData:RecoveryLinkTarget(AT_FDCWD, to.fileSystemRepresentation, had)])) return NO;
         // A restore can recreate this link as saved, and refuse a link substituted for a saved file.
-        links[rel] = [[NSData dataWithBytes:target length:(NSUInteger)n] base64EncodedStringWithOptions:0];
+        links[rel] = [data base64EncodedStringWithOptions:0];
         return YES;
     }
     int in = open(from.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -679,19 +693,34 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         struct stat own;
         if (lstat(src.fileSystemRepresentation, &own) != 0) { [skipped addObject:rel]; continue; }
         BOOL folder = S_ISDIR(own.st_mode), odd = !folder && !S_ISREG(own.st_mode) && !S_ISLNK(own.st_mode);
+        NSMutableDictionary *folderLinks = nil;
         if (folder) {
+            folderLinks = [NSMutableDictionary new];
             NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
-            while ([e nextObject]) {
-                NSString *type = e.fileAttributes.fileType;
-                odd = odd || !([type isEqualToString:NSFileTypeRegular] || [type isEqualToString:NSFileTypeDirectory] || [type isEqualToString:NSFileTypeSymbolicLink]);
-                size += e.fileAttributes.fileSize; if (size > kRecoverTotalMax) break;
+            for (NSString *sub in e) @autoreleasepool {
+                NSDictionary *attrs = e.fileAttributes;
+                NSString *type = attrs.fileType;
+                if ([type isEqualToString:NSFileTypeSymbolicLink]) {
+                    // Record the original's target before copying it into the recovery folder.
+                    char target[PATH_MAX + 1];
+                    NSString *path = [src stringByAppendingPathComponent:sub];
+                    NSData *data = RecoveryLinkTarget(AT_FDCWD, path.fileSystemRepresentation, target);
+                    if (data) folderLinks[[rel stringByAppendingPathComponent:sub]] = [data base64EncodedStringWithOptions:0];
+                    else odd = YES;
+                } else if (![type isEqualToString:NSFileTypeRegular] && ![type isEqualToString:NSFileTypeDirectory]) odd = YES;
+                size += attrs.fileSize;
+                if (size > kRecoverTotalMax) break;
             }
         } else size = (uint64_t)own.st_size;
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
         [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         BOOL copied = !odd && (folder ? [fm copyItemAtPath:src toPath:to error:nil] : RecoverOne(src, to, &own, rel, links));
-        if (copied) { [saved addObject:rel]; total += size; }
+        if (copied) {
+            if (folderLinks.count) [links addEntriesFromDictionary:folderLinks];
+            [saved addObject:rel];
+            total += size;
+        }
         else if (folder) RecoverEach(src, to, rel, saved, skipped, links, &total);
         else [skipped addObject:rel];
     }
@@ -970,11 +999,10 @@ static int RecoveryParent(int root, NSArray<NSString *> *names, BOOL create) {
     return dir;
 }
 
-static BOOL ReadRecoveryLink(int dir, const char *name, char *target, NSData *expected) {
-    ssize_t n = readlinkat(dir, name, target, PATH_MAX);
-    if (n < 0 || n == PATH_MAX) return NO;
-    target[n] = '\0';
-    return !expected || (expected.length == (NSUInteger)n && memcmp(target, expected.bytes, (size_t)n) == 0);
+static BOOL ReadMatchingRecoveryLink(int dir, const char *name, char *target, NSString *encoded) {
+    if (!encoded.length) return NO;
+    NSData *expected = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
+    return expected && [RecoveryLinkTarget(dir, name, target) isEqualToData:expected];
 }
 
 static DIR *RecoveryEntries(int dir) {
@@ -987,13 +1015,14 @@ static DIR *RecoveryEntries(int dir) {
 
 static BOOL DotEntry(const char *name) { return strcmp(name, ".") == 0 || strcmp(name, "..") == 0; }
 
-/// Copies into a private temporary folder. Even a link inside a saved directory is copied only as a link.
-static BOOL CopyRecovered(int from, int to, const char *name, BOOL allowLink, NSData *expected) {
+/// Copies into a private temporary folder. A link at any depth must match the saved target for its path.
+static BOOL CopyRecovered(int from, int to, const char *name, NSString *rel, NSDictionary *links) {
     struct stat st;
     if (fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return NO;
+    NSString *expected = MMRecordString(links, rel);
     if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX + 1];
-        return allowLink && ReadRecoveryLink(from, name, target, expected) && symlinkat(target, to, name) == 0;
+        return ReadMatchingRecoveryLink(from, name, target, expected) && symlinkat(target, to, name) == 0;
     }
     if (expected) return NO;
     if (S_ISREG(st.st_mode)) {
@@ -1016,7 +1045,11 @@ static BOOL CopyRecovered(int from, int to, const char *name, BOOL allowLink, NS
         errno = 0;
         struct dirent *entry = readdir(entries);
         if (!entry) { ok = errno == 0; break; }
-        if (!DotEntry(entry->d_name)) ok = CopyRecovered(in, out, entry->d_name, YES, nil);
+        if (!DotEntry(entry->d_name)) @autoreleasepool {
+            NSString *part = [NSFileManager.defaultManager stringWithFileSystemRepresentation:entry->d_name length:entry->d_namlen];
+            NSString *child = part ? [rel stringByAppendingPathComponent:part] : nil;
+            ok = CopyRecovered(in, out, entry->d_name, child, links);
+        }
     }
     if (ok) ok = fcopyfile(in, out, NULL, COPYFILE_METADATA) == 0;
     if (entries) closedir(entries);
@@ -1041,19 +1074,20 @@ static void ClearRecoveryCopy(int dir) {
     closedir(entries);
 }
 
-static BOOL RestoreRecovered(int from, int to, const char *name, NSData *expected) {
+static BOOL RestoreRecovered(int from, int to, const char *name, NSString *rel, NSDictionary *links) {
     struct stat st;
     if (fstatat(to, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        NSString *expected = MMRecordString(links, rel);
         char target[PATH_MAX + 1];
         // Never write over an existing name. A saved link can already be back after a partial restore.
-        return !S_ISLNK(st.st_mode) || (expected && ReadRecoveryLink(to, name, target, expected));
+        return expected || S_ISLNK(st.st_mode) ? ReadMatchingRecoveryLink(to, name, target, expected) : YES;
     }
     if (errno != ENOENT) return NO;
     char tmp[] = ".minmacs-copy.XXXXXXXX";
     if (!mkdtempat_np(to, tmp)) return NO;
     int work = openat(to, tmp, kRecoveryDirFlags);
     if (work < 0) return NO;
-    BOOL ok = CopyRecovered(from, work, name, expected != nil, expected) && renameatx_np(work, name, to, name, RENAME_EXCL) == 0;
+    BOOL ok = CopyRecovered(from, work, name, rel, links) && renameatx_np(work, name, to, name, RENAME_EXCL) == 0;
     if (!ok) ClearRecoveryCopy(work);
     struct stat held, named;
     if (fstat(work, &held) == 0 && fstatat(to, tmp, &named, AT_SYMLINK_NOFOLLOW) == 0
@@ -1072,12 +1106,10 @@ static BOOL RestoreRecovered(int from, int to, const char *name, NSData *expecte
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
         if (backup < 0 || checkout < 0 || !RelativePath(rel)) { [missed addObject:rel]; continue; }
         NSArray<NSString *> *names = [rel componentsSeparatedByString:@"/"];
-        NSString *encoded = MMRecordString(links, rel);
-        NSData *expected = encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
         int from = RecoveryParent(backup, names, NO);
         if (from < 0) { [missed addObject:rel]; continue; }
         int to = RecoveryParent(checkout, names, YES);
-        if (to < 0 || !RestoreRecovered(from, to, names.lastObject.fileSystemRepresentation, expected)) [missed addObject:rel];
+        if (to < 0 || !RestoreRecovered(from, to, names.lastObject.fileSystemRepresentation, rel, links)) [missed addObject:rel];
         if (to >= 0) close(to);
         close(from);
     }

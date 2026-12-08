@@ -1,6 +1,7 @@
 #!/bin/sh
 # The shared test harness for MinMacs 2.0. Fixtures only.
 # Usage: ./test.sh [section ...]    a section is a file in test/, such as test/locohost.sh. Default is all of them.
+#        ./test.sh --headless act  runs the Act fixtures without building the app.
 #
 # The harness builds its own copy of the app into a temporary MINMACS_HOME and tests that copy.
 # It never uses ~/Applications/MinMacs.app or ~/.local/bin/minmacs, and never launches the app.
@@ -64,11 +65,19 @@ PORT="$MINMACS_HOME/port"
 clang -O1 -Wall -mmacosx-version-min=14.0 test/port.c -o "$PORT" || { echo "test/port.c does not build"; exit 1; }
 
 # core builds the copy every other section tests, so it always runs first.
-sections="test/core.sh"
-if [ $# -gt 0 ]; then
-  for s in "$@"; do [ "$s" = core ] || sections="$sections test/$s.sh"; done
+if [ "${1:-}" = --headless ]; then
+  if [ "$#" -ne 2 ] || [ "$2" != act ]; then
+    echo "usage: ./test.sh --headless act" >&2
+    exit 2
+  fi
+  sections="test/act.sh"
 else
-  for f in $(ls test/*.sh | LC_ALL=C sort); do [ "$f" = test/core.sh ] || sections="$sections $f"; done
+  sections="test/core.sh"
+  if [ $# -gt 0 ]; then
+    for s in "$@"; do [ "$s" = core ] || sections="$sections test/$s.sh"; done
+  else
+    for f in $(ls test/*.sh | LC_ALL=C sort); do [ "$f" = test/core.sh ] || sections="$sections $f"; done
+  fi
 fi
 for f in $sections; do
   [ -f "$f" ] || { echo "no section $f"; fail=$((fail+1)); continue; }

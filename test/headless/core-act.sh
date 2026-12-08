@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-core-act.XXXXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 fixture=$(cd "$fixture" && pwd -P)
-export MINMACS_HOME="$fixture" MINMACS_PREFS_TRIPWIRE=1
+export MINMACS_HOME="$fixture" MINMACS_PREFS_TRIPWIRE="${MINMACS_PREFS_TRIPWIRE:-$fixture/prefs-tripwire}"
 export HOME="$fixture" CLAUDE_CONFIG_DIR="$fixture/claude" CODEX_HOME="$fixture/codex"
 export GIT_CONFIG_GLOBAL="$fixture/gitconfig" GIT_CONFIG_NOSYSTEM=1
 export MINMACS_INSOMNIA_CMD="$fixture/lid-fake"
@@ -31,7 +31,7 @@ EOF
 chmod 0700 "$MINMACS_INSOMNIA_CMD"
 
 find Sources/Core -name '*.m' -print | LC_ALL=C sort >"$fixture/sources"
-clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter \
+TMPDIR="$fixture" clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter \
   -Wstrict-prototypes -Werror -DMM_TESTS "@$fixture/sources" test/headless/core-act.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$fixture/core-act"
 perl -e 'alarm shift; exec @ARGV' 90 "$fixture/core-act"

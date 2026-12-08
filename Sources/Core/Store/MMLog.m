@@ -135,6 +135,12 @@ NSUInteger MMLogMainThreadWrites(void) { return atomic_load(&gMainWrites); }
 
 - (void)dealloc { if (_db) sqlite3_close(_db); }
 
+#ifdef MM_TESTS
+- (void)setTestCommitHook:(int (*)(void *))hook {
+    if (_db) dispatch_sync(_q, ^{ sqlite3_commit_hook(self->_db, hook, NULL); });
+}
+#endif
+
 static void BindText(sqlite3_stmt *st, int i, NSString *s) {
     if (s) sqlite3_bind_text(st, i, s.UTF8String, -1, SQLITE_TRANSIENT); else sqlite3_bind_null(st, i);
 }
@@ -176,11 +182,14 @@ static const char *kColumns = "row, rid, tbl, expert, subject, state, at, body";
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:kLockPatience];
         int rc;
         while (Busy(rc = sqlite3_step(st)) && until.timeIntervalSinceNow > 0) { sqlite3_reset(st); usleep(20000 + arc4random_uniform(30000)); }
-        if (rc == SQLITE_ROW) e = EntryFrom(st);
+        MMLogEntry *row = nil;
+        if (rc == SQLITE_ROW) {
+            row = EntryFrom(st);
+            rc = sqlite3_step(st);   // RETURNING gives the row before the insert commits.
+        }
+        int finalized = sqlite3_finalize(st);
+        if (row && rc == SQLITE_DONE && finalized == SQLITE_OK) e = row;
         else NSLog(@"MinMacs: log append: %s", sqlite3_errmsg(self->_db));
-        // Stepped to the end, so the insert commits here and the WAL checkpoint can run.
-        while (sqlite3_step(st) == SQLITE_ROW) {}
-        sqlite3_finalize(st);
     });
     return e;
 }

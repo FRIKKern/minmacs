@@ -7,6 +7,11 @@
 
 act_dir="$MINMACS_HOME/act"
 mkdir -p "$act_dir/fixtures"
+act_headless=$(TMPDIR="$CC_TMP" bash test/headless/core-act.sh 2>&1)
+act_headless_r=$?
+printf '%s\n' "$act_headless"
+check "act: the standalone Core Act checks pass" 0 "$act_headless_r"
+
 act_cc="clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 $act_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/act/act.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$act_dir/acttest" >"$act_dir/build.log" 2>&1
