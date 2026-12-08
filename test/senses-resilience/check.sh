@@ -1,4 +1,4 @@
-# Headless regressions for MMNet, MMSenses, MMVolumes and MMFolders. Sourced by test.sh.
+# Headless regressions for MMNet, MMSenses, MMVolumes and MMFolders. Sourced by test/senses.sh.
 # The probe uses fixtures in MINMACS_HOME. It needs no app bundle or display session.
 sr_dir="$MINMACS_HOME/senses-resilience.$$"
 mkdir -p "$sr_dir"

@@ -186,3 +186,5 @@ check "the idle close ends the child and the next request starts one" yes "$(sj 
 sn_req=$(printf '{"id":1,"method":"findWorktrees","args":{"roots":["%s"],"skip":["node_modules"]}}' "$sn_repos")
 check "minmacs _walk answers on stdout" 4 "$(printf '%s\n' "$sn_req" | "$BIN" _walk 2>/dev/null | json 'len(j["result"])')"
 check "minmacs help does not list _walk" 0 "$("$BIN" help 2>/dev/null | grep -c _walk)"
+
+. "$ROOT/test/senses-resilience/check.sh"

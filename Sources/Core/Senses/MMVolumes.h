@@ -11,13 +11,15 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Why path is in a place macOS guards with a prompt, such as "on a removable volume, /Volumes/USB" or "in Documents",
-/// or when its volume cannot be verified. Symlinks and mounts on the way are checked on each call. Any queue.
+/// Why path is in a place macOS guards with a prompt, or why its path or volume could not be inspected.
+/// Symlinks and mounts on the way are checked on each call. Any queue.
 NSString *_Nullable MMPathGuardedWhy(NSString *path);
 
-/// Why a pass that nobody started leaves path alone: MMPathGuardedWhy, unless MinMacs has Full Disk Access.
-/// nil when it may read path. The access is read only when path is guarded, at most once a minute. Any queue.
+/// Why a pass that nobody started leaves path alone. Full Disk Access clears guards for macOS prompts.
+/// Inspection failures still leave the path alone. nil when it may read path. Any queue.
 NSString *_Nullable MMBackgroundReadWhyNot(NSString *path);
+/// Also reports whether a known prompt guard is the reason the path was skipped.
+NSString *_Nullable MMBackgroundReadWhyNotWithHint(NSString *path, BOOL *_Nullable needsFullDiskAccess);
 
 /// The guarded paths a pass left alone since launch, path to why, for `minmacs worktrees` and the checks.
 NSDictionary<NSString *, NSString *> *MMGuardedSkips(void);

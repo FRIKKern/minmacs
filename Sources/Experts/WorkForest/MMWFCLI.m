@@ -431,19 +431,27 @@ static int RulesCommand(MMArgs *a) {
     MMWFRules();   // makes the file with its defaults
     NSString *path = [MMExpertDir(kExpert) stringByAppendingPathComponent:@"rules.json"];
     NSArray *roots = MMRepoIndex.shared.roots ?: @[];
-    // D3: a root on a removable or network volume, or in Documents and the like, is left alone without Full Disk Access.
     NSMutableDictionary<NSString *, NSString *> *alone = [NSMutableDictionary new];
-    for (NSString *r in roots) { NSString *why = MMBackgroundReadWhyNot(r); if (why) alone[r] = why; }
-    if (a.json) { [a printJSON:@{@"rules": path, @"roots": roots, @"leftAlone": alone}]; return 0; }
-    [a print:@"%@", path];
-    // With no root, name the file whose roots list takes one, as trees list does; that is core's rules, not this one.
-    if (!roots.count)
-        [a print:@"No folder is watched for worktrees. Add one to the roots list in %@.",
-                 [MMStateFile fileNamed:@"rules" expert:@"core"].path.stringByAbbreviatingWithTildeInPath];
-    for (NSString *r in roots)
-        [a print:@"  %@ %@%@", alone[r] ? @"leaves alone" : @"scans", r.stringByAbbreviatingWithTildeInPath,
-         alone[r] ? [NSString stringWithFormat:@", %@: it needs Full Disk Access", alone[r]]
-                  : [NSFileManager.defaultManager fileExistsAtPath:r] ? @"" : @", missing"];
+    if (!a.json) {
+        [a print:@"%@", path];
+        if (!roots.count)
+            [a print:@"No folder is watched for worktrees. Add one to the roots list in %@.",
+                     [MMStateFile fileNamed:@"rules" expert:@"core"].path.stringByAbbreviatingWithTildeInPath];
+    }
+    for (NSString *r in roots) {
+        BOOL needsFullDiskAccess;
+        NSString *why = MMBackgroundReadWhyNotWithHint(r, &needsFullDiskAccess);
+        if (a.json) {
+            if (why) alone[r] = why;
+        } else if (why) {
+            [a print:@"  leaves alone %@, %@%@", r.stringByAbbreviatingWithTildeInPath, why,
+                     needsFullDiskAccess ? @": it needs Full Disk Access" : @""];
+        } else {
+            [a print:@"  scans %@%@", r.stringByAbbreviatingWithTildeInPath,
+                     [NSFileManager.defaultManager fileExistsAtPath:r] ? @"" : @", missing"];
+        }
+    }
+    if (a.json) [a printJSON:@{@"rules": path, @"roots": roots, @"leftAlone": alone}];
     return 0;
 }
 

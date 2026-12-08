@@ -2,13 +2,14 @@
 // guarded place is opened to find out that it is one.
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Senses/MMPermissions.h"
+#include <errno.h>
 #include <os/lock.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const int kMaxLinks = 32;             // symlinks followed on one path, as the kernel's MAXSYMLINKS
-static NSString *const kUnknownVolume = @"on a volume MinMacs could not verify";
+static NSString *const kMissingMount = @"on a volume MinMacs could not find in the mount table";
 static const char kDataPrefix[] = "/System/Volumes/Data";
 
 static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
@@ -64,18 +65,30 @@ static NSString *MountString(const char *bytes, size_t size) {
     return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
 }
 
-static NSString *VolumeWhy(const struct statfs *m) {
-    if (!m || m->f_mntonname[0] != '/') return kUnknownVolume;
+static NSString *InspectionWhy(int error) {
+    if (error) return @(strerror(error));
+    return [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError userInfo:nil].localizedDescription;
+}
+
+static void KeepVolume(NSString *key, NSString *why) {
+    os_unfair_lock_lock(&gLock);
+    if (!gVolumes) gVolumes = [NSMutableDictionary new];
+    gVolumes[key] = why ?: NSNull.null;
+    os_unfair_lock_unlock(&gLock);
+}
+
+static NSString *VolumeWhy(const struct statfs *m, NSString **failure, NSString **allowKey) {
+    if (!m || m->f_mntonname[0] != '/') { *failure = kMissingMount; return nil; }
     if ((m->f_flags & MNT_LOCAL) && !(m->f_flags & MNT_REMOVABLE) &&
         (!strcmp(m->f_mntonname, "/") || (!strncmp(m->f_mntonname, "/System/Volumes/", 16) &&
                                          !strncmp(m->f_fstypename, "apfs", sizeof m->f_fstypename)))) return nil;
     NSString *at = MountString(m->f_mntonname, sizeof m->f_mntonname);
-    if (!at) return kUnknownVolume;
+    if (!at) { *failure = InspectionWhy(0); return nil; }
     if (!(m->f_flags & MNT_LOCAL)) return [@"on a network volume, " stringByAppendingString:at];
     if (m->f_flags & MNT_REMOVABLE) return [@"on a removable volume, " stringByAppendingString:at];
 
     NSString *from = MountString(m->f_mntfromname, sizeof m->f_mntfromname);
-    if (!from) return kUnknownVolume;
+    if (!from) { *failure = InspectionWhy(0); return nil; }
     NSString *key = [NSString stringWithFormat:@"%d:%d %u %@ %@", m->f_fsid.val[0], m->f_fsid.val[1], m->f_flags, at, from];
     os_unfair_lock_lock(&gLock);
     id kept = gVolumes[key];
@@ -90,16 +103,18 @@ static NSString *VolumeWhy(const struct statfs *m) {
         why = [@"on a removable volume, " stringByAppendingString:at];
     else if ([v[NSURLVolumeIsInternalKey] isEqual:@NO]) why = [@"on an external volume, " stringByAppendingString:at];
     else if (![v[NSURLVolumeIsInternalKey] isEqual:@YES] || ![v[NSURLVolumeIsLocalKey] isEqual:@YES] ||
-             ![v[NSURLVolumeIsRemovableKey] isEqual:@NO] || ![v[NSURLVolumeIsEjectableKey] isEqual:@NO]) return kUnknownVolume;
+             ![v[NSURLVolumeIsRemovableKey] isEqual:@NO] || ![v[NSURLVolumeIsEjectableKey] isEqual:@NO]) {
+        *failure = InspectionWhy(0);
+        return nil;
+    }
 
-    os_unfair_lock_lock(&gLock);
-    if (!gVolumes) gVolumes = [NSMutableDictionary new];
-    gVolumes[key] = why ?: NSNull.null;
-    os_unfair_lock_unlock(&gLock);
+    if (why) KeepVolume(key, why);
+    else *allowKey = key;
     return why;
 }
 
-static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count, NSString *(^classify)(NSString *)) {
+static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count, NSString *(^classify)(NSString *),
+                         NSString **failure) {
     NSMutableArray<NSString *> *todo = [full.pathComponents mutableCopy];
     NSString *at = @"/";
     int links = 0;
@@ -115,35 +130,48 @@ static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count,
         if (why) return why;
         const char *name = next.fileSystemRepresentation;
         const struct statfs *mount = MountAt(mounts, count, name);
-        if (mount && (why = VolumeWhy(mount))) return why;  // check a known mount before even lstat() can reach it
+        NSString *allowKey = nil;
+        if (mount) {   // check a known mount before even lstat() can reach it
+            why = VolumeWhy(mount, failure, &allowKey);
+            if (why || *failure) return why;
+        }
         struct stat st;
         if (lstat(name, &st) != 0) {
-            if (errno == ENOENT || errno == ENOTDIR) return nil;
-            return @"at a path MinMacs could not inspect";
+            int error = errno;
+            if (error != ENOENT && error != ENOTDIR) *failure = InspectionWhy(error);
+            return nil;
         }
         if (S_ISLNK(st.st_mode)) {
             if (++links > kMaxLinks) return nil;   // the kernel refuses the loop too
             char buf[PATH_MAX];
             ssize_t n = readlink(name, buf, sizeof buf);
-            if (n <= 0 || n == sizeof buf) return @"at a link MinMacs could not resolve";
+            if (n <= 0 || n == sizeof buf) { *failure = InspectionWhy(n < 0 ? errno : 0); return nil; }
             NSString *target = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
-            if (!target) return @"at a link MinMacs could not resolve";
+            if (!target) { *failure = InspectionWhy(0); return nil; }
             if ([target hasPrefix:@"/"]) at = @"/";
             [todo replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:target.pathComponents];
             continue;
         }
+        if (mount && (dev_t)mount->f_fsid.val[0] != st.st_dev) {
+            *failure = InspectionWhy(0);   // a different mount is visible at this path
+            return nil;
+        }
         if (!haveDev || st.st_dev != lastDev) {
-            if ((why = VolumeWhy(mount ?: MountOf(mounts, count, st.st_dev)))) return why;
+            if (!mount) {
+                why = VolumeWhy(MountOf(mounts, count, st.st_dev), failure, &allowKey);
+                if (why || *failure) return why;
+            }
             lastDev = st.st_dev;
             haveDev = YES;
         }
+        if (allowKey) KeepVolume(allowKey, nil);
         if (todo.count && !S_ISDIR(st.st_mode)) return nil;
         at = next;
     }
     return nil;
 }
 
-NSString *MMPathGuardedWhy(NSString *path) {
+static NSString *PathGuardedWhy(NSString *path, NSString **failure) {
     if (!path.length) return nil;
     NSString *full = path.stringByExpandingTildeInPath;
     if (![full hasPrefix:@"/"]) full = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:full];
@@ -158,19 +186,35 @@ NSString *MMPathGuardedWhy(NSString *path) {
     int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
     NSString *(^classify)(NSString *) = nil;
 #endif
-    NSString *why = count > 0 && mounts ? PathWhy(full, mounts, count, classify) : kUnknownVolume;
+    NSString *why = nil;
+    if (count > 0 && mounts) why = PathWhy(full, mounts, count, classify, failure);
+    else *failure = kMissingMount;
     free(mounts);
     return why;
 }
 
-NSString *MMBackgroundReadWhyNot(NSString *path) {
-    NSString *why = MMPathGuardedWhy(path);
-    if (!why || MMPermFullDiskQuick() > 0) return nil;
+NSString *MMPathGuardedWhy(NSString *path) {
+    NSString *failure = nil;
+    NSString *why = PathGuardedWhy(path, &failure);
+    return why ?: failure;
+}
+
+NSString *MMBackgroundReadWhyNotWithHint(NSString *path, BOOL *needsFullDiskAccess) {
+    NSString *failure = nil;
+    NSString *guard = PathGuardedWhy(path, &failure);
+    BOOL needsAccess = guard && MMPermFullDiskQuick() <= 0;
+    if (needsFullDiskAccess) *needsFullDiskAccess = needsAccess;
+    NSString *why = needsAccess ? guard : failure;
+    if (!why) return nil;
     os_unfair_lock_lock(&gLock);
     if (!gSkips) gSkips = [NSMutableDictionary new];
     gSkips[path] = why;
     os_unfair_lock_unlock(&gLock);
     return why;
+}
+
+NSString *MMBackgroundReadWhyNot(NSString *path) {
+    return MMBackgroundReadWhyNotWithHint(path, NULL);
 }
 
 NSDictionary<NSString *, NSString *> *MMGuardedSkips(void) {

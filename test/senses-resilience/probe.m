@@ -3,6 +3,7 @@
 #import "Core/Senses/MMSenses.h"
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Store/MMStore.h"
+#include <errno.h>
 #include <sys/socket.h>
 #include <net/if.h>
 #include <net/if_mib.h>
@@ -61,6 +62,7 @@ static void Routes(void) {
 
 static NSString *mountPath;
 static uint32_t mountFlags;
+static dev_t mountDevice = INT32_MAX;
 static BOOL mountUnavailable;
 static BOOL malformedMount;
 
@@ -74,9 +76,10 @@ static int Mounts(struct statfs **out, int flags) {
     struct statfs *entry = &table[n];
     memset(entry, 0, sizeof *entry);
     entry->f_flags = mountFlags;
-    entry->f_fsid.val[0] = INT32_MAX;
+    entry->f_fsid.val[0] = mountDevice;
     strlcpy(entry->f_mntonname, mountPath.fileSystemRepresentation, sizeof entry->f_mntonname);
     strlcpy(entry->f_mntfromname, "fixture", sizeof entry->f_mntfromname);
+    strlcpy(entry->f_fstypename, "apfs", sizeof entry->f_fstypename);
     if (malformedMount) memset(entry->f_mntfromname, 'x', sizeof entry->f_mntfromname);
     return n + 1;
 }
@@ -107,22 +110,45 @@ static void Volumes(NSString *root) {
     Check("volumes: the kernel's removable flag guards the mount", [MMPathGuardedWhy(leaf) hasPrefix:@"on a removable volume"]);
     mountFlags = MNT_LOCAL;
     malformedMount = YES;
-    Check("volumes: malformed mount metadata cannot grant background access", [MMPathGuardedWhy(leaf) containsString:@"could not verify"]);
+    BOOL needsAccess = YES;
+    NSString *why = MMBackgroundReadWhyNotWithHint(leaf, &needsAccess);
+    Check("volumes: malformed mount metadata skips without asking for Full Disk Access", why.length && !needsAccess);
+    malformedMount = NO;
+    // The Data alias reports a local mount at this fixture directory, but lstat still sees the underlying device.
+    NSString *oldLeaf = [oldPath stringByAppendingPathComponent:@"child"];
+    mountPath = [@"/System/Volumes/Data" stringByAppendingString:oldPath];
+    struct stat st;
+    BOOL observed = lstat(oldPath.fileSystemRepresentation, &st) == 0;
+    __block BOOL reachedChild = NO;
+    MMVolumesUseClassifier(^NSString *(NSString *prefix) {
+        if ([prefix isEqualToString:oldLeaf]) reachedChild = YES;
+        return nil;
+    });
+    why = MMBackgroundReadWhyNotWithHint(oldLeaf, &needsAccess);
+    Check("volumes: a mismatched mount device stops the walk before its descendants",
+          observed && st.st_dev != mountDevice && why.length && !needsAccess && !reachedChild);
+    if (observed) mountDevice = st.st_dev;
+    Check("volumes: a matching mount device allows the walk to continue",
+          observed && MMPathGuardedWhy(oldLeaf) == nil && reachedChild);
+    MMVolumesUseClassifier(nil);
     mountPath = nil;
     Check("volumes: a dangling link has no readable target", MMPathGuardedWhy(leaf) == nil);
     NSString *locked = [root stringByAppendingPathComponent:@"locked"];
     NSString *lockedChild = [locked stringByAppendingPathComponent:@"child"];
     made = [fm createDirectoryAtPath:lockedChild withIntermediateDirectories:YES attributes:nil error:nil];
     int blocked = chmod(locked.fileSystemRepresentation, 0000);
-    BOOL refused = [MMPathGuardedWhy(lockedChild) containsString:@"could not inspect"];
+    why = MMBackgroundReadWhyNotWithHint(lockedChild, &needsAccess);
+    BOOL refused = ([why isEqualToString:@(strerror(EACCES))] || [why isEqualToString:@(strerror(EPERM))]) && !needsAccess;
     int restored = chmod(locked.fileSystemRepresentation, 0700);
-    Check("volumes: an unreadable ancestor cannot grant background access", made && blocked == 0 && restored == 0 && (getuid() == 0 || refused));
+    Check("volumes: a permission denial skips without asking for Full Disk Access",
+          made && blocked == 0 && restored == 0 && (getuid() == 0 || refused));
     NSString *documents = [NSHomeDirectory() stringByAppendingPathComponent:@"documents/child"];
     Check("volumes: home folder guards match alternate casing", [MMPathGuardedWhy(documents) isEqualToString:@"in Documents"]);
     NSString *dataAlias = [@"/System/Volumes/Data" stringByAppendingString:documents];
     Check("volumes: the startup Data alias keeps Documents guarded", [MMPathGuardedWhy(dataAlias) isEqualToString:@"in Documents"]);
     mountUnavailable = YES;
-    Check("volumes: an unavailable mount table cannot grant access", [MMPathGuardedWhy(root) containsString:@"could not verify"]);
+    why = MMBackgroundReadWhyNotWithHint(root, &needsAccess);
+    Check("volumes: an unavailable mount table skips without asking for Full Disk Access", why.length && !needsAccess);
     MMVolumesUseMountReader(NULL);
 }
 
