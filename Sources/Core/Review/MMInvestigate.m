@@ -476,11 +476,30 @@ static BOOL Binary(NSData *d) {
     return d.length && memchr(d.bytes, 0, MIN(d.length, (NSUInteger)8192)) != NULL;
 }
 
-static NSString *ReadText(NSData *data) {
+/// The trailing bytes of a UTF-8 scalar that could be completed, or zero.
+static NSUInteger IncompleteUTF8Suffix(NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger start = data.length - 1;
+    while (start > 0 && data.length - start < 3 && (bytes[start] & 0xC0) == 0x80) start--;
+    uint8_t lead = bytes[start];
+    if (lead < 0xC2 || lead > 0xF4) return 0;
+    NSUInteger width = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    NSUInteger tail = data.length - start;
+    if (tail >= width) return 0;
+    if (tail > 1) {
+        // These lead bytes restrict the second byte to the Unicode scalar range and exclude overlong encodings.
+        uint8_t second = bytes[start + 1];
+        if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second >= 0xA0) ||
+            (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second >= 0x90)) return 0;
+    }
+    return tail;
+}
+
+static NSString *ReadText(NSData *data, BOOL truncated) {
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (!text && data.length == kMaxReadBytes) {
-        // The read limit may cut the last UTF-8 scalar in the middle.
-        for (NSUInteger tail = 1; !text && tail <= 3; tail++)
+    if (!text && truncated) {
+        NSUInteger tail = IncompleteUTF8Suffix(data);
+        if (tail)
             text = [[NSString alloc] initWithBytes:data.bytes length:data.length - tail encoding:NSUTF8StringEncoding];
     }
     return text ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
@@ -547,7 +566,8 @@ static NSString *BoundedOutput(NSString *text) {
 
 /// Opens a real path for reading and checks the file it got, so a swap after the check cannot lead out.
 /// A file with more than one hard link is read only when links finds every one of its names inside the folders.
-static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString *real, NSUInteger max, NSString **reason) {
+static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString *real, NSUInteger max,
+                          BOOL *truncated, NSString **reason) {
     // O_NONBLOCK, so a named pipe or a device in the folder never holds the tool server. A regular file reads as before.
     int fd = open(real.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) { *reason = [NSString stringWithFormat:@"%@ could not be opened", Tilde(real)]; return nil; }
@@ -576,6 +596,7 @@ static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString 
         if (n == 0) break;
         used += (NSUInteger)n;
     }
+    if (truncated) *truncated = used == max && fstat(fd, &st) == 0 && st.st_size > (off_t)used;
     close(fd);
     d.length = used;
     return d;
@@ -673,10 +694,11 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
         if (SecretName(real.lastPathComponent) || SecretName(path.lastPathComponent)) {
             *refused = [NSString stringWithFormat:@"%@ may hold secrets and is not read", Tilde(real)]; return nil;
         }
-        NSData *d = ReadScoped(folders, links, real, kMaxReadBytes, &reason);
+        BOOL truncated;
+        NSData *d = ReadScoped(folders, links, real, kMaxReadBytes, &truncated, &reason);
         if (!d) { *refused = reason; return nil; }
         if (Binary(d)) { *refused = [NSString stringWithFormat:@"%@ is not a text file", Tilde(real)]; return nil; }
-        NSString *text = ReadText(d);
+        NSString *text = ReadText(d, truncated);
         NSArray *lines = [text componentsSeparatedByString:@"\n"];
         NSInteger offset = MAX(1, NonnegativeInteger(args[@"offset"])), limit = NonnegativeInteger(args[@"limit"]);
         if (limit <= 0 || limit > 2000) limit = 2000;
@@ -732,7 +754,7 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
                 }
                 if (SecretName(p.lastPathComponent) || size > (off_t)kMaxFileForGrep) return YES;
                 NSString *why = nil;
-                NSData *d = ReadScoped(folders, links, p, kMaxFileForGrep, &why);
+                NSData *d = ReadScoped(folders, links, p, kMaxFileForGrep, NULL, &why);
                 if (!d || Binary(d)) return YES;
                 NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
                 if (!text || !Matches(whole, text)) return YES;

@@ -277,6 +277,13 @@ static void Resilience(NSArray<TExpert *> *experts) {
     [history noteMacCPU:10 memoryUsed:7 << 20 diskFree:8 << 20 at:3600];
     Check(@"a clock rollback does not mix revisited minutes", @YES,
           @([completed.lastObject isEqual:@[@0, @(6 << 20), @(8 << 20)]]));
+    MMHistory *sameMinute = [MMHistory new];
+    [sameMinute noteMacCPU:90 memoryUsed:9 << 20 diskFree:0 at:59];
+    [sameMinute noteMacCPU:20 memoryUsed:2 << 20 diskFree:0 at:30];
+    [sameMinute noteMacCPU:40 memoryUsed:4 << 20 diskFree:0 at:40];
+    MMHistoryMinute afterRollback = [[sameMinute viewAt:40].mac minuteAt:59];
+    Check(@"a rollback within a minute averages only the new samples", @"2 30 3",
+          [NSString stringWithFormat:@"%u %g %g", (unsigned)afterRollback.passes, afterRollback.cpuPercent, afterRollback.megabytes]);
     NSTimeInterval later = 3600 + 983040 * 60.0; // The low minute tag and physical slot both repeat.
     Check(@"an old ring cell is still a gap after its minute tag repeats", @0, @([[history viewAt:later].mac minuteAt:59].passes));
     [history noteMacCPU:60 memoryUsed:9 << 20 diskFree:8 << 20 at:later];

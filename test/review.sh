@@ -209,6 +209,18 @@ rv_fx judgepar "$rv_app" --keep "#web" >/dev/null; rv_fresh
 RV_TEST_GO="#dev" RV_TEST_UNSURE="#api,#docs" RV_TEST_KEEP="#api" "$RV" review "$rv_dir/judgepar.json" --model haiku --judge --batch 1 --parallel 3 >"$rv_dir/out.json"
 check "the judge in parallel batches of one gives the same verdicts" "in_use idle 3" \
   "$(rv_get "' '.join([v['word'] for k, v in j['verdicts'].items() if k.endswith(e)][0] for e in ('#api', '#docs')) + ' ' + str(j['decided'].get('judge'))")"
+rv_fx judgerows "$rv_app" >/dev/null; rv_fresh
+RV_TEST_JUDGE_ROWS='{
+  "#dev":  {"decision":"idle","confidence":0.9,"evidence":""},
+  "#api":  {"decision":"idle","confidence":0.9,"evidence":"","reason":42},
+  "#docs": {"decision":"idle","confidence":0.9,"reason":"quiet"},
+  "#web":  {"decision":"idle","confidence":0.9,"reason":"quiet","evidence":[]}
+}' "$RV" review "$rv_dir/judgerows.json" --model haiku --judge >"$rv_dir/out.json"
+for rv_id in dev api docs web; do
+  check "judge keeps $rv_id with missing or non-string reason or evidence" "in_use judge-failed" "$(rv_vd word "$rv_id") $(rv_vd decided_by "$rv_id")"
+done
+check "the valid judge row still goes with empty evidence" "idle judge 1" \
+  "$(rv_get "' '.join(v['word'] + ' ' + v['decided_by'] for k, v in j['verdicts'].items() if k.endswith(':postgres')) + ' ' + str(j['decided'].get('judge'))")"
 rv_fx judgefail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_GO="#dev" RV_TEST_JUDGE_FAIL=1 "$RV" review "$rv_dir/judgefail.json" --model haiku --judge >"$rv_dir/out.json"
 check "a failed judge is reported" True "$(rv_get "'the judge fails' in (j['judge_error'] or '')")"

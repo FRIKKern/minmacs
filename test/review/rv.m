@@ -198,12 +198,20 @@ static void Resilience(void) {
     for (NSUInteger i = 0; i < 57; i++) [large appendString:longLine];
     [large writeToFile:textPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     [@"needle\n" writeToFile:[root stringByAppendingPathComponent:@"match.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    const NSUInteger readLimit = 512 * 1024;
     NSMutableData *cut = [[@"first 🌍\n" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
     NSUInteger firstLineBytes = cut.length;
-    cut.length = 512 * 1024 - 2;
+    cut.length = readLimit - 2;
     memset((uint8_t *)cut.mutableBytes + firstLineBytes, 'x', cut.length - firstLineBytes);
     [cut appendData:[@"🌍\n" dataUsingEncoding:NSUTF8StringEncoding]];
     [cut writeToFile:[root stringByAppendingPathComponent:@"cut.log"] atomically:YES];
+    NSMutableData *latin = [NSMutableData dataWithLength:readLimit];
+    memset(latin.mutableBytes, 'x', readLimit);
+    [latin replaceBytesInRange:NSMakeRange(readLimit - 2, 2) withBytes:"\n\xe9"];
+    [latin writeToFile:[root stringByAppendingPathComponent:@"latin.log"] atomically:YES];
+    [latin replaceBytesInRange:NSMakeRange(readLimit - 3, 3) withBytes:"\n\xe0\x80"];
+    [latin appendBytes:"\n" length:1];
+    [latin writeToFile:[root stringByAppendingPathComponent:@"invalid-utf8.log"] atomically:YES];
     NSString *audit = [dir stringByAppendingPathComponent:@"audit"];
     [@"{\"tool\":\"fixture\"}\n" writeToFile:audit atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSString *nulPath = [name stringByAppendingFormat:@"%Cignored", (unichar)0];
@@ -216,9 +224,11 @@ static void Resilience(void) {
         Tool(@"Read", @{@"file_path": nulPath}),
         Tool(@"Read", @{@"file_path": name}),
         Tool(@"Read", @{@"file_path": @"cut.log", @"limit": @1}),
+        Tool(@"Read", @{@"file_path": @"latin.log", @"offset": @2, @"limit": @1}),
+        Tool(@"Read", @{@"file_path": @"invalid-utf8.log", @"offset": @2, @"limit": @1}),
     ]);
-    Out(@"a partial JSON-RPC request does not stop the tool loop", @"8", N(replies.count));
-    if (replies.count != 8) return;
+    Out(@"a partial JSON-RPC request does not stop the tool loop", @"10", N(replies.count));
+    if (replies.count != 10) return;
     Out(@"Read clips at a composed-character boundary", @"1", N([ReplyText(replies, 0) hasSuffix:[line stringByAppendingString:@"\n"]]));
     Out(@"Read with the largest offset returns an empty range", @"1", N([ReplyText(replies, 1) containsString:@"no lines"]));
     Out(@"Grep accepts a missing optional case flag", @"1", N([ReplyText(replies, 2) containsString:@":1: needle"]));
@@ -229,8 +239,11 @@ static void Resilience(void) {
     Out(@"the tool output limit counts UTF-8 bytes", @"1", N([full lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 100 * 1024
         && [full hasSuffix:@"[cut here: the output limit]\n"]));
     Out(@"a byte cut in the final UTF-8 scalar preserves earlier text", @"1", N([ReplyText(replies, 7) containsString:@"first 🌍"]));
+    Out(@"a 512 KiB Latin-1 file keeps its final character", @"1", N([ReplyText(replies, 8) hasSuffix:@"\té\n"]));
+    NSString *invalidSuffix = [NSString stringWithFormat:@"\tà%C\n", (unichar)0x80];
+    Out(@"an invalid UTF-8 suffix at the cutoff stays Latin-1", @"1", N([ReplyText(replies, 9) hasSuffix:invalidSuffix]));
     NSString *auditText = [NSString stringWithContentsOfFile:audit encoding:NSUTF8StringEncoding error:nil];
-    Out(@"the audit appends to existing records", @"10", N([auditText componentsSeparatedByString:@"\n"].count));
+    Out(@"the audit appends to existing records", @"12", N([auditText componentsSeparatedByString:@"\n"].count));
     NSArray *withoutLog = ToolReplies(@[root], dir, @[Tool(@"Read", @{@"file_path": @"match.txt"})]);
     Out(@"an unwritable audit path leaves the tool available", @"1", N(withoutLog.count == 1 && [ReplyText(withoutLog, 0) containsString:@"needle"]));
 }

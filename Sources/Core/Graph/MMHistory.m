@@ -92,7 +92,7 @@ static void AddValue(MMHistorySlot *s, NSTimeInterval t, double cpu, double mb) 
     uint32_t m = MinuteOf(t);
     uint32_t last = MinuteOf(s->lastSeen);
     if (s->hasValue) {
-        if (m < last || m - last >= MMHistoryMinutes) memset(s->cells, 0, sizeof s->cells);
+        if (t < s->lastSeen || m - last >= MMHistoryMinutes) memset(s->cells, 0, sizeof s->cells);
         else for (uint32_t gap = last + 1; gap < m; gap++) s->cells[gap % MMHistoryMinutes].passes = 0;
     }
     MMHistoryCell *x = &s->cells[m % MMHistoryMinutes];
