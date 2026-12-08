@@ -297,7 +297,15 @@ int main(int argc, const char *argv[]) {
         for (int i = 2; i < argc; i++) [words addObject:@(argv[i])];
         NSDictionary *req = @{@"cli": words, @"program": @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath};
         __block NSDictionary *reply;
-        OffMain(^{ reply = MMCLIReply(req); });
+        BOOL wrapUp = words.count >= 2 && [words[0] isEqual:@"work"] && [words[1] isEqual:@"wrap-up"];
+        OffMain(^{
+            // Finish the cold snapshot's worktree walks before Wrap Up rechecks the caches. A queued walk can
+            // still have node_modules open during the recheck, which correctly keeps an open cache.
+            BOOL readNow = MMWFReadNow;
+            if (wrapUp) MMWFReadNow = YES;
+            reply = MMCLIReply(req);
+            MMWFReadNow = readNow;
+        });
         fputs([reply[@"out"] description].UTF8String ?: "", stdout);
         fputs([reply[@"err"] description].UTF8String ?: "", stderr);
         fflush(stdout);
