@@ -21,6 +21,7 @@
 #import "Core/MMCore.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
+#import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
 
@@ -73,7 +74,11 @@ static NSArray<NSString *> *Projects(void) {
         }
         [sessions addObject:x];
     }
-    return [MMFacts generation:generation sample:sample power:nil agents:@[] sessions:sessions
+    NSString *free = Env(@"NN_DATA_VOLUME_FREE");
+    MMPower *power = free ? MMPowerFrom(@{}) : nil;
+    if ([power respondsToSelector:NSSelectorFromString(@"dataVolumeFreeBytes")])
+        [power setValue:@(free.longLongValue) forKey:@"dataVolumeFreeBytes"];
+    return [MMFacts generation:generation sample:sample power:power agents:@[] sessions:sessions
                      worktrees:trees clutter:MMClutterCatalog.shared.items git:git];
 }
 - (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
@@ -160,7 +165,8 @@ int main(int argc, const char *argv[]) {
 
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"verb"] && args.count > 1) {
-            for (MMVerbSpec *v in e.verbs) if ([v.verb isEqualToString:args[1]]) {
+            NSArray *verbs = [args[1] isEqualToString:@"status"] ? MMCoreVerbs() : e.verbs;
+            for (MMVerbSpec *v in verbs) if ([v.verb isEqualToString:args[1]]) {
                 MMArgs *a = [MMArgs verb:v.verb words:[args subarrayWithRange:NSMakeRange(2, args.count - 2)] usage:v.usage];
                 a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
                 return v.run(a);
