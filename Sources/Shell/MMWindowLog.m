@@ -351,6 +351,16 @@ static MMWindowLogEntry *NoticeEntry(MMLogEntry *row, NSDate *now) {
     // The title is title case for a notification. In the log it is the first sentence, in sentence case, where a name
     // keeps its capitals: MinMacs, the Trash, the Mac.
     NSString *first = Sentence(SentenceCase(title));
+    if (text && [row.expert isEqualToString:@"workforest"] &&
+        ([first hasSuffix:@" worktree kept."] || [first hasSuffix:@" worktrees kept."])) {
+        // Older removal notices saved the rollback error verbatim. Git output and the staging path can span lines.
+        NSRange reason = [text rangeOfString:@": it changed right before the delete, so it stays"];
+        if (reason.location == NSNotFound &&
+            ([text containsString:@".minmacs-deleting-"] || [text containsString:@"It waits at /"]))
+            reason = [text rangeOfString:@": "];
+        if (reason.location != NSNotFound)
+            text = [[text substringToIndex:reason.location] stringByAppendingString:@": it was not removed"];
+    }
     NSString *s = text ? [NSString stringWithFormat:@"%@ %@", first, Sentence([text stringByReplacingOccurrencesOfString:@"\n" withString:@" "])] : first;
     return MMWindowLogEntryOf(row, @"notice", s, nil, now);
 }

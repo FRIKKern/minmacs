@@ -126,6 +126,27 @@ static void LogUndoWords(void) {
       [NSString stringWithFormat:@"%@ %@", YN(refused.entries.firstObject.canUndo), refused.entries.firstObject.sentence]);
 }
 
+static void LogRollbackNotice(void) {
+    MMLog *log = [[MMLog alloc] initWithPath:[Dir(@"rollback-notice") stringByAppendingPathComponent:@"log.sqlite"]];
+    NSString *expert = @"workforest", *subject = @"atlas/fix-auth", *title = @"1 worktree Kept";
+    NSString *diagnostic = @"git worktree move refused.\nIt waits at /fixture/.fix-auth.minmacs-deleting-42, since it could not go back";
+    NSString *legacy = [@"it changed right before the delete, so it stays: " stringByAppendingString:diagnostic];
+    NSDictionary *permanent = @{@"removal": @{@"choice": @"permanent", @"deleted": @NO}};
+    NSMutableDictionary *failed = [UndoBody(@"rollback", @"remove", subject, @"failed", @"manual", nil, permanent, nil, legacy) mutableCopy];
+    failed[@"expert"] = expert;
+    [log append:@"undo" rid:@"rollback" expert:expert subject:subject state:@"failed" body:failed];
+    for (NSString *reason in @[legacy, diagnostic, @"no git bundle, so it stays: the bundle failed"]) {
+        NSString *text = [NSString stringWithFormat:@"%@: %@", subject, reason];
+        [log append:MMLogNoticeTable rid:nil expert:expert subject:title state:@"notice" body:@{@"expert": expert, @"title": title, @"text": text}];
+    }
+    NSArray<MMWindowLogEntry *> *entries = MMWindowLogRead(log, NSDate.date, 10, 0).entries;
+    NSString *safe = @"1 worktree kept. Atlas/fix-auth: it was not removed.";
+    T(@"log notice: saved rollback warnings and the failed undo use the existing failure sentences",
+      [@[@"1 worktree kept. Atlas/fix-auth: no git bundle, so it stays: the bundle failed.", safe, safe,
+         @"Could not remove the worktree atlas/fix-auth."] componentsJoinedByString:@" | "],
+      [[entries valueForKey:@"sentence"] componentsJoinedByString:@" | "]);
+}
+
 /// Real records in the fixture home: one that can come back, one an older MinMacs deleted at once, a tool's own
 /// cleanup and a failed quit. Only the first is offered Undo. A press goes through the controller to -[MMUndo
 /// restore:], the file is back, and the entry says it was taken back.
@@ -251,6 +272,7 @@ static void LogUndoRun(void) {
 
 static void LogUndo(void) {
     LogUndoWords();
+    LogRollbackNotice();
     LogUndoPress();
     LogUndoRun();
 }
