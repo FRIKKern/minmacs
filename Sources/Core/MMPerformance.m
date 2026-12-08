@@ -195,6 +195,18 @@ static uint64_t MemoryUsed(MMHistoryView *h) {
     return MMReadHostLoad().memoryUsed;
 }
 
+#ifdef MM_TESTS
+static _Thread_local uint64_t gTestMemoryTotal;
+void MMPerformanceUseMemoryTotal(uint64_t bytes) { gTestMemoryTotal = bytes; }
+#endif
+
+static uint64_t MemoryTotal(void) {
+#ifdef MM_TESTS
+    if (gTestMemoryTotal) return gTestMemoryTotal;
+#endif
+    return NSProcessInfo.processInfo.physicalMemory;
+}
+
 /// The bytes the processes of procs hold that no earlier group claimed: each process tree in the sample, each pid once.
 /// Without a sample, or when no process of the finding is in it, the finding's own cost.
 static uint64_t Claim(MMSample *sample, MMFinding *f, NSMutableSet<NSNumber *> *claimed) {
@@ -527,7 +539,7 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
     uint64_t an = 0;
     for (MMPerformanceRow *r in groups[MMPerformanceApps]) an = AddBytes(an, AppClaim(sample, r.finding, held));
     mem[MMPerformanceApps] = @(an);
-    m.memory = [MMPerformanceSideRing side:MMPerformanceMemory total:NSProcessInfo.processInfo.physicalMemory
+    m.memory = [MMPerformanceSideRing side:MMPerformanceMemory total:MemoryTotal()
                                       used:MemoryUsed(history ?: s.history)
                                      order:@[MMPerformanceServers, MMPerformanceAgents, MMPerformanceApps, MMPerformanceHelpers] bytes:mem];
 

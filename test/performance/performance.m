@@ -310,7 +310,7 @@ static void Model(void) {
 
     // The ring.
     T(@"performance: memory total is the Mac's physical memory", @(NSProcessInfo.processInfo.physicalMemory), @(p.memory.total));
-    T(@"performance: memory used is the Mac ring's newest minute", @(8 * GB), @(p.memory.used));
+    T(@"performance: memory used is the Mac ring's newest minute, capped at the host total", @(MIN(8 * GB, p.memory.total)), @(p.memory.used));
     T(@"performance: disk total and used come from MMPower", @"1000 700", [NSString stringWithFormat:@"%llu %llu", p.disk.total / GB, p.disk.used / GB]);
     T(@"performance: memory parts in ring order, other last", @"servers,agents,apps,helpers,other", [p.memory.order componentsJoinedByString:@","]);
     T(@"performance: disk parts in ring order, other last", @"worktrees,clutter,other", [p.disk.order componentsJoinedByString:@","]);
