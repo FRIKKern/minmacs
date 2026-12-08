@@ -6,6 +6,7 @@
 //                               graph, the busy line, the stall's notice, and the late read once it is let go
 //   tool volumes <fixture>      the volume check and what the passes leave alone without Full Disk Access
 //   tool fda <fixture>          the same folder with Full Disk Access: read
+//   tool roots <fixture> granted|denied [text]   cold status over two fixture roots and a fake Full Disk Access probe
 // Each prints one line per check, CHECK<TAB>name<TAB>want<TAB>got, and END last.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
@@ -214,6 +215,15 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"hang"]) return Hang(arg);
         if ([cmd isEqualToString:@"volumes"]) return Volumes(arg, 0);
         if ([cmd isEqualToString:@"fda"]) return Volumes(arg, 1);
+        if ([cmd isEqualToString:@"roots"]) {
+            char real[PATH_MAX];
+            NSString *guarded = [@(realpath(arg.fileSystemRepresentation, real) ?: arg.fileSystemRepresentation) stringByAppendingPathComponent:@"guarded"];
+            UseDisk(argc > 3 && !strcmp(argv[3], "denied") ? 0 : 1);
+            MMVolumesUseClassifier(^NSString *(NSString *p) { return [p isEqualToString:guarded] ? @"in Documents" : nil; });
+            MMRegisterExpert(MMWorkForestExpert.shared);
+            const char *words[] = {"minmacs", "status", "--json"};
+            return MMRunCLI(argc > 4 && !strcmp(argv[4], "text") ? 2 : 3, words);
+        }
         fprintf(stderr, "usage: tool hang <folder> | volumes <fixture> | fda <fixture>\n");
         return 2;
     }

@@ -266,6 +266,8 @@ MinMacs never makes macOS ask you anything on its own, decision D3: these Macs r
 
 To find out, MinMacs reads the kernel's mount table and follows the path from the top with `lstat` and `readlink`, stopping at the first part on another volume or in a guarded folder: nothing inside is opened. A volume is guarded when it is not local, or when macOS says it is removable, ejectable or not internal; the boot volume and its system volumes never are. Each answer is kept a minute. `minmacs worktrees rules` names each root left alone and why. Grant Full Disk Access in the permissions panel, `minmacs permissions open`, and the next pass reads them.
 
+WorkForest keeps the last observed checkout paths in `workforest/repo-scan.json` in the support folder. If a root becomes unreadable, `minmacs status` gives its last known count and the local log records the access failure. The retained paths serve local reporting. Reviews use the checkouts the current scan can read.
+
 Should a read still sit in a call to macOS, the agent session read waits at most 2 seconds before the graph builds without it, a request on `core.sock` that waits 5 seconds for its turn is told busy, and `ping` always answers. After 30 seconds one notice names what waits and where, and `status` on `core.sock` lists it.
 
 To tell a running Hermes Agent turn, MinMacs opens each Hermes `state.db` read-only and reads only the `holder` and `expires_at` columns of `session_turn_leases`. No conversation column is read: nothing in its `sessions` or `messages` tables.

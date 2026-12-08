@@ -13,6 +13,7 @@
 #import <stdlib.h>
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "Core/Senses/MMPermissions.h"
 #import "UI/MMFormat.h"
 
 // From MMSelfCLI.m.
@@ -169,7 +170,8 @@ static NSString *LoginItemWord(void) {
 
 /// D3: what a fleet Mac still needs a person for once, read without asking anything. The lid rule from sudo -n -l,
 /// the notification permission from UNUserNotificationCenter's settings, which only an app process can read, and the
-/// login item from SMAppService. A value that cannot be read is null. needsPerson lists what is missing.
+/// login item from SMAppService. The Full Disk Access probe opens no guarded work folder and asks nothing.
+/// A value that cannot be read is null. needsPerson lists what is known to be missing.
 static NSDictionary *Provision(BOOL inApp) {
     __block BOOL lidRule = NO;
     OffMainWait(15, ^{ lidRule = [MMLidOverride ruleInstalled]; });
@@ -185,6 +187,7 @@ static NSDictionary *Provision(BOOL inApp) {
     NSString *login = LoginItemWord();
     NSMutableArray *needs = [NSMutableArray new];
     if (!lidRule) [needs addObject:@"lidRule"];
+    if ([MMPermProbeNow() fullDiskAccess] == 0) [needs addObject:MMPermFullDisk];
     if ([notifications isEqual:@NO]) [needs addObject:@"notifications"];
     if ([login isEqualToString:@"requiresApproval"]) [needs addObject:@"loginItem"];
     return @{@"unattended": @(MMUnattended()), @"lidRuleInstalled": @(lidRule), @"notificationsAuthorized": notifications,
@@ -276,7 +279,8 @@ static int Device(MMArgs *a) {
     [a print:@"Agents:  %@ working of %@%@", ag[@"working"], ag[@"total"],
              [ag[@"workingNames"] count] ? [@": " stringByAppendingString:[ag[@"workingNames"] componentsJoinedByString:@", "]] : @""];
     [a print:@"Quiet:   %@", [q[@"active"] boolValue] ? MMQuietWhy() ?: @"active" : @"no hold"];
-    NSDictionary *needWords = @{@"lidRule": @"the lid rule", @"notifications": @"notifications", @"loginItem": @"the login item"};
+    NSDictionary *needWords = @{@"lidRule": @"the lid rule", MMPermFullDisk: @"Full Disk Access",
+                                @"notifications": @"notifications", @"loginItem": @"the login item"};
     NSMutableArray *needs = [NSMutableArray array];
     for (NSString *k in j[@"provision"][@"needsPerson"]) [needs addObject:needWords[k] ?: k];
     NSString *needList = needs.count > 1

@@ -179,9 +179,10 @@ static NSString *SelfPath(void) {
 }
 
 - (void)findWorktrees:(NSArray<NSString *> *)roots skip:(NSArray<NSString *> *)names
-                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSError *error))reply {
+                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable, NSError *error))reply {
     [self call:@"findWorktrees" args:@{@"roots": roots ?: @[], @"skip": names ?: @[]} done:^(id r, NSError *e) {
-        reply([r isKindOfClass:NSArray.class] ? r : nil, e);
+        if (![r isKindOfClass:NSDictionary.class]) { reply(nil, nil, e); return; }
+        reply(r[@"trees"], r[@"unreadable"], e);
     }];
 }
 
@@ -221,21 +222,44 @@ static id ExactSize(NSDictionary *args, NSString **error) {
 
 #pragma mark - The child: worktrees
 
+static void WalkFailure(NSMutableDictionary *unreadable, NSString *path, int code) {
+    if (code != ENOENT && code != ENOTDIR) unreadable[path] = @(code);
+}
+
+static NSArray<NSString *> *WalkNames(NSString *folder, NSString *root, NSMutableDictionary *unreadable) {
+    NSError *error = nil;
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:&error];
+    if (names) return names;
+    NSError *posix = [error.domain isEqualToString:NSPOSIXErrorDomain] ? error : error.userInfo[NSUnderlyingErrorKey];
+    int code = EIO;
+    if ([posix.domain isEqualToString:NSPOSIXErrorDomain]) code = (int)posix.code;
+    else if (error.code == NSFileReadNoPermissionError) code = EACCES;
+    else if (error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError) code = ENOENT;
+    WalkFailure(unreadable, root, code);
+    return nil;
+}
+
 /// Folders under the roots that hold a .git: a folder for a main checkout, a file for a linked worktree.
 /// From Walk in WorkForest Trees.m:57. Hidden folders, skipped names and the inside of repos are not searched.
-static void Walk(NSString *dir, NSInteger depth, BOOL root, NSSet *skip, NSMutableSet *mains, NSMutableSet *linked) {
+static void Walk(NSString *dir, NSInteger depth, BOOL root, NSSet *skip, NSMutableSet *mains, NSMutableSet *linked,
+                 NSMutableDictionary *unreadable) {
     struct stat st;
     // stat follows a symlinked .git as fileExistsAtPath did. lstat below never follows a symlinked folder.
     if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) {
+        if (access(dir.fileSystemRepresentation, R_OK | X_OK) != 0) { WalkFailure(unreadable, dir, errno); return; }
         [(S_ISDIR(st.st_mode) ? mains : linked) addObject:dir];
         if (!root) return;   // a scan root that is itself a repo is still searched
+    } else if (errno != ENOENT && errno != ENOTDIR) {
+        WalkFailure(unreadable, dir, errno);
+        return;
     }
     if (depth <= 0) return;
-    for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+    for (NSString *n in WalkNames(dir, dir, unreadable)) {
         if ([n hasPrefix:@"."] || [skip containsObject:n]) continue;
         NSString *p = [dir stringByAppendingPathComponent:n];
-        if (lstat(p.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;   // no symlinks
-        @autoreleasepool { Walk(p, depth - 1, NO, skip, mains, linked); }
+        if (lstat(p.fileSystemRepresentation, &st) != 0) { WalkFailure(unreadable, p, errno); continue; }
+        if (!S_ISDIR(st.st_mode)) continue;   // no symlinks
+        @autoreleasepool { Walk(p, depth - 1, NO, skip, mains, linked, unreadable); }
     }
 }
 
@@ -276,17 +300,19 @@ static NSDictionary *Linked(NSString *dir) {
 static id FindWorktrees(NSDictionary *args, NSString **error) {
     NSSet *skip = [NSSet setWithArray:[args[@"skip"] isKindOfClass:NSArray.class] ? args[@"skip"] : @[]];
     NSMutableSet *mains = [NSMutableSet new], *linked = [NSMutableSet new];
+    NSMutableDictionary *unreadable = [NSMutableDictionary new];
     for (NSString *root in args[@"roots"])
-        if ([root isKindOfClass:NSString.class]) Walk(root.stringByStandardizingPath, kWalkDepth, YES, skip, mains, linked);
+        if ([root isKindOfClass:NSString.class]) Walk(root.stringByStandardizingPath, kWalkDepth, YES, skip, mains, linked, unreadable);
     // A main checkout names its linked worktrees in .git/worktrees/*/gitdir, also those outside the roots.
-    NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *repo in mains) {
         NSString *wts = [repo stringByAppendingPathComponent:@".git/worktrees"];
-        for (NSString *n in [fm contentsOfDirectoryAtPath:wts error:nil]) {
+        for (NSString *n in WalkNames(wts, repo, unreadable)) {
             NSString *gitFile = ReadLine([[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"]);
             NSString *dir = gitFile.stringByStandardizingPath.stringByDeletingLastPathComponent;
             struct stat st;
-            if (dir.length && stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) [linked addObject:dir];
+            if (!dir.length) continue;
+            if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) [linked addObject:dir];
+            else WalkFailure(unreadable, dir, errno);
         }
     }
     NSMutableArray *out = [NSMutableArray new];
@@ -296,7 +322,7 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
         NSDictionary *e = Linked(dir);
         if (e) [out addObject:e];
     }
-    return out;
+    return @{@"trees": out, @"unreadable": unreadable};
 }
 
 #pragma mark - The child: the loop

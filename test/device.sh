@@ -68,6 +68,15 @@ DV_IN='{"builtin": true, "asleep": false, "active": true, "main": true, "display
 DV_EXT='{"builtin": false, "asleep": false, "active": true, "main": false, "displayID": 7, "width": 1920, "height": 1080, "vendor": 9999, "model": 1}'
 DV_IN_ASLEEP='{"builtin": true, "asleep": true, "active": true, "main": true, "displayID": 1}'
 
+dv_case disk_missing '{"fullDisk": 0}'
+dv_case disk_granted '{"fullDisk": 1}'
+dv_case disk_unknown '{"fullDisk": -1}'
+check "device: missing Full Disk Access needs a person" True "$(dv_get disk_missing "'fullDisk' in j['provision']['needsPerson']")"
+check "device: granted Full Disk Access needs no person" False "$(dv_get disk_granted "'fullDisk' in j['provision']['needsPerson']")"
+check "device: an unknown probe does not claim access is missing" False "$(dv_get disk_unknown "'fullDisk' in j['provision']['needsPerson']")"
+MINMACS_HOME="$dv/home-disk_missing" "$DQ" device "$dv/disk_missing.facts" --text >"$dv/disk_missing.txt"
+check "device: the Setup line spells out Full Disk Access" 1 "$(grep -c '^Setup:.*Full Disk Access' "$dv/disk_missing.txt")"
+
 dv_case open '{"power": {"onAC": false, "batteryPercent": 55, "lowPowerMode": true, "thermal": 2, "memoryPressure": 4, "diskFree": 1000, "diskTotal": 2000}, "displays": ['"$DV_IN"']}'
 check "device: the fixture run exits with a report" ok "$(python3 -I test/device/shape.py <"$dv/open.json" | head -5 | tr '\n' ' ' | sed 's/ $//')"
 check "device: on battery, as the power source says" "False 55 True serious" \

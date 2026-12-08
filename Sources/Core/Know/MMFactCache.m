@@ -125,6 +125,10 @@
     @synchronized (self) { return key ? _entries[key][@"value"] : nil; }
 }
 
+- (NSArray<NSString *> *)keys {
+    @synchronized (self) { return _entries.allKeys; }
+}
+
 - (BOOL)changed:(NSString *)key fingerprint:(NSString *)fingerprint {
     @synchronized (self) {
         NSDictionary *e = key ? _entries[key] : nil;

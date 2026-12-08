@@ -377,7 +377,7 @@ static int Zombie(pid_t pid) {
 static int Worker(NSString *root, NSString *sizeDir) {
     id<MMWorker> w = MMSharedWorker();
     __block NSArray *trees = nil; __block NSError *err1 = nil; __block BOOL replyOnMain = YES;
-    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSError *e) {
+    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSDictionary *unreadable, NSError *e) {
         trees = t ?: @[]; err1 = e; replyOnMain = NSThread.isMainThread;
     }];
     Spin(10, ^BOOL { return trees != nil; });
@@ -402,7 +402,7 @@ static int Worker(NSString *root, NSString *sizeDir) {
     if (kid > 0) kill(kid, SIGTERM);
     Spin(5, ^BOOL { return inflightDone; });
     __block NSArray *again = nil;
-    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSError *e) { again = t ?: @[]; }];
+    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSDictionary *unreadable, NSError *e) { again = t ?: @[]; }];
     Spin(10, ^BOOL { return again != nil; });
     pid_t kid2 = 0;
     x = [MMSenses.shared sampleNow];

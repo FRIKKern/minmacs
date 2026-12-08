@@ -59,6 +59,60 @@ for st_mode in volumes fda; do
   check "stuck: the $st_mode run printed every check" yes "$st_ended"
 done
 
+echo "-- unreadable worktree roots keep their last count"
+st_roots="$(cd "$st_dir" && pwd -P)/roots"
+mkdir -p "$st_roots/guarded/repo" "$st_roots/plain/repo" "$st_roots/open"
+for st_repo in "$st_roots/guarded/repo" "$st_roots/plain/repo"; do
+  git -C "$st_repo" -c init.defaultBranch=main init -q
+  git -C "$st_repo" -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false commit -q --allow-empty -m init
+done
+git -C "$st_roots/guarded/repo" worktree add -qb fixture "$st_roots/open/extra"
+st_status() {
+  MINMACS_HOME="$st_roots/$1" MINMACS_ROOTS="$st_roots/guarded:$st_roots/plain" MINMACS_COLD=1 MINMACS_UNATTENDED=1 \
+    perl -e 'alarm shift; exec @ARGV' 45 "$st_bin" roots "$st_roots" "$2" "${3:-json}"
+}
+st_wf="next(e for e in j['experts'] if e['expert'] == 'workforest')"
+st_status home granted >"$st_roots/read.json"
+check "roots: the readable scan finds all three checkouts" 3 "$(json "$st_wf['findings']" <"$st_roots/read.json")"
+st_status new denied >"$st_roots/new.json"
+check "roots: a guarded root is reported even on the first scan" 'guarded not readable None' \
+  "$(json "' '.join([r['path'].split('/')[-1], r['state'], str(r['lastKnownCheckouts'])]) if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]).get('path') else 'absent'" <"$st_roots/new.json")"
+st_status home denied >"$st_roots/denied.json"
+check "roots: an unreadable guarded root retains its previous count" '2 1' \
+  "$(json "str((j.get('unreadableWorktreeRoots') or [{}])[0].get('lastKnownCheckouts')) + ' ' + str($st_wf['findings'])" <"$st_roots/denied.json")"
+st_status home denied text >"$st_roots/denied.txt"
+check "roots: plain status names the root and the previous count" 1 \
+  "$(grep -c '/guarded .*not readable.*2 checkouts last seen' "$st_roots/denied.txt")"
+st_notices() {
+  /usr/bin/sqlite3 -readonly "$st_roots/home/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'notice' AND expert = 'workforest' AND instr(json_extract(body, '\$.text'), '/$1') > 0" 2>/dev/null
+}
+check "roots: repeated scans and restart log one notice per denied root" 1 "$(st_notices guarded)"
+mkdir -p "$st_roots/legacy"
+python3 -I -c 'import json, sys; print(json.dumps({sys.argv[1]: {"fp": "", "at": 1, "value": {}}}))' \
+  "$st_roots/guarded/repo" >"$st_roots/legacy/git.json"
+st_status legacy denied >"$st_roots/legacy.json"
+check "roots: the previous build's git cache supplies a last known count" 1 \
+  "$(json "(j.get('unreadableWorktreeRoots') or [{}])[0].get('lastKnownCheckouts')" <"$st_roots/legacy.json")"
+check "roots: a denied scan does not discard the previous build's git cache" True \
+  "$(json "'$st_roots/guarded/repo' in j" <"$st_roots/legacy/git.json")"
+chmod 000 "$st_roots/guarded"
+st_status guarded-posix granted >"$st_roots/guarded-posix.json"
+chmod 700 "$st_roots/guarded"
+check "roots: a guarded root refused by the worker is reported on its first scan" 'not readable' \
+  "$(json "(j.get('unreadableWorktreeRoots') or [{}])[0].get('state')" <"$st_roots/guarded-posix.json")"
+chmod 000 "$st_roots/plain/repo"
+st_status home granted >"$st_roots/posix.json"
+chmod 700 "$st_roots/plain/repo"
+check "roots: the worker catches a previously readable repo inside a root" 'repo 1' \
+  "$(json "r['path'].split('/')[-1] + ' ' + str(r['lastKnownCheckouts']) if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]).get('path') else 'absent'" <"$st_roots/posix.json")"
+check "roots: the denied repo also gets a notice" 1 "$(st_notices plain/repo)"
+mv "$st_roots/plain/repo" "$st_roots/open/"
+st_status home granted >"$st_roots/recovered.json"
+check "roots: recovery clears the notice from status and counts real removals" '0 2' \
+  "$(json "str(len(j.get('unreadableWorktreeRoots', []))) + ' ' + str($st_wf['findings'])" <"$st_roots/recovered.json")"
+st_status home denied >"$st_roots/denied-again.json"
+check "roots: a new loss after recovery writes a new notice" 2 "$(st_notices guarded)"
+
 echo "-- the code holds it"
 check "stuck: accepts run on a queue of their own" 1 "$(grep -c 'MMQueue(@"core", @"socket.accept"' Sources/Core/Runtime/MMCoreSocket.m)"
 check "stuck: no handler waits on the socket line with no limit" 0 "$(grep -c 'dispatch_sync(socketQueue' Sources/Core/Runtime/MMCoreSocket.m)"

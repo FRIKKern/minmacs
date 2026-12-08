@@ -121,6 +121,9 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// The last walk, deepest path first. A folder reached by two paths, as a root that is a link gives a linked worktree,
 /// is held under both, since the graph names owners by the form a process or session gives. Issue #101.
 - (NSArray<MMWorktree *> *)worktrees;
+/// Roots the last scan could not read. Each row holds path, state, reason and lastKnownCheckouts, null when unknown.
+/// The last known checkouts are kept for reporting only. They are outside the live worktree list and review.
+- (NSArray<NSDictionary *> *)unreadableRoots;
 /// YES once a walk of the roots has ended with an answer, so an empty list means none were found. NO before that,
 /// while the first walk runs, and after a walk the worker failed. Any queue, never blocks.
 - (BOOL)walked;
@@ -158,6 +161,10 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// lastUpdateChecked for the last pass.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
+
+/// The same wording in status and the log for a row from unreadableRoots.
+NSString *MMUnreadableWorktreeRootWords(NSDictionary *row);
+
 #ifdef MM_TESTS
 /// Compiled only with -DMM_TESTS. Runs where one worktree's facts are brought up to date: with step "read" right
 /// before the cached status and its drop are read, and with "write" after git ran, right before the facts are
