@@ -130,7 +130,7 @@
             if (second) [say addObject:second];
             if (row.state.length) [say addObject:row.stateInFull ?: row.state];
             if (row.showsSize) [say addObject:MMWindowBytes(row.bytes, g.side == MMWindowDisk)];
-            else if (row.sizeWord) [say addObject:@"size not measured yet"];
+            else if (row.sizeDetail) [say addObject:row.sizePermissionDenied ? row.sizeDetail.lowercaseString : @"size not measured yet"];
             // A category of the rest says its count even when its quiet word says how it grew.
             if (row.kind == MMWindowSystem && row.members && ![row.state isEqualToString:MMWindowRestCountWord(MMWindowRestProcessCount(row))])
                 [say addObject:MMWindowRestCountWord(MMWindowRestProcessCount(row))];

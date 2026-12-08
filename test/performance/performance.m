@@ -2,7 +2,7 @@
 // Every fact is a fixture: a fake sample, fake worktrees, git facts, sessions and agents, and five fake experts whose
 // findings, policies and actions are data. No action runs, no process starts, and the only folders it reads are the
 // ones it made inside $MINMACS_HOME. The gains rows go to the table in $MINMACS_HOME.
-// Usage: performance <fixture dir> model | calm | lookback | bench | unmeasured | linked | overlap
+// Usage: performance <fixture dir> model | calm | lookback | bench | unmeasured | linked | overlap | edges | rest
 // Prints one line per check, CHECK<tab>name<tab>want<tab>got, or info<tab>text.
 #import <mach/mach.h>
 #import "Core/MMCore.h"
@@ -310,7 +310,7 @@ static void Model(void) {
 
     // The ring.
     T(@"performance: memory total is the Mac's physical memory", @(NSProcessInfo.processInfo.physicalMemory), @(p.memory.total));
-    T(@"performance: memory used is the Mac ring's newest minute", @(8 * GB), @(p.memory.used));
+    T(@"performance: memory used is the Mac ring's newest minute, capped at the host total", @(MIN(8 * GB, p.memory.total)), @(p.memory.used));
     T(@"performance: disk total and used come from MMPower", @"1000 700", [NSString stringWithFormat:@"%llu %llu", p.disk.total / GB, p.disk.used / GB]);
     T(@"performance: memory parts in ring order, other last", @"servers,agents,apps,helpers,other", [p.memory.order componentsJoinedByString:@","]);
     T(@"performance: disk parts in ring order, other last", @"worktrees,clutter,other", [p.disk.order componentsJoinedByString:@","]);
@@ -536,10 +536,12 @@ static void Bench(void) {
 #import "unsized.m"
 #import "linked.m"
 #import "overlap.m"
+#import "edges.m"
+#import "rest.m"
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 3) { fprintf(stderr, "usage: performance <dir> model|calm|lookback|bench|unmeasured|linked|overlap\n"); return 2; }
+        if (argc < 3) { fprintf(stderr, "usage: performance <dir> model|calm|lookback|bench|unmeasured|linked|overlap|edges|rest\n"); return 2; }
         gDir = @(argv[1]);
         Register();
         NSString *mode = @(argv[2]);
@@ -550,6 +552,8 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"unmeasured"]) PerformanceUnmeasured();
         else if ([mode isEqualToString:@"linked"]) PerformanceLinked();
         else if ([mode isEqualToString:@"overlap"]) PerformanceOverlap();
+        else if ([mode isEqualToString:@"edges"]) PerformanceEdges();
+        else if ([mode isEqualToString:@"rest"]) RestEdges();
         else return 2;
         printf("END\n");
     }
