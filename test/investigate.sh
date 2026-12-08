@@ -53,6 +53,19 @@ echo "  -- the path checks"
 check "inv unit runs" 0 "$?"
 while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/unit.out"
 
+echo "  -- the tool server's arguments and pipes"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"ping"}' >"$inv/ping"
+"$INV" _investigate-tools --folder "$fx/in" --unknown <"$inv/ping" >"$inv/bad.out" 2>&1
+check "the tool server refuses unknown arguments before reading stdin" "2 0" "$? $(grep -c 'jsonrpc' "$inv/bad.out")"
+"$INV" _investigate-tools --folder "$fx/in" --audit --folder <"$inv/ping" >"$inv/bad.out" 2>&1
+check "the tool server refuses a flag in place of an audit path" 2 "$?"
+"$INV" _investigate-tools --folder "$fx/in" <"$fx/in" >"$inv/bad.out" 2>&1
+check "the tool server returns failure for a stdin read error" 1 "$?"
+"$INV" _investigate-tools --folder "$fx/in" <"$inv/ping" 1<"$inv/ping" 2>"$inv/bad.err"
+check "the tool server returns failure for a stdout write error" 1 "$?"
+"$INV" _investigate-tools --folder "$fx/in" <"$inv/ping" >"$inv/ping.out"
+check "the tool server answers one request then exits at EOF" "0 1" "$? $(json "j['id']" <"$inv/ping.out")"
+
 echo "  -- a named pipe never holds the tool server"
 # Read opens with O_NONBLOCK, so a FIFO inside the folder is refused as not a file, and the server answers at once.
 # The pipe is made in its own fixture folder, so the scripted calls below see the same files as before.
@@ -78,6 +91,8 @@ check "and asks no model" no "$([ -e "$INV_TEST_SENT.calls" ] && echo yes || ech
 check "it shows the estimate and the model" 1 "$(grep -c 'Cost      About 35,000 tokens on Opus, an estimate before the first run.' "$inv/out.txt")"
 check "it names the folder it may read" 1 "$(grep -c "Folders   $(tilde "$fx/in")\$" "$inv/out.txt")"
 check "and asks the person to confirm" 1 "$(grep -c 'Run it with --yes to confirm the cost.' "$inv/out.txt")"
+"$INV" investigate "$fx/in" --yes=false >/dev/null 2>&1
+check "--yes=false is a usage error and asks no model" "2 no" "$? $([ -e "$INV_TEST_SENT.calls" ] && echo yes || echo no)"
 "$INV" investigate "$fx/in" --yes --dry-run >/dev/null 2>&1
 check "--dry-run with --yes asks no model either" no "$([ -e "$INV_TEST_SENT.calls" ] && echo yes || echo no)"
 "$INV" investigate "$fx/in" --json >"$inv/out.json"
@@ -165,6 +180,14 @@ check "a failed run does not move the estimate" "460 3" "$(inv_get "str(j['estim
 MINMACS_CLAUDE="$inv/no-such-claude" "$INV" investigate "$fx/in" --yes >"$inv/out.txt" 2>&1
 check "a missing CLI fails and nothing else is tried" 1 "$(grep -c 'could not start no-such-claude' "$inv/out.txt")"
 
+echo "  -- a look on another model"
+"$INV" dispatch "$fx/in" >"$inv/dispatch.out"
+check "the broker gets an answer from fake Claude on Haiku" 0 "$?"
+while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/dispatch.out"
+"$INV" investigate "$fx/in" --json >"$inv/out.json"
+check "the Haiku answer is saved" "haiku True" "$(inv_get "j['last']['model'] + ' ' + str(j['last']['answer'].startswith('Fixture answer'))")"
+check "a run on another model does not move the Opus estimate" "460 3" "$(inv_get "str(j['estimate']['tokens']) + ' ' + str(j['estimate']['based_on'])")"
+
 echo "  -- a finding, as the app runs it"
 unset INV_TEST_SCRIPT
 inv_fresh
@@ -178,10 +201,12 @@ check "inv start runs" 0 "$?"
 while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/start.out"
 check "no tool server is left running" 0 "$(inv_servers)"
 
-echo "  -- the card"
-"$INV" card >"$inv/card.out" 2>&1
-check "inv card runs" 0 "$?"
-while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/card.out"
+if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
+  echo "  -- the card"
+  "$INV" card >"$inv/card.out" 2>&1
+  check "inv card runs" 0 "$?"
+  while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/card.out"
+fi
 
 echo "  -- the app binary serves its own tools"
 export INV_TEST_SCRIPT="$inv/script.json"

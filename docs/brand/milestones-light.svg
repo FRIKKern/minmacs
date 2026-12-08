@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="246" viewBox="0 0 760 246" role="img" aria-labelledby="bp-title bp-desc">
+  <title id="bp-title">MinMacs · Milestones</title>
+  <desc id="bp-desc">3 of 7 phases with no open issues. 0 Decide (1 open), 1 Core with MinMacs and LocoHost (1 open), 2 WorkForest (0 open), 3 Noo-Noo and Insomnia (0 open), 4 One review (0 open), 5 Release 2.0 (5 open), 6 Bench and polish (32 open).</desc>
+  <style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+.bp-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.bp-halo { animation: bp-halo-breathe 3.2s steps(1, end) infinite; }
+@keyframes bp-halo-breathe {
+  0%, 100% { opacity: .32; }
+  13%, 86% { opacity: .45; }
+  26%, 73% { opacity: .60; }
+  38%, 63% { opacity: .75; }
+  48% { opacity: .90; }
+}
+
+.hero{opacity:0}
+    .f1,.f2,.f3,.f4,.f5,.f6,.f7,.f8,.f9,.f10,.f11,.f12,.f13,.f14,.f15{opacity:0}
+    .f0{opacity:1}
+    .f0{animation:m0 4s steps(1,end) infinite}
+    .f1{animation:m1 4s steps(1,end) infinite}
+    .f2{animation:m2 4s steps(1,end) infinite}
+    .f3{animation:m3 4s steps(1,end) infinite}
+    .f4{animation:m4 4s steps(1,end) infinite}
+    .f5{animation:m5 4s steps(1,end) infinite}
+    .f6{animation:m6 4s steps(1,end) infinite}
+    .f7{animation:m7 4s steps(1,end) infinite}
+    .f8{animation:m8 4s steps(1,end) infinite}
+    .f9{animation:m9 4s steps(1,end) infinite}
+    .f10{animation:m10 4s steps(1,end) infinite}
+    .f11{animation:m11 4s steps(1,end) infinite}
+    .f12{animation:m12 4s steps(1,end) infinite}
+    .f13{animation:m13 4s steps(1,end) infinite}
+    .f14{animation:m14 4s steps(1,end) infinite}
+    .f15{animation:m15 4s steps(1,end) infinite}
+    @keyframes m0{0%{opacity:1} 16%{opacity:0} 19%{opacity:1} 22%{opacity:0} 100%{opacity:0}}
+    @keyframes m1{0%{opacity:0} 16%{opacity:1} 19%{opacity:0} 97.5%{opacity:1} 100%{opacity:1}}
+    @keyframes m2{0%{opacity:0} 22%{opacity:1} 28%{opacity:0} 100%{opacity:0}}
+    @keyframes m3{0%{opacity:0} 28%{opacity:1} 30.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m4{0%{opacity:0} 30.5%{opacity:1} 33%{opacity:0} 100%{opacity:0}}
+    @keyframes m5{0%{opacity:0} 33%{opacity:1} 35.5%{opacity:0} 90.5%{opacity:1} 92.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m6{0%{opacity:0} 35.5%{opacity:1} 38%{opacity:0} 100%{opacity:0}}
+    @keyframes m7{0%{opacity:0} 38%{opacity:1} 42%{opacity:0} 100%{opacity:0}}
+    @keyframes m8{0%{opacity:0} 42%{opacity:1} 47%{opacity:0} 100%{opacity:0}}
+    @keyframes m9{0%{opacity:0} 47%{opacity:1} 53%{opacity:0} 100%{opacity:0}}
+    @keyframes m10{0%{opacity:0} 53%{opacity:1} 60.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m11{0%{opacity:0} 60.5%{opacity:1} 82.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m12{0%{opacity:0} 82.5%{opacity:1} 86%{opacity:0} 100%{opacity:0}}
+    @keyframes m13{0%{opacity:0} 86%{opacity:1} 90.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m14{0%{opacity:0} 92.5%{opacity:1} 94.5%{opacity:0} 100%{opacity:0}}
+    @keyframes m15{0%{opacity:0} 94.5%{opacity:1} 97.5%{opacity:0} 100%{opacity:0}}
+    @media (prefers-reduced-motion:reduce){.f0,.f1,.f2,.f3,.f4,.f5,.f6,.f7,.f8,.f9,.f10,.f11,.f12,.f13,.f14,.f15{animation:none;opacity:0}.hero{opacity:1}}
+@media (prefers-reduced-motion: reduce) {
+  .bp-halo { animation: none; opacity: .55; }
+  [data-emblem] [data-frame] { animation: none; opacity: 0; }
+  [data-emblem] [data-rest] { opacity: 1; }
+}
+</style>
+  <g shape-rendering="crispEdges" aria-hidden="true">
+    <path d="M6 0h748v2h4v4h2v234h-2v4h-4v2H6v-2H2v-4H0V6h2V2h4z" fill="#faf8f4" />
+    <path d="M6 0h748v2h4v4h2v234h-2v4h-4v2H6v-2H2v-4H0V6h2V2h4zM6 1h748v2h4v3h1v234h-1v3h-4v2H6v-2H2v-3H1V6h1V3h4z" fill="#e5dfd5" fill-rule="evenodd" />
+    <rect x="28" y="27" width="6" height="6" fill="#e5577a" />
+    <rect x="78" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="88" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="98" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="108" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="118" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="128" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="138" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="148" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="183" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="193" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="203" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="213" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="223" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="233" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="243" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="253" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="287" y="148" width="81" height="2" fill="#1c1917" />
+    <rect x="392" y="148" width="81" height="2" fill="#1c1917" />
+    <rect x="497" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="507" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="517" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="527" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="537" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="547" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="557" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="567" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="601" y="148" width="27" height="2" fill="#e5577a" />
+    <rect x="634" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="644" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="654" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="664" y="148" width="4" height="2" fill="#a3998e" />
+    <rect x="674" y="148" width="4" height="2" fill="#a3998e" />
+    <path d="M60 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <path d="M62 143h8v2h2v8h-2v2h-8v-2h-2v-8h2z" fill="#faf8f4" />
+    <rect x="64" y="147" width="4" height="4" fill="#61584f" />
+    <path d="M165 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <path d="M167 143h8v2h2v8h-2v2h-8v-2h-2v-8h2z" fill="#faf8f4" />
+    <rect x="169" y="147" width="4" height="4" fill="#61584f" />
+    <path d="M269 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <rect x="273" y="147" width="4" height="4" fill="#faf8f4" />
+    <path d="M374 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <rect x="378" y="147" width="4" height="4" fill="#faf8f4" />
+    <path d="M479 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <rect x="483" y="147" width="4" height="4" fill="#faf8f4" />
+    <path d="M579 135h20v4h4v20h-4v4h-20v-4h-4v-20h4zM581 137h16v4h4v16h-4v4h-16v-4h-4v-16h4z" fill="#e5577a" class="bp-halo" fill-rule="evenodd" />
+    <path d="M583 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <path d="M585 143h8v2h2v8h-2v2h-8v-2h-2v-8h2z" fill="#faf8f4" />
+    <rect x="587" y="147" width="4" height="4" fill="#e5577a" />
+    <path d="M688 141h12v2h2v12h-2v2h-12v-2h-2v-12h2z" fill="#1c1917" />
+    <path d="M690 143h8v2h2v8h-2v2h-8v-2h-2v-8h2z" fill="#faf8f4" />
+    <rect x="692" y="147" width="4" height="4" fill="#61584f" />
+  </g>
+  <g data-emblem="" shape-rendering="crispEdges" aria-hidden="true" transform="translate(559 73) scale(3)">
+    <g class="hero" opacity="1" data-frame="" data-rest="">
+      <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+      <path fill="#4b7676" d="M6 14h2v1h-2z" />
+      <path fill="#1c1917" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM11 8h2v1h-2zM4 9h1v1h-1zM10 9h2v1h-2zM4 10h1v1h-1zM9 10h2v1h-2zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+      <path fill="#e5577a" d="M13 11h1v1h-1zM12 12h3v1h-3zM13 13h1v1h-1z" />
+    </g>
+    <g class="frames">
+      <g class="f0" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM4 9h1v1h-1zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1z" />
+        <path fill="#1c1917" d="M12 8h2v1h-2zM11 9h2v1h-2zM9 10h3v1h-3zM9 11h2v1h-2z" />
+        <path fill="#e5577a" d="M15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+      <g class="f1" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1z" />
+        <path fill="#1c1917" d="M13 7h1v1h-1zM12 8h2v1h-2zM11 9h2v1h-2zM9 10h3v1h-3zM9 11h2v1h-2z" />
+        <path fill="#e5577a" d="M15 7h1v1h-1zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+      <g class="f2" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1z" />
+        <path fill="#1c1917" d="M11 9h3v1h-3zM9 10h4v1h-4zM9 11h2v1h-2z" />
+        <path fill="#e5577a" d="M15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+      <g class="f3" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM14 7h2v1h-2zM4 8h1v1h-1zM15 8h1v1h-1zM4 9h1v1h-1z" />
+        <path fill="#1c1917" d="M10 5h3v1h-3zM12 7h1v1h-1zM11 8h2v1h-2zM10 9h2v1h-2zM9 10h2v1h-2zM9 11h2v1h-2z" />
+        <path fill="#e5577a" d="M15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+      <g class="f4" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM10 7h1v1h-1zM4 8h1v1h-1zM9 8h2v1h-2zM4 9h1v1h-1zM9 9h2v1h-2zM4 10h1v1h-1zM9 10h2v1h-2zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+      </g>
+      <g class="f5" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M11 5h2v1h-2zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h4v1h-4zM5 6h2v1h-2zM4 7h1v1h-1zM8 7h1v1h-1zM4 8h1v1h-1zM8 8h2v1h-2zM4 9h1v1h-1zM9 9h2v1h-2zM4 10h1v1h-1zM9 10h2v1h-2zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+      </g>
+      <g class="f6" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M10 5h3v1h-3zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM6 8h2v1h-2zM4 9h1v1h-1zM7 9h3v1h-3zM4 10h1v1h-1zM8 10h3v1h-3zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+      </g>
+      <g class="f7" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M10 5h3v1h-3zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM4 9h1v1h-1zM6 9h3v1h-3zM4 10h1v1h-1zM7 10h4v1h-4zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+        <path fill="#e5577a" d="M13 12h1v1h-1z" />
+      </g>
+      <g class="f8" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M10 5h3v1h-3z" />
+        <path fill="#1c1917" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM7 7h1v1h-1zM4 8h1v1h-1zM7 8h2v1h-2zM4 9h1v1h-1zM8 9h2v1h-2zM4 10h1v1h-1zM8 10h3v1h-3zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#e5577a" d="M13 11h1v1h-1zM12 12h3v1h-3zM13 13h1v1h-1z" />
+      </g>
+      <g class="f9" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M10 5h3v1h-3zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM6 8h2v1h-2zM4 9h1v1h-1zM7 9h3v1h-3zM4 10h1v1h-1zM8 10h3v1h-3zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM13 12h1v1h-1zM5 13h1v1h-1z" />
+        <path fill="#e5577a" d="M13 10h1v1h-1zM13 11h1v1h-1zM15 11h1v1h-1zM11 12h2v1h-2zM14 12h2v1h-2zM11 13h1v1h-1zM13 13h1v1h-1zM13 14h1v1h-1z" />
+      </g>
+      <g class="f10" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1zM13 11h1v1h-1zM12 12h1v1h-1zM14 12h1v1h-1zM13 13h1v1h-1z" />
+        <path fill="#4b7676" d="M10 5h3v1h-3zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM6 8h2v1h-2zM4 9h1v1h-1zM7 9h3v1h-3zM4 10h1v1h-1zM8 10h3v1h-3zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+        <path fill="#e5577a" d="M13 12h1v1h-1z" />
+      </g>
+      <g class="f11" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M9 5h4v1h-4zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h2v1h-2zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM6 8h2v1h-2zM4 9h1v1h-1zM7 9h3v1h-3zM4 10h1v1h-1zM8 10h3v1h-3zM4 11h1v1h-1zM9 11h2v1h-2zM5 12h1v1h-1zM5 13h1v1h-1z" />
+      </g>
+      <g class="f12" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M9 5h4v1h-4zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h2v1h-2zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1zM6 10h5v1h-5zM4 11h1v1h-1zM7 11h4v1h-4zM5 12h1v1h-1z" />
+      </g>
+      <g class="f13" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+        <path fill="#4b7676" d="M8 5h5v1h-5zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#1c1917" d="M7 5h1v1h-1zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1zM9 10h2v1h-2zM8 11h3v1h-3zM7 12h2v1h-2zM7 13h1v1h-1z" />
+      </g>
+      <g class="f14" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h2v1h-2zM4 9h1v1h-1zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h3v1h-3zM5 6h2v1h-2zM4 7h1v1h-1zM9 7h1v1h-1zM4 8h1v1h-1zM9 8h1v1h-1z" />
+        <path fill="#1c1917" d="M10 5h3v1h-3zM11 7h1v1h-1zM10 8h2v1h-2zM9 9h2v1h-2zM9 10h2v1h-2zM9 11h2v1h-2z" />
+        <path fill="#e5577a" d="M15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+      <g class="f15" opacity="0" data-frame="">
+        <path fill="#1f4545" d="M13 6h2v1h-2zM14 7h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1zM4 11h1v1h-1zM5 12h1v1h-1zM5 13h1v1h-1zM6 14h2v1h-2z" />
+        <path fill="#4b7676" d="M7 5h6v1h-6zM5 6h2v1h-2zM4 7h1v1h-1zM4 8h1v1h-1z" />
+        <path fill="#1c1917" d="M9 10h5v1h-5zM9 11h4v1h-4z" />
+        <path fill="#e5577a" d="M15 7h1v1h-1zM15 8h1v1h-1zM15 9h1v1h-1zM15 10h1v1h-1z" />
+      </g>
+    </g>
+  </g>
+  <text x="42" y="34" fill="#1c1917" font-size="14" font-weight="700" text-anchor="start">MinMacs · Milestones</text>
+  <text x="42" y="52" fill="#61584f" font-size="12" font-weight="400" text-anchor="start">2.0 is built on main and awaits release</text>
+  <text x="732" y="35" fill="#1c1917" font-size="18" font-weight="700" text-anchor="end" class="bp-mono">3<tspan fill="#61584f" font-weight="400"> / 7</tspan>
+  </text>
+  <text x="732" y="52" fill="#61584f" font-size="11.5" font-weight="400" text-anchor="end">phases with no open issues</text>
+  <g data-milestone-labels="">
+    <g data-milestone="0">
+      <text x="66" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">0</text>
+      <text x="66" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">Decide</text>
+      <text x="66" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">1 open</text>
+    </g>
+    <g data-milestone="1">
+      <text x="171" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">1</text>
+      <text x="171" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">Core with MinMacs</text>
+      <text x="171" y="212" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">and LocoHost</text>
+      <text x="171" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">1 open</text>
+    </g>
+    <g data-milestone="2">
+      <text x="275" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">2</text>
+      <text x="275" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">WorkForest</text>
+      <text x="275" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">0 open</text>
+    </g>
+    <g data-milestone="3">
+      <text x="380" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">3</text>
+      <text x="380" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">Noo-Noo</text>
+      <text x="380" y="212" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">and Insomnia</text>
+      <text x="380" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">0 open</text>
+    </g>
+    <g data-milestone="4">
+      <text x="485" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">4</text>
+      <text x="485" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">One review</text>
+      <text x="485" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">0 open</text>
+    </g>
+    <g data-milestone="5">
+      <text x="589" y="180" fill="#a6274c" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">5</text>
+      <text x="589" y="198" fill="#1c1917" font-size="12.5" font-weight="700" text-anchor="middle">Release 2.0</text>
+      <text x="589" y="229" fill="#a6274c" font-size="10.5" font-weight="600" text-anchor="middle">5 open</text>
+    </g>
+    <g data-milestone="6">
+      <text x="694" y="180" fill="#61584f" font-size="11" font-weight="700" text-anchor="middle" class="bp-mono">6</text>
+      <text x="694" y="198" fill="#1c1917" font-size="12.5" font-weight="600" text-anchor="middle">Bench and polish</text>
+      <text x="694" y="229" fill="#61584f" font-size="10.5" font-weight="400" text-anchor="middle">32 open</text>
+    </g>
+  </g>
+</svg>

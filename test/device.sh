@@ -3,9 +3,25 @@
 # docs/CLI.md gives. The fixture cases run test/quiet/tool.m under -DMM_TESTS, with a fake power source and fake
 # displays, so the lid, power and display cases need no change to this Mac. Nothing here starts or stops a process
 # but the tool, and nothing reads the person's prefs: every run has a MINMACS_HOME of its own.
-. ./test/quiet/build.sh
 dv="$MINMACS_HOME/device.$$"
 mkdir -p "$dv/cli"
+
+dv_bin() { MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" "$@"; }
+dv_bin quiet --for 5 >/dev/null 2>&1
+check "quiet: --for without hold is a usage error" 2 "$?"
+dv_bin quiet release "$$" --reason fixture --dry-run >/dev/null 2>&1
+check "quiet: release refuses --reason" 2 "$?"
+dv_bin quiet release "$$" --for 5 --dry-run >/dev/null 2>&1
+check "quiet: release refuses --for" 2 "$?"
+dv_bin quiet --json >"$dv/quiet.json"
+check "quiet: the CLI lists an empty fixture home" "False 0" "$(json "str(j['active']) + ' ' + str(len(j['holders']))" <"$dv/quiet.json")"
+dv_bin device extra >/dev/null 2>&1
+check "device: an extra word is a usage error" 2 "$?"
+dv_bin device ready lunch --json >/dev/null 2>&1
+check "device: ready with an unknown task is a usage error" 2 "$?"
+
+[ "${MINMACS_TEST_HEADLESS:-0}" != 1 ] || return 0
+. ./test/quiet/build.sh
 
 echo "-- the built binary, read once, no app"
 MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device --json >"$dv/real.json" 2>"$dv/real.err"
@@ -25,8 +41,6 @@ check "device: the first line has no parentheses and no <null>" yes "$(head -1 "
 check "device: the first line ends with the build" yes "$(head -1 "$dv/real.txt" | grep -q ", build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)\$" && echo yes || echo no)"
 check "device: a chip with parentheses is said in plain words" "Apple M1, virtual" "$(MINMACS_HOME="$dv/cli" "$DQ" chip 'Apple M1 (Virtual)')"
 check "device: a plain chip stays as it is" "Apple M4 Pro" "$(MINMACS_HOME="$dv/cli" "$DQ" chip 'Apple M4 Pro')"
-MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device extra >/dev/null 2>&1
-check "device: an extra word is a usage error" 2 "$?"
 dv_setup="$(grep -m1 '^Setup:' "$dv/real.txt")"
 check "device: the Setup line names what is needed in words, no JSON key" yes \
   "$(case "$dv_setup" in (*lidRule*|*loginItem*) echo no ;; ('Setup:   a person is still needed once for '?*|'Setup:   nothing waits for a person') echo yes ;; (*) echo no ;; esac)"
@@ -48,8 +62,6 @@ MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready work >"$dv/ready.txt" 
 dv_rc=$?
 check "device: ready's plain form says it in words, with the same exit code" yes \
   "$(case "$dv_rc $(head -1 "$dv/ready.txt")" in ('0 Ready for a work task.'|'1 Not ready for a work task.') echo yes ;; (*) echo no ;; esac)"
-MINMACS_HOME="$dv/cli" MINMACS_COLD=1 "$BIN" device ready lunch --json >/dev/null 2>&1
-check "device: ready with an unknown task is a usage error" 2 "$?"
 
 echo "-- what it reads: no process, no pmset, nothing on a tick"
 check "device: the verb and the display sense run no process" 0 \

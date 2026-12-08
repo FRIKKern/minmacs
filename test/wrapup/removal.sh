@@ -91,7 +91,7 @@ wu_removal_refused() {   # an old value of the pref
   wu_refused_fresh
   J=$("$T" verb work wrap-up "$SW" --dry-run --json)
   check "wrapup refused $1: the plan is ready, with caches, config and worktree parts" "True caches config worktree" \
-    "$(echo "$J" | json "str(j['ready']) + ' ' + ' '.join(p['step'] for p in j['parts'])")"
+    "$(echo "$J" | json "str(j['ready']) + ' ' + ' '.join(p['step'] for p in j['parts']) + ('' if j['ready'] else ' (' + str(j['whyNot']) + ')')")"
   wu_t0=$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')
   wu_ino0="$(stat -f %i "$SW/.env.local") $(stat -f %i "$SW/node_modules/pkg/index.js")"
   J=$("$T" verb work wrap-up "$SW" --json); r=$?

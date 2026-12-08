@@ -38,6 +38,45 @@ static id Printable(id v) {
     return v;
 }
 
+static void FileRecovery(NSString *home) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *prefs = MMPrefsTarget(), *lock = [prefs stringByAppendingString:@".lock"];
+    MMSetPref(@"test.recovery", @"before");
+    [fm removeItemAtPath:lock error:nil];
+    [fm createDirectoryAtPath:lock withIntermediateDirectories:NO attributes:nil error:nil];
+    MMSetPref(@"test.recovery", @"unlocked");
+    Out(@"a failed prefs lock leaves the plist alone", @"before", [NSDictionary dictionaryWithContentsOfFile:prefs][@"test.recovery"]);
+    [fm removeItemAtPath:lock error:nil];
+    [@"<?xml version=\"1.0\"?><plist><dict><key>test.recovery</key>" writeToFile:prefs atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    Out(@"a truncated prefs plist reads as unset", @"nil", MMPref(@"test.recovery"));
+    MMSetPref(@"test.recovery", @"recovered");
+    Out(@"the next prefs write recovers the truncated plist", @"recovered", MMPref(@"test.recovery"));
+
+    MMStateFile *file = [MMStateFile fileNamed:@"example" expert:@"recovery"];
+    NSString *sidecar = [file.path stringByAppendingString:@".lock"];
+    [file update:^id(id disk) { return @{@"key": @"before"}; }];
+    [fm removeItemAtPath:sidecar error:nil];
+    [fm createSymbolicLinkAtPath:sidecar withDestinationPath:prefs error:nil];
+    __block BOOL ran = NO;
+    [file update:^id(id disk) { ran = YES; return @{@"key": @"unlocked"}; }];
+    Out(@"a symlink lock never enters the state update", @"no", YN(ran));
+    Out(@"a state update that cannot lock preserves the good JSON", @"before", [file read][@"key"]);
+    [fm removeItemAtPath:file.path.stringByDeletingLastPathComponent error:nil];
+    [file update:^id(id disk) { return @{@"key": @"recovered"}; }];
+    Out(@"a reused state file recreates its missing parent", @"recovered", [file read][@"key"]);
+
+    NSString *cwd = fm.currentDirectoryPath;
+    if ([fm changeCurrentDirectoryPath:home]) {
+        setenv("MINMACS_HOME", "relative-home", 1);
+        MMSetPref(@"test.relative", @"fixture");
+        Out(@"a relative MINMACS_HOME uses its own preferences file", @"fixture", MMPref(@"test.relative"));
+        setenv("MINMACS_HOME", home.fileSystemRepresentation, 1);
+        [fm changeCurrentDirectoryPath:cwd];
+    } else {
+        Out(@"a relative MINMACS_HOME uses its own preferences file", @"fixture", nil);
+    }
+}
+
 static void Unit(void) {
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
 
@@ -83,6 +122,7 @@ static void Unit(void) {
     NSArray *left = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:ed error:nil]
                      filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT (SELF ENDSWITH '.json' OR SELF ENDSWITH '.lock')"]];
     Out(@"an atomic write leaves no temp file", @"0", N(left.count));
+    FileRecovery(home);
 
     // P36
     NSDictionary *defs = @{@"keep": @[@"com.apple.Terminal", @"com.jetbrains.*", @"*noo-noo*"], @"ports": @[@5432]};
