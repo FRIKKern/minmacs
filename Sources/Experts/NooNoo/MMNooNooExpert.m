@@ -853,7 +853,8 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSString *p = [a word:1];
         if (!p.length) return [a usageError];
         p = [p hasPrefix:@"~"] ? p.stringByExpandingTildeInPath : p;
-        NSString *why = [c whyNot:p kind:nil];
+        __block NSString *why = nil;
+        RunOffMain(^{ why = [c whyNot:p kind:nil]; });
         MMClutterKind *k = [c kindFor:p];
         if (a.json) [a printJSON:@{@"path": p, @"allowed": @(why == nil), @"why": why ?: @"", @"kind": k.kindID ?: @""}];
         else [a print:@"%@", why ? [@"never: " stringByAppendingString:why] : [NSString stringWithFormat:@"may go: the %@ row lists it", k.title]];
