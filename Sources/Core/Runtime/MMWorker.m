@@ -6,6 +6,7 @@
 // and the client closes it after kIdle seconds with nothing in flight, so the child's memory goes back to the OS.
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Know/MMGit.h"
 #import "Core/Know/MMSizer.h"
 #include <libproc.h>
 #include <fcntl.h>
@@ -263,12 +264,9 @@ static void Walk(NSString *dir, NSInteger depth, BOOL root, NSSet *skip, NSMutab
     }
 }
 
-NSString *MMReadLine(NSString *path);   // MMGitFacts.m: a small file's text, trimmed, read with open and read
-static NSString *ReadLine(NSString *path) { return MMReadLine(path); }
-
 /// "main" from "ref: refs/heads/main". nil when HEAD is detached.
 static NSString *BranchIn(NSString *gitDir) {
-    NSString *head = ReadLine([gitDir stringByAppendingPathComponent:@"HEAD"]);
+    NSString *head = MMReadLine([gitDir stringByAppendingPathComponent:@"HEAD"], NULL);
     return [head hasPrefix:@"ref: refs/heads/"] ? [head substringFromIndex:16] : nil;
 }
 
@@ -280,14 +278,21 @@ static NSDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSS
     return e;
 }
 
+static NSString *LinkedLine(NSString *path, NSString *checkout, NSMutableDictionary *unreadable) {
+    int why;
+    NSString *line = MMReadLine(path, &why);
+    if (why == EACCES || why == EPERM) WalkFailure(unreadable, checkout, why);
+    return line;
+}
+
 /// A linked worktree read from its .git file, with no git spawn: gitdir, then commondir.
-static NSDictionary *Linked(NSString *dir) {
-    NSString *line = ReadLine([dir stringByAppendingPathComponent:@".git"]);
+static NSDictionary *Linked(NSString *dir, NSMutableDictionary *unreadable) {
+    NSString *line = LinkedLine([dir stringByAppendingPathComponent:@".git"], dir, unreadable);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
     if (!gitDir.isAbsolutePath) gitDir = [dir stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
-    NSString *common = ReadLine([gitDir stringByAppendingPathComponent:@"commondir"]);
+    NSString *common = LinkedLine([gitDir stringByAppendingPathComponent:@"commondir"], dir, unreadable);
     if (!common.length) return nil;
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
     common = common.stringByStandardizingPath;
@@ -307,7 +312,7 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
     for (NSString *repo in mains) {
         NSString *wts = [repo stringByAppendingPathComponent:@".git/worktrees"];
         for (NSString *n in WalkNames(wts, repo, unreadable)) {
-            NSString *gitFile = ReadLine([[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"]);
+            NSString *gitFile = MMReadLine([[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"], NULL);
             NSString *dir = gitFile.stringByStandardizingPath.stringByDeletingLastPathComponent;
             struct stat st;
             if (!dir.length) continue;
@@ -319,7 +324,7 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
     for (NSString *repo in [mains.allObjects sortedArrayUsingSelector:@selector(compare:)])
         [out addObject:Entry(repo, repo, [repo stringByAppendingPathComponent:@".git"], [repo stringByAppendingPathComponent:@".git"], NO)];
     for (NSString *dir in [linked.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
-        NSDictionary *e = Linked(dir);
+        NSDictionary *e = Linked(dir, unreadable);
         if (e) [out addObject:e];
     }
     return @{@"trees": out, @"unreadable": unreadable};

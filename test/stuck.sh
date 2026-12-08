@@ -68,7 +68,7 @@ for st_repo in "$st_roots/guarded/repo" "$st_roots/plain/repo"; do
 done
 git -C "$st_roots/guarded/repo" worktree add -qb fixture "$st_roots/open/extra"
 st_status() {
-  MINMACS_HOME="$st_roots/$1" MINMACS_ROOTS="$st_roots/guarded:$st_roots/plain" MINMACS_COLD=1 MINMACS_UNATTENDED=1 \
+  MINMACS_HOME="$st_roots/$1" MINMACS_ROOTS="${4:-$st_roots/guarded:$st_roots/plain}" MINMACS_COLD=1 MINMACS_UNATTENDED=1 \
     perl -e 'alarm shift; exec @ARGV' 45 "$st_bin" roots "$st_roots" "$2" "${3:-json}"
 }
 st_wf="next(e for e in j['experts'] if e['expert'] == 'workforest')"
@@ -84,7 +84,7 @@ st_status home denied text >"$st_roots/denied.txt"
 check "roots: plain status names the root and the previous count" 1 \
   "$(grep -c '/guarded .*not readable.*2 checkouts last seen' "$st_roots/denied.txt")"
 st_notices() {
-  /usr/bin/sqlite3 -readonly "$st_roots/home/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'notice' AND expert = 'workforest' AND instr(json_extract(body, '\$.text'), '/$1') > 0" 2>/dev/null
+  /usr/bin/sqlite3 -readonly "$st_roots/${2:-home}/minmacs.sqlite" "SELECT count(*) FROM rows WHERE tbl = 'notice' AND expert = 'workforest' AND instr(json_extract(body, '\$.text'), '/$1') > 0" 2>/dev/null
 }
 check "roots: repeated scans and restart log one notice per denied root" 1 "$(st_notices guarded)"
 mkdir -p "$st_roots/legacy"
@@ -112,6 +112,65 @@ check "roots: recovery clears the notice from status and counts real removals" '
   "$(json "str(len(j.get('unreadableWorktreeRoots', []))) + ' ' + str($st_wf['findings'])" <"$st_roots/recovered.json")"
 st_status home denied >"$st_roots/denied-again.json"
 check "roots: a new loss after recovery writes a new notice" 2 "$(st_notices guarded)"
+
+echo "-- linked worktree metadata can be denied even when stat succeeds"
+st_extra="$st_roots/open/extra"
+st_commondir="$st_roots/guarded/repo/.git/worktrees/extra/commondir"
+st_seed_caches() {
+  python3 -I -c 'import json, pathlib, sys
+for name in ("git.json", "sizes.json"):
+    (pathlib.Path(sys.argv[1]) / name).write_text(json.dumps({
+        path: {"fp": "", "at": 1, "value": {}} for path in sys.argv[2:]}))' "$@"
+}
+st_cached() {
+  python3 -I -c 'import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+caches = (json.loads((root / name).read_text()) for name in ("git.json", "sizes.json"))
+print(*(sum(path in cache for path in sys.argv[2:]) for cache in caches))' "$@"
+}
+st_status metadata granted >/dev/null
+# Retain the cache even when its keys use the /private/var spelling and the inventory uses /var.
+st_seed_caches "$st_roots/metadata" "$st_extra"
+for st_file in "$st_extra/.git" "$st_commondir"; do
+  chmod 000 "$st_file"
+  st_status metadata granted >"$st_roots/metadata-denied.json"
+  chmod 644 "$st_file"
+  check "roots: denied ${st_file##*/} retains the linked worktree count outside the roots" \
+    'extra not readable 1 1 Permission to read this folder was denied.' \
+    "$(json "r['path'].split('/')[-1] + ' ' + r['state'] + ' ' + str(r['lastKnownCheckouts']) + ' ' + str($st_wf['findings']) + ' ' + r['reason'] if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]) else 'absent'" <"$st_roots/metadata-denied.json")"
+  check "roots: denied ${st_file##*/} retains the linked worktree in both caches" '1 1' \
+    "$(st_cached "$st_roots/metadata" "$st_extra")"
+done
+mv "$st_extra/.git" "$st_extra/gitfile"
+st_status metadata granted >"$st_roots/metadata-missing.json"
+mv "$st_extra/gitfile" "$st_extra/.git"
+check "roots: a missing .git file clears the denial" 0 "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/metadata-missing.json")"
+check "roots: a missing .git file lets the checkout leave both caches" '0 0' "$(st_cached "$st_roots/metadata" "$st_extra")"
+
+echo "-- a failed inventory lock still filters and reports the scan"
+st_status lock granted >/dev/null
+st_unverified="$st_roots/unverified"
+st_seed_caches "$st_roots/lock" "$st_extra" "$st_unverified"
+st_inventory="$st_roots/lock/workforest/repo-scan.json"
+st_inventory_before=$(cksum <"$st_inventory")
+# The encompassing root can report a checkout in the guarded root. The index must still filter it.
+st_status lock denied lock "$st_roots:$st_roots/guarded" >"$st_roots/lock-denied.json"
+check "roots: lock failure still filters the guarded checkouts found through another root" 1 \
+  "$(json "$st_wf['findings']" <"$st_roots/lock-denied.json")"
+check "roots: lock failure still reports the unreadable root with its previous count" 'guarded 2' \
+  "$(json "' '.join([r['path'].split('/')[-1], str(r['lastKnownCheckouts'])]) if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]) else 'absent'" <"$st_roots/lock-denied.json")"
+check "roots: lock failure preserves denied and unverified entries in both caches" '2 2' \
+  "$(st_cached "$st_roots/lock" "$st_extra" "$st_unverified")"
+check "roots: lock failure leaves the inventory intact" "$st_inventory_before" "$(cksum <"$st_inventory")"
+
+echo "-- the app and cold CLI have separate notice histories"
+st_status contexts denied app && st_status contexts granted >"$st_roots/cold-granted.json"
+check "roots: cold status can read the guarded worktrees while the app is denied" '0 2' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str($st_wf['findings'])" <"$st_roots/cold-granted.json")"
+st_status contexts denied app
+check "roots: a successful cold scan leaves the app denial deduplicated" '0 1' "$? $(st_notices guarded contexts)"
+st_status contexts granted app && st_status contexts denied app
+check "roots: recovery in the app lets it report a subsequent denial" '0 2' "$? $(st_notices guarded contexts)"
 
 echo "-- the code holds it"
 check "stuck: accepts run on a queue of their own" 1 "$(grep -c 'MMQueue(@"core", @"socket.accept"' Sources/Core/Runtime/MMCoreSocket.m)"

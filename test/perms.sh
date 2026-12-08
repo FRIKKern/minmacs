@@ -62,7 +62,7 @@ check "perms: the built app has the Apple events description" yes \
 check "perms: the built app is signed with the Apple events entitlement" 1 \
   "$(codesign -d --entitlements - "$APP" 2>/dev/null | grep -c com.apple.security.automation.apple-events)"
 check "perms: build.sh and sign.sh.example sign with the entitlements file" "1 1" \
-  "$(grep -cF 'codesign --force --sign - --entitlements packaging/MinMacs.entitlements "$APP"' build.sh) $(grep -cF 'codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign' packaging/sign.sh.example)"
+  "$(grep -cF 'codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"' build.sh) $(grep -cF 'codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign' packaging/sign.sh.example)"
 # Planted: the same check on a copy that lacks each piece, so a check that passes on anything fails here.
 pm_pl="$pm_dir/planted"
 mkdir -p "$pm_pl/src"

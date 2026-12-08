@@ -28,6 +28,8 @@ NSString *MMGitPath(void);
 /// no pager, and XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, _SYSTEM and _NOSYSTEM from ours; MMRun passes HOME. For a
 /// caller that runs git through MMRun itself.
 NSDictionary<NSString *, NSString *> *MMGitEnvironment(void);
+/// Trimmed text from a small git metadata file. why, when given, receives the errno of a failed file read.
+NSString *MMReadLine(NSString *path, int *why);
 /// YES on core.git.fresh, the queue of factsFor:wait:YES: the read before an action, which takes no memo's answer and
 /// no answer kept for a second. A key set on that queue, so no name is compared.
 BOOL MMGitOnFreshRead(void);
@@ -118,6 +120,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// nil walks every root. FSEvents passes what changed: only a .git folder, or a folder near a root outside every
 /// known checkout, starts a walk, and walks are at least 10 seconds apart. Never blocks.
 - (void)refresh:(NSSet<NSString *> *)changedDirs;
+/// Walk every root for a cold CLI invocation, with its own notice history.
+- (void)refreshForColdCLI;
 /// The last walk, deepest path first. A folder reached by two paths, as a root that is a link gives a linked worktree,
 /// is held under both, since the graph names owners by the form a process or session gives. Issue #101.
 - (NSArray<MMWorktree *> *)worktrees;
