@@ -263,31 +263,43 @@ check "roots: a denied catalog reports only the missing linked checkout" '.git/w
 check "roots: a denied catalog keeps the linked checkout in both caches" '1 1' \
   "$(st_cached "$st_roots/catalog" "$st_extra")"
 
-echo "-- a symlinked .git can name a Git directory outside the denied root"
+echo "-- a root alias can disappear before a main checkout with a symlinked .git is denied"
 st_link_root="$st_roots/link-root"
+st_link_alias="$st_roots/link-root-alias"
 st_admin="$st_roots/git-admin"
 st_linked="$st_roots/open/linked-admin"
 mkdir -p "$st_link_root/repo"
+ln -s "$st_link_root" "$st_link_alias"
 git -C "$st_link_root/repo" -c init.defaultBranch=main init -q
 git -C "$st_link_root/repo" -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false commit -q --allow-empty -m init
 mv "$st_link_root/repo/.git" "$st_admin"
 ln -s "$st_admin" "$st_link_root/repo/.git"
 git -C "$st_link_root/repo" worktree add -qb fixture "$st_linked"
 check "roots: the linked checkout refers to the physical Git directory" 1 "$(grep -Fc "$st_admin/worktrees/" "$st_linked/.git")"
-st_status symlink-git granted json "$st_link_root" >"$st_roots/symlink-git-read.json"
+st_status symlink-git granted json "$st_link_alias" >"$st_roots/symlink-git-read.json"
 check "roots: the readable main checkout leads to the external linked checkout" 2 "$(json "$st_wf['findings']" <"$st_roots/symlink-git-read.json")"
 st_seed_caches "$st_roots/symlink-git" "$st_linked"
 st_link_inventory="$st_roots/symlink-git/workforest/repo-scan.json"
 st_link_before=$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_link_inventory")
+check "roots: alias discovery saves the physical main checkout path" "$st_link_root/repo" \
+  "$(json "next(t.get('realDiscoveredBy') for p, t in j['trees'].items() if p.endswith('/linked-admin'))" <"$st_link_inventory")"
+mkdir -p "$st_roots/symlink-upgrade/workforest"
+json "json.dumps(dict(j, trees={p: {k: v for k, v in t.items() if k != 'realDiscoveredBy'} for p, t in j['trees'].items()}))" \
+  <"$st_link_inventory" >"$st_roots/symlink-upgrade/workforest/repo-scan.json"
+st_seed_caches "$st_roots/symlink-upgrade" "$st_linked"
 chmod 000 "$st_link_root"
 st_status symlink-git granted json "$st_link_root" >"$st_roots/symlink-git-denied.json"
+st_status symlink-upgrade granted json "$st_link_root" >/dev/null
+st_status symlink-upgrade granted json "$st_link_root" >"$st_roots/symlink-upgrade-denied.json"
 chmod 755 "$st_link_root"
-check "roots: a denied main root retains the count across a symlinked .git" 'link-root 2 0' \
+check "roots: replacing the root alias with its denied target retains the checkout count" 'link-root 2 0' \
   "$(json "' '.join([r['path'].split('/')[-1], str(r['lastKnownCheckouts']), str($st_wf['findings'])]) if (r := (j['unreadableWorktreeRoots'] or [{}])[0]) else 'absent'" <"$st_roots/symlink-git-denied.json")"
 check "roots: a denied main root keeps the linked checkout inventory across a symlinked .git" "$st_link_before" \
   "$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_link_inventory")"
 check "roots: a denied main root keeps both linked checkout cache keys across a symlinked .git" '1 1' \
   "$(st_cached "$st_roots/symlink-git" "$st_linked")"
+check "roots: an older alias-only inventory retains the count and both cache keys across repeated denials" '2 1 1' \
+  "$(json "(j['unreadableWorktreeRoots'] or [{}])[0].get('lastKnownCheckouts')" <"$st_roots/symlink-upgrade-denied.json") $(st_cached "$st_roots/symlink-upgrade" "$st_linked")"
 
 echo "-- the code holds it"
 check "stuck: accepts run on a queue of their own" 1 "$(grep -c 'MMQueue(@"core", @"socket.accept"' Sources/Core/Runtime/MMCoreSocket.m)"

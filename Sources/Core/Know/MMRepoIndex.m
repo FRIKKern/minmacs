@@ -232,7 +232,7 @@ static NSString *Resolved(NSString *path, NSDictionary<NSString *, NSString *> *
     if (!pairs.count) return path;
     for (NSString *p = path; p.length; p = Up(p)) {
         NSString *real = pairs[p];
-        if (real) return [real stringByAppendingString:[path substringFromIndex:p.length]];
+        if (real && [real isKindOfClass:NSString.class]) return [real stringByAppendingString:[path substringFromIndex:p.length]];
     }
     return path;
 }
@@ -552,11 +552,23 @@ static NSString *ScanScope(NSString *path, NSDictionary *names, NSDictionary *sc
     return UnreadableScope(path, scopes) ?: UnreadableScope(names[@"real"], scopes) ?: UnreadableScope(names[@"repo"], scopes);
 }
 
+/// The walk follows symlinks through configured roots, whose physical paths are already known.
+static NSDictionary *InventoryWithResolvedDiscovery(NSDictionary *names, NSDictionary *aliases) {
+    NSString *source = names[@"discoveredBy"];
+    if (![source isKindOfClass:NSString.class] || [names[@"realDiscoveredBy"] isKindOfClass:NSString.class]) return names;
+    NSString *resolved = Resolved(source, aliases);
+    if ([ScanPath(resolved) isEqualToString:ScanPath(source)]) return names;
+    NSMutableDictionary *entry = [names mutableCopy];
+    entry[@"realDiscoveredBy"] = resolved;
+    return entry;
+}
+
 /// A missing linked checkout can be hidden by its source checkout, its catalog or its own backpointer.
 static NSString *DiscoveryScope(NSString *path, NSDictionary *names, NSDictionary *aliases, NSDictionary *scopes,
                                 NSDictionary *discovery, NSDictionary *repos) {
     NSString *source = [names[@"discoveredBy"] isKindOfClass:NSString.class] ? names[@"discoveredBy"] : nil;
-    NSString *scope = UnreadableScope(source, scopes) ?: UnreadableScope(Resolved(source, aliases), scopes);
+    NSString *scope = UnreadableScope(source, scopes) ?: UnreadableScope(names[@"realDiscoveredBy"], scopes)
+                      ?: UnreadableScope(Resolved(source, aliases), scopes);
     if (scope || !discovery.count) return scope;
     NSString *gitDir = names[@"gitDir"], *repo = source ?: names[@"repo"];
     if ([gitDir isKindOfClass:NSString.class]) {
@@ -644,6 +656,8 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
         }
         for (NSString *path in oldPaths) {
             NSDictionary *names = [oldTrees[path] isKindOfClass:NSDictionary.class] ? oldTrees[path] : @{};
+            // An older inventory can still resolve its source through the roots it last scanned.
+            names = InventoryWithResolvedDiscovery(names, oldReal);
             NSString *scope = ScanScope(path, names, scopes);
             NSString *resolved = [names[@"real"] isKindOfClass:NSString.class] ? names[@"real"] : path;
             if (!scope && reported.count && ![seen containsObject:ScanPath(resolved)])
@@ -674,7 +688,7 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
                     names[@"gitDir"] = dirs[w.path][@"gitDir"];
                     names[@"discoveredBy"] = dirs[w.path][@"discoveredBy"];
                 }
-                inventory[w.path] = names;
+                inventory[w.path] = InventoryWithResolvedDiscovery(names, aliases);
             }
         }];
         [trees removeObjectsAtIndexes:blocked];
