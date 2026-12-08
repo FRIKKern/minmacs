@@ -20,7 +20,9 @@ MMFinding *MMKeepFind(MMSnapshot *s, NSString *arg) {
         if (port) { if ([f.expert isEqualToString:@"locohost"] && [f.facts[@"port"] isKindOfClass:NSNumber.class] && [f.facts[@"port"] integerValue] == a.integerValue) return f; continue; }
         if (path) { if (f.path.length && [f.path.stringByStandardizingPath isEqualToString:full]) return f; continue; }
         // A cache by the name the window shows, as its tool names it, in any case.
-        if ([f.expert isEqualToString:@"noonoo"] && ([MMWindowNameOf(f) caseInsensitiveCompare:arg] == NSOrderedSame || [Str(f.title) caseInsensitiveCompare:arg] == NSOrderedSame)) return f;
+        NSString *title = Str(f.title);
+        if ([f.expert isEqualToString:@"noonoo"] && ([MMWindowNameOf(f) caseInsensitiveCompare:arg] == NSOrderedSame ||
+            (title && [title caseInsensitiveCompare:arg] == NSOrderedSame))) return f;
     }
     return nil;
 }
@@ -61,11 +63,15 @@ static int KeepVerb(MMArgs *a) {
     double days = 0;
     if ([a has:@"--days"]) {
         NSScanner *sc = daysOpt.length ? [NSScanner scannerWithString:daysOpt] : nil;
-        if (!sc || ![sc scanDouble:&days] || !sc.isAtEnd || !(days >= 0)) { [a error:@"--days takes a number from 0"]; return [a usageError]; }
+        if (!sc || ![sc scanDouble:&days] || !sc.isAtEnd || !(days >= 0) || days * 86400 >= (double)INT64_MAX) {
+            [a error:@"--days takes a number from 0"]; return [a usageError];
+        }
     }
     // Its words are checked first, so a bad --days is named even with no app; only then is the app needed.
     if (!a.dryRun) { int needs = [a needsApp]; if (needs) return needs; }
-    MMFinding *f = MMKeepFind(a.snapshot, a.words.firstObject);
+    NSString *arg = a.words.firstObject;
+    if ([arg hasPrefix:@"."]) arg = [a.cwd stringByAppendingPathComponent:arg];
+    MMFinding *f = MMKeepFind(a.snapshot, arg);
     MMAskTarget *t = MMAskTargetOf(f);
     if (!t) { [a error:@"no server, worktree or cache is %@", a.words.firstObject]; return MMExitFailed; }
     NSTimeInterval span = daysOpt ? days * 86400 : MMAskKeepFor(t.expert);
