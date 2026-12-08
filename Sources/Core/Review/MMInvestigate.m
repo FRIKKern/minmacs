@@ -228,9 +228,13 @@ static NSString *const kSystem =
     @"Never print secrets, keys, tokens or the contents of .env files. Use few tool calls: read what answers the question, then stop. "
     @"Answer in at most five plain sentences, and name the files and facts you used.";
 
+static BOOL MMInvestigateCountsForEstimate(MMInvestigation *run) {
+    return [run.model isEqualToString:MMInvestigateModel] && run.answer && run.usage.uncached > 0;
+}
+
 @implementation MMInvestigations {
     NSMutableDictionary<NSString *, MMInvestigation *> *_latest;
-    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished runs, newest first
+    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished Opus runs, newest first
     BOOL _loaded, _loading;
     dispatch_queue_t _queue;                            // runs, one at a time
     dispatch_queue_t _prepare;                          // loads and estimates, so an alert never waits on a run
@@ -294,7 +298,7 @@ static NSString *const kSystem =
             MMInvestigation *r = [MMInvestigation fromJSON:e.body];
             if (!r) continue;
             if (!_latest[r.subjectID]) _latest[r.subjectID] = r;
-            if (r.answer && r.usage.uncached > 0) [_costs addObject:@(r.usage.uncached)];
+            if (MMInvestigateCountsForEstimate(r)) [_costs addObject:@(r.usage.uncached)];
         }
         _loaded = YES; _loading = NO;
     }
@@ -305,7 +309,7 @@ static NSString *const kSystem =
     @synchronized (self) {
         _loaded = YES;
         _latest[run.subjectID] = run;
-        if (run.answer && run.usage.uncached > 0) [_costs insertObject:@(run.usage.uncached) atIndex:0];
+        if (MMInvestigateCountsForEstimate(run)) [_costs insertObject:@(run.usage.uncached) atIndex:0];
     }
 }
 
@@ -384,7 +388,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
                    state:done.answer ? @"done" : @"failed" body:done.json];
     @synchronized (self) {
         _latest[done.subjectID] = done;
-        if (done.answer && done.usage.uncached > 0) [_costs insertObject:@(done.usage.uncached) atIndex:0];
+        if (MMInvestigateCountsForEstimate(done)) [_costs insertObject:@(done.usage.uncached) atIndex:0];
     }
     if (!done.answer && error) *error = done.error;
     return done;

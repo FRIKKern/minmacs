@@ -132,8 +132,10 @@ static NSDictionary *TotalsJSON(NSDictionary<NSString *, MMGainTotal *> *by) {
         return self;
     }
     sqlite3_busy_timeout(_db, 5000);
-    ExecPatiently(_db, kWAL);
-    if (ExecPatiently(_db, kSchema) != SQLITE_OK) { sqlite3_close(_db); _db = NULL; }
+    if (ExecPatiently(_db, kWAL) != SQLITE_OK || ExecPatiently(_db, kSchema) != SQLITE_OK) {
+        sqlite3_close(_db);
+        _db = NULL;
+    }
     return self;
 }
 
@@ -144,13 +146,15 @@ static void BindText(sqlite3_stmt *st, int i, NSString *s) {
 }
 static NSString *Text(sqlite3_stmt *st, int i) {
     const unsigned char *t = sqlite3_column_text(st, i);
-    return t ? @((const char *)t) : nil;
+    return t ? [[NSString alloc] initWithBytes:t length:sqlite3_column_bytes(st, i) encoding:NSUTF8StringEncoding] : nil;
 }
 
 /// Runs one statement to its end on the queue, retrying a lock SQLite refused without waiting. bind fills it.
-- (BOOL)run:(const char *)sql bind:(void (^)(sqlite3_stmt *st))bind {
+- (BOOL)run:(const char *)sql bind:(void (^)(sqlite3_stmt *st))bind changes:(NSInteger *)changes {
+    if (changes) *changes = 0;
     if (!_db) return NO;
     __block BOOL ok = NO;
+    __block NSInteger count = 0;
     dispatch_sync(_q, ^{
         sqlite3_stmt *st = NULL;
         if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) != SQLITE_OK) { NSLog(@"MinMacs: gains: %s", sqlite3_errmsg(self->_db)); return; }
@@ -158,10 +162,12 @@ static NSString *Text(sqlite3_stmt *st, int i) {
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:10];
         int rc;
         while (Busy(rc = sqlite3_step(st)) && until.timeIntervalSinceNow > 0) { sqlite3_reset(st); usleep(20000 + arc4random_uniform(30000)); }
-        ok = rc == SQLITE_DONE || rc == SQLITE_ROW;
-        if (!ok) NSLog(@"MinMacs: gains: %s", sqlite3_errmsg(self->_db));
+        ok = rc == SQLITE_DONE;
+        if (ok) count = sqlite3_changes(self->_db);
+        else NSLog(@"MinMacs: gains: %s", sqlite3_errmsg(self->_db));
         sqlite3_finalize(st);
     });
+    if (changes) *changes = count;
     return ok;
 }
 
@@ -170,6 +176,7 @@ static const char *kColumns = "rid, run, kind, part, who, by, expert, subject, w
 static MMGain *GainFrom(sqlite3_stmt *st) {
     MMGain *g = [MMGain new];
     g.rid = Text(st, 0); g.run = Text(st, 1); g.kind = Text(st, 2); g.part = Text(st, 3); g.who = Text(st, 4); g.by = Text(st, 5);
+    if (!g.rid.length || !g.kind.length || !g.who.length) return nil;
     g.expert = Text(st, 6); g.subject = Text(st, 7); g.workstream = Text(st, 8);
     g.at = [NSDate dateWithTimeIntervalSince1970:sqlite3_column_double(st, 9)];
     g.memoryBytes = (uint64_t)MAX(sqlite3_column_int64(st, 10), 0);
@@ -195,7 +202,10 @@ static MMGain *GainFrom(sqlite3_stmt *st) {
         for (NSUInteger i = 0; i < args.count; i++) {
             if ([args[i] isKindOfClass:NSNumber.class]) sqlite3_bind_double(st, (int)i + 1, [args[i] doubleValue]); else BindText(st, (int)i + 1, args[i]);
         }
-        while (sqlite3_step(st) == SQLITE_ROW) [out addObject:GainFrom(st)];
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            MMGain *gain = GainFrom(st);
+            if (gain) [out addObject:gain];
+        }
         sqlite3_finalize(st);
     });
     return out;
@@ -206,7 +216,7 @@ static MMGain *GainFrom(sqlite3_stmt *st) {
 static NSArray *WithInodes(NSArray<NSDictionary *> *trashed) {
     NSMutableArray *out = [NSMutableArray new];
     for (NSDictionary *t in trashed) {
-        if (![t isKindOfClass:NSDictionary.class] || ![t[@"to"] isKindOfClass:NSString.class]) continue;
+        if (![t isKindOfClass:NSDictionary.class] || ![t[@"to"] isKindOfClass:NSString.class]) return nil;
         NSMutableDictionary *x = [t mutableCopy];
         struct stat s;
         if (lstat([t[@"to"] fileSystemRepresentation], &s) == 0) { x[@"dev"] = @((long long)s.st_dev); x[@"ino"] = @((unsigned long long)s.st_ino); }
@@ -230,7 +240,7 @@ static NSArray *WithInodes(NSArray<NSDictionary *> *trashed) {
         BindText(st, 7, expert); BindText(st, 8, subject); BindText(st, 9, workstream); sqlite3_bind_double(st, 10, t);
         sqlite3_bind_int64(st, 11, (sqlite3_int64)MIN(memory, (uint64_t)INT64_MAX)); sqlite3_bind_int64(st, 12, disk == MMGainDiskNotMeasured ? -1 : (sqlite3_int64)MIN(disk, (uint64_t)INT64_MAX));
         BindText(st, 13, diskState ?: MMGainDiskNone); BindText(st, 14, trashText); sqlite3_bind_int64(st, 15, MAX(items, 0));
-    }];
+    } changes:NULL];
     [self dropOld:NSDate.date];
     return ok;
 }
@@ -240,15 +250,13 @@ static NSArray *WithInodes(NSArray<NSDictionary *> *trashed) {
     double now = NSDate.date.timeIntervalSince1970;
     [self run:"UPDATE gains SET undone_at = ? WHERE rid = ? AND undone_at IS NULL" bind:^(sqlite3_stmt *st) {
         sqlite3_bind_double(st, 1, now); BindText(st, 2, rid);
-    }];
+    } changes:NULL];
 }
 
 - (NSInteger)dropOld:(NSDate *)now {
-    if (!_db) return 0;
     double cut = (now ?: NSDate.date).timeIntervalSince1970 - MMGainsKeepDays * 86400.0;
-    __block NSInteger gone = 0;
-    [self run:"DELETE FROM gains WHERE at < ?" bind:^(sqlite3_stmt *st) { sqlite3_bind_double(st, 1, cut); }];
-    dispatch_sync(_q, ^{ gone = sqlite3_changes(self->_db); });
+    NSInteger gone;
+    [self run:"DELETE FROM gains WHERE at < ?" bind:^(sqlite3_stmt *st) { sqlite3_bind_double(st, 1, cut); } changes:&gone];
     return gone;
 }
 
@@ -258,13 +266,23 @@ static NSString *Settle(MMGain *g) {
     if (!g.trashed.count) return MMGainDiskTrash;
     BOOL putBack = NO;
     for (NSDictionary *t in g.trashed) {
+        if (![t isKindOfClass:NSDictionary.class]) return MMGainDiskTrash;
+        NSString *to = [t[@"to"] isKindOfClass:NSString.class] ? t[@"to"] : nil;
+        if (!to.isAbsolutePath) return MMGainDiskTrash;
         struct stat s;
         // Only "no such file" says it is gone. A refused look, as the Trash may answer without Full Disk Access,
         // cannot verify, so the bytes stay in the Trash.
-        if (lstat([t[@"to"] fileSystemRepresentation], &s) == 0 || errno != ENOENT) return MMGainDiskTrash;
-        NSString *from = [t[@"from"] isKindOfClass:NSString.class] ? t[@"from"] : nil;
-        if (from && t[@"ino"] && lstat(from.fileSystemRepresentation, &s) == 0 &&
-            (unsigned long long)s.st_ino == [t[@"ino"] unsignedLongLongValue] && (long long)s.st_dev == [t[@"dev"] longLongValue]) putBack = YES;
+        if (lstat(to.fileSystemRepresentation, &s) == 0 || errno != ENOENT) return MMGainDiskTrash;
+        id from = t[@"from"], ino = t[@"ino"], dev = t[@"dev"];
+        if (!from) continue;
+        if (![from isKindOfClass:NSString.class] || ![from isAbsolutePath]) return MMGainDiskTrash;
+        if (!ino && !dev) continue;
+        if (![ino isKindOfClass:NSNumber.class] || ![dev isKindOfClass:NSNumber.class]) return MMGainDiskTrash;
+        if (lstat([from fileSystemRepresentation], &s) != 0) {
+            if (errno != ENOENT) return MMGainDiskTrash;
+            continue;
+        }
+        if ((unsigned long long)s.st_ino == [ino unsignedLongLongValue] && (long long)s.st_dev == [dev longLongValue]) putBack = YES;
     }
     return putBack ? MMGainDiskPutBack : MMGainDiskFreed;
 }
@@ -277,7 +295,7 @@ static NSString *Settle(MMGain *g) {
         if ([state isEqualToString:MMGainDiskTrash]) continue;
         [self run:"UPDATE gains SET disk_state = ?, settled_at = ? WHERE rid = ? AND disk_state = 'trash'" bind:^(sqlite3_stmt *st) {
             BindText(st, 1, state); sqlite3_bind_double(st, 2, now); BindText(st, 3, g.rid);
-        }];
+        } changes:NULL];
     }
 }
 

@@ -92,7 +92,7 @@ static TAgent *A(NSString *harness, NSString *sid, NSString *cwd, pid_t pid, uin
 }
 static TTree *W(NSString *path, BOOL isMain) { TTree *t = [TTree new]; t.path = path; t.repo = kRepo; t.isMain = isMain; return t; }
 static TClutter *C(NSString *path, NSString *ownerPath, uint64_t freed) {
-    TClutter *c = [TClutter new]; c.path = path; c.ownerPath = ownerPath; c.size = (MMSize){ freed, freed, 1, 0 }; return c;
+    TClutter *c = [TClutter new]; c.path = path; c.ownerPath = ownerPath; c.size = (MMSize){ .allocated = freed, .freedIfDeleted = freed, .files = 1 }; return c;
 }
 
 /// The parts of one world. Mutable on purpose, so a check can change them after the build.
