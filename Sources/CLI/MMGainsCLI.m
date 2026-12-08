@@ -63,10 +63,19 @@ static void Most(MMArgs *a, NSArray<NSDictionary *> *gains, BOOL memory) {
 }
 
 int MMGainsVerb(MMArgs *a) {
+    if (a.words.count) return [a usageError];
+    for (NSUInteger i = 0; i < a.all.count; i++) {
+        NSString *arg = a.all[i];
+        if ([arg isEqualToString:@"--"]) break;
+        if ([arg isEqualToString:@"--days"] && i + 1 < a.all.count && [a.all[i + 1] hasPrefix:@"--"]) return [a usageError];
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--days"] containsObject:arg] && ![arg hasPrefix:@"--days="])
+            return [a usageError];
+    }
     NSInteger days = 7;
     NSString *d = [a option:@"--days"];
-    if (d) {
-        NSScanner *sc = [NSScanner scannerWithString:d];
+    if ([a has:@"--days"]) {
+        NSScanner *sc = [NSScanner scannerWithString:d ?: @""];
+        sc.charactersToBeSkipped = nil;
         NSInteger n = 0;
         if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > MMGainsKeepDays) {
             [a error:@"--days takes a whole number from 1 to %ld", (long)MMGainsKeepDays];
@@ -74,7 +83,6 @@ int MMGainsVerb(MMArgs *a) {
         }
         days = n;
     }
-    if (a.words.count) return [a usageError];
     NSDictionary *j = [MMGains.shared summary:days now:NSDate.date];
     if (a.json) { [a printJSON:j]; return 0; }
     [a print:@"What came back. Memory and disk are two numbers and are never added together."];

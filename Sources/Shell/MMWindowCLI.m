@@ -40,6 +40,10 @@ static void PrintGroup(MMArgs *a, MMWindowGroup *g) {
 
 static int Window(MMArgs *a) {
     if (a.words.count) return [a usageError];
+    for (NSString *arg in a.all) {
+        if ([arg isEqualToString:@"--"]) break;
+        if (![@[@"--json", @"--dry-run"] containsObject:arg]) return [a usageError];
+    }
     MMSnapshot *s = a.snapshot;
     MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
                                   lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];

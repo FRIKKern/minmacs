@@ -17,7 +17,6 @@ NSArray<NSString *> *MMWindowLogTables(void) { return @[@"undo", @"review", @"in
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
-static BOOL IsBool(id v) { return v && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID(); }
 
 #pragma mark - Words
 
@@ -40,13 +39,18 @@ static NSString *Clock(NSDate *d) {
 static NSString *DayOf(NSDate *d, NSDate *now) {
     NSCalendar *cal = NSCalendar.currentCalendar;
     if ([cal isDate:d inSameDayAsDate:now]) return @"Today";
-    if ([cal isDate:d inSameDayAsDate:[now dateByAddingTimeInterval:-86400]]) return @"Yesterday";
+    NSDate *yesterday = [cal dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:now options:0];
+    if (yesterday && [cal isDate:d inSameDayAsDate:yesterday]) return @"Yesterday";
     static NSDateFormatter *f; static dispatch_once_t once;
     dispatch_once(&once, ^{ f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"]; f.dateFormat = @"EEEE d MMMM"; });
     @synchronized (f) { f.timeZone = NSTimeZone.localTimeZone; return [f stringFromDate:d]; }
 }
 
-static NSString *Cap(NSString *s) { return s.length ? [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]] : s; }
+static NSString *Cap(NSString *s) {
+    if (!s.length) return s;
+    NSUInteger first = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:0]);
+    return [[s substringToIndex:first].uppercaseString stringByAppendingString:[s substringFromIndex:first]];
+}
 
 /// A sentence from words that may end on a period of their own.
 static NSString *Sentence(NSString *s) {
@@ -65,7 +69,7 @@ static NSString *ModeWord(id v) {
     return m >= 0 && m < (NSInteger)MMWindowChoiceTitles().count ? MMWindowChoiceTitles()[(NSUInteger)m] : nil;
 }
 
-static NSString *OnOff(id v) { return IsBool(v) || [v isKindOfClass:NSNumber.class] ? ([v boolValue] ? @"on" : @"off") : nil; }
+static NSString *OnOff(id v) { return [v isKindOfClass:NSNumber.class] ? ([v boolValue] ? @"on" : @"off") : nil; }
 
 /// What a setting's name is in the window, and how its values read. nil names a key the window has no words for.
 static NSString *SettingSentence(NSString *key, id old, id now) {
@@ -83,8 +87,11 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
     if ([key isEqualToString:MMAskClaudeKey]) return [NSString stringWithFormat:@"Ask uses Claude turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMPullsPrefKey]) return [NSString stringWithFormat:@"Pull requests turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowLoginKey]) return [NSString stringWithFormat:@"Open at login turned %@.", OnOff(now) ?: @"off"];
-    if ([key isEqualToString:MMUnattendedKey]) return [NSString stringWithFormat:@"Unattended turned %@.%@", OnOff(now) ?: @"off",
-                                                      [now boolValue] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
+    if ([key isEqualToString:MMUnattendedKey]) {
+        NSString *word = OnOff(now) ?: @"off";
+        return [NSString stringWithFormat:@"Unattended turned %@.%@", word,
+                [word isEqualToString:@"on"] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
+    }
     if ([key isEqualToString:@"insomnia.awake"]) return [NSString stringWithFormat:@"Keep awake now turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowWelcomedKey]) return @"Start was pressed in the welcome. The welcome does not come back.";
     return nil;
@@ -145,9 +152,15 @@ static void ActionWords(MMUndoRecord *r, NSInteger parts, NSString **done, NSStr
         *done = [@"Deleted " stringByAppendingString:s];
 }
 
+static NSInteger AddTokens(NSInteger n, id value) {
+    double v = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
+    if (!isfinite(v) || v <= 0) return n;
+    return v >= (double)(NSIntegerMax - n) ? NSIntegerMax : n + [value integerValue];
+}
+
 static NSInteger Tokens(NSArray *calls) {
     NSInteger n = 0;
-    for (NSDictionary *c in calls) n += [Dict(c)[@"uncached"] integerValue];
+    for (id c in calls) n = AddTokens(n, Dict(c)[@"uncached"]);
     return n;
 }
 
@@ -272,7 +285,7 @@ static MMWindowLogEntry *Folded(NSArray<MMLogEntry *> *run, NSDate *now) {
     NSString *from = Clock(oldest.at), *to = Clock(newest.at);
     e.time = [from isEqualToString:to] ? to : [NSString stringWithFormat:@"%@ to %@", from, to];
     NSInteger t = 0;
-    for (MMLogEntry *r in run) t += Tokens(List(r.body[@"calls"]));
+    for (MMLogEntry *r in run) t = AddTokens(t, @(Tokens(List(r.body[@"calls"]))));
     e.tokens = t;
     return e;
 }
@@ -285,7 +298,7 @@ static MMWindowLogEntry *InvestigateEntry(MMLogEntry *row, NSDate *now) {
     MMWindowLogEntry *e = MMWindowLogEntryOf(row, @"investigate", ok ? [NSString stringWithFormat:@"Looked into %@.", what]
                                                         : [NSString stringWithFormat:@"Could not look into %@. The model did not answer.", what],
                                 model ? [@"with " stringByAppendingString:model] : nil, now);
-    e.tokens = [Dict(b[@"usage"])[@"uncached"] integerValue];
+    e.tokens = AddTokens(0, Dict(b[@"usage"])[@"uncached"]);
     return e;
 }
 
@@ -347,9 +360,9 @@ static MMWindowLogEntry *NoticeEntry(MMLogEntry *row, NSDate *now) {
 static MMWindowLogEntry *QuietEndEntry(MMLogEntry *row, NSDate *now) {
     NSDictionary *b = row.body;
     NSString *reason = Str(b[@"reason"]) ?: @"a task";
-    NSInteger pid = [b[@"pid"] integerValue];
+    NSInteger pid = [b[@"pid"] isKindOfClass:NSNumber.class] ? [b[@"pid"] integerValue] : 0;
     NSNumber *since = [b[@"since"] isKindOfClass:NSNumber.class] ? b[@"since"] : nil, *until = [b[@"until"] isKindOfClass:NSNumber.class] ? b[@"until"] : nil;
-    NSString *what = [NSString stringWithFormat:@"Quiet for %@, pid %ld", reason, (long)pid];
+    NSString *what = pid > 0 ? [NSString stringWithFormat:@"Quiet for %@, pid %ld", reason, (long)pid] : [@"Quiet for " stringByAppendingString:reason];
     NSString *how = Str(b[@"how"]), *s, *who;
     NSString *from = since ? Clock([NSDate dateWithTimeIntervalSince1970:since.doubleValue]) : nil;
     if (from && until) s = [NSString stringWithFormat:@"%@, %@ to %@.", what, from, Clock([NSDate dateWithTimeIntervalSince1970:until.doubleValue])];
@@ -364,8 +377,9 @@ static MMWindowLogEntry *QuietEndEntry(MMLogEntry *row, NSDate *now) {
     return e;
 }
 
-MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUInteger most, NSTimeInterval maxAge, NSTimeInterval watchingLeft) {
+static MMWindowLog *BuildLog(NSArray<MMLogEntry *> *rows, NSDate *now, NSUInteger most, NSTimeInterval maxAge, NSTimeInterval watchingLeft, BOOL *complete) {
     now = now ?: NSDate.date;
+    if (complete) *complete = most == 0;
     // What each record holds in these rows: how many parts a Wrap Up has, and which records have their done or failed
     // row in reach, so a restore is told in that row's entry.
     NSMutableDictionary<NSString *, NSMutableSet *> *partsOf = [NSMutableDictionary new];
@@ -395,10 +409,14 @@ MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUIntege
         out[slot] = quiet.count == 1 ? ReviewEntry(quiet.firstObject, now) : Folded(quiet, now);
         [quiet removeAllObjects];
     };
+    NSString *lastDay = nil;
     for (MMLogEntry *r in rows) {
-        if (out.count >= most) break;
-        if (maxAge > 0 && -[r.at timeIntervalSinceDate:now] > maxAge) break;
+        if (!most || (maxAge > 0 && -[r.at timeIntervalSinceDate:now] > maxAge)) { if (complete) *complete = YES; break; }
         NSString *day = DayOf(r.at, now);
+        // The last visible entry can still fold with older rows from its day, including across a page boundary.
+        BOOL canFold = quiet.count || (out.count == most && [out.lastObject.kind isEqualToString:@"failed"]);
+        if (out.count >= most && (!canFold || ![day isEqualToString:lastDay])) { if (complete) *complete = YES; break; }
+        lastDay = day;
         if (quiet.count && ![day isEqualToString:quietDay]) flush();
         if (Quiet(r)) {
             if (!quiet.count) { slot = out.count; quietDay = day; [out addObject:[MMWindowLogEntry new]]; }
@@ -435,10 +453,15 @@ MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUIntege
         if (e) [out addObject:e];
     }
     flush();
+    if (out.count > most) [out removeObjectsInRange:NSMakeRange(most, out.count - most)];
     MMWindowLog *log = [MMWindowLog new];
     log.entries = out;
     log.note = MMWindowLogNote(out.count == 0, watchingLeft > 0 ? MMWindowSpan(watchingLeft) : nil);
     return log;
+}
+
+MMWindowLog *MMWindowLogFrom(NSArray<MMLogEntry *> *rows, NSDate *now, NSUInteger most, NSTimeInterval maxAge, NSTimeInterval watchingLeft) {
+    return BuildLog(rows, now, most, maxAge, watchingLeft, NULL);
 }
 
 static _Atomic NSUInteger gReads;
@@ -447,6 +470,8 @@ NSUInteger MMWindowLogReads(void) { return atomic_load(&gReads); }
 MMWindowLog *MMWindowLogRead(MMLog *log, NSDate *now, NSUInteger most, NSTimeInterval maxAge) {
     atomic_fetch_add(&gReads, 1);
     now = now ?: NSDate.date;
+    NSTimeInterval watchingLeft = MMWatchingLeft(@"minmacs");
+    if (!most) return BuildLog(@[], now, most, maxAge, watchingLeft, NULL);
     NSMutableArray<MMLogEntry *> *rows = [NSMutableArray new];
     int64_t before = 0;
     // A page at a time, newest first. Hourly reviews fold, so a page may give few entries; the next page starts
@@ -454,12 +479,11 @@ MMWindowLog *MMWindowLogRead(MMLog *log, NSDate *now, NSUInteger most, NSTimeInt
     for (;;) {
         NSArray<MMLogEntry *> *page = [log rows:MMWindowLogTables() before:before limit:kPage];
         [rows addObjectsFromArray:page];
-        if (page.count < kPage || rows.count >= kMostRows) break;
-        if (maxAge > 0 && -[page.lastObject.at timeIntervalSinceDate:now] > maxAge) break;
-        if (MMWindowLogFrom(rows, now, most, maxAge, 0).entries.count >= most) break;
+        BOOL complete;
+        MMWindowLog *result = BuildLog(rows, now, most, maxAge, watchingLeft, &complete);
+        if (complete || page.count < kPage || rows.count >= kMostRows) return result;
         before = page.lastObject.row;
     }
-    return MMWindowLogFrom(rows, now, most, maxAge, MMWatchingLeft(@"minmacs"));
 }
 
 NSDictionary *MMWindowLogEntryJSON(MMWindowLogEntry *e) {

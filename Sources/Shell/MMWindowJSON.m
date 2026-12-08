@@ -1,8 +1,13 @@
 // The window's model as JSON, MMWindowJSON.h.
 #import "Shell/MMWindowJSON.h"
 #import "UI/Window/MMWindowInsides.h"
+#include <float.h>
 
 static id Or(id v) { return v ?: NSNull.null; }
+static id CPU(double value) {
+    if (!isfinite(value) || value < 0) return NSNull.null;
+    return @(value < DBL_MAX / 10 ? round(value * 10) / 10 : value);
+}
 static NSString *SideName(MMWindowSide s) { return s == MMWindowDisk ? @"disk" : @"memory"; }
 static NSArray *All(NSArray *objects) {
     NSMutableArray *a = [NSMutableArray arrayWithCapacity:objects.count];
@@ -47,10 +52,11 @@ NSString *MMWindowKindName(MMWindowKind kind) {
 @implementation MMWindowRow (MMJSON)
 - (NSDictionary *)json {
     NSDictionary *j = @{@"key": self.key, @"kind": MMWindowKindName(self.kind), @"iconHint": Or(self.iconHint), @"name": self.name,
-             @"state": Or(self.state), @"cpuPercent": self.cpuPercent >= 0 ? @(round(self.cpuPercent * 10) / 10) : NSNull.null,
+             @"state": Or(self.state), @"cpuPercent": CPU(self.cpuPercent),
              // A size not measured yet is null, never 0.
              @"bytes": self.unmeasured ? NSNull.null : @(self.bytes), @"measured": self.unmeasured ? @NO : @YES, @"tabs": @(self.tabs), @"needsYou": @(self.needsYou), @"inFix": @(self.inFix), @"quiet": @(self.quiet), @"own": @(self.own), @"attention": @(self.attention), @"stateInFull": Or(self.stateInFull),
-             @"hour": Or(self.hour), @"facts": All(self.facts), @"project": Or(self.project), @"workedAt": self.workedAt > 0 ? @(self.workedAt) : NSNull.null};
+             @"hour": Or(self.hour), @"facts": All(self.facts), @"project": Or(self.project),
+             @"workedAt": isfinite(self.workedAt) && self.workedAt > 0 ? @(self.workedAt) : NSNull.null};
     if (self.pull) {
         NSMutableDictionary *x = [j mutableCopy];
         x[@"pullRequest"] = self.pull.json;
@@ -68,7 +74,8 @@ NSString *MMWindowKindName(MMWindowKind kind) {
         NSMutableDictionary *g = [j mutableCopy]; g[@"menu"] = items; j = g;
     }
     // An app that knows its insides, cmux: its workspaces, panes and tabs, and what runs in each. MMWindowInsides.h.
-    if (MMWindowInsidesJSON(self)) { NSMutableDictionary *g = [j mutableCopy]; g[@"insides"] = MMWindowInsidesJSON(self); j = g; }
+    NSDictionary *insides = MMWindowInsidesJSON(self);
+    if (insides) { NSMutableDictionary *g = [j mutableCopy]; g[@"insides"] = insides; j = g; }
     if (!self.members) return j;
     // A category of the rest of the memory gives its processes in the model's categories, not as a collapsed row.
     if (self.kind == MMWindowSystem) { NSMutableDictionary *x = [j mutableCopy]; x[@"processes"] = @(MMWindowRestProcessCount(self)); return x; }
@@ -147,10 +154,10 @@ static NSArray *Categories(MMWindowModel *m) {
             for (MMWindowFact *f in p.facts) facts[f.label] = f.value;
             [procs addObject:@{@"pid": @(pid.intValue), @"name": raw ?: p.name, @"shownName": p.name,
                                @"bytes": p.unmeasured ? NSNull.null : @(p.bytes), @"measured": @(!p.unmeasured),
-                               @"cpuPercent": p.cpuPercent >= 0 ? @(round(p.cpuPercent * 10) / 10) : NSNull.null, @"facts": facts}];
+                               @"cpuPercent": CPU(p.cpuPercent), @"facts": facts}];
         }
         [out addObject:@{@"key": r.iconHint ?: @"", @"title": r.name, @"about": Or(r.about), @"bytes": @(r.bytes), @"unheld": @(unheld),
-                         @"cpuPercent": r.cpuPercent >= 0 ? @(round(r.cpuPercent * 10) / 10) : NSNull.null,
+                         @"cpuPercent": CPU(r.cpuPercent),
                          @"count": @(procs.count), @"state": Or(r.state), @"hour": Or(r.hour), @"processes": procs}];
     }
     return out;

@@ -18,6 +18,7 @@ static NSString *Last(MMHistoryRing *r, BOOL cpu) {
 }
 
 static NSUInteger Filled(MMHistoryRing *r) {
+    if (!r) return 0;
     NSUInteger n = 0;
     for (NSUInteger i = 0; i < MMHistoryMinutes; i++) if ([r minuteAt:i].passes) n++;
     return n;
@@ -53,6 +54,7 @@ static NSString *DiskTrend(MMHistoryWeekTrend t) {
 
 static int Week(MMArgs *a, NSString *d) {
     NSScanner *sc = [NSScanner scannerWithString:d];
+    sc.charactersToBeSkipped = nil;
     NSInteger days = 0;
     if (![sc scanInteger:&days] || !sc.isAtEnd || days < 1 || days > MMHistoryWeekKeepDays) {
         [a error:@"--days takes a whole number from 1 to %d", MMHistoryWeekKeepDays];
@@ -78,8 +80,15 @@ static int Week(MMArgs *a, NSString *d) {
 
 int MMHistoryVerb(MMArgs *a) {
     if (a.words.count) return [a usageError];
+    for (NSUInteger i = 0; i < a.all.count; i++) {
+        NSString *arg = a.all[i];
+        if ([arg isEqualToString:@"--"]) break;
+        if ([arg isEqualToString:@"--days"] && i + 1 < a.all.count && [a.all[i + 1] hasPrefix:@"--"]) return [a usageError];
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--days"] containsObject:arg] && ![arg hasPrefix:@"--days="])
+            return [a usageError];
+    }
     NSString *days = [a option:@"--days"];
-    if (days) return Week(a, days);
+    if ([a has:@"--days"]) return Week(a, days ?: @"");
     MMHistoryView *v = a.inApp ? (a.snapshot.history ?: MMHistory.shared.latest) : MMHistory.shared.latest;
     if (a.json) {
         NSMutableDictionary *j = [v.json mutableCopy];

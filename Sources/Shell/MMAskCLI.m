@@ -15,8 +15,8 @@ static const NSUInteger kRows = 2000;                // the newest rows of each 
 NSTimeInterval MMAskKeepFor(NSString *expert) { return [expert isEqualToString:@"locohost"] ? 4 * 3600 : 7 * 86400; }
 
 /// A word of a command as a shell reads it: as it is when it holds nothing a shell treats on its own, else quoted.
-static NSString *ShellWord(NSString *s) {
-    NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-~:@+,="];
+NSString *MMAskShellWord(NSString *s) {
+    NSCharacterSet *plain = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-:@+,="];
     if (s.length && [s rangeOfCharacterFromSet:plain.invertedSet].location == NSNotFound) return s;
     return [NSString stringWithFormat:@"'%@'", [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
@@ -27,10 +27,10 @@ MMAskTarget *MMAskTargetOf(MMFinding *f) {
     t.expert = f.expert; t.stableKey = f.stableKey; t.name = MMWindowNameOf(f);
     BOOL server = [f.expert isEqualToString:@"locohost"] && [f.kind isEqualToString:@"server"];
     if (!server && ![f.expert isEqualToString:@"noonoo"] && !([f.expert isEqualToString:@"workforest"] && [f.kind isEqualToString:@"worktree"])) return nil;
-    NSInteger port = [f.facts[@"port"] isKindOfClass:NSNumber.class] ? [f.facts[@"port"] integerValue] : 0;
+    double port = [f.facts[@"port"] isKindOfClass:NSNumber.class] ? [f.facts[@"port"] doubleValue] : 0;
     // `minmacs keep`, MMKeepCLI.m, by the port of a server and the path of the rest.
-    if (server && port > 0) t.command = [NSString stringWithFormat:@"minmacs keep %ld", (long)port];
-    else if (!server && f.path.length) t.command = [@"minmacs keep " stringByAppendingString:ShellWord(f.path)];
+    if (server && port >= 1 && port <= 65535 && floor(port) == port) t.command = [NSString stringWithFormat:@"minmacs keep %d", (int)port];
+    else if (!server && f.path.length) t.command = [@"minmacs keep " stringByAppendingString:MMAskShellWord(f.path)];
     return t;
 }
 
@@ -74,6 +74,10 @@ NSDictionary *MMAskJSON(MMWindowAnswer *a) {
 #pragma mark - The verb
 
 static int AskVerb(MMArgs *a) {
+    for (NSString *arg in a.all) {
+        if ([arg isEqualToString:@"--"]) break;
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--no-model"] containsObject:arg]) return [a usageError];
+    }
     NSString *q = MMAskQuestion([a.words componentsJoinedByString:@" "]);
     if (!q) return [a usageError];
     MMSnapshot *s = a.snapshot;
