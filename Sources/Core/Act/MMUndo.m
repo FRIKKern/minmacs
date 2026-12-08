@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
+#import "Core/Know/MMClutterIdentity.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -412,9 +413,74 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
     return [fm moveItemAtPath:item.path toPath:to error:error] ? [NSURL fileURLWithPath:to] : nil;
 }
 
+static NSError *TrashProblem(NSString *words) {
+    return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: words}];
+}
+
+/// Use the system's Trash on the item's volume. A descriptor-relative rename avoids re-resolving either
+/// parent, and never falls back to a copy or overwrites an item already in the Trash.
+static NSURL *MoveGuardedToTrash(MMClutterIdentity *item, NSDictionary *before, NSDictionary **after, NSError **error) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *test = MMTrashFolder(), *folder = test;
+    if (test) {
+        if (![fm createDirectoryAtPath:test withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    } else {
+        folder = [fm URLForDirectory:NSTrashDirectory inDomain:NSUserDomainMask
+                    appropriateForURL:[NSURL fileURLWithPath:item.path] create:YES error:error].path;
+        if (!folder) return nil;
+    }
+    int trash = MMClutterOpenDirectory(folder);
+    NSString *name = item.path.lastPathComponent, *dest = name;
+    NSString *base = name.stringByDeletingPathExtension, *ext = name.pathExtension;
+    NSString *path = [folder stringByAppendingPathComponent:dest];
+    if (trash < 0 || !MMPathLiesInTrash(path, MMRemovalRealPath(NSHomeDirectory()), getuid(), test)) {
+        if (trash >= 0) close(trash);
+        if (error) *error = TrashProblem(@"MinMacs could not verify the Trash folder");
+        return nil;
+    }
+    NSURL *to = nil;
+    for (NSUInteger n = 2;; n++) {
+        if (!MMClutterDirectoryMatches(trash, folder) || ![item stillAtPath]) {
+            if (error) *error = TrashProblem(@"the inspected item or its parent changed before the move to the Trash");
+            break;
+        }
+        if (renameatx_np(item.parentFD, name.fileSystemRepresentation, trash, dest.fileSystemRepresentation, RENAME_EXCL) == 0) {
+            struct stat held, moved;
+            if (fstat(item.fd, &held) == 0 && fstatat(trash, dest.fileSystemRepresentation, &moved, AT_SYMLINK_NOFOLLOW) == 0 &&
+                MMClutterSameObject(&held, &moved)) {
+                to = [NSURL fileURLWithPath:path];
+                NSMutableDictionary *verified = [@{@"ino": @(held.st_ino), @"dev": @(held.st_dev)} mutableCopy];
+                if (before[@"vol"]) verified[@"vol"] = before[@"vol"];
+                *after = verified;
+            } else {
+                // Darwin has no rename conditional on the inode. If a leaf changed in the syscall window,
+                // put it back without overwriting any newer entry and never record it as the checked item.
+                int back = renameatx_np(trash, dest.fileSystemRepresentation, item.parentFD, name.fileSystemRepresentation, RENAME_EXCL);
+                if (error) *error = TrashProblem(back == 0 ? @"another item took its place during the move and was put back" :
+                    [NSString stringWithFormat:@"another item took its place during the move and could not be put back from %@", path]);
+            }
+            break;
+        }
+        int failure = errno;
+        if (failure != EEXIST) {
+            if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:failure userInfo:nil];
+            break;
+        }
+        dest = [NSString stringWithFormat:@"%@ %lu", base, (unsigned long)n];
+        if (ext.length) dest = [dest stringByAppendingPathExtension:ext];
+        path = [folder stringByAppendingPathComponent:dest];
+    }
+    close(trash);
+    return to;
+}
+
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error {
+    return [self trash:item guarded:nil record:record error:error];
+}
+
+- (NSURL *)trash:(NSURL *)item guarded:(MMClutterIdentity *)guarded record:(MMUndoRecord *)record error:(NSError **)error {
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:item record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:item guarded:guarded record:record identity:&identity error:error];
     if (!to) return nil;
     @synchronized (self) {
         NSMutableArray *t = [MMRecordList(record.payload, @"trashed") mutableCopy] ?: [NSMutableArray new];
@@ -430,27 +496,50 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
 
 /// The move to the Trash and MinMacs's own list of it, before and after, for -trash:record:error: and for a family's
 /// folder. *identity is the identity the list holds for it in the Trash. The record is not written here.
-- (NSURL *)moveToTrash:(NSURL *)item record:(MMUndoRecord *)record identity:(NSDictionary **)identityOut error:(NSError **)error {
+- (NSURL *)moveToTrash:(NSURL *)item guarded:(MMClutterIdentity *)guarded record:(MMUndoRecord *)record
+              identity:(NSDictionary **)identityOut error:(NSError **)error {
     // Issue #74: MinMacs's own list names the item before it moves, so only what MinMacs sent there ever comes back
     // from the Trash. When that list cannot be written the item stays where it is. With nothing at the path the move
     // below fails and says so in its own words, and should something come there in between, no list names it.
     NSDictionary *before = MMFileIdentity(item.path);
+    NSDictionary *parent = nil;
+    if (guarded) {
+        parent = MMFileIdentity(item.path.stringByDeletingLastPathComponent);
+        struct stat st, dir;
+        if (![item.path isEqualToString:guarded.path] || !before || !parent || fstat(guarded.fd, &st) != 0 ||
+            fstat(guarded.parentFD, &dir) != 0 || ![before[@"ino"] isEqual:@(st.st_ino)] ||
+            ![before[@"dev"] isEqual:@(st.st_dev)] || ![parent[@"ino"] isEqual:@(dir.st_ino)] ||
+            ![parent[@"dev"] isEqual:@(dir.st_dev)] || ![guarded stillAtPath]) {
+            if (error) *error = TrashProblem(@"the inspected item or its parent changed before the move to the Trash");
+            return nil;
+        }
+        NSMutableDictionary *entry = [before mutableCopy];
+        entry[@"originalParent"] = parent;
+        before = entry;
+    }
     if (record.rid.length && before && !MMRemovalTrashListNote(record.rid, item.path, nil, before)) {
         if (error) *error = [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: MMRemovalTrashListUnwritten}];
         return nil;
     }
     MM_TEST_STOP_TRASH("before-move");   // a check stops here, and at the two below, as a crash would, issue #113
     NSURL *to = nil;
+    NSDictionary *identity = nil;
     NSString *folder = MMTrashFolder();
-    if (folder) to = MoveInto(folder, item, error);
+    if (guarded) to = MoveGuardedToTrash(guarded, before, &identity, error);
+    else if (folder) to = MoveInto(folder, item, error);
     else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
     MM_TEST_STOP_TRASH("after-move");
     // The identity in the Trash, written into the list after the move. The record's entry takes what the list holds,
     // so the two always agree. When that write fails the item is in the Trash and named in the record, and recovery
     // and an Undo leave it there and say why.
-    NSDictionary *identity = MMFileIdentity(to.path);
+    if (!guarded) identity = MMFileIdentity(to.path);
     identity = (record.rid.length ? MMRemovalTrashListNote(record.rid, item.path, to.path, identity) : nil) ?: identity;
+    if (parent) {
+        NSMutableDictionary *entry = [identity mutableCopy] ?: [NSMutableDictionary new];
+        entry[@"originalParent"] = parent;
+        identity = entry;
+    }
     MM_TEST_STOP_TRASH("after-list");
     if (identityOut) *identityOut = identity;
     return to;
@@ -497,7 +586,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
         holder = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %lu", name, (unsigned long)n]];
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] guarded:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
     if (!to) return 0;
     struct stat ts;
@@ -729,6 +818,21 @@ BOOL MMPathLiesInTrash(NSString *real, NSString *home, uid_t uid, NSString *test
            [names[4] isEqualToString:[NSString stringWithFormat:@"%u", (unsigned)uid]];
 }
 
+static NSString *const kOriginalParentChanged = @"the original parent folder is missing or has changed";
+
+static int OpenOriginalParent(NSString *from, NSDictionary *identity) {
+    NSString *folder = from.stringByDeletingLastPathComponent;
+    int fd = MMClutterOpenDirectory(folder);
+    if (fd < 0) return -1;
+    struct stat st;
+    NSString *vol = MMRecordString(identity, @"vol");
+    if (fstat(fd, &st) == 0 && [MMRecordNumber(identity, @"ino") isEqual:@(st.st_ino)] &&
+        (vol ? [vol isEqualToString:VolumeOf(from)] : [MMRecordNumber(identity, @"dev") isEqual:@(st.st_dev)]) &&
+        MMClutterDirectoryMatches(fd, folder)) return fd;
+    close(fd);
+    return -1;
+}
+
 /// Why the "trashed" entry x of record r may not be moved back, or nil. Something must wait at its "to", directly in a
 /// Trash, MMPathLiesInTrash, and the entry must say which file it is, so a file the person trashed is never taken for
 /// it. The record is a claim, and anyone who can read the Trash can give a file's true inode, issue #74: MinMacs's own
@@ -742,7 +846,12 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     if (!real || !MMPathLiesInTrash(real, MMRemovalRealPath(NSHomeDirectory()), getuid(), test ? (MMRemovalRealPath(MMTrashFolder() ?: @"") ?: @"") : nil))
         return @"it does not lie in the Trash";
     if (MMFileIsEntry(to, x) < 0) return @"the record does not say which file it is, so MinMacs does not move it";
-    return MMRemovalTrashListWhyNot(r.rid, x);
+    NSString *why = MMRemovalTrashListWhyNot(r.rid, x);
+    if (why || !MMRecordHas(x, @"originalParent")) return why;
+    int parent = OpenOriginalParent(MMRecordString(x, @"from"), MMRecordDict(x, @"originalParent"));
+    if (parent < 0) return kOriginalParentChanged;
+    close(parent);
+    return nil;
 }
 
 /// What restore and moveBackOnly would refuse to move back for r, in words, or nil: each "trashed" entry asked of
@@ -812,12 +921,47 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
 /// and from is free, and is never taken to be back. "Is it there" is always lstat, never a check that follows links:
 /// a relative symlink points nowhere while it waits, and is still there. items come from MMRecordList.
 /// Returns nil when every item is back, else what is not, in words.
+static NSString *MoveGuardedBack(NSDictionary *entry, NSString *from, NSString *to) {
+    int parent = OpenOriginalParent(from, MMRecordDict(entry, @"originalParent"));
+    if (parent < 0) return kOriginalParentChanged;
+    MMClutterIdentity *item = [MMClutterIdentity hold:to];
+    NSString *problem = nil;
+    struct stat st;
+    if (!item || fstat(item.fd, &st) != 0 || ![MMRecordNumber(entry, @"ino") isEqual:@(st.st_ino)] ||
+        MMFileIsEntry(to, entry) != 1 || ![item stillAtPath]) {
+        problem = @"the item in the Trash changed before it could be put back";
+    } else if (!MMClutterDirectoryMatches(parent, from.stringByDeletingLastPathComponent)) {
+        problem = kOriginalParentChanged;
+    } else {
+        const char *old = to.lastPathComponent.fileSystemRepresentation, *name = from.lastPathComponent.fileSystemRepresentation;
+        if (renameatx_np(item.parentFD, old, parent, name, RENAME_EXCL) != 0)
+            problem = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil].localizedDescription;
+        else {
+            struct stat restored;
+            if (fstat(item.fd, &st) != 0 || fstatat(parent, name, &restored, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !MMClutterSameObject(&st, &restored)) {
+                int back = renameatx_np(parent, name, item.parentFD, old, RENAME_EXCL);
+                problem = back == 0 ? @"another item took its place during the restore and was put back in the Trash" :
+                    [NSString stringWithFormat:@"another item took its place during the restore and remains at %@", from];
+            }
+        }
+    }
+    close(parent);
+    return problem;
+}
+
 - (NSString *)moveBack:(NSArray<NSDictionary *> *)items from:(NSString *)place {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *problems = [NSMutableArray new];
     for (NSDictionary *i in items.reverseObjectEnumerator) {
         NSString *from = MMRecordString(i, @"from"), *to = MMRecordString(i, @"to");
         if (!from.length || !to.length) { [problems addObject:@"the record does not say where one item was"]; continue; }
+        BOOL guarded = MMRecordHas(i, @"originalParent");
+        if (guarded) {
+            int parent = OpenOriginalParent(from, MMRecordDict(i, @"originalParent"));
+            if (parent < 0) { [problems addObject:kOriginalParentChanged]; continue; }
+            close(parent);
+        }
         struct stat st;
         BOOL there = lstat(to.fileSystemRepresentation, &st) == 0, taken = lstat(from.fileSystemRepresentation, &st) == 0;
         BOOL unread = NO;
@@ -833,6 +977,11 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
             continue;
         }
         if (taken) { [problems addObject:[NSString stringWithFormat:@"something already exists at %@", from]]; continue; }
+        if (guarded) {
+            NSString *why = MoveGuardedBack(i, from, to);
+            if (why) [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, why]];
+            continue;
+        }
         [fm createDirectoryAtPath:from.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
         NSError *e = nil;
         if (![fm moveItemAtPath:to toPath:from error:&e])

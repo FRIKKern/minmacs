@@ -6,6 +6,7 @@
 //   the trend math, internal/trend/trend.go and internal/heuristics/cache_velocity.go
 // Nothing here runs a tool to find a path, deletes a file or runs on main. Scans run on MMQueue(@"core", @"clutter").
 #import "Core/Know/MMClutter.h"
+#import "Core/Know/MMClutterIdentity.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMSessions.h"
 #import "Core/Senses/MMSenses.h"
@@ -13,13 +14,16 @@
 #import "Core/Store/MMLog.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <fts.h>
 #include <glob.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <sys/mount.h>
+#include <sys/proc.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -169,17 +173,25 @@ NSString *MMCachePathOf(NSString *tool) {
     return nil;
 }
 
-NSString *MMClutterExpand(NSString *pattern) {
+/// Quote the resolved path, leaving metacharacters in the registry suffix alone.
+static NSString *QuoteGlob(NSString *path) {
+    NSMutableString *quoted = [path mutableCopy];
+    for (NSUInteger i = path.length; i > 0; i--) {
+        unichar c = [path characterAtIndex:i - 1];
+        if (c < 128 && c && strchr("\\*?[]{},", c)) [quoted insertString:@"\\" atIndex:i - 1];
+    }
+    return quoted;
+}
+
+static NSString *Expand(NSString *pattern, BOOL quotePaths) {
     NSString *root = MMClutterRoot(), *home = MMClutterHome();
     if (!root || !home || !pattern.length) return nil;
-    NSString *p = pattern;
-    if ([p hasPrefix:@"/"]) p = [root stringByAppendingString:p];                 // rebased in a test, as is on a Mac
-    else if ([p isEqualToString:@"~"] || [p hasPrefix:@"~/"]) p = [home stringByAppendingString:[p substringFromIndex:1]];
+    NSMutableString *p = [pattern mutableCopy];
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\\$\\{([a-z][a-z0-9]*)(?::([a-z-]+))?\\}" options:0 error:nil];
-    NSTextCheckingResult *m;
-    while ((m = [re firstMatchInString:p options:0 range:NSMakeRange(0, p.length)])) {
-        NSString *name = [p substringWithRange:[m rangeAtIndex:1]];
-        NSString *arg = [m rangeAtIndex:2].location != NSNotFound ? [p substringWithRange:[m rangeAtIndex:2]] : nil;
+    NSArray *matches = [re matchesInString:pattern options:0 range:NSMakeRange(0, pattern.length)];
+    for (NSTextCheckingResult *m in matches.reverseObjectEnumerator) {
+        NSString *name = [pattern substringWithRange:[m rangeAtIndex:1]];
+        NSString *arg = [m rangeAtIndex:2].location != NSNotFound ? [pattern substringWithRange:[m rangeAtIndex:2]] : nil;
         NSString *v = nil;
         if ([name isEqualToString:@"cache"]) v = MMCachePathOf(arg);
         else if ([name isEqualToString:@"claude"]) v = EnvPath(@"CLAUDE_CONFIG_DIR") ?: [home stringByAppendingPathComponent:@".claude"];
@@ -190,17 +202,33 @@ NSString *MMClutterExpand(NSString *pattern) {
             v = [@"" stringByPaddingToLength:64 * digit.length withString:digit startingAtIndex:0];
         }
         if (!v.length) return nil;
-        p = [p stringByReplacingCharactersInRange:m.range withString:v];
+        [p replaceCharactersInRange:m.range withString:quotePaths && ![name isEqualToString:@"sha256"] ? QuoteGlob(v) : v];
     }
+    if ([pattern hasPrefix:@"/"]) [p insertString:quotePaths ? QuoteGlob(root) : root atIndex:0];
+    else if ([pattern isEqualToString:@"~"] || [pattern hasPrefix:@"~/"])
+        [p replaceCharactersInRange:NSMakeRange(0, 1) withString:quotePaths ? QuoteGlob(home) : home];
     return p;
+}
+
+NSString *MMClutterExpand(NSString *pattern) { return Expand(pattern, NO); }
+
+static NSUInteger GlobChar(NSString *p, const char *chars, NSUInteger start) {
+    for (NSUInteger i = start; i < p.length; i++) {
+        unichar c = [p characterAtIndex:i];
+        if (c == '\\') i++;
+        else if (c < 128 && c && strchr(chars, c)) return i;
+    }
+    return NSNotFound;
 }
 
 /// "a/{b,c}/d" as "a/b/d" and "a/c/d". One level of braces, as the rows use them.
 static NSArray<NSString *> *Braces(NSString *p) {
-    NSRange open = [p rangeOfString:@"{"], close = [p rangeOfString:@"}"];
-    if (open.location == NSNotFound || close.location == NSNotFound || close.location < open.location) return @[p];
-    NSString *head = [p substringToIndex:open.location], *tail = [p substringFromIndex:close.location + 1];
-    NSString *mid = [p substringWithRange:NSMakeRange(open.location + 1, close.location - open.location - 1)];
+    NSUInteger start = GlobChar(p, "{", 0);
+    if (start == NSNotFound) return @[p];
+    NSUInteger end = GlobChar(p, "}", start + 1);
+    if (end == NSNotFound) return @[p];
+    NSString *head = [p substringToIndex:start], *tail = [p substringFromIndex:end + 1];
+    NSString *mid = [p substringWithRange:NSMakeRange(start + 1, end - start - 1)];
     NSMutableArray *out = [NSMutableArray new];
     for (NSString *alt in [mid componentsSeparatedByString:@","]) [out addObjectsFromArray:Braces([NSString stringWithFormat:@"%@%@%@", head, alt, tail])];
     return out;
@@ -258,11 +286,15 @@ static NSArray<NSString *> *PhysicalMatches(NSString *root, NSArray<NSString *> 
     NSArray<NSString *> *parents = @[root];
     for (NSUInteger i = 0; i < components.count && parents.count; i++) {
         NSString *part = components[i];
-        BOOL wildcard = [part rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*?["]].location != NSNotFound;
+        BOOL wildcard = GlobChar(part, "*?[", 0) != NSNotFound;
+        NSString *literal = part;
+        if (!wildcard && [part containsString:@"\\"])
+            literal = [part stringByReplacingOccurrencesOfString:@"\\\\(.)" withString:@"$1"
+                                                         options:NSRegularExpressionSearch range:NSMakeRange(0, part.length)];
         BOOL last = i + 1 == components.count;
         NSMutableArray<NSString *> *next = [NSMutableArray new];
         for (NSString *parent in parents) {
-            NSArray *names = wildcard ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:parent error:nil] : @[part];
+            NSArray *names = wildcard ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:parent error:nil] : @[literal];
             long sensitive = wildcard ? pathconf(parent.fileSystemRepresentation, _PC_CASE_SENSITIVE) : 1;
             BOOL foldCase = sensitive == 0 || (sensitive < 0 && uncertain);
             if (!names && uncertain) *uncertain = YES;
@@ -381,7 +413,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
     @synchronized (self) { if (self.leafCache) return self.leafCache; }
     NSMutableArray *out = [NSMutableArray new];
     for (NSString *p in self.paths) {
-        NSString *e = MMClutterExpand(p);
+        NSString *e = Expand(p, self.isAgedCache);
         if (!e) continue;
         for (NSString *b in Braces(e)) {
             [out addObject:b];
@@ -403,6 +435,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 #pragma mark - Items
 
 @interface MMClutterItem ()
+@property (readwrite, strong) MMClutterIdentity *guardedIdentity;
 @property (readwrite) MMClutterKind *kind;
 @property (readwrite, copy) NSString *path, *ownerPath, *sessionID, *why, *unproven;
 @property (readwrite, copy) NSString *databaseName;
@@ -558,9 +591,68 @@ static void OpenRootsHit(const MMOpenRoot *rs, size_t n, BOOL slashRoot, const c
     }
 }
 
-static NSSet<NSString *> *OpenUnder(NSArray<NSString *> *roots, NSMutableSet<NSString *> *running, BOOL requireProcessList) {
+@interface MMClutterUsage : NSObject
+@property (strong) NSSet<NSString *> *held, *running;
+@property BOOL complete, vmRunning;
+@end
+@implementation MMClutterUsage
+@end
+
+static BOOL VMProcess(NSString *name) {
+#ifdef MM_TESTS
+    if (Env(@"MINMACS_HOME") && (!name.length || ![Env(@"MINMACS_TEST_CACHE_VM") hasPrefix:name])) return NO;
+#endif
+    // The kernel/XPC backend may own the backing file and offer no readable descriptor table. Recognize
+    // the service's truncated kernel name as well as VM runners that keep the image open themselves.
+    name = name.lowercaseString;
+    for (NSString *prefix in @[@"qemu-system-", @"com.apple.virtu", @"virtualization", @"virtualmachine", @"virtualbox",
+                                @"vboxheadless", @"vmware-vmx", @"prl_vm_app", @"hyperkit", @"qemuhv", @"vfkit",
+                                @"krunkit", @"lima-vz", @"limactl", @"tart", @"utm", @"orbstack", @"com.docker.", @"colima"])
+        if ([name hasPrefix:prefix]) return YES;
+    return NO;
+}
+
+/// A process may exit or close a descriptor between the two reads. Retry the whole descriptor list
+/// once on a race, and never take a short/failed read for an empty list.
+static BOOL ReadOpenFiles(pid_t pid, int ignoreFD, void (^see)(const char *)) {
+    errno = 0;
+    int need = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (need <= 0) return need == 0 && (errno == 0 || errno == ESRCH);
+    if (need > INT_MAX - 16 * (int)sizeof(struct proc_fdinfo)) return NO;
+    int cap = need + 16 * (int)sizeof(struct proc_fdinfo);
+    struct proc_fdinfo *fds = malloc((size_t)cap);
+    if (!fds) return NO;
+    errno = 0;
+    int bytes;
+#ifdef MM_TESTS
+    if (pid == getpid() && Env(@"MINMACS_TEST_CACHE_FDS_UNREADABLE") && MMClutterRoot().length) {
+        errno = EACCES;
+        bytes = 0;
+    } else
+#endif
+    bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, cap);
+    BOOL complete = bytes >= 0 && bytes < cap && bytes % sizeof(*fds) == 0 &&
+                    (bytes > 0 || errno == 0 || errno == ESRCH);
+    for (int f = 0; bytes <= cap && f < bytes / (int)sizeof(*fds); f++) {
+        if (fds[f].proc_fdtype != PROX_FDTYPE_VNODE || (pid == getpid() && fds[f].proc_fd == ignoreFD)) continue;
+        struct vnode_fdinfowithpath vi;
+        int got = proc_pidfdinfo(pid, fds[f].proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, sizeof vi);
+        if (got != sizeof vi) complete = NO;
+        else if (vi.pvip.vip_path[0]) see(vi.pvip.vip_path);
+        else if (vi.pvip.vip_vi.vi_stat.vst_nlink != 0) complete = NO;
+    }
+    free(fds);
+    return complete;
+}
+
+static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names, BOOL guarded, int ignoreFD) {
+    MMClutterUsage *use = [MMClutterUsage new];
     NSMutableSet *hit = [NSMutableSet new];
-    if (!roots.count) return hit;
+    use.held = hit;
+    use.complete = YES;
+    if (!roots.count) return use;
+    NSMutableSet *running = names ? [NSMutableSet new] : nil;
+    use.running = running;
     NSMutableDictionary<NSString *, NSString *> *byReal = [NSMutableDictionary new];
     for (NSString *r in roots) byReal[Real(r)] = r;
     NSArray<NSString *> *reals = byReal.allKeys;
@@ -583,48 +675,61 @@ static NSSet<NSString *> *OpenUnder(NSArray<NSString *> *roots, NSMutableSet<NSS
     int capacity = MAX(count, 0) + 64;
     pid_t *pids = calloc((size_t)capacity, sizeof(pid_t));
     count = count > 0 ? proc_listallpids(pids, (int)(capacity * sizeof(pid_t))) : 0;
+    use.complete = count > 0 && count < capacity;
     uid_t me = getuid();
+#ifdef MM_TESTS
+    NSString *fixture = guarded ? Real(Env(@"MINMACS_HOME")) : nil;
+#endif
     for (int i = 0; i < count; i++) {
         pid_t pid = pids[i];
         if (pid <= 0) continue;
         struct proc_bsdshortinfo bi;
-        if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &bi, sizeof bi) != sizeof bi || bi.pbsi_uid != me) continue;
-        if (running) {
-            NSString *name = [[NSString alloc] initWithBytes:bi.pbsi_comm length:strnlen(bi.pbsi_comm, sizeof bi.pbsi_comm)
-                                                  encoding:NSUTF8StringEncoding];
-            if (name.length) [running addObject:name];
+        errno = 0;
+        if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &bi, sizeof bi) != sizeof bi) {
+            if (errno != ESRCH) use.complete = NO;
+            continue;
         }
+        if (bi.pbsi_status == SZOMB) continue;
+        BOOL own = bi.pbsi_uid == me;
+        if (!own && !guarded) continue;
+        NSString *comm = (guarded || running) ? [[NSString alloc] initWithBytes:bi.pbsi_comm
+                     length:strnlen(bi.pbsi_comm, sizeof bi.pbsi_comm) encoding:NSUTF8StringEncoding] : nil;
+        BOOL vm = guarded && VMProcess(comm);
+        if (!own && !vm) continue;
+        if (comm.length && own) [running addObject:comm];
         char exe[PROC_PIDPATHINFO_MAXSIZE];
-        if (proc_pidpath(pid, exe, sizeof exe) > 0) {
+        errno = 0;
+        BOOL gotPath = proc_pidpath(pid, exe, sizeof exe) > 0;
+        BOOL required = own;
+#ifdef MM_TESTS
+        // Host processes still contribute any positive hits. Only fixture processes can make the
+        // test's descriptor inventory incomplete, so host privacy settings cannot decide the checks.
+        if (fixture) required = pid == getpid() || (own && gotPath && Inside(@(exe), fixture));
+#endif
+        if (gotPath) {
             see(exe);
             // p_comm can truncate the name before the compiler guard has matched it.
-            if (running) {
-                NSString *name = @(exe).lastPathComponent;
-                if (name.length) [running addObject:name];
-            }
-        }
+            NSString *name = (guarded || running) ? @(exe).lastPathComponent : nil;
+            if (name.length && own) [running addObject:name];
+            if (guarded && VMProcess(name)) vm = YES;
+        } else if (required && errno != ESRCH) use.complete = NO;
+        if (vm) use.vmRunning = YES;
         struct proc_vnodepathinfo vp;
+        errno = 0;
         if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vp, sizeof vp) == sizeof vp) see(vp.pvi_cdir.vip_path);
-        int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-        if (bytes <= 0) continue;
-        struct proc_fdinfo *fds = malloc((size_t)bytes);
-        bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, bytes);
-        for (int f = 0; f < bytes / (int)sizeof(struct proc_fdinfo); f++) {
-            if (fds[f].proc_fdtype != PROX_FDTYPE_VNODE) continue;
-            struct vnode_fdinfowithpath vi;
-            if (proc_pidfdinfo(pid, fds[f].proc_fd, PROC_PIDFDVNODEPATHINFO, &vi, sizeof vi) == sizeof vi) see(vi.pvip.vip_path);
-        }
-        free(fds);
+        else if (required && errno != ESRCH) use.complete = NO;
+        if (!ReadOpenFiles(pid, ignoreFD, see) && guarded && required && !ReadOpenFiles(pid, ignoreFD, see))
+            use.complete = NO;
     }
     free(pids);
     for (size_t i = 0; i < n; i++) free(rs[i].path);
     free(rs);
     [held enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { [hit addObject:byReal[reals[i]]]; }];
-    return !requireProcessList || (count > 0 && count < capacity) ? hit : nil;
+    return use;
 }
 
 NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
-    return OpenUnder(roots, nil, NO);
+    return OpenUnder(roots, NO, NO, -1).held;
 }
 
 #pragma mark - Walks
@@ -632,12 +737,11 @@ NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
 typedef struct { NSTimeInterval newest; NSUInteger entries; BOOL special, unsafe, tooBig, failed; } MMTreeFacts;
 
 /// NN treeFacts: the newest mtime in the tree and whether it holds a socket, FIFO or device. Never follows a symlink.
-static MMTreeFacts TreeFacts(NSString *path, BOOL guarded) {
+static MMTreeFacts TreeFacts(NSString *path) {
     MMTreeFacts t = {0};
     char *argv[] = { (char *)path.fileSystemRepresentation, NULL };
     FTS *fts = fts_open(argv, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) { t.failed = YES; return t; }
-    dev_t device = 0;
     for (;;) {
         errno = 0;
         FTSENT *e = fts_read(fts);
@@ -646,23 +750,71 @@ static MMTreeFacts TreeFacts(NSString *path, BOOL guarded) {
         if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS) { t.failed = YES; continue; }
         if (++t.entries > kWalkMax) { t.tooBig = YES; break; }
         struct stat *st = e->fts_statp;
-        if (!st) { if (guarded) t.failed = YES; continue; }
-        if (guarded) {
-            if (e->fts_level == 0) device = st->st_dev;
-            if (st->st_dev != device || st->st_uid != getuid() || (!S_ISDIR(st->st_mode) && !S_ISREG(st->st_mode))) {
-                t.unsafe = YES;
-                break;
-            }
-            // Clang can reuse a PCM without writing it, and Lima can read an image without replacing it.
-            // Only files count here. Reading the directory for this scan can update its atime.
-            if (S_ISREG(st->st_mode))
-                t.newest = MAX(t.newest, st->st_atimespec.tv_sec + st->st_atimespec.tv_nsec / 1e9);
-        }
+        if (!st) continue;
         double m = st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
         if (m > t.newest) t.newest = m;
         if (S_ISSOCK(st->st_mode) || S_ISFIFO(st->st_mode) || S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode)) t.special = YES;
     }
     fts_close(fts);
+    return t;
+}
+
+static struct dirent *CacheReadDir(DIR *dir, NSUInteger seen) {
+    errno = 0;
+#ifdef MM_TESTS
+    NSString *fault = Env(@"MINMACS_TEST_CACHE_READDIR");
+    if (fault.length && MMClutterRoot().length && seen == (NSUInteger)fault.integerValue) {
+        errno = EIO;
+        return NULL;
+    }
+#endif
+    (void)seen;
+    return readdir(dir);
+}
+
+/// Darwin FTS can swallow errors from a directory read. Read each directory through its descriptor and
+/// distinguish EOF from error, including after entries have already been returned.
+static void GuardedTree(int parent, const char *name, const struct stat *st, dev_t device, MMTreeFacts *t) {
+    if (++t->entries > kWalkMax) { t->tooBig = YES; return; }
+    BOOL file = S_ISREG(st->st_mode), folder = S_ISDIR(st->st_mode);
+    // A second name could be the one a process or attached image opened outside this cache.
+    if (st->st_dev != device || st->st_uid != getuid() || (!folder && (!file || st->st_nlink != 1))) {
+        t->unsafe = YES;
+        return;
+    }
+    t->newest = MAX(t->newest, st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9);
+    if (file) {
+        t->newest = MAX(t->newest, st->st_atimespec.tv_sec + st->st_atimespec.tv_nsec / 1e9);
+        return;
+    }
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat opened, after;
+    DIR *dir = fd >= 0 && fstat(fd, &opened) == 0 && MMClutterSameObject(st, &opened) &&
+               MMClutterSameChange(st, &opened) ? fdopendir(fd) : NULL;
+    if (!dir) { if (fd >= 0) close(fd); t->failed = YES; return; }
+    NSUInteger seen = 0;
+    while (!t->unsafe && !t->tooBig && !t->failed) {
+        struct dirent *e = CacheReadDir(dir, seen);
+        if (!e) { if (errno) t->failed = YES; break; }
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        seen++;
+        struct stat child;
+        if (fstatat(fd, e->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) { t->failed = YES; break; }
+        GuardedTree(fd, e->d_name, &child, device, t);
+    }
+    if (fstat(fd, &after) != 0 || !MMClutterSameChange(&opened, &after)) t->failed = YES;
+    closedir(dir);
+}
+
+static MMTreeFacts GuardedTreeFacts(NSString *path, MMClutterIdentity *identity) {
+    MMTreeFacts t = {0};
+    MMClutterIdentity *held = identity ?: [MMClutterIdentity hold:path];
+    struct stat root, parent;
+    if (!held || fstat(held.fd, &root) != 0 || fstat(held.parentFD, &parent) != 0) t.failed = YES;
+    else {
+        GuardedTree(held.fd, ".", &root, parent.st_dev, &t);
+        if (![held stillAtPath]) t.failed = YES;
+    }
     return t;
 }
 
@@ -732,7 +884,7 @@ static NSArray<MMClutterItem *> *StalePostgresDatabases(MMClutterItem *cluster, 
         struct stat st;
         if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_dev != clusterStat.st_dev ||
             ![Real(path) isEqual:[realCluster stringByAppendingPathComponent:relative]]) continue;
-        MMTreeFacts t = TreeFacts(path, NO);
+        MMTreeFacts t = TreeFacts(path);
         if (t.failed || t.tooBig || t.special || t.newest <= 0 || now.timeIntervalSince1970 - t.newest <= 86400) continue;
         MMClutterItem *item = [MMClutterItem new];
         item.kind = cluster.kind; item.path = path; item.members = @[path]; item.databaseName = name;
@@ -830,6 +982,8 @@ static NSString *FamilyKey(NSString *name) {
 /// Whether a never pattern of any row matches a folder or a folder above it, by folder.
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *neverAbove;
 @property (strong) NSMutableDictionary<NSString *, MMPlaywrightPins *> *playwright;
+@property (strong) NSSet<NSString *> *attachedImages;
+@property BOOL checkedAttachedImages;
 @end
 @implementation MMClutterScanMemo
 @end
@@ -853,6 +1007,41 @@ static void WithScanMemoProjects(NSArray<NSString *> *projects, void (^block)(vo
     m.neverAbove = [NSMutableDictionary new];
     td[kScanMemoKey] = m;
     @try { block(); } @finally { [td removeObjectForKey:kScanMemoKey]; }
+}
+
+/// DiskImages reports backing paths across users, including images attached without a mounted filesystem.
+/// A missing or unreadable inventory leaves the installer and VM image rows ineligible.
+static NSSet<NSString *> *AttachedImages(void) {
+    MMClutterScanMemo *memo = ScanMemo();
+    if (memo.checkedAttachedImages) return memo.attachedImages;
+    memo.checkedAttachedImages = YES;
+    NSString *tool = Env(@"MINMACS_HOME") ? MMClutterToolPath(@"hdiutil") : @"/usr/bin/hdiutil";
+    if (!tool) return nil;
+    NSData *out = nil;
+    MMRunResult run = MMRun(tool, @[@"info", @"-plist"], nil, nil, nil, 5, &out, NULL);
+    if (run.status != 0 || run.timedOut || !out.length) return nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:out options:NSPropertyListImmutable format:NULL error:nil];
+    id images = [plist isKindOfClass:NSDictionary.class] ? plist[@"images"] : nil;
+    if (![images isKindOfClass:NSArray.class]) return nil;
+    NSMutableSet *paths = [NSMutableSet new];
+    for (id image in images) {
+        if (![image isKindOfClass:NSDictionary.class]) return nil;
+        for (NSString *key in @[@"image-path", @"shadow-path"]) {
+            id value = image[key];
+            if (!value && [key isEqualToString:@"shadow-path"]) continue;
+            NSString *path = Str(value);
+            if (!path.length) return nil;
+            if ([path hasPrefix:@"ram://"] || [path hasPrefix:@"http://"] || [path hasPrefix:@"https://"]) continue;
+            if ([path hasPrefix:@"file://"]) path = [NSURL URLWithString:path].path;
+            if (!path.isAbsolutePath) return nil;
+            [paths addObject:Clean(path)];
+            char resolved[PATH_MAX];
+            if (!realpath(path.fileSystemRepresentation, resolved)) return nil;
+            [paths addObject:@(resolved)];
+        }
+    }
+    memo.attachedImages = paths;
+    return paths;
 }
 
 static const NSUInteger kPassCacheMax = 4096;
@@ -1624,7 +1813,7 @@ static BOOL IsUUID(NSString *s) {
 }
 
 /// The state of one item on what the disk and the kernel say now.
-- (void)judge:(MMClutterItem *)i open:(NSSet<NSString *> *)open running:(NSSet<NSString *> *)running sample:(MMSample *)sample {
+- (void)judge:(MMClutterItem *)i usage:(MMClutterUsage *)usage sample:(MMSample *)sample {
     MMClutterKind *k = i.kind;
     i.state = MMClutterFree; i.why = nil;
     i.unproven = [self unprovenFor:i];
@@ -1635,7 +1824,7 @@ static BOOL IsUUID(NSString *s) {
         struct stat st;
         if (lstat(i.path.fileSystemRepresentation, &st) == 0 && st.st_uid != getuid()) { i.state = MMClutterKept; i.why = @"root owns it, so MinMacs only reports it"; return; }
     }
-    if (k.isFamily) { [self judgeFamily:i open:open now:now]; return; }
+    if (k.isFamily) { [self judgeFamily:i open:usage.held now:now]; return; }
     for (NSString *m in i.members) {
         NSString *install = nil;
         NSString *w = [self whyNot:m kind:k playwrightOwner:&install];
@@ -1648,7 +1837,7 @@ static BOOL IsUUID(NSString *s) {
     if (leak) {
         double newest = 0;
         for (NSString *m in i.members) {
-            MMTreeFacts t = TreeFacts(m, k.isAgedCache);
+            MMTreeFacts t = k.isAgedCache ? GuardedTreeFacts(m, i.guardedIdentity) : TreeFacts(m);
             if (t.failed || t.tooBig) { i.state = MMClutterLive; i.why = t.tooBig ? @"it is too large to prove quiet" : @"part of it cannot be read"; return; }
             if (t.unsafe) { i.state = MMClutterKept; i.why = @"it contains a link, a mount, or an entry that cannot be verified as your cache"; return; }
             if (t.special) { i.state = MMClutterLive; i.why = @"it holds a socket or a pipe, so it is not plain scratch"; return; }
@@ -1688,16 +1877,30 @@ static BOOL IsUUID(NSString *s) {
         }
     }
     // Nothing held open: a process's cwd, executable or open file under it keeps it, in every class.
-    NSMutableSet *runningNow = !running && k.keepWhileRunning.count ? [NSMutableSet new] : nil;
-    NSSet *held = open ?: OpenUnder(i.members, runningNow, k.isAgedCache);
-    if (k.isAgedCache && !held) { i.state = MMClutterKept; i.why = @"running processes could not be checked"; return; }
+    int ignoreFD = i.guardedIdentity ? i.guardedIdentity.fd : -1;
+    MMClutterUsage *use = usage ?: OpenUnder(i.members, k.keepWhileRunning.count != 0, k.isAgedCache, ignoreFD);
     if (k.keepWhileRunning.count) {
-        for (NSString *name in (running ?: runningNow)) for (NSString *pattern in k.keepWhileRunning) {
+        for (NSString *name in use.running) for (NSString *pattern in k.keepWhileRunning) {
             if (!Match(pattern, name)) continue;
             i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"%@ is running and may use this cache", name]; return;
         }
     }
-    for (NSString *m in i.members) if ([held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
+    for (NSString *m in i.members) if ([use.held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
+    if (k.isAgedCache) {
+        BOOL vmImage = [k.kindID isEqualToString:@"colima-image-downloads"];
+        if (vmImage || [k.kindID isEqualToString:@"codex-installer-downloads"] ||
+                       [k.kindID isEqualToString:@"google-updater-downloads"]) {
+            NSSet *attached = AttachedImages();
+            if (!attached) { i.state = MMClutterKept; i.why = @"attached disk images could not be checked"; return; }
+            for (NSString *path in attached) if (InsideOrSame(path, i.path)) {
+                i.state = MMClutterLive; i.why = @"it backs an attached disk image"; return;
+            }
+        }
+        if (vmImage && use.vmRunning) {
+            i.state = MMClutterKept; i.why = @"a virtual machine may be using it as a backing image"; return;
+        }
+        if (!use.complete) { i.state = MMClutterKept; i.why = @"running processes' open files could not be checked"; return; }
+    }
     if (leak) i.why = [NSString stringWithFormat:@"nothing has used it for %@", Span(age)];
     if ([k.kindID isEqualToString:kPlaywrightKind]) i.why = @"no local Playwright install declares this browser revision";
 }
@@ -1739,7 +1942,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     for (NSString *m in i.members) @autoreleasepool {
         NSString *w = [self whyNot:m kind:k];
         if (w) { walled++; firstWall = firstWall ?: w; continue; }
-        MMTreeFacts t = TreeFacts(m, NO);
+        MMTreeFacts t = TreeFacts(m);
         if (t.failed || t.tooBig) { unread++; continue; }
         if (t.special) { special++; continue; }
         newest = MAX(newest, t.newest);
@@ -1873,15 +2076,18 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         }
         i.members = members;
     } else {
-        if (old.kind.isAgedCache &&
-            ([self wallFor:old.path] || ![Real(old.path) isEqualToString:Clean(old.path)])) return nil;
+        if (old.kind.isAgedCache) {
+            if ([self wallFor:old.path] || ![Real(old.path) isEqualToString:Clean(old.path)]) return nil;
+            i.guardedIdentity = [MMClutterIdentity hold:old.path];
+            if (!i.guardedIdentity) return nil;
+        }
         struct stat st;
         if (lstat(old.path.fileSystemRepresentation, &st) != 0) return nil;
         i.members = @[old.path];
     }
     if (!i.members.count) return nil;
     [self linkOwner:i projects:projects];
-    [self judge:i open:nil running:nil sample:[self sampleForLiveness]];
+    [self judge:i usage:nil sample:[self sampleForLiveness]];
     [self size:@[i]];
     i.trend = old.trend;
     return i;
@@ -1900,16 +2106,16 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     WithScanMemoProjects(projects, ^{
         found = [self discover:kinds projects:projects];
         NSMutableArray *candidates = [NSMutableArray new];
-        NSMutableSet *running = nil;
+        BOOL names = NO;
         BOOL guarded = NO;
         for (MMClutterItem *i in found) @autoreleasepool {
             [self linkOwner:i projects:projects];
             [candidates addObjectsFromArray:i.members];
-            if (i.kind.keepWhileRunning.count && !running) running = [NSMutableSet new];
+            if (i.kind.keepWhileRunning.count) names = YES;
             if (i.kind.isAgedCache) guarded = YES;
         }
-        NSSet *open = OpenUnder(candidates, running, guarded);
-        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open running:open ? running : nil sample:sample]; }
+        MMClutterUsage *usage = OpenUnder(candidates, names, guarded, -1);
+        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i usage:usage sample:sample]; }
     });
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;

@@ -113,6 +113,8 @@ void MMRemovalDone(MMUndoRecord *record, NSString *key);
 /// or the staging folder would lie where the wall lets nothing be deleted, the item stays where it is and is listed
 /// under "unstaged". Nothing waits in the person's Trash.
 BOOL MMRemovalApply(NSString *path, MMRemovalDecision *decision, MMUndoRecord *record, NSError **error);
+@class MMClutterIdentity;
+BOOL MMRemovalApplyGuarded(MMClutterIdentity *item, MMRemovalDecision *decision, MMUndoRecord *record, NSError **error);
 /// The same for the members of one temp-folder family, siblings in one folder: to the Trash as one folder named name,
 /// -[MMUndo trashMembers:asFolder:record:refused:error:], so a family of 45,000 is one item in the Trash and one record.
 /// Only a decision that keeps a way back moves anything, and nothing is deleted here. A path with a "." or ".." name

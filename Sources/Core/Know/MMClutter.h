@@ -69,7 +69,10 @@ typedef struct {
 } MMClutterTrend;
 
 /// P28 and P29. One thing found on disk that matches a kind.
+@class MMClutterIdentity;
 @interface MMClutterItem : NSObject
+/// Set only by a guarded cache's fresh inspection. Keeps the checked object and parent open through Act.
+@property (readonly, strong) MMClutterIdentity *guardedIdentity;
 @property (readonly) MMClutterKind *kind;
 @property (readonly, copy) NSString *path;              // a family is named root/prefix-*, its members are in members
 @property (readonly) NSArray<NSString *> *members;      // what a family holds, or the one path

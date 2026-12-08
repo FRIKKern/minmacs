@@ -173,7 +173,15 @@ NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry) {
     if (from.length && !Spelled(from)) return @"its old path is not a real path";
     NSArray<NSDictionary *> *items = nil;
     if (path) @synchronized (Lock()) { items = Read(path); }
-    for (NSDictionary *e in items)
-        if (from.length && to.length && [MMRecordString(e, @"from") isEqualToString:from] && [MMRecordString(e, @"to") isEqualToString:to] && SameFile(e, entry)) return nil;
+    for (NSDictionary *e in items) {
+        if (!from.length || !to.length || ![MMRecordString(e, @"from") isEqualToString:from] ||
+            ![MMRecordString(e, @"to") isEqualToString:to] || !SameFile(e, entry)) continue;
+        if (MMRecordHas(e, @"originalParent") || MMRecordHas(entry, @"originalParent")) {
+            NSDictionary *parent = MMRecordDict(e, @"originalParent");
+            if (![parent isEqualToDictionary:MMRecordDict(entry, @"originalParent")])
+                return @"MinMacs's list does not verify the original parent folder";
+        }
+        return nil;
+    }
     return @"MinMacs's own list of what it sent to the Trash does not name it, so MinMacs does not move it";
 }

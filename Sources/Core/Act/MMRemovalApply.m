@@ -3,6 +3,7 @@
 // The real path of an item and the wall's places are in MMRemovalPath.m.
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
+#import "Core/Know/MMClutterIdentity.h"
 #import "Core/Store/MMStore.h"
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -78,6 +79,14 @@ static BOOL Unlink(NSString *real, NSError **error) {
 }
 
 static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error);
+
+BOOL MMRemovalApplyGuarded(MMClutterIdentity *item, MMRemovalDecision *d, MMUndoRecord *record, NSError **error) {
+    if (!item || !d || !record || d.deleteNow || ![MMRecordStrings(record.payload, @"asked") containsObject:item.path]) {
+        if (error) *error = Problem(@"cannot verify what to move to the Trash");
+        return NO;
+    }
+    return [MMUndo.shared trash:[NSURL fileURLWithPath:item.path] guarded:item record:record error:error] != nil;
+}
 
 BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, NSError **error) {
     if (!path.length || !d || !record) { if (error) *error = Problem(@"cannot verify what to remove"); return NO; }

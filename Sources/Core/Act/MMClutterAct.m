@@ -118,7 +118,9 @@ static NSString *MMPluralFolders(NSUInteger n);
         NSString *w = [self.catalog whyNot:m kind:i.kind];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }
         NSError *e = nil;
-        if (MMRemovalApply(m, d, record, &e)) moved++;
+        BOOL guarded = [i.kind.signature isEqualToString:@"aged-cache"];
+        BOOL ok = guarded ? MMRemovalApplyGuarded(i.guardedIdentity, d, record, &e) : MMRemovalApply(m, d, record, &e);
+        if (ok) moved++;
         else [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, e.localizedDescription ?: @"it could not go to the Trash"]];
     }
     if (refused.count) [MMUndo.shared note:record payload:@{@"refused": refused}];
