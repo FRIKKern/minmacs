@@ -545,6 +545,15 @@ static NSString *ScanScope(NSString *path, NSDictionary *names, NSDictionary *sc
     return UnreadableScope(path, scopes) ?: UnreadableScope(names[@"real"], scopes) ?: UnreadableScope(names[@"repo"], scopes);
 }
 
+/// The .git directory containing a worktrees/<id>/gitdir backpointer.
+static NSString *BackpointerGitDir(NSString *path) {
+    if (![path.lastPathComponent isEqualToString:@"gitdir"]) return nil;
+    NSString *worktrees = Up(Up(path));
+    NSString *dotGit = Up(worktrees);
+    if (![worktrees.lastPathComponent isEqualToString:@"worktrees"] || ![dotGit.lastPathComponent isEqualToString:@".git"]) return nil;
+    return dotGit;
+}
+
 static NSString *ScanReason(NSNumber *error, NSString *guard) {
     if (error.intValue == EACCES || error.intValue == EPERM)
         return guard ? @"Check Full Disk Access for MinMacs and the folder's permissions."
@@ -560,7 +569,8 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
 
 /// Store the last observed checkout names for reporting, without taking their old git facts back into the graph.
 /// The same file remembers which failures were already reported in each access context, including across restarts.
-- (NSArray<NSDictionary *> *)recordScan:(NSMutableArray<MMWorktree *> *)trees roots:(NSArray<NSString *> *)roots
+- (NSArray<NSDictionary *> *)recordScan:(NSMutableArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)dirs
+                                  roots:(NSArray<NSString *> *)roots
                               realRoots:(NSArray<NSString *> *)realRoots unreadable:(NSDictionary<NSString *, NSNumber *> *)unreadable
                                coldCLI:(BOOL)coldCLI keeping:(NSMutableSet<NSString *> *)kept canPrune:(BOOL *)canPrune {
     *canPrune = NO;
@@ -575,8 +585,9 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
         NSDictionary *oldTrees = [previous[@"trees"] isKindOfClass:NSDictionary.class] ? previous[@"trees"] : nil;
         NSDictionary *oldReal = [previous[@"resolvedRoots"] isKindOfClass:NSDictionary.class] ? previous[@"resolvedRoots"] : @{};
         NSArray *oldFailures = [previous[failureKey] isKindOfClass:NSArray.class] ? previous[failureKey] : @[];
+        NSArray *failedPaths = [unreadable.allKeys sortedArrayUsingSelector:@selector(compare:)];
         NSMutableDictionary *scopes = [NSMutableDictionary new], *aliases = [real mutableCopy];
-        for (NSString *p in unreadable) scopes[ScanPath(p)] = p;
+        for (NSString *p in failedPaths) scopes[ScanPath(p)] = p;
         for (NSString *root in roots) {
             if (!unreadable[root]) continue;
             NSString *resolved = real[root];
@@ -585,6 +596,24 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
             NSString *standard = ScanPath(resolved);
             if (!scopes[standard]) scopes[standard] = root;
         }
+        NSMutableDictionary *backpointers = [NSMutableDictionary new], *deniedRepos = [NSMutableDictionary new];
+        NSMutableSet *deniedBackpointers = [NSMutableSet new], *seen = [NSMutableSet new];
+        for (NSString *path in failedPaths) {
+            NSInteger error = unreadable[path].integerValue;
+            if (error != EACCES && error != EPERM) continue;
+            NSString *gitDir = BackpointerGitDir(path);
+            if (!gitDir) continue;
+            [deniedBackpointers addObject:path];
+            backpointers[ScanPath(Resolved(path, aliases))] = path;
+            deniedRepos[ScanPath(Resolved(gitDir.stringByDeletingLastPathComponent, aliases))] = path;
+            // A checkout can name the target of a symlinked .git directory in its own gitdir and commondir.
+            NSString *common = gitDir.stringByResolvingSymlinksInPath;
+            NSString *resolved = [common stringByAppendingString:[path substringFromIndex:gitDir.length]];
+            backpointers[ScanPath(resolved)] = path;
+            NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+            deniedRepos[ScanPath(repo)] = path;
+        }
+        if (backpointers.count) for (MMWorktree *w in trees) [seen addObject:ScanPath(w.realPath)];
         NSMutableDictionary *inventory = [NSMutableDictionary new];
         NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *counts = [NSMutableDictionary new];
         NSMutableSet<NSString *> *deniedPaths = [NSMutableSet new];
@@ -593,12 +622,23 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
         for (NSString *path in oldPaths) {
             NSDictionary *names = [oldTrees[path] isKindOfClass:NSDictionary.class] ? oldTrees[path] : @{};
             NSString *scope = ScanScope(path, names, scopes);
+            NSString *resolved = [names[@"real"] isKindOfClass:NSString.class] ? names[@"real"] : path;
+            // The main checkout and any independently discovered worktrees are still live. Older inventories
+            // have only the repo, so keep its missing linked checkouts until the backpointers can be read again.
+            if (!scope && backpointers.count && ![seen containsObject:ScanPath(resolved)]) {
+                NSString *gitDir = names[@"gitDir"], *repo = names[@"repo"];
+                if ([gitDir isKindOfClass:NSString.class]) {
+                    NSString *backpointer = [gitDir stringByAppendingPathComponent:@"gitdir"];
+                    scope = backpointers[ScanPath(Resolved(backpointer, aliases))];
+                } else if ([repo isKindOfClass:NSString.class] && ![path isEqualToString:repo]) {
+                    scope = deniedRepos[ScanPath(Resolved(repo, aliases))];
+                }
+            }
             if (!scope) continue;
             inventory[path] = names;
             [kept addObject:path];
             NSMutableSet *namesSeen = counts[scope];
             if (!namesSeen) counts[scope] = namesSeen = [NSMutableSet new];
-            NSString *resolved = [names[@"real"] isKindOfClass:NSString.class] ? names[@"real"] : path;
             [namesSeen addObject:ScanPath(resolved)];
             [deniedPaths addObject:ScanPath(path)];
             [deniedPaths addObject:ScanPath(resolved)];
@@ -613,13 +653,16 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
         [trees enumerateObjectsUsingBlock:^(MMWorktree *w, NSUInteger i, BOOL *stop) {
             NSDictionary *names = @{@"real": w.realPath, @"repo": w.repo};
             if (ScanScope(w.path, names, scopes)) [blocked addIndex:i];
-            else inventory[w.path] = names;
+            else {
+                NSString *gitDir = dirs[w.path][@"gitDir"];
+                inventory[w.path] = !w.isMain && gitDir ? @{@"real": w.realPath, @"repo": w.repo, @"gitDir": gitDir} : names;
+            }
         }];
         [trees removeObjectsAtIndexes:blocked];
-        for (NSString *path in [unreadable.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        for (NSString *path in failedPaths) {
             NSSet *last = counts[path];
             NSString *guard = MMPathGuardedWhy(path);
-            if (!last.count && !guard && ![roots containsObject:path]) continue;
+            if (!last.count && !guard && ![roots containsObject:path] && ![deniedBackpointers containsObject:path]) continue;
             NSDictionary *row = @{@"path": path, @"state": @"not readable", @"reason": ScanReason(unreadable[path], guard),
                                   @"lastKnownCheckouts": last.count ? @(last.count) : NSNull.null};
             [rows addObject:row];
@@ -661,7 +704,7 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
     BOOL caches = roots.count && [self loadCaches];
     NSMutableSet *kept = [NSMutableSet new];
     BOOL canPrune;
-    NSArray *unreadableRoots = [self recordScan:sorted roots:roots realRoots:realRoots unreadable:unreadable
+    NSArray *unreadableRoots = [self recordScan:sorted dirs:known roots:roots realRoots:realRoots unreadable:unreadable
                                       coldCLI:coldCLI keeping:kept canPrune:&canPrune];
     NSMutableArray<NSArray<NSString *> *> *pairs = [NSMutableArray new];
     for (NSUInteger i = 0; i < roots.count && i < realRoots.count; i++)

@@ -278,10 +278,10 @@ static NSDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSS
     return e;
 }
 
-static NSString *LinkedLine(NSString *path, NSString *checkout, NSMutableDictionary *unreadable) {
+static NSString *LinkedLine(NSString *path, NSString *scope, NSMutableDictionary *unreadable) {
     int why;
     NSString *line = MMReadLine(path, &why);
-    if (why == EACCES || why == EPERM) WalkFailure(unreadable, checkout, why);
+    if (why == EACCES || why == EPERM) WalkFailure(unreadable, scope, why);
     return line;
 }
 
@@ -312,7 +312,8 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
     for (NSString *repo in mains) {
         NSString *wts = [repo stringByAppendingPathComponent:@".git/worktrees"];
         for (NSString *n in WalkNames(wts, repo, unreadable)) {
-            NSString *gitFile = MMReadLine([[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"], NULL);
+            NSString *backpointer = [[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"];
+            NSString *gitFile = LinkedLine(backpointer, backpointer, unreadable);
             NSString *dir = gitFile.stringByStandardizingPath.stringByDeletingLastPathComponent;
             struct stat st;
             if (!dir.length) continue;

@@ -147,6 +147,52 @@ mv "$st_extra/gitfile" "$st_extra/.git"
 check "roots: a missing .git file clears the denial" 0 "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/metadata-missing.json")"
 check "roots: a missing .git file lets the checkout leave both caches" '0 0' "$(st_cached "$st_roots/metadata" "$st_extra")"
 
+echo "-- a denied gitdir backpointer hides a linked checkout outside the roots"
+st_git="$st_roots/guarded/repo/.git"
+st_backpointer="${st_commondir%/*}/gitdir"
+st_status backpointer granted >"$st_roots/backpointer-read.json"
+check "roots: the readable backpointer discovers the external checkout" 2 \
+  "$(json "$st_wf['findings']" <"$st_roots/backpointer-read.json")"
+st_seed_caches "$st_roots/backpointer" "$st_extra"
+st_back_inventory="$st_roots/backpointer/workforest/repo-scan.json"
+st_back_before=$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_back_inventory")
+chmod 000 "$st_backpointer"
+check "roots: the backpointer alone is unreadable" yes \
+  "$([ -r "$st_git" ] && [ -r "$st_git/worktrees" ] && [ -r "$st_commondir" ] && [ -r "$st_extra/.git" ] && [ ! -r "$st_backpointer" ] && echo yes)"
+st_status backpointer granted >"$st_roots/backpointer-denied.json"
+st_status backpointer granted >/dev/null
+chmod 644 "$st_backpointer"
+check "roots: the denied backpointer reports one prior checkout and leaves the readable checkouts live" \
+  ".git/worktrees/extra/gitdir not readable 1 1 Check Full Disk Access for MinMacs and the folder's permissions." \
+  "$(json "' '.join([r['path'].split('/repo/')[-1], r['state'], str(r['lastKnownCheckouts']), str($st_wf['findings']), r['reason']]) if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]) else 'absent'" <"$st_roots/backpointer-denied.json")"
+check "roots: the denied backpointer retains the prior inventory" "$st_back_before" \
+  "$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_back_inventory")"
+check "roots: the denied backpointer retains the external checkout in both caches" '1 1' \
+  "$(st_cached "$st_roots/backpointer" "$st_extra")"
+check "roots: the denied backpointer is logged once across scans" 1 "$(st_notices '.git/worktrees/extra/gitdir' backpointer)"
+python3 -I - "$st_back_inventory" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+inventory = json.loads(path.read_text())
+for checkout in inventory['trees'].values():
+    checkout.pop('gitDir', None)
+path.write_text(json.dumps(inventory))
+PY
+chmod 000 "$st_backpointer"
+st_status backpointer granted >"$st_roots/backpointer-upgrade.json"
+chmod 644 "$st_backpointer"
+check "roots: an older inventory still supplies the linked checkout count and keeps both cache keys" '1 1 1' \
+  "$(json "(j.get('unreadableWorktreeRoots') or [{}])[0].get('lastKnownCheckouts')" <"$st_roots/backpointer-upgrade.json") $(st_cached "$st_roots/backpointer" "$st_extra")"
+st_status backpointer granted >"$st_roots/backpointer-recovered.json"
+check "roots: restoring the backpointer clears the denial and rediscovers the checkout" '0 2' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str($st_wf['findings'])" <"$st_roots/backpointer-recovered.json")"
+st_seed_caches "$st_roots/backpointer" "$st_extra"
+mv "$st_backpointer" "$st_backpointer.moved"
+st_status backpointer granted >"$st_roots/backpointer-missing.json"
+mv "$st_backpointer.moved" "$st_backpointer"
+check "roots: a missing backpointer reports no denial and allows cache pruning" '0 0 0' \
+  "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/backpointer-missing.json") $(st_cached "$st_roots/backpointer" "$st_extra")"
+
 echo "-- a failed inventory lock still filters and reports the scan"
 st_status lock granted >/dev/null
 st_unverified="$st_roots/unverified"

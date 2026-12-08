@@ -14,7 +14,7 @@
 /// The exact tier of the Sizer: the bytes deleting all roots together frees, with clone extents counted once.
 - (void)exactSize:(NSArray<NSString *> *)roots reply:(void (^)(uint64_t freed, NSError *error))reply;
 /// Repo and worktree discovery under roots, P25. Each entry holds path, repo, branch, locked, gitDir and common.
-/// Unreadable directories are returned separately, path to POSIX error. Missing folders are omitted.
+/// Unreadable directories and gitdir backpointers are returned separately, path to POSIX error. Missing paths are omitted.
 - (void)findWorktrees:(NSArray<NSString *> *)roots skip:(NSArray<NSString *> *)names
                 reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable, NSError *error))reply;
 @end
