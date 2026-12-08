@@ -66,6 +66,7 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 @end
 
 @implementation MMPerformanceRow
+- (BOOL)sizePermissionDenied { return self.unmeasured && [self.finding.facts[@"permissionDenied"] boolValue]; }
 - (NSDictionary *)json {
     return @{@"key": self.key ?: @"", @"findingID": self.findingID ?: @"", @"expert": self.expert ?: @"", @"group": self.group ?: @"",
              // A number not measured yet is null, never 0.
@@ -83,6 +84,10 @@ static MMProcKey KeyOf(NSValue *v) { MMProcKey k = {0, 0}; [v getValue:&k size:s
 
 @implementation MMPerformanceGroup
 - (NSInteger)unmeasured { NSInteger n = 0; for (MMPerformanceRow *r in self.rows) if (r.unmeasured) n++; return n; }
+- (BOOL)hasSizePermissionDenied {
+    for (MMPerformanceRow *r in self.rows) if (r.sizePermissionDenied) return YES;
+    return NO;
+}
 - (NSDictionary *)json {
     NSMutableArray *rows = [NSMutableArray arrayWithCapacity:self.rows.count];
     for (MMPerformanceRow *r in self.rows) [rows addObject:r.json];
@@ -297,9 +302,8 @@ static MMPerformanceRow *RowFor(MMFinding *f, NSString *group, MMPerformanceSide
         id urls = f.facts[@"urls"];
         r.number = [urls isKindOfClass:NSArray.class] ? [urls count] : 0; r.unit = MMPerformanceTabs;
     } else r.number = side == MMPerformanceMemory ? f.cost.ramBytes : f.cost.diskFreed;
-    // A worktree's size comes from a walk in the background. Until the first one ends its cost holds 0, which is no
-    // reading. A folder that is gone holds nothing, and that 0 is one. A finding with no sized fact keeps its number.
-    if ([group isEqualToString:MMPerformanceWorktrees]) r.unmeasured = f.unmeasured;
+    // A pending worktree walk or a denied Trash scan leaves the size unmeasured.
+    r.unmeasured = f.unmeasured;
     return r;
 }
 

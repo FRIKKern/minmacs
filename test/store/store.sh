@@ -142,18 +142,21 @@ else
   check "test/store/settings.m builds" 0 1
   cat "$st_dir/settings.log"
 fi
-st_out="$ROOT/build/render"
-BUILD_DIR="$st_dir/render" "$ROOT/tools/render.sh" "$st_out" >"$st_dir/render.log" 2>&1
-check "tools/render.sh renders the Settings panes" 0 "$?"
-st_ok=yes
-for st_p in overview experts general insomnia; do for st_m in light dark contrast-light contrast-dark; do
-  [ -s "$st_out/settings/settings-$st_p-$st_m.png" ] || st_ok=no
-done; done
-check "each Settings pane in light, dark and Increase Contrast" yes "$st_ok"
-check "the Settings panes have the window's width" "1080 " \
-  "$(for f in "$st_out"/settings/*.png; do sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/ {print $2}'; done | sort -u | tr '\n' ' ')"
-check "the render's Settings checks all pass" "0 13" \
-  "$(grep -c '^FAIL  settings' "$st_out/checks.txt") $(grep -c '^ok    settings' "$st_out/checks.txt")"
+# Persistence-only runs can skip invoking the Settings renderer.
+if [ "${MINMACS_SKIP_SETTINGS_RENDER:-0}" != 1 ]; then
+  st_out="$ROOT/build/render"
+  BUILD_DIR="$st_dir/render" "$ROOT/tools/render.sh" "$st_out" >"$st_dir/render.log" 2>&1
+  check "tools/render.sh renders the Settings panes" 0 "$?"
+  st_ok=yes
+  for st_p in overview experts general insomnia; do for st_m in light dark contrast-light contrast-dark; do
+    [ -s "$st_out/settings/settings-$st_p-$st_m.png" ] || st_ok=no
+  done; done
+  check "each Settings pane in light, dark and Increase Contrast" yes "$st_ok"
+  check "the Settings panes have the window's width" "1080 " \
+    "$(for f in "$st_out"/settings/*.png; do sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/ {print $2}'; done | sort -u | tr '\n' ' ')"
+  check "the render's Settings checks all pass" "0 13" \
+    "$(grep -c '^FAIL  settings' "$st_out/checks.txt") $(grep -c '^ok    settings' "$st_out/checks.txt")"
+fi
 
 # The person's own prefs. Their plist's mtime and size say nothing here: the installed app writes that file whenever
 # the person presses something, such as "7 days" on the strip. What holds is that no test process can write it:

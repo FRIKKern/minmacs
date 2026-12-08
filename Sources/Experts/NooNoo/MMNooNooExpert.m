@@ -325,6 +325,10 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
                                      @"trend": @{@"ok": @(t.ok), @"bytesPerDay": @(t.bytesPerDay), @"windowDays": @(t.windowDays),
                                                  @"firstBytes": @(t.firstBytes), @"lastBytes": @(t.lastBytes), @"weekRatio": @(t.weekRatio)}} mutableCopy];
         if (i.why) fx[@"why"] = i.why;
+        if (i.size.permissionDenied) {
+            fx[@"permissionDenied"] = @YES;
+            fx[@"sized"] = @NO;
+        }
         fx[@"collapse"] = CollapseWords(k);
         // A family is judged member by member: how many of its members go, the rest stay. Core/Know/MMClutter.h.
         if ([k.signature isEqualToString:@"family"]) fx[@"leftovers"] = @(i.leftovers.count);
@@ -359,7 +363,8 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
             b.path = [k.signature isEqualToString:@"family"] ? i.path.stringByDeletingLastPathComponent : i.path;
             b.ownerPath = i.ownerPath ?: tree.path;
             b.cost = (MMCost){ .cpuPercent = -1, .diskFreed = i.size.freedIfDeleted, .diskAllocated = i.size.allocated };
-            NSMutableArray *ev = [NSMutableArray arrayWithObject:[MMEvidence label:@"Size" value:MMBytes(i.size.freedIfDeleted) raw:@(i.size.freedIfDeleted)]];
+            NSMutableArray *ev = [NSMutableArray new];
+            if (!i.size.permissionDenied) [ev addObject:[MMEvidence label:@"Size" value:MMBytes(i.size.freedIfDeleted) raw:@(i.size.freedIfDeleted)]];
             if (i.lastUsed) [ev addObject:[MMEvidence label:@"Last used" value:MMAgo(i.lastUsed) raw:i.lastUsed]];
             if (ownerState) [ev addObject:[MMEvidence label:@"Owner" value:ownerState raw:ownerState
                                                 linkExpert:@"workforest" findingID:treeID ? [@"workforest:worktree:" stringByAppendingString:treeID] : nil]];
@@ -735,6 +740,7 @@ static void RunOffMain(dispatch_block_t block) {
     if ([x[@"lastUsed"] doubleValue] > 0) r.lastUsed = [NSDate dateWithTimeIntervalSince1970:[x[@"lastUsed"] doubleValue]];
     r.live = [x[@"state"] isEqual:@"live"] || (f.keepReasons.count && ![x[@"reportOnly"] boolValue] && [x[@"state"] isEqual:@"free"]);
     r.kept = [x[@"reportOnly"] boolValue] || [x[@"state"] isEqual:@"kept"];
+    r.permissionDenied = [x[@"permissionDenied"] boolValue];
     r.why = f.keepReasons.firstObject ?: x[@"why"];
     r.rebuild = x[@"rebuild"]; r.ownerSetting = x[@"ownerSetting"];
     r.actionTitle = f.proposal.title;
@@ -773,7 +779,11 @@ static void RunOffMain(dispatch_block_t block) {
     @synchronized (self) { was = _rows; }
     for (MMFinding *f in [s findingsFor:kExpert]) {
         NSDictionary *x = f.facts;
-        if ([x[@"kindID"] isEqual:@"trash"]) { v.trashBytes += [x[@"allocated"] unsignedLongLongValue]; continue; }
+        if ([x[@"kindID"] isEqual:@"trash"]) {
+            if ([x[@"permissionDenied"] boolValue]) v.trashPermissionDenied = YES;
+            else v.trashBytes += [x[@"allocated"] unsignedLongLongValue];
+            continue;
+        }
         NSArray *kept = [was objectForKey:x];
         MMNNRow *row = kept && kept[1] == f.keepReasons && kept[2] == (f.proposal ?: (id)NSNull.null) && [kept[3] isEqualToString:f.findingID] &&
                        ((MMNNRow *)kept[0]).freed == f.cost.diskFreed && ((MMNNRow *)kept[0]).allocated == f.cost.diskAllocated
@@ -841,6 +851,11 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     NSMutableDictionary *j = [NSMutableDictionary new];
     for (NSString *k in @[@"kindID", @"class", @"section", @"state", @"path", @"owner", @"ownerState", @"why", @"keep", @"members", @"leftovers", @"allocated", @"freed", @"lastUsed", @"trend", @"command", @"databaseName"])
         if (f.facts[k]) j[k] = f.facts[k];
+    if ([f.facts[@"permissionDenied"] boolValue]) {
+        j[@"permissionDenied"] = @YES;
+        j[@"allocated"] = NSNull.null;
+        j[@"freed"] = NSNull.null;
+    }
     j[@"id"] = f.findingID; j[@"title"] = f.title ?: @"";
     if (f.proposal) j[@"action"] = f.proposal.title;
     return j;
@@ -853,7 +868,8 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSString *p = [a word:1];
         if (!p.length) return [a usageError];
         p = [p hasPrefix:@"~"] ? p.stringByExpandingTildeInPath : p;
-        NSString *why = [c whyNot:p kind:nil];
+        __block NSString *why = nil;
+        RunOffMain(^{ why = [c whyNot:p kind:nil]; });
         MMClutterKind *k = [c kindFor:p];
         if (a.json) [a printJSON:@{@"path": p, @"allowed": @(why == nil), @"why": why ?: @"", @"kind": k.kindID ?: @""}];
         else [a print:@"%@", why ? [@"never: " stringByAppendingString:why] : [NSString stringWithFormat:@"may go: the %@ row lists it", k.title]];
@@ -873,8 +889,17 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             return MMExitOK;
         }
         [c scanDue];
-        if (a.json) [a printJSON:@{@"items": @(c.items.count)}];
-        else [a print:@"Scanned every row and found %@", MMPlural((NSInteger)c.items.count, @"item")];
+        NSArray<MMClutterItem *> *items = c.items;
+        NSString *trashWhy = nil;
+        for (MMClutterItem *i in items) if (i.size.permissionDenied) { trashWhy = i.why; break; }
+        if (a.json) {
+            NSMutableDictionary *j = [@{@"items": @(items.count)} mutableCopy];
+            if (trashWhy) j[@"trashPermissionDenied"] = @YES;
+            [a printJSON:j];
+        } else {
+            [a print:@"Scanned every row and found %@", MMPlural((NSInteger)items.count, @"item")];
+            if (trashWhy) [a print:@"Permission denied. %@", trashWhy];
+        }
         return MMExitOK;
     }
     MMSnapshot *s = [self snapshotFor:a];
@@ -938,7 +963,9 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     if (a.json) {
         NSMutableArray *items = [NSMutableArray new];
         for (MMFinding *f in fs) [items addObject:ItemJSON(f)];
-        [a printJSON:@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"", @"trashBytes": @(v.trashBytes)}];
+        [a printJSON:@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"",
+                       @"trashBytes": v.trashPermissionDenied ? NSNull.null : @(v.trashBytes),
+                       @"trashPermissionDenied": @(v.trashPermissionDenied)}];
         return MMExitOK;
     }
     MMMenuSpec *m = MMNNMenuFor(v, nil);

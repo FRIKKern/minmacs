@@ -149,10 +149,10 @@ static NSDictionary *Agents(NSArray<MMAgent *> *all, MMSample *s) {
 }
 
 /// Runs work on a utility queue and waits at most seconds for it, for a read that must not run on main.
-static void OffMainWait(NSTimeInterval seconds, dispatch_block_t work) {
+static BOOL OffMainWait(NSTimeInterval seconds, dispatch_block_t work) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ work(); dispatch_semaphore_signal(done); });
-    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)));
+    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))) == 0;
 }
 
 /// The login item's state from SMAppService, read by name so a build without ServiceManagement still links, as
@@ -171,16 +171,17 @@ static NSString *LoginItemWord(void) {
 /// the notification permission from UNUserNotificationCenter's settings, which only an app process can read, and the
 /// login item from SMAppService. A value that cannot be read is null. needsPerson lists what is missing.
 static NSDictionary *Provision(BOOL inApp) {
-    __block BOOL lidRule = NO;
-    OffMainWait(15, ^{ lidRule = [MMLidOverride ruleInstalled]; });
-    __block id notifications = NSNull.null;
+    __block BOOL installed = NO;
+    BOOL lidRule = OffMainWait(15, ^{ installed = [MMLidOverride ruleInstalled]; }) && installed;
+    id notifications = NSNull.null;
     if (inApp && NSBundle.mainBundle.bundleIdentifier.length && !NSThread.isMainThread) {
         dispatch_semaphore_t got = dispatch_semaphore_create(0);
+        __block NSNumber *authorized = nil;
         [UNUserNotificationCenter.currentNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
-            notifications = @(st.authorizationStatus == UNAuthorizationStatusAuthorized || st.authorizationStatus == UNAuthorizationStatusProvisional);
+            authorized = @(st.authorizationStatus == UNAuthorizationStatusAuthorized || st.authorizationStatus == UNAuthorizationStatusProvisional);
             dispatch_semaphore_signal(got);
         }];
-        dispatch_semaphore_wait(got, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        if (dispatch_semaphore_wait(got, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))) == 0) notifications = authorized;
     }
     NSString *login = LoginItemWord();
     NSMutableArray *needs = [NSMutableArray new];
@@ -307,6 +308,7 @@ static void PrintHolders(MMArgs *a) {
 
 static int Quiet(MMArgs *a) {
     NSString *cmd = [a word:0];
+    if (![cmd isEqualToString:@"hold"] && ([a has:@"--reason"] || [a has:@"--for"])) return [a usageError];
     if (!cmd) { PrintHolders(a); return MMExitOK; }
     if (!([cmd isEqualToString:@"hold"] || [cmd isEqualToString:@"release"]) || a.words.count != 2) return [a usageError];
     NSString *w = [a word:1];
