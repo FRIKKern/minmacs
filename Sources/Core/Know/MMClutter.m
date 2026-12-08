@@ -745,8 +745,13 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 - (BOOL)matchesPath:(NSString *)path {
     if (![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return NO;
     if (_manifest ? !ScopedScratchTree(path, &_root, nil, _manifest, NULL) : !EmptyScopedDirectory(path, &_root)) return NO;
+    return [self matchesIdentityAtPath:path];
+}
+
+- (BOOL)matchesIdentityAtPath:(NSString *)path {
     struct stat st;
-    return ScopedPathIsReal(path) && lstat(path.fileSystemRepresentation, &st) == 0 && SameTrashStat(&st, &_root);
+    return [_path isEqualToString:path] && MMElevatedEnabled(MMElevatedTempCleanup) &&
+        ScopedPathIsReal(path) && lstat(path.fileSystemRepresentation, &st) == 0 && SameTrashStat(&st, &_root);
 }
 @end
 

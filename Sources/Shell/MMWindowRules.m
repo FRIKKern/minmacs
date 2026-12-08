@@ -19,7 +19,14 @@ BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by) {
     if ([switchID isEqualToString:MMSettingsMeasureTrash]) scope = MMElevatedTrashMeasurement;
     else if ([switchID isEqualToString:MMSettingsTempCleanup]) scope = MMElevatedTempCleanup;
     else return NO;
-    MMSetSetting(MMElevatedPrefKey(scope), @(on), by);
+    // The window and Settings can write on different queues. Finish invalidating before a new opt-in can publish.
+    @synchronized (MMClutterCatalog.class) {
+        MMSetSetting(MMElevatedPrefKey(scope), @(on), by);
+        if (scope == MMElevatedTrashMeasurement && !on) {
+            [MMClutterCatalog.shared invalidateTrashMeasurement];
+            return YES;
+        }
+    }
     dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
         if (scope == MMElevatedTrashMeasurement) [MMClutterCatalog.shared refreshTrashMeasurement];
         else [MMClutterCatalog.shared refreshTempCleanup];

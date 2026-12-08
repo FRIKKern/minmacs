@@ -25,9 +25,11 @@
 #import "CLI/MMArgs.h"
 #import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
+#import "UI/MMSettings.h"
 #import "UI/MMSpecMenu.h"
 #import "Shell/MMPermsController.h"
 #import "Shell/MMWindowCLI.h"
+#import "Shell/MMWindowFeed.h"
 #include <errno.h>
 #include <fcntl.h>
 
@@ -145,7 +147,8 @@ static NSDictionary *TrashViews(MMVerbSpec *clutter, MMVerbSpec *performance) {
 static int TrashRevocation(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *probe, NSString *first) {
     MMVerbSpec *clutter = FindVerb(e.verbs, @"clutter"), *performance = FindVerb(MMCoreVerbs(), @"performance");
     BOOL settingsFirst = [first isEqualToString:@"settings"];
-    if (!clutter || !performance || (!settingsFirst && ![first isEqualToString:@"permissions"])) return 2;
+    BOOL toggle = [first isEqualToString:@"toggle"];
+    if (!clutter || !performance || (!toggle && !settingsFirst && ![first isEqualToString:@"permissions"])) return 2;
     [c verifyTrashMeasurement];
     MMGraph *graph = MMGraph.shared;
     [graph addExpert:e];
@@ -156,10 +159,34 @@ static int TrashRevocation(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *
     if (!published) return 1;
     [graph stop];   // Keep the already-published snapshot while the verbs run.
     NSDictionary *before = TrashViews(clutter, performance);
+    if (!before) return 1;
+    if (toggle) {
+        dispatch_queue_t q = MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY);
+        dispatch_semaphore_t busy = dispatch_semaphore_create(0), release = dispatch_semaphore_create(0);
+        dispatch_async(q, ^{
+            dispatch_semaphore_signal(busy);
+            dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER);
+        });
+        if (dispatch_semaphore_wait(busy, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) != 0) {
+            dispatch_semaphore_signal(release);
+            return 1;
+        }
+        BOOL off = MMWindowSetElevatedSwitch(MMSettingsMeasureTrash, NO, @"test");
+        probe.disk = 0;
+        BOOL on = MMWindowSetElevatedSwitch(MMSettingsMeasureTrash, YES, @"test");
+        NSDictionary *after = TrashViews(clutter, performance);
+        BOOL sameSnapshot = graph.latest == published;
+        dispatch_semaphore_signal(release);
+        dispatch_sync(q, ^{});
+        if (!off || !on || !after) return 1;
+        PrintJSON(@{@"before": before, @"after": after, @"sameSnapshot": @(sameSnapshot),
+                    @"optedIn": @(MMElevatedEnabled(MMElevatedTrashMeasurement)), @"afterProbeBytes": @(TrashBytes(c))});
+        return 0;
+    }
     probe.disk = 0;
     NSDictionary *permission = VerbJSON(settingsFirst ? MMSettingsVerbSpec() : MMPermsVerbSpec(), @[@"--json"]);
     NSDictionary *after = TrashViews(clutter, performance);
-    if (!before || !permission || !after) return 1;
+    if (!permission || !after) return 1;
     PrintJSON(@{@"before": before, @"permission": permission, @"after": after, @"sameSnapshot": @(graph.latest == published)});
     return 0;
 }

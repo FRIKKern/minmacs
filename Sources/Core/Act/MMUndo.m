@@ -409,8 +409,10 @@ static NSError *TrashItemInUse(void) {
 
 static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path) {
     if (!check) return nil;
+    if (![check matchesPath:path]) return TrashItemChanged();
+    MM_TEST_STOP_TRASH("after-match");
     if (MMOpenUnder(@[path]).count) return TrashItemInUse();
-    return [check matchesPath:path] ? nil : TrashItemChanged();
+    return [check matchesIdentityAtPath:path] ? nil : TrashItemChanged();
 }
 
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
@@ -565,19 +567,16 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     if (vol) held[@"memberVol"] = vol;
     [self note:record payload:@{@"held": held}];
     // One rename each, never over a name the folder holds, and only for the very file the record names.
-    NSSet<NSString *> *inUse = checks ? MMOpenUnder(names) : nil;
     NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:planned.count];
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
         NSString *p = names[i], *n = planned[i][@"name"];
         NSString *dst = [to.path stringByAppendingPathComponent:n];
-        MMClutterTrashCheck *check = checks[p];
-        if ([inUse containsObject:p]) {
-            [refused addObject:[NSString stringWithFormat:@"%@: %@", n, TrashItemInUse().localizedDescription]]; continue;
+        NSError *failure = CheckedTrashProblem(checks[p], p);
+        if (failure) {
+            [refused addObject:[NSString stringWithFormat:@"%@: %@", n, failure.localizedDescription]]; continue;
         }
         struct stat st;
-        BOOL same = check ? [check matchesPath:p] :
-            lstat(p.fileSystemRepresentation, &st) == 0 && st.st_ino == [planned[i][@"ino"] unsignedLongLongValue];
-        if (!same) {
+        if (!checks && (lstat(p.fileSystemRepresentation, &st) != 0 || st.st_ino != [planned[i][@"ino"] unsignedLongLongValue])) {
             [refused addObject:[n stringByAppendingString:@": it changed since MinMacs looked"]]; continue;
         }
         // A member on another volume than the Trash fails here with EXDEV and stays where it is: never a copy.
@@ -585,6 +584,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
             [refused addObject:[NSString stringWithFormat:@"%@: %s", n, strerror(errno)]]; continue;
         }
         [moved addObject:planned[i]];
+        MM_TEST_STOP_TRASH("after-member-move");
     }
     // The record names what went, so an Undo looks for no member that never left.
     if (moved.count != planned.count) {

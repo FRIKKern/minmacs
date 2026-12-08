@@ -1,4 +1,4 @@
-"""Change only fixture directories while the clean CLI waits after recheck or before the Trash move."""
+"""Change only fixture directories while the clean CLI waits at a Trash move checkpoint."""
 
 from contextlib import ExitStack
 import json
@@ -51,11 +51,16 @@ def clean_during_change(env, path, change, expected_exit):
     return json.loads(subprocess.check_output([tool, "undo"], env=env, timeout=20))[0]
 
 
+def make_family(root):
+    family = [root / "private/tmp" / f"race-clean-{0x100000 + index:06x}" for index in range(5)]
+    for path in family:
+        path.mkdir(parents=True)
+        age(path)
+    return family
+
+
 home, root, env = fixture("race-family")
-family = [root / "private/tmp" / f"race-clean-{0x100000 + index:06x}" for index in range(5)]
-for path in family:
-    path.mkdir(parents=True)
-    age(path)
+family = make_family(root)
 original_inode = family[0].stat().st_ino
 
 
@@ -75,10 +80,39 @@ results = {
     "familyRecordMatches": members == {p.name for p in family[2:]} == {p.name for p in holder.iterdir()},
 }
 
-for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept", "scratchReadAfterRecheckKept"):
+home, root, env = fixture("family-read-after-first-move")
+family = make_family(root)
+env["MINMACS_TEST_HOLD_TRASH"] = "after-member-move"
+opened = []
+
+
+def open_family_member():
+    remaining = [path for path in family if path.is_dir()]
+    if len(remaining) != 4:
+        raise RuntimeError(f"expected one member already moved, found {len(remaining)} remaining")
+    target = remaining[0]
+    readers.callback(os.close, os.open(target, os.O_RDONLY | os.O_DIRECTORY))
+    opened.append(target)
+
+
+with ExitStack() as readers:
+    record = clean_during_change(env, family[0], open_family_member, 0)
+target = opened[0]
+held = record["payload"]["held"]
+results["familyReadAfterFirstMoveKept"] = (
+    target.is_dir()
+    and record["payload"]["refused"] == [f"{target.name}: a running process has a file open in it"]
+    and {m["name"] for m in held["members"]} == {p.name for p in family if p != target}
+    == {p.name for p in Path(held["to"]).iterdir()}
+)
+
+for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept",
+             "scratchReadAfterRecheckKept", "scratchReadAfterMatchKept"):
     home, root, env = fixture(name)
     if name == "scratchWriteAfterRecheckKept":
         env["MINMACS_TEST_HOLD_TRASH"] = "after-recheck"
+    elif name == "scratchReadAfterMatchKept":
+        env["MINMACS_TEST_HOLD_TRASH"] = "after-match"
     session = root / "private/tmp/claude-501/-code-acme/0b1d2c3e-0000-4000-8000-00000000dead"
     leaf = session / "scratchpad/run/out.txt"
     leaf.parent.mkdir(parents=True)
@@ -86,7 +120,7 @@ for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfter
     age(session)
     original_inode = session.stat().st_ino
     original_leaf = leaf.stat()
-    reading = name == "scratchReadAfterRecheckKept"
+    reading = name in ("scratchReadAfterRecheckKept", "scratchReadAfterMatchKept")
 
     def change_scratch():
         if reading:

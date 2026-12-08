@@ -23,6 +23,8 @@ BOOL MMClutterElevatedTemp(NSString *kindID);
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
 - (BOOL)matchesPath:(NSString *)path;
+/// Recheck the root and opt-in after the final process-use scan.
+- (BOOL)matchesIdentityAtPath:(NSString *)path;
 @end
 
 /// P28. One row of registry/clutter/*.json.
