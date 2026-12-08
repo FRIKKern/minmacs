@@ -331,8 +331,35 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 
 #pragma mark - Noo-Noo 0.7
 
+/// Check the token before removing digit separators or converting it to a JSON number.
+static NSNumber *MMTOMLNumber(NSString *token) {
+    static NSRegularExpression *number;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        number = [NSRegularExpression regularExpressionWithPattern:
+            @"\\A(?:[+-]?(?:0|[1-9](?:_?[0-9])*)"
+             "(\\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[eE][+-]?[0-9](?:_?[0-9])*)?"
+             "|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)\\z"
+            options:0 error:nil];
+    });
+    NSTextCheckingResult *match = [number firstMatchInString:token options:0 range:NSMakeRange(0, token.length)];
+    if (!match) return nil;
+
+    NSString *digits = [token stringByReplacingOccurrencesOfString:@"_" withString:@""];
+    if ([match rangeAtIndex:1].location != NSNotFound) {
+        NSScanner *scanner = [NSScanner scannerWithString:digits];
+        double value;
+        return [scanner scanDouble:&value] && scanner.isAtEnd && isfinite(value) ? @(value) : nil;
+    }
+    int base = [digits hasPrefix:@"0x"] ? 16 : [digits hasPrefix:@"0o"] ? 8 : [digits hasPrefix:@"0b"] ? 2 : 10;
+    if (base != 10) digits = [digits substringFromIndex:2];
+    errno = 0;
+    long long value = strtoll(digits.UTF8String, NULL, base);
+    return errno == ERANGE ? nil : @(value);
+}
+
 /// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, booleans, arrays and
-/// inline tables. A date stays a string. An array of tables is read past, since config.toml has none.
+/// inline tables. An array of tables is read past, since config.toml has none.
 @interface MMTOMLReader : NSObject
 - (instancetype)initWithString:(NSString *)s;
 /// Returns nil if any part of the config could not be parsed.
@@ -351,9 +378,8 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 - (BOOL)endStatement {
     [self skipSpace];
     unichar c = [self peek];
-    if (_i < _s.length && c != '\n' && c != '\r' && c != '#') return NO;
-    [self skipLine];
-    return YES;
+    if (c == '#') { [self skipLine]; return YES; }
+    return _i == _s.length || c == '\n' || (c == '\r' && _i + 1 < _s.length && [_s characterAtIndex:_i + 1] == '\n');
 }
 /// Spaces, newlines and comments, as between array items.
 - (void)skipBlank {
@@ -463,20 +489,13 @@ static NSDictionary *InsomniaPlan(NSString *home) {
     NSUInteger start = _i;
     while (_i < _s.length) {
         c = [self peek];
-        if (c == ',' || c == ']' || c == '}' || c == '#' || c == '\n' || c == '\r') break;
+        if (c == ',' || c == ']' || c == '}' || c == '#' || c == '\n' || c == '\r' || c == ' ' || c == '\t') break;
         _i++;
     }
-    NSString *tok = [[_s substringWithRange:NSMakeRange(start, _i - start)]
-                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString *tok = [_s substringWithRange:NSMakeRange(start, _i - start)];
     if ([tok isEqualToString:@"true"]) return @YES;
     if ([tok isEqualToString:@"false"]) return @NO;
-    NSString *num = [tok stringByReplacingOccurrencesOfString:@"_" withString:@""];
-    NSScanner *sc = [NSScanner scannerWithString:num];
-    long long n; double d;
-    if ([sc scanLongLong:&n] && sc.isAtEnd) return @(n);
-    sc = [NSScanner scannerWithString:num];
-    if ([sc scanDouble:&d] && sc.isAtEnd && isfinite(d)) return @(d);
-    return tok.length ? tok : nil;   // a date or a time stays as written
+    return MMTOMLNumber(tok);
 }
 
 - (void)set:(id)value path:(NSArray<NSString *> *)path in:(NSMutableDictionary *)root {
@@ -636,6 +655,21 @@ static void MMMigrationReadError(NSMutableDictionary *plan, NSString *path) {
     plan[@"errors"][path] = @"unreadable";
 }
 
+static NSArray *MMNooNooRoots(NSDictionary *cfg) {
+    NSMutableArray *roots = [NSMutableArray new];
+    for (NSString *key in @[@"scan", @"worktrees"]) {
+        NSDictionary *section = Dict(cfg[key]);
+        if (cfg[key] && !section) return nil;
+        id value = section[@"roots"];
+        if (!value) continue;
+        NSArray *paths = List(value);
+        if (!paths) return nil;
+        for (id path in paths) if (!Str(path)) return nil;
+        [roots addObjectsFromArray:paths];
+    }
+    return roots;
+}
+
 /// readStore NO leaves store.db's rows out and names the file in plan["store"], so the import reads it off main.
 static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
     NSMutableDictionary *plan = EmptyPlan();
@@ -650,9 +684,10 @@ static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
     NSError *configError = nil;
     NSString *toml = [NSString stringWithContentsOfFile:cfgPath encoding:NSUTF8StringEncoding error:&configError];
     NSDictionary *cfg = toml ? [[MMTOMLReader alloc] initWithString:toml].parse : nil;
-    if (!cfg && configError.code != NSFileReadNoSuchFileError && configError.code != NSFileNoSuchFileError)
+    NSArray *roots = cfg ? MMNooNooRoots(cfg) : nil;
+    if (!roots && configError.code != NSFileReadNoSuchFileError && configError.code != NSFileNoSuchFileError)
         MMMigrationReadError(plan, cfgPath);
-    if (cfg) {
+    if (roots) {
         [sources addObject:cfgPath];
         // The whole file is kept, so nothing the person set is lost, and the parts 2.0 has a place for move there.
         plan[@"files"][@"noonoo/legacy-config.json"] = cfg;
@@ -664,9 +699,6 @@ static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
             BOOL on = enabled == (__bridge id)kCFBooleanTrue && ack.length;
             plan[@"prefs"][@"noonoo.mode"] = on ? @"proactive" : @"idle";
         }
-        NSMutableArray *roots = [NSMutableArray new];
-        [roots addObjectsFromArray:List(Dict(cfg[@"scan"])[@"roots"]) ?: @[]];
-        [roots addObjectsFromArray:List(Dict(cfg[@"worktrees"])[@"roots"]) ?: @[]];
         AddRoots(plan, roots);
         // A store path in the file counts only inside this home, so a copy never reads the person's own store.
         storePath = MMConfiguredStorePath(Str(Dict(cfg[@"daemon"])[@"store_path"]), home, resolvedHome) ?: storePath;

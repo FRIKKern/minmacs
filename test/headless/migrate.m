@@ -213,11 +213,14 @@ static void MMCheckStore(NSString *home, NSString *outside) {
 
 static void MMCheckTOML(NSString *home) {
     NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
-    MMWriteText(config, @"[scan]\nroots = ['~/one']\n[tools]\ninline = { count = 1_000, name = 'fixture' }\n");
+    MMWriteText(config, @"[scan]\r\nroots = ['~/one']\r\n[worktrees]\nroots = []\n"
+                        "[tools]\ninline = { count = 1_000, name = 'fixture' }\n"
+                        "numbers = [-9223372036854775808, +42, 0xCA_FE, 0o755, 0b10_10, -2.5e+2]\n");
     NSDictionary *plan = MMLegacyPlan(home);
     NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
     MMCheck([parsed[@"scan"][@"roots"] isEqual:@[@"~/one"]], "valid scan roots enter the plan");
     MMCheck([parsed[@"tools"][@"inline"] isEqual:@{@"count": @1000, @"name": @"fixture"}], "valid inline TOML table");
+    MMCheck([parsed[@"tools"][@"numbers"] isEqual:@[@(LLONG_MIN), @42, @0xCAFE, @0755, @10, @(-250.0)]], "valid TOML numbers");
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
@@ -233,6 +236,19 @@ static void MMCheckTOML(NSString *home) {
         @"unclosed roots array": [@"[scan]\nroots = ['~/scan'\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"unclosed root string": [@"[scan]\nroots = ['~/scan\n]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"missing array separator": [@"[scan]\nroots = ['~/existing' '~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare scan root": [@"[scan]\nroots = ~/scan\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare array item": [@"[scan]\nroots = [~/scan]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"scalar scan roots": [@"[scan]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"scalar worktree roots": [@"[worktrees]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"non-string root in array": [@"[scan]\nroots = ['~/partial', 42]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"non-table scan section": [@"scan = true\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"trailing garbage after a bare value": [@"[tools]\ncount = 1 junk\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"trailing garbage after an array": [@"[scan]\nroots = ['~/scan'] junk\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"trailing garbage after a bare carriage return": [@"[scan]\nroots = ['~/scan']\rjunk\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"consecutive digit separators": [@"[tools]\ncount = 1__000\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"leading zero": [@"[tools]\ncount = 042\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"missing fraction digits": [@"[tools]\ncount = 1.\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"integer overflow": [@"[tools]\ncount = 9223372036854775808\n" dataUsingEncoding:NSUTF8StringEncoding],
     };
     MMStateFile *rules = [MMStateFile fileNamed:@"rules" expert:@"core"];
     for (NSString *reason in broken) {
@@ -243,9 +259,10 @@ static void MMCheckTOML(NSString *home) {
         MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !MMPref(MMMigratedKey)[@"noonoo"] &&
                 [[rules read][@"roots"] isEqual:@[@"~/existing"]],
                 [[reason stringByAppendingString:@" leaves Noo-Noo retryable"] UTF8String]);
-        MMWriteText(config, @"[scan]\nroots = ['~/scan']\n");
-        MMImportLegacy(home);
-        MMCheck(MMPref(MMMigratedKey)[@"noonoo"] && [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/scan"]],
+        MMWriteText(config, @"[scan]\nroots = [\"~/scan\"]\n");
+        plan = MMImportLegacy(home);
+        MMCheck(![plan[@"errors"] count] && MMPref(MMMigratedKey)[@"noonoo"] &&
+                [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/scan"]],
                 [[@"repair imports scan roots and marks Noo-Noo after " stringByAppendingString:reason] UTF8String]);
     }
 }
