@@ -217,7 +217,7 @@ static int ReplaceGitfile(NSString *root, NSString *path, NSString *linkedGitfil
     return 0;
 }
 
-static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPath, NSString *mainGitdir) {
+static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPath, NSString *mainGitdir, BOOL moveFolder) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root];
     Scan();
@@ -240,8 +240,8 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
         if (![step isEqualToString:@"walk"]) return;
         // The worker already read both gitfiles. Reconcile the two changes before its reply is published.
         for (MMWorktree *w in @[lost, replaced]) {
-            NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"];
-            if (![fm moveItemAtPath:dotgit toPath:[dotgit stringByAppendingString:@".saved"] error:nil]) return;
+            NSString *from = moveFolder && w == lost ? w.path : [w.path stringByAppendingPathComponent:@".git"];
+            if (![fm moveItemAtPath:from toPath:[from stringByAppendingString:@".saved"] error:nil]) return;
         }
         NSString *replacement = [replaced.path stringByAppendingPathComponent:@".git"];
         if (![fm copyItemAtPath:mainGitdir toPath:replacement error:nil]) return;
@@ -268,9 +268,20 @@ static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPat
     }
     BOOL formerHeadsPresent = YES;
     for (NSString *head in formerHeads) if (![fm fileExistsAtPath:head]) formerHeadsPresent = NO;
+    BOOL keptResolved = NO;
+    if (moveFolder) {
+        // Losing the scan root itself still leaves an independently readable checkout at the resolved name.
+        MMWorktree *viaLink = TreeAt(replaced.path), *viaTarget = TreeAt(replacedAlias.path);
+        NSString *aside = [root stringByAppendingString:@".saved"];
+        if (![fm moveItemAtPath:root toPath:aside error:nil]) return 2;
+        keptResolved = viaLink && viaTarget && !ReadFacts(viaLink, YES) && !TreeAt(viaLink.path) &&
+                       TreeAt(viaTarget.path) && [ix factsFor:viaTarget wait:NO].head != nil;
+        if (![fm moveItemAtPath:aside toPath:root error:nil]) return 2;
+    }
     Print(@{ @"freshIndexed": freshIndexed ?: @[], @"freshHead": freshHead ?: NSNull.null,
              @"formerHeadsPresent": @(formerHeadsPresent), @"lostIndexed": lostIndexed, @"mainIndexed": mainIndexed,
-             @"updatedHeads": updatedHeads, @"lostSavedHeads": lostSavedHeads, @"mainSavedHeads": mainSavedHeads });
+             @"updatedHeads": updatedHeads, @"lostSavedHeads": lostSavedHeads, @"mainSavedHeads": mainSavedHeads,
+             @"keptResolved": @(keptResolved) });
     return 0;
 }
 
@@ -568,7 +579,8 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         if ([cmd isEqualToString:@"replace-gitfile"] && a.count == 4) return ReplaceGitfile(a[0], a[1], a[2], a[3]);
-        if ([cmd isEqualToString:@"delayed-walk"] && a.count == 4) return DelayedWalk(a[0], a[1], a[2], a[3]);
+        if ([cmd isEqualToString:@"delayed-walk"] && a.count == 5)
+            return DelayedWalk(a[0], a[1], a[2], a[3], [a[4] isEqualToString:@"folder"]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }

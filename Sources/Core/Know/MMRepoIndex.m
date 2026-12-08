@@ -701,19 +701,39 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 #pragma mark Git facts
 
+/// When the requested path no longer resolves, check each former name on its own. A missing symlink does not
+/// tell us whether its target still has a checkout. These reads run before taking the status and index locks.
+- (NSSet<NSString *> *)missingAliasesOf:(MMWorktree *)w roots:(NSArray<NSString *> *)roots {
+    MMWorktreeNames *names = NamesOf(self.worktrees);
+    NSString *former = (names.named[w.path] ?: w).realPath;
+    if (!former.length) return nil;
+    NSMutableSet<NSString *> *paths = [NSMutableSet setWithObject:former];
+    for (MMWorktree *alias in names.real[former]) [paths addObject:alias.path];
+    [paths removeObject:w.path];
+    NSMutableSet<NSString *> *missing = [NSMutableSet new];
+    for (NSString *path in paths)
+        if (ReadableAt(path, roots) && !MMGitDirsOf(path)) [missing addObject:path];
+    return missing;
+}
+
 /// Reconcile the walked checkout with what updateOne read, under the status and index locks.
 - (BOOL)recheckTree:(NSString *)readPath real:(NSString *)realPath dirs:(NSDictionary *)dirs branch:(NSString *)branch
-             isMain:(BOOL)isMain locked:(BOOL)locked fresh:(BOOL)fresh {
+             isMain:(BOOL)isMain locked:(BOOL)locked fresh:(BOOL)fresh missingAliases:(NSSet<NSString *> *)missingAliases {
     NSMutableArray *trees = nil;
     NSMutableDictionary *realDirs = nil;
     BOOL updateAliases = NO;
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
     NSDictionary *resolved = fresh && dirs ? @{@"gitDir": Resolved(gitDir, _pairs), @"common": Resolved(common, _pairs)} : nil;
+    // The worker may have sampled the former resolved name even if it was only known under a symlink in the index.
+    if (missingAliases) {
+        [_walkReconciled addObject:readPath];
+        [_walkReconciled unionSet:missingAliases];
+    }
     for (NSUInteger i = _trees.count; i > 0; i--) {
         MMWorktree *x = _trees[i - 1];
         NSString *path = x.path;
         BOOL exact = [path isEqualToString:readPath];
-        if (!exact && ![x.realPath isEqualToString:realPath]) continue;
+        if (!exact && ![x.realPath isEqualToString:realPath] && ![missingAliases containsObject:path]) continue;
         NSDictionary *indexedDirs = _dirs[path];
         BOOL dirsChanged = exact ? (indexedDirs != dirs && ![indexedDirs isEqual:dirs]) : ![_realDirs[path] isEqual:resolved];
         BOOL checkoutChanged = !dirs || dirsChanged || x.isMain != isMain;
@@ -769,12 +789,14 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     *ran = NO; *changed = NO;
     NSDictionary *indexedDirs;
     @synchronized (self) { indexedDirs = _dirs[path]; }
-    BOOL readable = ReadableAt(path, [self readRoots]);
+    NSArray *roots = [self readRoots];
+    BOOL readable = ReadableAt(path, roots);
     NSDictionary *dirs = readable ? indexedDirs : nil;
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
     // The checkout folder still resolves after its .git is gone, but a missing link does not name its former target.
     char real[PATH_MAX];
     NSString *realPath = force && readable && realpath(path.fileSystemRepresentation, real) ? @(real) : nil;
+    NSSet *missingAliases = force && readable && !dirs && !realPath ? [self missingAliasesOf:w roots:roots] : nil;
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
     BOOL isMain = [gitDir isEqualToString:common];
     struct stat st;
@@ -786,7 +808,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         @synchronized (self) {
             if (!force && _dirs[path] != indexedDirs) return nil;
             treeChanged = readable && [self recheckTree:path real:realPath dirs:dirs branch:files[@"branch"]
-                                                isMain:isMain locked:locked fresh:force];
+                                                isMain:isMain locked:locked fresh:force missingAliases:missingAliases];
             activeDirs = _dirs[path];
             if (!dirs) {
                 *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;

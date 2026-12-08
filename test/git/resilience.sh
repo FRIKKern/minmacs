@@ -56,18 +56,21 @@ gr_linked_head=$(git -C "$gr_other_wt" rev-parse HEAD)
 gr_main_head=$(git -C "$gr_main" rev-parse HEAD)
 
 gr_alias="$G/resilience/root-link"; ln -s "$gr_root" "$gr_alias"
-gr_lost="$gr_root/walk-lost"; gr_replaced="$gr_root/walk-replaced"
-gq -C "$gr_repo" worktree add -q --detach "$gr_lost" main
-gq -C "$gr_repo" worktree add -q --detach "$gr_replaced" main
-GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/walk-lost" "$gr_alias/walk-replaced" "$gr_main/.git")
 gr_walk() { printf '%s' "$GO" | json "$1"; }
-check "git: fresh reads reconcile both names before the delayed walk publishes" "True|$gr_main_head|True" \
-  "$(gr_walk "'|'.join(map(str, [j['freshIndexed'] == [True] * 4, j['freshHead'], j['formerHeadsPresent']]))")"
-check "git: a delayed walk preserves the eviction and replacement type under both names" "True|True" \
-  "$(gr_walk "'|'.join(map(str, [j['lostIndexed'] == [False, False], j['mainIndexed'] == [True, True]]))")"
-check "git: the walk's non-forced update only keeps the replacement HEAD under both names" \
-  "['$gr_main_head', '$gr_main_head']|[None, None]|['$gr_main_head', '$gr_main_head']" \
-  "$(gr_walk "'|'.join(str(j[k]) for k in ('updatedHeads', 'lostSavedHeads', 'mainSavedHeads'))")"
+for gr_loss in gitfile folder; do
+  gr_lost="walk-lost-$gr_loss"; gr_replaced="walk-replaced-$gr_loss"
+  gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_lost" main
+  gq -C "$gr_repo" worktree add -q --detach "$gr_root/$gr_replaced" main
+  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" delayed-walk "$gr_alias" "$gr_alias/$gr_lost" "$gr_alias/$gr_replaced" "$gr_main/.git" "$gr_loss")
+  check "git: lost $gr_loss: fresh reads reconcile both names before the delayed walk publishes" "True|$gr_main_head|True" \
+    "$(gr_walk "'|'.join(map(str, [j['freshIndexed'] == [True] * 4, j['freshHead'], j['formerHeadsPresent']]))")"
+  check "git: lost $gr_loss: the delayed walk preserves eviction and replacement type under both names" "True|True" \
+    "$(gr_walk "'|'.join(map(str, [j['lostIndexed'] == [False, False], j['mainIndexed'] == [True, True]]))")"
+  check "git: lost $gr_loss: the non-forced update only keeps the replacement HEAD under both names" \
+    "['$gr_main_head', '$gr_main_head']|[None, None]|['$gr_main_head', '$gr_main_head']" \
+    "$(gr_walk "'|'.join(str(j[k]) for k in ('updatedHeads', 'lostSavedHeads', 'mainSavedHeads'))")"
+done
+check "git: losing a symlink root keeps the live checkout at its resolved name" True "$(gr_walk "j['keptResolved']")"
 
 GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" replace-gitfile "$gr_root" "$gr_wt" "$gr_other_wt/.git" "$gr_main/.git")
 check "git: a fresh read indexes the linked checkout under the replacement repo" "$gr_other" \
