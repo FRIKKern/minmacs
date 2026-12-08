@@ -12,6 +12,7 @@
 #   stale     merged into the local main and origin/main as this repo last heard it, but not on the remote: a way back
 #   self      origin points back to the same repo through a file URL: a way back
 #   rewind    the remote rewinds main after proof: put back, with no permanent delete
+#   linkfail  git renames the worktree but cannot write its backlink: put back with its links intact
 #   unwritten the log refuses to record the paths before a delete: the worktree stays
 #   big       a refused permanent delete cannot save a too-large ignored file: the worktree stays
 #   sq        squash-merged, its branch pushed: no ancestry, so a way back
@@ -264,6 +265,35 @@ check "rewind: the record says failed and never says deleted" "failed permanent 
   "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
 [ ! -f "$wf/rewind.landed" ] || G --git-dir="$fg_o" update-ref refs/heads/main "$fg_tip" "$fg_parent"
 
+# Refuse the actual Git write after its rename, leaving the backlink pointing to the old path.
+fg_wt linkfail; fg_age "$FW/linkfail"
+fg_link_dir=$(G -C "$FW/linkfail" rev-parse --absolute-git-dir)
+fg_link_head=$(G -C "$FW/linkfail" rev-parse HEAD)
+cat >"$wf/bin/linkfailgit" <<LINKFAIL
+#!/bin/sh
+case " \$* " in
+  *" worktree move $FW/linkfail "*)
+    for aside do :; done
+    chmod a-w "$fg_link_dir/gitdir" || exit 2
+    "$fg_git" "\$@"; st=\$?
+    chmod u+w "$fg_link_dir/gitdir" || exit 2
+    if [ "\$st" -ne 0 ] && [ ! -e "$FW/linkfail" ] && [ -d "\$aside" ] &&
+       [ "\$(cat "$fg_link_dir/gitdir")" = "$FW/linkfail/.git" ]; then
+      : >"$wf/linkfail.landed"
+    fi
+    exit "\$st" ;;
+esac
+exec "$fg_git" "\$@"
+LINKFAIL
+chmod +x "$wf/bin/linkfailgit"
+J=$(MINMACS_GIT="$wf/bin/linkfailgit" "$WF" _forgood "$FW/linkfail" manual confirmed); fg_x=$?
+check "linkfail: Git failed after the rename and the removal refused" "1 yes True" \
+  "$fg_x $([ -f "$wf/linkfail.landed" ] && echo yes || echo no) $(echo "$J" | json "'git worktree move refused' in j['error']")"
+check "linkfail: the original worktree is back and both Git links resolve" "$fg_link_head $fg_link_dir $FW/linkfail/.git" \
+  "$(G -C "$FW/linkfail" rev-parse HEAD 2>/dev/null) $(G -C "$FW/linkfail" rev-parse --absolute-git-dir 2>/dev/null) $(cat "$fg_link_dir/gitdir")"
+check "linkfail: nothing is left aside and the action is recorded as failed" "0 failed permanent False" \
+  "$(ls -a "$FW" | grep -c 'minmacs-deleting') $(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
+
 fg_wt unwritten; fg_age "$FW/unwritten"
 python3 - "$wf/minmacs.sqlite" <<'SQL'
 import sqlite3, sys
@@ -389,7 +419,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale self rewind unwritten ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale self rewind linkfail unwritten ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"

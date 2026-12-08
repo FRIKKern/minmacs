@@ -1,6 +1,7 @@
 // Worktree removal, part of P52. See MMWorktreeAct.h. Ported from WFRemove and SaveIgnored in WorkForest's Forest.m.
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Senses/MMSenses.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Act/MMRemoval.h"
@@ -619,6 +620,22 @@ static NSString *WallWhyNot(NSString *path, MMUndoRecord *record) {
     return MMRemovalWallWhyNot(real, reals, [MMRemovalPlaces placesFor:real]);
 }
 
+static BOOL SameDirectory(NSString *path, const struct stat *saved) {
+    struct stat now;
+    return lstat(path.fileSystemRepresentation, &now) == 0 && S_ISDIR(now.st_mode) &&
+           now.st_dev == saved->st_dev && now.st_ino == saved->st_ino;
+}
+
+// Restore only a link from this move. Git's repair command can also rewrite other worktrees' links.
+static BOOL WorktreeLinkHolds(NSString *path, NSData *saved, BOOL putBack) {
+    int why = 0;
+    NSData *current = MMReadOwnPlain(path, PATH_MAX + 16, &why);
+    if ([current isEqualToData:saved]) return YES;
+    if (!putBack || (!current && why != ENOENT)) return NO;
+    return [saved writeToFile:path options:NSDataWritingAtomic error:nil] &&
+           [MMReadOwnPlain(path, PATH_MAX + 16, NULL) isEqualToData:saved];
+}
+
 BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted, NSString **error) {
     if (branchDeleted) *branchDeleted = NO;
     NSString *why = MMWorktreeProofHolds(p, cacheNames);
@@ -643,18 +660,36 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         if (error) *error = @"the worktree folder could not be identified";
         return NO;
     }
-    // Set aside first, in one rename: nothing written to its path from here on lands in what git deletes.
-    if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0) {
-        if (error) *error = [@"git worktree move refused, and it is unchanged: " stringByAppendingString:out ?: @""];
+
+    // Git renames first, then writes the links. Keep both originals in case either write is interrupted.
+    NSString *gitDir = nil;
+    if (GitOut(wt, @[@"rev-parse", @"--absolute-git-dir"], 30, &gitDir) != 0 || !gitDir.isAbsolutePath) {
+        if (error) *error = @"its git folder could not be read";
         return NO;
     }
+    NSString *dotGit = [wt stringByAppendingPathComponent:@".git"];
+    NSString *backlink = [gitDir stringByAppendingPathComponent:@"gitdir"];
+    struct stat gitDirectory;
+    NSData *savedGit = MMReadOwnPlain(dotGit, PATH_MAX + 16, NULL);
+    NSData *savedBacklink = MMReadOwnPlain(backlink, PATH_MAX + 16, NULL);
+    NSString *linkedPath = savedBacklink.length ? [[[NSString alloc] initWithData:savedBacklink encoding:NSUTF8StringEncoding]
+                                                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    if (linkedPath.length && !linkedPath.isAbsolutePath) linkedPath = [gitDir stringByAppendingPathComponent:linkedPath];
+    if (!savedGit.length || ![MMRemovalRealPath(linkedPath) isEqualToString:MMRemovalRealPath(dotGit)] ||
+        lstat(gitDir.fileSystemRepresentation, &gitDirectory) != 0 || !S_ISDIR(gitDirectory.st_mode)) {
+        if (error) *error = @"its git links could not be verified";
+        return NO;
+    }
+
     MMWorktreeProof *moved = [MMWorktreeProof new];
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
-    // From here it is set aside: whatever happens, even an exception, it goes back unless git took it whole.
+    // Once set aside, it goes back unless git took it whole, even when the move itself reports failure.
     @try {
+        if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0)
+            why = [@"git worktree move refused: " stringByAppendingString:out ?: @""];
         NSString *branch = nil, *tip = nil;
-        why = ReadOrigin(p, &branch, &tip);
+        if (!why) why = ReadOrigin(p, &branch, &tip);
         if (!why && (![branch isEqualToString:p.defaultBranch] || ![tip isEqualToString:p.remoteTip]))
             why = @"the default branch on origin changed since it was checked";
         if (!why) why = LocalWhyNot(moved, cacheNames);
@@ -662,9 +697,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         // Right before git deletes it: a process working in the folder set aside, or naming either place.
         NSString *named = why ? nil : (ProcessNaming(aside, YES) ?: ProcessNaming(wt, YES));
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
-        struct stat current;
-        if (!why && (lstat(aside.fileSystemRepresentation, &current) != 0 || !S_ISDIR(current.st_mode) ||
-                     current.st_dev != original.st_dev || current.st_ino != original.st_ino))
+        if (!why && !SameDirectory(aside, &original))
             why = @"the folder set aside is no longer the worktree that was checked";
         NSString *gone = nil;
         if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
@@ -672,8 +705,19 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         why = [@"it could not be checked: " stringByAppendingString:x.reason ?: x.name];
     }
     if (why) {
-        BOOL back = !Exists(wt) && GitOut(p.repo, @[@"worktree", @"move", aside, wt], 60, NULL) == 0;
-        if (error) *error = back ? why : [NSString stringWithFormat:@"%@. It waits at %@, since it could not go back", why, aside];
+        // The old backlink may still name wt, so git cannot reliably move aside back. Never replace a new entry at wt.
+        BOOL putBack = SameDirectory(aside, &original) &&
+            renamex_np(aside.fileSystemRepresentation, wt.fileSystemRepresentation, RENAME_EXCL) == 0;
+        if (SameDirectory(wt, &original)) {
+            BOOL sameGitDir = SameDirectory(gitDir, &gitDirectory);
+            BOOL forward = sameGitDir && WorktreeLinkHolds(dotGit, savedGit, putBack);
+            BOOL reverse = sameGitDir && WorktreeLinkHolds(backlink, savedBacklink, putBack);
+            if (error) *error = forward && reverse ? why : [why stringByAppendingString:@". Its folder is at the original path, but its git links could not be verified"];
+        } else if (error) {
+            *error = SameDirectory(aside, &original)
+                ? [NSString stringWithFormat:@"%@. It waits at %@, since it could not go back", why, aside]
+                : [why stringByAppendingString:@". The original worktree folder could not be located"];
+        }
         return NO;
     }
     // Its branch, by the name the proof read and only while it still names the commit that was proven. -d alone.
