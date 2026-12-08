@@ -19,6 +19,7 @@ row = {"kind": "trash", "path": str(root / "home/.Trash"), "state": "kept",
 (home / "core/clutter.json").write_text(json.dumps(
     {"root": str(root), "items": [row], "scanned": {"trash": time.time()}}))
 PY
+cp "$nn_large/core/clutter.json" "$nn_large/seed.json"
 check "noonoo: cold CLI hides a daily Trash row without an app-verified grant" "0 0" \
   "$(nn_large_run "$BIN" clutter list --json 2>/dev/null | json 'j["trashBytes"], sum(i["kindID"] == "trash" for i in j["items"])')"
 check "noonoo: cached Trash stays hidden until verified and then uses the daily measurement" "0 6442450944" \
@@ -32,6 +33,15 @@ check "noonoo: revocation clears the cached Trash row and its daily scan time" "
 check "noonoo: a later verified launch cannot republish the invalidated Trash size" 0 \
   "$(nn_large_run "$nn/tool" verb clutter list --json 2>/dev/null | json 'j["trashBytes"]')"
 
+cp "$nn_large/seed.json" "$nn_large/core/clutter.json"
+nn_trash_settings=$(nn_large_run "$nn/tool" trash-settings)
+check "noonoo: settings --json observes revocation while the old Trash snapshot is still published" "6442450944 notAdded False True" \
+  "$(printf '%s\n' "$nn_trash_settings" | json 'j["before"]["trashBytes"], j["settings"]["elevated"]["fullDiskAccess"], j["settings"]["elevated"]["measureTrash"]["active"], bool(j["sameSnapshot"])')"
+check "noonoo: clutter list --json hides stale Trash bytes and rows immediately after settings --json" "0 0" \
+  "$(printf '%s\n' "$nn_trash_settings" | json 'j["after"]["trashBytes"], sum(i["kindID"] == "trash" for i in j["after"]["items"])')"
+check "noonoo: the settings probe clears the persisted Trash row and daily scan time" "0 False" \
+  "$(json 'sum(i["kind"] == "trash" for i in j["items"]), "trash" in j["scanned"]' <"$nn_large/core/clutter.json")"
+
 nn_race=$(python3 test/noonoo/elevated-race.py "$nn/tool" "$nn" "$ROOT/registry/clutter")
 check "noonoo: replacing an approved temp family member leaves the replacement in place" True \
   "$(printf '%s\n' "$nn_race" | json 'j["familyReplacementKept"]')"
@@ -43,3 +53,5 @@ check "noonoo: replacing approved scratch after validation leaves the replacemen
   "$(printf '%s\n' "$nn_race" | json 'j["scratchReplacementKept"]')"
 check "noonoo: changing a scratch descendant after validation keeps the whole directory" True \
   "$(printf '%s\n' "$nn_race" | json 'j["scratchMutationKept"]')"
+check "noonoo: a scratch write after age and activity recheck keeps the whole directory" True \
+  "$(printf '%s\n' "$nn_race" | json 'j["scratchWriteAfterRecheckKept"]')"

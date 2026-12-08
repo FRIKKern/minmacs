@@ -749,7 +749,7 @@ static void RunOffMain(dispatch_block_t block) {
 }
 
 /// The menu's view, made on the graph queue once per snapshot, so main never reads the mode or the day of watching.
-- (id)prepareFor:(MMSnapshot *)s { return [self makeView:s]; }
+- (id)prepareFor:(MMSnapshot *)s { return [self makeViewForFindings:[s findingsFor:kExpert]]; }
 
 /// On main, what the graph queue prepared for the snapshot. A snapshot made by hand has none and is built here.
 - (MMNNView *)viewFor:(MMSnapshot *)s {
@@ -757,10 +757,10 @@ static void RunOffMain(dispatch_block_t block) {
         MMNNView *p = [s preparedFor:kExpert];
         if ([p isKindOfClass:MMNNView.class]) return p;
     }
-    return [self makeView:s];
+    return [self makeViewForFindings:[s findingsFor:kExpert]];
 }
 
-- (MMNNView *)makeView:(MMSnapshot *)s {
+- (MMNNView *)makeViewForFindings:(NSArray<MMFinding *> *)findings {
     MMNNView *v = [MMNNView new];
     NSMutableArray *rows = [NSMutableArray new];
     NSString *growth = nil;
@@ -772,7 +772,7 @@ static void RunOffMain(dispatch_block_t block) {
     NSMapTable *was, *made = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality
                                                     valueOptions:NSPointerFunctionsStrongMemory];
     @synchronized (self) { was = _rows; }
-    for (MMFinding *f in [s findingsFor:kExpert]) {
+    for (MMFinding *f in findings) {
         NSDictionary *x = f.facts;
         if ([x[@"kindID"] isEqual:@"trash"]) { v.trashBytes += [x[@"allocated"] unsignedLongLongValue]; continue; }
         NSArray *kept = [was objectForKey:x];
@@ -881,6 +881,14 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     }
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *fs = [s findingsFor:kExpert];
+    NSPredicate *visible = nil;
+    // Invalidation asks the graph to rebuild. A CLI reply can still see the last snapshot in the meantime.
+    if (![c hasVerifiedTrashMeasurement]) {
+        visible = [NSPredicate predicateWithBlock:^BOOL(MMFinding *f, id _) {
+            return ![f.facts[@"kindID"] isEqualToString:@"trash"];
+        }];
+        fs = [fs filteredArrayUsingPredicate:visible];
+    }
     if ([sub isEqualToString:@"trends"]) {
         NSMutableArray *out = [NSMutableArray new];
         NSMutableSet *seen = [NSMutableSet new];
@@ -890,7 +898,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             [seen addObject:f.facts[@"kindID"]];
             [out addObject:@{@"kindID": f.facts[@"kindID"], @"title": f.facts[@"kindTitle"], @"trend": t}];
         }
-        MMNNView *v = [self viewFor:s];
+        MMNNView *v = [self makeViewForFindings:fs];
         // Issue #89: the whole volume beside the rows, so growth that no row names shows up as the difference.
         MMClutterTrend vt = [MMClutterCatalog.shared volumeTrend];
         double explained = 0;
@@ -925,6 +933,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     if ([sub isEqualToString:@"show"]) {
         if (![a word:1].length) return [a usageError];
         NSArray *ts = [self targets:[a.words subarrayWithRange:NSMakeRange(1, a.words.count - 1)] args:a in:s];
+        if (visible) ts = [ts filteredArrayUsingPredicate:visible];
         if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:1] ?: @""]; return MMExitFailed; }
         if (a.json) { NSMutableArray *j = [NSMutableArray new]; for (MMFinding *f in ts) [j addObject:ItemJSON(f)]; [a printJSON:j]; return MMExitOK; }
         for (MMFinding *f in ts) {
@@ -936,7 +945,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     if (![sub isEqualToString:@"list"]) return [a usageError];
-    MMNNView *v = [self viewFor:s];
+    MMNNView *v = [self makeViewForFindings:fs];
     if (a.json) {
         NSMutableArray *items = [NSMutableArray new];
         for (MMFinding *f in fs) [items addObject:ItemJSON(f)];

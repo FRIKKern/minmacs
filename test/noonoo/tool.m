@@ -25,6 +25,7 @@
 #import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
 #import "UI/MMSpecMenu.h"
+#import "Shell/MMPermsController.h"
 
 // MMClutterItem reads an item back from JSON in its own file; the dryrun command builds one with several members.
 @interface MMClutterItem (NNTest)
@@ -38,9 +39,10 @@
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
 
 @interface NNPermProbe : NSObject <MMPermProbe>
+@property NSInteger disk;
 @end
 @implementation NNPermProbe
-- (NSInteger)fullDiskAccess { return Env(@"NN_FULL_DISK").integerValue; }
+- (NSInteger)fullDiskAccess { return self.disk; }
 - (void)notificationSettings:(void (^)(MMNoteSettings))done { done((MMNoteSettings){0}); }
 - (NSArray<MMAutoTarget *> *)automation { return @[]; }
 - (BOOL)settingsWindow:(CGRect *)frame { return NO; }
@@ -108,6 +110,37 @@ static uint64_t TrashBytes(MMClutterCatalog *catalog) {
     return 0;
 }
 
+static NSDictionary *VerbJSON(MMVerbSpec *verb, NSArray<NSString *> *words) {
+    MMArgs *a = [MMArgs verb:verb.verb words:words usage:verb.usage];
+    a.inApp = YES;
+    a.outBuffer = [NSMutableString new];
+    if (verb.run(a) != MMExitOK) return nil;
+    return [NSJSONSerialization JSONObjectWithData:[a.outBuffer dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+}
+
+static int TrashSettings(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *probe) {
+    MMVerbSpec *clutter = nil;
+    for (MMVerbSpec *verb in e.verbs) if ([verb.verb isEqualToString:@"clutter"]) { clutter = verb; break; }
+    if (!clutter) return 2;
+    [c verifyTrashMeasurement];
+    MMGraph *graph = MMGraph.shared;
+    [graph addExpert:e];
+    [graph start];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!graph.latest && until.timeIntervalSinceNow > 0) [NSThread sleepForTimeInterval:0.01];
+    MMSnapshot *published = graph.latest;
+    if (!published) return 1;
+    [graph stop];   // Keep the already-published snapshot while the two verbs run.
+    NSArray *list = @[@"list", @"--json"];
+    NSDictionary *before = VerbJSON(clutter, list);
+    probe.disk = 0;
+    NSDictionary *settings = VerbJSON(MMSettingsVerbSpec(), @[@"--json"]);
+    NSDictionary *after = VerbJSON(clutter, list);
+    if (!before || !settings || !after) return 1;
+    PrintJSON(@{@"before": before, @"settings": settings, @"after": after, @"sameSnapshot": @(graph.latest == published)});
+    return 0;
+}
+
 #pragma mark Render
 
 static int Render(NSString *out) {
@@ -172,7 +205,9 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
         if (!Env(@"MINMACS_HOME").length || !MMClutterRoot().length) { fprintf(stderr, "tool: MINMACS_HOME and MINMACS_CLUTTER_ROOT inside it must be set\n"); return 9; }
-        MMUsePermProbe([NNPermProbe new]);
+        NNPermProbe *probe = [NNPermProbe new];
+        probe.disk = Env(@"NN_FULL_DISK").integerValue;
+        MMUsePermProbe(probe);
         if ([cmd isEqualToString:@"opt-in"]) {
             if (args.count != 3 || ![@[@"trash", @"temp"] containsObject:args[1]] || ![@[@"on", @"off"] containsObject:args[2]]) return 2;
             MMElevatedScope scope = [args[1] isEqualToString:@"trash"] ? MMElevatedTrashMeasurement : MMElevatedTempCleanup;
@@ -189,6 +224,7 @@ int main(int argc, const char *argv[]) {
             MMClutterUseRunningApps(^NSArray<NSString *> *{ return apps; });
         }
 
+        if ([cmd isEqualToString:@"trash-settings"]) return TrashSettings(c, e, probe);
         if ([cmd isEqualToString:@"trash-cache"]) {
             uint64_t before = TrashBytes(c);
             [c scanDue];

@@ -86,6 +86,8 @@ typedef struct {
 @property (readonly) NSArray<NSString *> *leftovers;
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
+/// Scope checks captured during inspection for the members approved by the age and activity checks.
+@property (readonly, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
 /// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.
@@ -160,6 +162,10 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 /// Refresh the selected scope after a setting or macOS permission changes, on the clutter queue.
 - (void)refreshTrashMeasurement;
 - (void)refreshTempCleanup;
+/// Apply a failed Full Disk Access probe from the running app without waiting for a scan.
+- (void)invalidateTrashMeasurement;
+/// Whether the catalog still holds a Trash row it can publish.
+- (BOOL)hasVerifiedTrashMeasurement;
 @end
 
 /// P30. A tool's cache folder, read from env vars and config files, never by running the tool.

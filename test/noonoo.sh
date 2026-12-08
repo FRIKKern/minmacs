@@ -1,5 +1,5 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
-# Sourced by test.sh after core. Builds test/noonoo/tool.m with all of Core, the kit, MMArgs and the expert, under -DMM_TESTS.
+# Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions CLI under -DMM_TESTS.
 # Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
 # a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
@@ -14,7 +14,8 @@ nn_tab=$(printf '\t')
 
 nn_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2046
-$nn_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/NooNoo -name '*.m' | LC_ALL=C sort) test/noonoo/tool.m \
+$nn_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/NooNoo -name '*.m' | LC_ALL=C sort) \
+  Sources/Shell/MMPermsCLI.m Sources/Shell/MMPermsController.m test/noonoo/tool.m \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   -o "$nn/tool" >"$nn/build.log" 2>&1
 nn_r=$?

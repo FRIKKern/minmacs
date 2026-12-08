@@ -1,4 +1,4 @@
-"""Change only fixture directories while the clean CLI waits at Undo's before-move seam."""
+"""Change only fixture directories while the clean CLI waits after recheck or before the Trash move."""
 
 import json
 import os
@@ -39,7 +39,7 @@ def clean_during_change(env, path, change, expected_exit):
         try:
             ready, _, _ = select.select([child.stdout], [], [], 20)
             if not ready or child.stdout.readline().strip() != "held":
-                raise RuntimeError(f"clean did not reach before-move for {path}")
+                raise RuntimeError(f"clean did not reach {env['MINMACS_TEST_HOLD_TRASH']} for {path}")
             change()
             output, errors = child.communicate(timeout=20)
             if child.returncode != expected_exit:
@@ -74,8 +74,10 @@ results = {
     "familyRecordMatches": members == {p.name for p in family[2:]} == {p.name for p in holder.iterdir()},
 }
 
-for name in ("scratchReplacementKept", "scratchMutationKept"):
+for name in ("scratchReplacementKept", "scratchMutationKept", "scratchWriteAfterRecheckKept"):
     home, root, env = fixture(name)
+    if name == "scratchWriteAfterRecheckKept":
+        env["MINMACS_TEST_HOLD_TRASH"] = "after-recheck"
     session = root / "private/tmp/claude-501/-code-acme/0b1d2c3e-0000-4000-8000-00000000dead"
     leaf = session / "scratchpad/run/out.txt"
     leaf.parent.mkdir(parents=True)
@@ -91,7 +93,7 @@ for name in ("scratchReplacementKept", "scratchMutationKept"):
 
     record = clean_during_change(env, session, change_scratch, 1)
     same_directory = session.stat().st_ino == original_inode
-    results[name] = (leaf.read_text() == "new data" and same_directory == (name == "scratchMutationKept")
+    results[name] = (leaf.read_text() == "new data" and same_directory == (name != "scratchReplacementKept")
                      and record["state"] == "failed" and not record["canRestore"]
                      and not record["payload"].get("trashed") and not any((home / "Trash").iterdir()))
 
