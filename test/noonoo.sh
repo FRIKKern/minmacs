@@ -157,7 +157,7 @@ mkdir -p "$nn_dev/$nn_gone/data" "$nn_dev/$nn_keep/data"
 printf 'old phone\n' >"$nn_dev/$nn_gone/data/app.db"; : >"$nn_dev/$nn_gone/unavailable"
 printf 'phone\n' >"$nn_dev/$nn_keep/data/app.db"
 
-nn_dead=0b1d2c3e-0000-4000-8000-00000000dead; nn_live=5e55a0b1-0000-4000-8000-00000000beef
+nn_dead=$(uuidgen); nn_live=$(uuidgen)
 nn_scr="$nnr/private/tmp/claude-501/-code-acme"
 mkdir -p "$nn_scr/$nn_dead/scratchpad/run" "$nn_scr/$nn_live/scratchpad/new" "$nn/claude/projects/-code-acme"
 printf 'scratch\n' >"$nn_scr/$nn_dead/scratchpad/run/out.txt"
@@ -165,6 +165,7 @@ printf 'scratch\n' >"$nn_scr/$nn_live/scratchpad/new/out.txt"
 printf '{}\n' >"$nn/claude/projects/-code-acme/$nn_live.jsonl"
 printf '{}\n' >"$nn/claude/projects/-code-acme/$nn_dead.jsonl"
 nn_old "$nn_scr/$nn_dead" "$nn/claude/projects/-code-acme/$nn_dead.jsonl"
+check "noonoo: the dead session's scratch and transcript were backdated" 0 "$?"
 
 nn_T="$nnr/private/var/folders/ab/cdef/T"
 for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/mv-test-$s"; printf 'x\n' >"$nn_T/mv-test-$s/f"; done
@@ -180,6 +181,7 @@ mkdir -p "$nnr/System/Library/Caches"; printf 'sys\n' >"$nnr/System/Library/Cach
 mkdir -p "$nnr/Library/Caches/shared"; printf 'lib\n' >"$nnr/Library/Caches/shared/x"
 
 nn_env() { MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT="$nnr" MINMACS_CLUTTER_ROWS="${nn_rowdirs:-$ROOT/registry/clutter}" MINMACS_TOOLS="$nn/tools" \
+           NN_CLUTTER_FIXTURE_PID="${nn_holder:-0}" \
            CLAUDE_CONFIG_DIR="$nn/claude" CODEX_HOME="$nn/codex" NN_PROJECTS="${nn_projects:-$nn_main:$nn_wt}" NN_MERGED="${nn_merged:-$nn_wt}" "$@"; }
 nnt() { nn_env "$nn/tool" "$@"; }
 # One field of the item at a path in `clutter list --json`, or absent.
@@ -197,7 +199,8 @@ if [ "$nn_r" = 0 ]; then
     "$(MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT=/private/tmp "$nn/tool" scan >/dev/null 2>&1; echo $?)"
 
   echo "-- the scan"
-  nn_count=$(nnt scan 2>/dev/null)
+  # An open descriptor outside the fixture process scope must not affect the scratch verdict.
+  nn_count=$(nnt scan 2>/dev/null 8<"$nn_scr/$nn_dead/scratchpad/run/out.txt")
   check "noonoo: the scan finds the fixture items" yes "$([ "${nn_count:-0}" -ge 12 ] && echo yes || echo no)"
   nn_list=$(nnt verb clutter list --json 2>/dev/null)
   printf '%s' "$nn_list" >"$nn/list.json"
@@ -210,7 +213,12 @@ if [ "$nn_r" = 0 ]; then
     "$(nn_item "$nn_main/dist" section) $(nn_item "$nn_main/dist" why)"
   check "noonoo: the pip cache is a cache" "caches cache" "$(nn_item "$nnh/Library/Caches/pip" section) $(nn_item "$nnh/Library/Caches/pip" class)"
   check "noonoo: the simulator Devices folder is a tool row" "caches tool" "$(nn_item "$nn_dev" section) $(nn_item "$nn_dev" class)"
-  check "noonoo: a dead session's scratch is a leftover" leftovers "$(nn_item "$nn_scr/$nn_dead" section)"
+  nn_dead_section=$(nn_item "$nn_scr/$nn_dead" section)
+  if [ "$nn_dead_section" != leftovers ]; then
+    printf '  info  dead session scratch reason: %s\n' "$(nn_item "$nn_scr/$nn_dead" keep)"
+    printf '  info  dead session scratch scan: %s\n' "$(nn_item "$nn_scr/$nn_dead" why)"
+  fi
+  check "noonoo: a dead session's scratch is a leftover" leftovers "$nn_dead_section"
   check "noonoo: a live session's scratch stays, by its transcript" "kept its transcript was written in the last 30 minutes" \
     "$(nn_item "$nn_scr/$nn_live" section) $(nn_item "$nn_scr/$nn_live" why)"
   check "noonoo: six old mktemp siblings are one family leftover" "leftovers 6" \
@@ -319,6 +327,8 @@ PY
   check "noonoo: a dry run of it says keeps and exits 1, as the real run would" "1 yes" \
     "$(nnt verb clean "$nn_clone" --dry-run >"$nn/k.txt" 2>/dev/null; echo $?) $(grep -q '^keeps ' "$nn/k.txt" && echo yes || echo no)"
   kill "$nn_holder" 2>/dev/null; wait "$nn_holder" 2>/dev/null
+  procs=${procs%" $nn_holder"}
+  unset nn_holder
   nnt scan >/dev/null 2>&1
   check "noonoo: once the process ends the clone is a leftover again" leftovers "$(nn_item "$nn_clone" section)"
 
