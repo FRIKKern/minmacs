@@ -106,6 +106,28 @@ int main(int argc, const char *argv[]) {
         Redacts("standalone quoted flag credentials retain their quotes",
                 @"serve --token \"abc\" --token='abc' --port 3000",
                 @"serve --token \"<redacted>\" --token='<redacted>' --port 3000");
+        Redacts("shell flag continuation before a quoted fragment",
+                @"serve --token prefix\\\n\"part]tail\" --port 3000",
+                @"serve --token <redacted> --port 3000");
+        Redacts("shell flag continuation between bare fragments",
+                @"serve --token prefix\\\npart]tail --port 3000",
+                @"serve --token <redacted> --port 3000");
+        Redacts("shell flag CRLF continuation before a quoted fragment",
+                @"serve --token prefix\\\r\n\"part]tail\" --port 3000",
+                @"serve --token <redacted> --port 3000");
+        Redacts("shell flag continuation after a quoted fragment",
+                @"serve --token \"prefix\"\\\n'part]tail' --port 3000",
+                @"serve --token <redacted> --port 3000");
+        Redacts("backslash-newline within standalone quoted flag credentials",
+                @"serve --token \"prefix\\\npart]tail\" --token 'prefix\\\npart]tail' --port 3000",
+                @"serve --token \"<redacted>\" --token '<redacted>' --port 3000");
+        Redacts("shell flag continuation after equals",
+                @"serve --token=\\\npart]tail --token=\\\r\n\"part]tail\" --port 3000",
+                @"serve --token=<redacted> --token=\"<redacted>\" --port 3000");
+        Redacts("unescaped newline ends a bare flag credential",
+                @"serve --token abc\nnext line", @"serve --token <redacted>\nnext line");
+        Redacts("newline after an escaped backslash ends a bare flag credential",
+                @"serve --token abc\\\\\nnext line", @"serve --token <redacted>\nnext line");
         Redacts("bare shell flag credentials with commas",
                 @"serve --password first,second --port 3000", @"serve --password <redacted> --port 3000");
         Redacts("bare shell flag equals form with commas",
@@ -132,6 +154,8 @@ int main(int argc, const char *argv[]) {
         Redacts("bare credential labels at end of line",
                 @"api_key:\nordinary words\n--token --port 3000",
                 @"api_key:\nordinary words\n--token --port 3000");
+        Redacts("a continued line with another flag still has no credential",
+                @"serve --token \\\n--port 3000", @"serve --token \\\n--port 3000");
         Redacts("clipped quoted credentials", @"token=\"fixture with spaces", @"token=\"<redacted>");
         Redacts("multiline quoted credentials", @"private_key='first\nlast line'\nnext", @"private_key='<redacted>'\nnext");
         Check("redaction runs before clipping", [MMClip(@"job Bearer short.fixture", 30) isEqual:@"job Bearer <redacted>"]);

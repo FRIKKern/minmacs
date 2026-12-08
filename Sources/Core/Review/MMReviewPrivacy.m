@@ -67,14 +67,18 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
         NSString *bare = @"\\\\[^\\r\\n]|[^\\s'\"<>;&\\\\%@]";
         NSString *pairValue = [NSString stringWithFormat:@"(?:%@|(?:%@)+)", quoted,
                                [NSString stringWithFormat:bare, @",}\\]"]];
-        // Keep quotes around a standalone quoted value. Adjacent fragments form one shell word.
-        NSString *flagValue = [NSString stringWithFormat:@"(?:(?>%@)(?=$|[\\s<>;&|()])|(?:%@|\"%@\"?|'%@'?)+)",
-                               quoted, [NSString stringWithFormat:bare, @"|()"], doubleQuoted, singleQuoted];
+        // A shell word can continue before or after each fragment. Keep quotes around a standalone quoted value.
+        NSString *continuations = @"(?:\\\\\\r?\\n)*";
+        NSString *flagFragment = [NSString stringWithFormat:@"(?:%@|\"%@\"?|'%@'?)",
+                                  [NSString stringWithFormat:bare, @"|()"], doubleQuoted, singleQuoted];
+        NSString *flagValue = [NSString stringWithFormat:@"%@(?:(?>%@)%@(?=$|[\\s<>;&|()])|(?:%@%@)+)",
+                               continuations, quoted, continuations, flagFragment, continuations];
         NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
                           key, pairValue];
-        NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|\\h+(?!--[A-Za-z])))"
-                                                    "(?:(?:bearer|basic)\\h+(?!--[A-Za-z]))?%@",
-                          key, flagValue];
+        NSString *flagSpace = [NSString stringWithFormat:@"\\h+(?!%@--[A-Za-z])", continuations];
+        NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|%@))"
+                                                    "(?:(?:bearer|basic)%@)?%@",
+                          key, flagSpace, flagSpace, flagValue];
         rules = @[
             // Match the shell argument before a shorter key/value or URL match inside it.
             @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
