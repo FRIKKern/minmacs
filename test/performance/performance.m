@@ -2,7 +2,7 @@
 // Every fact is a fixture: a fake sample, fake worktrees, git facts, sessions and agents, and five fake experts whose
 // findings, policies and actions are data. No action runs, no process starts, and the only folders it reads are the
 // ones it made inside $MINMACS_HOME. The gains rows go to the table in $MINMACS_HOME.
-// Usage: performance <fixture dir> model | calm | lookback | bench | unmeasured | linked | overlap
+// Usage: performance <fixture dir> model | calm | lookback | bench | unmeasured | linked | overlap | edges | rest
 // Prints one line per check, CHECK<tab>name<tab>want<tab>got, or info<tab>text.
 #import <mach/mach.h>
 #import "Core/MMCore.h"
@@ -536,10 +536,12 @@ static void Bench(void) {
 #import "unsized.m"
 #import "linked.m"
 #import "overlap.m"
+#import "edges.m"
+#import "rest.m"
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 3) { fprintf(stderr, "usage: performance <dir> model|calm|lookback|bench|unmeasured|linked|overlap\n"); return 2; }
+        if (argc < 3) { fprintf(stderr, "usage: performance <dir> model|calm|lookback|bench|unmeasured|linked|overlap|edges|rest\n"); return 2; }
         gDir = @(argv[1]);
         Register();
         NSString *mode = @(argv[2]);
@@ -550,6 +552,8 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"unmeasured"]) PerformanceUnmeasured();
         else if ([mode isEqualToString:@"linked"]) PerformanceLinked();
         else if ([mode isEqualToString:@"overlap"]) PerformanceOverlap();
+        else if ([mode isEqualToString:@"edges"]) PerformanceEdges();
+        else if ([mode isEqualToString:@"rest"]) RestEdges();
         else return 2;
         printf("END\n");
     }
