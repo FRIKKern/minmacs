@@ -38,6 +38,28 @@ int main(int argc, const char *argv[]) {
                   isEqual:@"file://localhost~/project file://~/project"]);
         Check("another account sharing the local name's prefix",
               [MMRedactWithHomeForTests([other stringByAppendingString:@"/code"], local) isEqual:@"<redacted>/code"]);
+        Check("bare local home before prose",
+              [MMRedactWithHomeForTests(@"Check /Users/alice for leftover cache files", @"/Users/alice")
+                  isEqual:@"Check ~ for leftover cache files"]);
+        Check("bare local home before prose and another path",
+              [MMRedactWithHomeForTests(@"home is /Users/alice and /tmp/x", @"/Users/alice")
+                  isEqual:@"home is ~ and /tmp/x"]);
+        Check("bare local home aliases before prose",
+              [MMRedactWithHomeForTests(@"file://localhost/Users/alice and /System/Volumes/Data/Users/alice for cache",
+                                        @"/Users/alice") isEqual:@"file://localhost~ and ~ for cache"]);
+        Check("bare local home before a second home alias",
+              [MMRedactWithHomeForTests(@"home is /Users/alice and /System/Volumes/Data/Users/alice/cache",
+                                        @"/Users/alice") isEqual:@"home is ~ and ~/cache"]);
+        Check("multi-word account with the same first word as the local account",
+              [MMRedactWithHomeForTests(@"/Users/alice smith/Desktop and /Users/Jane Doe/Documents", @"/Users/alice")
+                  isEqual:@"<redacted>/Desktop and <redacted>/Documents"]);
+        Check("quoted multi-word account sharing the local account's first word",
+              [MMRedactWithHomeForTests(@"\"file://localhost/Users/alice smith  \"", @"/Users/alice")
+                  isEqual:@"\"file://localhost<redacted>  \""]);
+        Redacts("other account before prose and a separate path",
+                @"Check /Users/fixture and /tmp/x", @"Check <redacted> and /tmp/x");
+        Redacts("trailing spaces after a multi-word account",
+                @"/System/Volumes/Data/Users/Jane Doe  ", @"<redacted>  ");
 
         NSString *link = @(argv[1]);
         char resolved[PATH_MAX];
@@ -65,8 +87,16 @@ int main(int argc, const char *argv[]) {
                 @"serve --password first,second --port 3000", @"serve --password <redacted> --port 3000");
         Redacts("bare shell flag equals form with commas",
                 @"serve --password=--first,second --port 3000", @"serve --password=<redacted> --port 3000");
+        Redacts("bare shell flag credentials with brackets and braces",
+                @"serve --token secret]tail --password=p}w --port 3000",
+                @"serve --token <redacted> --password=<redacted> --port 3000");
+        Redacts("shell separators after bare flag credentials stay visible",
+                @"serve --token secret]tail|next; (serve --password p}w)",
+                @"serve --token <redacted>|next; (serve --password <redacted>)");
         Redacts("comma between bare key-value pairs stays visible",
                 @"db--password=fixture,mode=test", @"db--password=<redacted>,mode=test");
+        Redacts("brackets and braces after bare key-value pairs stay visible",
+                @"[{token=fixture}, password=fixture]", @"[{token=<redacted>}, password=<redacted>]");
         Redacts("Bearer header and standalone JWT",
                 @"Authorization: Bearer abc.def/ghi+=; request uses bEaReR abc.def.ghi.",
                 @"Authorization: <redacted>; request uses bEaReR <redacted>");

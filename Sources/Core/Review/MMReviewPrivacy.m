@@ -9,6 +9,12 @@ static NSRegularExpression *MMPrivacyPattern(NSString *pattern) {
 
 /// Match a path in prose, a finding ID, or a local file URL.
 static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?i:(?<=(?<![\\w+.-])file://(?:localhost)?)))";
+static NSString *const MMHomeAccountWord = @"[^/\\p{Cc}\\p{Zs}#?'\"<>,;:|)\\]]+";
+
+static NSString *MMSpacedAccountSuffix(void) {
+    // A later path may already start with ~/ after a home alias was shortened.
+    return [NSString stringWithFormat:@"(?:\\p{Zs}+(?!~/)%@)+", MMHomeAccountWord];
+}
 
 static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
     if (home.length <= 1) return @[];
@@ -27,12 +33,13 @@ static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
     }
 
     NSMutableArray *patterns = [NSMutableArray new];
-    // Under Users, a space may be part of a different account's name. Let the account-path rule catch those.
+    NSString *boundary = @"(?=$|[/#?'\"\\s,;:|)\\]>])";
+    // A space can extend an account name when more words lead to a subpath or a closing quote.
+    NSString *otherAccount = [NSString stringWithFormat:@"(?!%@(?:/|\\p{Zs}*['\"]))", MMSpacedAccountSuffix()];
     for (NSString *path in paths.reverseObjectEnumerator) {
-        NSString *boundary = [path containsString:@"/Users/"] ? @"(?=$|[/#?'\"\\r\\n\\t,;:|)\\]>])"
-                                                             : @"(?=$|[/#?'\"\\s,;:|)\\]>])";
-        [patterns addObject:MMPrivacyPattern([NSString stringWithFormat:@"%@%@%@", MMPathStart,
-                                              [NSRegularExpression escapedPatternForString:path], boundary])];
+        [patterns addObject:MMPrivacyPattern([NSString stringWithFormat:@"%@%@%@%@", MMPathStart,
+                                              [NSRegularExpression escapedPatternForString:path], boundary,
+                                              [path containsString:@"/Users/"] ? otherAccount : @""])];
     }
     return patterns;
 }
@@ -43,16 +50,18 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
     static NSArray<NSArray *> *rules;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        otherHome = MMPrivacyPattern([MMPathStart stringByAppendingString:
-            @"(?i:(?:/System/Volumes/Data)?/Users/)[^/\\p{Cc}#?'\"<>,;:|)\\]]+?(?= *(?:[/\\p{Cc}#?'\"<>,;:|)\\]]|$))"]);
+        // A slash separated by a space starts a new path. Keep trailing spaces outside the match.
+        otherHome = MMPrivacyPattern([NSString stringWithFormat:
+            @"%@(?i:(?:/System/Volumes/Data)?/Users/)\\p{Zs}*%@(?:%@(?=/|\\p{Zs}*(?:[\\p{Cc}#?'\"<>,;:|)\\]]|$)))?",
+            MMPathStart, MMHomeAccountWord, MMSpacedAccountSuffix()]);
         NSString *key = @"(?:token|secret|password|passwd|pwd|api[ _-]?key|auth|credential|private[ _-]?key|session|cookie|bearer)";
         // Quoted values may contain escaped quotes and whitespace.
-        // Commas separate structured pairs and can be part of bare shell arguments.
+        // Bare shell arguments end at shell separators. Structured values end at container delimiters.
         NSString *value = @"(?:(\")(?:\\\\[\\s\\S]|[^\"\\\\])*(\")?"
                            "|(')[^']*(')?"
-                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>;&}\\]\\\\%@])+)";
-        NSString *pairValue = [NSString stringWithFormat:value, @","];
-        NSString *flagValue = [NSString stringWithFormat:value, @""];
+                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>;&\\\\%@])+)";
+        NSString *pairValue = [NSString stringWithFormat:value, @",}\\]"];
+        NSString *flagValue = [NSString stringWithFormat:value, @"|()"];
         NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
                           key, pairValue];
         NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|\\h+(?!--[A-Za-z])))"
