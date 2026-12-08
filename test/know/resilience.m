@@ -299,6 +299,8 @@ static void TreeDisk(NSString *home) {
     MMTreeDiskFacts *first = [disk factsFor:root read:MMTreeDiskFresh];
     Check(first.files == 3 && first.cacheBytes > 0, "disk counts the cache separately and skips git files and linked targets");
     Put(cache, @"next", @"second cache file");
+    struct stat cached, changed, replacement;
+    if (stat(root.fileSystemRepresentation, &cached)) err(2, "reading cached fixture checkout details");
     MMTreeDiskFacts *second = [disk factsFor:root read:MMTreeDiskNow];
     Check(second && second.files == first.files + 1 && [disk lastWalkOf:root].files == second.files,
           "a forced walk replaces a cached result with the same root mtime");
@@ -310,15 +312,13 @@ static void TreeDisk(NSString *home) {
     Check(unreadable && !partial, "a forced disk walk refuses an unreadable nested directory");
     Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
           "an incomplete disk walk keeps the last complete totals and timestamp");
-    struct stat before, st;
-    if (stat(root.fileSystemRepresentation, &before)) err(2, "reading fixture checkout details");
     disk.beforeWalk = ^{ Put(root, @"new", @"new top-level file"); };
     partial = [disk factsFor:root read:MMTreeDiskNow];
     disk.beforeWalk = nil;
     if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
-    if (stat(root.fileSystemRepresentation, &st)) err(2, "reading changed fixture checkout details");
-    Check(!partial && before.st_dev == st.st_dev && before.st_ino == st.st_ino &&
-          (before.st_mtimespec.tv_sec != st.st_mtimespec.tv_sec || before.st_mtimespec.tv_nsec != st.st_mtimespec.tv_nsec),
+    if (stat(root.fileSystemRepresentation, &changed)) err(2, "reading changed fixture checkout details");
+    Check(!partial && cached.st_dev == changed.st_dev && cached.st_ino == changed.st_ino &&
+          (cached.st_mtimespec.tv_sec != changed.st_mtimespec.tv_sec || cached.st_mtimespec.tv_nsec != changed.st_mtimespec.tv_nsec),
           "the incomplete disk walk sees a changed mtime on the same checkout");
     Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
           "an incomplete disk walk with a changed root mtime keeps the last complete totals and timestamp");
@@ -327,11 +327,29 @@ static void TreeDisk(NSString *home) {
         errx(2, "moving fixture checkout: %s", error.description.UTF8String);
     Dir(home, @"tree");
     Put(root, @"replacement", @"new checkout");
-    struct timespec times[] = {st.st_atimespec, st.st_mtimespec};
+    struct timespec times[] = {cached.st_atimespec, cached.st_mtimespec};
     if (utimensat(AT_FDCWD, root.fileSystemRepresentation, times, 0)) err(2, "restoring fixture checkout mtime");
+    if (stat(root.fileSystemRepresentation, &replacement)) err(2, "reading replacement fixture checkout details");
+    Check((replacement.st_dev != cached.st_dev || replacement.st_ino != cached.st_ino) &&
+          replacement.st_mtimespec.tv_sec == cached.st_mtimespec.tv_sec && replacement.st_mtimespec.tv_nsec == cached.st_mtimespec.tv_nsec,
+          "the replacement checkout has a different identity and the cached checkout mtime");
     Check([disk factsFor:root read:MMTreeDiskFresh].files == 1, "a replacement checkout invalidates the cache even with the same mtime");
     if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-replacement"] error:&error])
         errx(2, "moving replacement fixture checkout: %s", error.description.UTF8String);
+    NSString *blocked = Dir(Dir(home, @"tree"), @"blocked");
+    Put(blocked, @"file", @"unreadable replacement file");
+    if (utimensat(AT_FDCWD, root.fileSystemRepresentation, times, 0)) err(2, "restoring unreadable replacement checkout mtime");
+    generation = disk.generation;
+    if (chmod(blocked.fileSystemRepresentation, 0000)) err(2, "making replacement fixture directory unreadable");
+    unreadable = ![Files() contentsOfDirectoryAtPath:blocked error:nil];
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    if (chmod(blocked.fileSystemRepresentation, 0700)) err(2, "restoring replacement fixture directory permissions");
+    Check(unreadable && !partial, "the first walk of a replacement with the cached mtime fails on an unreadable directory");
+    Check(disk.generation == generation + 1 && ![disk lastWalkOf:root],
+          "an incomplete replacement walk drops the old checkout totals and timestamp");
+    Check([disk factsFor:root read:MMTreeDiskNow].files == 1, "the replacement is cached once its walk can finish");
+    if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-blocked-tree"] error:&error])
+        errx(2, "moving formerly unreadable fixture checkout: %s", error.description.UTF8String);
     Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root], "a vanished checkout drops its cached walk");
 }
 

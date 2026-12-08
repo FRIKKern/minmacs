@@ -143,7 +143,7 @@ static dispatch_queue_t DiskQueue(void) {
 - (NSArray<NSString *> *)cacheNames { @synchronized (self) { return _caches; } }
 - (void)setCacheNames:(NSArray<NSString *> *)names { @synchronized (self) { _caches = [names copy] ?: @[]; } }
 
-/// The checkout folder's own change time. Adding, removing or renaming a file at its top moves it, so a walk older
+/// The checkout's device, inode and mtime. A top-level add, removal or rename changes the mtime, so a walk older
 /// than that change is stale at once, before the 15 minutes pass.
 static NSString *Stamp(NSString *path, struct stat *details) {
     struct stat st;
@@ -152,6 +152,12 @@ static NSString *Stamp(NSString *path, struct stat *details) {
     if (details) *details = st;
     return [NSString stringWithFormat:@"%d:%llu:%ld.%ld", st.st_dev, (unsigned long long)st.st_ino,
                                       (long)st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec];
+}
+
+static BOOL SameStampedRoot(NSString *stamp, NSString *cachedStamp) {
+    // The device and inode precede the mtime in the stored fingerprint.
+    NSRange separator = [stamp rangeOfString:@":" options:NSBackwardsSearch];
+    return [cachedStamp hasPrefix:[stamp substringToIndex:NSMaxRange(separator)]];
 }
 
 static NSString *WalkPath(NSString *path) {
@@ -167,8 +173,9 @@ static NSString *WalkPath(NSString *path) {
     if (stamp) {
         @autoreleasepool { f = Walk(path, [NSSet setWithArray:self.cacheNames]); }
         NSString *endStamp = Stamp(path, &after);
-        // Keep the last complete totals when the same checkout could not be fully read.
-        if (!f && endStamp && before.st_dev == after.st_dev && before.st_ino == after.st_ino) return nil;
+        // Keep the last complete totals only when both stats identify the cached checkout.
+        if (!f && endStamp && before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+            SameStampedRoot(stamp, [_cache fingerprintFor:path])) return nil;
         if (![stamp isEqualToString:endStamp]) f = nil;
     }
     if (f || [_cache peek:path]) {
