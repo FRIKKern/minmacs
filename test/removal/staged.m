@@ -21,7 +21,53 @@ static MMUndoRecord *StageOne(MMUndoRecord *parent, NSString *subject, NSString 
     return Done(part);
 }
 
+static void StagingOwnership(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *item = Path(@"staging-ownership/wt/.env"), *redirect = Path(@"staging-ownership/redirect");
+    NSString *root = StagedRoot();
+    MMUndoRecord *parent = Begin(@"wrapup", @"staging ownership");
+    [MMUndo.shared note:parent payload:@{@"path": item.stringByDeletingLastPathComponent}];
+    Write(item, @"KEEP=1");
+    Write([redirect stringByAppendingPathComponent:@"notes"], @"mine");
+    BOOL linked = [fm createSymbolicLinkAtPath:root withDestinationPath:redirect error:nil];
+    MMUndoRecord *part = StageOne(parent, @"redirected staging root", item);
+    T(@"staging ownership: a linked root leaves the item and writes nothing through the link", @"yes KEEP=1 1 1",
+      [NSString stringWithFormat:@"%@ %@ %lu %lu", YN(linked), Read(item), (unsigned long)Holds(redirect),
+       (unsigned long)MMRecordList(part.payload, @"unstaged").count]);
+    [fm removeItemAtPath:root error:nil];
+
+    NSString *folder = [root stringByAppendingPathComponent:parent.rid];
+    NSString *marker = [folder stringByAppendingPathComponent:@".minmacs"];
+    Write(marker, @"somebody else's marker");
+    Write(item, @"KEEP=1");
+    part = StageOne(parent, @"pre-existing staging folder", item);
+    T(@"staging ownership: an existing folder with another marker is left alone", @"KEEP=1|somebody else's marker|1|1",
+      [NSString stringWithFormat:@"%@|%@|%lu|%lu", Read(item), Read(marker), (unsigned long)Holds(folder),
+       (unsigned long)MMRecordList(part.payload, @"unstaged").count]);
+    [fm removeItemAtPath:folder error:nil];
+
+    BOOL made = MMRemovalStagingMake(folder, parent.rid);
+    NSString *list = [folder stringByAppendingPathComponent:@".minmacs-items"];
+    Write(list, @"somebody else's list");
+    MMRemovalDropEmptyStagingFolder(folder, parent.rid);
+    T(@"staging ownership: cleanup keeps an unreadable list and its folder", @"yes|somebody else's list",
+      [NSString stringWithFormat:@"%@|%@", YN(made), Read(list)]);
+    [fm removeItemAtPath:folder error:nil];
+
+    NSString *other = [redirect stringByAppendingPathComponent:@"notes"];
+    setenv("MINMACS_TEST_STAGE_COLLISION", other.fileSystemRepresentation, 1);
+    part = StageOne(parent, @"destination already taken", item);
+    unsetenv("MINMACS_TEST_STAGE_COLLISION");
+    NSString *occupied = [folder stringByAppendingPathComponent:@"0..env"];
+    T(@"staging ownership: a file that arrives at the destination is never replaced or listed as staged", @"KEEP=1 mine 1 0",
+      [NSString stringWithFormat:@"%@ %@ %lu %lu", Read(item), Read(occupied), (unsigned long)MMRecordList(part.payload, @"unstaged").count,
+       (unsigned long)MMRemovalStagingItems(folder).count]);
+    [fm removeItemAtPath:folder error:nil];
+    [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
+}
+
 static void Staged(void) {
+    StagingOwnership();
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"staged/wt"), *env = [tree stringByAppendingPathComponent:@".env.local"];
     MMUndoRecord *parent = Begin(@"wrapup", @"staged parent");

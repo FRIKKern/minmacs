@@ -27,12 +27,6 @@ BOOL MMRemovalStagingOwnName(NSString *name) {
     return [name isEqualToString:kMarker] || [name isEqualToString:kIgnore] || [name isEqualToString:kItems];
 }
 
-/// YES when path is a plain file of this user's, never a link or a folder.
-static BOOL OwnFile(NSString *path) {
-    struct stat st;
-    return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid();
-}
-
 /// The text of the folder's own file name: a plain file of this user's, read in one read that never follows a link
 /// and never opens a pipe, MMReadOwnPlain, issue #113. nil for anything else.
 static NSData *OwnRead(NSString *folder, NSString *name) {
@@ -105,19 +99,56 @@ BOOL MMRemovalStagingOwnFilesAreOurs(NSString *folder) {
     NSString *g = [folder stringByAppendingPathComponent:kIgnore];
     if (lstat(g.fileSystemRepresentation, &st) != 0) { if (errno != ENOENT) return NO; }
     else if (![OwnText(folder, kIgnore) isEqualToString:kIgnoreSays]) return NO;
-    // Its own list of items the same way: a plain file of ours, or none.
+    // Its own list of items the same way: a readable list of ours, or none.
     NSString *items = [folder stringByAppendingPathComponent:kItems];
-    return lstat(items.fileSystemRepresentation, &st) == 0 ? OwnFile(items) : errno == ENOENT;
+    return lstat(items.fileSystemRepresentation, &st) == 0 ? MMRemovalStagingItems(folder) != nil : errno == ENOENT;
+}
+
+static BOOL DirectoryIsAt(int fd, NSString *path) {
+    char real[PATH_MAX];
+    return fd >= 0 && fcntl(fd, F_GETPATH, real) == 0 && [path isEqualToString:@(real)];
+}
+
+/// Creates one of the small metadata files in a new staging folder without replacing anything at that name.
+static BOOL WriteNewText(int dir, NSString *name, NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = openat(dir, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    ssize_t n;
+    do { n = write(fd, data.bytes, data.length); } while (n < 0 && errno == EINTR);
+    return close(fd) == 0 && n == (ssize_t)data.length;
 }
 
 BOOL MMRemovalStagingMake(NSString *folder, NSString *rid) {
-    NSString *marker = [folder stringByAppendingPathComponent:kMarker], *ignore = [folder stringByAppendingPathComponent:kIgnore];
-    if (![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
-        (!MMRemovalStagingMarkerSays(folder, rid) && ![rid writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil])) return NO;
-    // A repo that holds this folder, as a main checkout holds .worktrees/, never lists it as untracked.
+    NSString *parent = folder.stringByDeletingLastPathComponent, *support = MMRemovalRealPath(MMSupportDir());
+    if ([rid containsString:@"/"] || MMRemovalStagingWhyNot([folder stringByAppendingPathComponent:kMarker], folder, rid, support)) return NO;
+    NSString *name = folder.lastPathComponent;
+    BOOL inSupport = [parent isEqualToString:[support stringByAppendingPathComponent:@"staged"]];
+    NSString *base = inSupport ? support : parent;
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+    int baseFD = open(base.fileSystemRepresentation, flags);
+    int root = -1, dir = -1;
+    BOOL ok = NO;
+    if (!DirectoryIsAt(baseFD, base)) goto done;
+    if (inSupport) {
+        if (mkdirat(baseFD, "staged", 0700) != 0 && errno != EEXIST) goto done;
+        root = openat(baseFD, "staged", flags);
+        if (!DirectoryIsAt(root, parent)) goto done;
+    }
+    int holder = inSupport ? root : baseFD;
+    BOOL made = mkdirat(holder, name.fileSystemRepresentation, 0700) == 0;
+    if (!made && errno != EEXIST) goto done;
+    dir = openat(holder, name.fileSystemRepresentation, flags);
     struct stat st;
-    if (lstat(ignore.fileSystemRepresentation, &st) != 0) [kIgnoreSays writeToFile:ignore atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return YES;
+    if (!DirectoryIsAt(dir, folder) || fstat(dir, &st) != 0 || st.st_uid != getuid()) goto done;
+    // A repo that holds this folder never lists it as untracked. Write the marker last, after the ignore file.
+    ok = made ? WriteNewText(dir, kIgnore, kIgnoreSays) && WriteNewText(dir, kMarker, rid)
+              : MMRemovalStagingMarkerSays(folder, rid);
+done:
+    if (dir >= 0) close(dir);
+    if (root >= 0) close(root);
+    if (baseFD >= 0) close(baseFD);
+    return ok;
 }
 
 NSString *MMRemovalStagingWhyNot(NSString *item, NSString *folder, NSString *rid, NSString *support) {

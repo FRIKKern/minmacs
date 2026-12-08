@@ -16,27 +16,27 @@ check "removal: the test binary builds with no warnings" 0 "$rm_r"
 [ "$rm_r" = 0 ] || tail -20 "$rm_dir/build.log"
 
 echo "-- one place deletes, and every path asks the one function"
-check "removal: Act deletes a file in one place only, one call in MMRemovalApply.m" "1 0" \
-  "$(grep -cE 'removeItemAt|unlink\(|rmdir\(|removefile\(' Sources/Core/Act/MMRemovalApply.m) $(grep -nE 'removeItemAt|unlink\(|rmdir\(|removefile\(|emptyTrash|rm -rf' Sources/Core/Act/*.m | grep -vc '^Sources/Core/Act/MMRemovalApply.m:')"
-check "removal: that call sits behind the wall: a delete asks WhyNot first, a staged one StagedWhyNot, and the third takes only an empty staging folder" "2 1 1 1 1" \
-  "$(grep -c 'Unlink(real' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'WhyNot(path, record, nil, &real)' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'NSString \*real = nil, \*no = StagedWhyNot(x, r, &real);' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'if (!no && !Unlink(real, &e))' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'if (holds.count == 0) Unlink(f, nil);' Sources/Core/Act/MMRemovalApply.m)"
+check "removal: Act deletes only from MMRemovalApply.m" "1 0" \
+  "$(grep -cE 'removeItemAt|unlink\(|removefile\(' Sources/Core/Act/MMRemovalApply.m) $(grep -nE 'removeItemAt|unlink(at)?\(|rmdir\(|removefile\(|emptyTrash|rm -rf' Sources/Core/Act/*.m | grep -vc '^Sources/Core/Act/MMRemovalApply.m:')"
+check "removal: deletes ask the wall and staging cleanup only unlinks metadata and the empty directory" "2 1 1 1 1 1" \
+  "$(grep -c 'Unlink(real' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'WhyNot(path, record, nil, &real)' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'NSString \*real = nil, \*no = StagedWhyNot(x, r, &real);' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'if (!no && !Unlink(real, &e))' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'unlinkat(fd, metadata[i], 0)' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'rmdir(f.fileSystemRepresentation)' Sources/Core/Act/MMRemovalApply.m)"
 check "removal: the sweep and the person's delete of a waiting item delete only through that same finish" "1 1 1" \
   "$(grep -c '(void)MMRemovalFinishStaged(@\[part\]);' Sources/Core/Act/MMRemovalRecover.m) $(grep -c 'int64_t got = FinishPart(r, stagedAt, &why);' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'return no ?: MMRemovalDeleteStagedItem(' Sources/Core/Act/MMRemovalWaiting.m)"
-check "removal: staging is one rename, and nothing in Act copies a person's file to stage it" "1 0" \
-  "$(grep -c 'rename(real.fileSystemRepresentation, to.fileSystemRepresentation)' Sources/Core/Act/MMRemovalApply.m) $(grep -cE '[^e]copyItemAt|clonefile|[^e]moveItemAt|copyfile' Sources/Core/Act/MMRemovalApply.m)"
-check "removal: Act opens only an item that cannot block, its listing folder, or the staged adoption lock" "3 1 1 1 1 1" \
+check "removal: staging uses one exclusive rename, and nothing in Act copies a person's file to stage it" "1 0" \
+  "$(grep -c 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, to.lastPathComponent.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m) $(grep -cE '[^e]copyItemAt|clonefile|[^e]moveItemAt|copyfile' Sources/Core/Act/MMRemovalApply.m)"
+check "removal: Act opens only an item that cannot block, a directory, new metadata or the staged adoption lock" "8 1 1 1 1 1" \
   "$(grep -hE '(^|[^A-Za-z_])f?open(at)?\(' $(ls Sources/Core/Act/*.m | grep -v '/MMUndo.m$') | grep -c .) $(grep -c 'O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'if (NeverOpened(st.st_mode)) { if (never) \*never = YES; return -1; }' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'open(holder.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'int held = MMRemovalOpenItem(real, NULL);' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)' Sources/Core/Act/MMRemovalStaging.m)"
 check "removal: Undo's entry-by-entry save opens a file without following a link or waiting, and copies it only while it is a plain file, issue #97" "2 1 1" \
   "$(grep -cE '(^|[^A-Za-z_])f?open(at)?\(' Sources/Core/Act/MMUndo.m) $(grep -c 'open(from.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMUndo.m) $(grep -c 'if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {' Sources/Core/Act/MMUndo.m)"
 check "removal: the real path of an item that may have a second name comes from the folder that was asked, never from the item itself, issue #81" "1 1 0" \
   "$(grep -cF 'return never ? EntryPath(path) : nil;' Sources/Core/Act/MMRemovalPath.m) $(grep -cF 'if (names) return EntryPath(path);' Sources/Core/Act/MMRemovalPath.m) $(grep -cE 'getattrlist|ATTR_CMN_FULLPATH' Sources/Core/Act/MMRemovalPath.m)"
 check "removal: the staging folder's list names an item before the rename moves it, issue #75" yes \
-  "$(rm_note=$(grep -n 'MMRemovalStagingNoteItem(folder, to, real' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'rename(real.fileSystemRepresentation, to.fileSystemRepresentation)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
+  "$(rm_note=$(grep -n 'MMRemovalStagingNoteItem(folder, to, real' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, to.lastPathComponent.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
      [ -n "$rm_note" ] && [ -n "$rm_mv" ] && [ "$rm_note" -lt "$rm_mv" ] && echo yes || echo no)"
 check "removal: after the rename the list gets the id read at the new place, only for the file held open across it, issue #79" "yes 1" \
-  "$(rm_again=$(grep -n '(void)MMRemovalStagingNoteIdentity(folder, to.lastPathComponent, after);' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'rename(real.fileSystemRepresentation, to.fileSystemRepresentation)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
+  "$(rm_again=$(grep -n '(void)MMRemovalStagingNoteIdentity(folder, to.lastPathComponent, after);' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, to.lastPathComponent.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
      [ -n "$rm_again" ] && [ -n "$rm_mv" ] && [ "$rm_again" -gt "$rm_mv" ] && echo yes || echo no) $(grep -c 'NSDictionary \*after = HeldAt(held, to);' Sources/Core/Act/MMRemovalApply.m)"
-check "removal: what a check uses to stop or swap at the rename is compiled only with MM_TESTS" "3 0" \
+check "removal: the checks' rename seams are compiled only with MM_TESTS" "4 0" \
   "$(grep -c 'getenv("MINMACS_TEST_' Sources/Core/Act/MMRemovalApply.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /MINMACS_TEST_/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemovalApply.m)"
 check "removal: the staging folder's own files move and copy nothing" 0 "$(grep -cE 'rename\(|copyItemAt|moveItemAt|clonefile|copyfile|fileExistsAtPath' Sources/Core/Act/MMRemovalStaging.m)"
 # That MinMacs's own list of what it sends to the Trash names an item before the move, and the Trash path after it,

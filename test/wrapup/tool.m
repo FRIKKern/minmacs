@@ -275,11 +275,12 @@ int main(int argc, const char *argv[]) {
             __block NSDictionary *j = nil;
             OffMain(^{
                 MMTreeDisk *disk = MMTreeDisk.shared;
-                // Every checkout walked first, so a snapshot's build queues no walk and the count below is the plan's.
-                // A walk keeps the old entry while the folder's stamp holds, so the count is the generation, not .at.
-                for (MMWorktree *w in MMRepoIndex.shared.worktrees) if (w.path) (void)[disk factsFor:w.realPath ?: w.path read:MMTreeDiskNow];
+                // Finish the snapshots' own size reads before measuring the plan. A queued read could still be
+                // running while the plan uses the older snapshot and would change the same generation counter.
+                MMWFReadNow = YES;
                 MMSnapshot *old = MMCLISnapshot(NO);
                 MMSnapshot *now = MMCLISnapshot(NO);             // WorkForest now holds the newer build's facts
+                MMWFReadNow = NO;
                 uint64_t before = disk.generation;
                 MMWrapUpPlan *plan = MMWrapUpPlanFor(path, old);
                 uint64_t planned = disk.generation;
