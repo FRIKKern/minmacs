@@ -171,8 +171,7 @@ int main(int argc, const char *argv[]) {
             }
             return MMWorkerChildMain();
         }
-        NSString *fixturePID = Env(@"NN_CLUTTER_FIXTURE_PID");
-        if (fixturePID) MMClutterSetFixturePID(fixturePID.intValue);
+        MMClutterSetFixturePID(Env(@"NN_CLUTTER_FIXTURE_PID").intValue);
         MMClutterCatalog *c = MMClutterCatalog.shared;
         c.sizeWithWorker = trashWorker;
         c.projects = Projects();
