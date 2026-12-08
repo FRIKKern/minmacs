@@ -126,6 +126,58 @@ static void Worktree(void) {
     Check([MMRecordStrings(MMRecordDict(r.payload, @"recovery"), @"skipped") isEqualToArray:@[@"redirected/config"]], @"recovery skips a path through a symlink inside the checkout");
 }
 
+static void WorktreeParentSwap(void) {
+    NSString *repo = Path(@"bound-repo"), *tree = Path(@"bound-ancestor/parent/checkout");
+    NSString *heldTree = Path(@"bound-moved/parent/checkout"), *decoyTree = Path(@"bound-decoy/parent/checkout");
+    Directory(repo);
+    Directory(tree.stringByDeletingLastPathComponent);
+    Directory(decoyTree.stringByDeletingLastPathComponent);
+    Git(repo, @[@"init", @"-q", @"-b", @"main"]);
+    Write([repo stringByAppendingPathComponent:@"tracked"], @"recorded contents");
+    Git(repo, @[@"add", @"tracked"]);
+    Git(repo, @[@"commit", @"-qm", @"first"]);
+    NSString *head = Git(repo, @[@"rev-parse", @"HEAD"]);
+    Git(repo, @[@"worktree", @"add", @"--detach", tree, head]);
+    MMUndoRecord *r = Record(@"remove", nil, @{@"worktree": @{@"repo": repo, @"worktree": tree, @"head": head}});
+    NSString *error = nil;
+    Require(MMWorktreeRemove(repo, tree, nil, NO, NULL, &error), error);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+
+    // Swap an ancestor in the Git child after Undo's last check, just before real Git starts.
+    NSString *wrapper = Path(@"git-swap-ancestor");
+    Write(Path(@"real-git"), [MMGitPath() stringByAppendingString:@"\n"]);
+    Write(wrapper, @"#!/bin/sh\n"
+          "set -eu\n"
+          "root=${0%/*}\n"
+          "IFS= read -r git < \"$root/real-git\"\n"
+          "prev=''\n"
+          "for arg do\n"
+          "  if [ \"$prev:$arg\" = worktree:add ]; then\n"
+          "    /bin/mv \"$root/bound-ancestor\" \"$root/bound-moved\"\n"
+          "    /bin/ln -s \"$root/bound-decoy\" \"$root/bound-ancestor\"\n"
+          "    break\n"
+          "  fi\n"
+          "  prev=$arg\n"
+          "done\n"
+          "exec \"$git\" \"$@\"\n");
+    Require(chmod(wrapper.fileSystemRepresentation, 0700) == 0, wrapper);
+    NSString *oldGit = NSProcessInfo.processInfo.environment[@"MINMACS_GIT"];
+    Require(setenv("MINMACS_GIT", wrapper.fileSystemRepresentation, 1) == 0 && [MMGitPath() isEqualToString:wrapper], wrapper);
+    NSString *problem = [MMUndo.shared restore:r.rid];
+    if (oldGit) setenv("MINMACS_GIT", oldGit.fileSystemRepresentation, 1);
+    else unsetenv("MINMACS_GIT");
+
+    Check([problem isEqualToString:@"it did not run"] && [MMUndo.shared record:r.rid].state == MMUndoDone,
+          @"Undo leaves the record retryable when its checkout path moves during Git");
+    Check(!Exists(decoyTree) && [Read([heldTree stringByAppendingPathComponent:@"tracked"]) isEqualToString:@"recorded contents"],
+          @"after the late ancestor swap Git checks out files under the held parent");
+    NSArray *worktrees = [Git(repo, @[@"worktree", @"list", @"--porcelain"]) componentsSeparatedByString:@"\n"];
+    Check([worktrees containsObject:[@"worktree " stringByAppendingString:heldTree]]
+          && ![worktrees containsObject:[@"worktree " stringByAppendingString:tree]]
+          && ![worktrees containsObject:[@"worktree " stringByAppendingString:decoyTree]],
+          @"Git registers the checkout under the held parent");
+}
+
 static NSString *SavedRootPath(NSString *path) {
     if ([path hasPrefix:@"/private/var/"] || [path hasPrefix:@"/private/tmp/"])
         path = [path substringFromIndex:@"/private".length];
@@ -441,6 +493,7 @@ int main(void) {
                 @"run through core-act.sh");
         PathsAndOutput();
         Worktree();
+        WorktreeParentSwap();
         RecoveryLinks();
         RecoveryRootAncestors();
         RecoveryDirectoryLinks();

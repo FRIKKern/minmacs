@@ -14,7 +14,7 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout,
                           timeout, &o, &x);
     if (output) {
         NSData *said = r.status != 0 && x.length ? x : (o.length ? o : x);
-        NSString *message = !r.didRun ? @"git would not start" : r.timedOut ? @"git did not answer in time"
+        NSString *message = !r.didRun ? @"git would not start" : r.timedOut ? @"the action failed"
                           : [[NSString alloc] initWithData:said ?: NSData.data encoding:NSUTF8StringEncoding];
         *output = [message
                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

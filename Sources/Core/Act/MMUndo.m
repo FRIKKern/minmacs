@@ -331,11 +331,12 @@ static int RunTool(NSString *path, NSArray<NSString *> *args, NSString *cwd, NSD
 /// git through MMGitPath and MMRun, with MMGit's environment, so $MINMACS_GIT and a test's git config apply here too.
 /// Returns git's status, or -1 when no git is installed, it would not start or it ran past two minutes.
 /// output holds stdout and then stderr, trimmed, for the error tails below.
-static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+static int RunGit(NSArray<NSString *> *args, int directory, NSString **output) {
     NSString *git = MMGitPath();
     if (!git) { if (output) *output = @"no git is installed"; return -1; }
     NSData *o = nil, *x = nil;
-    MMRunResult r = MMRun(git, [@[@"-C", dir ?: @"/"] arrayByAddingObjectsFromArray:args], nil, MMGitEnvironment(), nil, 120, &o, &x);
+    MMRunResult r = directory < 0 ? MMRun(git, args, nil, MMGitEnvironment(), nil, 120, &o, &x)
+                                  : MMRunInDirectory(git, args, MMGitEnvironment(), directory, 120, &o, &x);
     if (output) {
         NSMutableData *all = [o ?: NSData.data mutableCopy];
         [all appendData:x ?: NSData.data];
@@ -344,6 +345,10 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
         *output = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     }
     return !r.didRun || r.timedOut ? -1 : r.status;
+}
+
+static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+    return RunGit([@[@"-C", dir ?: @"/"] arrayByAddingObjectsFromArray:args], -1, output);
 }
 
 static NSString *Quoted(NSArray<NSString *> *argv) {
@@ -822,6 +827,11 @@ BOOL MMPathLiesInTrash(NSString *real, NSString *home, uid_t uid, NSString *test
            [names[4] isEqualToString:[NSString stringWithFormat:@"%u", (unsigned)uid]];
 }
 
+static NSString *OtherMoveEntry(NSString *place, NSString *to, BOOL unread) {
+    return unread ? [NSString stringWithFormat:@"%@ holds a file at %@ that MinMacs cannot tell is the one it put there, since its volume's UUID cannot be read now, so it stays", place, to]
+                  : [NSString stringWithFormat:@"%@ holds another file at %@, not the one MinMacs put there, so it stays", place, to];
+}
+
 /// Why the "trashed" entry x of record r may not be moved back, or nil. Something must wait at its "to", directly in a
 /// Trash, MMPathLiesInTrash, and the entry must say which file it is, so a file the person trashed is never taken for
 /// it. The record is a claim, and anyone who can read the Trash can give a file's true inode, issue #74: MinMacs's own
@@ -831,7 +841,7 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     struct stat st;
     if (!to.length) return nil;
     if (lstat(to.fileSystemRepresentation, &st) != 0)
-        return errno == ENOENT || errno == ENOTDIR ? nil : @"the Trash could not be read";
+        return errno == ENOENT || errno == ENOTDIR ? nil : @"the folder in the Trash cannot be read";
     BOOL test = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length > 0;
     NSString *real = MMRemovalRealPath(to);
     if (!real || !MMPathLiesInTrash(real, MMRemovalRealPath(NSHomeDirectory()), getuid(), test ? (MMRemovalRealPath(MMTrashFolder() ?: @"") ?: @"") : nil))
@@ -839,10 +849,13 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     BOOL unread = NO;
     int same = MMFileIsEntryCheck(to, x, &unread);
     if (same < 0) return @"the record does not say which file it is, so MinMacs does not move it";
-    if (same == 0)
-        return unread ? @"its volume's UUID cannot be read now"
-                      : [NSString stringWithFormat:@"the Trash holds another file at %@, not the one MinMacs put there, so it stays", to];
+    if (same == 0) return OtherMoveEntry(@"the Trash", to, unread);
     return MMRemovalTrashListWhyNot(r.rid, x);
+}
+
+static NSString *MoveBackError(NSString *from, NSString *place, int code) {
+    NSError *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+    return [NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, error.localizedDescription];
 }
 
 /// Checks a move without creating its destination folder. A previous put-back may already have moved it.
@@ -853,13 +866,12 @@ static NSString *MoveBackWhyNot(NSDictionary *entry, NSString *place, BOOL *back
         return @"the record does not say where one item was";
     struct stat st;
     BOOL there = lstat(to.fileSystemRepresentation, &st) == 0;
-    if (!there && errno != ENOENT && errno != ENOTDIR) return [NSString stringWithFormat:@"could not read %@ in %@: %s", to, place, strerror(errno)];
+    if (!there && errno != ENOENT && errno != ENOTDIR) return MoveBackError(from, place, errno);
     BOOL taken = lstat(from.fileSystemRepresentation, &st) == 0;
-    if (!taken && errno != ENOENT && errno != ENOTDIR) return [NSString stringWithFormat:@"could not read %@: %s", from, strerror(errno)];
+    if (!taken && errno != ENOENT && errno != ENOTDIR) return MoveBackError(from, place, errno);
     BOOL unread = NO;
     if (there && MMFileIsEntryCheck(to, entry, &unread) == 0)
-        return unread ? [NSString stringWithFormat:@"%@ holds a file at %@ that MinMacs cannot tell is the one it put there, since its volume's UUID cannot be read now, so it stays", place, to]
-                      : [NSString stringWithFormat:@"%@ holds another file at %@, not the one MinMacs put there, so it stays", place, to];
+        return OtherMoveEntry(place, to, unread);
     if (!there && taken && MMFileIsEntry(from, entry) == 1) { if (back) *back = YES; return nil; }
     if (!there) return taken ? [NSString stringWithFormat:@"%@ no longer holds %@, and something else sits at %@", place, from.lastPathComponent, from]
                              : [NSString stringWithFormat:@"%@ no longer holds %@", place, from.lastPathComponent];
@@ -882,7 +894,8 @@ static NSString *MoveBackWhyNot(NSDictionary *entry, NSString *place, BOOL *back
     if (held) {
         NSString *why = HeldWhyNot(r, held);
         NSArray *items = HeldMembers(held);
-        if (!why && items.count != MMRecordList(held, @"members").count) why = @"the record names a member it does not say how to put back";
+        if (!why && items.count != MMRecordList(held, @"members").count)
+            why = @"the record names a member it does not say how to put back, so MinMacs moves none";
         for (NSDictionary *x in items) { if (why) break; why = MoveBackWhyNot(x, @"the Trash", NULL); }
         if (why) [problems addObject:[NSString stringWithFormat:@"%@ stays where it is: %@", MMRecordString(held, @"to") ?: @"the folder", why]];
     }
@@ -949,37 +962,36 @@ static NSString *MoveBackWhyNot(NSDictionary *entry, NSString *place, BOOL *back
         if (![fm createDirectoryAtPath:from.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&e])
             [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, e.localizedDescription]];
         else if (renamex_np(to.fileSystemRepresentation, from.fileSystemRepresentation, RENAME_EXCL) != 0)
-            [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %s", from.lastPathComponent, place, strerror(errno)]];
+            [problems addObject:MoveBackError(from, place, errno)];
     }
     return problems.count ? [problems componentsJoinedByString:@"; "] : nil;
 }
 
-/// Git takes a path. Give it the held parent's spelling only while the recorded path still names that directory.
-static NSString *BoundCheckoutPath(int parent, NSString *parentPath, NSString *name) {
-    char real[PATH_MAX];
+static BOOL CheckoutParentMatches(int parent, NSString *parentPath) {
     struct stat held, current;
-    if (fcntl(parent, F_GETPATH, real) != 0 || fstat(parent, &held) != 0) return nil;
+    if (fstat(parent, &held) != 0) return NO;
     int named = OpenRecoveryRoot(parentPath, NO);
-    if (named < 0) return nil;
+    if (named < 0) return NO;
     BOOL same = fstat(named, &current) == 0 && held.st_dev == current.st_dev && held.st_ino == current.st_ino;
     close(named);
-    return same ? [@(real) stringByAppendingPathComponent:name] : nil;
+    return same;
 }
 
 static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head, NSString *parentPath, NSString *name, int parent) {
-    NSString *path = BoundCheckoutPath(parent, parentPath, name);
-    if (!path) return @"it did not run";
+    if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
     NSString *branch = MMRecordString(b, @"branch"), *bundle = MMRecordString(b, @"path");
     struct stat st;
     if (fstatat(parent, name.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0) {
         // A retry after the worktree was recreated can finish copying its saved files.
+        NSString *path = [parentPath stringByAppendingPathComponent:name];
         NSString *top = nil, *current = nil, *actual = nil, *expected = nil;
         NSArray *commonDir = @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"];
         if (S_ISDIR(st.st_mode) && Git(path, @[@"rev-parse", @"--show-toplevel"], &top) == 0
             && [MMRemovalRealPath(path) isEqualToString:MMRemovalRealPath(top)]
             && Git(path, @[@"rev-parse", @"HEAD"], &current) == 0 && [current isEqualToString:head]
             && Git(path, commonDir, &actual) == 0 && Git(repo, commonDir, &expected) == 0
-            && [MMRemovalRealPath(actual) isEqualToString:MMRemovalRealPath(expected)]) return nil;
+            && [MMRemovalRealPath(actual) isEqualToString:MMRemovalRealPath(expected)]
+            && CheckoutParentMatches(parent, parentPath)) return nil;
         return @"something already exists at that path";
     }
     if (errno != ENOENT) return @"it did not run";
@@ -988,24 +1000,31 @@ static NSString *RestoreWorktree(NSDictionary *b, NSString *repo, NSString *head
     if (Git(repo, @[@"cat-file", @"-e", [head stringByAppendingString:@"^{commit}"]], nil) != 0) {
         if (!bundle.length || ![NSFileManager.defaultManager fileExistsAtPath:bundle])
             return bundle.length ? @"the bundle is missing" : @"the commit is gone from the repo, and no bundle was taken";
-        if (![path isEqualToString:BoundCheckoutPath(parent, parentPath, name)]) return @"it did not run";
+        if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
         if (Git(repo, @[@"fetch", @"--no-tags", bundle, @"HEAD"], &out) != 0)
             return [@"the commits could not be read back from the bundle: " stringByAppendingString:Tail(out, 300)];
     }
+    NSString *gitDir = nil;
+    if (Git(repo, @[@"rev-parse", @"--absolute-git-dir"], &gitDir) != 0 || ![gitDir hasPrefix:@"/"])
+        return @"not a git worktree";
+    // An explicit Git directory keeps Git from discovering a repo through the checkout parent's ancestors.
+    // The child starts in the held directory, so the checkout name never needs those ancestors.
+    NSString *leaf = [@"./" stringByAppendingString:name];
     NSArray *args;
     if (branch.length) {
         NSString *tip = nil;
         NSString *ref = [@"refs/heads/" stringByAppendingString:branch];
         if (Git(repo, @[@"rev-parse", @"--verify", @"--quiet", ref], &tip) != 0)
-            args = @[@"worktree", @"add", @"-b", branch, @"--", path, head];
-        else if ([tip isEqualToString:head]) args = @[@"worktree", @"add", @"--", path, branch];
+            args = @[@"worktree", @"add", @"-b", branch, @"--", leaf, head];
+        else if ([tip isEqualToString:head]) args = @[@"worktree", @"add", @"--", leaf, branch];
     }
-    if (!args) args = @[@"worktree", @"add", @"--detach", @"--", path, head];
-    if (![path isEqualToString:BoundCheckoutPath(parent, parentPath, name)]) return @"it did not run";
+    if (!args) args = @[@"worktree", @"add", @"--detach", @"--", leaf, head];
+    args = [@[[@"--git-dir=" stringByAppendingString:gitDir], @"--work-tree=."] arrayByAddingObjectsFromArray:args];
+    if (!CheckoutParentMatches(parent, parentPath)) return @"it did not run";
     if (fstatat(parent, name.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0) return @"something already exists at that path";
     if (errno != ENOENT) return @"it did not run";
-    if (Git(repo, args, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
-    return nil;
+    if (RunGit(args, parent, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
+    return CheckoutParentMatches(parent, parentPath) ? nil : @"it did not run";
 }
 
 /// Recreates a worktree at its commit, as WFRestore does. The commit comes from the bundle when the repo lost it.
