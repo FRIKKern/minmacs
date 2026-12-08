@@ -546,7 +546,8 @@ export function answerFor(q: string): Answer | { row: string } {
   if (what) return { row: `server:${what[1]}` }
   // Only the clause introduced by "why" can supply the stopped server's port.
   const why = s.split(/\bwhy\b/, 2)[1] ?? ""
-  const clause = why.split(/[!?;,]|\.(?=\s|$)|\b(?:after|although|and|as|because|before|but|if|once|since|though|until|when|while)\b/, 1)[0] ?? ""
+  const clauseEnd = /[!?;,–—]|[.:](?=\s|$)|\s-\s|\b(?:rather\s+than|instead\s+of|after|although|and|as|because|before|but|if|not|once|or|since|though|until|when|while)\b/
+  const clause = why.split(clauseEnd, 1)[0] ?? ""
   const ports = [...clause.matchAll(/(?::|\bport\s+)(\d+)\b/g)]
   if (/\bstop(?:ped)?\b/.test(clause) && ports.length === 1 && ports[0]?.[1] === "4321") {
     return {

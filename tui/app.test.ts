@@ -33,13 +33,19 @@ test("the fixture answer can be read and scrolled at the minimum size", () => {
 
 test("the stop history requires the fixture's port in the queried clause", () => {
   for (const question of [
+    "Why did you stop :4321?",
+    "Why was port 4321 stopped?",
     "Why did you stop :4321 Astro?",
     "Why was :4321 stopped when you stopped :3001?",
     "Why did you stop the server on port 4321?",
+    "Why did you stop :4321 rather than stop :3001?",
+    "Why did you stop :4321 as opposed to stopping :3001?",
+    "Why did you stop :4321, and did you also stop :3001?",
   ]) {
     const stopped = answerFor(question)
     ok("entries" in stopped)
     equal(stopped.entries.length, 2, question)
+    equal(stopped.entries[0]?.row, "server:4321", question)
   }
 
   for (const question of [
@@ -49,6 +55,12 @@ test("the stop history requires the fixture's port in the queried clause", () =>
     "Why was :3001 stopped when you stopped :4321?",
     "Why did you stop the server after you stopped :4321?",
     "Why did you stop the server after 4321 seconds?",
+    "Why did you stop the dev server rather than stop :4321?",
+    "Why did you stop the dev server instead of stopping :4321?",
+    "Why did you stop the dev server not the one on port 4321?",
+    "Why did you stop the dev server or stop :4321?",
+    "Why did you stop the dev server—did you also stop :4321?",
+    "Why did you stop the dev server: did you also stop :4321?",
     "Why did you stop 4321?",
     "Why did you stop :43210?",
     "Why did you stop the server?",
