@@ -1,5 +1,5 @@
 // Where a background pass may read, MMVolumes.h. The mount table and lstat() from the top down: nothing inside a
-// guarded place is ever opened to find out that it is one.
+// guarded place is opened to find out that it is one.
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Senses/MMPermissions.h"
 #include <os/lock.h>
@@ -7,69 +7,91 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const NSTimeInterval kKeep = 60;      // how long an answer for a path holds
 static const int kMaxLinks = 32;             // symlinks followed on one path, as the kernel's MAXSYMLINKS
+static NSString *const kUnknownVolume = @"on a volume MinMacs could not verify";
+static const char kDataPrefix[] = "/System/Volumes/Data";
 
 static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableDictionary<NSString *, id> *gPrefixes;     // a resolved prefix to its why, or NSNull when it is fine
-static NSMutableDictionary<NSString *, id> *gVolumes;      // "fsid mount point" to why, or NSNull; kept for the run
+static NSMutableDictionary<NSString *, id> *gVolumes;      // mount identity to why, or NSNull for verified internal volumes
 static NSMutableDictionary<NSString *, NSString *> *gSkips;
-static NSDate *gPrefixesAt;
+#ifdef MM_TESTS
 static NSString *_Nullable (^gClassify)(NSString *);
+static MMMountTableReader gMountReader;
+#endif
 
-/// The folders macOS asks about inside the home folder: Desktop, Documents, Downloads and iCloud Drive's, and the
-/// File Provider folders of other cloud drives.
+/// The folders macOS asks about inside the home folder, including when reached through the startup Data volume.
 static NSString *HomeGuardWhy(NSString *p) {
     static NSDictionary<NSString *, NSString *> *guarded; static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *h = NSHomeDirectory().stringByStandardizingPath;
-        guarded = @{[h stringByAppendingPathComponent:@"Desktop"]: @"in Desktop",
-                    [h stringByAppendingPathComponent:@"Documents"]: @"in Documents",
-                    [h stringByAppendingPathComponent:@"Downloads"]: @"in Downloads",
-                    [h stringByAppendingPathComponent:@"Library/Mobile Documents"]: @"in iCloud Drive",
-                    [h stringByAppendingPathComponent:@"Library/CloudStorage"]: @"in a cloud drive's folder"};
+        NSString *h = NSHomeDirectory().stringByStandardizingPath.lowercaseString;
+        guarded = @{[h stringByAppendingPathComponent:@"desktop"]: @"in Desktop",
+                    [h stringByAppendingPathComponent:@"documents"]: @"in Documents",
+                    [h stringByAppendingPathComponent:@"downloads"]: @"in Downloads",
+                    [h stringByAppendingPathComponent:@"library/mobile documents"]: @"in iCloud Drive",
+                    [h stringByAppendingPathComponent:@"library/cloudstorage"]: @"in a cloud drive's folder"};
     });
+    p = p.lowercaseString;
+    if ([p hasPrefix:@"/system/volumes/data/"]) p = [p substringFromIndex:sizeof kDataPrefix - 1];
     return guarded[p];
 }
 
-/// The mount that holds dev, from the kernel's table: no file is opened. NO when none matches.
-static BOOL MountOf(dev_t dev, struct statfs *out) {
-    struct statfs *m = NULL;
-    int n = getmntinfo_r_np(&m, MNT_NOWAIT);
-    BOOL found = NO;
-    for (int i = 0; i < n && !found; i++)
-        if ((dev_t)m[i].f_fsid.val[0] == dev) { *out = m[i]; found = YES; }
-    free(m);
-    return found;
+static const char *DataRelative(const char *path) {
+    size_t length = sizeof kDataPrefix - 1;
+    return strncasecmp(path, kDataPrefix, length) == 0 && path[length] == '/' ? path + length : path;
 }
 
-/// The boot volume and its system volumes, where the home folder lives: never guarded as a volume.
-static BOOL HomeTurf(const char *mountPoint) {
-    return !strcmp(mountPoint, "/") || !strncmp(mountPoint, "/System/Volumes/", 16);
+static const struct statfs *MountAt(const struct statfs *mounts, int count, const char *path) {
+    const char *relative = DataRelative(path);
+    const struct statfs *alias = NULL;
+    for (int i = 0; i < count; i++) {
+        const char *at = mounts[i].f_mntonname;
+        if (at[0] != '/' || strnlen(at, sizeof mounts[i].f_mntonname) == sizeof mounts[i].f_mntonname) continue;
+        if (strcasecmp(at, path) == 0) return &mounts[i];
+        if (strcasecmp(DataRelative(at), relative) == 0) alias = &mounts[i];
+    }
+    return alias;
 }
 
-/// Why the volume dev counts as guarded, or nil. NSURL's keys, not MNT_REMOVABLE alone, which an external SSD lacks.
-static NSString *VolumeWhy(dev_t dev) {
-    struct statfs m;
-    if (!MountOf(dev, &m)) return @"on a volume MinMacs could not find in the mount table";
-    if (HomeTurf(m.f_mntonname)) return nil;
-    NSString *at = @(m.f_mntonname);
-    NSString *key = [NSString stringWithFormat:@"%d:%d %@", m.f_fsid.val[0], m.f_fsid.val[1], at];
+static const struct statfs *MountOf(const struct statfs *mounts, int count, dev_t dev) {
+    for (int i = 0; i < count; i++)
+        if ((dev_t)mounts[i].f_fsid.val[0] == dev) return &mounts[i];
+    return NULL;
+}
+
+static NSString *MountString(const char *bytes, size_t size) {
+    size_t length = strnlen(bytes, size);
+    if (!length || length == size) return nil;
+    return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+}
+
+static NSString *VolumeWhy(const struct statfs *m) {
+    if (!m || m->f_mntonname[0] != '/') return kUnknownVolume;
+    if ((m->f_flags & MNT_LOCAL) && !(m->f_flags & MNT_REMOVABLE) &&
+        (!strcmp(m->f_mntonname, "/") || (!strncmp(m->f_mntonname, "/System/Volumes/", 16) &&
+                                         !strncmp(m->f_fstypename, "apfs", sizeof m->f_fstypename)))) return nil;
+    NSString *at = MountString(m->f_mntonname, sizeof m->f_mntonname);
+    if (!at) return kUnknownVolume;
+    if (!(m->f_flags & MNT_LOCAL)) return [@"on a network volume, " stringByAppendingString:at];
+    if (m->f_flags & MNT_REMOVABLE) return [@"on a removable volume, " stringByAppendingString:at];
+
+    NSString *from = MountString(m->f_mntfromname, sizeof m->f_mntfromname);
+    if (!from) return kUnknownVolume;
+    NSString *key = [NSString stringWithFormat:@"%d:%d %u %@ %@", m->f_fsid.val[0], m->f_fsid.val[1], m->f_flags, at, from];
     os_unfair_lock_lock(&gLock);
     id kept = gVolumes[key];
     os_unfair_lock_unlock(&gLock);
     if (kept) return kept == NSNull.null ? nil : kept;
+
+    NSDictionary *v = [[NSURL fileURLWithPath:at isDirectory:YES] resourceValuesForKeys:@[NSURLVolumeIsRemovableKey,
+        NSURLVolumeIsEjectableKey, NSURLVolumeIsInternalKey, NSURLVolumeIsLocalKey] error:nil];
     NSString *why = nil;
-    if (!(m.f_flags & MNT_LOCAL)) why = [@"on a network volume, " stringByAppendingString:at];
-    else if (m.f_flags & MNT_REMOVABLE) why = [@"on a removable volume, " stringByAppendingString:at];
-    else {
-        NSDictionary *v = [[NSURL fileURLWithPath:at isDirectory:YES] resourceValuesForKeys:@[NSURLVolumeIsRemovableKey,
-            NSURLVolumeIsEjectableKey, NSURLVolumeIsInternalKey, NSURLVolumeIsLocalKey] error:nil];
-        if ([v[NSURLVolumeIsLocalKey] isEqual:@NO]) why = [@"on a network volume, " stringByAppendingString:at];
-        else if ([v[NSURLVolumeIsRemovableKey] boolValue] || [v[NSURLVolumeIsEjectableKey] boolValue])
-            why = [@"on a removable volume, " stringByAppendingString:at];
-        else if ([v[NSURLVolumeIsInternalKey] isEqual:@NO]) why = [@"on an external volume, " stringByAppendingString:at];
-    }
+    if ([v[NSURLVolumeIsLocalKey] isEqual:@NO]) why = [@"on a network volume, " stringByAppendingString:at];
+    else if ([v[NSURLVolumeIsRemovableKey] isEqual:@YES] || [v[NSURLVolumeIsEjectableKey] isEqual:@YES])
+        why = [@"on a removable volume, " stringByAppendingString:at];
+    else if ([v[NSURLVolumeIsInternalKey] isEqual:@NO]) why = [@"on an external volume, " stringByAppendingString:at];
+    else if (![v[NSURLVolumeIsInternalKey] isEqual:@YES] || ![v[NSURLVolumeIsLocalKey] isEqual:@YES] ||
+             ![v[NSURLVolumeIsRemovableKey] isEqual:@NO] || ![v[NSURLVolumeIsEjectableKey] isEqual:@NO]) return kUnknownVolume;
+
     os_unfair_lock_lock(&gLock);
     if (!gVolumes) gVolumes = [NSMutableDictionary new];
     gVolumes[key] = why ?: NSNull.null;
@@ -77,64 +99,68 @@ static NSString *VolumeWhy(dev_t dev) {
     return why;
 }
 
-static id KeptPrefix(NSString *p) {
-    os_unfair_lock_lock(&gLock);
-    if (gPrefixesAt && -gPrefixesAt.timeIntervalSinceNow >= kKeep) [gPrefixes removeAllObjects];
-    id v = gPrefixes[p];
-    os_unfair_lock_unlock(&gLock);
-    return v;
-}
-
-static void KeepPrefix(NSString *p, NSString *why) {
-    os_unfair_lock_lock(&gLock);
-    if (!gPrefixes) gPrefixes = [NSMutableDictionary new];
-    if (!gPrefixes.count) gPrefixesAt = NSDate.date;
-    gPrefixes[p] = why ?: NSNull.null;
-    os_unfair_lock_unlock(&gLock);
-}
-
-NSString *MMPathGuardedWhy(NSString *path) {
-    if (!path.length) return nil;
-    NSString *full = path.isAbsolutePath ? path : [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
-    id known = KeptPrefix(full);   // a path walked before, as the graph's per-build lookups are: one lookup
-    if (known) return known == NSNull.null ? nil : known;
+static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count, NSString *(^classify)(NSString *)) {
     NSMutableArray<NSString *> *todo = [full.pathComponents mutableCopy];
     NSString *at = @"/";
     int links = 0;
-    NSString *(^classify)(NSString *);
-    os_unfair_lock_lock(&gLock);
-    classify = gClassify;
-    os_unfair_lock_unlock(&gLock);
+    dev_t lastDev = 0;
+    BOOL haveDev = NO;
     while (todo.count) {
         NSString *c = todo.firstObject;
         [todo removeObjectAtIndex:0];
         if (!c.length || [c isEqualToString:@"/"] || [c isEqualToString:@"."]) continue;
         if ([c isEqualToString:@".."]) { at = at.stringByDeletingLastPathComponent; continue; }
         NSString *next = [at stringByAppendingPathComponent:c];
-        id kept = KeptPrefix(next);
-        if (kept == NSNull.null) { at = next; continue; }
-        if (kept) return kept;
-        NSString *why = classify ? classify(next) : nil;
-        if (!why) why = HomeGuardWhy(next);
-        if (why) { KeepPrefix(next, why); return why; }
+        NSString *why = (classify ? classify(next) : nil) ?: HomeGuardWhy(next);
+        if (why) return why;
+        const char *name = next.fileSystemRepresentation;
+        const struct statfs *mount = MountAt(mounts, count, name);
+        if (mount && (why = VolumeWhy(mount))) return why;  // check a known mount before even lstat() can reach it
         struct stat st;
-        if (lstat(next.fileSystemRepresentation, &st) != 0) return nil;   // missing: there is nothing to open
+        if (lstat(name, &st) != 0) {
+            if (errno == ENOENT || errno == ENOTDIR) return nil;
+            return @"at a path MinMacs could not inspect";
+        }
         if (S_ISLNK(st.st_mode)) {
+            if (++links > kMaxLinks) return nil;   // the kernel refuses the loop too
             char buf[PATH_MAX];
-            ssize_t n = readlink(next.fileSystemRepresentation, buf, sizeof buf - 1);
-            if (n <= 0 || ++links > kMaxLinks) return nil;   // the open fails at once in the kernel too
-            buf[n] = 0;
-            NSString *target = [NSFileManager.defaultManager stringWithFileSystemRepresentation:buf length:(NSUInteger)n];
-            if (target.isAbsolutePath) at = @"/";
+            ssize_t n = readlink(name, buf, sizeof buf);
+            if (n <= 0 || n == sizeof buf) return @"at a link MinMacs could not resolve";
+            NSString *target = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+            if (!target) return @"at a link MinMacs could not resolve";
+            if ([target hasPrefix:@"/"]) at = @"/";
             [todo replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:target.pathComponents];
             continue;
         }
-        why = VolumeWhy(st.st_dev);
-        KeepPrefix(next, why);
-        if (why) return why;
+        if (!haveDev || st.st_dev != lastDev) {
+            if ((why = VolumeWhy(mount ?: MountOf(mounts, count, st.st_dev)))) return why;
+            lastDev = st.st_dev;
+            haveDev = YES;
+        }
+        if (todo.count && !S_ISDIR(st.st_mode)) return nil;
         at = next;
     }
     return nil;
+}
+
+NSString *MMPathGuardedWhy(NSString *path) {
+    if (!path.length) return nil;
+    NSString *full = path.stringByExpandingTildeInPath;
+    if (![full hasPrefix:@"/"]) full = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:full];
+    struct statfs *mounts = NULL;
+#ifdef MM_TESTS
+    os_unfair_lock_lock(&gLock);
+    MMMountTableReader read = gMountReader ?: getmntinfo_r_np;
+    NSString *(^classify)(NSString *) = gClassify;
+    os_unfair_lock_unlock(&gLock);
+    int count = read(&mounts, MNT_NOWAIT);
+#else
+    int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
+    NSString *(^classify)(NSString *) = nil;
+#endif
+    NSString *why = count > 0 && mounts ? PathWhy(full, mounts, count, classify) : kUnknownVolume;
+    free(mounts);
+    return why;
 }
 
 NSString *MMBackgroundReadWhyNot(NSString *path) {
@@ -162,9 +188,16 @@ void MMVolumesUseClassifier(NSString *_Nullable (^classify)(NSString *)) {
     MMVolumesForget();
 }
 
+void MMVolumesUseMountReader(MMMountTableReader reader) {
+    os_unfair_lock_lock(&gLock);
+    gMountReader = reader;
+    os_unfair_lock_unlock(&gLock);
+    MMVolumesForget();
+}
+
 void MMVolumesForget(void) {
     os_unfair_lock_lock(&gLock);
-    [gPrefixes removeAllObjects]; [gVolumes removeAllObjects]; [gSkips removeAllObjects];
+    [gVolumes removeAllObjects]; [gSkips removeAllObjects];
     os_unfair_lock_unlock(&gLock);
 }
 #endif
