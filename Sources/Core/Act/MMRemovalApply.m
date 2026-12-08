@@ -402,12 +402,15 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
                 }
                 @synchronized (MMUndo.shared) {
                     if (identity && DirectoryStillAt(dir, folder)) {
-                        NSMutableArray *staged = [MMRecordList(record.payload, @"staged") mutableCopy] ?: [NSMutableArray new];
+                        NSDictionary *prior = record.payload;
+                        NSMutableArray *staged = [MMRecordList(prior, @"staged") mutableCopy] ?: [NSMutableArray new];
                         NSMutableDictionary *entry = [@{@"from": real, @"to": to} mutableCopy];
                         [entry addEntriesFromDictionary:identity];
                         [staged addObject:entry];
                         [MMUndo.shared note:record payload:@{@"staged": staged, @"stagedIn": folder}];
-                        return YES;
+                        if (DirectoryStillAt(dir, folder)) return YES;
+                        // Supersede the note before rollback, even if the old path cannot take the item back.
+                        [MMUndo.shared replacePayload:prior forRecord:record];
                     }
                 }
                 why = @"its staging folder moved";
@@ -419,7 +422,7 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
                 }
             }
             if (noted) MMRemovalStagingForgetItem(dir, name);
-            drop = DirectoryStillAt(dir, folder);
+            drop = !moved && DirectoryStillAt(dir, folder);
         } @finally {
             if (held >= 0) close(held);
             close(dir);

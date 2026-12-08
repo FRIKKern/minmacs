@@ -2,6 +2,7 @@
 // the person's Trash. It is deleted after the last part, put back at its exact old path when a part refuses, and put
 // back after a crash. Every file here is a fixture under <dir>, inside $MINMACS_HOME.
 #import <libproc.h>
+#import <objc/runtime.h>
 
 static MMUndoRecord *Part(NSString *parent, NSString *subject) {
     return [MMUndo.shared begin:@"removaltest" kind:@"trash" finding:[@"removaltest:" stringByAppendingString:subject] subject:subject
@@ -101,8 +102,72 @@ static void StagingOwnership(void) {
     [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
 }
 
+static void StagingNoteRace(BOOL occupied) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *item = Path(@"staging-note/wt/.env");
+    Write(item, @"KEEP=1");
+    MMUndoRecord *parent = Begin(@"wrapup", @"staging note");
+    [MMUndo.shared note:parent payload:@{@"path": item.stringByDeletingLastPathComponent}];
+    MMUndoRecord *part = Part(parent.rid, @"staging folder moved during note");
+    MMRemovalDecision *del = MMRemovalTestDeleteDecision(MMRemovalConfigFiles);
+    MMRemovalNote(part, del, nil);
+    MMRemovalAsk(part, @[item]);
+    NSDictionary *before = part.payload;
+
+    NSString *folder = [StagedRoot() stringByAppendingPathComponent:parent.rid];
+    NSString *moved = [folder stringByAppendingString:@".moved"];
+    NSString *displaced = [moved stringByAppendingPathComponent:@"0..env"];
+    SEL selector = @selector(note:payload:);
+    Method method = class_getInstanceMethod(MMUndo.class, selector);
+    IMP original = method_getImplementation(method);
+    void (*note)(MMUndo *, SEL, MMUndoRecord *, NSDictionary *) = (void *)original;
+    __block BOOL replaced = NO;
+    IMP hook = imp_implementationWithBlock(^(MMUndo *undo, MMUndoRecord *record, NSDictionary *more) {
+        if (record == part && [more[@"stagedIn"] isEqual:folder]) {
+            replaced = [fm moveItemAtPath:folder toPath:moved error:nil] &&
+                [fm createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil];
+            if (replaced && occupied) Write(item, @"new arrival");
+        }
+        note(undo, selector, record, more);
+    });
+    int fds = OpenFDBytes();
+    BOOL applied;
+    NSError *error = nil;
+    method_setImplementation(method, hook);
+    @try {
+        applied = MMRemovalApply(item, del, part, &error);
+    } @finally {
+        method_setImplementation(method, original);
+        imp_removeBlock(hook);
+    }
+
+    MMUndoRecord *saved = [MMUndo.shared record:part.rid];
+    NSMutableDictionary *expected = [before mutableCopy];
+    if (!occupied) expected[@"unstaged"] = @[@{@"path": MMRemovalRealPath(item) ?: item, @"why": @"its staging folder moved"}];
+    T(@"staging note: rollback removes the stale paths from the live and saved undo records", @"yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(replaced), YN([part.payload isEqual:expected]), YN([saved.payload isEqual:expected])]);
+    if (occupied) {
+        T(@"staging note: a blocked rollback keeps both files and the held folder's list", @"no|new arrival|KEEP=1|yes|yes",
+          [NSString stringWithFormat:@"%@|%@|%@|%@|%@", YN(applied), Read(item), Read(displaced),
+           YN([MMRemovalStagingItems(moved)[@"0..env"][@"part"] isEqual:part.rid]),
+           YN([error.localizedDescription containsString:displaced])]);
+    } else {
+        T(@"staging note: rollback puts the file back and clears the held folder's list", @"yes|KEEP=1|no|{}",
+          [NSString stringWithFormat:@"%@|%@|%@|%@", YN(applied), Read(item), YN(Exists(displaced)),
+           Read([moved stringByAppendingPathComponent:@".minmacs-items"])]);
+    }
+    T(@"staging note: rollback closes the held descriptors and leaves the replacement empty", @"yes yes 0",
+      [NSString stringWithFormat:@"%@ %@ %lu", YN(fds >= 0 && OpenFDBytes() == fds), YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
+    [MMUndo.shared finish:part ok:applied freed:0 error:error.localizedDescription];
+    [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
+}
+
 static void Staged(void) {
     StagingOwnership();
+    StagingNoteRace(NO);
+    StagingNoteRace(YES);
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"staged/wt"), *env = [tree stringByAppendingPathComponent:@".env.local"];
     MMUndoRecord *parent = Begin(@"wrapup", @"staged parent");

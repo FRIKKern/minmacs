@@ -384,6 +384,13 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     }
 }
 
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record {
+    @synchronized (self) {
+        record.payload = payload;
+        [self write:record];
+    }
+}
+
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error {
     if (!record) return;
     @synchronized (self) {
