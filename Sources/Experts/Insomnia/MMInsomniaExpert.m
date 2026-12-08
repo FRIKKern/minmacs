@@ -272,8 +272,12 @@ static MMPower *PowerFor(MMSnapshot *s) {
 
     // The lid override. IOKit says what is set; a value written in the last seconds counts until a sample shows it.
     BOOL have = power.lidOverride;
-    if (_written && [now timeIntervalSinceDate:_writtenAt] < kWriteMemory) have = _written.boolValue;
+    if (_written) {
+        if ((power && have == _written.boolValue) || [now timeIntervalSinceDate:_writtenAt] >= kWriteMemory) _written = nil;
+        else have = _written.boolValue;
+    }
     BOOL wantLid = st.lidWanted;
+    if (power && have == wantLid) { _failed = nil; _failure = nil; }
     // Clear only an override this expert set or one its lid mode owns, never one another tool set.
     BOOL mayWrite = !input.otherApp && (wantLid || _ours || prefs.lid);
     BOOL retry = !_failed || _failed.boolValue != wantLid || [now timeIntervalSinceDate:_failedAt] >= kRetryAfter;
