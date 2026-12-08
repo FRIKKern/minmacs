@@ -541,15 +541,10 @@ const EXAMPLES = ["Why did you stop :4321 Astro?", "What would you clean now?", 
 
 /** Tier 0 as the demo can play it: the fixture's answers, picked by the words asked. */
 export function answerFor(q: string): Answer | { row: string } {
-  const s = q.toLowerCase()
-  const what = s.match(/what is\s+:?(\d{2,5})/)
-  if (what) return { row: `server:${what[1]}` }
-  // Only the clause introduced by "why" can supply the stopped server's port.
-  const why = s.split(/\bwhy\b/, 2)[1] ?? ""
-  const clauseEnd = /[!?;,–—]|[.:](?=\s|$)|\s-\s|\b(?:rather\s+than|instead\s+of|after|although|and|as|because|before|but|if|not|once|or|since|though|until|when|while)\b/
-  const clause = why.split(clauseEnd, 1)[0] ?? ""
-  const ports = [...clause.matchAll(/(?::|\bport\s+)(\d+)\b/g)]
-  if (/\bstop(?:ped)?\b/.test(clause) && ports.length === 1 && ports[0]?.[1] === "4321") {
+  const s = q.toLowerCase().trim().replace(/\s+/g, " ")
+  const activeStop = /^why (?:did|would) (?:you|minmacs) stop (?:(?:the )?(?:(?:astro|dev) )?server (?:on|at) )?(?::|port )4321(?= |[?!.;,](?: |$)|$)/.test(s)
+  const passiveStop = /^why (?:was|is|got) (?:(?:the )?(?:(?:astro|dev) )?server (?:on|at) )?(?::|port )4321(?: astro)? stopped\b/.test(s)
+  if (activeStop || passiveStop) {
     return {
       question: q,
       answer: "The log holds 2 actions on “4321”, newest first, each with its own reason.",
@@ -559,6 +554,11 @@ export function answerFor(q: string): Answer | { row: string } {
       ],
     }
   }
+  // Tier 0 falls back to ASK_CANNOT for indirect stop questions and cross-clause port mentions.
+  const fallback = { question: q, answer: ASK_CANNOT, entries: [], examples: EXAMPLES }
+  if (/\bwhy\b.*\bstop(?:ped|ping)?\b/.test(s)) return fallback
+  const what = s.match(/what is\s+:?(\d{2,5})/)
+  if (what) return { row: `server:${what[1]}` }
   if (/keep/.test(s)) {
     return {
       question: q,
@@ -600,7 +600,7 @@ export function answerFor(q: string): Answer | { row: string } {
       suggest: "Keep for 4 hours",
     }
   }
-  return { question: q, answer: ASK_CANNOT, entries: [], examples: EXAMPLES }
+  return fallback
 }
 
 // ---------------------------------------------------------------- Settings, MMWindowModel.m and MMWindowFixture.m Settings()

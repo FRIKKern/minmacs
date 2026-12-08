@@ -31,13 +31,15 @@ test("the fixture answer can be read and scrolled at the minimum size", () => {
   ok(app.find("Its reason: idle for"))
 })
 
-test("the stop history requires the fixture's port in the queried clause", () => {
+test("the stop history requires the fixture's port as the direct stop target", () => {
   for (const question of [
     "Why did you stop :4321?",
     "Why was port 4321 stopped?",
     "Why did you stop :4321 Astro?",
     "Why was :4321 stopped when you stopped :3001?",
     "Why did you stop the server on port 4321?",
+    " Why  would MinMacs stop the Astro server at :4321? ",
+    "Why is the dev server on port 4321 Astro stopped?",
     "Why did you stop :4321 rather than stop :3001?",
     "Why did you stop :4321 as opposed to stopping :3001?",
     "Why did you stop :4321, and did you also stop :3001?",
@@ -57,13 +59,18 @@ test("the stop history requires the fixture's port in the queried clause", () =>
     "Why did you stop the server after 4321 seconds?",
     "Why did you stop the dev server rather than stop :4321?",
     "Why did you stop the dev server instead of stopping :4321?",
+    "Why did you stop the dev server in preference to stopping :4321?",
+    "Why did you stop the dev server given that :4321 was still running?",
+    "Why did you stop the dev server — the one on port 4321?",
     "Why did you stop the dev server not the one on port 4321?",
     "Why did you stop the dev server or stop :4321?",
     "Why did you stop the dev server—did you also stop :4321?",
     "Why did you stop the dev server: did you also stop :4321?",
     "Why did you stop 4321?",
     "Why did you stop :43210?",
+    "Why did you stop :4321's proxy?",
     "Why did you stop the server?",
+    "Why did you stop :3001 given that :6006 was still running?",
   ]) {
     const result = answerFor(question)
     ok("answer" in result)
