@@ -22,11 +22,20 @@ int main(int argc, const char *argv[]) {
                 @"'<redacted>/code' and \"<redacted>\"");
         Redacts("account path in a file URL",
                 [NSString stringWithFormat:@"file://%@/project", other], @"file://<redacted>/project");
+        Redacts("other account path in a localhost file URL",
+                @"FILE://LOCALHOST/Users/Fixture.Name-with%20spaces/project", @"FILE://LOCALHOST<redacted>/project");
+        NSString *otherURLs = @"https://localhost/Users/fixture/project file://remote/Users/fixture/project "
+                              "file://localhost/opt/mirror/Users/fixture/project profile://localhost/Users/fixture/project";
+        Redacts("non-home and non-local-file URLs stay visible", otherURLs, otherURLs);
         Redacts("Data volume account path",
                 [@"/System/Volumes/Data" stringByAppendingString:other], @"<redacted>");
         NSString *similar = [@"/opt/mirror" stringByAppendingString:other];
         Redacts("Users folder at another path stays visible", similar, similar);
         NSString *local = [users stringByAppendingPathComponent:@"Fixture.Name-with"];
+        Check("local home in file URLs with and without localhost",
+              [MMRedactWithHomeForTests(@"file://localhost/Users/Fixture.Name-with/project "
+                                         "file:///Users/Fixture.Name-with/project", local)
+                  isEqual:@"file://localhost~/project file://~/project"]);
         Check("another account sharing the local name's prefix",
               [MMRedactWithHomeForTests([other stringByAppendingString:@"/code"], local) isEqual:@"<redacted>/code"]);
 
@@ -52,6 +61,12 @@ int main(int argc, const char *argv[]) {
         Redacts("shell credentials with quoted or escaped spaces",
                 @"serve --api-key 'fixture key' --token my\\ token --port 3000",
                 @"serve --api-key '<redacted>' --token <redacted> --port 3000");
+        Redacts("bare shell flag credentials with commas",
+                @"serve --password first,second --port 3000", @"serve --password <redacted> --port 3000");
+        Redacts("bare shell flag equals form with commas",
+                @"serve --password=--first,second --port 3000", @"serve --password=<redacted> --port 3000");
+        Redacts("comma between bare key-value pairs stays visible",
+                @"db--password=fixture,mode=test", @"db--password=<redacted>,mode=test");
         Redacts("Bearer header and standalone JWT",
                 @"Authorization: Bearer abc.def/ghi+=; request uses bEaReR abc.def.ghi.",
                 @"Authorization: <redacted>; request uses bEaReR <redacted>");

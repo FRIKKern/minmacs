@@ -7,8 +7,8 @@ static NSRegularExpression *MMPrivacyPattern(NSString *pattern) {
     return [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
 }
 
-/// Match a path in prose, a finding ID, or a file URL.
-static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?<=file://))";
+/// Match a path in prose, a finding ID, or a local file URL.
+static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?i:(?<=(?<![\\w+.-])file://(?:localhost)?)))";
 
 static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
     if (home.length <= 1) return @[];
@@ -46,18 +46,23 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
         otherHome = MMPrivacyPattern([MMPathStart stringByAppendingString:
             @"(?i:(?:/System/Volumes/Data)?/Users/)[^/\\p{Cc}#?'\"<>,;:|)\\]]+?(?= *(?:[/\\p{Cc}#?'\"<>,;:|)\\]]|$))"]);
         NSString *key = @"(?:token|secret|password|passwd|pwd|api[ _-]?key|auth|credential|private[ _-]?key|session|cookie|bearer)";
-        // Quoted values may contain escaped quotes and whitespace. A bare value ends at shell or JSON punctuation.
+        // Quoted values may contain escaped quotes and whitespace.
+        // Commas separate structured pairs and can be part of bare shell arguments.
         NSString *value = @"(?:(\")(?:\\\\[\\s\\S]|[^\"\\\\])*(\")?"
                            "|(')[^']*(')?"
-                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>,;&}\\]\\\\])+)";
+                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>;&}\\]\\\\%@])+)";
+        NSString *pairValue = [NSString stringWithFormat:value, @","];
+        NSString *flagValue = [NSString stringWithFormat:value, @""];
         NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
-                          key, value];
-        NSString *flag = [NSString stringWithFormat:@"(?i)(--?[\\w-]*%@[\\w-]*\\h+)(?:(?:bearer|basic)\\h+)?(?!--[A-Za-z])%@",
-                          key, value];
+                          key, pairValue];
+        NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|\\h+(?!--[A-Za-z])))"
+                                                    "(?:(?:bearer|basic)\\h+(?!--[A-Za-z]))?%@",
+                          key, flagValue];
         rules = @[
+            // Match the shell argument before a shorter key/value or URL match inside it.
+            @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
             @[MMPrivacyPattern(@"(://)[^/\\s:@]+:[^/\\s@]+@"), @"$1<redacted>@"],
             @[MMPrivacyPattern(pair), @"$1$2$4<redacted>$3$5"],
-            @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
             @[MMPrivacyPattern(@"(?i)(\\bbearer\\h+)[A-Za-z0-9._~+/\\-]+=*"), @"$1<redacted>"],
             @[MMPrivacyPattern(@"(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}"), @"<redacted>"],
             @[MMPrivacyPattern(@"[A-Za-z0-9+_\\-]{40,}"), @"<redacted>"],
