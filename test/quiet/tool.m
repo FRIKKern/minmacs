@@ -154,6 +154,7 @@ int main(int argc, const char *argv[]) {
                 NSString *cmd = args[0];
                 if ([cmd isEqualToString:@"cli"] && args.count > 1) status = Cli([args subarrayWithRange:NSMakeRange(1, args.count - 1)]);
                 else if ([cmd isEqualToString:@"hold"] && args.count >= 3) status = Hold(args[1], args[2], args.count > 3 ? args[3].doubleValue : 60, args.count > 4 ? args[4] : nil);
+                else if ([cmd isEqualToString:@"resume"]) { MMQuietResume(); PrintJSON(MMQuietKept()); status = 0; }
                 else if ([cmd isEqualToString:@"auto"] && args.count >= 3) {
                     NSUInteger i = [args indexOfObject:@"--by"];
                     status = Auto(args[1], args[2], i != NSNotFound && i + 1 < args.count ? args[i + 1] : @"eager", [args containsObject:@"--dry"]);

@@ -165,6 +165,14 @@ check "a failed run does not move the estimate" "460 3" "$(inv_get "str(j['estim
 MINMACS_CLAUDE="$inv/no-such-claude" "$INV" investigate "$fx/in" --yes >"$inv/out.txt" 2>&1
 check "a missing CLI fails and nothing else is tried" 1 "$(grep -c 'could not start no-such-claude' "$inv/out.txt")"
 
+echo "  -- a look on another model"
+"$INV" dispatch "$fx/in" >"$inv/dispatch.out"
+check "the broker gets an answer from fake Claude on Haiku" 0 "$?"
+while IFS="$inv_tab" read -r n w g; do check "$n" "$w" "$g"; done <"$inv/dispatch.out"
+"$INV" investigate "$fx/in" --json >"$inv/out.json"
+check "the Haiku answer is saved" "haiku True" "$(inv_get "j['last']['model'] + ' ' + str(j['last']['answer'].startswith('Fixture answer'))")"
+check "a run on another model does not move the Opus estimate" "460 3" "$(inv_get "str(j['estimate']['tokens']) + ' ' + str(j['estimate']['based_on'])")"
+
 echo "  -- a finding, as the app runs it"
 unset INV_TEST_SCRIPT
 inv_fresh
