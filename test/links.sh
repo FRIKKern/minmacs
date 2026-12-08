@@ -4,16 +4,16 @@
 # and the shell's MMLinkMenu, one mechanism for every expert. The git facts come from Core's repo index, and the cold
 # CLI lists the fixture worktrees from it.
 # Fixtures only: one repo with a bare origin and two worktrees inside $MINMACS_HOME, MINMACS_ROOTS pointing there and
-# nowhere else, and three Python HTTP servers on high ports this section picks. Only their pids are ever stopped.
+# nowhere else. Every listener belongs to a process this section starts and stops.
 
 ln_top="$MINMACS_HOME"
 ln=$(cd "$MINMACS_HOME" && mkdir -p links && cd links && pwd -P)
-mkdir -p "$ln/bin" "$ln/home" "$ln/pids" "$ln/render" "$ln/code"
+mkdir -p "$ln/bin" "$ln/home" "$ln/render" "$ln/code"
 export MINMACS_HOME="$ln/home" MINMACS_ROOTS="$ln/code" GIT_CONFIG_NOSYSTEM=1
 
 ln_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' -DMM_TESTS \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $ln_src test/links/links.m -o "$ln/bin/links-$$" >"$ln/clang.log" 2>&1
 check "test/links/links.m builds" 0 "$?"
@@ -39,24 +39,74 @@ check "with git facts from the index: done is merged, wip is not" "[('done', 'an
 r=$(MINMACS_COLD=1 "$BIN" trees list --json 2>/dev/null | json "[t['unpushed'] for t in j['trees'] if t['path'].endswith('/wip')][0]")
 check "and wip's commit on no remote is counted" 1 "$r"
 
-# The servers: two in done, one in wip. Detached, so no shell is above them, and each writes its pid file.
+# The servers: two in done, one in wip, and one unrelated listener outside the worktrees. Ask the OS for
+# ephemeral ports and report them after binding, so another job cannot claim a port between a probe and a bind.
 LN_PY='import http.server, os, sys
-os.setsid()   # a session of its own, so nothing aimed at it can reach the test run, and nothing aimed at the run reaches it
-open(os.path.join(sys.argv[2], "pid-%d" % os.getpid()), "w").close()
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()'
-ln_serve() { ( ( cd "$1" && exec python3 -c "$LN_PY" "$2" "$ln/pids" "links-fixture-$$" ) >/dev/null 2>&1 & ); }
-ln_stop() { for f in "$ln"/pids/pid-*; do [ -e "$f" ] && kill "${f##*pid-}" 2>/dev/null; rm -f "$f"; done; }
-ln_free() { "$PORT" free "$1"; }
-P1=$(ln_free $((41000 + $$ % 3000))); P2=$(ln_free $((P1 + 1))); P3=$(ln_free $((P2 + 1)))
-ln_serve "$W/done" "$P1"; ln_serve "$W/done" "$P2"; ln_serve "$W/wip" "$P3"
-for p in $P1 $P2 $P3; do "$PORT" wait "$p"; done
+os.setsid()
+with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as server:
+    ports = [server.server_port]
+    if sys.argv[2] == "extra":
+        # An unlisted port on the same process as an allowed port.
+        extra = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        ports.append(extra.server_port)
+    with open(sys.argv[1] + ".tmp", "w") as ready:
+        print(*ports, file=ready)
+    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    server.serve_forever()'
 ln_procs_before="$procs"
-for f in "$ln"/pids/pid-*; do [ -e "$f" ] && procs="$procs ${f##*pid-}"; done
+ln_pids=""
+ln_serve() {
+    ( cd "$1" && exec python3 -c "$LN_PY" "$ln/$2.ports" "${3:-}" ) >"$ln/$2.log" 2>&1 &
+    ln_pids="$ln_pids $!"
+    procs="$procs $!"
+}
+ln_stop() {
+    for p in $ln_pids; do kill "$p" 2>/dev/null || :; done
+    for p in $ln_pids; do wait "$p" 2>/dev/null || :; done
+    procs="$ln_procs_before"
+    unset MINMACS_ROOTS GIT_CONFIG_NOSYSTEM
+    export MINMACS_HOME="$ln_top"
+}
+ln_serve "$W/done" done1 extra; ln_serve "$W/done" done2
+ln_serve "$W/wip" wip; ln_serve "$ln" unrelated
+ln_wait() {
+    ln_tries=0
+    until [ -s "$ln/done1.ports" ] && [ -s "$ln/done2.ports" ] &&
+          [ -s "$ln/wip.ports" ] && [ -s "$ln/unrelated.ports" ]; do
+        [ "$ln_tries" -lt 600 ] || return 1
+        for p in $ln_pids; do kill -0 "$p" 2>/dev/null || return 1; done
+        ln_tries=$((ln_tries+1))
+        sleep 0.1
+    done
+}
+ln_ready=0
+ln_wait || ln_ready=$?
+check "all four fixture servers bind their ports" 0 "$ln_ready"
+if [ "$ln_ready" -ne 0 ]; then
+    cat "$ln"/done1.log "$ln"/done2.log "$ln"/wip.log "$ln"/unrelated.log >&2
+    ln_stop
+    return
+fi
+read -r P1 P5 <"$ln/done1.ports"
+read -r P2 <"$ln/done2.ports"
+read -r P3 <"$ln/wip.ports"
+read -r P4 <"$ln/unrelated.ports"
+ln_links() { LOCOHOST_TEST_PORTS="$P1,$P2,$P3" "$ln/bin/links-$$" "$@"; }
 
 echo "== a server's card links to its worktree, and back"
-"$ln/bin/links-$$" "$W/done" "$P1" "$ln/render" >"$ln/done.json" 2>"$ln/done.err"
+ln_links "$W/done" "$P1" "$ln/render" >"$ln/done.json" 2>"$ln/done.err"
 check "the link check runs" 0 "$?"
 q() { json "$1" <"$ln/done.json"; }
+check "LocoHost sees exactly the three allowed ports" True "$(q "j['locohostPorts'] == sorted([$P1, $P2, $P3])")"
+env -u LOCOHOST_TEST_PORTS "$ln/bin/links-$$" --ports-only >"$ln/all.json" 2>"$ln/all.err"
+check "the unscoped discovery runs" 0 "$?"
+check "unscoped discovery sees the separate listener and the extra port" True \
+  "$(json "all(p in j['locohostPorts'] for p in [$P1, $P2, $P3, $P4, $P5])" <"$ln/all.json")"
+ln -s "$BIN" "$ln/bin/locohost"
+MINMACS_COLD=1 LOCOHOST_TEST_PORTS="$P1" "$ln/bin/locohost" list --all --json >"$ln/app.json" 2>"$ln/app.err"
+check "the app binary's discovery runs" 0 "$?"
+check "the app binary ignores the test port switch" True \
+  "$(json "all(any(p in h['ports'] for h in j['hosts']) for p in [$P1, $P2, $P3, $P4, $P5])" <"$ln/app.json")"
 check "the server's card names its worktree and that it is merged" "done, merged" "$(q "[f['value'] for f in j['serverCard']['facts'] if f['label'] == 'Worktree'][0]")"
 check "the Worktree fact is a link row of the card" 1 "$(q "len(j['serverCard']['links'])")"
 check "picking it opens WorkForest's card of that worktree" "workforest $(q "j['worktree']")" "$(q "j['serverCard']['links'][0]['expert'] + ' ' + j['serverCard']['links'][0]['key']")"
@@ -65,14 +115,15 @@ check "and the row holds the card" True "$(q "j['serverOpens']['rowHasCard']")"
 check "the opened menu still follows DESIGN.md" "[]" "$(q "j['serverOpens']['menuProblems']")"
 check "the card it opens is the worktree's" "The done worktree of shop" "$(q "j['serverOpens']['card']['title']")"
 check "in One Icon mode the WorkForest part comes first" "WorkForest 2" "$(q "j['serverOpensOneIcon']['firstSection'] + ' ' + str(j['serverOpensOneIcon']['focusedAt'])")"
-check "the worktree's card lists both servers inside it" "[':$P1', ':$P2']" "$(q "sorted(f['value'].split(' ')[0] for f in j['treeCard']['facts'] if f['link'].startswith('locohost:'))")"
+check "the worktree's card lists both servers inside it" True \
+  "$(q "sorted(f['value'].split(' ')[0] for f in j['treeCard']['facts'] if f['link'].startswith('locohost:')) == sorted([':$P1', ':$P2'])")"
 check "each server is a link row" 2 "$(q "len(j['treeCard']['links'])")"
 check "each opens LocoHost's card of that server" "locohost locohost" "$(q "' '.join(sorted(l['expert'] for l in j['treeCard']['links']))")"
 check "the first server's link names the server we started from" True "$(q "j['server'] in [l['key'] for l in j['treeCard']['links']]")"
 check "LocoHost's menu opens with the server's card first below the header" "2 2" "$(q "' '.join(str(o['focusedAt']) for o in j['treeOpens'])")"
 check "and that card links back to the same worktree" True "$(q "all(o['card']['links'][0]['key'] == j['worktree'] for o in j['treeOpens'])")"
 check "the opened LocoHost menus follow DESIGN.md" "[[], []]" "$(q "[o['menuProblems'] for o in j['treeOpens']]")"
-"$ln/bin/links-$$" "$W/wip" "$P3" "$ln/render-wip" >"$ln/wip.json" 2>/dev/null
+ln_links "$W/wip" "$P3" "$ln/render-wip" >"$ln/wip.json" 2>/dev/null
 check "a server in an unmerged worktree says so" "wip, not merged" "$(json "[f['value'] for f in j['serverCard']['facts'] if f['label'] == 'Worktree'][0]" <"$ln/wip.json")"
 check "and that worktree's card lists its one server" "[':$P3']" "$(json "[f['value'].split(' ')[0] for f in j['treeCard']['facts'] if f['link'].startswith('locohost:')]" <"$ln/wip.json")"
 
@@ -89,6 +140,3 @@ check "the shell sets the one link opener" 1 "$(grep -c 'MMSetLinkOpener(' Sourc
 check "Noo-Noo runs git through MMGit on its own queue" "1 0" "$(grep -c 'MMQueue(@"core", @"clutter.git"' Sources/Core/Know/MMClutter.m) $(grep -c 'CommandLineTools/usr/bin/git' Sources/Core/Know/MMClutter.m)"
 check "WorkForest's tests hand over no git facts" 0 "$( { ls test/workforest/gitfacts.py 2>/dev/null; grep -l WF_GIT_FACTS test/workforest.sh test/workforest/wfcli.m; } | grep -c .)"
 ln_stop
-procs="$ln_procs_before"   # stopped, so the harness never signals those pids again once the system reuses them
-unset MINMACS_ROOTS GIT_CONFIG_NOSYSTEM
-export MINMACS_HOME="$ln_top"

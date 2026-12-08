@@ -284,8 +284,8 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
     row.name = !f ? r.name ?: @"" : row.kind == MMWindowAgent ? AgentName(f, s) : MMWindowNameOf(f);
     row.needsYou = r.needsYou;
     if (r.unit == MMPerformanceTabs) row.tabs = (NSInteger)r.number; else row.bytes = r.number;
-    // A worktree whose size is not measured yet holds 0, which is no reading. The model's row says which, issue #76.
     row.unmeasured = r.unmeasured;
+    row.sizePermissionDenied = r.sizePermissionDenied;
     if (!f) return row;
     NSDictionary *x = f.facts;
     switch (row.kind) {
@@ -294,7 +294,7 @@ MMWindowRow *MMWindowRowFrom(MMPerformanceRow *r, MMSnapshot *s) {
         case MMWindowApp: case MMWindowTabs: row.iconHint = Str(x[@"bundleID"]); break;
         default: break;
     }
-    row.state = StateOf(f, row.kind);
+    row.state = row.sizePermissionDenied ? @"permission denied" : StateOf(f, row.kind);
     // CPU is a fact of a process only. A worktree or a cache has none, and its cost holds 0 there, not a reading.
     BOOL runs = row.kind == MMWindowServer || row.kind == MMWindowAgent || row.kind == MMWindowApp || row.kind == MMWindowHelper;
     row.cpuPercent = runs && f.cost.cpuPercent >= 0 ? f.cost.cpuPercent : -1;
