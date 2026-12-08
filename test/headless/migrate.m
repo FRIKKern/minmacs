@@ -323,6 +323,22 @@ static void MMCheckTOML(NSString *home) {
     MMCheck(MMPref(MMMigratedKey)[@"noonoo"] &&
             [[rules read][@"roots"] isEqual:@[@"~/code", @"~/one", @"~/has trailing space "]],
             "dates in metadata allow scan roots to import and Noo-Noo to be marked complete");
+
+    if (unlink(archive.path.fileSystemRepresentation)) abort();
+    MMSetPref(MMMigratedKey, nil);
+    MMWriteText(config, @"scan.roots = ['~/metadata-root', '2026-05-02']\n"
+                        "[[metadata]]\nname = 'first'\n[metadata.details]\n\"\" = 'note'\nchecked = 2026-05-02\n"
+                        "[[metadata]]\nname = 'second'\n[metadata.details]\n'' = 'other note'\nchecked = 18:30:00\n");
+    plan = MMImportLegacy(home);
+    NSArray *entries = @[
+        @{@"name": @"first", @"details": @{@"": @"note", @"checked": @"2026-05-02"}},
+        @{@"name": @"second", @"details": @{@"": @"other note", @"checked": @"18:30:00"}},
+    ];
+    MMCheck([[archive read][@"metadata"] isEqual:entries], "metadata array entries and empty quoted keys are archived");
+    MMCheck(![plan[@"errors"] count] && MMPref(MMMigratedKey)[@"noonoo"] &&
+            [[rules read][@"roots"] isEqual:@[@"~/code", @"~/one", @"~/has trailing space ", @"~/metadata-root", @"2026-05-02"]],
+            "metadata arrays and empty quoted keys allow scan roots, including a quoted date, to import");
+
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
@@ -335,7 +351,12 @@ static void MMCheckTOML(NSString *home) {
         @"invalid UTF-8": [NSData dataWithBytes:invalid length:sizeof invalid],
         @"unclosed scan header": [@"[scan\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"scan array of tables": [@"[[scan]]\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"scan roots array of tables": [@"[[scan.roots]]\npath = '~/scan'\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"worktrees array of tables": [@"[[worktrees]]\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"unclosed array-of-tables header": [@"scan.roots = ['~/scan']\n[[metadata]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"array of tables replaces a literal array": [@"scan.roots = ['~/scan']\nmetadata = []\n[[metadata]]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"table replaces an array of tables": [@"scan.roots = ['~/scan']\n[[metadata]]\n[metadata]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"duplicate empty quoted key": [@"scan.roots = ['~/scan']\n[[metadata]]\n\"\" = 1\n'' = 2\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate scan table": [@"[scan]\nroots = ['~/scan']\n[\"sc\\u0061n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate worktrees table": [@"[worktrees]\nroots = ['~/scan']\n[worktrees]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"duplicate roots key": [@"[scan]\nroots = ['~/scan']\nroots = []\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -354,6 +375,10 @@ static void MMCheckTOML(NSString *home) {
         @"scalar scan roots": [@"[scan]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"scalar worktree roots": [@"[worktrees]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"non-string root in array": [@"[scan]\nroots = ['~/partial', 42]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare date in scan roots": [@"[scan]\nroots = ['~/partial', 2026-05-02]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare time in scan roots": [@"[scan]\nroots = ['~/partial', 18:30:00]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare local date-time in scan roots": [@"scan.roots = ['~/partial', 2026-05-02 18:30:00]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"bare offset date-time in scan roots": [@"scan.roots = ['~/partial', 2026-05-02T18:30:00Z]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"empty root": [@"[scan]\nroots = [\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"whitespace-only root": [@"[worktrees]\nroots = [\"~/partial\", \" \\t\\n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"root containing a NUL": [@"[scan]\nroots = [\"~/scan\\u0000extra\"]\n" dataUsingEncoding:NSUTF8StringEncoding],

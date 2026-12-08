@@ -355,8 +355,20 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 
 #pragma mark - Noo-Noo 0.7
 
+@interface MMTOMLDateTime : NSObject
+@property (nonatomic, copy, readonly) NSString *literal;
+- (instancetype)initWithLiteral:(NSString *)literal;
+@end
+
+@implementation MMTOMLDateTime
+- (instancetype)initWithLiteral:(NSString *)literal {
+    if ((self = [super init])) _literal = [literal copy];
+    return self;
+}
+@end
+
 /// Match from the start of a bare value so a date and time can share a single space.
-static NSString *MMTOMLDateTime(NSString *text, NSUInteger start) {
+static NSString *MMTOMLDateTimeLiteral(NSString *text, NSUInteger start) {
     static NSRegularExpression *dateTime;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -412,8 +424,8 @@ static BOOL MMTOMLControlNeedsEscape(unichar c) {
     return (c < 0x20 && c != '\t') || c == 0x7f;
 }
 
-/// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, dates and times,
-/// booleans, arrays and inline tables. Arrays of tables are unsupported.
+/// A small TOML reader for Noo-Noo's config.toml: tables, arrays of tables, dotted keys, strings, numbers,
+/// dates and times, booleans, arrays and inline tables.
 @interface MMTOMLReader : NSObject
 - (instancetype)initWithString:(NSString *)s;
 /// Returns nil if any part of the config could not be parsed.
@@ -421,10 +433,11 @@ static BOOL MMTOMLControlNeedsEscape(unichar c) {
 @end
 
 typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
-    MMTOMLTableValue,      // A value, including a closed inline table, has no entry in the map.
+    MMTOMLTableValue,      // A literal value, including an inline table or array, has no entry in the map.
     MMTOMLTableImplicit,   // A parent created by a child header can still have its own header.
     MMTOMLTableHeader,
     MMTOMLTableDottedKey,
+    MMTOMLArrayOfTables,
 };
 
 @implementation MMTOMLReader {
@@ -560,7 +573,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
         if ([NSCharacterSet.alphanumericCharacterSet characterIsMember:c] || c == '_' || c == '-') _i++;
         else break;
     }
-    return [_s substringWithRange:NSMakeRange(start, _i - start)];
+    return _i == start ? nil : [_s substringWithRange:NSMakeRange(start, _i - start)];
 }
 
 /// A dotted key such as heuristics.leaks, up to the stop character.
@@ -568,7 +581,7 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     NSMutableArray *parts = [NSMutableArray new];
     for (;;) {
         NSString *k = [self key];
-        if (!k.length) return nil;
+        if (!k) return nil;
         [parts addObject:k];
         [self skipSpace];
         if ([self peek] != '.') return parts;
@@ -618,8 +631,11 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
         _i++;
         return t;
     }
-    NSString *dateTime = MMTOMLDateTime(_s, _i);
-    if (dateTime) { _i += dateTime.length; return dateTime; }
+    NSString *dateTime = MMTOMLDateTimeLiteral(_s, _i);
+    if (dateTime) {
+        _i += dateTime.length;
+        return [[MMTOMLDateTime alloc] initWithLiteral:dateTime];
+    }
     NSUInteger start = _i;
     while (_i < _s.length) {
         c = [self peek];
@@ -637,8 +653,10 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
         id child = table[path[k]];
         if (child) {
             MMTOMLTableKind kind = [_tableKinds objectForKey:child].unsignedIntegerValue;
-            if (kind == MMTOMLTableValue || (dottedKey && kind == MMTOMLTableHeader)) return nil;
+            if (kind == MMTOMLTableValue || (dottedKey && (kind == MMTOMLTableHeader || kind == MMTOMLArrayOfTables))) return nil;
             if (dottedKey && kind == MMTOMLTableImplicit) [_tableKinds setObject:@(MMTOMLTableDottedKey) forKey:child];
+            // A child header belongs to the most recent entry in an array of tables.
+            if (kind == MMTOMLArrayOfTables) child = [child lastObject];
         } else {
             child = [NSMutableDictionary new];
             table[path[k]] = child;
@@ -656,6 +674,43 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
     return YES;
 }
 
+- (NSMutableDictionary *)tableForHeaderIn:(NSMutableDictionary *)root {
+    _i++;
+    BOOL arrayOfTables = [self peek] == '[';
+    if (arrayOfTables) _i++;
+    NSArray<NSString *> *path = [self keyPath];
+    if (!path.count || [self peek] != ']') return nil;
+    _i++;
+    if (arrayOfTables) {
+        if ([self peek] != ']') return nil;
+        _i++;
+    }
+    if (![self endStatement]) return nil;
+
+    NSMutableDictionary *parent = [self parentForPath:path in:root dottedKey:NO];
+    if (!parent) return nil;
+    NSString *key = path.lastObject;
+    id existing = parent[key];
+    MMTOMLTableKind kind = existing ? [_tableKinds objectForKey:existing].unsignedIntegerValue : MMTOMLTableValue;
+    if (arrayOfTables) {
+        if (existing && kind != MMTOMLArrayOfTables) return nil;
+        NSMutableArray *entries = existing;
+        if (!entries) {
+            entries = [NSMutableArray new];
+            parent[key] = entries;
+            [_tableKinds setObject:@(MMTOMLArrayOfTables) forKey:entries];
+        }
+        NSMutableDictionary *entry = [NSMutableDictionary new];
+        [entries addObject:entry];
+        return entry;
+    }
+    if (existing && kind != MMTOMLTableImplicit) return nil;
+    NSMutableDictionary *table = existing ?: [NSMutableDictionary new];
+    parent[key] = table;
+    [_tableKinds setObject:@(MMTOMLTableHeader) forKey:table];
+    return table;
+}
+
 - (NSDictionary *)parse {
     NSMutableDictionary *root = [NSMutableDictionary new];
     NSMutableDictionary *current = root;
@@ -663,18 +718,8 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
         if (![self skipBlank]) return nil;
         if (_i >= _s.length) break;
         if ([self peek] == '[') {
-            _i++;
-            if ([self peek] == '[') return nil;
-            NSArray *path = [self keyPath];
-            if (!path.count || [self peek] != ']') return nil;
-            _i++;
-            if (![self endStatement]) return nil;
-            NSMutableDictionary *parent = [self parentForPath:path in:root dottedKey:NO];
-            if (!parent) return nil;
-            current = parent[path.lastObject];
-            if (current && [_tableKinds objectForKey:current].unsignedIntegerValue != MMTOMLTableImplicit) return nil;
-            if (!current) { current = [NSMutableDictionary new]; parent[path.lastObject] = current; }
-            [_tableKinds setObject:@(MMTOMLTableHeader) forKey:current];
+            current = [self tableForHeaderIn:root];
+            if (!current) return nil;
             continue;
         }
         NSArray *path = [self keyPath];
@@ -687,6 +732,24 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
 }
 
 @end
+
+/// Keep the spelling of validated dates and times in the JSON archive.
+static id MMTOMLArchiveValue(id value) {
+    if ([value isKindOfClass:MMTOMLDateTime.class]) return [(MMTOMLDateTime *)value literal];
+    NSArray *items = List(value);
+    if (items) {
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:items.count];
+        for (id item in items) [out addObject:MMTOMLArchiveValue(item)];
+        return out;
+    }
+    NSDictionary *table = Dict(value);
+    if (table) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:table.count];
+        for (NSString *key in table) out[key] = MMTOMLArchiveValue(table[key]);
+        return out;
+    }
+    return value;
+}
 
 /// Rows of one query on Noo-Noo's store.db, or nil if it could not be read in full.
 static NSArray<NSDictionary *> *StoreRows(sqlite3 *db, NSString *sql) {
@@ -834,7 +897,7 @@ static NSDictionary *NooNooPlan(NSString *home, BOOL readStore) {
     if (roots) {
         [sources addObject:cfgPath];
         // The whole file is kept, so nothing the person set is lost, and the parts 2.0 has a place for move there.
-        plan[@"files"][@"noonoo/legacy-config.json"] = cfg;
+        plan[@"files"][@"noonoo/legacy-config.json"] = MMTOMLArchiveValue(cfg);
         NSDictionary *auto_ = Dict(cfg[@"auto_clean"]);
         // Noo-Noo cleaned on its own only with auto_clean on and the risk acknowledged. Off, it only reported.
         id enabled = auto_[@"enabled"];
