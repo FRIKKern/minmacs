@@ -61,7 +61,7 @@ static NSString *Git(NSString *dir, NSArray<NSString *> *args) {
 }
 
 static void Worktree(void) {
-    NSString *repo = Path(@"repo"), *tree = Path(@"checkout"), *alias = Path(@"repo-alias");
+    NSString *repo = Path(@"repo"), *tree = Path(@"worktree-parent/checkout"), *alias = Path(@"repo-alias");
     Directory(repo);
     Git(repo, @[@"init", @"-q", @"-b", @"main"]);
     Write([repo stringByAppendingPathComponent:@".gitignore"], @".env*\nnode_modules/\n");
@@ -97,6 +97,19 @@ static void Worktree(void) {
     Require(MMWorktreeRemove(repo, tree, nil, NO, NULL, &error), error);
     Git(repo, @[@"update-ref", @"refs/heads/branch", tip]);
     [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+
+    NSString *parent = tree.stringByDeletingLastPathComponent, *original = Path(@"original-worktree-parent");
+    NSString *decoy = Path(@"decoy-worktree-parent"), *decoyTree = [decoy stringByAppendingPathComponent:tree.lastPathComponent];
+    Directory(decoy);
+    Rename(parent, original);
+    Link(decoy, parent);
+    NSString *worktrees = Git(repo, @[@"worktree", @"list", @"--porcelain"]);
+    Check([[MMUndo.shared restore:r.rid] isEqualToString:@"it did not run"],
+          @"Undo refuses to recreate a removed worktree through a symlinked parent");
+    Check(!Exists(decoyTree) && [Git(repo, @[@"worktree", @"list", @"--porcelain"]) isEqualToString:worktrees],
+          @"a symlinked parent leaves both the decoy and the repository unchanged");
+    Rename(parent, Path(@"worktree-parent-link"));
+
     NSString *problem = [MMUndo.shared restore:r.rid];
     Check([problem containsString:@"could not be put back"], @"Undo reports an unavailable recovery copy");
     Check(Exists(tree) && [Git(tree, @[@"rev-parse", @"HEAD"]) isEqualToString:head], @"Undo recreates the recorded commit after the branch advances");
@@ -213,16 +226,21 @@ static void RecoveryDirectoryLinks(void) {
     NSString *linkTarget = @"../absent";
     Write([tree stringByAppendingPathComponent:fileName], @"saved file");
     Link(linkTarget, [tree stringByAppendingPathComponent:linkName]);
+    NSString *otherFile = [tree stringByAppendingPathComponent:@"other-file"];
+    Write(otherFile, @"another saved file");
     MMUndoRecord *r = Record(@"remove", nil, nil);
-    NSString *backup = [MMUndo.shared recover:@[@"ignored"] from:tree record:r error:nil];
+    NSString *backup = [MMUndo.shared recover:@[@"ignored", @"other-file"] from:tree record:r error:nil];
     Require(backup != nil, @"capture a whole directory");
     NSDictionary *recovery = MMRecordDict(r.payload, @"recovery");
     NSString *target = [[linkTarget dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
-    Check([MMRecordStrings(recovery, @"saved") isEqualToArray:@[@"ignored"]]
+    Check([MMRecordStrings(recovery, @"saved") isEqualToArray:@[@"ignored", @"other-file"]]
           && [MMRecordString(MMRecordDict(recovery, @"links"), linkName) isEqualToString:target],
           @"a whole-directory capture records the nested link target");
     [MMUndo.shared finish:r ok:YES freed:0 error:nil];
     Rename([tree stringByAppendingPathComponent:@"ignored"], Path(@"original-ignored-directory"));
+    Rename(otherFile, Path(@"original-other-file"));
+    NSString *savedOther = [backup stringByAppendingPathComponent:@"other-file"];
+    Rename(savedOther, Path(@"saved-other-file"));
     NSString *restored = [tree stringByAppendingPathComponent:@"ignored"];
 
     NSString *savedFile = [backup stringByAppendingPathComponent:fileName];
@@ -239,12 +257,30 @@ static void RecoveryDirectoryLinks(void) {
     Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(restored),
           @"Undo refuses a changed target for a recorded nested link");
     Rename(savedLink, Path(@"substituted-directory-link"));
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back: ignored"] && !Exists(restored),
+          @"Undo refuses a directory whose backup is missing a recorded nested link");
+    if (Exists(restored)) Rename(restored, Path(@"incomplete-directory"));
     Rename(Path(@"original-directory-link"), savedLink);
+
+    NSString *restoredLink = [tree stringByAppendingPathComponent:linkName];
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back: other-file"] && Exists(restoredLink),
+          @"a blocked saved entry leaves the restored directory in place for retry");
+    Rename(Path(@"saved-other-file"), savedOther);
+    Rename(restoredLink, Path(@"restored-directory-link"));
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back: ignored"] && !Exists(restoredLink),
+          @"a retry refuses a missing recorded link in an already restored directory");
+    Link(@"../different", restoredLink);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back: ignored"]
+          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:restoredLink error:nil] isEqualToString:@"../different"],
+          @"a retry refuses a changed recorded link without overwriting it");
+    Rename(restoredLink, Path(@"changed-restored-directory-link"));
+    Rename(Path(@"restored-directory-link"), restoredLink);
 
     Check([MMUndo.shared restore:r.rid] == nil
           && [Read([tree stringByAppendingPathComponent:fileName]) isEqualToString:@"saved file"]
-          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:[tree stringByAppendingPathComponent:linkName] error:nil]
-              isEqualToString:linkTarget], @"Undo restores the original nested link and its sibling");
+          && [Read(otherFile) isEqualToString:@"another saved file"]
+          && [[NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:restoredLink error:nil] isEqualToString:linkTarget],
+          @"Undo finishes after the recorded nested link is put back");
 }
 
 static NSURL *Trash(NSString *name, MMUndoRecord *r) {
