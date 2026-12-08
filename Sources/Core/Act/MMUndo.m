@@ -1,6 +1,6 @@
 // The one undo engine: records, the Trash, the recovery folder, git bundles, restore and tool commands.
 // Ported from WorkForest's WFRemove and WFRestore, LocoHost's restart command and Noo-Noo's Grave.
-// Records go to the log of P38 as append-only rows. Nothing here deletes a file, and nothing empties the Trash.
+// Records go to the log of P38 as append-only rows. Only temporary copies made by Restore are discarded here.
 // The one place Act deletes is MMRemovalApply in MMRemovalApply.m, and MMRemovalDecide never asks it to: everything
 // MinMacs removes keeps a way back.
 #import <AppKit/AppKit.h>
@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <copyfile.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <os/lock.h>
 #import "Core/Store/MMStore.h"
@@ -365,8 +366,18 @@ static BOOL RelativePath(NSString *path) {
     return YES;
 }
 
+static const int kRecoveryDirFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+static int OpenRecoveryRoot(NSString *path) {
+    if (![path hasPrefix:@"/"] || !HasPathBytes(path) || [path.pathComponents containsObject:@"."]
+        || [path.pathComponents containsObject:@".."]) return -1;
+    // A trailing slash would tell open to resolve a link as a directory before O_NOFOLLOW can reject it.
+    while (path.length > 1 && [path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
+    return open(path.fileSystemRepresentation, kRecoveryDirFlags);
+}
+
 /// Recovery lists name entries beneath their root. A link inside that root cannot stand in for a directory.
-static BOOL RecoveryParents(NSString *root, NSString *rel) {
+static BOOL CaptureParents(NSString *root, NSString *rel) {
     NSArray<NSString *> *names = [rel componentsSeparatedByString:@"/"];
     NSString *path = root;
     for (NSUInteger i = 0; i + 1 < names.count; i++) {
@@ -551,7 +562,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     NSString *vol = VolumeOf([to.path stringByAppendingPathComponent:@"x"]);
     if (vol) held[@"memberVol"] = vol;
     if (![self note:record payload:@{@"held": held}]) {
-        if (error) *error = problem(@"the undo record could not be written");
+        if (error) *error = problem(@"the action failed");
         return 0;
     }
     // One rename each, never over a name the folder holds, and only for the very file the record names.
@@ -604,15 +615,19 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
 
 /// One plain file or symlink of a folder, by itself. A file is opened without following a link and without waiting,
 /// and copied only when it is still a plain file, so a pipe, a socket or a device put in its place is never read.
-static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
+static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, NSString *rel, NSMutableDictionary *links) {
     if (S_ISLNK(st->st_mode)) {
         char target[PATH_MAX + 1], had[PATH_MAX + 1];
         ssize_t n = readlink(from.fileSystemRepresentation, target, PATH_MAX);
-        if (n < 0) return NO;
+        if (n < 0 || n == PATH_MAX) return NO;
         target[n] = 0;
-        if (symlink(target, to.fileSystemRepresentation) == 0) return YES;
-        ssize_t m = errno == EEXIST ? readlink(to.fileSystemRepresentation, had, PATH_MAX) : -1;
-        return m == n && memcmp(had, target, (size_t)n) == 0;
+        if (symlink(target, to.fileSystemRepresentation) != 0) {
+            ssize_t m = errno == EEXIST ? readlink(to.fileSystemRepresentation, had, PATH_MAX) : -1;
+            if (m != n || memcmp(had, target, (size_t)n) != 0) return NO;
+        }
+        // A restore can recreate this link as saved, and refuse a link substituted for a saved file.
+        links[rel] = [[NSData dataWithBytes:target length:(NSUInteger)n] base64EncodedStringWithOptions:0];
+        return YES;
     }
     int in = open(from.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (in < 0) return NO;
@@ -628,7 +643,8 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 
 /// A folder entry by entry, when it holds a pipe, a socket or a device or its whole copy failed, issue #97: each plain
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
-static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
+static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped,
+                        NSMutableDictionary *links, uint64_t *total) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
@@ -641,7 +657,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
             if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
-        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
+        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st, name, links)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
         else [skipped addObject:name];
     }
 }
@@ -654,9 +670,10 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     NSMutableArray *saved = [NSMutableArray new], *skipped = [NSMutableArray new];
+    NSMutableDictionary *links = [NSMutableDictionary new];
     uint64_t total = 0;
     for (NSString *rel in files) {
-        if (!RelativePath(rel) || !RecoveryParents(root, rel) || !RecoveryParents(dir, rel)) { [skipped addObject:rel ?: @""]; continue; }
+        if (!RelativePath(rel) || !CaptureParents(root, rel) || !CaptureParents(dir, rel)) { [skipped addObject:rel ?: @""]; continue; }
         NSString *src = [root stringByAppendingPathComponent:rel];
         uint64_t size = 0;
         struct stat own;
@@ -673,13 +690,13 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
         [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-        BOOL copied = !odd && (folder ? [fm copyItemAtPath:src toPath:to error:nil] : RecoverOne(src, to, &own));
+        BOOL copied = !odd && (folder ? [fm copyItemAtPath:src toPath:to error:nil] : RecoverOne(src, to, &own, rel, links));
         if (copied) { [saved addObject:rel]; total += size; }
-        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
+        else if (folder) RecoverEach(src, to, rel, saved, skipped, links, &total);
         else [skipped addObject:rel];
     }
-    if (![self note:record payload:@{@"recovery": @{@"dir": dir, @"root": root ?: @"", @"saved": saved, @"skipped": skipped}}]) {
-        if (error) *error = @"the undo record could not be written";
+    if (![self note:record payload:@{@"recovery": @{@"dir": dir, @"root": root ?: @"", @"saved": saved, @"skipped": skipped, @"links": links}}]) {
+        if (error) *error = @"it did not run";
         return nil;
     }
     return dir;
@@ -720,7 +737,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
                                 @"commits": @(count.integerValue)} mutableCopy];
     if (branch.length) b[@"branch"] = branch;
     if (![self note:record payload:@{@"bundle": b}]) {
-        if (error) *error = @"the undo record could not be written";
+        if (error) *error = @"it did not run";
         return nil;
     }
     return path;
@@ -939,20 +956,133 @@ static NSString *MoveBackWhyNot(NSDictionary *entry, NSString *place, BOOL *back
     return nil;
 }
 
+/// Each component is opened relative to the held directory. The final name is handled separately.
+static int RecoveryParent(int root, NSArray<NSString *> *names, BOOL create) {
+    int dir = fcntl(root, F_DUPFD_CLOEXEC, 0);
+    for (NSUInteger i = 0; dir >= 0 && i + 1 < names.count; i++) {
+        const char *name = names[i].fileSystemRepresentation;
+        int next = openat(dir, name, kRecoveryDirFlags);
+        if (next < 0 && errno == ENOENT && create && (mkdirat(dir, name, 0777) == 0 || errno == EEXIST))
+            next = openat(dir, name, kRecoveryDirFlags);
+        close(dir);
+        dir = next;
+    }
+    return dir;
+}
+
+static BOOL ReadRecoveryLink(int dir, const char *name, char *target, NSData *expected) {
+    ssize_t n = readlinkat(dir, name, target, PATH_MAX);
+    if (n < 0 || n == PATH_MAX) return NO;
+    target[n] = '\0';
+    return !expected || (expected.length == (NSUInteger)n && memcmp(target, expected.bytes, (size_t)n) == 0);
+}
+
+static DIR *RecoveryEntries(int dir) {
+    int fd = openat(dir, ".", kRecoveryDirFlags);
+    if (fd < 0) return NULL;
+    DIR *entries = fdopendir(fd);
+    if (!entries) close(fd);
+    return entries;
+}
+
+static BOOL DotEntry(const char *name) { return strcmp(name, ".") == 0 || strcmp(name, "..") == 0; }
+
+/// Copies into a private temporary folder. Even a link inside a saved directory is copied only as a link.
+static BOOL CopyRecovered(int from, int to, const char *name, BOOL allowLink, NSData *expected) {
+    struct stat st;
+    if (fstatat(from, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return NO;
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX + 1];
+        return allowLink && ReadRecoveryLink(from, name, target, expected) && symlinkat(target, to, name) == 0;
+    }
+    if (expected) return NO;
+    if (S_ISREG(st.st_mode)) {
+        int in = openat(from, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (in < 0) return NO;
+        int out = fstat(in, &st) == 0 && S_ISREG(st.st_mode)
+                  ? openat(to, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+        BOOL ok = out >= 0 && fcopyfile(in, out, NULL, COPYFILE_ALL) == 0;
+        if (out >= 0) close(out);
+        close(in);
+        return ok;
+    }
+    if (!S_ISDIR(st.st_mode)) return NO;
+    int in = openat(from, name, kRecoveryDirFlags);
+    if (in < 0) return NO;
+    int out = mkdirat(to, name, 0700) == 0 ? openat(to, name, kRecoveryDirFlags) : -1;
+    DIR *entries = out >= 0 ? RecoveryEntries(in) : NULL;
+    BOOL ok = entries != NULL;
+    while (ok) {
+        errno = 0;
+        struct dirent *entry = readdir(entries);
+        if (!entry) { ok = errno == 0; break; }
+        if (!DotEntry(entry->d_name)) ok = CopyRecovered(in, out, entry->d_name, YES, nil);
+    }
+    if (ok) ok = fcopyfile(in, out, NULL, COPYFILE_METADATA) == 0;
+    if (entries) closedir(entries);
+    if (out >= 0) close(out);
+    close(in);
+    return ok;
+}
+
+/// Discards only MinMacs's temporary copies. A failed copy never leaves a partial file at its final name.
+static void ClearRecoveryCopy(int dir) {
+    (void)fchmod(dir, 0700);
+    DIR *entries = RecoveryEntries(dir);
+    if (!entries) return;
+    struct dirent *entry;
+    while ((entry = readdir(entries))) {
+        const char *name = entry->d_name;
+        if (DotEntry(name)) continue;
+        int child = openat(dir, name, kRecoveryDirFlags);
+        if (child >= 0) { ClearRecoveryCopy(child); close(child); }
+        (void)unlinkat(dir, name, child >= 0 ? AT_REMOVEDIR : 0);
+    }
+    closedir(entries);
+}
+
+static BOOL RestoreRecovered(int from, int to, const char *name, NSData *expected) {
+    struct stat st;
+    if (fstatat(to, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        char target[PATH_MAX + 1];
+        // Never write over an existing name. A saved link can already be back after a partial restore.
+        return !S_ISLNK(st.st_mode) || (expected && ReadRecoveryLink(to, name, target, expected));
+    }
+    if (errno != ENOENT) return NO;
+    char tmp[] = ".minmacs-copy.XXXXXXXX";
+    if (!mkdtempat_np(to, tmp)) return NO;
+    int work = openat(to, tmp, kRecoveryDirFlags);
+    if (work < 0) return NO;
+    BOOL ok = CopyRecovered(from, work, name, expected != nil, expected) && renameatx_np(work, name, to, name, RENAME_EXCL) == 0;
+    if (!ok) ClearRecoveryCopy(work);
+    struct stat held, named;
+    if (fstat(work, &held) == 0 && fstatat(to, tmp, &named, AT_SYMLINK_NOFOLLOW) == 0
+        && held.st_dev == named.st_dev && held.st_ino == named.st_ino) (void)unlinkat(to, tmp, AT_REMOVEDIR);
+    close(work);
+    return ok;
+}
+
 - (NSString *)unrecover:(NSDictionary *)r {
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = MMRecordString(r, @"dir"), *root = MMRecordString(r, @"root");
     if (![dir hasPrefix:@"/"] || ![root hasPrefix:@"/"] || !HasPathBytes(dir) || !HasPathBytes(root))
         return @"the record does not say where its saved files are";
+    int backup = OpenRecoveryRoot(dir), checkout = OpenRecoveryRoot(root);
+    NSDictionary *links = MMRecordDict(r, @"links");
     NSMutableArray *missed = [NSMutableArray new];
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
-        if (!RelativePath(rel) || !RecoveryParents(dir, rel) || !RecoveryParents(root, rel)) { [missed addObject:rel]; continue; }
-        NSString *to = [root stringByAppendingPathComponent:rel];
-        struct stat st;
-        if (lstat(to.fileSystemRepresentation, &st) == 0) continue;   // never write over what is there now
-        if (![fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]
-            || ![fm copyItemAtPath:[dir stringByAppendingPathComponent:rel] toPath:to error:nil]) [missed addObject:rel];
+        if (backup < 0 || checkout < 0 || !RelativePath(rel)) { [missed addObject:rel]; continue; }
+        NSArray<NSString *> *names = [rel componentsSeparatedByString:@"/"];
+        NSString *encoded = MMRecordString(links, rel);
+        NSData *expected = encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+        int from = RecoveryParent(backup, names, NO);
+        if (from < 0) { [missed addObject:rel]; continue; }
+        int to = RecoveryParent(checkout, names, YES);
+        if (to < 0 || !RestoreRecovered(from, to, names.lastObject.fileSystemRepresentation, expected)) [missed addObject:rel];
+        if (to >= 0) close(to);
+        close(from);
     }
+    if (backup >= 0) close(backup);
+    if (checkout >= 0) close(checkout);
     return missed.count ? [@"these files could not be put back: " stringByAppendingString:[missed componentsJoinedByString:@", "]] : nil;
 }
 
@@ -1075,7 +1205,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     // The person wants a Wrap Up back, even when this Undo cannot finish: from now on its leftovers are only put back
     // or listed, never deleted, MMRemovalDeletesBegan.
     if (([r.kind isEqualToString:@"wrapup"] || r.parentRid.length) && !MMRecordFlag(r.payload, @"undoAsked")
-        && ![self note:r payload:@{@"undoAsked": @YES}]) return @"the undo record could not be written";
+        && ![self note:r payload:@{@"undoAsked": @YES}]) return @"it did not run";
     if (!r.canRestore && r.state == MMUndoDone && r.deletedNow) {
         NSString *bundle = MMRecordString(MMRecordDict(r.payload, @"bundle"), @"path");
         return bundle.length ? [NSString stringWithFormat:@"it was deleted and cannot be brought back. Its commits on no remote are in the git bundle %@", bundle]

@@ -38,6 +38,10 @@ static void Rename(NSString *from, NSString *to) {
     Require(renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) == 0, from);
 }
 
+static void Link(NSString *target, NSString *at) {
+    Require(symlink(target.fileSystemRepresentation, at.fileSystemRepresentation) == 0, at);
+}
+
 static MMUndoRecord *Record(NSString *kind, NSString *parent, NSDictionary *payload) {
     MMUndoRecord *r = [MMUndo.shared begin:@"core" kind:kind finding:@"fixture" subject:kind why:@"fixture" by:@"manual" parent:parent payload:payload];
     Require(r != nil, @"undo record");
@@ -105,6 +109,63 @@ static void Worktree(void) {
     r = Record(@"remove", nil, nil);
     [MMUndo.shared recover:@[@"redirected/config"] from:tree record:r error:&error];
     Check([MMRecordStrings(MMRecordDict(r.payload, @"recovery"), @"skipped") isEqualToArray:@[@"redirected/config"]], @"recovery skips a path through a symlink inside the checkout");
+}
+
+static void RecoveryLinks(void) {
+    NSString *tree = Path(@"restore-checkout"), *file = [tree stringByAppendingPathComponent:@".env"];
+    NSString *archivedTree = Path(@"archived-checkout"), *archivedBackup = Path(@"archived-recovery");
+    NSString *outside = Path(@"outside-recovery"), *sentinel = [outside stringByAppendingPathComponent:@".env"];
+    Write(file, @"saved config");
+    Write([tree stringByAppendingPathComponent:@"ignored/deep/file"], @"saved directory");
+    Write([tree stringByAppendingPathComponent:@"nested/deep/config"], @"saved nested file");
+    Write(sentinel, @"outside both roots");
+    MMUndoRecord *r = Record(@"remove", nil, nil);
+    NSString *backup = [MMUndo.shared recover:@[@".env", @"ignored", @"nested/deep/config"] from:tree record:r error:nil];
+    Require(backup != nil, @"make the copy before substituting a link");
+    NSMutableDictionary *recovery = [MMRecordDict(r.payload, @"recovery") mutableCopy];
+    recovery[@"dir"] = [backup stringByAppendingString:@"/"];
+    recovery[@"root"] = [tree stringByAppendingString:@"/"];
+    Require([MMUndo.shared note:r payload:@{@"recovery": recovery}], @"record the directory paths with trailing slashes");
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    Rename(tree, archivedTree);
+    Directory(tree);
+
+    Rename(backup, archivedBackup);
+    Link(outside, backup);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(file), @"Undo rejects a symlink at the recovery root");
+    Rename(backup, Path(@"recovery-root-link"));
+    Rename(archivedBackup, backup);
+
+    Rename(tree, Path(@"empty-checkout"));
+    NSString *elsewhere = Path(@"outside-checkout");
+    Directory(elsewhere);
+    Link(elsewhere, tree);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists([elsewhere stringByAppendingPathComponent:@".env"]),
+          @"Undo rejects a symlink at the checkout root");
+    Rename(tree, Path(@"checkout-root-link"));
+    Rename(Path(@"empty-checkout"), tree);
+
+    NSString *savedFile = [backup stringByAppendingPathComponent:@".env"];
+    Rename(savedFile, Path(@"saved-recovery-file"));
+    Link(sentinel, savedFile);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && !Exists(file), @"Undo refuses a symlink substituted for a top-level saved file");
+    Rename(savedFile, Path(@"saved-file-link"));
+    Rename(Path(@"saved-recovery-file"), savedFile);
+
+    Link(sentinel, file);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"could not be put back"] && [Read(sentinel) isEqualToString:@"outside both roots"],
+          @"Undo refuses a symlink at a top-level destination");
+    Rename(file, Path(@"destination-file-link"));
+    NSString *nested = [tree stringByAppendingPathComponent:@"nested"];
+    Rename(nested, Path(@"restored-nested"));
+    Link(elsewhere, nested);
+    Check([[MMUndo.shared restore:r.rid] containsString:@"nested/deep/config"] && !Exists([elsewhere stringByAppendingPathComponent:@"deep"]),
+          @"Undo refuses a symlink in the destination's relative parent path");
+    Rename(nested, Path(@"destination-parent-link"));
+    Check([MMUndo.shared restore:r.rid] == nil && [Read(file) isEqualToString:@"saved config"]
+          && [Read([tree stringByAppendingPathComponent:@"ignored/deep/file"]) isEqualToString:@"saved directory"]
+          && [Read([tree stringByAppendingPathComponent:@"nested/deep/config"]) isEqualToString:@"saved nested file"],
+          @"Undo restores the saved entries after the substitutions are removed");
 }
 
 static NSURL *Trash(NSString *name, MMUndoRecord *r) {
@@ -230,12 +291,13 @@ static void UnwritableUndoLog(void) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSString *local = nil;
-        r = MMRunAction(action, action, nil, @"manual", @"fixture", &local);
+        r = MMRunAction(action, action, nil, @"window", @"fixture", &local);
         error = local;
         dispatch_semaphore_signal(done);
     });
     Require(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) == 0, @"action handles the refused write");
-    Check(r == nil && !action.performed && [error containsString:@"undo record"], @"the action does not run when the log refuses its record");
+    Check(r == nil && !action.performed, @"the action does not run when the log refuses its record");
+    Check([error isEqualToString:@"it did not run"], @"a refused undo write uses the window's existing failure notice reason");
 }
 
 int main(void) {
@@ -244,6 +306,7 @@ int main(void) {
                 @"run through core-act.sh");
         PathsAndOutput();
         Worktree();
+        RecoveryLinks();
         TrashUndo();
         Lid();
         UnwritableUndoLog();

@@ -326,7 +326,7 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     }
     MMUndoRecord *record = [MMUndo.shared begin:f.expert kind:action.kind finding:f.findingID subject:f.title
                                             why:why by:by parent:parent payload:parent ? @{@"part": @(index)} : nil];
-    if (!record) { if (error) *error = @"the undo record could not be written"; return nil; }
+    if (!record) { if (error) *error = @"it did not run"; return nil; }
     // What it frees is read before it runs too, since its folder is gone after: a size measured by now, or none.
     NSNumber *diskBefore = MMGainsDiskBefore(action, f);
     uint64_t before = FreeBytes(f.path);
