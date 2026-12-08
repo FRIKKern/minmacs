@@ -190,6 +190,79 @@ rv_fx disp3 "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=sonnet" "$RV" review "$rv_dir/disp3.json" --model auto >"$rv_dir/out.json"
 check "on Codex every look is Sol" "gpt-6.1-sol" "$(rv_vd investigated_by api)"
 
+echo "  -- duplicate verdict rows before and after a look"
+rv_row_claude="$rv_dir/row-claude-$$"
+export RV_ORIGINAL_CLAUDE="$MINMACS_CLAUDE"
+cat >"$rv_row_claude" <<'PY'
+#!/usr/bin/env python3
+import json, os, runpy, sys
+
+original = os.environ["RV_ORIGINAL_CLAUDE"]
+sys.path.insert(0, os.path.dirname(original))
+import fakeanswer
+
+answer = fakeanswer.answer
+
+def with_duplicate_rows(data, schema):
+    result = answer(data, schema)
+    fields = json.loads(schema)["properties"].get("items", {}).get("items", {}).get("properties", {})
+    first = "dispatch" in fields
+    rows = result.get("items", [])
+    if first and os.environ.get("RV_TEST_FACTS"):
+        for row in rows:
+            row["dispatch"] = {"to": "none", "question": ""}
+    phase = os.environ.get("RV_TEST_DUPLICATE_PASS")
+    if "verdict" in fields and phase == ("first" if first else "evidence"):
+        result["items"] = []
+        for row in rows:
+            go = dict(row, verdict="idle", confidence=0.95)
+            keep = dict(row, verdict="in_use", confidence=0.95, keep_evidence="a client uses it")
+            malformed = dict(go)
+            del malformed["reason"]
+            suffix = row["id"].rsplit("#", 1)[-1]
+            duplicates = {"dev": [go, keep], "api": [keep, go], "docs": [go, malformed], "web": [dict(go, verdict=[]), go]}
+            result["items"].extend(duplicates.get(suffix, [go, go]))
+    return result
+
+fakeanswer.answer = with_duplicate_rows
+runpy.run_path(original, run_name="__main__")
+PY
+chmod +x "$rv_row_claude"
+for rv_pass in first evidence; do
+  rv_fx "dups-$rv_pass" "$rv_app" >/dev/null; rv_fresh
+  rv_looks=""
+  if [ "$rv_pass" = evidence ]; then
+    # Keep every look inside the fixture folder, including the other workstream and service.
+    python3 -I - "$rv_dir/dups-$rv_pass.json" "$rv_app" <<'PY'
+import json, sys
+path, folder = sys.argv[1:]
+with open(path) as f:
+    fixture = json.load(f)
+for finding in fixture["findings"]:
+    owner = finding.get("owner") or {"key": "service", "kind": 0, "name": "fixture service"}
+    finding["owner"] = dict(owner, path=folder)
+with open(path, "w") as f:
+    json.dump(fixture, f)
+PY
+    rv_looks="#dev=haiku,#api=haiku,#docs=haiku,#web=haiku,:postgres=haiku"
+  fi
+  MINMACS_CLAUDE="$rv_row_claude" RV_TEST_DUPLICATE_PASS="$rv_pass" RV_TEST_DISPATCH="$rv_looks" \
+    RV_TEST_GO="#dev,#api,#docs,#web,:postgres" "$RV" review "$rv_dir/dups-$rv_pass.json" --model haiku --judge >"$rv_dir/out.json"
+  check "$rv_pass: conflicting and malformed rows preserve a partial review" 0 "$?"
+  for rv_id in dev api; do
+    check "$rv_pass: conflicting verdicts keep $rv_id" "keep review-failed" "$(rv_vd kind "$rv_id") $(rv_vd decided_by "$rv_id")"
+  done
+  for rv_id in docs web; do
+    check "$rv_pass: a malformed duplicate keeps $rv_id" "keep review-failed" "$(rv_vd kind "$rv_id") $(rv_vd decided_by "$rv_id")"
+  done
+  check "$rv_pass: identical valid duplicates preserve the service verdict" "go model" \
+    "$(rv_get "' '.join(v['kind'] + ' ' + v['decided_by'] for k, v in j['verdicts'].items() if k.endswith(':postgres'))")"
+  check "$rv_pass: rejected rows do not reach the judge" no "$([ -e "$RV_TEST_SENT.judge" ] && echo yes || echo no)"
+  if [ "$rv_pass" = evidence ]; then
+    check "the duplicate conclusions came after five looks" 5 "$(grep -c . "$RV_TEST_SENT.looks")"
+  fi
+done
+
 echo "  -- the Eager judge"
 rv_fx judge "$rv_app" --keep "#web" >/dev/null; rv_fresh
 RV_TEST_GO="#dev" RV_TEST_UNSURE="#api,#docs" RV_TEST_KEEP="#api" "$RV" review "$rv_dir/judge.json" --model haiku --judge >"$rv_dir/out.json"
@@ -260,12 +333,26 @@ RV_TEST_JUDGE_ROWS='{
   "#api": [
     {"decision":"idle","confidence":0.9,"evidence":""},
     {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"}
+  ],
+  "#docs": [
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"},
+    {"confidence":0.9,"evidence":"","reason":"no decision"}
+  ],
+  "#web": [
+    {"decision":[],"confidence":0.9,"evidence":"","reason":"bad decision"},
+    {"decision":"idle","confidence":0.9,"evidence":"","reason":"quiet"}
   ]
 }' "$RV" review "$rv_dir/judgeincomplete.json" --model haiku --judge >"$rv_dir/out.json"
 check "an incomplete row with a conflicting decision still keeps the finding" "keep judge-failed" \
   "$(rv_vd kind dev) $(rv_vd decided_by dev)"
-check "an incomplete duplicate with the same decision lets a valid row stand" "go judge quiet" \
-  "$(rv_vd kind api) $(rv_vd decided_by api) $(rv_vd reason api)"
+check "an incomplete duplicate with the same decision keeps the finding" "keep judge-failed" \
+  "$(rv_vd kind api) $(rv_vd decided_by api)"
+for rv_id in docs web; do
+  check "a missing or invalid judge decision keeps $rv_id despite a valid go" "keep judge-failed" \
+    "$(rv_vd kind "$rv_id") $(rv_vd decided_by "$rv_id")"
+done
+check "malformed judge rows leave a distinct valid verdict in place" "go judge" \
+  "$(rv_get "' '.join(v['kind'] + ' ' + v['decided_by'] for k, v in j['verdicts'].items() if k.endswith(':postgres'))")"
 rv_fx judgefail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_GO="#dev" RV_TEST_JUDGE_FAIL=1 "$RV" review "$rv_dir/judgefail.json" --model haiku --judge >"$rv_dir/out.json"
 check "a failed judge is reported" True "$(rv_get "'the judge fails' in (j['judge_error'] or '')")"
@@ -332,7 +419,7 @@ rd_run() {
   rd_m=$1; shift
   mkdir -p "$rd/$rd_m/claude" "$rd/$rd_m/codex"
   MINMACS_HOME="$rd/$rd_m" CLAUDE_CONFIG_DIR="$rd/$rd_m/claude" CODEX_HOME="$rd/$rd_m/codex" RV_TEST_SENT="$rd/$rd_m/sent.json" \
-    RV_TEST_FACTS=1 RV_TEST_COUNT="$rd/$rd_m/count.json" MINMACS_CLAUDE="$ROOT/test/review/fakeclaude.py" MINMACS_CODEX=/usr/bin/false \
+    RV_TEST_FACTS=1 RV_TEST_COUNT="$rd/$rd_m/count.json" MINMACS_CLAUDE="$rv_row_claude" MINMACS_CODEX=/usr/bin/false \
     "$RVD" "$@" 2>"$rd/$rd_m.err"
 }
 rd_run legacy legacy "$rd/day.json" test/review/legacy.json "$rd/legacy.json"; check "the 1.x replay runs" 0 "$?"

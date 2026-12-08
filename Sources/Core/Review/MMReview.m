@@ -320,6 +320,76 @@ static NSDictionary *JudgeSchema(MMVerdictWords *w) {
                          @"confidence": @{@"type": @"number"}, @"evidence": @{@"type": @"string"}, @"reason": @{@"type": @"string"}}}}}};
 }
 
+static BOOL MatchesReviewRow(NSDictionary *row, NSDictionary *schema) {
+    for (NSString *key in schema[@"required"]) if (!row[key]) return NO;
+    NSDictionary *properties = schema[@"properties"];
+    for (NSString *key in row) {
+        NSDictionary *field = properties[key];
+        if (!field && [schema[@"additionalProperties"] isEqual:@NO]) return NO;
+        id value = row[key];
+        NSString *type = field[@"type"];
+        if ([type isEqualToString:@"string"] && !Str(value)) return NO;
+        if ([type isEqualToString:@"number"] && (!Num(value) || CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID())) return NO;
+        if ([type isEqualToString:@"object"] && (!Dict(value) || !MatchesReviewRow(value, field))) return NO;
+        NSArray *choices = field[@"enum"];
+        if (choices && ![choices containsObject:value]) return NO;
+    }
+    return YES;
+}
+
+/// Each entry is a valid row or a failure reason. A failure stays for that ID through all later rows.
+static void CollectReviewRows(NSMutableDictionary<NSString *, id> *results, NSDictionary *response, NSArray<MMFinding *> *batch,
+                              NSDictionary *schema, NSArray<NSString *> *agreementFields, NSString *conflictReason) {
+    NSDictionary *item = schema[@"properties"][@"items"][@"items"];
+    NSMutableDictionary<NSString *, NSString *> *byID = [NSMutableDictionary new];
+    for (MMFinding *f in batch) byID[IDFor(f)] = f.findingID;
+    for (id value in List(response[@"items"])) {
+        NSDictionary *row = Dict(value);
+        NSString *modelID = Str(row[@"id"]);
+        NSString *findingID = modelID ? byID[modelID] : nil;
+        if (!findingID || Str(results[findingID])) continue;
+        if (!ConfidenceNumber(row[@"confidence"]) || !MatchesReviewRow(row, item)) {
+            results[findingID] = @"the model returned a malformed row";
+            continue;
+        }
+        NSDictionary *previous = Dict(results[findingID]);
+        if (!previous) {
+            results[findingID] = row;
+            continue;
+        }
+        for (NSString *key in agreementFields) {
+            if (previous[key] == row[key] || [previous[key] isEqual:row[key]]) continue;
+            results[findingID] = conflictReason;
+            break;
+        }
+    }
+}
+
+static void CollectVerdictRows(NSMutableDictionary<NSString *, id> *results, NSDictionary *response, NSArray<MMFinding *> *batch,
+                               NSDictionary *schema) {
+    CollectReviewRows(results, response, batch, schema, @[@"verdict", @"confidence", @"keep_evidence", @"dispatch"],
+                      @"the model returned conflicting verdicts");
+}
+
+static MMVerdict *VerdictFromReviewRow(id result, MMFinding *f, MMVerdictWords *words, NSString *context, NSDate *now) {
+    MMVerdict *w = [MMVerdict new];
+    NSString *failure = Str(result);
+    if (failure) {
+        w.kind = MMVerdictKeep;
+        w.reason = [NSString stringWithFormat:@"The review failed, so it stays: %@", failure];
+        w.decidedBy = @"review-failed";
+    } else {
+        NSDictionary *row = Dict(result);
+        w.confidence = Confidence(row[@"confidence"]);
+        w.kind = w.confidence < MMMinConfidence ? MMVerdictUnsure : [words kindFor:row[@"verdict"]];
+        w.about = Str(row[@"about"]); w.reason = Str(row[@"reason"]); w.keepEvidence = Str(row[@"keep_evidence"]) ?: @"";
+        w.decidedBy = @"model";
+    }
+    w.word = [words wordFor:w.kind];
+    w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = context; w.madeAt = now;
+    return w;
+}
+
 static NSDictionary *SummarySchema(void) {
     return @{@"type": @"object", @"additionalProperties": @NO, @"required": @[@"summary"], @"properties": @{@"summary": @{@"type": @"string"}}};
 }
@@ -715,8 +785,8 @@ static NSString *TTLFor(MMReview *prev) {
 /// Part of every verdict's context. A verdict of an older era never carries over: bump it when the model reviews ask
 /// or the facts they get change in a way that makes earlier verdicts worth less. e2: Opus and Sol replaced Haiku and
 /// Luna, and 0 and false are sent, so a Haiku verdict made without "no connections" is asked again. e3: Opus dispatches
-/// looks, so a verdict made without the chance of one is asked again.
-static NSString *const kVerdictEra = @"|e3";
+/// looks, so a verdict made without the chance of one is asked again. e4: ask again for verdicts made before row checks.
+static NSString *const kVerdictEra = @"|e4";
 
 static BOOL Carries(MMVerdict *v, NSString *context, NSDate *now, NSTimeInterval maxAge) {
     if (![v.decidedBy isEqualToString:@"model"] && ![v.decidedBy isEqualToString:@"judge"]) return NO;
@@ -778,35 +848,30 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
                    (long)MMBudget.shared.uncachedToday, (long)MMBudget.shared.dailyUncached];
     } else if (send.count) {
         r.sent = (NSInteger)send.count;   // a review the budget stops sends nothing
-        NSMutableDictionary *byID = [NSMutableDictionary new];
-        for (MMFinding *f in send) byID[IDFor(f)] = f;
+        NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary new];
+        NSDictionary *schema = ReviewSchema(q);
         NSMutableArray *errors = [NSMutableArray new];
         NSArray *batches = nil;
-        __block NSInteger byModel = 0;
         dispatches = [NSMutableDictionary new];
-        [self batches:send request:q review:r system:[WithNote(q.system) stringByAppendingString:kDispatchNote] schema:ReviewSchema(q) ttl:TTLFor(prev)
+        [self batches:send request:q review:r system:[WithNote(q.system) stringByAppendingString:kDispatchNote] schema:schema ttl:TTLFor(prev)
                 input:^NSDictionary *(NSArray<MMFinding *> *batch) { return BatchInput(batch, q, nil); }
                 parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
-            for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
-                MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                if (!f || ![batch containsObject:f] || v[f.findingID]) continue;
-                MMVerdict *w = [MMVerdict new];
-                w.confidence = Confidence(x[@"confidence"]);
-                w.kind = [words kindFor:x[@"verdict"]];
-                if (w.confidence < MMMinConfidence) w.kind = MMVerdictUnsure;   // below the floor a verdict counts as unsure
-                w.word = [words wordFor:w.kind];
-                w.about = Str(x[@"about"]); w.reason = Str(x[@"reason"]); w.keepEvidence = Str(x[@"keep_evidence"]) ?: @"";
-                w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.decidedBy = @"model";
-                w.instanceKey = f.instanceKey; w.context = contexts[f.findingID]; w.madeAt = now;
-                byModel++;
-                v[f.findingID] = w;
-                NSDictionary *d = Dict(x[@"dispatch"]);
-                NSString *to = Str(d[@"to"]);
-                if ([@[@"haiku", @"sonnet", @"opus"] containsObject:to ?: @""])
-                    dispatches[f.findingID] = @{@"to": to, @"question": Str(d[@"question"]) ?: @""};
-            }
+            CollectVerdictRows(results, so, batch, schema);
             if (Str(so[@"summary"]).length) [summaries addObject:so[@"summary"]];
         } errors:errors batchesOut:&batches];
+        NSInteger byModel = 0;
+        for (MMFinding *f in send) {
+            NSString *findingID = f.findingID;
+            id result = results[findingID];
+            if (!result || v[findingID]) continue;
+            v[findingID] = VerdictFromReviewRow(result, f, words, contexts[findingID], now);
+            NSDictionary *row = Dict(result);
+            if (!row) continue;
+            byModel++;
+            NSDictionary *dispatch = Dict(row[@"dispatch"]);
+            NSString *to = Str(dispatch[@"to"]);
+            if ([@[@"haiku", @"sonnet", @"opus"] containsObject:to ?: @""]) dispatches[findingID] = dispatch;
+        }
         batchCount = batches.count;
         decided[@"model"] = @(byModel);
         if (errors.count) r.error = errors.firstObject;
@@ -952,11 +1017,11 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     NSMutableArray<MMFinding *> *again = [NSMutableArray new];
     for (MMFinding *f in picked) if (evidence[f.findingID]) [again addObject:f];
     NSDictionary<NSString *, MMVerdict *> *firsts = [v copy];
-    NSMutableDictionary *byID = [NSMutableDictionary new];
-    for (MMFinding *f in again) byID[IDFor(f)] = f;
+    NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary new];
+    NSDictionary *schema = ReviewSchemaWith(q, NO);
     NSMutableArray *errors = [NSMutableArray new];
     [self batches:again request:q review:r system:[WithNote(q.system) stringByAppendingString:kEvidenceNote]
-           schema:ReviewSchemaWith(q, NO) ttl:@"1h"
+           schema:schema ttl:@"1h"
             input:^NSDictionary *(NSArray<MMFinding *> *batch) {
                 return BatchInput(batch, q, ^NSDictionary *(MMFinding *f) {
                     MMVerdict *w = firsts[f.findingID];
@@ -965,21 +1030,17 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
                 });
             }
             parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
-                for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
-                    MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                    if (!f || ![batch containsObject:f] || v[f.findingID] != firsts[f.findingID]) continue;
-                    MMVerdict *w = [MMVerdict new];
-                    w.confidence = Confidence(x[@"confidence"]);
-                    w.kind = [words kindFor:x[@"verdict"]];
-                    if (w.confidence < MMMinConfidence) w.kind = MMVerdictUnsure;
-                    w.word = [words wordFor:w.kind];
-                    w.about = Str(x[@"about"]); w.reason = Str(x[@"reason"]); w.keepEvidence = Str(x[@"keep_evidence"]) ?: @"";
-                    w.evidence = evidence[f.findingID]; w.investigatedBy = onSol ? MMModelCodexFirst : @"haiku";
-                    w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.decidedBy = @"model";
-                    w.instanceKey = f.instanceKey; w.context = contexts[f.findingID]; w.madeAt = now;
-                    v[f.findingID] = w; looked++;
-                }
+                CollectVerdictRows(results, so, batch, schema);
             } errors:errors batchesOut:nil];
+    for (MMFinding *f in again) {
+        NSString *findingID = f.findingID;
+        id result = results[findingID];
+        if (!result || v[findingID] != firsts[findingID]) continue;
+        MMVerdict *w = VerdictFromReviewRow(result, f, words, contexts[findingID], now);
+        w.evidence = evidence[findingID]; w.investigatedBy = onSol ? MMModelCodexFirst : @"haiku";
+        v[findingID] = w;
+        if (Dict(result)) looked++;
+    }
     return looked;
 }
 
@@ -989,13 +1050,10 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     if (!findings.count) return;
     MMVerdictWords *words = WordsFor(q);
     NSDictionary<NSString *, MMVerdict *> *first = [r.verdicts copy] ?: @{};
-    NSMutableDictionary *byID = [NSMutableDictionary new];
-    for (MMFinding *f in findings) byID[IDFor(f)] = f;
     NSMutableArray *errors = [NSMutableArray new];
-    NSMutableDictionary<NSString *, NSString *> *decisions = [NSMutableDictionary new];
-    NSMutableDictionary<NSString *, MMVerdict *> *answers = [NSMutableDictionary new];
-    NSMutableSet<NSString *> *conflicts = [NSMutableSet new];
-    [self batches:findings request:q review:r system:WithNote(JudgeSystem(q)) schema:JudgeSchema(words) ttl:@"1h"
+    NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary new];
+    NSDictionary *schema = JudgeSchema(words);
+    [self batches:findings request:q review:r system:WithNote(JudgeSystem(q)) schema:schema ttl:@"1h"
         input:^NSDictionary *(NSArray<MMFinding *> *batch) {
             return BatchInput(batch, q, ^NSDictionary *(MMFinding *f) {
                 MMVerdict *w = first[f.findingID];
@@ -1004,56 +1062,41 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
             });
         }
         parse:^(NSDictionary *so, NSArray<MMFinding *> *batch) {
-            for (NSDictionary *x in List(so[@"items"]) ?: @[]) {
-                MMFinding *f = Dict(x) ? byID[Str(x[@"id"]) ?: @""] : nil;
-                if (!f || ![batch containsObject:f]) continue;
-                NSString *findingID = f.findingID;
-                if ([conflicts containsObject:findingID]) continue;
-                NSString *d = Str(x[@"decision"]);
-                BOOL keep = [d isEqualToString:words.keep];
-                if (!keep && ![d isEqualToString:words.go]) continue;
-                // A clear decision can conflict even if the rest of its row is incomplete.
-                NSString *previous = decisions[findingID];
-                if (previous && ![previous isEqualToString:d]) {
-                    [conflicts addObject:findingID];
-                    [answers removeObjectForKey:findingID];
-                    continue;
-                }
-                decisions[findingID] = d;
-                if (answers[findingID]) continue;   // use the first valid row when decisions agree
-                NSNumber *confidence = ConfidenceNumber(x[@"confidence"]);
-                NSString *reason = Str(x[@"reason"]), *evidence = Str(x[@"evidence"]);
-                if (!confidence || !reason || !evidence) continue;
-                MMVerdict *old = first[findingID], *w = [MMVerdict new];
-                w.kind = keep ? MMVerdictKeep : MMVerdictGo;
-                w.word = [words wordFor:w.kind];
-                w.confidence = confidence.doubleValue;
-                w.keepEvidence = keep ? evidence : @"";
-                w.reason = reason; w.about = old.about;
-                w.judged = YES; w.decidedBy = @"judge";
-                w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = old.context;
-                w.madeAt = (self.clock ? self.clock() : nil) ?: NSDate.date;
-                answers[findingID] = w;
-            }
+            CollectReviewRows(results, so, batch, schema, @[@"decision"], @"the model returned conflicting decisions");
         } errors:errors batchesOut:nil];
     // Every finding without a valid judge answer stays. The next review asks again.
     NSMutableDictionary<NSString *, MMVerdict *> *v = [first mutableCopy];
-    [v addEntriesFromDictionary:answers];
-    NSString *conflictReason = @"the model returned conflicting decisions";
+    NSInteger answered = 0;
+    NSString *rowFailure = nil;
     for (MMFinding *f in findings) {
-        if (answers[f.findingID]) continue;
         MMVerdict *old = first[f.findingID], *w = [MMVerdict new];
-        w.kind = MMVerdictKeep; w.word = words.keep; w.confidence = old.confidence; w.about = old.about;
-        NSString *why = [conflicts containsObject:f.findingID] ? conflictReason : (errors.firstObject ?: @"no answer");
-        w.reason = [NSString stringWithFormat:@"The judge failed, so it stays: %@", why];
-        w.keepEvidence = @""; w.decidedBy = @"judge-failed";
+        if (v[f.findingID] != old) continue;
+        id result = results[f.findingID];
+        NSDictionary *row = Dict(result);
+        if (row) {
+            BOOL keep = [row[@"decision"] isEqualToString:words.keep];
+            w.kind = keep ? MMVerdictKeep : MMVerdictGo;
+            w.confidence = Confidence(row[@"confidence"]);
+            w.keepEvidence = keep ? row[@"evidence"] : @"";
+            w.reason = row[@"reason"];
+            w.judged = YES; w.decidedBy = @"judge";
+            w.madeAt = (self.clock ? self.clock() : nil) ?: NSDate.date;
+            answered++;
+        } else {
+            NSString *failure = Str(result);
+            if (failure && !rowFailure) rowFailure = failure;
+            w.kind = MMVerdictKeep; w.confidence = old.confidence;
+            w.reason = [NSString stringWithFormat:@"The judge failed, so it stays: %@", failure ?: errors.firstObject ?: @"no answer"];
+            w.keepEvidence = @""; w.decidedBy = @"judge-failed";
+        }
+        w.word = [words wordFor:w.kind]; w.about = old.about;
         w.findingID = f.findingID; w.fingerprint = f.fingerprint; w.instanceKey = f.instanceKey; w.context = old.context;
         v[f.findingID] = w;
     }
-    if (answers.count < findings.count)
-        r.judgeError = conflicts.count ? conflictReason : (errors.firstObject ?: @"the model did not answer");
+    if ((NSUInteger)answered < findings.count)
+        r.judgeError = rowFailure ?: errors.firstObject ?: @"the model did not answer";
     r.verdicts = v;
-    [self count:@"judge" expert:q.expert by:(NSInteger)answers.count];
+    [self count:@"judge" expert:q.expert by:answered];
 }
 
 #pragma mark P45, the summary
