@@ -284,6 +284,35 @@ static void Resilience(NSArray<TExpert *> *experts) {
     MMHistoryMinute afterRollback = [[sameMinute viewAt:40].mac minuteAt:59];
     Check(@"a rollback within a minute averages only the new samples", @"2 30 3",
           [NSString stringWithFormat:@"%u %g %g", (unsigned)afterRollback.passes, afterRollback.cpuPercent, afterRollback.megabytes]);
+    for (NSString *unavailable in @[@"CPU and memory", @"disk"]) {
+        BOOL macMissing = [unavailable isEqualToString:@"CPU and memory"];
+        MMHistory *host = [MMHistory new];
+        __block NSArray *hourMean = nil;
+        host.onHour = ^(NSTimeInterval hour, double memory, double disk) { hourMean = @[@(hour), @(memory), @(disk)]; };
+        [host noteMacCPU:90 memoryUsed:12 << 20 diskFree:20 << 20 at:50];
+        [host noteMacCPU:macMissing ? -1 : 20 memoryUsed:macMissing ? 0 : 2 << 20 diskFree:macMissing ? 4 << 20 : 0 at:10];
+        MMHistoryView *view = [host viewAt:10];
+        MMHistoryRing *missing = macMissing ? view.mac : view.disk;
+        Check([NSString stringWithFormat:@"a rollback leaves a gap without %@", unavailable], @0, @([missing minuteAt:59].passes));
+        [host noteMacCPU:40 memoryUsed:6 << 20 diskFree:8 << 20 at:55];
+        view = [host viewAt:55];
+        MMHistoryMinute mac = [view.mac minuteAt:59], disk = [view.disk minuteAt:59];
+        Check([NSString stringWithFormat:@"both host rings average only samples since the rollback without %@", unavailable],
+              macMissing ? @"1 40 6 / 2 6" : @"2 30 4 / 1 8",
+              [NSString stringWithFormat:@"%u %g %g / %u %g", (unsigned)mac.passes, mac.cpuPercent, mac.megabytes,
+                                         (unsigned)disk.passes, disk.megabytes]);
+        [host noteMacCPU:50 memoryUsed:10 << 20 diskFree:16 << 20 at:3600];
+        Check([NSString stringWithFormat:@"weekly means exclude samples before the rollback without %@", unavailable], @YES,
+              @([hourMean isEqual:macMissing ? @[@0, @(6 << 20), @(6 << 20)] : @[@0, @(4 << 20), @(8 << 20)]]));
+    }
+    MMHistory *noReadings = [MMHistory new];
+    [noReadings noteMacCPU:20 memoryUsed:2 << 20 diskFree:4 << 20 at:50];
+    [noReadings noteMacCPU:-1 memoryUsed:0 diskFree:0 at:59];
+    [noReadings noteMacCPU:40 memoryUsed:6 << 20 diskFree:8 << 20 at:55];
+    MMHistoryView *afterEmptyTick = [noReadings viewAt:55];
+    Check(@"the rollback is measured from a host tick even when it had no readings", @"1 1",
+          [NSString stringWithFormat:@"%u %u", (unsigned)[afterEmptyTick.mac minuteAt:59].passes,
+                                     (unsigned)[afterEmptyTick.disk minuteAt:59].passes]);
     NSTimeInterval later = 3600 + 983040 * 60.0; // The low minute tag and physical slot both repeat.
     Check(@"an old ring cell is still a gap after its minute tag repeats", @0, @([[history viewAt:later].mac minuteAt:59].passes));
     [history noteMacCPU:60 memoryUsed:9 << 20 diskFree:8 << 20 at:later];

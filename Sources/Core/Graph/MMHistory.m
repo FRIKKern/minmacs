@@ -320,8 +320,8 @@ static NSString *StateWord(MMAgentState st) {
     NSUInteger _subCount, _subNext;
     NSUInteger _refused, _dropped, _fills;
     MMHostLoad _lastLoad;
-    uint32_t _hour;                                     // the hour of the last Mac value noted, hours since 1970
-    BOOL _hasHour;
+    NSTimeInterval _lastHostTick;
+    BOOL _hasHostTick;
     MMHistoryView *_latest;
     id _eventsToken;
 }
@@ -372,19 +372,18 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
     if (!HistoryTime(t)) return;
     os_unfair_lock_lock(&_lock);
     // The hour turned: the one that ended is read before this value takes the first of its cells.
-    uint32_t hour = (uint32_t)(t / 3600), ended = 0;
+    uint32_t hour = (uint32_t)(t / 3600), previousHour = (uint32_t)(_lastHostTick / 3600);
     double memoryMean = -1, diskMean = -1;
-    if (_hasHour && hour > _hour) {
-        ended = _hour;
-        if (_slots[kMacSlot].kind) memoryMean = HourMean(&_slots[kMacSlot], ended);
-        if (_slots[kDiskSlot].kind) diskMean = HourMean(&_slots[kDiskSlot], ended);
-    }
-    if (_hasHour && hour < _hour) {
+    if (_hasHostTick && hour > previousHour) {
+        if (_slots[kMacSlot].kind) memoryMean = HourMean(&_slots[kMacSlot], previousHour);
+        if (_slots[kDiskSlot].kind) diskMean = HourMean(&_slots[kDiskSlot], previousHour);
+    } else if (_hasHostTick && t < _lastHostTick) {
+        // A rollback invalidates both rings even when this tick has missing readings.
         memset(_slots[kMacSlot].cells, 0, sizeof _slots[kMacSlot].cells);
         memset(_slots[kDiskSlot].cells, 0, sizeof _slots[kDiskSlot].cells);
     }
-    _hour = hour;
-    _hasHour = YES;
+    _lastHostTick = t;
+    _hasHostTick = YES;
     MMHistoryHourDone done = (memoryMean >= 0 || diskMean >= 0) ? self.onHour : nil;
     if (isfinite(cpuPercent) && cpuPercent >= 0) {
         _slots[kMacSlot].kind = MMHistoryMac;
@@ -395,7 +394,7 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
         AddValue(&_slots[kDiskSlot], t, -1, free / 1048576.0);
     }
     os_unfair_lock_unlock(&_lock);
-    if (done) done((NSTimeInterval)ended * 3600, memoryMean, diskMean);
+    if (done) done((NSTimeInterval)previousHour * 3600, memoryMean, diskMean);
 }
 
 /// Lock held. The slot of a tree with this kind and key, or a new one. -1 when 200 rings are live.
