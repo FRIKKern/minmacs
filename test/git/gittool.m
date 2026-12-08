@@ -14,6 +14,7 @@
 //   dirs <path>                           the git dir and common dir MMGitDirsOf reads for path, or null
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
+#import "Core/Know/MMFactCache.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
 #import <sys/resource.h>
@@ -213,6 +214,48 @@ static int ReplaceGitfile(NSString *root, NSString *path, NSString *linkedGitfil
     Print(@{ @"linkedRepo": linked.repo ?: NSNull.null, @"linkedFresh": linkedFresh.json ?: NSNull.null,
              @"linkedUpdated": linkedUpdated.json ?: NSNull.null, @"mainIndexed": @(main.isMain),
              @"mainFresh": mainFresh.json ?: NSNull.null, @"mainUpdated": mainUpdated.json ?: NSNull.null });
+    return 0;
+}
+
+static int DelayedWalk(NSString *root, NSString *lostPath, NSString *replacedPath, NSString *mainGitdir) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root];
+    Scan();
+    MMWorktree *lost = TreeAt(lostPath), *replaced = TreeAt(replacedPath);
+    if (!lost || !replaced || lost.isMain || replaced.isMain) return 2;
+    NSMutableArray *formerHeads = [NSMutableArray new];
+    for (MMWorktree *w in @[lost, replaced]) {
+        NSString *gitDir = MMGitDirsOf(w.path)[@"gitDir"];
+        if (!gitDir) return 2;
+        [formerHeads addObject:[gitDir stringByAppendingPathComponent:@"HEAD"]];
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    __block BOOL evicted = NO;
+    __block NSString *freshHead;
+    MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
+        if (![step isEqualToString:@"walk"]) return;
+        // The worker already read both gitfiles. Reconcile the two changes before its reply is published.
+        for (MMWorktree *w in @[lost, replaced]) {
+            NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"];
+            if (![fm moveItemAtPath:dotgit toPath:[dotgit stringByAppendingString:@".saved"] error:nil]) return;
+        }
+        NSString *replacement = [replaced.path stringByAppendingPathComponent:@".git"];
+        if (![fm copyItemAtPath:mainGitdir toPath:replacement error:nil]) return;
+        evicted = !ReadFacts(lost, YES) && !TreeAt(lostPath);
+        freshHead = ReadFacts(replaced, YES).head;
+    };
+    Scan();    // the delayed reply publishes and its non-forced update pass runs
+    MMRepoIndexTestStep = nil;
+    [ix saveCaches];
+    MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMWorktree *main = TreeAt(replacedPath);
+    BOOL formerHeadsPresent = YES;
+    for (NSString *head in formerHeads) if (![fm fileExistsAtPath:head]) formerHeadsPresent = NO;
+    Print(@{ @"evicted": @(evicted), @"freshHead": freshHead ?: NSNull.null, @"formerHeadsPresent": @(formerHeadsPresent),
+             @"lostIndexed": @((BOOL)(TreeAt(lostPath) != nil)), @"mainIndexed": @(main.isMain),
+             @"updatedHead": [ix factsFor:main wait:NO].head ?: NSNull.null,
+             @"lostSavedHead": [saved peek:lost.path][@"files"][@"head"] ?: NSNull.null,
+             @"mainSavedHead": [saved peek:replaced.path][@"files"][@"head"] ?: NSNull.null });
     return 0;
 }
 
@@ -510,6 +553,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         if ([cmd isEqualToString:@"replace-gitfile"] && a.count == 4) return ReplaceGitfile(a[0], a[1], a[2], a[3]);
+        if ([cmd isEqualToString:@"delayed-walk"] && a.count == 4) return DelayedWalk(a[0], a[1], a[2], a[3]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }
