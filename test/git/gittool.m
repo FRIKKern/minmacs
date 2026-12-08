@@ -64,6 +64,12 @@ static MMWorktree *TreeAt(NSString *path) {
     return nil;
 }
 
+static BOOL RetargetLink(NSString *path, NSString *target) {
+    NSString *pending = [path stringByAppendingString:@".pending"];
+    return symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) == 0 &&
+           rename(pending.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
+}
+
 static int Worker(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *entry = [env[@"MM_GIT_TEST_RETARGET_ENTRY"] stringByStandardizingPath], *root = env[@"MM_GIT_TEST_RETARGET_ROOT"];
@@ -71,9 +77,7 @@ static int Worker(void) {
     if (entry.length && root.length && target.length) {
         MMWorkerTestResolvedLinked = ^(NSString *path) {
             if (![path isEqualToString:entry]) return;
-            NSString *pending = [root stringByAppendingString:@".pending"];
-            if (symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) != 0 ||
-                rename(pending.fileSystemRepresentation, root.fileSystemRepresentation) != 0) _exit(2);
+            if (!RetargetLink(root, target)) _exit(2);
         };
     }
     return MMWorkerChildMain();
@@ -323,10 +327,13 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
     MMFactCache *original = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
     if (![aliasHead isEqualToString:[original peek:alias.path][@"files"][@"head"]]) return 2;
     __block BOOL retargeted = NO;
+    __block BOOL readDuringWalk = NO;
     __block MMGitFacts *fresh;
     __block NSString *cachedAlias, *savedBeforeUpdate;
     MMRepoIndexTestStep = ^(NSString *at, NSString *path) {
         if ([at isEqualToString:@"walk"]) {
+            if (readDuringWalk) return;
+            readDuringWalk = YES;
             // The worker sampled the old alias. Retarget it during a fresh read before that reply publishes.
             fresh = ReadFacts(alias, YES);
             cachedAlias = [ix factsFor:alias wait:NO].head;
@@ -335,14 +342,12 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
             savedBeforeUpdate = [invalidated peek:alias.path][@"files"][@"head"];
             return;
         }
-        if (![at isEqualToString:step] || ![path isEqualToString:alias.path]) return;
-        NSString *pending = [aliasPath stringByAppendingString:@".pending"];
-        retargeted = symlink(target.fileSystemRepresentation, pending.fileSystemRepresentation) == 0 &&
-                     rename(pending.fileSystemRepresentation, aliasPath.fileSystemRepresentation) == 0;
+        if (retargeted || ![at isEqualToString:step] || ![path isEqualToString:alias.path]) return;
+        retargeted = RetargetLink(aliasPath, target);
     };
     Scan();
     MMRepoIndexTestStep = nil;
-    BOOL aliasIndexed = TreeAt(aliasPath) != nil;
+    BOOL oldAliasIndexed = [TreeAt(aliasPath).realPath isEqualToString:alias.realPath];
     NSString *lookedUp = [ix factsFor:[ix worktreeAt:aliasPath] wait:NO].head;
     NSString *aliasUpdated = ReadFacts(alias, NO).head;
     MMWorktree *after = TreeAt(target);
@@ -352,9 +357,40 @@ static int RetargetFresh(NSString *root, NSString *aliasPath, NSString *target, 
     Print(@{@"retargeted": @(retargeted), @"freshHead": fresh.head ?: NSNull.null,
             @"sameRepo": @([after.repo isEqualToString:independent.repo]),
             @"targetHead": nonForced ?: NSNull.null, @"savedHead": [saved peek:independent.path][@"files"][@"head"] ?: NSNull.null,
-            @"cachedAlias": cachedAlias ?: NSNull.null, @"savedBeforeUpdate": savedBeforeUpdate ?: NSNull.null, @"aliasIndexed": @(aliasIndexed),
+            @"cachedOldHead": @([cachedAlias isEqualToString:aliasHead]), @"savedOldHead": @([savedBeforeUpdate isEqualToString:aliasHead]),
+            @"oldAliasIndexed": @(oldAliasIndexed),
             @"lookedUp": lookedUp ?: NSNull.null, @"aliasUpdated": aliasUpdated ?: NSNull.null,
             @"savedAlias": [saved peek:alias.path][@"files"][@"head"] ?: NSNull.null});
+    return 0;
+}
+
+static int RetargetOnlyAlias(NSString *aliasPath, NSString *target, NSString *step) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[aliasPath];
+    Scan();
+    MMWorktree *alias = TreeAt(aliasPath);
+    if (!alias || ![ix factsFor:alias wait:NO].head || TreeAt(target) || Stat(@"walks") != Stat(@"walksDone")) return 2;
+
+    __block BOOL retargeted = NO;
+    MMRepoIndexTestStep = ^(NSString *at, NSString *path) {
+        if (!retargeted && [at isEqualToString:step] && [path isEqualToString:alias.path])
+            retargeted = RetargetLink(aliasPath, target);
+    };
+    MMGitFacts *fresh = ReadFacts(alias, YES);
+    MMRepoIndexTestStep = nil;
+
+    NSString *head = nil;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    do {
+        head = [ix factsFor:[ix worktreeAt:aliasPath] wait:NO].head;
+        if (head) break;
+        usleep(10000);
+    } while (deadline.timeIntervalSinceNow > 0);
+    [ix saveCaches];
+    MMFactCache *saved = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    Print(@{@"retargeted": @(retargeted), @"freshHead": fresh.head ?: NSNull.null, @"head": head ?: NSNull.null,
+            @"independentIndexed": @((BOOL)(TreeAt(target) != nil)),
+            @"savedHead": [saved peek:alias.path][@"files"][@"head"] ?: NSNull.null});
     return 0;
 }
 
@@ -677,6 +713,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"delayed-walk"] && a.count == 5)
             return DelayedWalk(a[0], a[1], a[2], a[3], [a[4] length] ? a[4] : nil);
         if ([cmd isEqualToString:@"retarget-fresh"] && a.count == 4) return RetargetFresh(a[0], a[1], a[2], a[3]);
+        if ([cmd isEqualToString:@"retarget-only-alias"] && a.count == 3) return RetargetOnlyAlias(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"lost-common-dir"] && a.count == 3) return LostCommonDir(a[0], a[1], a[2]);
         fprintf(stderr, "unknown command\n");
         return 2;

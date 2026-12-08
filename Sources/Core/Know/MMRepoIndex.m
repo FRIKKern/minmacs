@@ -830,8 +830,11 @@ static NSString *CheckoutRealPath(NSString *path) {
                 _walkRetargeted[path] = target;
             }
             factsChanged = [self dropFactsAt:path];
+            // A live replacement can be found by an ordinary lookup while rediscovery is in flight.
+            if (current) [_facts removeObjectForKey:path];
         }
     }
+    if (current) [self refresh:nil];
     if (treeChanged) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
     return factsChanged;
 }

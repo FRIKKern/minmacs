@@ -130,9 +130,15 @@ for gr_step in freshDirs write; do
   check "git: retarget at $gr_step: the other checkout keeps its repo and detached HEAD in memory and on disk" \
     "True|$gr_linked_head|$gr_linked_head" "$(gr_walk "'|'.join(str(j[k]) for k in ('sameRepo', 'targetHead', 'savedHead'))")"
   check "git: retarget at $gr_step: memory, disk and the delayed reply discard the old alias" \
-    "None|None|False" "$(gr_walk "'|'.join(str(j[k]) for k in ('cachedAlias', 'savedBeforeUpdate', 'aliasIndexed'))")"
+    "False|False|False" "$(gr_walk "'|'.join(str(j[k]) for k in ('cachedOldHead', 'savedOldHead', 'oldAliasIndexed'))")"
   check "git: retarget at $gr_step: lookup, a non-forced alias read and its saved HEAD all use the new checkout" \
     "$gr_linked_head|$gr_linked_head|$gr_linked_head" "$(gr_walk "'|'.join(str(j[k]) for k in ('lookedUp', 'aliasUpdated', 'savedAlias'))")"
+  gr_only_alias="$G/resilience/only-link-$gr_step"
+  ln -s "$gr_fresh_a" "$gr_only_alias"
+  GO=$(perl -e 'alarm shift; exec @ARGV' 15 "$GT" retarget-only-alias "$gr_only_alias" "$gr_fresh_b" "$gr_step")
+  check "git: retarget at $gr_step: an ordinary lookup recovers and saves HEAD through the only alias" \
+    "True|None|False|$gr_linked_head|$gr_linked_head" \
+    "$(gr_walk "'|'.join(str(j[k]) for k in ('retargeted', 'freshHead', 'independentIndexed', 'head', 'savedHead'))")"
 done
 
 gr_invalid="$G/resilience/common-file"; touch "$gr_invalid"
