@@ -8,7 +8,7 @@
 /// New code. Research track B built and timed an ad-hoc signed XPC service on this Mac: 13.9 ms cold, 0.03 ms a call.
 /// Requests and replies are property lists, so the same calls cross XPC and a pipe to a child unchanged.
 @protocol MMWorker <NSObject>
-/// The quick tier of the Sizer, P16, for each root. Each value holds the keys allocated, freedIfDeleted, files and errors.
+/// The quick tier of the Sizer, P16, for each root: allocated, freedIfDeleted, files, errors and permissionDenied.
 - (void)sizeTrees:(NSArray<NSString *> *)roots
             reply:(void (^)(NSDictionary<NSString *, NSDictionary *> *sizes, NSError *error))reply;
 /// The exact tier of the Sizer: the bytes deleting all roots together frees, with clone extents counted once.

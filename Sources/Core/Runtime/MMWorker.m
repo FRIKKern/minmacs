@@ -209,8 +209,8 @@ static id SizeTrees(NSDictionary *args, NSString **error) {
 #endif
         @autoreleasepool {
             MMSize s = [MMSizer quick:root];
-            out[root] = @{@"allocated": @(s.allocated), @"freedIfDeleted": @(s.freedIfDeleted),
-                          @"files": @(s.files), @"errors": @(s.errors)};
+            out[root] = @{@"allocated": @(s.allocated), @"freedIfDeleted": @(s.freedIfDeleted), @"files": @(s.files),
+                          @"errors": @(s.errors), @"permissionDenied": @(s.permissionDenied)};
         }
     }
     return out;
