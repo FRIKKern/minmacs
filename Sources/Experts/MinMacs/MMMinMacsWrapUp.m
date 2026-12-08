@@ -85,12 +85,17 @@ NSString *MMMinMacsHelperName(NSString *process, NSArray<NSString *> *args) {
 }
 
 NSArray<NSString *> *MMMinMacsHelperKeys(NSString *worktree, NSArray<NSString *> *names) {
-    NSCountedSet *seen = [NSCountedSet new];
+    NSSet *reserved = [NSSet setWithArray:names];
+    NSMutableDictionary<NSString *, NSNumber *> *seen = [NSMutableDictionary new];
     NSMutableArray *keys = [NSMutableArray new];
     for (NSString *n in names) {
-        [seen addObject:n];
-        NSUInteger k = [seen countForObject:n];
-        [keys addObject:k > 1 ? [NSString stringWithFormat:@"%@#%@#%lu", worktree, n, (unsigned long)k] : [NSString stringWithFormat:@"%@#%@", worktree, n]];
+        NSUInteger k = [seen[n] unsignedIntegerValue];
+        NSString *name = n;
+        do {
+            if (++k > 1) name = [NSString stringWithFormat:@"%@#%lu", n, (unsigned long)k];
+        } while (k > 1 && [reserved containsObject:name]);
+        seen[n] = @(k);
+        [keys addObject:[NSString stringWithFormat:@"%@#%@", worktree, name]];
     }
     return keys;
 }
@@ -161,9 +166,8 @@ static const NSTimeInterval kPortWait = 15;        // restore waits this long fo
 
 /// One read of one browser instance's tabs.
 @interface MMMMTabRead : NSObject
-@property (strong) NSDate *at;
+@property NSTimeInterval at;
 @property (copy) NSArray<MMMinMacsTab *> *tabs;
-@property (copy) NSString *error;
 @end
 @implementation MMMMTabRead
 @end
@@ -179,13 +183,6 @@ static NSMutableSet<NSString *> *TabReadsQueued(void) {
     return s;
 }
 
-static MMProcKey KeyOf(NSString *s) {
-    NSArray *p = [s componentsSeparatedByString:@":"];
-    MMProcKey k = { 0, 0 };
-    if (p.count == 2) { k.pid = [p[0] intValue]; k.startSec = (uint64_t)[p[1] longLongValue]; }
-    return k;
-}
-
 /// NO on main and on the graph queue, which must never wait on an Apple event.
 static BOOL MayWaitHere(void) {
     if (NSThread.isMainThread) return NO;
@@ -193,24 +190,30 @@ static BOOL MayWaitHere(void) {
     return !(label && !strcmp(label, "no.guerrilla.minmacs.core.graph"));
 }
 
-static MMMMTabRead *ReadTabs(pid_t pid, NSString *bid) {
-    NSString *err = nil;
-    NSArray *tabs = [MMMinMacsTabBridgeNow() tabsOf:pid bundleID:bid error:&err];
+static MMMMTabRead *ReadTabs(MMProcKey key, NSString *bid) {
     MMMMTabRead *r = [MMMMTabRead new];
-    r.at = NSDate.date; r.tabs = tabs ?: @[]; r.error = tabs ? nil : (err ?: @"its tabs cannot be read");
+    r.at = NSProcessInfo.processInfo.systemUptime;
+    NSArray *tabs = MMProcAlive(key) ? [MMMinMacsTabBridgeNow() tabsOf:key.pid bundleID:bid error:NULL] : nil;
+    r.tabs = tabs && MMProcAlive(key) ? tabs : @[];
     return r;
 }
 
-static NSSet<NSString *> *URLsOf(MMMMTabRead *r) {
+static NSArray *TabKey(MMMinMacsTab *t) { return @[@(t.windowID), @(t.tabID), t.url ?: @""]; }
+
+static NSSet<NSArray *> *TabKeysOf(MMMMTabRead *r) {
     NSMutableSet *out = [NSMutableSet new];
-    for (MMMinMacsTab *t in r.tabs) if (t.url) [out addObject:t.url];
+    for (MMMinMacsTab *t in r.tabs) if (!t.privateWindow && t.url.length) [out addObject:TabKey(t)];
     return out;
 }
 
-static void KeepRead(NSString *key, MMMMTabRead *r) {
+static BOOL KeepRead(NSString *key, MMMMTabRead *r) {
     @synchronized (TabReads()) {
-        if (TabReads().count > 64) [TabReads() removeAllObjects];
-        if (r) TabReads()[key] = r;
+        MMMMTabRead *before = TabReads()[key];
+        if (before && before.at > r.at) return NO;
+        if (!before && TabReads().count >= 64) [TabReads() removeAllObjects];
+        TabReads()[key] = r;
+        NSSet *keys = TabKeysOf(r);
+        return ![keys isEqualToSet:TabKeysOf(before)] || (keys.count && r.at - before.at >= kTabsFresh);
     }
 }
 
@@ -219,34 +222,37 @@ static void KeepRead(NSString *key, MMMMTabRead *r) {
 /// open asks the graph for a rebuild, so the plan shows it.
 static MMMMTabRead *TabsOf(MMProcKey k, NSString *bid, BOOL wait) {
     NSString *key = [NSString stringWithFormat:@"%@|%@", bid, MMProcKeyString(k)];
-    if (wait) { MMMMTabRead *r = ReadTabs(k.pid, bid); KeepRead(key, r); return r; }
+    if (wait) { MMMMTabRead *r = ReadTabs(k, bid); KeepRead(key, r); return r; }
     MMMMTabRead *have;
     @synchronized (TabReads()) { have = TabReads()[key]; }
-    if (have && -have.at.timeIntervalSinceNow < kTabsFresh) return have;
+    if (have && NSProcessInfo.processInfo.systemUptime - have.at < kTabsFresh) return have;
     @synchronized (TabReadsQueued()) {
-        if ([TabReadsQueued() containsObject:key]) return have;
+        if ([TabReadsQueued() containsObject:key]) return nil;
         [TabReadsQueued() addObject:key];
     }
     dispatch_async(MMQueue(@"minmacs", @"tabs", QOS_CLASS_UTILITY), ^{
         id<MMMinMacsTabBridge> b = MMMinMacsTabBridgeNow();
-        BOOL may = [b respondsToSelector:@selector(mayReadWithoutAsking:bundleID:)] && [b mayReadWithoutAsking:k.pid bundleID:bid];
+        NSTimeInterval at = NSProcessInfo.processInfo.systemUptime;
+        BOOL may = MMProcAlive(k) && [b respondsToSelector:@selector(mayReadWithoutAsking:bundleID:)] &&
+                   [b mayReadWithoutAsking:k.pid bundleID:bid];
         MMMMTabRead *r;
-        if (may) r = ReadTabs(k.pid, bid);
-        else { r = [MMMMTabRead new]; r.at = NSDate.date; r.tabs = @[]; r.error = @"MinMacs may not read its tabs without asking"; }
-        KeepRead(key, r);
+        if (may) r = ReadTabs(k, bid);
+        else { r = [MMMMTabRead new]; r.at = at; r.tabs = @[]; }
+        BOOL changed = KeepRead(key, r);
         @synchronized (TabReadsQueued()) { [TabReadsQueued() removeObject:key]; }
-        if (may && ![URLsOf(r) isEqualToSet:URLsOf(have)]) [MMGraph.shared rebuild:@"minmacs localhost tabs"];
+        if (changed) [MMGraph.shared rebuild:@"minmacs localhost tabs"];
     });
-    return have;
+    return nil;
 }
 
 /// The tabs on localhost, 127.0.0.1 or ::1 at one of ports, outside private windows.
 static NSArray<MMMinMacsTab *> *LocalTabs(NSArray<MMMinMacsTab *> *tabs, NSSet<NSNumber *> *ports) {
     NSMutableArray *out = [NSMutableArray new];
     for (MMMinMacsTab *t in tabs) {
-        if (t.privateWindow || !t.url.length) continue;
+        if (t.privateWindow || !t.url.length || !t.windowID || t.tabID <= 0) continue;
         if (!MMMinMacsIsLocalHost([NSURL URLWithString:t.url].host)) continue;
-        if ([ports containsObject:@(MMMinMacsPortOf(t.url))]) [out addObject:t];
+        NSInteger port = MMMinMacsPortOf(t.url);
+        if (port && [ports containsObject:@(port)]) [out addObject:t];
     }
     return out;
 }
@@ -273,7 +279,7 @@ static NSString *PortWords(NSArray<NSNumber *> *ports) {
 #pragma mark - The tabs policy
 
 @interface MMMinMacsExpert (MMWrapUpLookup)
-- (MMFinding *)finding:(NSString *)findingID in:(MMFacts *)facts;
+- (MMFinding *)appMatching:(NSString *)findingID instance:(NSString *)instance in:(MMFacts *)facts otherInstance:(BOOL *)other;
 @end
 
 /// On fresh facts: the browser is still on the close list and no working agent started it. A browser that quit
@@ -284,10 +290,13 @@ static NSString *PortWords(NSArray<NSNumber *> *ports) {
 - (NSString *)workKeeps:(MMFinding *)f facts:(MMFacts *)facts {
     NSString *bid = f.facts[@"bundleID"], *name = f.facts[@"name"] ?: bid;
     if (!bid.length) return @"cannot verify: the part names no browser";
-    NSString *agent = nil;
-    MMFinding *now = [MMMinMacsExpert.shared finding:[@"minmacs:app:" stringByAppendingString:bid] in:facts];
-    if (now && [now.instanceKey isEqualToString:f.instanceKey]) agent = now.facts[@"agent"];
-    return BrowserKept(name, MMMinMacsVerdictName([MMMinMacsRules.shared verdictFor:bid]), agent);
+    MMProcKey key = MMMinMacsProcKey(f.instanceKey);
+    MMProc *p = [facts.sample proc:key.pid];
+    if (!p || p.startSec != key.startSec) return nil;
+    MMFinding *now = [MMMinMacsExpert.shared appMatching:[@"minmacs:app:" stringByAppendingString:bid]
+                                              instance:f.instanceKey in:facts otherInstance:NULL];
+    if (!now) return @"it is no longer running";
+    return BrowserKept(name, now.facts[@"verdict"], now.facts[@"agent"]);
 }
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r { return nil; }
 @end
@@ -305,10 +314,11 @@ static id<MMExpertPolicy> TabsPolicy(void) {
 /// The record keeps the tabs that closed and how to open them again.
 @interface MMMMTabsClose : NSObject <MMAction>
 @property (strong) MMFinding *finding;
+@property (copy) NSSet<NSArray *> *plannedTabs;
 @end
 @implementation MMMMTabsClose
 - (NSString *)kind { return @"tabs"; }
-- (MMProcKey)key { return KeyOf(self.finding.instanceKey); }
+- (MMProcKey)key { return MMMinMacsProcKey(self.finding.instanceKey); }
 /// Nothing here holds the worktree back: a browser that quit or tabs that closed leave nothing to do.
 - (NSString *)recheck { return nil; }
 - (NSString *)dryRun {
@@ -322,26 +332,31 @@ static id<MMExpertPolicy> TabsPolicy(void) {
     MMProcKey k = self.key;
     NSArray<NSString *> *planned = f.facts[@"urls"] ?: @[];
     if (!MMProcAlive(k)) { [MMUndo.shared note:record payload:@{@"tabs": @[], @"note": @"the browser quit, so no tab was closed"}]; return YES; }
+    id<MMMinMacsTabBridge> bridge = MMMinMacsTabBridgeNow();
     NSString *err = nil;
-    NSArray<MMMinMacsTab *> *tabs = [MMMinMacsTabBridgeNow() tabsOf:k.pid bundleID:bid error:&err];
+    NSArray<MMMinMacsTab *> *tabs = [bridge tabsOf:k.pid bundleID:bid error:&err];
     // What cannot be read is kept: the tabs stay open, and the rest of the Wrap Up goes on.
     if (!tabs) { [MMUndo.shared note:record payload:@{@"tabs": @[], @"note": [@"no tab was closed: " stringByAppendingString:err ?: @"its tabs cannot be read"]}]; return YES; }
-    NSCountedSet *left = [[NSCountedSet alloc] initWithArray:planned];
+    NSMutableSet *left = [self.plannedTabs mutableCopy];
     NSMutableArray<MMMinMacsTab *> *targets = [NSMutableArray new];
     for (MMMinMacsTab *t in LocalTabs(tabs, [NSSet setWithArray:f.facts[@"ports"] ?: @[]])) {
-        if (![left countForObject:t.url]) continue;   // opened or moved there since the plan read the tabs
-        [left removeObject:t.url];
+        NSArray *key = TabKey(t);
+        if (![left containsObject:key]) continue;   // opened or moved there since the plan read the tabs
+        [left removeObject:key];
         [targets addObject:t];
     }
-    NSArray<MMMinMacsTab *> *closed = targets.count ? [MMMinMacsTabBridgeNow() close:targets pid:k.pid bundleID:bid] : @[];
+    NSArray<MMMinMacsTab *> *closed = targets.count && MMProcAlive(k) ? [bridge close:targets pid:k.pid bundleID:bid] : @[];
     NSMutableArray *rows = [NSMutableArray new], *urls = [NSMutableArray new];
+    NSMutableOrderedSet *ports = [NSMutableOrderedSet new];
     for (MMMinMacsTab *t in closed) {
         [rows addObject:@{@"url": t.url ?: @"", @"host": t.host ?: @"", @"title": t.title ?: @""}];
-        if (t.url) [urls addObject:t.url];
+        NSInteger port = MMMinMacsPortOf(t.url);
+        if (port) { [urls addObject:t.url]; [ports addObject:@(port)]; }
     }
-    NSMutableDictionary *more = [@{@"tabs": rows, @"kept": @(planned.count - closed.count), @"browser": bid ?: @"", @"pid": f.instanceKey ?: @""} mutableCopy];
+    NSMutableDictionary *more = [@{@"tabs": rows, @"kept": @(planned.count - MIN(planned.count, closed.count)),
+                                    @"browser": bid ?: @"", @"pid": f.instanceKey ?: @""} mutableCopy];
     if (urls.count) {
-        more[@"reopen"] = @{@"bundleID": bid ?: @"", @"appPath": f.facts[@"bundlePath"] ?: @"", @"urls": urls, @"ports": f.facts[@"ports"] ?: @[]};
+        more[@"reopen"] = @{@"bundleID": bid ?: @"", @"appPath": f.facts[@"bundlePath"] ?: @"", @"urls": urls, @"ports": ports.array};
         more[@"restoreLast"] = @YES;
     }
     [MMUndo.shared note:record payload:more];
@@ -352,25 +367,29 @@ static id<MMExpertPolicy> TabsPolicy(void) {
 #pragma mark - Restore
 
 /// YES once something listens on 127.0.0.1 or ::1 at port.
-static BOOL Listening(uint16_t port) {
+static NSTimeInterval PortTimeLeft(NSTimeInterval deadline) { return deadline - NSProcessInfo.processInfo.systemUptime; }
+
+static BOOL Listening(uint16_t port, NSTimeInterval deadline) {
     for (int family = 0; family < 2; family++) {
+        if (PortTimeLeft(deadline) <= 0) return NO;
         int fd = socket(family ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
         if (fd < 0) continue;
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); continue; }
         struct sockaddr_storage ss; memset(&ss, 0, sizeof ss);
         socklen_t len;
         if (family) {
             struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
-            a->sin6_family = AF_INET6; a->sin6_port = htons(port); a->sin6_addr = in6addr_loopback; len = sizeof *a;
+            a->sin6_len = sizeof *a; a->sin6_family = AF_INET6; a->sin6_port = htons(port); a->sin6_addr = in6addr_loopback; len = sizeof *a;
         } else {
             struct sockaddr_in *a = (struct sockaddr_in *)&ss;
-            a->sin_family = AF_INET; a->sin_port = htons(port); a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); len = sizeof *a;
+            a->sin_len = sizeof *a; a->sin_family = AF_INET; a->sin_port = htons(port); a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); len = sizeof *a;
         }
         BOOL ok = connect(fd, (struct sockaddr *)&ss, len) == 0;
         if (!ok && errno == EINPROGRESS) {
             struct pollfd p = { fd, POLLOUT, 0 };
             int err = 0; socklen_t el = sizeof err;
-            ok = poll(&p, 1, 200) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0;
+            int wait = (int)(MAX(0, MIN(0.2, PortTimeLeft(deadline))) * 1000);
+            ok = poll(&p, 1, wait) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0;
         }
         close(fd);
         if (ok) return YES;
@@ -383,19 +402,30 @@ void MMMinMacsRegisterTabRestore(void) {
     dispatch_once(&once, ^{
         MMUndoRestoreKey(@"reopen", ^NSString *(id value) {
             NSDictionary *r = [value isKindOfClass:NSDictionary.class] ? value : nil;
-            NSMutableArray<NSString *> *urls = [NSMutableArray new];
-            for (id u in [r[@"urls"] isKindOfClass:NSArray.class] ? r[@"urls"] : @[]) if ([u isKindOfClass:NSString.class]) [urls addObject:u];
-            if (!urls.count) return nil;
-            NSString *bid = [r[@"bundleID"] isKindOfClass:NSString.class] ? r[@"bundleID"] : nil;
-            NSString *path = [r[@"appPath"] isKindOfClass:NSString.class] && [r[@"appPath"] length] ? r[@"appPath"] : nil;
-            if (!bid.length && !path) return @"the record does not say which browser the tabs came from";
-            // The server parts came back first. Each gets up to 15 seconds in all to listen again.
-            NSDate *until = [NSDate dateWithTimeIntervalSinceNow:kPortWait];
-            for (id p in [r[@"ports"] isKindOfClass:NSArray.class] ? r[@"ports"] : @[]) {
-                if (![p isKindOfClass:NSNumber.class]) continue;
-                while (!Listening((uint16_t)[p unsignedIntValue]) && until.timeIntervalSinceNow > 0) [NSThread sleepForTimeInterval:0.2];
+            NSArray *urls = [r[@"urls"] isKindOfClass:NSArray.class] ? r[@"urls"] : nil;
+            if (!urls.count) return @"its tabs cannot be read";
+            for (id url in urls) if (!MMMinMacsPortOf(url)) return @"its tabs cannot be read";
+            NSArray *ports = r[@"ports"] ?: @[];
+            if (![ports isKindOfClass:NSArray.class]) return @"its tabs cannot be read";
+            NSMutableOrderedSet<NSNumber *> *valid = [NSMutableOrderedSet new];
+            for (id p in ports) {
+                if (![p isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)p) == CFBooleanGetTypeID())
+                    return @"its tabs cannot be read";
+                NSInteger port = [p integerValue];
+                if (port < 1 || port > UINT16_MAX || ![p isEqualToNumber:@(port)]) return @"its tabs cannot be read";
+                [valid addObject:@(port)];
             }
-            return [MMMinMacsTabBridgeNow() open:urls bundleID:bid appPath:path];
+            // The server parts came back first. All ports share one deadline.
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + kPortWait;
+            for (NSNumber *port in valid) {
+                if (PortTimeLeft(deadline) <= 0) break;
+                while (!Listening(port.unsignedShortValue, deadline)) {
+                    NSTimeInterval left = PortTimeLeft(deadline);
+                    if (left <= 0) break;
+                    [NSThread sleepForTimeInterval:MIN(0.2, left)];
+                }
+            }
+            return MMMinMacsReopenTabs(r[@"bundleID"], r[@"appPath"], urls);
         });
     });
 }
@@ -425,8 +455,9 @@ void MMMinMacsRegisterTabRestore(void) {
         NSMutableArray *keys = [NSMutableArray new];
         for (NSNumber *t in [sample treeOf:p.pid limit:200]) { MMProc *q = [sample proc:t.intValue]; if (q && q.uid == getuid()) [keys addObject:Box(q.key)]; }
         NSString *cwd = [sample cwdOf:p.pid];
+        NSString *folder = Within(cwd, subject.path) ? subject.path : subject.worktree.path;
         NSDictionary *facts = @{@"pid": @(p.pid), @"start": @(p.startSec), @"name": p.name ?: @"?", @"cwd": cwd ?: @"",
-                                @"args": [sample argsOf:p.pid] ?: @[], @"worktree": subject.path ?: @""};
+                                @"args": [sample argsOf:p.pid] ?: @[], @"worktree": folder ?: @""};
         MMFinding *f = [MMFinding expert:kExpert kind:@"helper" stableKey:stable[i] build:^(MMFindingBuilder *b) {
             b.instanceKey = MMProcKeyString(p.key);
             b.title = name;
@@ -465,13 +496,20 @@ void MMMinMacsRegisterTabRestore(void) {
         if (![app.kind isEqualToString:@"app"] || ![app.facts[@"browser"] boolValue]) continue;
         NSString *bid = app.facts[@"bundleID"], *name = app.facts[@"name"] ?: app.title ?: bid;
         if (!MMMinMacsCanTrim(bid) || BrowserKept(name, app.facts[@"verdict"], app.facts[@"agent"])) continue;
-        MMProcKey k = KeyOf(app.instanceKey);
+        MMProcKey k = MMMinMacsProcKey(app.instanceKey);
         if (k.pid <= 0) continue;
         NSArray<MMMinMacsTab *> *local = LocalTabs(TabsOf(k, bid, wait).tabs, portSet);
         if (!local.count) continue;
         NSMutableArray *urls = [NSMutableArray new];
+        NSMutableSet *planned = [NSMutableSet new];
         NSMutableOrderedSet *on = [NSMutableOrderedSet new];
-        for (MMMinMacsTab *t in local) { [urls addObject:t.url]; [on addObject:@(MMMinMacsPortOf(t.url))]; }
+        for (MMMinMacsTab *t in local) {
+            NSArray *key = TabKey(t);
+            if ([planned containsObject:key]) continue;
+            [planned addObject:key];
+            [urls addObject:t.url];
+            [on addObject:@(MMMinMacsPortOf(t.url))];
+        }
         NSMutableDictionary *facts = [@{@"bundleID": bid, @"name": name, @"pid": @(k.pid), @"start": @(k.startSec),
                                         @"urls": urls, @"ports": on.array, @"worktree": subject.path ?: @""} mutableCopy];
         if ([app.facts[@"bundlePath"] length]) facts[@"bundlePath"] = app.facts[@"bundlePath"];
@@ -484,6 +522,7 @@ void MMMinMacsRegisterTabRestore(void) {
         }];
         MMMMTabsClose *a = [MMMMTabsClose new];
         a.finding = f;
+        a.plannedTabs = planned;
         MMWrapUpPart *part = [MMWrapUpPart step:MMWrapUpTabs expert:kExpert title:TabsTitle(urls.count, name) action:a policy:TabsPolicy()];
         if (part) [parts addObject:part];
     }

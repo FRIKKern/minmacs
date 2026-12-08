@@ -11,8 +11,11 @@
 // Safety: a verb that quits or trims runs only on a bundle id that starts with $MMM_ONLY, and never with --all.
 // MMM_ROWS names the registry rows. MMM_TABS names the fake tab bridge's file, and MMM_BROWSER the fixture browser.
 #import <Cocoa/Cocoa.h>
+#import <fcntl.h>
+#import <sys/stat.h>
 #import "Core/MMCore.h"
 #import "Experts/MinMacs/MMMinMacs.h"
+#import "Experts/MinMacs/MMMinMacsSpecs.h"
 #import "CLI/MMArgs.h"
 #import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
@@ -43,6 +46,7 @@ static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment
 /// moveHost makes the tab on that host navigate away right before it would close, as a person might.
 @interface TBridge : NSObject <MMMinMacsTabBridge>
 @property (copy) NSString *path, *moveHost;
+@property pid_t defaultPID;
 @end
 @implementation TBridge
 - (NSMutableDictionary *)load {
@@ -62,10 +66,11 @@ static NSString *Host(NSString *url) {
 - (NSArray<MMMinMacsTab *> *)tabsOf:(pid_t)pid bundleID:(NSString *)bundleID error:(NSString **)error {
     NSMutableArray *out = [NSMutableArray new];
     for (NSDictionary *t in [self load][@"tabs"]) {
-        if ([t[@"pid"] intValue] != pid || [t[@"mode"] isEqual:@"incognito"]) continue;
+        if ((t[@"pid"] ? [t[@"pid"] intValue] : self.defaultPID) != pid || [t[@"mode"] isEqual:@"incognito"]) continue;
         MMMinMacsTab *x = [MMMinMacsTab new];
         x.url = t[@"url"]; x.title = t[@"title"] ?: t[@"url"]; x.host = Host(x.url);
         x.windowID = [t[@"window"] integerValue]; x.tabID = [t[@"id"] integerValue];
+        x.privateWindow = [t[@"private"] boolValue];
         [out addObject:x];
     }
     return out;
@@ -75,7 +80,8 @@ static NSString *Host(NSString *url) {
     NSMutableArray *closed = [NSMutableArray new];
     for (MMMinMacsTab *t in tabs) {
         for (NSMutableDictionary *e in [j[@"tabs"] copy]) {
-            if ([e[@"pid"] intValue] != pid || [e[@"window"] integerValue] != t.windowID || [e[@"id"] integerValue] != t.tabID) continue;
+            if ((e[@"pid"] ? [e[@"pid"] intValue] : self.defaultPID) != pid ||
+                [e[@"window"] integerValue] != t.windowID || [e[@"id"] integerValue] != t.tabID) continue;
             if (self.moveHost && [Host(e[@"url"]) isEqualToString:self.moveHost]) e[@"url"] = @"https://moved.example.org/";
             if (![e[@"url"] isEqualToString:t.url]) continue;
             [j[@"tabs"] removeObject:e];
@@ -220,6 +226,51 @@ static void PrintJSON(id j) {
     printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
 }
 
+static int ReplaceRules(MMMinMacsRules *rules, NSString *bundleID, NSString *old, NSString *replacement) {
+    NSString *path = rules.path;
+    NSString *before = MMMinMacsVerdictName([rules verdictFor:bundleID]);
+    struct stat original;
+    if (stat(path.fileSystemRepresentation, &original) != 0) return 1;
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    NSString *updated = [text stringByReplacingOccurrencesOfString:old withString:replacement];
+    NSString *next = [path stringByAppendingString:@".fixture"];
+    if (![updated writeToFile:next atomically:YES encoding:NSUTF8StringEncoding error:nil]) return 1;
+    struct timespec times[] = {original.st_atimespec, original.st_mtimespec};
+    if (utimensat(AT_FDCWD, next.fileSystemRepresentation, times, 0) ||
+        rename(next.fileSystemRepresentation, path.fileSystemRepresentation)) return 1;
+    printf("%s %s\n", before.UTF8String, MMMinMacsVerdictName([rules verdictFor:bundleID]).UTF8String);
+    return 0;
+}
+
+static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, BOOL stale) {
+    __block int result = 1;
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MMFacts *facts = [source factsFor:1];
+        MMSnapshot *snapshot = [MMSnapshot snapshotFrom:facts experts:@[expert] reviews:nil holds:nil];
+        MMWrapUpSubject *subject = [MMWrapUpSubject subjectAt:Env(@"MINMACS_HOME") facts:facts snapshot:nil];
+        [subject setValue:@[@3000] forKey:@"serverPorts"];
+        MMWrapUpPart *part = [expert wrapUpPartsAfter:@[] subject:subject snapshot:snapshot].firstObject;
+        if (stale) {
+            printf("%s\n", part ? "planned" : "skipped");
+            result = 0;
+            return;
+        }
+        if (!part) return;
+        NSMutableDictionary *j = [bridge load];
+        j[@"tabs"][0][@"id"] = @99;  // A new tab has the first planned tab's URL.
+        [bridge save:j];
+        NSString *error = nil;
+        MMUndoRecord *r = MMRunAction(part.action, part.policy, nil, @"cli", @"fixture", &error);
+        if (r.state != MMUndoDone || !r) { fprintf(stderr, "%s\n", error.UTF8String ?: "missing record"); return; }
+        PrintJSON(r.payload);
+        result = 0;
+    });
+    while (dispatch_group_wait(group, DISPATCH_TIME_NOW) != 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    return result;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: tool <command> ...\n"); return 2; }
@@ -232,6 +283,18 @@ int main(int argc, const char *argv[]) {
             printf("%s %ld\n", MMMinMacsIsLocalHost([NSURL URLWithString:args[1]].host) ? "yes" : "no", (long)MMMinMacsPortOf(args[1]));
             return 0;
         }
+        if ([cmd isEqualToString:@"grace"]) { printf("%g\n", e.grace); return 0; }
+        if ([cmd isEqualToString:@"row-facts"]) {
+            NSMutableString *first = [@"first" mutableCopy];
+            MMRowSpec *row = MMMinMacsRow(@"fixture", (id)@[NSNull.null, @42, @"", first, @"second", @"third", @"fourth"], 0, nil);
+            [first appendString:@" changed"];
+            PrintJSON(row.facts);
+            return 0;
+        }
+        if ([cmd isEqualToString:@"helper-keys"]) {
+            PrintJSON(MMMinMacsHelperKeys(@"/fixture", @[@"watch", @"watch", @"watch#2"]));
+            return 0;
+        }
 
         TSource *src = [TSource new];
         if (Env(@"MMM_ROWS").length) src.registry = [[MMRegistry alloc] initWithRowDirectories:@[Env(@"MMM_ROWS")]];
@@ -241,13 +304,35 @@ int main(int argc, const char *argv[]) {
         if (Env(@"MMM_TABS").length) { bridge = [TBridge new]; bridge.path = Env(@"MMM_TABS"); bridge.moveHost = Env(@"MMM_MOVE_HOST"); MMMinMacsUseTabBridge(bridge); }
         if (Env(@"MMM_BROWSER").length) MMMinMacsAddTestBrowser(Env(@"MMM_BROWSER"));
         NSString *only = Env(@"MMM_ONLY");
+        if ([Env(@"MMM_HEADLESS_FIXTURES") isEqualToString:@"1"] && bridge && only.length && [Env(@"MMM_BROWSER") hasPrefix:only]) {
+            bridge.defaultPID = getpid();
+            e.inputFrom = ^MMMinMacsInput *(MMFacts *facts) {
+                MMMinMacsApp *app = App(getpid(), @"Fixture Browser", Env(@"MMM_BROWSER"), 1, 0, 0, 1);
+                app.startSec = [facts.sample proc:getpid()].startSec + [Env(@"MMM_STALE") intValue];
+                MMMinMacsInput *input = [MMMinMacsInput new];
+                input.apps = @[app];
+                return input;
+            };
+            if ([cmd isEqualToString:@"wrap-tabs"]) return WrapTabs(e, src, bridge, Env(@"MMM_STALE").intValue != 0);
+            if ([cmd isEqualToString:@"restore-fixture"] && args.count == 2) {
+                NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:[args[1] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                if (![payload isKindOfClass:NSDictionary.class]) return 2;
+                MMUndo *undo = MMUndo.shared;
+                MMUndoRecord *r = [undo begin:@"minmacs" kind:@"tabs" finding:@"fixture" subject:@"fixture" why:nil by:@"cli"
+                                       parent:nil payload:@{@"reopen": payload}];
+                [undo finish:r ok:YES freed:0 error:nil];
+                NSString *problem = [undo restore:r.rid];
+                PrintJSON(@{@"refused": problem ? @YES : @NO, @"restorable": @([undo record:r.rid].canRestore)});
+                return 0;
+            }
+        }
 
         if (([cmd isEqualToString:@"verb"] || [cmd isEqualToString:@"cli"]) && args.count > 1) {
             NSArray *words = [args subarrayWithRange:NSMakeRange(2, args.count - 2)];
-            NSMutableArray *plain = [NSMutableArray new];
-            for (NSString *w in words) if (![w hasPrefix:@"--"]) [plain addObject:w];
+            MMArgs *parsed = [MMArgs verb:args[1] words:words usage:@"[--only-host <host>]"];
+            NSArray *plain = parsed.words;
             BOOL acts = [args[1] isEqualToString:@"apps"] && plain.count && [@[@"quit", @"trim"] containsObject:plain[0]];
-            if (acts && (!only.length || [words containsObject:@"--all"] || plain.count < 2 || ![plain[1] hasPrefix:only])) {
+            if (acts && (!only.length || [parsed has:@"--all"] || plain.count < 2 || ![plain[1] hasPrefix:only])) {
                 fprintf(stderr, "tool: quit and trim run only on a fixture bundle id that starts with $MMM_ONLY\n");
                 return 9;
             }
@@ -271,7 +356,7 @@ int main(int argc, const char *argv[]) {
             NSArray *words = [args subarrayWithRange:NSMakeRange(2, args.count - 2)];
             for (MMVerbSpec *v in e.verbs) if ([v.verb isEqualToString:args[1]]) {
                 MMArgs *a = [MMArgs verb:v.verb words:words usage:v.usage];
-                a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
+                a.inApp = YES; a.noPerson = MMNoPersonAtTerminal(); a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
                 return v.run(a);
             }
             fprintf(stderr, "tool: no verb %s\n", args[1].UTF8String);
@@ -310,6 +395,7 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         MMMinMacsRules *rules = MMMinMacsRules.shared;
+        if ([cmd isEqualToString:@"replace-rules"] && args.count == 4) return ReplaceRules(rules, args[1], args[2], args[3]);
         if ([cmd isEqualToString:@"list"] && args.count > 1) {
             NSDictionary *lists = @{@"keep": rules.keep, @"close": rules.close, @"unsorted": rules.unsorted, @"noise": rules.noiseHosts,
                                     @"work": rules.workHosts, @"ignoreServing": rules.ignoreServing};

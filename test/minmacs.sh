@@ -5,12 +5,14 @@
 #   test/minmacs/agent.c under its own name, with a registry row that names it
 #   a JSON file for the fake tab bridge, so no Apple event reaches a real browser
 # The tool quits and trims only bundle ids with this run's prefix. Cleanup stops only the pids this section started.
+# MINMACS_TEST_HEADLESS=1 skips the fixture apps and image rendering for a local run.
 
 mx="$MINMACS_HOME/mmx"
 mkdir -p "$mx/home" "$mx/rows" "$mx/pi"
 mx=$(cd "$mx" && pwd -P)
 mxh="$mx/home"
 mx_run=$$
+mx_headless=${MINMACS_TEST_HEADLESS:-0}
 mx_only="no.guerrilla.minmacs.mmx$mx_run."
 mx_tab=$(printf '\t')
 mx_lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -24,8 +26,10 @@ mx_r=$?
 check "minmacs: the test tool builds" 0 "$mx_r"
 check "minmacs: the expert has no warnings under -Wextra" 0 "$(grep -c 'warning:' "$mx/build.log")"
 [ "$mx_r" = 0 ] || tail -20 "$mx/build.log"
-clang -O1 test/minmacs/agent.c -o "$mx/mmxagent$mx_run" >>"$mx/build.log" 2>&1
-check "minmacs: the fixture agent builds" 0 "$?"
+if [ "$mx_headless" != 1 ]; then
+  clang -O1 test/minmacs/agent.c -o "$mx/mmxagent$mx_run" >>"$mx/build.log" 2>&1
+  check "minmacs: the fixture agent builds" 0 "$?"
+fi
 
 # One fixture app bundle: name, bundle id.
 mx_app() {
@@ -42,16 +46,18 @@ mx_polite="MMXPolite$mx_run"; mx_pid_polite="${mx_only}polite"
 mx_stub="MMXStubborn$mx_run"; mx_pid_stub="${mx_only}stubborn"
 mx_browse="MMXBrowse$mx_run"; mx_pid_browse="${mx_only}browse.polite"
 mx_spare="MMXSpare$mx_run"; mx_pid_spare="${mx_only}spare.polite"
-mx_ok=0
-for a in "$mx_polite:$mx_pid_polite" "$mx_stub:$mx_pid_stub" "$mx_browse:$mx_pid_browse" "$mx_spare:$mx_pid_spare"; do
-  mx_app "${a%%:*}" "${a#*:}" || mx_ok=1
-done
-check "minmacs: the four fixture apps build" 0 "$mx_ok"
+if [ "$mx_headless" != 1 ]; then
+  mx_ok=0
+  for a in "$mx_polite:$mx_pid_polite" "$mx_stub:$mx_pid_stub" "$mx_browse:$mx_pid_browse" "$mx_spare:$mx_pid_spare"; do
+    mx_app "${a%%:*}" "${a#*:}" || mx_ok=1
+  done
+  check "minmacs: the four fixture apps build" 0 "$mx_ok"
 
-# The fixture agent's registry row, under this run's process name.
-sed "s/\"fakeagent\"/\"mmxagent$mx_run\"/; s/\"fake-agent\"/\"mmx-agent\"/; s/\"Fake Agent\"/\"Fixture Agent\"/" \
-  tools/fixtures/fake-agent.json >"$mx/rows/mmx-agent.json"
-check "minmacs: the fixture row passes the validator" 0 "$(python3 tools/validate_row.py "$mx/rows/mmx-agent.json" >/dev/null 2>&1; echo $?)"
+  # The fixture agent's registry row, under this run's process name.
+  sed "s/\"fakeagent\"/\"mmxagent$mx_run\"/; s/\"fake-agent\"/\"mmx-agent\"/; s/\"Fake Agent\"/\"Fixture Agent\"/" \
+    tools/fixtures/fake-agent.json >"$mx/rows/mmx-agent.json"
+  check "minmacs: the fixture row passes the validator" 0 "$(python3 tools/validate_row.py "$mx/rows/mmx-agent.json" >/dev/null 2>&1; echo $?)"
+fi
 
 # Quit gets two seconds in place of eight, so the checks stay short.
 python3 - "$mxh/Preferences/no.guerrilla.minmacs.plist" <<'PY'
@@ -78,6 +84,7 @@ r=[a.get('reason','') for k in ('quit','trim','spared','keep','unsorted') for a 
 print(r[0] if r else 'absent')" "$1"; }
 mx_undo() { mxt undo | python3 -c "import json,sys; j=json.load(sys.stdin); print($1)"; }
 
+mx_gui=no
 if [ "$mx_r" = 0 ]; then
   # ----- Rules, ported from tools/rulecheck.m on branch legacy: #43, #44 and #45 -----
   mkdir -p "$mxh/minmacs"
@@ -157,13 +164,17 @@ PY
   check "minmacs: apps keep --dry-run --json gives id, verdict and dryRun" "com.example.mmdry keep True" "$(mxt verb apps keep com.example.mmdry --dry-run --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['bundleID'], j['verdict'], j['dryRun'])")"
   check "minmacs: apps serving --dry-run --json gives id, serving and dryRun" "com.example.mmdry False True" "$(mxt verb apps serving off com.example.mmdry --dry-run --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['bundleID'], j['serving'], j['dryRun'])")"
   check "minmacs: apps classify --json gives host and verdict" "youtube.com noise" "$(mxt verb apps classify https://www.youtube.com/ --json | python3 -c "import json,sys; j=json.load(sys.stdin); print(j['host'], j['verdict'])")"
-  # The fixtures go on the close list. Everything else keeps the defaults.
-  for b in "$mx_pid_polite" "$mx_pid_stub" "$mx_pid_browse" "$mx_pid_spare"; do mxt verb apps close "$b" >/dev/null; done
+  . ./test/minmacs/resilience.sh
 
-  # ----- Quit, restore and the undo record -----
-  open -g -n "$mx/$mx_polite.app" 2>/dev/null
-  mx_gui=$(mx_launched "$mx_polite")
-  check "minmacs: the polite fixture app launched" yes "$mx_gui"
+  if [ "$mx_headless" != 1 ]; then
+    # The fixture apps go on the close list.
+    for b in "$mx_pid_polite" "$mx_pid_stub" "$mx_pid_browse" "$mx_pid_spare"; do mxt verb apps close "$b" >/dev/null; done
+
+    # ----- Quit, restore and the undo record -----
+    open -g -n "$mx/$mx_polite.app" 2>/dev/null
+    mx_gui=$(mx_launched "$mx_polite")
+    check "minmacs: the polite fixture app launched" yes "$mx_gui"
+  fi
 fi
 
 if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
@@ -226,7 +237,7 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   # ----- Force quit: SIGKILL's app form only on a second request -----
   open -g -n "$mx/$mx_stub.app" 2>/dev/null
   check "minmacs: the stubborn fixture app launched"  yes "$(mx_launched "$mx_stub")"
-  mxt verb apps quit "$mx_pid_stub" --force >"$mx/force1.txt"; mx_rc=$?
+  mxt verb apps quit "$mx_pid_stub" --force --yes >"$mx/force1.txt"; mx_rc=$?
   check "minmacs: Force Quit before Quit is refused"  1 "$mx_rc"
   check "minmacs: and says why"                       yes "$(grep -q 'Force Quit comes only after Quit' "$mx/force1.txt" && echo yes || echo no)"
   check "minmacs: and the app still runs"             yes "$(mx_running "$mx_stub")"
@@ -234,7 +245,7 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   check "minmacs: a normal Quit it refuses exits 1"   1 "$mx_rc"
   check "minmacs: it still runs"                      yes "$(mx_running "$mx_stub")"
   check "minmacs: the record failed"                  failed "$(mx_undo "j[0]['state']")"
-  mxt verb apps quit "$mx_pid_stub" --force >"$mx/force2.txt"; mx_rc=$?
+  mxt verb apps quit "$mx_pid_stub" --force --yes >"$mx/force2.txt"; mx_rc=$?
   check "minmacs: Force Quit as the second request exits 0" 0 "$mx_rc"
   check "minmacs: and the app is gone"                yes "$(mx_gone "$mx_stub")"
   check "minmacs: the force record says kill"         "done kill" "$(mx_undo "j[0]['state'], j[0]['payload']['relaunch']['step']")"
@@ -257,7 +268,7 @@ if [ "$mx_r" = 0 ] && [ "$mx_gui" = yes ]; then
   mxt verb apps serving off "$mx_pid_stub" >/dev/null
   check "minmacs: ignoreServing puts it back on Will quit" quit "$(mx_group "$mx_pid_stub")"
   mxt verb apps quit "$mx_pid_stub" >/dev/null
-  mxt verb apps quit "$mx_pid_stub" --force >/dev/null
+  mxt verb apps quit "$mx_pid_stub" --force --yes >/dev/null
   check "minmacs: then Quit and Force Quit end it"    yes "$(mx_gone "$mx_stub")"
   mxt verb apps serving on "$mx_pid_stub" >/dev/null
 
@@ -322,13 +333,13 @@ EOF
 fi
 
 # Invariants read from the source: no signal, no spawn and no tick tool in the expert. Quitting goes through Core Act.
-check "minmacs: the expert sends no signal itself"   0 "$(grep -nE '\bkill\(|SIGKILL|SIGTERM|forceTerminate|\bterminate\]' Sources/Experts/MinMacs/*.m | grep -c .)"
+check "minmacs: the expert sends no signal itself"   0 "$(sed -E 's/"([^"\\]|\\.)*"//g' Sources/Experts/MinMacs/*.m | grep -Ec '\bkill\(|SIGKILL|SIGTERM|forceTerminate|\bterminate\]')"
 check "minmacs: the expert runs no process"          0 "$(grep -nE 'NSTask|popen\(|system\(|posix_spawn|\blsof\b|\bnettop\b|\bpmset\b|claude -p|codex exec' Sources/Experts/MinMacs/*.m | grep -c .)"
 check "minmacs: actions run through MMRunAction"     yes "$(grep -q 'MMRunAction(' Sources/Experts/MinMacs/MMMinMacsExpert.m && echo yes || echo no)"
 check "minmacs: quitting goes through MMQuitApps"    yes "$(grep -q 'MMQuitApps(' Sources/Experts/MinMacs/MMMinMacsExpert.m && echo yes || echo no)"
 
 # ----- The menu and cards from a fixture, in light, dark and Increase Contrast -----
-if [ "$mx_r" = 0 ]; then
+if [ "$mx_r" = 0 ] && [ "$mx_headless" != 1 ]; then
   mx_out="$ROOT/build/render/minmacs"
   rm -rf "$mx_out"
   MINMACS_HOME="$mx/render-home" "$mx/tool" render "$mx_out" >/dev/null 2>&1
@@ -346,8 +357,10 @@ if [ "$mx_r" = 0 ]; then
 fi
 
 # Stops what this section started, by pid, and drops the fixture bundles from LaunchServices.
-for a in "$mx_polite" "$mx_stub" "$mx_browse" "$mx_spare"; do
-  pkill -9 -f "$mx/$a.app/Contents/MacOS/$a" 2>/dev/null
-  [ -x "$mx_lsreg" ] && "$mx_lsreg" -u "$mx/$a.app" >/dev/null 2>&1
-done
+if [ "$mx_headless" != 1 ]; then
+  for a in "$mx_polite" "$mx_stub" "$mx_browse" "$mx_spare"; do
+    pkill -9 -f "$mx/$a.app/Contents/MacOS/$a" 2>/dev/null
+    [ -x "$mx_lsreg" ] && "$mx_lsreg" -u "$mx/$a.app" >/dev/null 2>&1
+  done
+fi
 # ===== end of MinMacs =====

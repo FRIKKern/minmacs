@@ -72,6 +72,10 @@ BOOL MMMinMacsCanTrim(NSString *bundleID);              // one whose tabs it can
 BOOL MMMinMacsIsLocalHost(NSString *host);
 /// The TCP port of url: the one it names, else 80 for http and 443 for https. 0 for any other scheme.
 NSInteger MMMinMacsPortOf(NSString *url);
+/// Reads a canonical MMProcKeyString, or returns a zero key.
+MMProcKey MMMinMacsProcKey(NSString *instance);
+/// Validates the browser and URLs in a reopen record, then calls the tab bridge.
+NSString *MMMinMacsReopenTabs(NSString *bundleID, NSString *appPath, NSArray<NSString *> *urls);
 #ifdef MM_TESTS
 /// Treats a fixture app as a Chromium browser, so a test never needs a real browser's bundle id.
 void MMMinMacsAddTestBrowser(NSString *bundleID);
@@ -129,7 +133,7 @@ void MMMinMacsAddTestBrowser(NSString *bundleID);
 - (NSDictionary *)statusJSON:(MMSnapshot *)s;
 - (NSString *)statusLine:(MMSnapshot *)s;
 /// Its part of `minmacs restore`: every MinMacs record that can be restored, or the one with rid.
-/// Reopens trimmed tabs through the tab bridge, then restores the record through MMUndo. Blocks. Never on main.
+/// Restores each record through MMUndo. Blocks. Never on main.
 /// Returns one result per record: rid, subject, ok and problem.
 - (NSArray<NSDictionary *> *)restore:(NSString *)rid dryRun:(BOOL)dryRun;
 /// YES when this app instance was asked to quit before, so Force Quit is a second request.
