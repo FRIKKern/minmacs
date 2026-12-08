@@ -10,8 +10,12 @@
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <fts.h>
+#include <grp.h>
 #include <libproc.h>
+#include <membership.h>
+#include <sys/acl.h>
 #include <unistd.h>
 #include <errno.h>
 
@@ -423,6 +427,14 @@ static NSArray<NSString *> *NotCaches(NSString *wt) {
     return bad;
 }
 
+static NSString *IgnoredWhyNot(NSString *wt) {
+    NSArray<NSString *> *ignored = NotCaches(wt);
+    if (!ignored) return @"cannot verify: git could not list the files it ignores";
+    if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that may not be deleted for good, such as %@", (unsigned long)ignored.count,
+                               ignored.count == 1 ? @"entry" : @"entries", ignored.firstObject];
+    return nil;
+}
+
 /// The worktree's own git state: nothing in progress, no ref of its own, and no commit its reflogs remember that
 /// the remote's tip does not hold. nil when all of that holds.
 static NSString *GitStateWhyNot(MMWorktreeProof *p) {
@@ -481,10 +493,8 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     // to be on main.
     NSString *hidden = MMWorktreeHidesChanges(wt);
     if (hidden) return hidden;
-    NSArray<NSString *> *ignored = NotCaches(wt);
-    if (!ignored) return @"cannot verify: git could not list the files it ignores";
-    if (ignored.count) return [NSString stringWithFormat:@"it holds %lu ignored %@ that may not be deleted for good, such as %@", (unsigned long)ignored.count,
-                               ignored.count == 1 ? @"entry" : @"entries", ignored.firstObject];
+    NSString *ignored = IgnoredWhyNot(wt);
+    if (ignored) return ignored;
     NSString *state = GitStateWhyNot(p);
     if (state) return state;
     NSString *nested = MMWorktreeNestedRepo(wt);
@@ -626,6 +636,71 @@ static BOOL SameDirectory(NSString *path, const struct stat *saved) {
            now.st_dev == saved->st_dev && now.st_ino == saved->st_ino;
 }
 
+@interface MMWorktreeGuardedDirectory : NSObject
+@property (copy) NSString *path;
+@property struct stat identity;
+@end
+@implementation MMWorktreeGuardedDirectory
+@end
+
+// A directory ACL can deny new entries, including renames into it and writes via an already open dirfd,
+// while still letting Git unlink existing entries. Put the deny before any existing allow entries.
+static BOOL WorktreeWriteGuard(MMWorktreeGuardedDirectory *directory, const uuid_t everyone, BOOL install) {
+    int fd = open(directory.path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return !install && errno == ENOENT;
+    struct stat now, saved = directory.identity;
+    BOOL ok = fstat(fd, &now) == 0 && now.st_dev == saved.st_dev && now.st_ino == saved.st_ino;
+    acl_t acl = ok ? acl_get_fd_np(fd, ACL_TYPE_EXTENDED) : NULL;
+    if (ok && !acl && errno == ENOENT && install) acl = acl_init(1);
+    const acl_permset_mask_t add = ACL_ADD_FILE | ACL_ADD_SUBDIRECTORY;
+    acl_entry_t entry;
+    if (install) {
+        ok = acl && acl_create_entry_np(&acl, &entry, 0) == 0 && acl_set_tag_type(entry, ACL_EXTENDED_DENY) == 0 &&
+             acl_set_qualifier(entry, everyone) == 0 && acl_set_permset_mask_np(entry, add) == 0;
+    } else {
+        acl_tag_t tag;
+        acl_permset_mask_t mask;
+        ok = acl && acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0 && acl_get_tag_type(entry, &tag) == 0 &&
+             tag == ACL_EXTENDED_DENY && acl_get_permset_mask_np(entry, &mask) == 0 && mask == add;
+        void *group = ok ? acl_get_qualifier(entry) : NULL;
+        ok = group && memcmp(group, everyone, sizeof(uuid_t)) == 0 && acl_delete_entry(acl, entry) == 0;
+        if (group) acl_free(group);
+    }
+    if (ok) ok = acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0;
+    if (acl) acl_free(acl);
+    close(fd);
+    return ok;
+}
+
+// Guard each directory before reading its children. Once the whole tree is guarded, the ignored-file check
+// covers every entry a writer could have added before its directory was guarded.
+static BOOL GuardWorktree(NSString *path, const struct stat *original, const uuid_t everyone,
+                         NSMutableArray<MMWorktreeGuardedDirectory *> *guarded) {
+    char *paths[] = {(char *)path.fileSystemRepresentation, NULL};
+    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
+    if (!fts) return NO;
+    BOOL ok = YES;
+    NSUInteger count = 0;
+    for (;;) {
+        errno = 0;
+        FTSENT *entry = fts_read(fts);
+        if (!entry) { ok = errno == 0 && guarded.count > 0; break; }
+        if (entry->fts_info == FTS_DP) continue;
+        if (++count > kWalkLimit || entry->fts_info == FTS_ERR || entry->fts_info == FTS_DNR ||
+            entry->fts_info == FTS_NS || entry->fts_info == FTS_DC) { ok = NO; break; }
+        if (entry->fts_info != FTS_D) continue;
+        MMWorktreeGuardedDirectory *dir = [MMWorktreeGuardedDirectory new];
+        dir.path = @(entry->fts_path);
+        dir.identity = *entry->fts_statp;
+        if (!dir.path || dir.identity.st_dev != original->st_dev ||
+            (entry->fts_level == 0 && dir.identity.st_ino != original->st_ino) ||
+            !WorktreeWriteGuard(dir, everyone, YES)) { ok = NO; break; }
+        [guarded addObject:dir];
+    }
+    fts_close(fts);
+    return ok;
+}
+
 // Restore only a link from this move. Git's repair command can also rewrite other worktrees' links.
 static BOOL WorktreeLinkHolds(NSString *path, NSData *saved, BOOL putBack) {
     int why = 0;
@@ -684,6 +759,8 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
     MMWorktreeProof *moved = [MMWorktreeProof new];
     moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
     moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
+    NSMutableArray<MMWorktreeGuardedDirectory *> *guarded = [NSMutableArray new];
+    uuid_t everyone;
     // Once set aside, it goes back unless git took it whole, even when the move itself reports failure.
     @try {
         if (GitOut(p.repo, @[@"worktree", @"move", wt, aside], 60, &out) != 0)
@@ -694,6 +771,14 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
             why = @"the default branch on origin changed since it was checked";
         if (!why) why = LocalWhyNot(moved, cacheNames);
         if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
+        if (!why) {
+            NSString *real = MMRemovalRealPath(aside);
+            const struct group *group = getgrnam("everyone");
+            if (geteuid() == 0 || !real || !group || mbr_gid_to_uuid(group->gr_gid, everyone) != 0 ||
+                !GuardWorktree(real, &original, everyone, guarded))
+                why = @"its folder permissions could not be verified";
+        }
+        if (!why) why = IgnoredWhyNot(aside);
         // Right before git deletes it: a process working in the folder set aside, or naming either place.
         NSString *named = why ? nil : (ProcessNaming(aside, YES) ?: ProcessNaming(wt, YES));
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
@@ -705,6 +790,11 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         why = [@"it could not be checked: " stringByAppendingString:x.reason ?: x.name];
     }
     if (why) {
+        // Unseal children before parents, so a directory cannot be replaced while its guard is being restored.
+        BOOL restoredPermissions = YES;
+        for (MMWorktreeGuardedDirectory *dir in guarded.reverseObjectEnumerator)
+            if (!WorktreeWriteGuard(dir, everyone, NO)) restoredPermissions = NO;
+        if (!restoredPermissions) why = [why stringByAppendingString:@". Its folder permissions could not be verified"];
         // The old backlink may still name wt, so git cannot reliably move aside back. Never replace a new entry at wt.
         BOOL putBack = SameDirectory(aside, &original) &&
             renamex_np(aside.fileSystemRepresentation, wt.fileSystemRepresentation, RENAME_EXCL) == 0;

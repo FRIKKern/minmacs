@@ -30,6 +30,7 @@
 #   dt, dy, au, sw  a detached commit, a changed tracked file, a change hidden by assume-unchanged or skip-worktree: kept
 #   no        merged, and its remote out of reach: a way back
 #   mv        merged, and a file lands in it once it is set aside: put back where it was, and the record says failed
+#   mi, mg    a late ignored write is kept, and the final Git command cannot accept new entries
 #   ft        merged, with main's tip on the remote not yet in the repo: fetched, then deleted for good
 #   mc, db    the main checkout, and a worktree on main itself: kept by its keeps
 #   nw, cw    a part of node_modules that cannot be read, and a process working inside: kept whole
@@ -80,13 +81,14 @@ echo secret >"$FW/ks/build/release.keystore"
 fg_wt amend; fg_commit amend 1; ( cd "$FW/amend" && echo changed >amend-1.txt && G commit -qa --amend -m "amend 1, amended" ); fg_push amend; fg_merge amend
 # One merged, clean worktree each, then what holds it. build/ is ignored whole from here on, as a build tool ignores it.
 printf 'build/\n' >>"$FB/.git/info/exclude"
-for n in who kb nk st op rw no mv ft dy au sw nw cw cx br big; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
+for n in who kb nk st op rw no mv mi mg ft dy au sw nw cw cx br big; do fg_wt "$n"; fg_commit "$n" 1; fg_push "$n"; fg_merge "$n"; done
 python3 - "$FW/big/.env" <<'FILE'
 import sys
 with open(sys.argv[1], "wb") as ignored:
     ignored.truncate(21 * 1024 * 1024)
 FILE
 mkdir -p "$FW/nw/node_modules/pkg" "$FW/nw/node_modules/locked"; echo x >"$FW/nw/node_modules/pkg/index.js"
+for n in mi mg; do mkdir -p "$FW/$n/node_modules/pkg"; echo x >"$FW/$n/node_modules/pkg/index.js"; done
 # nr: a repo of its own inside a tracked folder, which git status skips. fl: a notebook whose filter is set just for its refusal test below.
 fg_wt nr; ( cd "$FW/nr" && mkdir -p docs && echo r >docs/readme.txt && G add -A && G commit -qm "nr docs" ); fg_push nr; fg_merge nr
 ( cd "$FW/nr/docs" && G init -q . 2>/dev/null && echo i >i.txt && G add i.txt && G commit -qm "inner work" )
@@ -418,6 +420,41 @@ check "mv: a file that lands once it is set aside stops the delete" "1 yes late"
 check "mv: and the record, written first, says failed and not deleted" "failed permanent False" \
   "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
 check "mv: nothing is left aside" 0 "$(ls -a "$FW" | grep -c '^\.mv\.minmacs-deleting-')"
+# The staged proof reads stashes after it scans ignored files. Land a secret then, before Git can remove the folder.
+chmod +a 'everyone allow list,search' "$FW/mi/node_modules/pkg"
+fg_acl=$(ls -lde "$FW/mi/node_modules/pkg" | tail -n +2)
+cat >"$wf/bin/ignoredgit" <<IGNORED
+#!/bin/sh
+case "\$2 | \$* " in
+  "$FW/".mi.minmacs-deleting-*" | "*" stash list "*)
+    printf 'late root secret\n' >"\$2/.env" && printf 'late cache secret\n' >"\$2/node_modules/pkg/.env" || exit 2 ;;
+esac
+exec "$fg_git" "\$@"
+IGNORED
+chmod +x "$wf/bin/ignoredgit"
+MINMACS_GIT="$wf/bin/ignoredgit" "$WF" _forgood "$FW/mi" manual confirmed >/dev/null 2>&1; fg_x=$?
+check "mi: ignored files written after the staged scan go back intact" "1|late root secret|late cache secret" \
+  "$fg_x|$(cat "$FW/mi/.env" 2>/dev/null)|$(cat "$FW/mi/node_modules/pkg/.env" 2>/dev/null)"
+check "mi: both Git links work, the original ACL is restored, and the record says failed" "mi 1 yes failed False" \
+  "$(G -C "$FW/mi" symbolic-ref --short HEAD 2>/dev/null) $(G -C "$FB" worktree list --porcelain | grep -Fxc "worktree $FW/mi") $([ "$(ls -lde "$FW/mi/node_modules/pkg" 2>/dev/null | tail -n +2)" = "$fg_acl" ] && echo yes || echo no) $(fg_last "'%s %s' % (r['state'], r['removal']['deleted'])")"
+# A writer at the actual Git boundary cannot move its file into the staged worktree, at its root or deep in a cache.
+printf 'late root secret\n' >"$wf/mg-root.env"
+printf 'late cache secret\n' >"$wf/mg-cache.env"
+cat >"$wf/bin/guardgit" <<GUARD
+#!/bin/sh
+case " \$* " in
+  *" worktree remove $FW/".mg.minmacs-deleting-*)
+    for aside do :; done
+    : >"$wf/mg-at-remove"
+    mv "$wf/mg-root.env" "\$aside/.env" 2>/dev/null
+    mv "$wf/mg-cache.env" "\$aside/node_modules/pkg/.env" 2>/dev/null ;;
+esac
+exec "$fg_git" "\$@"
+GUARD
+chmod +x "$wf/bin/guardgit"
+MINMACS_GIT="$wf/bin/guardgit" "$WF" _forgood "$FW/mg" manual confirmed >/dev/null 2>&1; fg_x=$?
+check "mg: Git removes the worktree and both files still hold their contents" "0 yes no|late root secret|late cache secret" \
+  "$fg_x $([ -f "$wf/mg-at-remove" ] && echo yes || echo no) $(wf_has "$FW/mg")|$(cat "$wf/mg-root.env" 2>/dev/null)|$(cat "$wf/mg-cache.env" 2>/dev/null)"
 # ft: main moves on the remote from another clone, so the repo lacks the tip until the proof fetches it.
 G clone -q "$fg_o" "$wf/fg-other" 2>/dev/null; ( cd "$wf/fg-other" && echo o >other.txt && G add -A && G commit -qm "elsewhere" && G push -q origin main 2>/dev/null )
 fg_forgood "$FW/ft";                                                        check "ft: the tip is fetched, then it is deleted for good" "0 no permanent True" \
@@ -440,7 +477,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale self rewind linkfail unwritten ks amend who kb nk st op rw no mv ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale self rewind linkfail unwritten ks amend who kb nk st op rw no mv mi mg ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"
