@@ -15,7 +15,8 @@ const uint64_t MMSelfBudgetMemory = 45ull * 1048576;
 
 static double Ticks(uint64_t t) {
     static mach_timebase_info_data_t tb;
-    if (!tb.denom) mach_timebase_info(&tb);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&tb); });
     return (double)t * tb.numer / tb.denom / 1e9;
 }
 
@@ -31,7 +32,8 @@ MMSelfRead MMSelfReadPid(pid_t pid) {
     r.footprint = ri.ri_phys_footprint; r.peak = ri.ri_lifetime_max_phys_footprint;
     r.read = ri.ri_diskio_bytesread; r.written = ri.ri_diskio_byteswritten; r.logicalWritten = ri.ri_logical_writes;
     uint64_t now = mach_absolute_time();
-    r.running = now > ri.ri_proc_start_abstime ? Ticks(now - ri.ri_proc_start_abstime) : 0;
+    r.start = ri.ri_proc_start_abstime;
+    r.running = now > r.start ? Ticks(now - r.start) : 0;
     return r;
 }
 
@@ -55,7 +57,7 @@ NSDictionary *MMSelfReport(pid_t pid, MMSelfRead a, MMSelfRead b, double secs) {
         @"disk": @{@"readBytes": @(b.read), @"writtenBytes": @(b.written), @"logicalWrittenBytes": @(b.logicalWritten)},
         @"budgets": @{@"cpuPercent": @(MMSelfBudgetCPU), @"idleWakeupsPerSecond": @(MMSelfBudgetWakeups), @"memoryBytes": @(MMSelfBudgetMemory)},
     } mutableCopy];
-    if (secs > 0) {
+    if (a.ok && b.ok && a.start == b.start && isfinite(secs) && secs > 0) {
         double cpuNow = Rate(a.cpu, b.cpu, secs) * 100, wakeNow = Rate(a.idleWakeups, b.idleWakeups, secs);
         if (cpuNow > MMSelfBudgetCPU) [over addObject:@"cpuNow"];
         if (wakeNow > MMSelfBudgetWakeups) [over addObject:@"idleWakeupsNow"];
@@ -80,8 +82,7 @@ NSDictionary *MMSelfSinceLaunch(pid_t pid) {
 }
 
 NSDictionary *MMSelfReportWith(pid_t pid, MMSelfRead before, MMSelfRead now, double secs, NSString *version, NSString *build) {
-    BOOL rate = before.ok && secs > 0;
-    NSMutableDictionary *j = [MMSelfReport(pid, rate ? before : now, now, rate ? secs : 0) mutableCopy];
+    NSMutableDictionary *j = [MMSelfReport(pid, before, now, secs) mutableCopy];
     j[@"version"] = version;
     if (build.length) j[@"build"] = build;
     return j;
@@ -90,17 +91,15 @@ NSDictionary *MMSelfReportWith(pid_t pid, MMSelfRead before, MMSelfRead now, dou
 NSDictionary *MMSelfOnBuild(void) {
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     static MMSelfRead base;
-    static uint64_t baseAt;
     pid_t me = getpid();
-    MMSelfRead cur = MMSelfReadPid(me);
-    if (!cur.ok) return nil;
-    uint64_t at = mach_absolute_time();
+    // Keep the reads and the baseline update in the same order when callers overlap.
     os_unfair_lock_lock(&lock);
+    MMSelfRead cur = MMSelfReadPid(me);
     MMSelfRead from = base;
-    double secs = from.ok && at > baseAt ? Ticks(at - baseAt) : 0;
-    // The read it measures from moves on once it is 5 seconds old, or when it is too old to say what happens now.
-    if (!from.ok || secs >= 5 || secs > 120) { base = cur; baseAt = at; }
+    double secs = cur.running - from.running;
+    if (cur.ok && (!from.ok || secs >= 5)) base = cur;
     os_unfair_lock_unlock(&lock);
+    if (!cur.ok) return nil;
     NSString *build = [NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] description];
     return MMSelfReportWith(me, from, cur, secs >= 1 && secs <= 120 ? secs : 0, @MM_VERSION, build);
 }

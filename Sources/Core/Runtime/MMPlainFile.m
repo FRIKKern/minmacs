@@ -5,7 +5,7 @@
 //   a named pipe, with a writer or none           nil, never opened: stat says what it is
 //   a socket, a device                            nil, never opened
 //   a link to any of those                        nil, never opened: stat follows the link
-//   a plain file, or a link to one                opened with O_NONBLOCK, asked again with fstat, then read
+//   a plain file, or a link to one                opened with O_NONBLOCK | O_NOCTTY, checked with fstat, then read
 //   a plain file a pipe replaced after the stat   nil: the open of a pipe for reading with O_NONBLOCK returns at once,
 //                                                 and fstat names it
 //
@@ -33,13 +33,22 @@ static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL 
     const char *p = path.fileSystemRepresentation;
     struct stat st;
     if (!p) { *why = EINVAL; return nil; }
-    if ((own ? lstat(p, &st) : stat(p, &st)) != 0) { *why = errno; return nil; }
+    int result;
+    do { result = own ? lstat(p, &st) : stat(p, &st); } while (result != 0 && errno == EINTR);
+    if (result != 0) { *why = errno; return nil; }
     if (own && S_ISLNK(st.st_mode)) { *why = ELOOP; return nil; }
     if (!S_ISREG(st.st_mode)) { *why = NotPlain(&st); return nil; }
-    int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (own ? O_NOFOLLOW : 0));
+    int flags = O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC | (own ? O_NOFOLLOW : 0);
+    int fd;
+    do { fd = open(p, flags); } while (fd < 0 && errno == EINTR);
     if (fd < 0) { *why = errno; return nil; }
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) { *why = EFTYPE; close(fd); return nil; }
-    if (own && st.st_uid != getuid()) { *why = EPERM; close(fd); return nil; }
+    do { result = fstat(fd, &st); } while (result != 0 && errno == EINTR);
+    if (result != 0) *why = errno;
+    else if (!S_ISREG(st.st_mode)) *why = NotPlain(&st);
+    else if (st.st_size < 0) *why = EFTYPE;
+    else if (own && st.st_uid != getuid()) *why = EPERM;
+    else *why = 0;
+    if (*why) { close(fd); return nil; }
     unsigned long long size = (unsigned long long)st.st_size;
     if (part == MMPlainWhole && size > max) { *why = EFBIG; close(fd); return nil; }
     size_t want = (size_t)MIN(size, (unsigned long long)max);
@@ -54,7 +63,6 @@ static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL 
     }
     close(fd);
     d.length = got;
-    *why = 0;
     return d;
 }
 

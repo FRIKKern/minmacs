@@ -127,4 +127,5 @@ check "  after MMCoreStop the build that was running publishes nothing" 0 "$(wj 
 check "  after MMCoreStop Senses takes no sample" 0 "$(wj 'int(j["stillSamplingAfterStop"])')"
 printf '    exit to rebuild: %s ms, first snapshot: %s ms\n' "$(wj 'j["exitMs"]')" "$(wj 'j["firstMs"]')"
 check "  no fixture sleep is left running" 0 "$(pgrep -f "$wi_sleep" | grep -c .)"
+. ./test/wire/runtime.sh
 # ===== end of Core wiring =====
