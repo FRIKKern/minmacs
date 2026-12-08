@@ -23,6 +23,7 @@ typedef struct {
 @end
 
 #ifdef MM_TESTS
+typedef int (*MMSizerOpenFn)(const char *path, int flags);
 /// Lets a fixture return a macOS permission error from the root directory open.
-void MMUseSizerOpen(int (*openRoot)(const char *path, int flags));
+void MMUseSizerOpen(MMSizerOpenFn openRoot);
 #endif

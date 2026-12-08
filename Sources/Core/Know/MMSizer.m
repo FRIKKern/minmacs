@@ -38,7 +38,7 @@ typedef void (^MMFileVisit)(const MMFileFacts *f, int dirfd, const char *name);
 
 #ifdef MM_TESTS
 static int (*gOpenRoot)(const char *, int);
-void MMUseSizerOpen(int (*openRoot)(const char *, int)) { gOpenRoot = openRoot; }
+void MMUseSizerOpen(MMSizerOpenFn openRoot) { gOpenRoot = openRoot; }
 #endif
 
 static int OpenRoot(const char *path) {
