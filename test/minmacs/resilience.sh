@@ -45,6 +45,12 @@ mx_replacement_shasum=$(shasum <"$mx_edge_rules.replacement")
 check "minmacs: reload retries an atomic edit after reading old rules" close \
   "$(mxe replace-rules-during-reload com.example.cache.new)"
 check "minmacs: reload leaves the replacement bytes intact" "$mx_replacement_shasum" "$(shasum <"$mx_edge_rules")"
+mx_reload_home="$mx_edge/reload-home"
+mx_reload_rules="$mx_reload_home/minmacs/rules.json"
+check "minmacs: reload recreates the rules parent and file" 3 \
+  "$(MINMACS_HOME="$mx_reload_home" "$mx/tool" reload-rules-after-parent-removal &&
+     [ -f "$mx_reload_home/minmacs.removed/rules.json" ] &&
+     if [ -f "$mx_reload_rules" ]; then json "j['version']" <"$mx_reload_rules"; else echo missing; fi)"
 check "minmacs: row facts ignore malformed values and copy strings" "['first', 'second', 'third']" "$(mxe row-facts | json j)"
 check "minmacs: helper keys reserve literal suffixed names" "['/fixture#watch', '/fixture#watch#3', '/fixture#watch#2']" \
   "$(mxe helper-keys | json j)"

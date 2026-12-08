@@ -266,6 +266,15 @@ static int ReplaceRulesDuringReload(MMMinMacsRules *rules, NSString *bundleID) {
     return 0;
 }
 
+static int ReloadRulesAfterParentRemoval(MMMinMacsRules *rules) {
+    NSString *home = Env(@"MINMACS_HOME");
+    NSString *parent = rules.path.stringByDeletingLastPathComponent;
+    if (!home.length || ![parent isEqualToString:[home stringByAppendingPathComponent:@"minmacs"]]) return 2;
+    if (![NSFileManager.defaultManager moveItemAtPath:parent toPath:[parent stringByAppendingPathExtension:@"removed"] error:nil]) return 1;
+    [rules reload];
+    return 0;
+}
+
 static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, BOOL stale, BOOL safari) {
     __block int result = 1;
     dispatch_group_t group = dispatch_group_create();
@@ -428,6 +437,7 @@ int main(int argc, const char *argv[]) {
         MMMinMacsRules *rules = MMMinMacsRules.shared;
         if ([cmd isEqualToString:@"replace-rules"] && args.count == 4) return ReplaceRules(rules, args[1], args[2], args[3]);
         if ([cmd isEqualToString:@"replace-rules-during-reload"] && args.count == 2) return ReplaceRulesDuringReload(rules, args[1]);
+        if ([cmd isEqualToString:@"reload-rules-after-parent-removal"]) return ReloadRulesAfterParentRemoval(rules);
         if ([cmd isEqualToString:@"list"] && args.count > 1) {
             NSDictionary *lists = @{@"keep": rules.keep, @"close": rules.close, @"unsorted": rules.unsorted, @"noise": rules.noiseHosts,
                                     @"work": rules.workHosts, @"ignoreServing": rules.ignoreServing};

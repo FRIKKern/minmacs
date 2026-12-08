@@ -277,6 +277,7 @@ static NSData *MMStateFileJSON(id value) {
 }
 
 - (void)createIfMissing:(id)value {
+    MakeDir(_path.stringByDeletingLastPathComponent);
     NSData *d = MMStateFileJSON(value);
     NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
     if ([d writeToFile:temp atomically:YES] && renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) != 0)
