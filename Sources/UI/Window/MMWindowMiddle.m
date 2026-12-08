@@ -332,8 +332,8 @@ NSRect MMMiddleRingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6,
     // The numbers: memory or disk, CPU when known, and the row's own hour to the right.
     CGFloat top = 72 + more, at = x;
     // Tabs that hold no bytes of their own show their count where the size would stand.
-    // A size not measured yet is said in words, smaller and quieter than a number.
-    NSAttributedString *big = row.sizeWord ? MMWindowText(MMWindowNotMeasured, 15, NSFontWeightRegular, t2)
+    // An unmeasured size is said in words, smaller and quieter than a number.
+    NSAttributedString *big = row.sizeDetail ? MMWindowText(row.sizeDetail, 15, NSFontWeightRegular, t2)
                             : row.showsSize ? MMWindowNumber(row.bytes, disk, 24, NSFontWeightMedium, text, 12)
                                             : MMWindowText(@(row.tabs).stringValue, 24, NSFontWeightMedium, text);
     MMWindowDraw(MMWindowText(row.kind == MMWindowTabs && !row.showsSize ? @"Tabs" : disk ? @"Disk" : @"Memory", 11, NSFontWeightRegular, t2), at, top + 7, -1);
