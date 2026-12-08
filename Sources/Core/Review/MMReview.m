@@ -10,10 +10,6 @@
 const double MMMinConfidence = 0.6;
 const double MMSureConfidence = 0.8;
 
-// From MMModel.m.
-id MMCompactFacts(id v, NSString *key);
-NSData *MMReviewJSON(id obj);
-
 @interface MMModel (MMBroker)
 + (MMAnswer *)ask:(NSString *)model system:(NSString *)system schema:(NSDictionary *)schema
             input:(NSDictionary *)input effort:(NSString *)effort ttl:(NSString *)ttl;
@@ -29,12 +25,6 @@ static NSArray *List(id v) { return [v isKindOfClass:NSArray.class] ? v : nil; }
 
 static NSString *Now(void) {
     return [NSISO8601DateFormatter stringFromDate:NSDate.date timeZone:NSTimeZone.localTimeZone formatOptions:NSISO8601DateFormatWithInternetDateTime];
-}
-
-/// The model's id for a finding: its findingID with the home folder as ~.
-static NSString *IDFor(MMFinding *f) {
-    NSString *home = NSHomeDirectory();
-    return home.length > 1 ? [f.findingID stringByReplacingOccurrencesOfString:home withString:@"~"] : f.findingID;
 }
 
 #pragma mark - Storage
@@ -587,7 +577,7 @@ static NSDictionary *BatchInput(NSArray<MMFinding *> *batch, MMReviewRequest *q,
             byKey[k] = b; [blocks addObject:b];
         }
         NSMutableDictionary *x = [(q.factsFor ? q.factsFor(f) : f.facts) ?: @{} mutableCopy];
-        x[@"id"] = IDFor(f);
+        x[@"id"] = f.findingID;
         NSDictionary *more = extra ? extra(f) : nil;
         if (more) [x addEntriesFromDictionary:more];
         [b[@"f"] addObject:x];
@@ -753,7 +743,7 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
     } else if (send.count) {
         r.sent = (NSInteger)send.count;   // a review the budget stops sends nothing
         NSMutableDictionary *byID = [NSMutableDictionary new];
-        for (MMFinding *f in send) byID[IDFor(f)] = f;
+        for (MMFinding *f in send) byID[f.findingID] = f;
         NSMutableArray *errors = [NSMutableArray new];
         NSArray *batches = nil;
         __block NSInteger byModel = 0;
@@ -926,7 +916,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     for (MMFinding *f in picked) if (evidence[f.findingID]) [again addObject:f];
     NSDictionary<NSString *, MMVerdict *> *firsts = [v copy];
     NSMutableDictionary *byID = [NSMutableDictionary new];
-    for (MMFinding *f in again) byID[IDFor(f)] = f;
+    for (MMFinding *f in again) byID[f.findingID] = f;
     NSMutableArray *errors = [NSMutableArray new];
     [self batches:again request:q review:r system:[WithNote(q.system) stringByAppendingString:kEvidenceNote]
            schema:ReviewSchemaWith(q, NO) ttl:@"1h"
@@ -965,7 +955,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     // Batches run in parallel. Each input reads this copy, because parse writes v under a lock while other inputs are built.
     NSDictionary<NSString *, MMVerdict *> *first = [v copy];
     NSMutableDictionary *byID = [NSMutableDictionary new];
-    for (MMFinding *f in findings) byID[IDFor(f)] = f;
+    for (MMFinding *f in findings) byID[f.findingID] = f;
     NSMutableArray *errors = [NSMutableArray new];
     NSArray *batches = nil;
     __block NSInteger judged = 0;
@@ -1019,7 +1009,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     NSMutableArray *lines = [NSMutableArray new];
     for (MMFinding *f in q.findings) {
         MMVerdict *w = r.verdicts[f.findingID];
-        [lines addObject:@{@"id": IDFor(f), @"title": f.title ?: @"", @"verdict": w.word ?: @"none", @"about": w.about ?: @""}];
+        [lines addObject:@{@"id": f.findingID, @"title": f.title ?: @"", @"verdict": w.word ?: @"none", @"about": w.about ?: @""}];
     }
     MMAnswer *a = [MMModel ask:q.model system:SummarySystem(q) schema:SummarySchema() input:@{@"lines": lines} effort:@"low" ttl:@"1h"];
     [MMBudget.shared record:a.usage expert:q.expert];

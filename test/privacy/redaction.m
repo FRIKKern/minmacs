@@ -28,7 +28,7 @@ int main(int argc, const char *argv[]) {
                               "file://localhost/opt/mirror/Users/fixture/project profile://localhost/Users/fixture/project";
         Redacts("non-home and non-local-file URLs stay visible", otherURLs, otherURLs);
         Redacts("Data volume account path",
-                [@"/System/Volumes/Data" stringByAppendingString:other], @"<redacted>");
+                [NSString stringWithFormat:@"/System/Volumes/Data%@/project", other], @"<redacted>/project");
         NSString *similar = [@"/opt/mirror" stringByAppendingString:other];
         Redacts("Users folder at another path stays visible", similar, similar);
         NSString *local = [users stringByAppendingPathComponent:@"Fixture.Name-with"];
@@ -38,6 +38,9 @@ int main(int argc, const char *argv[]) {
                   isEqual:@"file://localhost~/project file://~/project"]);
         Check("another account sharing the local name's prefix",
               [MMRedactWithHomeForTests([other stringByAppendingString:@"/code"], local) isEqual:@"<redacted>/code"]);
+        Check("finding ID whose account shares the local home prefix",
+              [MMRedactWithHomeForTests(@"server:/Users/alice-build-agent/code", @"/Users/alice")
+                  isEqual:@"server:<redacted>/code"]);
         Check("bare local home before prose",
               [MMRedactWithHomeForTests(@"Check /Users/alice for leftover cache files", @"/Users/alice")
                   isEqual:@"Check ~ for leftover cache files"]);
@@ -72,8 +75,13 @@ int main(int argc, const char *argv[]) {
                 @"Check <redacted> for \"/tmp/x\" and <redacted> for '/tmp/x'");
         Redacts("other account before a path with a different quote",
                 @"\"/Users/fixture for '/tmp/x'\"", @"\"<redacted> for '/tmp/x'\"");
-        Redacts("trailing spaces after a multi-word account",
-                @"/System/Volumes/Data/Users/Jane Doe  ", @"<redacted>  ");
+        Redacts("bare other accounts before trailing prose and punctuation",
+                @"Check /Users/fixture for cache, then /System/Volumes/Data/Users/fixture for logs",
+                @"Check <redacted> for cache, then <redacted> for logs");
+        Redacts("bare other account at the start of a line before prose",
+                @"/Users/fixture has leftover files", @"<redacted> has leftover files");
+        Redacts("trailing spaces after a quoted multi-word account",
+                @"'/System/Volumes/Data/Users/Jane Doe  '", @"'<redacted>  '");
 
         NSString *link = @(argv[1]);
         char resolved[PATH_MAX];
@@ -94,6 +102,28 @@ int main(int argc, const char *argv[]) {
         Redacts("quoted JSON keys and values",
                 @"{\"api_key\": \"fixture \\\"quoted\\\" key\", \"mode\": \"test\"}",
                 @"{\"api_key\": \"<redacted>\", \"mode\": \"test\"}");
+        Redacts("multiline JSON credentials retain whitespace and punctuation",
+                @"{\"password\":\n  \"fixture-value\",\r\n \"api_key\"\n :\r\n\t\"second \\\"quoted\\\" value\", \"mode\":\"test\"}",
+                @"{\"password\":\n  \"<redacted>\",\r\n \"api_key\"\n :\r\n\t\"<redacted>\", \"mode\":\"test\"}");
+        Redacts("indented YAML credentials retain comments and sibling keys",
+                @"password:\n  fixture-value, with spaces # fixture comment\nmode: test\n"
+                 "parent:\r\n  api-key:\r\n\r\n    'second fixture'\r\n  enabled: true",
+                @"password:\n  <redacted> # fixture comment\nmode: test\n"
+                 "parent:\r\n  api-key:\r\n\r\n    '<redacted>'\r\n  enabled: true");
+        Redacts("a YAML label does not swallow same-indent prose",
+                @"  api_key:\n  unrelated prose\n  mode: test", @"  api_key:\n  unrelated prose\n  mode: test");
+        Redacts("bare shell assignment redacts the entire comma-separated word",
+                @"DATABASE_PASSWORD=first,second npm start", @"DATABASE_PASSWORD=<redacted> npm start");
+        Redacts("shell assignments with mixed quotes and shell separators",
+                @"env db_password=first' second',third npm start;TOKEN='first,second'|next",
+                @"env db_password=<redacted> npm start;TOKEN='<redacted>'|next");
+        Redacts("shell assignment continuations retain the following command",
+                @"TOKEN=first\\\nsecond,third API_KEY=\\\r\n'key, part' npm start",
+                @"TOKEN=<redacted> API_KEY='<redacted>' npm start");
+        Redacts("a shell word can contain an equals sign after a comma",
+                @"PWD=first,second=third MODE=test npm start", @"PWD=<redacted> MODE=test npm start");
+        Redacts("a standalone shell assignment keeps an escaped comma in the value",
+                @"API_KEY=first\\,second=third", @"API_KEY=<redacted>");
         Redacts("shell credentials with quoted or escaped spaces",
                 @"serve --api-key 'fixture key' --token my\\ token --port 3000",
                 @"serve --api-key '<redacted>' --token <redacted> --port 3000");
@@ -140,8 +170,14 @@ int main(int argc, const char *argv[]) {
                 @"serve --token <redacted>|next; (serve --password <redacted>)");
         Redacts("comma between bare key-value pairs stays visible",
                 @"db--password=fixture,mode=test", @"db--password=<redacted>,mode=test");
+        Redacts("comma between log fields with shell-compatible keys stays visible",
+                @"level=info password=fixture,mode=test", @"level=info password=<redacted>,mode=test");
+        Redacts("CSV fields retain their delimiters around a credential",
+                @"200, password=fixture,ready", @"200, password=<redacted>,ready");
         Redacts("brackets and braces after bare key-value pairs stay visible",
                 @"[{token=fixture}, password=fixture]", @"[{token=<redacted>}, password=<redacted>]");
+        Redacts("spaces inside a structured list do not start a shell word",
+                @"[ token=fixture], { password=fixture}", @"[ token=<redacted>], { password=<redacted>}");
         Redacts("Bearer header and standalone JWT",
                 @"Authorization: Bearer abc.def/ghi+=; request uses bEaReR abc.def.ghi.",
                 @"Authorization: <redacted>; request uses bEaReR <redacted>");
@@ -151,6 +187,9 @@ int main(int argc, const char *argv[]) {
         Redacts("URL user info and query token",
                 @"https://fixture:password@example.test/?api_key=shortkey&ok=1",
                 @"https://<redacted>@example.test/?api_key=<redacted>&ok=1");
+        Redacts("query parameters keep delimiters after multiple credentials",
+                @"https://example.test/?ok=1&password=fixture&token=shortkey&mode=test",
+                @"https://example.test/?ok=1&password=<redacted>&token=<redacted>&mode=test");
         Redacts("bare credential labels at end of line",
                 @"api_key:\nordinary words\n--token --port 3000",
                 @"api_key:\nordinary words\n--token --port 3000");
@@ -184,6 +223,14 @@ int main(int argc, const char *argv[]) {
         Check("prompt JSON keeps false and zero, drops invalid values, and preserves Unicode",
               [parsed[@"note"] hasSuffix:@" …"] && [parsed[@"note"] length] == 399 &&
               !parsed[@"empty"] && !parsed[@"invalid"] && [parsed[@"zero"] isEqual:@0] && [parsed[@"false"] isEqual:@NO]);
+        NSMutableDictionary *siblingIDs = [NSMutableDictionary new];
+        NSDictionary *siblings = @{@"zulu": @{@"id": privateID}, @0: @{@"id": @"ignored"},
+                                    @"alpha": @{@"id": @"fixture:token=shortkey"}};
+        NSData *siblingWire = MMReviewPrompt(siblings, siblingIDs);
+        Check("sibling aliases follow sorted string keys",
+              [siblingIDs isEqual:@{@"mm-review-item-1": @"fixture:token=shortkey", @"mm-review-item-2": privateID}] &&
+              [[[NSString alloc] initWithData:siblingWire encoding:NSUTF8StringEncoding]
+                  isEqual:@"{\"alpha\":{\"id\":\"mm-review-item-1\"},\"zulu\":{\"id\":\"mm-review-item-2\"}}"]);
     }
     return 0;
 }

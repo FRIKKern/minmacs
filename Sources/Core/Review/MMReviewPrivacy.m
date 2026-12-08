@@ -54,10 +54,10 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
     static NSArray<NSArray *> *rules;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // A slash separated by a space starts a new path. Keep trailing spaces outside the match.
+        // Spaces can extend the account name when a subpath or matching quote follows it.
         otherHome = MMPrivacyPattern([NSString stringWithFormat:
             @"%@%@(?i:(?:/System/Volumes/Data)?/Users/)\\p{Zs}*%@"
-             "(?:%@(?=/|\\p{Zs}*(?:[\\p{Cc}#?<>,;:|)\\]]|\\k<homeQuote>|$)))?",
+             "(?:%@(?=/|\\p{Zs}*\\k<homeQuote>))?",
             MMPathStart, MMHomePathQuote, MMHomeAccountWord, MMSpacedAccountSuffix()]);
         NSString *key = @"(?:token|secret|password|passwd|pwd|api[ _-]?key|auth|credential|private[ _-]?key|session|cookie|bearer)";
         // Quoted values may contain escaped quotes and whitespace.
@@ -69,20 +69,34 @@ static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *ho
                                [NSString stringWithFormat:bare, @",}\\]"]];
         // A shell word can continue before or after each fragment. Keep quotes around a standalone quoted value.
         NSString *continuations = @"(?:\\\\\\r?\\n)*";
-        NSString *flagFragment = [NSString stringWithFormat:@"(?:%@|\"%@\"?|'%@'?)",
-                                  [NSString stringWithFormat:bare, @"|()"], doubleQuoted, singleQuoted];
-        NSString *flagValue = [NSString stringWithFormat:@"%@(?:(?>%@)%@(?=$|[\\s<>;&|()])|(?:%@%@)+)",
-                               continuations, quoted, continuations, flagFragment, continuations];
-        NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
+        NSString *shellBare = [NSString stringWithFormat:bare, @"|()"];
+        NSString *shellFragment = [NSString stringWithFormat:@"(?:%@|\"%@\"?|'%@'?)", shellBare, doubleQuoted, singleQuoted];
+        NSString *shellValue = [NSString stringWithFormat:@"%@(?:(?>%@)%@(?=$|[\\s<>;&|()])|(?:%@%@)+)",
+                                continuations, quoted, continuations, shellFragment, continuations];
+        NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*(?:['\"]\\s*:\\s*|['\"]?\\h*[:=]\\h*))"
+                                                    "(?:(?:bearer|basic)\\h+)?%@",
                           key, pairValue];
+        // With an unquoted key, require deeper indentation before treating the next line as its value.
+        NSString *yaml = [NSString stringWithFormat:@"(?im)(^(?<indent>\\h*)[\\w.-]*%@[\\w.-]*\\h*:\\h*\\R"
+                                                     "(?:\\h*\\R)*\\k<indent>\\h++)"
+                                                     "(?:%@|[^\\s'\"{\\[|>#][^\\r\\n]*?(?=\\h*(?:\\h#|$)))", key, quoted];
+        // Spaces after a list separator still belong to the list. A comma followed by another key
+        // also marks a list, unless the assignment word is followed by a shell command.
+        NSString *assignmentStart = @"(?:(?<![\\h,\\[{])\\h++|(?<![^\\r\\n;|(])|(?<=&&))";
+        NSString *command = @"\\h+(?:[a-z_][a-z0-9_]*=[^\\s]+\\h+)*[\\w./-]+(?=$|[\\s;|&()])";
+        NSString *assignment = [NSString stringWithFormat:@"(?i)(%@(?=[a-z_][a-z0-9_]*=)[\\w]*%@[\\w]*=)"
+                                                           "(?:(?!(?:%@)*,\\h*[\\w.-]+\\h*[:=])|(?=(?:%@)+%@))%@",
+                                assignmentStart, key, shellBare, shellBare, command, shellValue];
         NSString *flagSpace = [NSString stringWithFormat:@"\\h+(?!%@--[A-Za-z])", continuations];
         NSString *flag = [NSString stringWithFormat:@"(?i)((?<![\\w.-])--?[\\w-]*%@[\\w-]*(?:=|%@))"
                                                     "(?:(?:bearer|basic)%@)?%@",
-                          key, flagSpace, flagSpace, flagValue];
+                          key, flagSpace, flagSpace, shellValue];
         rules = @[
             // Match the shell argument before a shorter key/value or URL match inside it.
             @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
+            @[MMPrivacyPattern(assignment), @"$1$2$4<redacted>$3$5"],
             @[MMPrivacyPattern(@"(://)[^/\\s:@]+:[^/\\s@]+@"), @"$1<redacted>@"],
+            @[MMPrivacyPattern(yaml), @"$1$3$5<redacted>$4$6"],
             @[MMPrivacyPattern(pair), @"$1$2$4<redacted>$3$5"],
             @[MMPrivacyPattern(@"(?i)(\\bbearer\\h+)[A-Za-z0-9._~+/\\-]+=*"), @"$1<redacted>"],
             @[MMPrivacyPattern(@"(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}"), @"<redacted>"],
@@ -150,8 +164,10 @@ static id MMCompactReviewValue(id v, NSString *key, NSMutableDictionary<NSString
     }
     if ([v isKindOfClass:NSDictionary.class]) {
         NSMutableDictionary *d = [NSMutableDictionary new];
-        for (id k in v) {
-            if (![k isKindOfClass:NSString.class]) continue;
+        NSMutableArray<NSString *> *keys = [NSMutableArray new];
+        for (id k in v) if ([k isKindOfClass:NSString.class]) [keys addObject:k];
+        if (originalIDs) [keys sortUsingSelector:@selector(compare:)];
+        for (NSString *k in keys) {
             id c = MMCompactReviewValue(v[k], k, originalIDs);
             if (c) d[k] = c;
         }
