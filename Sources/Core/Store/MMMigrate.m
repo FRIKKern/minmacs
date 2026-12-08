@@ -359,22 +359,42 @@ static NSNumber *MMTOMLNumber(NSString *token) {
 }
 
 /// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, booleans, arrays and
-/// inline tables. An array of tables is read past, since config.toml has none.
+/// inline tables. Arrays of tables are unsupported.
 @interface MMTOMLReader : NSObject
 - (instancetype)initWithString:(NSString *)s;
 /// Returns nil if any part of the config could not be parsed.
 - (NSDictionary *)parse;
 @end
 
+typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
+    MMTOMLTableValue,      // A value, including a closed inline table, has no entry in the map.
+    MMTOMLTableImplicit,   // A parent created by a child header can still have its own header.
+    MMTOMLTableHeader,
+    MMTOMLTableDottedKey,
+};
+
 @implementation MMTOMLReader {
     NSString *_s;
     NSUInteger _i;
+    NSMapTable<id, NSNumber *> *_tableKinds;
 }
 
-- (instancetype)initWithString:(NSString *)s { if ((self = [super init])) { _s = s ?: @""; } return self; }
+- (instancetype)initWithString:(NSString *)s {
+    if ((self = [super init])) {
+        _s = s ?: @"";
+        _tableKinds = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+                                           valueOptions:NSPointerFunctionsStrongMemory];
+    }
+    return self;
+}
 - (unichar)peek { return _i < _s.length ? [_s characterAtIndex:_i] : 0; }
 - (void)skipSpace { while ([self peek] == ' ' || [self peek] == '\t') _i++; }
 - (void)skipLine { while (_i < _s.length && [self peek] != '\n') _i++; }
+- (BOOL)consumeNewline {
+    if ([self peek] == '\n') { _i++; return YES; }
+    if ([self peek] == '\r' && _i + 1 < _s.length && [_s characterAtIndex:_i + 1] == '\n') { _i += 2; return YES; }
+    return NO;
+}
 - (BOOL)endStatement {
     [self skipSpace];
     unichar c = [self peek];
@@ -391,28 +411,69 @@ static NSNumber *MMTOMLNumber(NSString *token) {
     }
 }
 
+- (NSString *)unicodeEscape:(NSUInteger)length {
+    if (_s.length - _i < length) return nil;
+    uint32_t scalar = 0;
+    for (NSUInteger j = 0; j < length; j++) {
+        unichar c = [_s characterAtIndex:_i++];
+        uint32_t digit;
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+        else return nil;
+        scalar = (scalar << 4) | digit;
+    }
+    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return nil;
+    unichar chars[2] = {(unichar)scalar};
+    NSUInteger count = CFStringGetSurrogatePairForLongCharacter(scalar, chars) ? 2 : 1;
+    return [NSString stringWithCharacters:chars length:count];
+}
+
+- (NSString *)escapeInMultiline:(BOOL)multi {
+    if (_i == _s.length) return nil;
+    switch ([_s characterAtIndex:_i++]) {
+        case 'b': return @"\b";
+        case 't': return @"\t";
+        case 'n': return @"\n";
+        case 'f': return @"\f";
+        case 'r': return @"\r";
+        case '"': return @"\"";
+        case '\\': return @"\\";
+        case 'u': return [self unicodeEscape:4];
+        case 'U': return [self unicodeEscape:8];
+        default: break;
+    }
+    if (!multi) return nil;
+    // A multiline continuation consumes optional spaces, a newline, then whitespace up to the next character.
+    _i--;
+    [self skipSpace];
+    if (![self consumeNewline]) return nil;
+    do { [self skipSpace]; } while ([self consumeNewline]);
+    return @"";
+}
+
 - (NSString *)quoted:(unichar)q {
     _i++;
-    BOOL multi = NO;
-    if (_i + 1 < _s.length && [_s characterAtIndex:_i] == q && [_s characterAtIndex:_i + 1] == q) { multi = YES; _i += 2; if ([self peek] == '\n') _i++; }
+    BOOL multi = _i + 1 < _s.length && [_s characterAtIndex:_i] == q && [_s characterAtIndex:_i + 1] == q;
+    if (multi) { _i += 2; [self consumeNewline]; }
     NSMutableString *out = [NSMutableString new];
+    NSUInteger start = _i;
     while (_i < _s.length) {
         unichar c = [_s characterAtIndex:_i];
-        if (c == q) {
-            if (!multi) { _i++; return out; }
-            if (_i + 2 < _s.length && [_s characterAtIndex:_i + 1] == q && [_s characterAtIndex:_i + 2] == q) { _i += 3; return out; }
+        if (c == q && (!multi || (_i + 2 < _s.length && [_s characterAtIndex:_i + 1] == q && [_s characterAtIndex:_i + 2] == q))) {
+            [out appendString:[_s substringWithRange:NSMakeRange(start, _i - start)]];
+            _i += multi ? 3 : 1;
+            return out;
         }
         if ((c == '\n' || c == '\r') && !multi) return nil;
-        if (c == '\\' && q == '"' && _i + 1 < _s.length) {
-            unichar e = [_s characterAtIndex:++_i];
-            NSDictionary *esc = @{@"n": @"\n", @"t": @"\t", @"r": @"\r", @"\"": @"\"", @"\\": @"\\"};
-            NSString *k = [NSString stringWithCharacters:&e length:1];
-            [out appendString:esc[k] ?: k];
-            _i++;
-            continue;
-        }
-        [out appendFormat:@"%C", c];
         _i++;
+        if (c == '\\' && q == '"') {
+            [out appendString:[_s substringWithRange:NSMakeRange(start, _i - start - 1)]];
+            NSString *escaped = [self escapeInMultiline:multi];
+            if (!escaped) return nil;
+            [out appendString:escaped];
+            start = _i;
+        }
     }
     return nil;
 }
@@ -475,8 +536,7 @@ static NSNumber *MMTOMLNumber(NSString *token) {
             if (!path.count || [self peek] != '=') return nil;
             _i++;
             id v = [self value:depth + 1];
-            if (!v) return nil;
-            [self set:v path:path in:t];
+            if (!v || ![self set:v path:path in:t]) return nil;
             [self skipBlank];
             if ([self peek] != ',') break;
             _i++;
@@ -498,15 +558,28 @@ static NSNumber *MMTOMLNumber(NSString *token) {
     return MMTOMLNumber(tok);
 }
 
-- (void)set:(id)value path:(NSArray<NSString *> *)path in:(NSMutableDictionary *)root {
-    if (!value || !path.count) return;
-    NSMutableDictionary *t = root;
+- (NSMutableDictionary *)parentForPath:(NSArray<NSString *> *)path in:(NSMutableDictionary *)table dottedKey:(BOOL)dottedKey {
     for (NSUInteger k = 0; k + 1 < path.count; k++) {
-        NSMutableDictionary *next = [t[path[k]] isKindOfClass:NSMutableDictionary.class] ? t[path[k]] : nil;
-        if (!next) { next = [NSMutableDictionary new]; t[path[k]] = next; }
-        t = next;
+        id child = table[path[k]];
+        if (child) {
+            MMTOMLTableKind kind = [_tableKinds objectForKey:child].unsignedIntegerValue;
+            if (kind == MMTOMLTableValue || (dottedKey && kind == MMTOMLTableHeader)) return nil;
+            if (dottedKey && kind == MMTOMLTableImplicit) [_tableKinds setObject:@(MMTOMLTableDottedKey) forKey:child];
+        } else {
+            child = [NSMutableDictionary new];
+            table[path[k]] = child;
+            [_tableKinds setObject:@(dottedKey ? MMTOMLTableDottedKey : MMTOMLTableImplicit) forKey:child];
+        }
+        table = child;
     }
-    t[path.lastObject] = value;
+    return table;
+}
+
+- (BOOL)set:(id)value path:(NSArray<NSString *> *)path in:(NSMutableDictionary *)root {
+    NSMutableDictionary *parent = [self parentForPath:path in:root dottedKey:YES];
+    if (!parent || parent[path.lastObject]) return NO;
+    parent[path.lastObject] = value;
+    return YES;
 }
 
 - (NSDictionary *)parse {
@@ -517,31 +590,24 @@ static NSNumber *MMTOMLNumber(NSString *token) {
         if (_i >= _s.length) break;
         if ([self peek] == '[') {
             _i++;
-            BOOL arrayTable = [self peek] == '[';
-            if (arrayTable) _i++;
+            if ([self peek] == '[') return nil;
             NSArray *path = [self keyPath];
             if (!path.count || [self peek] != ']') return nil;
             _i++;
-            if (arrayTable) {
-                if ([self peek] != ']') return nil;
-                _i++;
-            }
             if (![self endStatement]) return nil;
-            if (arrayTable) { current = [NSMutableDictionary new]; continue; }
-            current = root;
-            for (NSString *k in path) {
-                NSMutableDictionary *next = [current[k] isKindOfClass:NSMutableDictionary.class] ? current[k] : nil;
-                if (!next) { next = [NSMutableDictionary new]; current[k] = next; }
-                current = next;
-            }
+            NSMutableDictionary *parent = [self parentForPath:path in:root dottedKey:NO];
+            if (!parent) return nil;
+            current = parent[path.lastObject];
+            if (current && [_tableKinds objectForKey:current].unsignedIntegerValue != MMTOMLTableImplicit) return nil;
+            if (!current) { current = [NSMutableDictionary new]; parent[path.lastObject] = current; }
+            [_tableKinds setObject:@(MMTOMLTableHeader) forKey:current];
             continue;
         }
         NSArray *path = [self keyPath];
         if (!path.count || [self peek] != '=') return nil;
         _i++;
         id v = [self value:0];
-        if (!v || ![self endStatement]) return nil;
-        [self set:v path:path in:current];
+        if (!v || ![self endStatement] || ![self set:v path:path in:current]) return nil;
     }
     return root;
 }
@@ -664,7 +730,11 @@ static NSArray *MMNooNooRoots(NSDictionary *cfg) {
         if (!value) continue;
         NSArray *paths = List(value);
         if (!paths) return nil;
-        for (id path in paths) if (!Str(path)) return nil;
+        for (id path in paths) {
+            NSString *root = Str(path);
+            if (![root stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length ||
+                [root rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]].location != NSNotFound) return nil;
+        }
         [roots addObjectsFromArray:paths];
     }
     return roots;

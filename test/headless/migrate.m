@@ -213,14 +213,24 @@ static void MMCheckStore(NSString *home, NSString *outside) {
 
 static void MMCheckTOML(NSString *home) {
     NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
-    MMWriteText(config, @"[scan]\r\nroots = ['~/one']\r\n[worktrees]\nroots = []\n"
-                        "[tools]\ninline = { count = 1_000, name = 'fixture' }\n"
-                        "numbers = [-9223372036854775808, +42, 0xCA_FE, 0o755, 0b10_10, -2.5e+2]\n");
+    MMWriteText(config, @"[scan]\r\nroots = ['~/one', '~/has trailing space ']\r\nextra.title = 'fixture'\n"
+                        "[scan.extra.flags]\nenabled = true\n[worktrees]\nroots = []\n"
+                        "[tools.child]\nname = 'child'\n"
+                        "[tools]\ninline = { info.count = 1_000, info.name = 'fixture' }\n"
+                        "numbers = [-9223372036854775808, +42, 0xCA_FE, 0o755, 0b10_10, -2.5e+2]\n"
+                        "escaped = \"\\b\\t\\n\\f\\r\\\"\\\\\\u00E5\\U0001F332🌲\"\n"
+                        "literal = '~/\\u0063ode'\n"
+                        "multiline = \"\"\"~/\\  \r\n  \\u0063ode\"\"\"\n");
     NSDictionary *plan = MMLegacyPlan(home);
     NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
-    MMCheck([parsed[@"scan"][@"roots"] isEqual:@[@"~/one"]], "valid scan roots enter the plan");
-    MMCheck([parsed[@"tools"][@"inline"] isEqual:@{@"count": @1000, @"name": @"fixture"}], "valid inline TOML table");
+    MMCheck([plan[@"files"][@"core/rules.json"][@"roots"] isEqual:@[@"~/one", @"~/has trailing space "]], "valid scan roots retain path whitespace");
+    MMCheck([parsed[@"scan"][@"extra"] isEqual:@{@"title": @"fixture", @"flags": @{@"enabled": @YES}}], "a header can add a child to a dotted table");
+    MMCheck([parsed[@"tools"][@"child"][@"name"] isEqual:@"child"], "implicit parent table can be declared later");
+    MMCheck([parsed[@"tools"][@"inline"] isEqual:@{@"info": @{@"count": @1000, @"name": @"fixture"}}], "valid inline TOML dotted keys");
     MMCheck([parsed[@"tools"][@"numbers"] isEqual:@[@(LLONG_MIN), @42, @0xCAFE, @0755, @10, @(-250.0)]], "valid TOML numbers");
+    MMCheck([parsed[@"tools"][@"escaped"] isEqual:@"\b\t\n\f\r\"\\å🌲🌲"], "basic strings decode escapes and preserve Unicode");
+    MMCheck([parsed[@"tools"][@"literal"] isEqual:@"~/\\u0063ode"], "literal strings preserve backslashes");
+    MMCheck([parsed[@"tools"][@"multiline"] isEqual:@"~/code"], "multiline basic strings decode escapes and continuations");
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
@@ -232,6 +242,17 @@ static void MMCheckTOML(NSString *home) {
     NSDictionary<NSString *, NSData *> *broken = @{
         @"invalid UTF-8": [NSData dataWithBytes:invalid length:sizeof invalid],
         @"unclosed scan header": [@"[scan\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"scan array of tables": [@"[[scan]]\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"worktrees array of tables": [@"[[worktrees]]\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"duplicate scan table": [@"[scan]\nroots = ['~/scan']\n[\"sc\\u0061n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"duplicate worktrees table": [@"[worktrees]\nroots = ['~/scan']\n[worktrees]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"duplicate roots key": [@"[scan]\nroots = ['~/scan']\nroots = []\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"dotted key replaces a scalar": [@"scan.roots = ['~/scan']\nscan.roots.extra = []\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"dotted key redefines a header table": [@"[scan.extra]\n[scan]\nextra.name = 'fixture'\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"header redefines a dotted table": [@"scan.roots = ['~/scan']\n[scan]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"header replaces a scalar": [@"scan = true\n[scan]\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"header extends an inline table": [@"scan = {}\n[scan.extra]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"duplicate inline key": [@"scan = { roots = ['~/scan'], roots = [] }\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"invalid dotted key": [@"[scan]\nroots. = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"unclosed roots array": [@"[scan]\nroots = ['~/scan'\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"unclosed root string": [@"[scan]\nroots = ['~/scan\n]\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -241,6 +262,14 @@ static void MMCheckTOML(NSString *home) {
         @"scalar scan roots": [@"[scan]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"scalar worktree roots": [@"[worktrees]\nroots = \"~/scan\"\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"non-string root in array": [@"[scan]\nroots = ['~/partial', 42]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"empty root": [@"[scan]\nroots = [\"\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"whitespace-only root": [@"[worktrees]\nroots = [\"~/partial\", \" \\t\\n\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"root containing a NUL": [@"[scan]\nroots = [\"~/scan\\u0000extra\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"unknown string escape": [@"[scan]\nroots = [\"~/\\z\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"short Unicode escape": [@"[scan]\nroots = [\"~/\\u063\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"non-hex Unicode escape": [@"[scan]\nroots = [\"~/\\u00g3\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"surrogate Unicode escape": [@"[scan]\nroots = [\"~/\\uD800\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"out-of-range Unicode escape": [@"[scan]\nroots = [\"~/\\U00110000\"]\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"non-table scan section": [@"scan = true\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"trailing garbage after a bare value": [@"[tools]\ncount = 1 junk\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"trailing garbage after an array": [@"[scan]\nroots = ['~/scan'] junk\n" dataUsingEncoding:NSUTF8StringEncoding],
@@ -256,14 +285,15 @@ static void MMCheckTOML(NSString *home) {
         [rules update:^id(id disk) { return @{@"roots": @[@"~/existing"]}; }];
         MMLegacyFixtureWrite(config, broken[reason]);
         plan = MMImportLegacy(home);
-        MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !MMPref(MMMigratedKey)[@"noonoo"] &&
+        MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !plan[@"files"][@"noonoo/legacy-config.json"] &&
+                !MMPref(MMMigratedKey)[@"noonoo"] &&
                 [[rules read][@"roots"] isEqual:@[@"~/existing"]],
                 [[reason stringByAppendingString:@" leaves Noo-Noo retryable"] UTF8String]);
-        MMWriteText(config, @"[scan]\nroots = [\"~/scan\"]\n");
+        MMWriteText(config, @"[scan]\nroots = [\"~/\\u0063ode\"]\n");
         plan = MMImportLegacy(home);
         MMCheck(![plan[@"errors"] count] && MMPref(MMMigratedKey)[@"noonoo"] &&
-                [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/scan"]],
-                [[@"repair imports scan roots and marks Noo-Noo after " stringByAppendingString:reason] UTF8String]);
+                [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/code"]],
+                [[@"repair imports the decoded root and marks Noo-Noo after " stringByAppendingString:reason] UTF8String]);
     }
 }
 
