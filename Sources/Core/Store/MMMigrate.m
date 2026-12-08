@@ -238,16 +238,21 @@ static NSString *WorkForestBy(NSString *by) {
     return [@[@"idle", @"proactive", @"eager"] containsObject:b ?: @""] ? b : @"manual";
 }
 
+static NSString *MMCompletedWorkForestLegacyID(MMLogEntry *row) {
+    NSDictionary *body = row.body;
+    if (![row.table isEqualToString:@"undo"] || ![row.expert isEqualToString:@"workforest"] ||
+        ![row.state isEqualToString:@"done"] || !row.rid.length || ![body[@"rid"] isEqual:row.rid] ||
+        ![body[@"state"] isEqual:@"done"] || ![body[@"expert"] isEqual:@"workforest"] ||
+        ![body[@"kind"] isEqual:@"remove"]) return nil;
+    return Str(Dict(body[@"payload"])[@"legacyID"]);
+}
+
 static BOOL MMHasCompletedWorkForestUndo(MMLog *log, id value, NSString *legacyID) {
     NSString *rid = Str(value);
     if (!rid.length) return NO;
     // A later restore leaves the completed row in the history.
-    for (MMLogEntry *row in [log history:rid]) {
-        NSDictionary *body = row.body;
-        if ([row.table isEqualToString:@"undo"] && [row.expert isEqualToString:@"workforest"] && [row.state isEqualToString:@"done"] &&
-            [body[@"rid"] isEqual:rid] && [body[@"state"] isEqual:@"done"] && [body[@"expert"] isEqual:@"workforest"] &&
-            [body[@"kind"] isEqual:@"remove"] && [Dict(body[@"payload"])[@"legacyID"] isEqual:legacyID]) return YES;
-    }
+    for (MMLogEntry *row in [log history:rid])
+        if ([MMCompletedWorkForestLegacyID(row) isEqualToString:legacyID]) return YES;
     return NO;
 }
 
@@ -350,6 +355,32 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 
 #pragma mark - Noo-Noo 0.7
 
+/// Match from the start of a bare value so a date and time can share a single space.
+static NSString *MMTOMLDateTime(NSString *text, NSUInteger start) {
+    static NSRegularExpression *dateTime;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *hour = @"(?:[01][0-9]|2[0-3])";
+        NSString *clock = [hour stringByAppendingString:@":[0-5][0-9](?::[0-5][0-9](?:\\.[0-9]+)?)?"];
+        NSString *pattern = [NSString stringWithFormat:
+            @"(?:([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+             "(?:[Tt ]%@(?:[Zz]|[+-]%@:[0-5][0-9])?)?|%@)(?=[ \\t\\r\\n,}\\]#]|\\z)", clock, hour, clock];
+        dateTime = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    });
+    NSTextCheckingResult *match = [dateTime firstMatchInString:text options:NSMatchingAnchored
+                                                         range:NSMakeRange(start, text.length - start)];
+    if (!match) return nil;
+    if ([match rangeAtIndex:1].location != NSNotFound) {
+        NSInteger year = [text substringWithRange:[match rangeAtIndex:1]].integerValue;
+        NSInteger month = [text substringWithRange:[match rangeAtIndex:2]].integerValue;
+        NSInteger day = [text substringWithRange:[match rangeAtIndex:3]].integerValue;
+        static const NSInteger daysPerMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        BOOL leapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        if (day > daysPerMonth[month - 1] + (month == 2 && leapYear)) return nil;
+    }
+    return [text substringWithRange:match.range];
+}
+
 /// Check the token before removing digit separators or converting it to a JSON number.
 static NSNumber *MMTOMLNumber(NSString *token) {
     static NSRegularExpression *number;
@@ -381,8 +412,8 @@ static BOOL MMTOMLControlNeedsEscape(unichar c) {
     return (c < 0x20 && c != '\t') || c == 0x7f;
 }
 
-/// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, booleans, arrays and
-/// inline tables. Arrays of tables are unsupported.
+/// A small TOML reader for Noo-Noo's config.toml: tables, dotted keys, strings, numbers, dates and times,
+/// booleans, arrays and inline tables. Arrays of tables are unsupported.
 @interface MMTOMLReader : NSObject
 - (instancetype)initWithString:(NSString *)s;
 /// Returns nil if any part of the config could not be parsed.
@@ -587,6 +618,8 @@ typedef NS_ENUM(NSUInteger, MMTOMLTableKind) {
         _i++;
         return t;
     }
+    NSString *dateTime = MMTOMLDateTime(_s, _i);
+    if (dateTime) { _i += dateTime.length; return dateTime; }
     NSUInteger start = _i;
     while (_i < _s.length) {
         c = [self peek];
@@ -904,6 +937,21 @@ static BOOL MMAppendLegacyRow(MMLog *log, NSDictionary *row) {
     return [log history:row[@"rid"]].count || MMWriteLegacyRow(log, row);
 }
 
+static NSDictionary<NSString *, NSString *> *MMCompletedWorkForestRecoveryIDs(MMLog *log) {
+    NSMutableDictionary *rids = [NSMutableDictionary new];
+    // Read the history in pages so restored records still have their original completion checked.
+    int64_t before = 0;
+    for (;;) {
+        NSArray<MMLogEntry *> *rows = [log rows:@[@"undo"] before:before limit:256];
+        if (!rows.count) return rids;
+        for (MMLogEntry *row in rows) {
+            NSString *legacyID = MMCompletedWorkForestLegacyID(row);
+            if (legacyID.length && !rids[legacyID]) rids[legacyID] = row.rid;
+        }
+        before = rows.lastObject.row;
+    }
+}
+
 static NSInteger MMImportWorkForestRows(MMLog *log, NSDictionary *plan, BOOL *complete) {
     NSDictionary *ids = plan[@"merge"][@"workforest/legacy-removed.json"];
     if (!ids.count) return 0;
@@ -911,6 +959,7 @@ static NSInteger MMImportWorkForestRows(MMLog *log, NSDictionary *plan, BOOL *co
     __block NSInteger added = 0;
     [file update:^id(id disk) {
         NSMutableDictionary *map = [Dict(disk) mutableCopy] ?: [NSMutableDictionary new];
+        NSDictionary *previous = nil;
         BOOL changed = NO;
         for (NSDictionary *row in plan[@"rows"]) {
             if (![row[@"table"] isEqual:@"undo"]) continue;
@@ -918,12 +967,17 @@ static NSInteger MMImportWorkForestRows(MMLog *log, NSDictionary *plan, BOOL *co
             if (MMHasCompletedWorkForestUndo(log, map[legacyID], legacyID)) continue;
             NSString *rid = row[@"rid"];
             if (!MMHasCompletedWorkForestUndo(log, rid, legacyID)) {
-                // Read the committed row back. The return value alone does not verify the commit.
-                MMWriteLegacyRow(log, row);
-                if (!MMHasCompletedWorkForestUndo(log, rid, legacyID)) continue;
-                added++;
+                // The older importer generated its recovery ID before writing the mapping.
+                if (!previous) previous = MMCompletedWorkForestRecoveryIDs(log);
+                NSString *previousRID = previous[legacyID];
+                if (previousRID) rid = previousRID;
+                else {
+                    // Read the committed row back. The return value alone does not verify the commit.
+                    MMWriteLegacyRow(log, row);
+                    if (!MMHasCompletedWorkForestUndo(log, rid, legacyID)) continue;
+                    added++;
+                }
             }
-            // A stable rid lets either importer reuse the row if saving the map failed.
             map[legacyID] = rid;
             changed = YES;
         }

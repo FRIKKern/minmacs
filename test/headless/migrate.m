@@ -140,22 +140,50 @@ static void MMCheckRecords(NSString *home) {
 
     MMWriteJSON(removed, [records arrayByAddingObjectsFromArray:@[
         @{@"id": @"expert-id", @"path": @"/expert", @"repo": @"/repo"},
+        @{@"id": @"unmapped-id", @"path": @"/unmapped", @"repo": @"/repo"},
+        @{@"id": @"stale-id", @"path": @"/stale", @"repo": @"/repo"},
         @{@"id": @"previous-id", @"path": @"/previous", @"repo": @"/repo"},
     ]]);
-    NSString *previousRID = @"legacy.workforest.previous-id", *oldRID = @"abcdef123456";
-    NSMutableDictionary *previous = [MMRow(MMLegacyPlan(home), previousRID)[@"body"] mutableCopy];
-    previous[@"rid"] = oldRID;
-    [log append:@"undo" rid:oldRID expert:@"workforest" subject:@"previous" state:@"done" body:previous];
-    previous[@"state"] = @"restored";
-    [log append:@"undo" rid:oldRID expert:@"workforest" subject:@"previous" state:@"restored" body:previous];
-    [map update:^id(id disk) { disk[@"expert-id"] = @"missing-undo-id"; disk[@"previous-id"] = oldRID; return disk; }];
+    NSDictionary *generated = @{@"unmapped-id": @"abcdef123456", @"stale-id": @"abcdef123457", @"previous-id": @"abcdef123458"};
+    plan = MMLegacyPlan(home);
+    for (NSString *legacyID in generated) {
+        NSString *oldRID = generated[legacyID];
+        NSString *plannedRID = [@"legacy.workforest." stringByAppendingString:legacyID];
+        NSMutableDictionary *body = [MMRow(plan, plannedRID)[@"body"] mutableCopy];
+        body[@"rid"] = oldRID;
+        [log append:@"undo" rid:oldRID expert:@"workforest" subject:body[@"subject"] state:@"done" body:body];
+        if ([legacyID isEqualToString:@"previous-id"]) {
+            body[@"state"] = @"restored";
+            [log append:@"undo" rid:oldRID expert:@"workforest" subject:body[@"subject"] state:@"restored" body:body];
+        }
+    }
+    [map update:^id(id disk) {
+        disk[@"expert-id"] = @"missing-undo-id";
+        disk[@"stale-id"] = generated[@"unmapped-id"];
+        disk[@"previous-id"] = generated[@"previous-id"];
+        return disk;
+    }];
     NSInteger imported = MMWFImportLegacy();
     NSString *expertRID = [map read][@"expert-id"];
     plan = MMLegacyPlan(home);
     MMCheck(imported == 1 && [[log history:expertRID].lastObject.state isEqual:@"done"] &&
             !MMRow(plan, @"legacy.workforest.expert-id"), "the WorkForest expert repairs a dangling mapping with a completed undo row");
-    MMCheck([[map read][@"previous-id"] isEqual:oldRID] && !MMRow(plan, previousRID),
+    MMCheck([[map read][@"unmapped-id"] isEqual:generated[@"unmapped-id"]] && ![log history:@"legacy.workforest.unmapped-id"].count,
+            "WorkForest finds a completed generated ID when the mapping is missing");
+    MMCheck([[map read][@"stale-id"] isEqual:generated[@"stale-id"]] && ![log history:@"legacy.workforest.stale-id"].count,
+            "WorkForest replaces a mapping to a completed undo row for a different legacy ID");
+    MMCheck([[map read][@"previous-id"] isEqual:generated[@"previous-id"]] && !MMRow(plan, @"legacy.workforest.previous-id"),
             "a restored WorkForest record keeps its previously imported ID");
+
+    [map update:^id(id disk) { disk[@"previous-id"] = @"missing-undo-id"; return disk; }];
+    NSMutableDictionary *marks = [MMPref(MMMigratedKey) mutableCopy];
+    [marks removeObjectForKey:@"workforest"];
+    MMSetPref(MMMigratedKey, marks);
+    MMImportLegacy(home);
+    NSArray<MMLogEntry *> *restoredHistory = [log history:generated[@"previous-id"]];
+    MMCheck([[map read][@"previous-id"] isEqual:generated[@"previous-id"]] && MMPref(MMMigratedKey)[@"workforest"] &&
+            restoredHistory.count == 2 && [restoredHistory.lastObject.state isEqual:@"restored"] &&
+            ![log history:@"legacy.workforest.previous-id"].count, "startup migration repairs a stale mapping to a restored record");
     MMCheck(MMWFImportLegacy() == 0 && [log history:expertRID].count == 1 && [log history:rid].count == 1,
             "the two WorkForest importers keep one completed undo row per legacy record");
 }
@@ -265,7 +293,10 @@ static void MMCheckTOML(NSString *home) {
                         "escaped = \"\\b\\t\\n\\f\\r\\\"\\\\\\u00E5\\U0001F332🌲\"\n"
                         "literal = '~/\\u0063ode'\n"
                         "multiline = \"\"\"~/\\  \r\n  \\u0063ode\"\"\"\n"
-                        "multiline_literal = '''first\r\nsecond\nthird'''\n");
+                        "multiline_literal = '''first\r\nsecond\nthird'''\n"
+                        "[metadata]\nlast_checked = 2026-05-02 # local date\n"
+                        "observed = [2026-05-02 17:45:00.123456789012-07:30, 2026-05-02t17:45:00z, 2026-05-02T17:45+05:30]\n"
+                        "local = { start = 2000-02-29 17:45:00, end = 2026-05-02T18:30:00, clock = 18:30:00.250, short = 18:30 }\n");
     NSDictionary *plan = MMLegacyPlan(home);
     NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
     MMCheck([plan[@"files"][@"core/rules.json"][@"roots"] isEqual:@[@"~/one", @"~/has trailing space "]], "valid scan roots retain path whitespace");
@@ -277,6 +308,21 @@ static void MMCheckTOML(NSString *home) {
     MMCheck([parsed[@"tools"][@"literal"] isEqual:@"~/\\u0063ode"], "literal strings preserve backslashes");
     MMCheck([parsed[@"tools"][@"multiline"] isEqual:@"~/code"], "multiline basic strings decode escapes and continuations");
     MMCheck([parsed[@"tools"][@"multiline_literal"] isEqual:@"first\r\nsecond\nthird"], "multiline strings preserve LF and CRLF");
+    NSDictionary *metadata = @{
+        @"last_checked": @"2026-05-02",
+        @"observed": @[@"2026-05-02 17:45:00.123456789012-07:30", @"2026-05-02t17:45:00z", @"2026-05-02T17:45+05:30"],
+        @"local": @{@"start": @"2000-02-29 17:45:00", @"end": @"2026-05-02T18:30:00", @"clock": @"18:30:00.250", @"short": @"18:30"},
+    };
+    MMStateFile *archive = [MMStateFile fileNamed:@"legacy-config" expert:@"noonoo"];
+    MMStateFile *rules = [MMStateFile fileNamed:@"rules" expert:@"core"];
+    // The store fixture already imported an archive. Start this import with no archive on disk.
+    if (unlink(archive.path.fileSystemRepresentation)) abort();
+    MMSetPref(MMMigratedKey, nil);
+    MMImportLegacy(home);
+    MMCheck([[archive read][@"metadata"] isEqual:metadata], "the Noo-Noo archive preserves TOML date and time literals as strings");
+    MMCheck(MMPref(MMMigratedKey)[@"noonoo"] &&
+            [[rules read][@"roots"] isEqual:@[@"~/code", @"~/one", @"~/has trailing space "]],
+            "dates in metadata allow scan roots to import and Noo-Noo to be marked complete");
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
@@ -337,8 +383,13 @@ static void MMCheckTOML(NSString *home) {
         @"leading zero": [@"[tools]\ncount = 042\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"missing fraction digits": [@"[tools]\ncount = 1.\n" dataUsingEncoding:NSUTF8StringEncoding],
         @"integer overflow": [@"[tools]\ncount = 9223372036854775808\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"February 29 in a non-leap century": [@"scan.roots = ['~/scan']\n[metadata]\ndate = 1900-02-29\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"day beyond the end of the month": [@"scan.roots = ['~/scan']\n[metadata]\ndate = 2026-04-31\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"out-of-range local hour": [@"scan.roots = ['~/scan']\n[metadata]\ndate = 2026-05-02 24:00:00\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"out-of-range offset minute": [@"scan.roots = ['~/scan']\n[metadata]\ndate = 2026-05-02T18:30:00+01:60\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"missing fractional second digits": [@"scan.roots = ['~/scan']\n[metadata]\nclock = 18:30:00.\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"trailing garbage after a date": [@"scan.roots = ['~/scan']\n[metadata]\ndate = 2026-05-02x\n" dataUsingEncoding:NSUTF8StringEncoding],
     };
-    MMStateFile *rules = [MMStateFile fileNamed:@"rules" expert:@"core"];
     for (NSString *reason in broken) {
         MMSetPref(MMMigratedKey, nil);
         [rules update:^id(id disk) { return @{@"roots": @[@"~/existing"]}; }];
