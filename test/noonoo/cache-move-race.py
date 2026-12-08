@@ -17,8 +17,13 @@ with subprocess.Popen(
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
 ) as process:
     try:
-        if not select.select([process.stdout], [], [], 15)[0] or process.stdout.readline() != b"held\n":
-            raise RuntimeError("the Trash move did not reach its boundary")
+        if not select.select([process.stdout], [], [], 15)[0]:
+            raise RuntimeError("timed out waiting for the Trash move boundary")
+        ready = process.stdout.readline()
+        if ready != b"held\n":
+            out, err = process.communicate(timeout=15)
+            detail = (ready + out + err).decode(errors="replace").strip()
+            raise RuntimeError(f"clean exited {process.returncode} before the Trash move boundary: {detail}")
         original = path if kind == "item" else path.parent
         saved = original.with_name(original.name + ".saved")
         original.rename(saved)

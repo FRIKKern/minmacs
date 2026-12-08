@@ -1,7 +1,8 @@
 # Four guarded cache rows through the catalog, the fresh action check and the test Trash.
 # Sourced by test/noonoo.sh. Every file and process here belongs to this fixture.
 echo "-- guarded installer, image and compiler caches"
-nac="$nn/aged-caches"; nac_root="$nac/root"; nac_home="$nac_root/home"
+# RUNNER_TEMP can be indexed. Keep Spotlight from reading the stale payloads and advancing their atime.
+nac="$nn/aged-caches.noindex"; nac_root="$nac/root"; nac_home="$nac_root/home"
 nac_google="$nac_home/Library/Application Support/Google/GoogleUpdater"
 nac_crx="$nac_google/crx_cache"
 nac_pkg="$nac_home/Library/Caches/com.google.GoogleUpdater/Downloads/Google.pkg"
@@ -24,6 +25,8 @@ nac_dmg="$nac_codex/Downloads/Codex-old.dmg"
 nac_held="$nac_codex/Downloads/Codex-held.dmg"
 nac_compiler="clang-cache-fixture-$$"
 nac_vm="qemu-system-fixture-$$"
+nac_old_stamp=$(/bin/date -v-45d '+%Y%m%d%H%M.%S')
+nac_old() { /usr/bin/find -d "$@" -exec /usr/bin/touch -h -a -m -t "$nac_old_stamp" {} +; }
 
 mkdir -p "$nac_lower_modules"
 nac_fold=no
@@ -47,7 +50,7 @@ done
 ln -s "$nac_google/Current" "$nac_crx/$nac_link_hash"
 ln -s "$nac_colima/default" "$nac_image/bad-link"
 ln -s "$nac_colima/default" "$nac_xcode/Project-b/ModuleCache.noindex"
-nn_old "$nac_root"
+nac_old "$nac_root"
 touch -m "$nac_crx/$nac_new_hash" "$nac_lima/$nac_new_hash/data" "$nac_project_modules/SDK/new.pcm"
 touch -a "$nac_clang/SDK/recently-read.pcm"
 
@@ -79,10 +82,26 @@ for path in sys.argv[2:]:
     item=items.get(path)
     print(item["kindID"] + " " + item["state"] if item else "absent")' "$nac/list.json" "$@" | paste -sd '|' -
 }
-check "noonoo: Google Updater finds its stale packages and keeps recent CRXs, config and installed apps" "google-updater-downloads free|google-updater-downloads free|google-updater-downloads live|absent|absent|absent" \
-  "$(nac_item "$nac_pkg" "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_crx/$nac_link_hash" "$nac_google/Current/GoogleUpdater.app")"
-check "noonoo: the Codex DMG, Sparkle update and stranded CLI archive have a guarded row" "codex-installer-downloads free|codex-installer-downloads free|codex-installer-downloads free|absent" \
-  "$(nac_item "$nac_dmg" "$nac_sparkle" "$nac_installer" "$nac_home/.codex/packages/standalone/Codex.dmg")"
+nac_check_items() {
+  nac_check_name=$1; nac_check_want=$2; shift 2
+  nac_check_got=$(nac_item "$@")
+  check "$nac_check_name" "$nac_check_want" "$nac_check_got"
+  if [ "$nac_check_want" != "$nac_check_got" ]; then
+    python3 -c 'import pathlib,sys,json
+items={i["path"]:i for i in json.load(open(sys.argv[1]))["items"]}
+for target in sys.argv[2:]:
+    path=pathlib.Path(target)
+    state=items.get(target, {})
+    print("{}: {}, {}".format(path, state.get("state", "-"), state.get("why", "-")))
+    if path.exists() or path.is_symlink():
+        stat=path.lstat()
+        print(f"  atime={stat.st_atime} mtime={stat.st_mtime}")' "$nac/list.json" "$@" >&2
+  fi
+}
+nac_check_items "noonoo: Google Updater finds its stale packages and keeps recent CRXs, config and installed apps" "google-updater-downloads free|google-updater-downloads free|google-updater-downloads live|absent|absent|absent" \
+  "$nac_pkg" "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_crx/$nac_link_hash" "$nac_google/Current/GoogleUpdater.app"
+nac_check_items "noonoo: the Codex DMG, Sparkle update and stranded CLI archive have a guarded row" "codex-installer-downloads free|codex-installer-downloads free|codex-installer-downloads free|absent" \
+  "$nac_dmg" "$nac_sparkle" "$nac_installer" "$nac_home/.codex/packages/standalone/Codex.dmg"
 check "noonoo: download globs list each payload once with its on-disk spelling" "1 1 1" \
   "$(python3 -c 'import json,sys
 paths=[i["path"] for i in json.load(open(sys.argv[1]))["items"]]
@@ -93,10 +112,10 @@ for path in sys.argv[2:]:
 print(*matches)' "$nac/list.json" "$nac_pkg" "$nac_dmg" "$nac_held")"
 check "noonoo: broader Codex and temp cleanup cannot pick up guarded installers" "codex-app-cache kept|5" \
   "$(nac_item "$nac_codex")|$(python3 -c 'import json,sys; print(next(i["leftovers"] for i in json.load(open(sys.argv[1]))["items"] if i["path"]==sys.argv[2]))' "$nac/list.json" "$nac_tmp/tmp.*")"
-check "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads free|colima-image-downloads free|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
-  "$(nac_item "$nac_old_image" "$nac_native_image" "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "$nac_colima/default/diffdisk")"
-check "noonoo: Clang keeps recently read or written modules and protects their broader Xcode row" "clang-module-cache free|clang-module-cache live|clang-module-cache live|xcode-derived-data kept|absent" \
-  "$(nac_item "$nac_modules" "$nac_clang" "$nac_project_modules" "$nac_xcode/Project-a" "$nac_xcode/Project-b/ModuleCache.noindex")"
+nac_check_items "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads free|colima-image-downloads free|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
+  "$nac_old_image" "$nac_native_image" "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "$nac_colima/default/diffdisk"
+nac_check_items "noonoo: Clang keeps recently read or written modules and protects their broader Xcode row" "clang-module-cache free|clang-module-cache live|clang-module-cache live|xcode-derived-data kept|absent" \
+  "$nac_modules" "$nac_clang" "$nac_project_modules" "$nac_xcode/Project-a" "$nac_xcode/Project-b/ModuleCache.noindex"
 if [ "$nac_fold" = yes ]; then
   check "noonoo: lowercase modulecache.noindex belongs only to Clang on a case-insensitive volume" "clang-module-cache modulecache.noindex" \
     "$(python3 -c 'import json, os, sys
@@ -106,7 +125,7 @@ for i in json.load(open(sys.argv[1]))["items"]:
   touch -m -t "$(date -v-30d '+%Y%m%d%H%M.%S')" "$nac_modules/SDK/old.pcm"
   check "noonoo: the 31-day quiet period still keeps the lowercase cache after a fresh check" "1 yes yes" \
     "$(nac_tool verb clean "$nac_modules" --dry-run >"$nac/case-age.txt" 2>&1; echo $?) $(grep -Fq 'it was used' "$nac/case-age.txt" && echo yes || echo no) $([ -f "$nac_modules/SDK/old.pcm" ] && echo yes || echo no)"
-  nn_old "$nac_modules"
+  nac_old "$nac_modules"
 else
   check "noonoo: on a case-sensitive volume the lowercase directory is a separate Xcode item" "xcode-derived-data" \
     "$(nac_tool verb clutter check "$nac_lower_modules" --json 2>/dev/null | json 'j["kind"]')"
@@ -116,20 +135,20 @@ nac_payload='cache[a]/caches'
 mkdir -p "$nac/$nac_payload" "$nac/cachea/caches" "$nac/xdg[b]/colima/caches" "$nac/xdgb/colima/caches"
 for p in "$nac/$nac_payload" "$nac/cachea/caches" "$nac/xdg[b]/colima/caches" "$nac/xdgb/colima/caches"; do
   printf 'fixture\n' >"$p/$nac_hash"
-  nn_old "$p/$nac_hash"
+  nac_old "$p/$nac_hash"
 done
 (
   NAC_COLIMA_CACHE="$nac/cache[a]" nac_tool scan >/dev/null 2>&1
   NAC_COLIMA_CACHE="$nac/cache[a]" nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
 )
-check "noonoo: COLIMA_CACHE_HOME brackets name only the literal cache root" "colima-image-downloads free|absent" \
-  "$(nac_item "$nac/$nac_payload/$nac_hash" "$nac/cachea/caches/$nac_hash")"
+nac_check_items "noonoo: COLIMA_CACHE_HOME brackets name only the literal cache root" "colima-image-downloads free|absent" \
+  "$nac/$nac_payload/$nac_hash" "$nac/cachea/caches/$nac_hash"
 (
   NAC_XDG_CACHE="$nac/xdg[b]" nac_tool scan >/dev/null 2>&1
   NAC_XDG_CACHE="$nac/xdg[b]" nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
 )
-check "noonoo: XDG_CACHE_HOME brackets resolve only the literal Colima cache root" "colima-image-downloads free|absent" \
-  "$(nac_item "$nac/xdg[b]/colima/caches/$nac_hash" "$nac/xdgb/colima/caches/$nac_hash")"
+nac_check_items "noonoo: XDG_CACHE_HOME brackets resolve only the literal Colima cache root" "colima-image-downloads free|absent" \
+  "$nac/xdg[b]/colima/caches/$nac_hash" "$nac/xdgb/colima/caches/$nac_hash"
 nac_tool scan >/dev/null 2>&1
 
 for nac_read in 0 1; do
@@ -143,6 +162,9 @@ check "noonoo: an attached image is kept even without a user descriptor for it" 
   "$(nac_tool verb clean "$nac_dmg" >"$nac/mounted.txt" 2>&1; echo $?) $(grep -Fq 'backs an attached disk image' "$nac/mounted.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
 printf 'unreadable inventory\n' >"$nac/disk-images.plist"
 check "noonoo: an unreadable disk-image inventory keeps the download" "1 yes yes" \
+  "$(nac_tool verb clean "$nac_dmg" >"$nac/mounted.txt" 2>&1; echo $?) $(grep -Fq 'attached disk images could not be checked' "$nac/mounted.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
+mv "$nac/disk-images.plist" "$nac/unreadable-images.plist"
+check "noonoo: a failed disk-image inventory command keeps the download" "1 yes yes" \
   "$(nac_tool verb clean "$nac_dmg" >"$nac/mounted.txt" 2>&1; echo $?) $(grep -Fq 'attached disk images could not be checked' "$nac/mounted.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
 nac_images
 
@@ -161,7 +183,7 @@ if [ "$nac_compiled" = 0 ]; then
   "$nac/$nac_compiler" "$nac/compiler-ready" 3<"$nac_held" &
   nac_pid=$!; procs="$procs $nac_pid"
   check "noonoo: the compiler holder signaled readiness" 0 "$(nac_ready "$nac/compiler-ready"; echo $?)"
-  nn_old "$nac_held"
+  nac_old "$nac_held"
   check "noonoo: fresh Clang cleanup recognizes the full executable name of a running compiler" "1 yes" \
     "$(nac_tool verb clean "$nac_modules" >"$nac/compiler.txt" 2>&1; echo $?) $(grep -Fq "$nac_compiler is running and may use this cache" "$nac/compiler.txt" && echo yes || echo no)"
   check "noonoo: fresh Codex cleanup refuses a held payload" "1 yes" \
@@ -182,37 +204,50 @@ for nac_swap in item parent; do
   nac_race="$nac_home/Library/Caches/Codex/Downloads/Race-$nac_swap.dmg"
   mkdir -p "${nac_race%/*}"
   printf 'old fixture\n' >"$nac_race"
-  nn_old "$nac_race"
+  nac_old "$nac_race"
   nac_tool scan >/dev/null 2>&1
   check "noonoo: replacing the $nac_swap at the Trash boundary moves neither item" "1 True True True True" \
     "$(nac_env python3 test/noonoo/cache-move-race.py "$nn/tool" "$nac_swap" "$nac_race")"
 done
 
+touch -a "$nac_dmg"
+check "noonoo: a read after the scan keeps a Codex download" "1 yes yes" \
+  "$(nac_tool verb clean "$nac_dmg" >"$nac/recent.txt" 2>&1; echo $?) $(grep -Fq 'it was used' "$nac/recent.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
+nac_old "$nac_dmg"
 touch -m "$nac_dmg"
-check "noonoo: a write after the scan keeps a Codex download" "1 yes" \
-  "$(nac_tool verb clean "$nac_dmg" >/dev/null 2>&1; echo $?) $([ -f "$nac_dmg" ] && echo yes || echo no)"
-nn_old "$nac_crx/$nac_new_hash"
+check "noonoo: a write after the scan keeps a Codex download" "1 yes yes" \
+  "$(nac_tool verb clean "$nac_dmg" >"$nac/recent.txt" 2>&1; echo $?) $(grep -Fq 'it was used' "$nac/recent.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
+nac_old "$nac_crx/$nac_new_hash"
 nac_tool scan >/dev/null 2>&1
-nac_tool verb clean google-updater-downloads --json >"$nac/clean.json" 2>/dev/null
+nac_clean_status=0
+nac_tool verb clean google-updater-downloads --json >"$nac/clean.json" 2>"$nac/clean.err" || nac_clean_status=$?
 check "noonoo: cleaning the Google downloads row moves its three payloads once" "0 3 True" \
-  "$? $(python3 -c 'import json,sys; results=json.load(sys.stdin); print(len(results), all(r["ok"] and r["canRestore"] for r in results))' <"$nac/clean.json")"
+  "$nac_clean_status $(python3 -c 'import json,sys
+results=json.load(sys.stdin)
+ready=all(r["ok"] and r["canRestore"] for r in results)
+if not ready:
+    print(json.dumps(results), file=sys.stderr)
+print(len(results), ready)' <"$nac/clean.json")"
+if [ "$nac_clean_status" != 0 ]; then cat "$nac/clean.err" >&2; fi
 check "noonoo: row cleanup moves the fixture payloads to the Trash and keeps the metadata" "yes yes" \
   "$([ ! -e "$nac_pkg" ] && [ ! -e "$nac_crx/$nac_hash" ] && [ ! -e "$nac_crx/$nac_new_hash" ] && [ -f "$nac_crx/metadata.json" ] && echo yes || echo no) \
 $([ -f "$nac/Trash/Google.pkg" ] && [ -f "$nac/Trash/$nac_hash" ] && [ -f "$nac/Trash/$nac_new_hash" ] && echo yes || echo no)"
 nac_restored=0
-nac_pkg_rid=$(nac_tool undo | python3 -c 'import json,sys; print(next(r["rid"] for r in json.load(sys.stdin) if r["payload"].get("paths")==[sys.argv[1]]))' "$nac_pkg")
+nac_pkg_rid=$(nac_tool undo | python3 -c 'import json,sys
+print(next((r["rid"] for r in json.load(sys.stdin) if r["state"]=="done" and r["payload"].get("paths")==[sys.argv[1]]), ""))' "$nac_pkg")
 nac_pkg_dir="${nac_pkg%/*}"
-mv "$nac_pkg_dir" "$nac_pkg_dir.saved"
 mkdir "$nac/redirect"
-ln -s "$nac/redirect" "$nac_pkg_dir"
-check "noonoo: Undo refuses a parent symlink and leaves the installer in the Trash" "1 yes yes" \
-  "$(nac_tool verb clean --undo "$nac_pkg_rid" >"$nac/undo.txt" 2>&1; echo $?) $(grep -Fq 'original parent folder' "$nac/undo.txt" && echo yes || echo no) $([ ! -e "$nac/redirect/Google.pkg" ] && [ -f "$nac/Trash/Google.pkg" ] && echo yes || echo no)"
-rm "$nac_pkg_dir"
-mkdir "$nac_pkg_dir"
-check "noonoo: Undo also refuses a new directory at the original parent path" "1 yes yes" \
-  "$(nac_tool verb clean --undo "$nac_pkg_rid" >"$nac/undo.txt" 2>&1; echo $?) $(grep -Fq 'original parent folder' "$nac/undo.txt" && echo yes || echo no) $([ ! -e "$nac_pkg" ] && [ -f "$nac/Trash/Google.pkg" ] && echo yes || echo no)"
-rmdir "$nac_pkg_dir"
-mv "$nac_pkg_dir.saved" "$nac_pkg_dir"
+for nac_parent in symlink directory; do
+  nac_undo_result="no successful Trash record for $nac_pkg"
+  if [ -n "$nac_pkg_rid" ]; then
+    mv "$nac_pkg_dir" "$nac_pkg_dir.saved"
+    if [ "$nac_parent" = symlink ]; then ln -s "$nac/redirect" "$nac_pkg_dir"; else mkdir "$nac_pkg_dir"; fi
+    nac_undo_result="$(nac_tool verb clean --undo "$nac_pkg_rid" >"$nac/undo.txt" 2>&1; echo $?) $(grep -Fq 'original parent folder' "$nac/undo.txt" && echo yes || echo no) $([ ! -e "$nac_pkg" ] && [ -f "$nac/Trash/Google.pkg" ] && echo yes || echo no)"
+    if [ "$nac_parent" = symlink ]; then rm "$nac_pkg_dir"; else rmdir "$nac_pkg_dir"; fi
+    mv "$nac_pkg_dir.saved" "$nac_pkg_dir"
+  fi
+  check "noonoo: Undo refuses a replacement parent $nac_parent and keeps the installer in the Trash" "1 yes yes" "$nac_undo_result"
+done
 for nac_record in $(python3 -c 'import json,sys; print(*(r["rid"] for r in json.load(sys.stdin) if r["ok"]))' <"$nac/clean.json"); do
   if nac_tool verb clean --undo "$nac_record" >/dev/null 2>&1; then nac_restored=$((nac_restored + 1)); fi
 done
