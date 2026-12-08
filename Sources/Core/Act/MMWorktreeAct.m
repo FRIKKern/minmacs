@@ -672,33 +672,49 @@ static BOOL WorktreeWriteGuard(MMWorktreeGuardedDirectory *directory, const uuid
     return ok;
 }
 
-// Guard each directory before reading its children. Once the whole tree is guarded, the ignored-file check
-// covers every entry a writer could have added before its directory was guarded.
-static BOOL GuardWorktree(NSString *path, const struct stat *original, const uuid_t everyone,
-                         NSMutableArray<MMWorktreeGuardedDirectory *> *guarded) {
+static BOOL WalkWorktree(NSString *path, const struct stat *original, BOOL (^check)(FTSENT *)) {
     char *paths[] = {(char *)path.fileSystemRepresentation, NULL};
     FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) return NO;
-    BOOL ok = YES;
+    BOOL ok = NO;
     NSUInteger count = 0;
     for (;;) {
         errno = 0;
         FTSENT *entry = fts_read(fts);
-        if (!entry) { ok = errno == 0 && guarded.count > 0; break; }
+        if (!entry) { ok = errno == 0 && count > 0; break; }
         if (entry->fts_info == FTS_DP) continue;
         if (++count > kWalkLimit || entry->fts_info == FTS_ERR || entry->fts_info == FTS_DNR ||
-            entry->fts_info == FTS_NS || entry->fts_info == FTS_DC) { ok = NO; break; }
-        if (entry->fts_info != FTS_D) continue;
-        MMWorktreeGuardedDirectory *dir = [MMWorktreeGuardedDirectory new];
-        dir.path = @(entry->fts_path);
-        dir.identity = *entry->fts_statp;
-        if (!dir.path || dir.identity.st_dev != original->st_dev ||
-            (entry->fts_level == 0 && dir.identity.st_ino != original->st_ino) ||
-            !WorktreeWriteGuard(dir, everyone, YES)) { ok = NO; break; }
-        [guarded addObject:dir];
+            entry->fts_info == FTS_NS || entry->fts_info == FTS_DC ||
+            entry->fts_statp->st_dev != original->st_dev ||
+            (entry->fts_level == 0 && (entry->fts_info != FTS_D || entry->fts_statp->st_ino != original->st_ino)) ||
+            !check(entry)) break;
     }
     fts_close(fts);
     return ok;
+}
+
+// Guard each directory before reading its children. Once the whole tree is guarded, the ignored-file check
+// covers every entry a writer could have added before its directory was guarded.
+static BOOL GuardWorktree(NSString *path, const struct stat *original, const uuid_t everyone,
+                         NSMutableArray<MMWorktreeGuardedDirectory *> *guarded) {
+    return WalkWorktree(path, original, ^BOOL(FTSENT *entry) {
+        if (entry->fts_info != FTS_D) return YES;
+        MMWorktreeGuardedDirectory *dir = [MMWorktreeGuardedDirectory new];
+        dir.path = @(entry->fts_path);
+        dir.identity = *entry->fts_statp;
+        if (!dir.path || !WorktreeWriteGuard(dir, everyone, YES)) return NO;
+        [guarded addObject:dir];
+        return YES;
+    });
+}
+
+// Git can remove the administrative directory even after a partial checkout deletion. Ask the kernel whether
+// each entry can be deleted under the installed guard, including parent permissions, ACLs and file flags.
+static BOOL WorktreeEntriesRemovable(NSString *path, const struct stat *original) {
+    return WalkWorktree(path, original, ^BOOL(FTSENT *entry) {
+        return !(entry->fts_statp->st_flags & SF_NOUNLINK) &&
+               faccessat(AT_FDCWD, entry->fts_path, _DELETE_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0;
+    });
 }
 
 // Restore only a link from this move. Git's repair command can also rewrite other worktrees' links.
@@ -771,8 +787,9 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
             why = @"the default branch on origin changed since it was checked";
         if (!why) why = LocalWhyNot(moved, cacheNames);
         if (!why) { NSString *w = WallWhyNot(aside, record); if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w]; }
+        NSString *real = nil;
         if (!why) {
-            NSString *real = MMRemovalRealPath(aside);
+            real = MMRemovalRealPath(aside);
             const struct group *group = getgrnam("everyone");
             if (geteuid() == 0 || !real || !group || mbr_gid_to_uuid(group->gr_gid, everyone) != 0 ||
                 !GuardWorktree(real, &original, everyone, guarded))
@@ -784,6 +801,8 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
         if (!why && !SameDirectory(aside, &original))
             why = @"the folder set aside is no longer the worktree that was checked";
+        if (!why && (!WorktreeEntriesRemovable(gitDir, &gitDirectory) || !WorktreeEntriesRemovable(real, &original)))
+            why = @"its folder permissions could not be verified";
         NSString *gone = nil;
         if (!why && GitOut(p.repo, @[@"worktree", @"remove", aside], 120, &gone) != 0) why = [@"git worktree remove refused: " stringByAppendingString:gone ?: @""];
     } @catch (NSException *x) {

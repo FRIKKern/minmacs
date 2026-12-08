@@ -14,6 +14,7 @@
 #   rewind    the remote rewinds main after proof: put back, with no permanent delete
 #   linkfail  git renames the worktree but cannot write its backlink: put back with its links intact
 #   linkoccupied  the same backlink failure with a new entry at the original path: leave the worktree staged
+#   readonly  a tracked file in a readable directory that denies removal: keep the whole checkout and its links
 #   unwritten the log refuses to record the paths before a delete: the worktree stays
 #   big       a refused permanent delete cannot save a too-large ignored file: the worktree stays
 #   sq        squash-merged, its branch pushed: no ancestry, so a way back
@@ -317,6 +318,40 @@ LINKFAIL
   fi
 done
 
+fg_wt readonly
+fg_readonly="$FW/readonly"
+mkdir -p "$fg_readonly/project/readonly"
+printf 'tracked inside\n' >"$fg_readonly/project/readonly/inside.txt"
+printf 'tracked outside\n' >"$fg_readonly/project/outside.txt"
+G -C "$fg_readonly" add project && G -C "$fg_readonly" commit -qm "readonly directory" && fg_merge readonly
+fg_age "$fg_readonly"
+chmod 0555 "$fg_readonly/project/readonly"
+chmod +a 'everyone allow list,search' "$fg_readonly/project/readonly"
+cp -R "$fg_readonly" "$wf/readonly-before"
+fg_directory_permissions() { ls -lde "$fg_readonly" "$fg_readonly/project" "$fg_readonly/project/readonly"; }
+fg_permissions=$(fg_directory_permissions)
+cat >"$wf/bin/readonlygit" <<READONLY
+#!/bin/sh
+case " \$* " in
+  *" worktree remove $FW/".readonly.minmacs-deleting-*) : >"$wf/readonly-at-remove" ;;
+esac
+exec "$fg_git" "\$@"
+READONLY
+chmod +x "$wf/bin/readonlygit"
+MINMACS_GIT="$wf/bin/readonlygit" "$WF" _forgood "$fg_readonly" manual confirmed >/dev/null 2>"$wf/readonly.err"; fg_x=$?
+check "readonly: removal refuses before Git can delete anything" "1 no 1" \
+  "$fg_x $([ -e "$wf/readonly-at-remove" ] && echo yes || echo no) $(grep -c 'its folder permissions could not be verified' "$wf/readonly.err")"
+diff -r "$wf/readonly-before" "$fg_readonly" >"$wf/readonly.diff" 2>&1
+check "readonly: every checkout file has its original contents" 0 "$?"
+check "readonly: mode 0555 and the directories' original modes and ACLs survive" "555 yes" \
+  "$(stat -f %Lp "$fg_readonly/project/readonly" 2>/dev/null) $([ "$(fg_directory_permissions 2>/dev/null)" = "$fg_permissions" ] && echo yes || echo no)"
+fg_status=$(G -C "$fg_readonly" status --porcelain 2>/dev/null); fg_x=$?
+check "readonly: Git status is clean and worktree list shows the original path" "0|1" \
+  "$fg_x$fg_status|$(G -C "$FB" worktree list --porcelain | grep -Fxc "worktree $fg_readonly")"
+check "readonly: the record says failed and never says deleted" "failed permanent False" \
+  "$(fg_last "'%s %s %s' % (r['state'], r['removal']['choice'], r['removal']['deleted'])")"
+chmod u+w "$fg_readonly/project/readonly" "$wf/readonly-before/project/readonly"
+
 fg_wt unwritten; fg_age "$FW/unwritten"
 python3 - "$wf/minmacs.sqlite" <<'SQL'
 import sqlite3, sys
@@ -477,7 +512,7 @@ G -C "$FB" checkout -q -b fg-side; G -C "$FB" worktree add -q "$FW/db" main 2>/d
 
 check "deleted for good: the expert itself runs no git and lists no process for the proof" 0 \
   "$(grep -nE 'ls-remote|MMSenses|sampleNow|argsOf' Sources/Experts/WorkForest/*.m | grep -c .)"
-for n in clean untr unp sq nm kp slot race off stale self rewind linkfail unwritten ks amend who kb nk st op rw no mv mi mg ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
+for n in clean untr unp sq nm kp slot race off stale self rewind linkfail readonly unwritten ks amend who kb nk st op rw no mv mi mg ft dt dy au sw db gm trunk2 dh nw cw cx nr br big fl; do G -C "$FB" worktree remove --force "$FW/$n" 2>/dev/null; done
 G -C "$FB" worktree remove --force "$wf/code/actions-runners/fixture-runner/_work/rn" 2>/dev/null
 G -C "$FB" worktree remove --force "$wf/code/runner-two/_work/rx" 2>/dev/null
 export MINMACS_HOME="$fg_top"
