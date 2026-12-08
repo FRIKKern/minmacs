@@ -1,0 +1,170 @@
+// P42: hide private paths and credentials before compacting the facts sent to a model.
+#import "Core/Review/MMReview.h"
+#include <math.h>
+#include <stdlib.h>
+
+static NSRegularExpression *MMPrivacyPattern(NSString *pattern) {
+    return [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+}
+
+/// Match a path in prose, a finding ID, or a file URL.
+static NSString *const MMPathStart = @"(?:(?<![\\w/])|(?<=file://))";
+
+static NSArray<NSRegularExpression *> *MMHomePatterns(NSString *home) {
+    if (home.length <= 1) return @[];
+    NSMutableOrderedSet<NSString *> *paths = [NSMutableOrderedSet orderedSetWithObject:home];
+    char resolved[PATH_MAX];
+    if (realpath(home.fileSystemRepresentation, resolved)) [paths addObject:@(resolved)];
+    NSString *dataVolume = @"/System/Volumes/Data";
+    for (NSString *path in paths.array) {
+        if ([path hasPrefix:@"/private/var/"] || [path hasPrefix:@"/private/tmp/"])
+            [paths addObject:[path substringFromIndex:@"/private".length]];
+        if ([path hasPrefix:@"/var/"] || [path hasPrefix:@"/tmp/"])
+            [paths addObject:[@"/private" stringByAppendingString:path]];
+        if ([path hasPrefix:@"/Users/"]) [paths addObject:[dataVolume stringByAppendingString:path]];
+        if ([path hasPrefix:[dataVolume stringByAppendingString:@"/Users/"]])
+            [paths addObject:[path substringFromIndex:dataVolume.length]];
+    }
+
+    NSMutableArray *patterns = [NSMutableArray new];
+    // Under Users, a space may be part of a different account's name. Let the account-path rule catch those.
+    for (NSString *path in paths.reverseObjectEnumerator) {
+        NSString *boundary = [path containsString:@"/Users/"] ? @"(?=$|[/#?'\"\\r\\n\\t,;:|)\\]>])"
+                                                             : @"(?=$|[/#?'\"\\s,;:|)\\]>])";
+        [patterns addObject:MMPrivacyPattern([NSString stringWithFormat:@"%@%@%@", MMPathStart,
+                                              [NSRegularExpression escapedPatternForString:path], boundary])];
+    }
+    return patterns;
+}
+
+static NSString *MMRedactText(NSString *text, NSArray<NSRegularExpression *> *homes) {
+    if (![text isKindOfClass:NSString.class]) return nil;
+    static NSRegularExpression *otherHome;
+    static NSArray<NSArray *> *rules;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        otherHome = MMPrivacyPattern([MMPathStart stringByAppendingString:
+            @"(?i:(?:/System/Volumes/Data)?/Users/)[^/\\p{Cc}#?'\"<>,;:|)\\]]+?(?= *(?:[/\\p{Cc}#?'\"<>,;:|)\\]]|$))"]);
+        NSString *key = @"(?:token|secret|password|passwd|pwd|api[ _-]?key|auth|credential|private[ _-]?key|session|cookie|bearer)";
+        // Quoted values may contain escaped quotes and whitespace. A bare value ends at shell or JSON punctuation.
+        NSString *value = @"(?:(\")(?:\\\\[\\s\\S]|[^\"\\\\])*(\")?"
+                           "|(')[^']*(')?"
+                           "|(?:\\\\[^\\r\\n]|[^\\s'\"<>,;&}\\]\\\\])+)";
+        NSString *pair = [NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*['\"]?\\h*[:=]\\h*)(?:(?:bearer|basic)\\h+)?%@",
+                          key, value];
+        NSString *flag = [NSString stringWithFormat:@"(?i)(--?[\\w-]*%@[\\w-]*\\h+)(?:(?:bearer|basic)\\h+)?(?!--[A-Za-z])%@",
+                          key, value];
+        rules = @[
+            @[MMPrivacyPattern(@"(://)[^/\\s:@]+:[^/\\s@]+@"), @"$1<redacted>@"],
+            @[MMPrivacyPattern(pair), @"$1$2$4<redacted>$3$5"],
+            @[MMPrivacyPattern(flag), @"$1$2$4<redacted>$3$5"],
+            @[MMPrivacyPattern(@"(?i)(\\bbearer\\h+)[A-Za-z0-9._~+/\\-]+=*"), @"$1<redacted>"],
+            @[MMPrivacyPattern(@"(?<![A-Za-z0-9_])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}"), @"<redacted>"],
+            @[MMPrivacyPattern(@"[A-Za-z0-9+_\\-]{40,}"), @"<redacted>"],
+        ];
+    });
+    NSMutableString *out = [text mutableCopy];
+    for (NSArray *rule in rules)
+        [rule[0] replaceMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:rule[1]];
+    for (NSRegularExpression *pattern in homes)
+        [pattern replaceMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:@"~"];
+    [otherHome replaceMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:@"<redacted>"];
+    return out;
+}
+
+NSString *MMRedact(NSString *text) {
+    static NSArray<NSRegularExpression *> *homes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ homes = MMHomePatterns(NSHomeDirectory()); });
+    return MMRedactText(text, homes);
+}
+
+#ifdef MM_TESTS
+NSString *MMRedactWithHomeForTests(NSString *text, NSString *home) {
+    return MMRedactText(text, MMHomePatterns(home));
+}
+#endif
+
+static NSString *MMClipLength(NSString *text, NSUInteger max) {
+    if (!max || text.length <= max) return text;
+    NSRange last = [text rangeOfComposedCharacterSequenceAtIndex:max - 1];
+    return [[text substringToIndex:last.location] stringByAppendingString:@"…"];
+}
+
+NSString *MMClip(NSString *text, NSUInteger max) {
+    text = MMRedact(text);
+    if (!text.length) return nil;
+    text = [[[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+             filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@" "];
+    return text.length ? MMClipLength(text, max) : nil;
+}
+
+static NSString *const MMPrivateIDPrefix = @"mm-review-item-";
+
+/// F5. Drop empty facts, redact text, and clip it while retaining whole characters. Keep 0 and false.
+static id MMCompactReviewValue(id v, NSString *key, NSMutableDictionary<NSString *, NSString *> *originalIDs) {
+    if (!v || v == NSNull.null) return nil;
+    if ([v isKindOfClass:NSString.class]) {
+        NSString *s = MMClipLength(MMRedact(v), 400);
+        if (originalIDs && [key isEqualToString:@"id"] && s.length &&
+            (![s isEqualToString:v] || [s hasPrefix:MMPrivateIDPrefix])) {
+            NSString *alias = [MMPrivateIDPrefix stringByAppendingFormat:@"%lu", (unsigned long)originalIDs.count + 1];
+            originalIDs[alias] = v;
+            return alias;
+        }
+        return s.length ? s : nil;
+    }
+    if ([v isKindOfClass:NSNumber.class]) return isfinite([v doubleValue]) ? v : nil;
+    if ([v isKindOfClass:NSDate.class]) return [NSISO8601DateFormatter stringFromDate:v timeZone:NSTimeZone.localTimeZone
+                                                                        formatOptions:NSISO8601DateFormatWithInternetDateTime];
+    if ([v isKindOfClass:NSArray.class]) {
+        NSMutableArray *a = [NSMutableArray new];
+        for (id x in v) { id c = MMCompactReviewValue(x, nil, originalIDs); if (c) [a addObject:c]; }
+        return a.count ? a : nil;
+    }
+    if ([v isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *d = [NSMutableDictionary new];
+        for (id k in v) {
+            if (![k isKindOfClass:NSString.class]) continue;
+            id c = MMCompactReviewValue(v[k], k, originalIDs);
+            if (c) d[k] = c;
+        }
+        return d.count ? d : nil;
+    }
+    return MMCompactReviewValue([v description], key, originalIDs);
+}
+
+id MMCompactFacts(id value, NSString *key) {
+    return MMCompactReviewValue(value, key, nil);
+}
+
+/// Compact JSON with sorted keys, so a batch whose facts did not change gives the same bytes.
+NSData *MMReviewJSON(id value) {
+    if (!value) return NSData.data;
+    return [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes
+                                             error:nil] ?: NSData.data;
+}
+
+NSData *MMReviewPrompt(NSDictionary *input, NSMutableDictionary<NSString *, NSString *> *originalIDs) {
+    return MMReviewJSON(MMCompactReviewValue(input, nil, originalIDs) ?: @{});
+}
+
+NSDictionary *MMReviewRestoreIDs(NSDictionary *answer, NSDictionary<NSString *, NSString *> *originalIDs) {
+    NSArray *items = answer[@"items"];
+    if (!originalIDs.count || ![items isKindOfClass:NSArray.class]) return answer;
+    NSMutableArray *restored = [NSMutableArray arrayWithCapacity:items.count];
+    for (id item in items) {
+        NSString *alias = [item isKindOfClass:NSDictionary.class] ? item[@"id"] : nil;
+        NSString *original = [alias isKindOfClass:NSString.class] ? originalIDs[alias] : nil;
+        if (original) {
+            NSMutableDictionary *copy = [item mutableCopy];
+            copy[@"id"] = original;
+            [restored addObject:copy];
+        } else {
+            [restored addObject:item];
+        }
+    }
+    NSMutableDictionary *copy = [answer mutableCopy];
+    copy[@"items"] = restored;
+    return copy;
+}

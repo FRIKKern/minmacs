@@ -3,6 +3,9 @@
 # The real claude and codex are never run: MINMACS_CLAUDE and MINMACS_CODEX always name a fake or a path that fails.
 # Every file the broker writes goes to $MINMACS_HOME/review, and every fixture lives in $MINMACS_HOME/rv.
 
+. "$ROOT/test/privacy/check.sh"
+. "$ROOT/test/cli/check.sh"
+
 rv_dir="$MINMACS_HOME/rv"
 mkdir -p "$rv_dir"
 RV="$rv_dir/rv"
@@ -68,6 +71,24 @@ check "the call ran in its own folder" yes "$(python3 -c "import json,sys; c=jso
 check "and the folder is gone after" no "$(python3 -c "import json,os,sys; c=json.loads(open(sys.argv[1]).readline()); print('yes' if os.path.exists(c['cwd']) else 'no')" "$RV_TEST_SENT.calls")"
 check "the first review of the day asks a five minute cache" 5m "$(python3 -c "import json,sys; print(json.loads(open(sys.argv[1]).readline())['ttl'])" "$RV_TEST_SENT.calls")"
 check "the review is saved, and lastFor reads it" True "$(rv_get "j['last_matches']")"
+
+echo "  -- private text in a finding id"
+rv_fx privatenames "$rv_app" >/dev/null; rv_fresh
+python3 -I - "$rv_dir/privatenames.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+fixture = json.loads(path.read_text())
+fixture["findings"][0]["id"] = "privatenames:server:/Users" + "/Fixture.Name-with spaces/code#dev"
+path.write_text(json.dumps(fixture))
+PY
+"$RV" review "$rv_dir/privatenames.json" --model opus >"$rv_dir/out.json"
+check "review: a private finding ID stays out of the fake model's prompt" True \
+  "$(rv_sent "len(items) == 5 and all('Fixture.Name-with spaces' not in f['id'] for f in items)")"
+check "review: the model's verdict attaches to the original finding ID" True \
+  "$(rv_get "any('Fixture.Name-with spaces' in k and v['decided_by'] == 'model' for k, v in j['verdicts'].items())")"
 
 echo "  -- the fingerprint cache"
 rv_fresh
