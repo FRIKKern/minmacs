@@ -46,12 +46,13 @@ static void StagingOwnership(void) {
        (unsigned long)MMRecordList(part.payload, @"unstaged").count]);
     [fm removeItemAtPath:folder error:nil];
 
-    BOOL made = MMRemovalStagingMake(folder, parent.rid);
+    int fd = MMRemovalStagingMake(folder, parent.rid);
+    if (fd >= 0) close(fd);
     NSString *list = [folder stringByAppendingPathComponent:@".minmacs-items"];
     Write(list, @"somebody else's list");
     MMRemovalDropEmptyStagingFolder(folder, parent.rid);
     T(@"staging ownership: cleanup keeps an unreadable list and its folder", @"yes|somebody else's list",
-      [NSString stringWithFormat:@"%@|%@", YN(made), Read(list)]);
+      [NSString stringWithFormat:@"%@|%@", YN(fd >= 0), Read(list)]);
     [fm removeItemAtPath:folder error:nil];
 
     NSString *other = [redirect stringByAppendingPathComponent:@"notes"];
@@ -63,6 +64,19 @@ static void StagingOwnership(void) {
       [NSString stringWithFormat:@"%@ %@ %lu %lu", Read(item), Read(occupied), (unsigned long)MMRecordList(part.payload, @"unstaged").count,
        (unsigned long)MMRemovalStagingItems(folder).count]);
     [fm removeItemAtPath:folder error:nil];
+
+    setenv("MINMACS_TEST_REPLACE_STAGE_DIR", "1", 1);
+    part = StageOne(parent, @"staging folder replaced", item);
+    unsetenv("MINMACS_TEST_REPLACE_STAGE_DIR");
+    NSString *moved = [folder stringByAppendingString:@".moved"];
+    T(@"staging ownership: replacing the verified folder keeps the item at its old path", @"KEEP=1|0|its staging folder moved",
+      [NSString stringWithFormat:@"%@|%lu|%@", Read(item), (unsigned long)MMRecordList(part.payload, @"staged").count,
+       MMRecordList(part.payload, @"unstaged").firstObject[@"why"]]);
+    T(@"staging ownership: the list was written in the held folder and the replacement stays empty", @"yes|{}|yes|0",
+      [NSString stringWithFormat:@"%@|%@|%@|%lu", YN(MMRemovalStagingMarkerSays(moved, parent.rid)),
+       Read([moved stringByAppendingPathComponent:@".minmacs-items"]), YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
     [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
 }
 
