@@ -675,6 +675,7 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   . ./test/noonoo/families.sh
 
   . ./test/noonoo/chrome-clones.sh
+  . ./test/noonoo/playwright.sh
 
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.
   . ./test/noonoo/removal.sh

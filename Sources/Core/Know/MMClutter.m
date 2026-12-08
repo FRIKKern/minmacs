@@ -36,6 +36,8 @@ static NSString *const kChromeClones = @"chrome-code-sign-clone";
 static NSString *const kWholeSession = @"its session ended, so the whole session folder goes instead";
 /// The most of another tool's small file that is read: pnpm's rc, Xcode's and the simulator's plists, Playwright's links.
 static const NSUInteger kToolFileMax = 4 * 1024 * 1024;
+static NSString *const kPlaywrightKind = @"playwright-browsers";
+static NSString *const kPlaywrightUnknown = @"local Playwright browser revisions could not be verified";
 
 /// Issue #96: another tool's file through MMReadPlain, so one that is a named pipe, a socket or a device is no file.
 static NSString *ToolText(NSString *path) {
@@ -736,6 +738,7 @@ static NSString *FamilyKey(NSString *name) {
 /// TMPDIR like the development Mac's, and each member's walls resolved five paths twice and ran every never glob
 /// again. Only the thread that runs the scan sees it, so an action's whyNot: on another queue reads the disk now.
 @class MMClutterWallPlan;
+@class MMPlaywrightPins;
 @interface MMClutterScanMemo : NSObject
 @property (copy) NSString *home, *chome, *root, *support, *mmHome;
 @property (strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *globs;
@@ -755,6 +758,7 @@ static NSString *FamilyKey(NSString *name) {
 @property (strong) NSMutableDictionary<NSString *, id> *kinds;
 /// Whether a never pattern of any row matches a folder or a folder above it, by folder.
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *neverAbove;
+@property (strong) NSMutableDictionary<NSString *, MMPlaywrightPins *> *playwright;
 @end
 @implementation MMClutterScanMemo
 @end
@@ -861,6 +865,148 @@ static MMClutterWallPlan *WallPlan(void) {
     return w;
 }
 
+#pragma mark - Playwright browser pins
+
+@interface MMPlaywrightPins : NSObject
+@property (strong) NSMutableDictionary<NSString *, NSString *> *owners;
+@property BOOL incomplete;
+@end
+@implementation MMPlaywrightPins
+@end
+
+/// An absent path is normal during discovery. Permission errors and paths escaping a fixture leave pins unknown.
+static NSString *PlaywrightPath(MMPlaywrightPins *pins, NSString *path) {
+    char buf[PATH_MAX];
+    const char *fs = path.isAbsolutePath ? path.fileSystemRepresentation : NULL;
+    if (!fs || !realpath(fs, buf)) {
+        if (!fs || errno != ENOENT) pins.incomplete = YES;
+        return nil;
+    }
+    NSString *resolved = @(buf), *fixture = ScanMemo().mmHome;
+    if (fixture && !Inside(resolved, fixture)) { pins.incomplete = YES; return nil; }
+    return resolved;
+}
+
+static NSArray<NSString *> *PlaywrightEntries(MMPlaywrightPins *pins, NSString *path) {
+    NSString *dir = PlaywrightPath(pins, path);
+    if (!dir) return nil;
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    if (!names) pins.incomplete = YES;
+    return names;
+}
+
+static void PlaywrightManifest(MMPlaywrightPins *pins, NSMutableSet<NSString *> *manifests, NSString *path) {
+    NSString *package = PlaywrightPath(pins, path);
+    if (!package) return;
+    NSString *file = PlaywrightPath(pins, [package stringByAppendingPathComponent:@"browsers.json"]);
+    if (!file && [path.lastPathComponent isEqualToString:@"playwright"]) {
+        // Recent npm packages put the manifest in playwright-core. The resolved package path also finds pnpm's sibling.
+        file = PlaywrightPath(pins, [package stringByAppendingPathComponent:@"node_modules/playwright-core/browsers.json"]);
+        if (!file) file = PlaywrightPath(pins, [package.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"playwright-core/browsers.json"]);
+    }
+    if (file) [manifests addObject:file];
+    else pins.incomplete = YES;
+}
+
+static void PlaywrightNodeModules(MMPlaywrightPins *pins, NSMutableSet<NSString *> *manifests, NSString *modules) {
+    for (NSString *name in @[@"playwright-core", @"playwright"])
+        PlaywrightManifest(pins, manifests, [modules stringByAppendingPathComponent:name]);
+}
+
+static BOOL PlaywrightRevision(NSString *s) {
+    return s.length && [s rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location == NSNotFound;
+}
+
+static BOOL PlaywrightName(NSString *name) {
+    // Platforms can include dotted versions such as ubuntu20.04 and mac10.15.
+    return name.length && ![name hasPrefix:@"."] && ![name containsString:@".."] &&
+        [name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-_."] invertedSet]].location == NSNotFound;
+}
+
+static NSString *PlaywrightDirectoryName(NSString *name, NSString *revision) {
+    if (!PlaywrightName(name) || !PlaywrightRevision(revision)) return nil;
+    return [NSString stringWithFormat:@"%@-%@", [name stringByReplacingOccurrencesOfString:@"-" withString:@"_"], revision];
+}
+
+static NSArray<NSString *> *PlaywrightReadManifest(NSString *path) {
+    NSData *data = MMReadPlain(path, kToolFileMax, MMPlainWhole);
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    id browsers = [json isKindOfClass:NSDictionary.class] ? json[@"browsers"] : nil;
+    if (![browsers isKindOfClass:NSArray.class] || ![browsers count]) return nil;
+    NSMutableArray *names = [NSMutableArray new];
+    for (id browser in browsers) {
+        if (![browser isKindOfClass:NSDictionary.class]) return nil;
+        NSString *name = Str(browser[@"name"]);
+        NSString *base = PlaywrightDirectoryName(name, Str(browser[@"revision"]));
+        if (!base) return nil;
+        [names addObject:base];
+        id overrides = browser[@"revisionOverrides"];
+        if (overrides && ![overrides isKindOfClass:NSDictionary.class]) return nil;
+        for (NSString *platform in overrides) {
+            if (!PlaywrightName(platform)) return nil;
+            // Keep declared platform variants too. A cache may be shared by native and Rosetta clients.
+            NSString *prefix = [NSString stringWithFormat:@"%@_%@_special", name, platform];
+            NSString *variant = PlaywrightDirectoryName(prefix, Str(overrides[platform]));
+            if (!variant) return nil;
+            [names addObject:variant];
+        }
+    }
+    return names;
+}
+
+static MMPlaywrightPins *PlaywrightPins(NSString *cache, NSArray<NSString *> *projects) {
+    MMClutterScanMemo *memo = ScanMemo();
+    MMPlaywrightPins *pins = memo.playwright[cache];
+    if (pins) return pins;
+    pins = [MMPlaywrightPins new];
+    pins.owners = [NSMutableDictionary new];
+    NSMutableSet<NSString *> *manifests = [NSMutableSet new];
+
+    // Playwright registers its package directory here, including tool installs outside indexed projects.
+    NSString *links = [cache stringByAppendingPathComponent:@".links"];
+    for (NSString *entry in PlaywrightEntries(pins, links)) {
+        if ([entry hasPrefix:@"."]) continue;
+        NSString *file = PlaywrightPath(pins, [links stringByAppendingPathComponent:entry]);
+        NSString *target = file ? [ToolText(file) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+        PlaywrightManifest(pins, manifests, target);
+    }
+    // An installed package can use an existing cache without registering a link. Probe known package layouts.
+    for (NSString *project in projects) {
+        NSString *modules = [project stringByAppendingPathComponent:@"node_modules"];
+        PlaywrightNodeModules(pins, manifests, modules);
+        NSString *store = [modules stringByAppendingPathComponent:@".pnpm"];
+        for (NSString *entry in PlaywrightEntries(pins, store))
+            if ([entry hasPrefix:@"playwright-core@"] || [entry hasPrefix:@"playwright@"])
+                PlaywrightNodeModules(pins, manifests, [[store stringByAppendingPathComponent:entry] stringByAppendingPathComponent:@"node_modules"]);
+    }
+    NSString *npx = [MMCachePathOf(@"npm") stringByAppendingPathComponent:@"_npx"];
+    for (NSString *entry in PlaywrightEntries(pins, npx)) {
+        if ([entry hasPrefix:@"."]) continue;
+        PlaywrightNodeModules(pins, manifests, [[npx stringByAppendingPathComponent:entry] stringByAppendingPathComponent:@"node_modules"]);
+    }
+
+    for (NSString *file in [manifests.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        NSArray *names = PlaywrightReadManifest(file);
+        if (!names) pins.incomplete = YES;
+        for (NSString *name in names) if (!pins.owners[name]) pins.owners[name] = file.stringByDeletingLastPathComponent;
+    }
+    if (!memo.playwright) memo.playwright = [NSMutableDictionary new];
+    memo.playwright[cache] = pins;
+    return pins;
+}
+
+static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, NSString **owner) {
+    NSString *name = path.lastPathComponent.lowercaseString;
+    NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
+    if (parts.count != 2 || !PlaywrightDirectoryName(parts.firstObject, parts.lastObject))
+        return @"its Playwright browser revision is unknown";
+    MMPlaywrightPins *pins = PlaywrightPins(path.stringByDeletingLastPathComponent, projects);
+    NSString *install = pins.owners[name];
+    if (owner) *owner = install;
+    if (install) return @"a local Playwright install pins this browser revision";
+    return pins.incomplete || !pins.owners.count ? kPlaywrightUnknown : nil;
+}
+
 #pragma mark - The catalog
 
 @interface MMChromeCloneInventory ()
@@ -958,13 +1104,20 @@ static MMChromeCloneInventory *CompareChromeClones(NSSet<NSString *> *paths, NSA
         NSData *d = [NSData dataWithContentsOfFile:self.statePath];
         NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (![j isKindOfClass:NSDictionary.class] || ![j[@"root"] isEqual:MMClutterRoot() ?: @"-"]) return;
+        BOOL checkedPlaywright = [j[@"playwrightPins"] isEqual:@YES];
         NSMutableArray *items = [NSMutableArray new];
         for (NSDictionary *x in j[@"items"]) {
             MMClutterItem *i = [x isKindOfClass:NSDictionary.class] ? [MMClutterItem fromJSON:x kind:_byID[x[@"kind"]]] : nil;
+            // Old snapshots treated all browser revisions alike. Keep them until the first scan with pin evidence.
+            if (!checkedPlaywright && [i.kind.kindID isEqualToString:kPlaywrightKind] && i.state == MMClutterFree) {
+                i.state = MMClutterKept;
+                i.why = kPlaywrightUnknown;
+            }
             if (i) [items addObject:i];
         }
         _items = items;
         for (NSString *k in j[@"scanned"]) if (_byID[k]) _scanned[k] = j[@"scanned"][k];
+        if (!checkedPlaywright) [_scanned removeObjectForKey:kPlaywrightKind];
     }
 }
 
@@ -975,7 +1128,7 @@ static MMChromeCloneInventory *CompareChromeClones(NSSet<NSString *> *paths, NSA
         for (MMClutterItem *i in _items) [items addObject:i.json];
         scanned = [_scanned copy];
     }
-    NSDictionary *j = @{@"root": MMClutterRoot() ?: @"-", @"items": items, @"scanned": scanned};
+    NSDictionary *j = @{@"root": MMClutterRoot() ?: @"-", @"items": items, @"scanned": scanned, @"playwrightPins": @YES};
     [[NSJSONSerialization dataWithJSONObject:j options:0 error:nil] writeToFile:self.statePath atomically:YES];
 }
 
@@ -1181,6 +1334,10 @@ static BOOL NeverHits(NSString *never, NSString *p) {
 }
 
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind {
+    return [self whyNot:path kind:kind playwrightOwner:NULL];
+}
+
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind playwrightOwner:(NSString **)owner {
     if (!path.length || ![path hasPrefix:@"/"]) return @"it is not a full path";
     if ([path.pathComponents containsObject:@".."] || [path.pathComponents containsObject:@"."]) return @"the path holds . or ..";
     NSString *raw = Clean(path);
@@ -1208,6 +1365,16 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         NSString *out = GitLsFiles(p.stringByDeletingLastPathComponent, p.lastPathComponent, &status);
         if (status != 0) return @"git could not say whether it tracks it";
         if (out.length) return @"git tracks it, so it is part of the project";
+    }
+    if ([k.kindID isEqualToString:kPlaywrightKind]) {
+        __block NSString *why, *install;
+        WithScanMemoProjects(projects, ^{
+            NSString *found = nil;
+            why = PlaywrightKeep(p, projects, &found);
+            install = found;
+        });
+        if (owner) *owner = install;
+        return why;
     }
     return nil;
 }
@@ -1353,18 +1520,6 @@ static BOOL IsUUID(NSString *s) {
         NSDictionary *plist = ToolPlist([p stringByAppendingPathComponent:@"info.plist"]);
         NSString *ws = Str(plist[@"WorkspacePath"]);
         if (ws) { i.ownerPath = ws.stringByDeletingLastPathComponent; i.ownerGone = ![fm fileExistsAtPath:ws]; }
-    } else if ([how isEqualToString:@"playwright-links"]) {
-        NSString *links = [p.stringByDeletingLastPathComponent stringByAppendingPathComponent:@".links"];
-        NSArray *files = [fm contentsOfDirectoryAtPath:links error:nil];
-        NSString *live = nil, *any = nil;
-        for (NSString *f in files) {
-            NSString *target = [ToolText([links stringByAppendingPathComponent:f]) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (!target.length) continue;
-            any = any ?: target;
-            if ([fm fileExistsAtPath:target]) { live = target; break; }
-        }
-        i.ownerPath = live ?: any;
-        i.ownerGone = any && !live;
     } else if ([how isEqualToString:@"simulator-device"]) {
         NSDate *last = nil;
         for (NSString *d in [fm contentsOfDirectoryAtPath:p error:nil]) {
@@ -1419,7 +1574,9 @@ static BOOL IsUUID(NSString *s) {
     }
     if (k.isFamily) { [self judgeFamily:i open:open now:now]; return; }
     for (NSString *m in i.members) {
-        NSString *w = [self whyNot:m kind:k];
+        NSString *install = nil;
+        NSString *w = [self whyNot:m kind:k playwrightOwner:&install];
+        if (install) i.ownerPath = install;
         if (w) { i.state = MMClutterKept; i.why = w; return; }
     }
     NSString *sig = k.signature;
@@ -1466,6 +1623,7 @@ static BOOL IsUUID(NSString *s) {
     NSSet *held = open ?: MMOpenUnder(i.members);
     for (NSString *m in i.members) if ([held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
     if (leak) i.why = [NSString stringWithFormat:@"nothing has used it for %@", Span(age)];
+    if ([k.kindID isEqualToString:kPlaywrightKind]) i.why = @"no local Playwright install declares this browser revision";
 }
 
 /// The quiet period of a family's empty folder: the row's family.emptyMinAge, 1 hour when it names none, and never
