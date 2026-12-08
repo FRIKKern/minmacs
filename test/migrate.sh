@@ -223,6 +223,13 @@ check "migrate: Noo-Noo's unreadable config leaves WorkForest's roots" "~/forest
 check "migrate: only WorkForest is marked after the config read fails" "1 0" \
   "$(mg_pref core.migrated | grep -c 'workforest =') $(mg_pref core.migrated | grep -c 'noonoo =')"
 
+printf '%s\n' '[scan' 'roots = ["~/noonoo"]' >"$mg_retry_cfg"
+mg import "$mg_retry_old" >"$mg_dir/retry-malformed.json" 2>"$mg_dir/retry-malformed.err"
+check "migrate: an unclosed scan header is reported as unreadable" unreadable \
+  "$(json 'next(iter(j.get("errors", {}).values()), "")' <"$mg_dir/retry-malformed.json")"
+check "migrate: an unclosed scan header leaves Noo-Noo retryable" "~/forest 0" \
+  "$(json '",".join(j["roots"])' <"$mg_home/core/rules.json") $(mg_pref core.migrated | grep -c 'noonoo =')"
+
 printf '%s\n' '[scan]' 'roots = ["~/noonoo", "~/forest"]' '[worktrees]' 'roots = ["~/noonoo-worktrees"]' >"$mg_retry_cfg"
 printf '%s\n' '{"roots":"~/keep"}' >"$mg_home/core/rules.json"
 mg import "$mg_retry_old" >"$mg_dir/retry-blocked.json" 2>"$mg_dir/retry-blocked.err"

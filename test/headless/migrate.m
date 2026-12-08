@@ -213,20 +213,41 @@ static void MMCheckStore(NSString *home, NSString *outside) {
 
 static void MMCheckTOML(NSString *home) {
     NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
-    MMWriteText(config, @"[auto_clean\nenabled = true\nrisk_acknowledged_at = 'date'\n"
-                        "[scan]\nroots = ['~/one']\ninvalid. = 1\n[tools]\ninline = { count = 1_000, name = 'fixture' }\n");
+    MMWriteText(config, @"[scan]\nroots = ['~/one']\n[tools]\ninline = { count = 1_000, name = 'fixture' }\n");
     NSDictionary *plan = MMLegacyPlan(home);
     NSDictionary *parsed = plan[@"files"][@"noonoo/legacy-config.json"];
-    MMCheck(!parsed[@"auto_clean"] && !parsed[@"scan"][@"invalid"] && [parsed[@"scan"][@"roots"] isEqual:@[@"~/one"]],
-            "malformed header and dotted key do not enter the plan");
+    MMCheck([parsed[@"scan"][@"roots"] isEqual:@[@"~/one"]], "valid scan roots enter the plan");
     MMCheck([parsed[@"tools"][@"inline"] isEqual:@{@"count": @1000, @"name": @"fixture"}], "valid inline TOML table");
     NSString *nest = [@"" stringByPaddingToLength:4000 withString:@"[" startingAtIndex:0];
     MMWriteText(config, [@"nested = " stringByAppendingString:nest]);
     plan = MMLegacyPlan(home);
     MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !plan[@"files"][@"noonoo/legacy-config.json"], "deeply nested TOML is bounded");
+
+    // A readable prefs file makes Noo-Noo eligible for marking even when its config contributes no roots.
+    MMWritePlist([home stringByAppendingPathComponent:@"Library/Preferences/io.noo-noo.app.plist"], @{});
     unsigned char invalid[] = {0xff, 0xfe, 0xfd};
-    MMLegacyFixtureWrite(config, [NSData dataWithBytes:invalid length:sizeof invalid]);
-    MMCheck([MMLegacyPlan(home)[@"errors"][config] isEqual:@"unreadable"], "invalid UTF-8 config is reported");
+    NSDictionary<NSString *, NSData *> *broken = @{
+        @"invalid UTF-8": [NSData dataWithBytes:invalid length:sizeof invalid],
+        @"unclosed scan header": [@"[scan\nroots = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"invalid dotted key": [@"[scan]\nroots. = ['~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"unclosed roots array": [@"[scan]\nroots = ['~/scan'\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"unclosed root string": [@"[scan]\nroots = ['~/scan\n]\n" dataUsingEncoding:NSUTF8StringEncoding],
+        @"missing array separator": [@"[scan]\nroots = ['~/existing' '~/scan']\n" dataUsingEncoding:NSUTF8StringEncoding],
+    };
+    MMStateFile *rules = [MMStateFile fileNamed:@"rules" expert:@"core"];
+    for (NSString *reason in broken) {
+        MMSetPref(MMMigratedKey, nil);
+        [rules update:^id(id disk) { return @{@"roots": @[@"~/existing"]}; }];
+        MMLegacyFixtureWrite(config, broken[reason]);
+        plan = MMImportLegacy(home);
+        MMCheck([plan[@"errors"][config] isEqual:@"unreadable"] && !MMPref(MMMigratedKey)[@"noonoo"] &&
+                [[rules read][@"roots"] isEqual:@[@"~/existing"]],
+                [[reason stringByAppendingString:@" leaves Noo-Noo retryable"] UTF8String]);
+        MMWriteText(config, @"[scan]\nroots = ['~/scan']\n");
+        MMImportLegacy(home);
+        MMCheck(MMPref(MMMigratedKey)[@"noonoo"] && [[rules read][@"roots"] isEqual:@[@"~/existing", @"~/scan"]],
+                [[@"repair imports scan roots and marks Noo-Noo after " stringByAppendingString:reason] UTF8String]);
+    }
 }
 
 static void MMCheckAppPaths(NSString *home, NSString *outside) {

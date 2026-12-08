@@ -335,19 +335,26 @@ static NSDictionary *InsomniaPlan(NSString *home) {
 /// inline tables. A date stays a string. An array of tables is read past, since config.toml has none.
 @interface MMTOMLReader : NSObject
 - (instancetype)initWithString:(NSString *)s;
+/// Returns nil if any part of the config could not be parsed.
 - (NSDictionary *)parse;
 @end
 
 @implementation MMTOMLReader {
     NSString *_s;
     NSUInteger _i;
-    BOOL _tooDeep;
 }
 
 - (instancetype)initWithString:(NSString *)s { if ((self = [super init])) { _s = s ?: @""; } return self; }
 - (unichar)peek { return _i < _s.length ? [_s characterAtIndex:_i] : 0; }
 - (void)skipSpace { while ([self peek] == ' ' || [self peek] == '\t') _i++; }
 - (void)skipLine { while (_i < _s.length && [self peek] != '\n') _i++; }
+- (BOOL)endStatement {
+    [self skipSpace];
+    unichar c = [self peek];
+    if (_i < _s.length && c != '\n' && c != '\r' && c != '#') return NO;
+    [self skipLine];
+    return YES;
+}
 /// Spaces, newlines and comments, as between array items.
 - (void)skipBlank {
     for (;;) {
@@ -369,7 +376,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             if (!multi) { _i++; return out; }
             if (_i + 2 < _s.length && [_s characterAtIndex:_i + 1] == q && [_s characterAtIndex:_i + 2] == q) { _i += 3; return out; }
         }
-        if (c == '\n' && !multi) return out;
+        if ((c == '\n' || c == '\r') && !multi) return nil;
         if (c == '\\' && q == '"' && _i + 1 < _s.length) {
             unichar e = [_s characterAtIndex:++_i];
             NSDictionary *esc = @{@"n": @"\n", @"t": @"\t", @"r": @"\r", @"\"": @"\"", @"\\": @"\\"};
@@ -381,7 +388,7 @@ static NSDictionary *InsomniaPlan(NSString *home) {
         [out appendFormat:@"%C", c];
         _i++;
     }
-    return out;
+    return nil;
 }
 
 - (NSString *)key {
@@ -406,54 +413,52 @@ static NSDictionary *InsomniaPlan(NSString *home) {
         [parts addObject:k];
         [self skipSpace];
         if ([self peek] != '.') return parts;
-        if (parts.count == 64) {
-            _tooDeep = YES;
-            _i = _s.length;
-            return nil;
-        }
+        if (parts.count == 64) return nil;
         _i++;
     }
 }
 
 - (id)value:(NSUInteger)depth {
-    if (depth == 64) {
-        _tooDeep = YES;
-        _i = _s.length;
-        return nil;
-    }
+    if (depth == 64) return nil;
     [self skipSpace];
     unichar c = [self peek];
     if (c == '"' || c == '\'') return [self quoted:c];
     if (c == '[') {
         _i++;
         NSMutableArray *a = [NSMutableArray new];
-        for (;;) {
-            [self skipBlank];
-            if ([self peek] == ']') { _i++; return a; }
-            if (_i >= _s.length) return a;
-            NSUInteger before = _i;
+        [self skipBlank];
+        while ([self peek] != ']') {
             id v = [self value:depth + 1];
-            if (v) [a addObject:v];
+            if (!v) return nil;
+            [a addObject:v];
             [self skipBlank];
-            if ([self peek] == ',') _i++;
-            else if (_i == before) _i++;   // a character that starts no value is read past
+            if ([self peek] != ',') break;
+            _i++;
+            [self skipBlank];
         }
+        if ([self peek] != ']') return nil;
+        _i++;
+        return a;
     }
     if (c == '{') {
         _i++;
         NSMutableDictionary *t = [NSMutableDictionary new];
-        for (;;) {
-            [self skipBlank];
-            if ([self peek] == '}') { _i++; return t; }
-            if (_i >= _s.length) return t;
+        [self skipBlank];
+        while ([self peek] != '}') {
             NSArray *path = [self keyPath];
-            [self skipSpace];
-            if (!path.count || [self peek] != '=') { _i++; continue; }
+            if (!path.count || [self peek] != '=') return nil;
             _i++;
-            [self set:[self value:depth + 1] path:path in:t];
+            id v = [self value:depth + 1];
+            if (!v) return nil;
+            [self set:v path:path in:t];
             [self skipBlank];
-            if ([self peek] == ',') _i++;
+            if ([self peek] != ',') break;
+            _i++;
+            [self skipBlank];
         }
+        if ([self peek] != '}') return nil;
+        _i++;
+        return t;
     }
     NSUInteger start = _i;
     while (_i < _s.length) {
@@ -496,15 +501,14 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             BOOL arrayTable = [self peek] == '[';
             if (arrayTable) _i++;
             NSArray *path = [self keyPath];
-            BOOL closed = [self peek] == ']';
-            if (closed) _i++;
-            if (arrayTable) closed = closed && [self peek] == ']';
-            if (arrayTable && closed) _i++;
-            [self skipSpace];
-            unichar end = [self peek];
-            closed = closed && (!end || end == '\n' || end == '\r' || end == '#');
-            [self skipLine];
-            if (arrayTable || !closed || !path.count) { current = [NSMutableDictionary new]; continue; }
+            if (!path.count || [self peek] != ']') return nil;
+            _i++;
+            if (arrayTable) {
+                if ([self peek] != ']') return nil;
+                _i++;
+            }
+            if (![self endStatement]) return nil;
+            if (arrayTable) { current = [NSMutableDictionary new]; continue; }
             current = root;
             for (NSString *k in path) {
                 NSMutableDictionary *next = [current[k] isKindOfClass:NSMutableDictionary.class] ? current[k] : nil;
@@ -514,14 +518,13 @@ static NSDictionary *InsomniaPlan(NSString *home) {
             continue;
         }
         NSArray *path = [self keyPath];
-        [self skipSpace];
-        if (!path.count || [self peek] != '=') { [self skipLine]; continue; }
+        if (!path.count || [self peek] != '=') return nil;
         _i++;
-        [self set:[self value:0] path:path in:current];
-        [self skipSpace];
-        if ([self peek] == '#') [self skipLine];
+        id v = [self value:0];
+        if (!v || ![self endStatement]) return nil;
+        [self set:v path:path in:current];
     }
-    return _tooDeep ? nil : root;
+    return root;
 }
 
 @end
