@@ -2,7 +2,6 @@
 #import "Experts/LocoHost/MMLHPorts.h"
 #import <netinet/in.h>
 #import <sys/socket.h>
-#import <arpa/inet.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <poll.h>
@@ -12,34 +11,64 @@ static const double kProbeInterval = 0.25;
 
 static double Uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
 
-static BOOL Connects(const char *addr, int family, NSInteger port, double timeout) {
-    if (timeout <= 0) return NO;
-    int fd = socket(family, SOCK_STREAM, 0);
-    if (fd < 0) return NO;
-    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); return NO; }
-    struct sockaddr_storage ss = {0}; socklen_t len;
-    if (family == AF_INET) {
-        struct sockaddr_in *a = (struct sockaddr_in *)&ss; a->sin_family = AF_INET; a->sin_port = htons((uint16_t)port);
-        inet_pton(AF_INET, addr, &a->sin_addr); len = sizeof *a;
-    } else {
-        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss; a->sin6_family = AF_INET6; a->sin6_port = htons((uint16_t)port);
-        inet_pton(AF_INET6, addr, &a->sin6_addr); len = sizeof *a;
-    }
-    BOOL ok = connect(fd, (struct sockaddr *)&ss, len) == 0;
-    if (!ok && errno == EINPROGRESS) {
-        struct pollfd p = { .fd = fd, .events = POLLOUT };
-        int error = 0;
-        socklen_t n = sizeof error;
-        ok = poll(&p, 1, (int)ceil(timeout * 1000)) > 0 &&
-             getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &n) == 0 && error == 0;
+static int StartConnect(const struct sockaddr *address, socklen_t length, BOOL *connected) {
+    int fd = socket(address->sa_family, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+        if (connect(fd, address, length) == 0) {
+            *connected = YES;
+            return fd;
+        }
+        if (errno == EINPROGRESS) return fd;
     }
     close(fd);
-    return ok;
+    return -1;
+}
+
+static BOOL Connects(NSInteger port, double deadline) {
+    if (Uptime() >= deadline) return NO;
+    struct sockaddr_in ipv4 = {
+        .sin_family = AF_INET, .sin_port = htons((uint16_t)port),
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    struct sockaddr_in6 ipv6 = {
+        .sin6_family = AF_INET6, .sin6_port = ipv4.sin_port, .sin6_addr = IN6ADDR_LOOPBACK_INIT,
+    };
+    BOOL connected = NO;
+    struct pollfd probes[] = {
+        { .fd = StartConnect((const struct sockaddr *)&ipv4, sizeof ipv4, &connected), .events = POLLOUT },
+        { .fd = StartConnect((const struct sockaddr *)&ipv6, sizeof ipv6, &connected), .events = POLLOUT },
+    };
+    const nfds_t count = sizeof probes / sizeof *probes;
+    // A pending connect on one family must leave the other free to finish.
+    while (!connected && (probes[0].fd >= 0 || probes[1].fd >= 0)) {
+        double remaining = deadline - Uptime();
+        if (remaining <= 0) break;
+        int events = poll(probes, count, (int)ceil(remaining * 1000));
+        if (events < 0 && errno == EINTR) continue;
+        if (events <= 0) break;
+        for (nfds_t i = 0; i < count; i++) {
+            struct pollfd *probe = &probes[i];
+            if (!probe->revents) continue;
+            int error = 0;
+            socklen_t length = sizeof error;
+            if ((probe->revents & POLLOUT) &&
+                getsockopt(probe->fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0) {
+                connected = YES;
+                break;
+            }
+            close(probe->fd);
+            probe->fd = -1;
+        }
+    }
+    for (nfds_t i = 0; i < count; i++) {
+        if (probes[i].fd >= 0) close(probes[i].fd);
+    }
+    return connected;
 }
 
 BOOL MMLHListening(NSInteger port) {
-    return Connects("127.0.0.1", AF_INET, port, kProbeInterval) ||
-           Connects("::1", AF_INET6, port, kProbeInterval);
+    return Connects(port, Uptime() + kProbeInterval);
 }
 
 BOOL MMLHPortFree(NSInteger port) {
@@ -104,8 +133,7 @@ BOOL MMLHWaitReady(NSInteger port, BOOL http, double timeout, NSInteger *status,
             st = HTTPStatus(port, deadline);
             ready = st > 0;
         } else {
-            ready = Connects("127.0.0.1", AF_INET, port, MIN(kProbeInterval, deadline - Uptime())) ||
-                    Connects("::1", AF_INET6, port, MIN(kProbeInterval, deadline - Uptime()));
+            ready = Connects(port, MIN(Uptime() + kProbeInterval, deadline));
         }
         double remaining = deadline - Uptime();
         if (!ready && remaining > 0) {
