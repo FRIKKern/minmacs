@@ -397,6 +397,7 @@ MMUndoRecord *MMRunWrapUp(MMWrapUpPlan *plan, NSString *by, NSString **error) {
                                  by:by ?: @"manual" parent:nil payload:@{@"path": x.path, @"branch": x.worktree.branch ?: @"", @"parts": list,
                                                                           // Whose it is, so a later process can tell a crash from a Wrap Up that still runs.
                                                                           @"owner": MMRemovalOwner()}];
+    if (!parent) { if (error) *error = @"it did not run"; return nil; }
     // A Wrap Up that MinMacs stopped in the middle of, before this one: what it had staged goes back first.
     (void)MMRemovalRecoverStaged();
     NSString *why = [@"part of Wrap Up " stringByAppendingString:name];
