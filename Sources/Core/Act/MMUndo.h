@@ -22,6 +22,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// What restore needs: a restart command, cwd and env; a git bundle path and commit; trashed URLs and their old paths;
 /// the tool command's dry-run output.
 @property (readonly) NSDictionary *payload;
+/// The TCP port of a stopped server, or 0 when its record has no port.
+@property (readonly) NSInteger restartPort;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
@@ -53,12 +55,14 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// P52. The one undo engine for every expert.
 @interface MMUndo : NSObject
 + (instancetype)shared;
-/// Writes a pending record and returns it. Always called before the action starts.
+/// Writes a pending record and returns it, or nil if it could not be written. Called before the action starts.
 /// parent is the rid of a Wrap Up record, or nil. A Wrap Up is one record with a part for each action in it.
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;
 /// Adds to the payload of a pending record, such as the trashed URL once it is known.
 - (void)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
+/// Writes the complete payload, including removal of keys from a previous note.
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record;
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
 /// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.

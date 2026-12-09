@@ -19,12 +19,19 @@
 ///   rows    log rows as dictionaries with table, rid, expert, subject, state and body
 ///   sources the files and domains it read
 ///   names   the sources that had something to read
+///   errors  file paths to read errors, when present
 NSDictionary *MMLegacyPlan(NSString *home);
-/// Applies MMLegacyPlan once per source and records that in the core.migrated pref. A file that already exists
-/// in 2.0 is left as it is. Returns the plan it applied, with nothing in it on a second run. A source already
+/// Applies MMLegacyPlan once per source and records that in the core.migrated pref. Noo-Noo's roots are appended
+/// to an existing core rules file. Returns the plan it applied, with nothing in it on a second run. A source already
 /// marked is not read again. The rows go to the log through MMLogWhenOpen, off main in the app, and Noo-Noo's
 /// store.db is read there too, so its rows are not in the plan it returns.
 NSDictionary *MMImportLegacy(NSString *home);
+
+/// Imports just WorkForest 0.1's removed.json from its support folder. Returns the number of undo rows added.
+NSInteger MMImportLegacyWorkForestRemoved(NSString *dir);
+
+/// Whether a legacy record ID can be used as one component of its recovery path.
+BOOL MMLegacyPathComponent(NSString *component);
 
 /// The pref that records what the migration did and when: one date per source, and "insomnia.lid",
 /// "noonoo.agent" and "apps" for the follow-up.
@@ -72,6 +79,7 @@ NSDictionary *MMMigrateFollowUp(NSString *home, MMMigrateAsk ask);
 NSDictionary *MMMigrateFollowUpUnasked(NSString *home);
 
 #ifdef MM_TESTS
+NSArray<NSDictionary *> *MMNooNooStoreRows(int fd);
 /// Stands in for +[SMAppService statusForLegacyURL:] in tests. nil goes back to the real call.
 void MMUseNooNooAgentStatus(NSInteger (^)(NSURL *plist));
 @class MMApp;

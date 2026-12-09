@@ -690,8 +690,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self refreshSettingsFullDisk];
 }
 
-/// minmacs://ask?q=: the menu window opens, as for Settings, and the question goes in as if typed. It acts on nothing:
-/// a keep or an undo comes back as the answer's button. With core.window off, or no window to show, Settings opens.
+/// minmacs://ask?q=: the menu window opens, as for Settings, with the question in Ask's field. It asks nothing: a link
+/// can come from any web page, so only the person's Return asks it. With core.window off, or no window, Settings opens.
 - (void)showAsk:(NSString *)question {
     if (!self.launched) { self.askWaits = question; return; }
     MMExpertItem *one = nil;
@@ -699,6 +699,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     if (!MMWindowMode() || !one) { [self showSettings:nil]; return; }
     [NSApp activateIgnoringOtherApps:YES];
     [self makeWindow];
+    if (self.windowPanel.view.showsSettings) self.windowPanel.view.showsSettings = NO;
     [self.windowPanel holdOpen:MMWindowRouteHold];
     if (!self.windowPanel.isOpen) [self toggleWindow:one.item.button];
     [self.windowController askFromLink:question];

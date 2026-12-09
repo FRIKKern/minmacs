@@ -88,8 +88,9 @@ mx_gui=no
 if [ "$mx_r" = 0 ]; then
   check "minmacs bridge: Chrome reads and closes exact text IDs" 0 "$(mxt bridge-ids text; echo $?)"
   check "minmacs bridge: Chromium reads and closes numeric IDs" 0 "$(mxt bridge-ids number; echo $?)"
-  check "minmacs bridge: Safari closes numeric positions in reverse order" 0 "$(mxt bridge-ids safari; echo $?)"
   check "minmacs bridge: missing and invalid IDs stay out of lookups" 0 "$(mxt bridge-ids invalid; echo $?)"
+  check "minmacs bridge: Safari tabs cannot be read or closed" 0 "$(mxt bridge-privacy safari; echo $?)"
+  check "minmacs bridge: Chromium skips incognito windows on read and close" 0 "$(mxt bridge-privacy chromium; echo $?)"
 
   # ----- Rules, ported from tools/rulecheck.m on branch legacy: #43, #44 and #45 -----
   mkdir -p "$mxh/minmacs"

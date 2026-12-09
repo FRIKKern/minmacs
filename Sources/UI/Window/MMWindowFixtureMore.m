@@ -113,7 +113,7 @@ static MMWindowModel *Extreme(NSString *name) {
     works.facts = Facts(@[MMWindowFactAgent(@"Codex"), OR_NONE(MMWindowFactProject(@"/")), MMWindowFactState(@"working")]);
     MMWindowRow *app = MMWindowFixtureRow(MMWindowApp, @"app:0", [spaced stringByAppendingString:@" Helper (Renderer)"], nil, @"kept", (uint64_t)(9.96 * GB), -1);
     app.facts = Facts(@[MMWindowFactServes(@[@3000, @3001, @3002, @3003, @3004, @3005, @3006, @3007, @3008, @3009, @3010, @3011]), MMWindowFactStays(@"it is on the keep list")]);
-    MMWindowRow *tabs = MMWindowFixtureRow(MMWindowTabs, @"app:1", @"Safari", nil, @"will close", 0, -1);
+    MMWindowRow *tabs = MMWindowFixtureRow(MMWindowTabs, @"app:1", @"Chrome", nil, @"will close", 0, -1);
     tabs.tabs = 1; tabs.inFix = YES; tabs.quiet = YES;
     tabs.facts = Facts(@[MMWindowFactOpenTabs(1), MMWindowFactOnPorts(@[@3003]), MMWindowFactLeftBy(solid)]);
     MMWindowRow *tree = MMWindowFixtureRow(MMWindowWorktree, @"worktree:0", solid, nil, @"merged", (uint64_t)(1023.6 * DGB), -1);

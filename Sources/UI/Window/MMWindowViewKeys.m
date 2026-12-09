@@ -44,7 +44,7 @@ static NSString *MMWindowPageKey(MMWindowListView *list, NSString *active, unsig
 
 - (void)keyDown:(NSEvent *)e {
     // Return presses Start, wherever the keyboard is in the welcome.
-    if (self.showsWelcome && !_started && (e.keyCode == 36 || e.keyCode == 76)) { [_welcome pressStart]; return; }
+    if (self.showsWelcome && !_started && !e.isARepeat && (e.keyCode == 36 || e.keyCode == 76)) { [_welcome pressStart]; return; }
     // Until the menu has arrived no key reaches it, Tab among them. Escape still closes the window.
     if (_quiet && e.keyCode != 53) return;
     // The Menu key and Shift-F10 open the active row's menu, as a right-click does.

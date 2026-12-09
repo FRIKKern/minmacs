@@ -14,6 +14,7 @@
 #import <errno.h>
 #import <fcntl.h>
 #import <poll.h>
+#import <spawn.h>
 #import <sys/event.h>
 #import <sys/wait.h>
 #import <signal.h>
@@ -50,7 +51,7 @@ static BOOL Drain(int fd, NSMutableData *d, BOOL *failed) {
     return YES;
 }
 
-static MMRunResult MMRunChild(pid_t pid, NSPipe *out, NSPipe *err, NSPipe *in, NSData *input, NSTimeInterval timeout,
+static MMRunResult RunChild(pid_t pid, NSPipe *out, NSPipe *err, NSPipe *in, NSData *input, NSTimeInterval timeout,
                             BOOL (^alive)(void), void (^stop)(int), int (^reap)(void), NSData **outData, NSData **errData) {
     MMRunResult r = { .status = -1, .didRun = YES };
     // Our copies of the child's ends close now, so EOF arrives when the child and its children close theirs.
@@ -165,13 +166,88 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     t.standardInput = in ?: [NSFileHandle fileHandleWithNullDevice];
     if (![t launchAndReturnError:nil]) return (MMRunResult){ .status = -1 };
     pid_t pid = t.processIdentifier;
-    return MMRunChild(pid, out, err, in, input, timeout, ^BOOL{ return t.running; }, ^(int sig) {
+    return RunChild(pid, out, err, in, input, timeout, ^BOOL{ return t.running; }, ^(int sig) {
         if (sig == SIGTERM) [t terminate];
         else if (pid > 1) kill(pid, sig);
     }, ^int{
         [t waitUntilExit];
         return t.terminationStatus;
     }, outData, errData);
+}
+
+static int SpawnChdir(posix_spawn_file_actions_t *actions, int directory) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (__builtin_available(macOS 26.0, *)) return posix_spawn_file_actions_addfchdir(actions, directory);
+#endif
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return posix_spawn_file_actions_addfchdir_np(actions, directory);
+#pragma clang diagnostic pop
+}
+
+static int SpawnChild(NSString *path, NSArray<NSString *> *argv, NSArray<NSString *> *env, int directory,
+                      int out, int err, pid_t *pid) {
+    __attribute__((objc_precise_lifetime)) NSMutableData *args = [NSMutableData dataWithLength:(argv.count + 1) * sizeof(char *)];
+    __attribute__((objc_precise_lifetime)) NSMutableData *vars = [NSMutableData dataWithLength:(env.count + 1) * sizeof(char *)];
+    char **cargv = args.mutableBytes, **cenv = vars.mutableBytes;
+    for (NSUInteger i = 0; i < argv.count; i++) if (!(cargv[i] = (char *)argv[i].fileSystemRepresentation)) return EINVAL;
+    for (NSUInteger i = 0; i < env.count; i++) if (!(cenv[i] = (char *)env[i].UTF8String)) return EINVAL;
+    posix_spawn_file_actions_t actions;
+    int status = posix_spawn_file_actions_init(&actions);
+    if (status) return status;
+    posix_spawnattr_t attrs;
+    status = posix_spawnattr_init(&attrs);
+    if (!status) {
+        status = posix_spawnattr_setflags(&attrs, POSIX_SPAWN_CLOEXEC_DEFAULT);
+        if (!status) status = SpawnChdir(&actions, directory);
+        if (!status) status = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        if (!status) status = posix_spawn_file_actions_adddup2(&actions, out, STDOUT_FILENO);
+        if (!status) status = posix_spawn_file_actions_adddup2(&actions, err, STDERR_FILENO);
+        if (!status) status = posix_spawn(pid, path.fileSystemRepresentation, &actions, &attrs, cargv, cenv);
+        posix_spawnattr_destroy(&attrs);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    return status;
+}
+
+MMRunResult MMRunInDirectory(NSString *path, NSArray<NSString *> *args, NSDictionary<NSString *, NSString *> *env,
+                             int directory, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+    if (outData) *outData = nil;
+    if (errData) *errData = nil;
+    MMRunResult no = { .status = -1 };
+    if (!path.length || directory < 0) return no;
+    NSMutableDictionary *e = [CleanEnvironment() mutableCopy];
+    [e addEntriesFromDictionary:env ?: @{}];
+    __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *vars = [NSMutableArray new];
+    for (NSString *key in e) [vars addObject:[NSString stringWithFormat:@"%@=%@", key, e[key]]];
+    __attribute__((objc_precise_lifetime)) NSArray<NSString *> *argv = [@[path] arrayByAddingObjectsFromArray:args ?: @[]];
+    NSPipe *out = [NSPipe pipe], *err = [NSPipe pipe];
+    int ofd = fcntl(out.fileHandleForWriting.fileDescriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    int efd = fcntl(err.fileHandleForWriting.fileDescriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    pid_t pid = 0;
+    int status = ofd < 0 || efd < 0 ? EBADF : SpawnChild(path, argv, vars, directory, ofd, efd, &pid);
+    if (ofd >= 0) close(ofd);
+    if (efd >= 0) close(efd);
+    if (status) return no;
+
+    __block BOOL reaped = NO;
+    __block int waitStatus = -1;
+    BOOL (^waitForChild)(int) = ^BOOL(int options) {
+        if (!reaped) {
+            pid_t got;
+            do { got = waitpid(pid, &waitStatus, options); } while (got < 0 && errno == EINTR);
+            reaped = got != 0;
+        }
+        return reaped;
+    };
+    int (^reap)(void) = ^int{
+        waitForChild(0);
+        return WIFEXITED(waitStatus) ? WEXITSTATUS(waitStatus) : WIFSIGNALED(waitStatus) ? WTERMSIG(waitStatus) : -1;
+    };
+    MMRunResult result = RunChild(pid, out, err, nil, nil, timeout, ^BOOL{ return !waitForChild(WNOHANG); },
+                                 ^(int sig) { if (pid > 1) kill(pid, sig); }, reap, outData, errData);
+    reap();   // kqueue can report exit before the child has been reaped
+    return result;
 }
 
 MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,

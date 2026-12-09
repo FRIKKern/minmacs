@@ -15,7 +15,7 @@ static NSMutableDictionary<NSString *, NSArray *> *gCounted;
 static BOOL CountedBefore(NSString *key) {
     NSArray *had;
     @synchronized (MMGains.class) { had = gCounted[key]; }
-    if (!had) return NO;
+    if (!had || [NSDate.date timeIntervalSinceDate:had[1]] >= 86400) return NO;
     MMGain *g = [MMGains.shared gain:had[0]];
     return g && !g.undone;
 }

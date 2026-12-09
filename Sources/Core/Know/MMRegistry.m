@@ -50,6 +50,7 @@
 @end
 
 static NSArray *Strings(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
+static NSString *String(id v) { return [v isKindOfClass:NSString.class] && [v length] ? v : nil; }
 /// A support-folder row is not validated, so a number or flag counts only when it is an NSNumber, else the default.
 static NSNumber *Number(id v) {
     return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID() ? v : nil;
@@ -62,7 +63,8 @@ static BOOL Flag(id v) { return [v isKindOfClass:NSNumber.class] && [v boolValue
 static NSInteger Matches(NSDictionary *surface, NSArray<NSString *> *argv, BOOL rowAbsent) {
     NSDictionary *spec = [surface[@"process"] isKindOfClass:NSDictionary.class] ? surface[@"process"] : nil;
     if (!spec.count || !argv.count) return 0;
-    NSString *arg0 = argv.firstObject;
+    NSString *arg0 = String(argv.firstObject);
+    if (!arg0) return 0;
     BOOL named = [Strings(spec[@"names"]) containsObject:arg0.lastPathComponent];
     NSUInteger longest = 0; BOOL pathHit = NO;
     for (NSString *s in Strings(spec[@"path_contains"]))
@@ -98,9 +100,15 @@ static NSString *AgentPath(NSString *path) {
 
 static NSArray<NSString *> *Glob(NSString *pattern) {
     NSMutableArray *out = [NSMutableArray new];
+    const char *path = AgentPath(pattern).fileSystemRepresentation;
+    if (!path) return out;
     glob_t g; memset(&g, 0, sizeof g);
-    if (glob(AgentPath(pattern).fileSystemRepresentation, GLOB_TILDE, NULL, &g) == 0)
-        for (size_t i = 0; i < g.gl_pathc; i++) [out addObject:@(g.gl_pathv[i])];
+    if (glob(path, GLOB_TILDE, NULL, &g) == 0)
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            const char *match = g.gl_pathv[i];
+            NSString *file = [NSFileManager.defaultManager stringWithFileSystemRepresentation:match length:strlen(match)];
+            if (file) [out addObject:file];
+        }
     globfree(&g);
     return out;
 }
@@ -139,14 +147,25 @@ static NSSet<NSString *> *Shells(void) {
     return s;
 }
 
+static BOOL LiteralSessionID(NSString *sid) {
+    if (!sid.length || [sid isEqualToString:@"."] || [sid isEqualToString:@".."]) return NO;
+    static NSCharacterSet *unsafe; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *set = [NSMutableCharacterSet characterSetWithCharactersInString:@"/*?[\\{}"];
+        [set formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
+        unsafe = [set copy];
+    });
+    return [sid rangeOfCharacterFromSet:unsafe].location == NSNotFound;
+}
+
 /// Seconds since the newest file matching the row's per_session pattern was written, or -1.
 static NSInteger TranscriptAge(NSDictionary *row, NSString *sid) {
     NSString *pattern = [row[@"session_store"] isKindOfClass:NSDictionary.class] ? row[@"session_store"][@"per_session"] : nil;
-    if (!sid.length || ![pattern isKindOfClass:NSString.class] || [sid containsString:@"/"]) return -1;
+    if (!LiteralSessionID(sid) || !String(pattern)) return -1;
     time_t newest = 0;
     for (NSString *f in Glob([pattern stringByReplacingOccurrencesOfString:@"{session_id}" withString:sid])) {
         struct stat st;
-        if (stat(f.fileSystemRepresentation, &st) == 0 && st.st_mtime > newest) newest = st.st_mtime;
+        if (stat(f.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_mtime > newest) newest = st.st_mtime;
     }
     return newest ? (NSInteger)(time(NULL) - newest) : -1;
 }
@@ -155,8 +174,7 @@ static NSInteger TranscriptAge(NSDictionary *row, NSString *sid) {
 /// the template has no folder per session. A session id that could leave or widen the folder is no session.
 static NSString *SessionFolder(NSDictionary *row, NSString *sid) {
     NSString *pattern = [row[@"session_store"] isKindOfClass:NSDictionary.class] ? row[@"session_store"][@"per_session"] : nil;
-    if (!sid.length || ![pattern isKindOfClass:NSString.class] || [sid isEqualToString:@".."]) return nil;
-    if ([sid rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/*?[\\"]].location != NSNotFound) return nil;
+    if (!LiteralSessionID(sid) || !String(pattern)) return nil;
     NSRange at = [pattern rangeOfString:@"{session_id}"];
     if (at.location == NSNotFound) return nil;
     NSRange slash = [pattern rangeOfString:@"/" options:0 range:NSMakeRange(NSMaxRange(at), pattern.length - NSMaxRange(at))];
@@ -204,8 +222,7 @@ static NSString *StateWord(MMAgentState s) {
 }
 
 @implementation MMRegistry {
-    NSMutableDictionary<NSNumber *, NSDate *> *_lastWorking;          // pid: last time a row signal fired
-    NSMutableDictionary<NSNumber *, NSNumber *> *_lastSignal;         // pid: the signal that fired then
+    NSMutableDictionary<NSNumber *, NSArray *> *_lastWorking;         // pid: [process start, signal time, signal]
     NSMutableDictionary<NSNumber *, MMAgentEvent *> *_lastEvent;      // agent pid: its newest event
     id _eventToken;
     NSArray<NSNumber *> *_absent;        // under @synchronized (self): absentFlags and when it was read
@@ -242,7 +259,6 @@ static NSString *StateWord(MMAgentState s) {
     if ((self = [super init])) {
         _holdSeconds = 30;   // 1.2's measurement: 30 s misses 4% of in-turn gaps, 20 s misses 7%
         _lastWorking = [NSMutableDictionary new];
-        _lastSignal = [NSMutableDictionary new];
         _lastEvent = [NSMutableDictionary new];
         NSMutableDictionary<NSString *, MMAgentRow *> *byID = [NSMutableDictionary new];
         NSMutableArray<NSArray<NSString *> *> *skipped = [NSMutableArray new];
@@ -250,18 +266,18 @@ static NSString *StateWord(MMAgentState s) {
             for (NSString *f in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
                 if (![f.pathExtension isEqualToString:@"json"]) continue;
                 NSString *path = [dir stringByAppendingPathComponent:f];
-                NSData *d = [NSData dataWithContentsOfFile:path];
+                NSData *d = MMReadPlain(path, 1024 * 1024, MMPlainWhole);
                 id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
                 NSString *why = !d ? @"MinMacs could not read it"
                               : !j ? @"it is not JSON"
                               : ![j isKindOfClass:NSDictionary.class] ? @"it is not a JSON object"
-                              : ![j[@"id"] isKindOfClass:NSString.class] ? @"it has no id"
+                              : !String(j[@"id"]) ? @"it has no id"
                               : ![j[@"surfaces"] isKindOfClass:NSArray.class] ? @"it has no surfaces list"
                               : ![j[@"working_signals"] isKindOfClass:NSArray.class] ? @"it has no working_signals list" : nil;
                 if (why) { [skipped addObject:@[path, why]]; continue; }
                 MMAgentRow *row = [MMAgentRow new];
                 row.harnessID = j[@"id"];
-                row.name = [j[@"name"] isKindOfClass:NSString.class] ? j[@"name"] : j[@"id"];
+                row.name = String(j[@"name"]) ?: row.harnessID;
                 row.json = j;
                 byID[row.harnessID] = row;
             }
@@ -400,7 +416,7 @@ static NSString *StateWord(MMAgentState s) {
         };
         for (NSDictionary *sig in Strings(c.row.json[@"working_signals"])) {
             if (![sig isKindOfClass:NSDictionary.class]) continue;
-            NSString *kind = sig[@"signal"];
+            NSString *kind = String(sig[@"signal"]);
             if ([kind isEqualToString:@"child_process"]) {
                 if (![sig[@"name"] isKindOfClass:NSString.class]) continue;
                 NSArray *need = Strings(sig[@"args_contain"]);
@@ -489,7 +505,7 @@ static NSString *StateWord(MMAgentState s) {
         [found addObject:a];
     }
     @synchronized (self) {
-        for (NSNumber *pid in _lastWorking.allKeys) if (!procs[pid]) { [_lastWorking removeObjectForKey:pid]; [_lastSignal removeObjectForKey:pid]; }
+        for (NSNumber *pid in _lastWorking.allKeys) if (!procs[pid]) [_lastWorking removeObjectForKey:pid];
     }
     @synchronized (_lastEvent) {
         for (NSNumber *pid in _lastEvent.allKeys) if (!procs[pid]) [_lastEvent removeObjectForKey:pid];
@@ -509,14 +525,14 @@ static NSString *StateWord(MMAgentState s) {
 - (MMAgent *)agentFor:(MMAgentCand *)c sample:(MMSample *)s now:(NSDate *)now {
     MMProc *p = [s proc:c.pid];
     MMAgent *a = [MMAgent new];
-    a.row = c.row; a.harnessID = c.row.harnessID; a.surface = c.surface[@"kind"] ?: @"tui";
+    a.row = c.row; a.harnessID = c.row.harnessID; a.surface = String(c.surface[@"kind"]) ?: @"tui";
     a.key = p.key; a.treeCPU = [s treeCPU:c.pid]; a.treeFootprint = [s treeFootprint:c.pid];
     a.treePids = c.tree; a.sessionID = c.sid; a.cwd = [s cwdOf:c.pid];
     a.hosted = @[];
 
     // 1. P20. Claude Code's status file for this very process, matched by pid and start time in MMSessions.
     MMSession *live = [MMSessions.shared forPid:c.pid];
-    if (live.liveStatus.length && [live.agent isEqualToString:@"claude-code"]) {
+    if (live.liveStatus.length && [live.agent isEqualToString:@"claude-code"] && (!p.startSec || p.startSec == live.pidStart)) {
         a.sessionID = a.sessionID ?: live.sessionID;
         a.cwd = a.cwd ?: live.cwd;
         a.signal = MMAgentSignalStatusFile;
@@ -533,6 +549,7 @@ static NSString *StateWord(MMAgentState s) {
     // 2. P21 and P22. Codex's newest turn, then the newest hook event from cmux for this pid.
     if ([c.row.harnessID isEqualToString:@"codex"]) {
         MMSession *t = c.sid ? [MMSessions.shared withID:c.sid] : nil;
+        if (![t.agent isEqualToString:@"codex"]) t = nil;
         if (!t && a.cwd) {
             for (MMSession *x in MMSessions.shared.all)
                 if ([x.agent isEqualToString:@"codex"] && [x.cwd isEqualToString:a.cwd] && (!t || [x.lastActive compare:t.lastActive] == NSOrderedDescending)) t = x;
@@ -572,11 +589,15 @@ static NSString *StateWord(MMAgentState s) {
     }
 
     // 3. The row's own signals, as Agents.m reads them. A state holds for holdSeconds after its last signal.
-    NSDate *last; MMAgentSignal lastSig;
+    NSDate *last = nil; MMAgentSignal lastSig = MMAgentSignalNone;
     @synchronized (self) {
-        if (c.reasons.count) { _lastWorking[@(c.pid)] = now; _lastSignal[@(c.pid)] = @(c.topSignal); }
-        last = _lastWorking[@(c.pid)];
-        lastSig = (MMAgentSignal)[_lastSignal[@(c.pid)] integerValue];
+        NSNumber *pid = @(c.pid);
+        if (c.reasons.count) _lastWorking[pid] = @[@(p.startSec), now, @(c.topSignal)];
+        NSArray *held = _lastWorking[pid];
+        if (held && [held[0] unsignedLongLongValue] == p.startSec) {
+            last = held[1];
+            lastSig = (MMAgentSignal)[held[2] integerValue];
+        }
     }
     BOOL held = !c.reasons.count && last && self.holdSeconds > 0 && [now timeIntervalSinceDate:last] <= self.holdSeconds;
     if (c.reasons.count) {

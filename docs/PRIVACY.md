@@ -272,6 +272,10 @@ Should a read still sit in a call to macOS, the agent session read waits at most
 
 To tell a running Hermes Agent turn, MinMacs opens each Hermes `state.db` read-only and reads only the `holder` and `expires_at` columns of `session_turn_leases`. No conversation column is read: nothing in its `sessions` or `messages` tables.
 
+## Browser tabs
+
+Trim Tabs and Wrap Up read tabs only from normal windows in supported Chromium browsers. The URLs of tabs they close stay in the local undo record so Restore can reopen them. Safari scripting cannot tell which windows use Private Browsing, so both actions leave Safari tabs alone. Import from 1.2 skips saved Safari URLs. Undo records from older versions can still contain Safari URLs.
+
 ## Where it goes
 
 The log, `minmacs.sqlite` in the support folder, stays on this Mac. It holds each action and its undo record, each review with its verdicts and tokens, each look of Investigate, each setting that changed with who changed it, each keep with the name of what it keeps, each ask with its question and answer, and each quiet hold with the pid, its start time, the reason it was given and when it began and ended, and for the strip's 7 days the whole Mac's memory used and free disk once an hour, the last 8 days. The window's middle and `minmacs log` read it. No review or Investigate call sends it or its sentences. An ask Claude answers sends the newest 20 of its sentences, as "Ask MinMacs" above says.

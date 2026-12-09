@@ -38,7 +38,9 @@ static void Moved(void) {
     // A second write whose read gives no volume UUID keeps the one the entry had: it never comes to match by inode alone.
     NSDictionary *(^listed)(void) = ^{ return MMRecordDict(ListOfFolder(folder), stagedAt.lastPathComponent); };
     NSString *vol = MMRecordString(listed(), @"vol");
-    BOOL wrote = MMRemovalStagingNoteIdentity(folder, stagedAt.lastPathComponent, @{@"ino": @(InodeAt(stagedAt)), @"dev": MMRecordNumber(listed(), @"dev") ?: @0});
+    int dir = MMRemovalStagingMake(folder, wrapUp.rid);
+    BOOL wrote = dir >= 0 && MMRemovalStagingNoteIdentity(dir, stagedAt.lastPathComponent, @{@"ino": @(InodeAt(stagedAt)), @"dev": MMRecordNumber(listed(), @"dev") ?: @0});
+    if (dir >= 0) close(dir);
     T(@"moved: a second write with no volume UUID keeps the one the list had", @"yes yes yes yes",
       [NSString stringWithFormat:@"%@ %@ %@ %@", YN(vol.length > 0), YN(wrote), YN([MMRecordString(listed(), @"vol") isEqualToString:vol ?: @""]), YN(ListedInode(stagedAt) == InodeAt(stagedAt))]);
     T(@"moved: a put-back brings it back to its old path, and its folder goes", @"nil KEEP=1 no",
