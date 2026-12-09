@@ -8,7 +8,8 @@
 //   tool plan <mode>                              MMPlan over the fixture apps, with a review the list rule made
 //   tool list <list> | verdict <id> | serving <id> | undo | render <folder>
 //   tool localtab <url>                           yes or no for a localhost host, then the URL's port
-// Safety: a verb that quits or trims runs only on a bundle id that starts with $MMM_ONLY, and never with --all.
+// Safety: quit and trim accept only the fixture prefix or, for trim, a synthetic Safari on the test tool's own pid.
+// They never accept --all.
 // MMM_ROWS names the registry rows. MMM_TABS names the fake tab bridge's file, and MMM_BROWSER the fixture browser.
 #import <Cocoa/Cocoa.h>
 #import <fcntl.h>
@@ -22,6 +23,7 @@
 #import "UI/MMSpecMenu.h"
 
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
+static NSString *const kSafari = @"com.apple.Safari";
 
 #pragma mark Facts
 
@@ -105,12 +107,12 @@ static NSString *Host(NSString *url) {
 @interface TScriptElements : NSObject
 - (instancetype)initWithElements:(NSArray *)elements;
 @property (readonly) NSArray *elements;
-@property (readonly) NSMutableArray *idLookups, *indexLookups;
+@property (readonly) NSMutableArray *idLookups, *readKeys;
 @end
 
 @interface TScriptElement : NSObject
 @property (strong) id scriptID;
-@property (copy) NSString *mode, *URL, *title, *name;
+@property (copy) NSString *mode, *URL, *title;
 @property (strong) TScriptElements *tabs;
 @property BOOL closed;
 @end
@@ -128,12 +130,13 @@ static NSString *Host(NSString *url) {
     if ((self = [super init])) {
         _elements = [elements copy];
         _idLookups = [NSMutableArray new];
-        _indexLookups = [NSMutableArray new];
+        _readKeys = [NSMutableArray new];
     }
     return self;
 }
 - (NSArray *)arrayByApplyingSelector:(SEL)selector {
     NSString *key = NSStringFromSelector(selector);
+    [self.readKeys addObject:key];
     // As in a bulk ScriptingBridge read, an absent value occupies its slot as NSNull.
     return [self.elements valueForKey:[key isEqualToString:@"id"] ? @"scriptID" : key];
 }
@@ -142,18 +145,12 @@ static NSString *Host(NSString *url) {
     for (TScriptElement *element in self.elements) if ([element.scriptID isEqual:identifier]) return element;
     return nil;
 }
-- (NSUInteger)count { return self.elements.count; }
-- (id)objectAtIndexedSubscript:(NSUInteger)index {
-    [self.indexLookups addObject:@(index)];
-    return self.elements[index];
-}
 @end
 
 static int BridgeIDs(NSString *style) {
-    BOOL safari = [style isEqualToString:@"safari"];
     BOOL text = [style isEqualToString:@"text"];
     BOOL invalid = [style isEqualToString:@"invalid"];
-    NSString *bundleID = safari ? @"com.apple.Safari" : @"com.google.Chrome";
+    NSString *bundleID = @"com.google.Chrome";
     id windowID = text ? @"  window-0042  " : @42;
     id tabID = text ? @"0007" : @7;
     TScriptElement *tab = [TScriptElement new];
@@ -176,9 +173,6 @@ static int BridgeIDs(NSString *style) {
         }
     }
     [fixtureTabs addObject:tab];
-    TScriptElement *second = [TScriptElement new];
-    second.URL = @"http://localhost:3000/two";
-    if (safari) [fixtureTabs addObject:second];
     TScriptElement *window = [TScriptElement new];
     window.scriptID = windowID;
     window.mode = @"normal";
@@ -188,12 +182,12 @@ static int BridgeIDs(NSString *style) {
     id<MMMinMacsTabBridge> bridge = MMMinMacsTabBridgeForTestApp(@{@"windows": windows});
     NSString *error = nil;
     NSArray<MMMinMacsTab *> *read = [bridge tabsOf:getpid() bundleID:bundleID error:&error];
-    if (error || read.count != (safari ? 2 : 1) || ![read.firstObject.url isEqual:tab.URL] ||
+    if (error || read.count != 1 || ![read.firstObject.url isEqual:tab.URL] ||
         read.firstObject.windowID != windowID || windows.idLookups.count != 1 || windows.idLookups.firstObject != windowID) {
         fprintf(stderr, "bridge discovery returned unexpected tabs or window IDs\n");
         return 1;
     }
-    if (safari ? ![read.firstObject.tabID isEqual:@1] || ![read.lastObject.tabID isEqual:@2] : read.firstObject.tabID != tabID) {
+    if (read.firstObject.tabID != tabID) {
         fprintf(stderr, "bridge discovery changed the tab IDs\n");
         return 1;
     }
@@ -210,8 +204,32 @@ static int BridgeIDs(NSString *style) {
         fprintf(stderr, "bridge close used unexpected window IDs or closed the wrong tabs\n");
         return 1;
     }
-    if (safari) return !second.closed || window.tabs.idLookups.count || ![window.tabs.indexLookups isEqual:@[@1, @0]];
     return window.tabs.idLookups.count != 1 || window.tabs.idLookups.firstObject != tabID;
+}
+
+static int BridgePrivacy(BOOL safari) {
+    NSString *bid = safari ? kSafari : @"com.google.Chrome";
+    TScriptElement *tab = [TScriptElement new];
+    tab.scriptID = @1;
+    tab.URL = @"https://youtube.com/private-fixture";
+    TScriptElement *window = [TScriptElement new];
+    window.scriptID = @1;
+    if (!safari) window.mode = @"incognito";
+    window.tabs = [[TScriptElements alloc] initWithElements:@[tab]];
+    TScriptElements *windows = [[TScriptElements alloc] initWithElements:@[window]];
+    id<MMMinMacsTabBridge> bridge = MMMinMacsTabBridgeForTestApp(@{@"windows": windows});
+    if (!bridge) return 1;
+    NSString *error = nil;
+    NSArray *read = [bridge tabsOf:getpid() bundleID:bid error:&error];
+    if (window.tabs.readKeys.count) return 1;
+    if (safari ? (read || !error || windows.readKeys.count) : (!read || read.count || error)) return 1;
+
+    MMMinMacsTab *candidate = [MMMinMacsTab new];
+    candidate.windowID = window.scriptID;
+    candidate.tabID = tab.scriptID;
+    candidate.url = tab.URL;
+    NSArray *closed = [bridge close:@[candidate] pid:getpid() bundleID:bid];
+    return closed.count || tab.closed || window.tabs.idLookups.count || (safari && windows.idLookups.count);
 }
 
 #pragma mark Drawing specs with the kit
@@ -430,6 +448,13 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
         if ([cmd isEqualToString:@"bridge-ids"] && args.count == 2) return BridgeIDs(args[1]);
+        if ([cmd isEqualToString:@"bridge-privacy"] && args.count == 2) return BridgePrivacy([args[1] isEqualToString:@"safari"]);
+        if ([cmd isEqualToString:@"import-browser-fixture"]) {
+            NSString *testHome = Env(@"MINMACS_HOME");
+            if (!testHome.length) return 2;
+            MMImportLegacy([testHome stringByAppendingPathComponent:@"legacy-browser"]);
+            return 0;
+        }
         MMMinMacsExpert *e = MMMinMacsExpert.shared;
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"localtab"] && args.count > 1) {
@@ -457,9 +482,11 @@ int main(int argc, const char *argv[]) {
         if (Env(@"MMM_TABS").length) { bridge = [TBridge new]; bridge.path = Env(@"MMM_TABS"); bridge.moveHost = Env(@"MMM_MOVE_HOST"); MMMinMacsUseTabBridge(bridge); }
         if (Env(@"MMM_BROWSER").length) MMMinMacsAddTestBrowser(Env(@"MMM_BROWSER"));
         NSString *only = Env(@"MMM_ONLY");
+        BOOL safariFixture = NO;
         if ([Env(@"MMM_HEADLESS_FIXTURES") isEqualToString:@"1"] && bridge && only.length && [Env(@"MMM_BROWSER") hasPrefix:only]) {
-            BOOL safari = [cmd isEqualToString:@"wrap-safari-tabs"];
-            NSString *browser = safari ? @"com.apple.Safari" : Env(@"MMM_BROWSER");
+            BOOL wrapSafari = [cmd isEqualToString:@"wrap-safari-tabs"];
+            safariFixture = wrapSafari || [Env(@"MMM_SAFARI_FIXTURE") isEqualToString:@"1"];
+            NSString *browser = safariFixture ? kSafari : Env(@"MMM_BROWSER");
             bridge.defaultPID = getpid();
             e.inputFrom = ^MMMinMacsInput *(MMFacts *facts) {
                 MMMinMacsApp *app = App(getpid(), @"Fixture Browser", browser, 1, 0, 0, 1);
@@ -468,7 +495,7 @@ int main(int argc, const char *argv[]) {
                 input.apps = @[app];
                 return input;
             };
-            if (safari || [cmd isEqualToString:@"wrap-tabs"]) return WrapTabs(e, src, bridge, Env(@"MMM_STALE").intValue != 0, safari);
+            if (wrapSafari || [cmd isEqualToString:@"wrap-tabs"]) return WrapTabs(e, src, bridge, Env(@"MMM_STALE").intValue != 0, wrapSafari);
             if ([cmd isEqualToString:@"restore-fixture"] && args.count == 2) {
                 NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:[args[1] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
                 if (![payload isKindOfClass:NSDictionary.class]) return 2;
@@ -487,8 +514,9 @@ int main(int argc, const char *argv[]) {
             MMArgs *parsed = [MMArgs verb:args[1] words:words usage:@"[--only-host <host>]"];
             NSArray *plain = parsed.words;
             BOOL acts = [args[1] isEqualToString:@"apps"] && plain.count && [@[@"quit", @"trim"] containsObject:plain[0]];
-            if (acts && (!only.length || [parsed has:@"--all"] || plain.count < 2 || ![plain[1] hasPrefix:only])) {
-                fprintf(stderr, "tool: quit and trim run only on a fixture bundle id that starts with $MMM_ONLY\n");
+            BOOL trimSafariFixture = safariFixture && [plain.firstObject isEqualToString:@"trim"] && plain.count >= 2 && [plain[1] isEqualToString:kSafari];
+            if (acts && (!only.length || [parsed has:@"--all"] || plain.count < 2 || (!trimSafariFixture && ![plain[1] hasPrefix:only]))) {
+                fprintf(stderr, "tool: quit and trim run only on fixture browsers or apps\n");
                 return 9;
             }
         }

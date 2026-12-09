@@ -49,8 +49,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Open at login on through login, and writes both setting rows by "unattended". YES when it skipped it now; NO when
 /// the Mac is attended or the welcome is done already. The shell calls it at launch and when unattended turns on.
 + (BOOL)skipWelcomeUnattended:(nullable id<MMWindowLogin>)login;
-/// minmacs://ask?q=: the question goes the way a typed one does, -windowAsk:row: with no row, once the window that
-/// just opened has its first model. Any queue. A window that closes first lets it go. It acts on nothing.
+/// minmacs://ask?q=: the question goes into Ask's field on the next model, as askFill, once the window that just
+/// opened has its first model. It is never asked: a link can come from any web page, so only the person's Return
+/// asks it, and Claude is never called for it. Any queue. A window that closes first lets it go.
 - (void)askFromLink:(NSString *)question;
 @end
 

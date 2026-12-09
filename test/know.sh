@@ -12,6 +12,8 @@ clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14
   -lsqlite3 -o "$KT" >"$K/clang.log" 2>&1
 check "the Know tool builds" 0 "$?"
 check "the Know sources have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$K/clang.log")"
+"$KT" resilience
+check "the Know resilience checks pass" 0 "$?"
 # The fixtures run under names of their own, so nothing else that looks for a fakeagent can reach them.
 # Other runs on this Mac start fake agents too, so the names carry this run's pid and stay under 16 characters.
 KA="mmka$$"; KH="mmkh$$"

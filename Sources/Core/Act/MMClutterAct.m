@@ -121,12 +121,12 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalAsk(record, i.members);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
-    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
+    BOOL checked = MMClutterElevatedTemp(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];
     for (NSString *m in i.members) {
         NSString *w = [self.catalog whyNot:m kind:i.kind];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }
         NSError *e = nil;
-        BOOL ok = scoped ? MMRemovalApplyCheckedTrash(m, i.trashChecks[m], d, record, &e) : MMRemovalApply(m, d, record, &e);
+        BOOL ok = checked ? MMRemovalApplyCheckedTrash(m, i.trashChecks[m], d, record, &e) : MMRemovalApply(m, d, record, &e);
         if (ok) moved++;
         else [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, e.localizedDescription ?: @"it could not go to the Trash"]];
     }
