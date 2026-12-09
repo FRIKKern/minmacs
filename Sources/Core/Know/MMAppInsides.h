@@ -85,10 +85,10 @@ typedef NS_ENUM(NSInteger, MMInsidesKnown) {
 /// What is known now, from memory alone: never spawns, never blocks. nil when nothing was asked.
 - (nullable MMInsidesAnswer *)knownFor:(NSString *)bundleID;
 /// Asks the app on core.insides when its last ask began `every` seconds ago or more. Never waits for it. YES when a
-/// read began. An answer identical to the one before is kept as it was and posts nothing.
+/// read began. The notification also marks the end of a look whose answer was reused.
 - (BOOL)want:(NSString *)bundleID;
 /// Reads now and waits, for the CLI. Off main only.
-- (MMInsidesAnswer *)readNow:(NSString *)bundleID;
+- (nullable MMInsidesAnswer *)readNow:(NSString *)bundleID;
 /// Lets every answer go: the window closed.
 - (void)forget;
 /// How long a read may take, 1 s, and how often the window may ask, 5 s.
