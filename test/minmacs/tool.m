@@ -12,6 +12,7 @@
 // They never accept --all.
 // MMM_ROWS names the registry rows. MMM_TABS names the fake tab bridge's file, and MMM_BROWSER the fixture browser.
 #import <Cocoa/Cocoa.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <sys/stat.h>
 #import "Core/MMCore.h"
@@ -95,6 +96,7 @@ static NSString *Host(NSString *url) {
     return closed;
 }
 - (NSString *)open:(NSArray<NSString *> *)urls bundleID:(NSString *)bundleID appPath:(NSString *)appPath {
+    if (Env(@"MMM_FAIL_OPEN").boolValue) return [NSString stringWithFormat:@"could not open %@", urls.firstObject];
     NSMutableDictionary *j = [self load];
     [j[@"opened"] addObjectsFromArray:urls];
     [self save:j];
@@ -398,6 +400,44 @@ static int ReplaceRulesDuringReload(MMMinMacsRules *rules, NSString *bundleID) {
     return 0;
 }
 
+@interface TUnreadableRulesFile : MMStateFile
+@property BOOL unreadable;
+@end
+
+@implementation TUnreadableRulesFile
+- (id)readWithError:(NSError **)error {
+    if (!_unreadable) return [super readWithError:error];
+    if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EIO userInfo:nil];
+    return nil;
+}
+@end
+
+static int RetryRulesAfterReadError(MMMinMacsRules *rules, NSString *bundleID) {
+    id good = rules.current;
+    if ([rules verdictFor:bundleID] != MMMinMacsKeep) return 1;
+
+    TUnreadableRulesFile *file = [TUnreadableRulesFile fileNamed:@"rules" expert:@"minmacs"];
+    [rules setValue:file forKey:@"file"];
+    file.unreadable = YES;
+    if ([rules setVerdict:MMMinMacsClose forBundleID:bundleID]) return 1;
+    [rules reload];
+    if (rules.current != good || [rules verdictFor:bundleID] != MMMinMacsKeep) return 1;
+
+    file.unreadable = NO;
+    // The error cleared without changing the file. Access must retry the read.
+    if (rules.current == good || [rules verdictFor:bundleID] != MMMinMacsKeep) return 1;
+    return 0;
+}
+
+static int SaveBrowserUndoFixture(NSString *kind, NSString *rid, NSString *json) {
+    if (!Env(@"MINMACS_HOME").length || !Env(@"MMM_TABS").length) return 2;
+    NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![payload isKindOfClass:NSDictionary.class]) return 2;
+    NSDictionary *body = @{@"rid": rid, @"expert": @"minmacs", @"state": @"done", @"kind": kind, @"subject": @"Safari",
+                            @"at": @(NSDate.date.timeIntervalSince1970), @"payload": payload};
+    return [MMLog.shared append:@"undo" rid:rid expert:@"minmacs" subject:@"Safari" state:@"done" body:body] ? 0 : 1;
+}
+
 static int ReloadRulesAfterParentRemoval(MMMinMacsRules *rules) {
     NSString *home = Env(@"MINMACS_HOME");
     NSString *parent = rules.path.stringByDeletingLastPathComponent;
@@ -449,6 +489,8 @@ int main(int argc, const char *argv[]) {
         NSString *cmd = args[0];
         if ([cmd isEqualToString:@"bridge-ids"] && args.count == 2) return BridgeIDs(args[1]);
         if ([cmd isEqualToString:@"bridge-privacy"] && args.count == 2) return BridgePrivacy([args[1] isEqualToString:@"safari"]);
+        if ([cmd isEqualToString:@"save-browser-undo-fixture"] && args.count == 4)
+            return SaveBrowserUndoFixture(args[1], args[2], args[3]);
         if ([cmd isEqualToString:@"import-browser-fixture"]) {
             NSString *testHome = Env(@"MINMACS_HOME");
             if (!testHome.length) return 2;
@@ -580,6 +622,7 @@ int main(int argc, const char *argv[]) {
         MMMinMacsRules *rules = MMMinMacsRules.shared;
         if ([cmd isEqualToString:@"replace-rules"] && args.count == 4) return ReplaceRules(rules, args[1], args[2], args[3]);
         if ([cmd isEqualToString:@"replace-rules-during-reload"] && args.count == 2) return ReplaceRulesDuringReload(rules, args[1]);
+        if ([cmd isEqualToString:@"retry-rules-after-read-error"] && args.count == 2) return RetryRulesAfterReadError(rules, args[1]);
         if ([cmd isEqualToString:@"reload-rules-after-parent-removal"]) return ReloadRulesAfterParentRemoval(rules);
         if ([cmd isEqualToString:@"list"] && args.count > 1) {
             NSDictionary *lists = @{@"keep": rules.keep, @"close": rules.close, @"unsorted": rules.unsorted, @"noise": rules.noiseHosts,

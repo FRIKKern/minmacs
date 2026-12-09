@@ -976,6 +976,47 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     return problem;
 }
 
+/// Older Trim rows stored tab dictionaries beside relaunch. Imported 1.2 rows stored URLs inside relaunch.
+static NSDictionary *LegacyReopen(MMUndoRecord *record) {
+    NSDictionary *payload = record.payload;
+    NSDictionary *relaunch = MMRecordDict(payload, @"relaunch");
+    if (!relaunch || payload[@"reopen"] || ![record.expert isEqualToString:@"minmacs"]) return nil;
+
+    id urls = relaunch[@"tabs"];
+    if ([record.kind isEqualToString:@"trim"] && payload[@"tabs"]) {
+        NSMutableArray *fromTabs = [NSMutableArray new];
+        if ([payload[@"tabs"] isKindOfClass:NSArray.class]) {
+            for (id tab in payload[@"tabs"]) [fromTabs addObject:MMRecordString(tab, @"url") ?: NSNull.null];
+        }
+        urls = fromTabs;
+    } else if (![record.kind isEqualToString:@"trim"] &&
+               (!urls || ([urls isKindOfClass:NSArray.class] && ![urls count]))) {
+        return nil;   // An imported quit with no saved tabs still relaunches the app.
+    }
+    NSMutableDictionary *reopen = [NSMutableDictionary new];
+    reopen[@"bundleID"] = relaunch[@"bundleID"];
+    reopen[@"appPath"] = relaunch[@"url"];
+    reopen[@"urls"] = urls;
+    return reopen;
+}
+
+/// Keep the original undo row. A new restored row needs no copy of Safari's saved tabs.
+static NSMutableDictionary *RestoredPayload(MMUndoRecord *record) {
+    NSMutableDictionary *payload = [record.payload mutableCopy];
+    if (![record.expert isEqualToString:@"minmacs"]) return payload;
+    NSDictionary *relaunch = MMRecordDict(payload, @"relaunch");
+    NSDictionary *reopen = MMRecordDict(payload, @"reopen");
+    if ([MMRecordString(relaunch, @"bundleID") isEqualToString:@"com.apple.Safari"] ||
+        [MMRecordString(reopen, @"bundleID") isEqualToString:@"com.apple.Safari"]) {
+        NSMutableDictionary *app = [relaunch mutableCopy];
+        [app removeObjectForKey:@"tabs"];
+        payload[@"relaunch"] = app;
+        [payload removeObjectForKey:@"tabs"];
+        [payload removeObjectForKey:@"reopen"];
+    }
+    return payload;
+}
+
 /// The parts of a Wrap Up record, newest first: by the "part" index each was run with, else as the log returns them.
 - (NSArray<MMUndoRecord *> *)partsOf:(NSString *)rid {
     NSMutableArray *parts = [NSMutableArray new];
@@ -1053,8 +1094,8 @@ static NSMutableSet<NSString *> *Restoring(void) {
     NSArray *ps = [@[a ?: @"", b ?: @"", c ?: @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
     if (ps.count) return [ps componentsJoinedByString:@"; "];
     @synchronized (self) {
-        // The payload is written back as it was read, damaged field and all, so the damage is still named.
-        NSMutableDictionary *np = [r.payload mutableCopy];
+        // Preserve the fields that describe what moved, including damage.
+        NSMutableDictionary *np = RestoredPayload(r);
         np[@"restored"] = @{@"restoredAt": @(NSDate.date.timeIntervalSince1970), @"movedBackOnly": @YES};
         r.payload = np;
         r.state = MMUndoRestored;
@@ -1134,7 +1175,14 @@ static NSMutableSet<NSString *> *Restoring(void) {
     // A failed removal left the worktree in place, so it is not recreated.
     else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree")];
     if (!problem && MMRecordDict(p, @"recovery")) problem = [self unrecover:MMRecordDict(p, @"recovery")];
-    if (!problem && MMRecordDict(p, @"relaunch") && !failed) problem = [self relaunch:MMRecordDict(p, @"relaunch")];
+    // Opening tabs also opens the browser. A second launch by a stale saved path could fail after the tabs opened.
+    NSDictionary *legacyReopen = failed ? nil : LegacyReopen(r);
+    if (!problem && legacyReopen) {
+        NSString *(^reopen)(id) = RestorerFor(@"reopen");
+        problem = reopen ? reopen(legacyReopen) : @"nothing here can reopen the browser tabs";
+    } else if (!problem && MMRecordDict(p, @"relaunch") && !failed) {
+        problem = [self relaunch:MMRecordDict(p, @"relaunch")];
+    }
     // What an expert registered with MMUndoRestoreKey, such as MinMacs's reopen of closed tabs. Never for a failed record.
     for (NSString *k in [RestorerKeys() sortedArrayUsingSelector:@selector(compare:)]) {
         if (problem || failed || !p[k]) continue;
@@ -1145,7 +1193,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     if (problems.count) return [problems componentsJoinedByString:@"; "];
     done[@"restoredAt"] = @(NSDate.date.timeIntervalSince1970);
     @synchronized (self) {
-        NSMutableDictionary *np = [r.payload mutableCopy];
+        NSMutableDictionary *np = RestoredPayload(r);
         np[@"restored"] = done;
         r.payload = np;
         r.state = MMUndoRestored;

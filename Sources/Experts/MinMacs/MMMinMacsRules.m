@@ -2,6 +2,7 @@
 // The file keeps 1.2's shape, so the migration's copy of an old rules file works unchanged.
 // It lives in minmacs/rules.json and goes through MMStateFile, which locks it and writes by rename.
 #import "Experts/MinMacs/MMMinMacs.h"
+#import "Core/Act/MMNotice.h"
 #import <errno.h>
 #import <sys/stat.h>
 
@@ -220,7 +221,7 @@ static BOOL SameFile(struct stat a, struct stat b) {
     MMStateFile *_file;
     MMMinMacsLists *_lists;
     struct stat _stamp;
-    BOOL _stamped;
+    BOOL _stamped, _noticedUnavailable;
 }
 
 + (instancetype)shared {
@@ -232,24 +233,42 @@ static BOOL SameFile(struct stat a, struct stat b) {
 
 - (NSString *)path { return _file.path; }
 
+- (void)noticeUnavailable {
+    if (_noticedUnavailable) return;
+    _noticedUnavailable = YES;
+    MMNotice(@"minmacs", @"App Rules Unavailable", @"MinMacs will keep using the rules it has and try reading the saved rules again.");
+}
+
 /// Only an explicit change saves merged defaults over an existing file. Editors can replace it without taking our lock.
 - (void)reload {
     @synchronized (self) {
         const char *path = _file.path.fileSystemRepresentation;
-        // Retry a replacement during the read. If the file keeps changing, leave the cache unstamped.
+        _stamped = NO;
+        // Retry a replacement during the read. A failed read never stamps the cache.
         for (NSUInteger attempt = 0; attempt < 2; attempt++) {
             struct stat before, after;
-            int status = stat(path, &before);
-            if (status != 0 && errno == ENOENT) {
+            if (stat(path, &before) != 0) {
+                if (errno != ENOENT) break;
                 [_file createIfMissing:FileFrom(DefaultLists(), nil)];
-                status = stat(path, &before);
+                if (stat(path, &before) != 0) break;
             }
             MMMinMacsLists *l = ListsFrom([_file read]);
-            if (l) MergeDefaults(l);
-            _lists = l ?: DefaultLists();
-            _stamped = status == 0 && stat(path, &after) == 0 && SameFile(before, after);
-            if (_stamped) { _stamp = after; break; }
+            if (stat(path, &after) != 0 || !SameFile(before, after)) continue;
+            if (!l) break;
+            MergeDefaults(l);
+            _lists = l;
+            _stamp = after;
+            _stamped = YES;
+            _noticedUnavailable = NO;
+            return;
         }
+        if (!_lists) {
+            // A fresh process with unreadable rules has no basis for quitting apps or trimming tabs.
+            _lists = [MMMinMacsLists new];
+            _lists.keep = ARR(kDefaultKeep);
+            _lists.close = _lists.unsorted = _lists.noise = _lists.work = _lists.ignore = @[];
+        }
+        [self noticeUnavailable];
     }
 }
 
@@ -263,15 +282,18 @@ static BOOL SameFile(struct stat a, struct stat b) {
 }
 
 /// One change under the file's lock, on what is on disk now.
-- (void)change:(void (^)(MMMinMacsLists *l))block {
+- (BOOL)change:(void (^)(MMMinMacsLists *l))block {
     @synchronized (self) {
-        [_file update:^id(id disk) {
-            MMMinMacsLists *l = ListsFrom(disk) ?: DefaultLists();
+        BOOL saved = [_file updateIfReadable:^id(id disk) {
+            MMMinMacsLists *l = disk ? ListsFrom(disk) : DefaultLists();
+            if (!l) return nil;
             MergeDefaults(l);
             block(l);
             return FileFrom(l, disk);
         }];
         _stamped = NO;
+        if (!saved) [self noticeUnavailable];
+        return saved;
     }
 }
 
@@ -288,9 +310,9 @@ static BOOL SameFile(struct stat a, struct stat b) {
 
 /// #43. A choice for one app changes only that app's exact entries. 1.2.0 removed every entry that matched,
 /// so Keep on com.adobe.Photoshop dropped com.adobe.* from the close list for every Adobe app.
-- (void)setVerdict:(MMMinMacsVerdict)v forBundleID:(NSString *)bid {
-    if (!bid.length) return;
-    [self change:^(MMMinMacsLists *l) {
+- (BOOL)setVerdict:(MMMinMacsVerdict)v forBundleID:(NSString *)bid {
+    if (!bid.length) return NO;
+    return [self change:^(MMMinMacsLists *l) {
         NSMutableArray *k = [l.keep mutableCopy], *c = [l.close mutableCopy], *u = [l.unsorted mutableCopy];
         [k removeObject:bid]; [c removeObject:bid]; [u removeObject:bid];
         if (v == MMMinMacsKeep) [k addObject:bid];
@@ -332,9 +354,9 @@ static BOOL SameFile(struct stat a, struct stat b) {
 
 /// #44 and #45. Changes only this app's own entries. Turning it off under a pattern, or for a default,
 /// adds !<bundle id>, so the pattern stays for the others and the default does not come back.
-- (void)setIgnoresServing:(BOOL)ignore forBundleID:(NSString *)bid {
-    if (!bid.length) return;
-    [self change:^(MMMinMacsLists *l) {
+- (BOOL)setIgnoresServing:(BOOL)ignore forBundleID:(NSString *)bid {
+    if (!bid.length) return NO;
+    return [self change:^(MMMinMacsLists *l) {
         NSString *except = [@"!" stringByAppendingString:bid];
         NSMutableArray *i = [l.ignore mutableCopy];
         [i removeObject:bid]; [i removeObject:except];
