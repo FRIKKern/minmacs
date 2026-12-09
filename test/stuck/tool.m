@@ -212,9 +212,9 @@ static void FailScanLock(void) {
     // Model MMStateFile returning before calling its block when it cannot lock the inventory.
     Method m = class_getInstanceMethod(MMStateFile.class, @selector(update:));
     IMP update = method_getImplementation(m);
-    method_setImplementation(m, imp_implementationWithBlock(^(MMStateFile *file, id (^change)(id)) {
-        if ([file.path.lastPathComponent isEqualToString:@"repo-scan.json"]) return;
-        ((void (*)(id, SEL, id (^)(id)))update)(file, @selector(update:), change);
+    method_setImplementation(m, imp_implementationWithBlock(^BOOL(MMStateFile *file, id (^change)(id)) {
+        if ([file.path.lastPathComponent isEqualToString:@"repo-scan.json"]) return NO;
+        return ((BOOL (*)(id, SEL, id (^)(id)))update)(file, @selector(update:), change);
     }));
 }
 

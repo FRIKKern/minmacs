@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/FRIKKern/minmacs/main/tools/provisi
 
 It never runs `sudo` and never asks for a password. It changes nothing but MinMacs's own app and prefs, through MinMacs's own verbs and `canary.sh`.
 
-For local builds, `build.sh` chooses a code signing identity from Keychain, preferring Developer ID Application and then Apple Development. Set `MINMACS_SIGN_IDENTITY` to pin the same certificate by name or hash across builds. With no suitable identity the build is signed ad hoc, and macOS may refuse grants from the previous build. After `build.sh --install`, quit the running MinMacs and check Full Disk Access for the installed app before opening it again.
+By default, `build.sh` signs ad hoc, and macOS may refuse grants from the previous build. Set `MINMACS_SIGN_IDENTITY` to a signing certificate's name or hash to use the same Keychain identity across builds. After `build.sh --install`, quit the running MinMacs and check Full Disk Access for the installed app before opening it again.
 
 ## The JSON
 

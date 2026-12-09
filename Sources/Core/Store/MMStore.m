@@ -286,13 +286,13 @@ static NSData *MMStateFileJSON(id value) {
 
 /// flock on a lock file beside the state file, so the app and the CLI take turns. The write goes to a
 /// temp file in the same folder and is renamed over the old one, so a reader never sees half a file.
-- (void)update:(id (^)(id disk))change {
+- (BOOL)update:(id (^)(id disk))change {
     MakeDir(_path.stringByDeletingLastPathComponent);
     int fd = MMLockStoreFile([_path stringByAppendingString:@".lock"], YES);
-    if (fd < 0) return;
+    if (fd < 0) return NO;
     @try {
-        NSData *d = MMStateFileJSON(change([self read]));
-        [d writeToFile:_path atomically:YES];
+        id next = change([self read]);
+        return !next || [MMStateFileJSON(next) writeToFile:_path atomically:YES];
     } @finally {
         close(fd);
     }

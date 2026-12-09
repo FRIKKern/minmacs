@@ -147,6 +147,19 @@ mv "$st_extra/gitfile" "$st_extra/.git"
 check "roots: a missing .git file clears the denial" 0 "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/metadata-missing.json")"
 check "roots: a missing .git file lets the checkout leave both caches" '0 0' "$(st_cached "$st_roots/metadata" "$st_extra")"
 
+echo "-- an external checkout with search permission alone is unreadable"
+st_status external-access granted >/dev/null
+st_seed_caches "$st_roots/external-access" "$st_extra"
+chmod 100 "$st_extra"
+check "roots: the external .git is readable but its folder cannot be listed" yes \
+  "$([ -x "$st_extra" ] && [ ! -r "$st_extra" ] && [ -r "$st_extra/.git" ] && echo yes)"
+st_status external-access granted >"$st_roots/external-denied.json"
+chmod 755 "$st_extra"
+check "roots: discovery excludes the unreadable external checkout and retains its count" 'extra 1 1' \
+  "$(json "' '.join([r['path'].split('/')[-1], str(r['lastKnownCheckouts']), str($st_wf['findings'])]) if (r := (j['unreadableWorktreeRoots'] or [{}])[0]) else 'absent'" <"$st_roots/external-denied.json")"
+check "roots: the unreadable external checkout stays in both caches" '1 1' \
+  "$(st_cached "$st_roots/external-access" "$st_extra")"
+
 echo "-- a denied gitdir backpointer hides a linked checkout outside the roots"
 st_git="$st_roots/guarded/repo/.git"
 st_backpointer="${st_commondir%/*}/gitdir"
@@ -194,6 +207,25 @@ mv "$st_backpointer.moved" "$st_backpointer"
 check "roots: a missing backpointer reports no denial and allows cache pruning" '0 0 0' \
   "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/backpointer-missing.json") $(st_cached "$st_roots/backpointer" "$st_extra")"
 
+echo "-- linked metadata read errors other than absence keep the last checkout"
+st_status read-error granted >/dev/null
+st_seed_caches "$st_roots/read-error" "$st_extra"
+st_error_inventory="$st_roots/read-error/workforest/repo-scan.json"
+st_error_before=$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_error_inventory")
+# A directory at a metadata path gives EISDIR without any injected errors or real disk failure.
+for st_file in "$st_backpointer" "$st_commondir"; do
+  mv "$st_file" "$st_file.saved"
+  mkdir "$st_file"
+  st_status read-error granted >"$st_roots/read-error.json"
+  rmdir "$st_file"
+  mv "$st_file.saved" "$st_file"
+  case "$st_file" in "$st_backpointer") st_report=gitdir ;; *) st_report=extra ;; esac
+  check "roots: the ${st_file##*/} read error keeps the count and hides the checkout" "$st_report 1 1 The scan stopped with Is a directory." \
+    "$(json "' '.join([r['path'].split('/')[-1], str(r['lastKnownCheckouts']), str($st_wf['findings']), r['reason']]) if (r := (j['unreadableWorktreeRoots'] or [{}])[0]) else 'absent'" <"$st_roots/read-error.json")"
+  check "roots: the ${st_file##*/} read error keeps the inventory and both cache keys" 'yes 1 1' \
+    "$([ "$st_error_before" = "$(json "json.dumps(j['trees'], sort_keys=True)" <"$st_error_inventory")" ] && echo yes) $(st_cached "$st_roots/read-error" "$st_extra")"
+done
+
 echo "-- a failed inventory lock still filters and reports the scan"
 st_status lock granted >/dev/null
 st_unverified="$st_roots/unverified"
@@ -209,6 +241,28 @@ check "roots: lock failure still reports the unreadable root with its previous c
 check "roots: lock failure preserves denied and unverified entries in both caches" '2 2' \
   "$(st_cached "$st_roots/lock" "$st_extra" "$st_unverified")"
 check "roots: lock failure leaves the inventory intact" "$st_inventory_before" "$(cksum <"$st_inventory")"
+
+echo "-- a failed inventory write keeps both caches and leaves notices pending"
+st_status save granted >/dev/null
+st_seed_caches "$st_roots/save" "$st_extra" "$st_unverified"
+st_save_dir="$st_roots/save/workforest"
+st_inventory_before=$(cksum <"$st_save_dir/repo-scan.json")
+# The existing lock file stays writable. The atomic write needs to create a file in this folder.
+chmod 500 "$st_save_dir"
+st_status save denied >"$st_roots/save-denied.json"
+st_status save denied >/dev/null
+chmod 700 "$st_save_dir"
+check "roots: a failed write still reports the previous count and filters the live list" '2 0' \
+  "$(json "str((j['unreadableWorktreeRoots'] or [{}])[0].get('lastKnownCheckouts')) + ' ' + str($st_wf['findings'])" <"$st_roots/save-denied.json")"
+check "roots: failed writes leave the inventory intact" "$st_inventory_before" "$(cksum <"$st_save_dir/repo-scan.json")"
+check "roots: failed writes preserve denied and unverified entries in both caches" '2 2' \
+  "$(st_cached "$st_roots/save" "$st_extra" "$st_unverified")"
+check "roots: failed writes emit no notices" 0 "$(st_notices guarded save)"
+st_status save denied >/dev/null
+st_status save denied >/dev/null
+check "roots: a successful retry logs the denial once" 1 "$(st_notices guarded save)"
+check "roots: a successful retry keeps the denied cache keys and prunes unverified ones" '1 1 0 0' \
+  "$(st_cached "$st_roots/save" "$st_extra") $(st_cached "$st_roots/save" "$st_unverified")"
 
 echo "-- the app and cold CLI have separate notice histories"
 st_status contexts denied app && st_status contexts granted >"$st_roots/cold-granted.json"
