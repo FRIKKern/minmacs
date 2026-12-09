@@ -1,6 +1,7 @@
 // MMGit and MMGitPath, pattern P24. Ported from WFGit and WFGitPath in WorkForest's Common.m:71-105,
 // on top of MMRun, so a git that hangs is stopped at its time limit and its pipes are drained on one thread.
 #import "Core/Know/MMGit.h"
+#include <errno.h>
 #include <sys/stat.h>
 
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);   // MMGitFacts.m
@@ -47,7 +48,7 @@ NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NS
     NSData *out = nil;
     MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args ?: @[]], input,
                           MMGitEnvironment(), nil, timeout, &out, NULL);
-    if (!r.didRun || r.timedOut) return nil;
+    if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     NSString *s = [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
     if (!s) s = [[NSString alloc] initWithData:out encoding:NSISOLatin1StringEncoding];
@@ -57,6 +58,19 @@ NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NS
 
 NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, int *status) {
     return MMGitInput(dir, args, nil, timeout, status);
+}
+
+NSNumber *MMGitParseCount(NSString *output) {
+    if (output.length < 2 || ![output hasSuffix:@"\n"]) return nil;
+    for (NSUInteger i = 0; i < output.length - 1; i++) {
+        unichar c = [output characterAtIndex:i];
+        if (c < '0' || c > '9') return nil;
+    }
+    const char *digits = output.UTF8String;
+    if (!digits) return nil;
+    errno = 0;
+    unsigned long long count = strtoull(digits, NULL, 10);
+    return errno == ERANGE ? nil : @(count);
 }
 
 /// git one | git patch-id --stable, piped through /bin/sh so a long diff streams and is never held in memory.
@@ -71,7 +85,7 @@ NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input,
     NSData *out = nil;
     MMRunResult r = MMRun(@"/bin/sh", [@[@"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
                           MMGitEnvironment(), nil, timeout, &out, NULL);
-    if (!r.didRun || r.timedOut) return nil;
+    if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     return [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
 }

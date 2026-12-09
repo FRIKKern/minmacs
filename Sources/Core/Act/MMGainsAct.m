@@ -123,6 +123,9 @@ MMGain *MMGainsRecordAction(id<MMAction> action, MMUndoRecord *record, MMFinding
     else if (!Stops(action.kind)) {
         // The reading taken before the action ran. With none, the row says not measured, and never 0.
         disk = diskBefore ? diskBefore.unsignedLongLongValue : MMGainDiskNotMeasured;
+        // The size of the checkout includes inodes that are still linked in recovery.
+        if (diskBefore && [kind isEqualToString:MMGainWorktree] && MMRecordStrings(p, @"trackedRecovery").count)
+            disk = MIN(disk, (uint64_t)MAX(record.freedBytes, 0));
         // A tool's own cleanup has no Sizer size of its own at times, so its statfs delta stands in.
         if ((!disk || disk == MMGainDiskNotMeasured) && ([action.kind isEqualToString:@"clean"] || [action.kind isEqualToString:@"tool"])) disk = (uint64_t)MAX(record.freedBytes, 0);
         state = trashed.count ? MMGainDiskTrash : MMGainDiskFreed;

@@ -387,7 +387,9 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     MMWFTree *t = MMWFTreeOf(self.finding);
     if (t.isMain) return @"a main checkout is never removed";
     if (![NSFileManager.defaultManager fileExistsAtPath:[t.path stringByAppendingPathComponent:@".git"]]) return @"it is already gone";
-    return nil;
+    // Never touched, whatever else holds: a CI runner's work folder, or a folder a live process names, such as the
+    // dispatcher that owns a slot worktree. Nor one with a change git status cannot see, which git would delete.
+    return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path) ?: MMWorktreeNestedRepo(t.path);
 }
 
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
@@ -407,11 +409,10 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     // Everything keeps a way back, MMRemoval.h: its ignored files are always saved first.
     NSMutableArray *steps = [NSMutableArray new];
     if (!t.onRemote) [steps addObject:@"take a git bundle of the commits on no remote"];
-    [steps addObject:@"save its ignored files except caches"];
+    [steps addObject:@"save its ignored files except caches and retain tracked files where supported"];
     [steps addObject:@"run git worktree remove with no --force"];
-    [steps addObject:t.merged.length && t.branch.length ? [NSString stringWithFormat:@"delete the merged branch %@ with git branch -d", t.branch]
-                                                         : t.branch.length ? [NSString stringWithFormat:@"keep the branch %@", t.branch]
-                                                                           : @"its HEAD is detached, so no branch is touched"];
+    [steps addObject:t.branch.length ? [NSString stringWithFormat:@"keep the branch %@", t.branch]
+                                     : @"keep HEAD detached"];
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
     return [NSString stringWithFormat:@"would remove %@: %@. %@", t.path.stringByAbbreviatingWithTildeInPath, [steps componentsJoinedByString:@", "], end];
 }
@@ -419,7 +420,6 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMWFTree *t = MMWFTreeOf(self.finding);
     MMUndo *u = MMUndo.shared;
-    NSDictionary *where = @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": t.head ?: @"", @"branch": t.branch ?: @""};
     [u note:record payload:@{@"removed": @{@"path": t.path ?: @"", @"repo": t.repo ?: @"", @"branch": t.branch ?: @"", @"head": t.head ?: @"",
                                            @"merged": t.merged ?: @"", @"diskBytes": t.sized ? @(t.diskBytes) : NSNull.null, @"freedBytes": t.sized ? @(t.freedBytes) : NSNull.null}}];
     // MMRemoval.h, on git facts read now. git removes the folder, and git is the way back for what it holds, so the
@@ -437,23 +437,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
         return NO;
     }
-    if (!bundle) [u note:record payload:@{@"worktree": where}];
-    NSArray *files = MMWorktreeIgnoredFiles(t.path, MMTreeDisk.shared.cacheNames);
-    if (!files) {
-        if (error) *error = @"git could not list its ignored files, so it stays";
-        return NO;
-    }
-    NSString *err = nil;
-    if (files.count && ![u recover:files from:t.path record:record error:&err]) {
-        if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
-        return NO;
-    }
-    BOOL deleted = NO;
-    if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0, &deleted, &err)) {
-        if (error) *error = err;
-        return NO;
-    }
-    [u note:record payload:@{@"branchDeleted": @(deleted)}];
+    if (!MMWorktreeRemove(t.repo, t.path, MMTreeDisk.shared.cacheNames, record, error)) return NO;
     // Only now is it gone, so only now does the record say where it and its ignored files went.
     MMRemovalDone(record, nil);
     MMRemovalDone(record, @"ignored");
@@ -975,7 +959,7 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
 }
 
 /// Wrap Up, issue #27: the untracked config files to the Trash when there are any, then the worktree itself,
-/// with its ignored files such as .env saved and its merged branch deleted with git branch -d.
+/// with its ignored files such as .env saved and its branch kept.
 - (NSArray<MMWrapUpPart *> *)wrapUpParts:(MMWrapUpSubject *)subject snapshot:(MMSnapshot *)s {
     MMFinding *f = [s finding:[NSString stringWithFormat:@"%@:worktree:%@", kExpert, subject.path]];
     if (!f) for (MMFinding *g in [s findingsFor:kExpert]) if ([Real(g.path) isEqualToString:subject.path]) f = g;
@@ -1232,7 +1216,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
         return;
     } else if ([what isEqualToString:@"remove"]) {
         if (Confirm(present, [NSString stringWithFormat:@"Remove the Worktree %@?", t.name],
-                    @"It is checked again first. The branch stays unless it is merged, ignored files such as .env are saved, "
+                    @"It is checked again first. The branch stays, ignored files such as .env are saved, "
                     @"and Recently Removed can restore it.", @"Remove")) [self remove:@[f] why:@"removed from the menu"];
     } else if ([what isEqualToString:@"wrap-up"]) {
         // The plan reads every expert's parts and their keeps, so it is made on the act queue. Main only asks.
@@ -1371,7 +1355,12 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
             continue;
         }
         MMWFTree *tree = MMWFTreeOf(f);
-        if (rec.freedBytes > 0) freed += (uint64_t)rec.freedBytes; else if (tree.sized) freed += tree.freedBytes; else unsized = YES;
+        if (MMRecordStrings(rec.payload, @"trackedRecovery").count) {
+            if (tree.sized) freed += MIN(tree.freedBytes, (uint64_t)MAX(rec.freedBytes, 0));
+            else unsized = YES;
+        } else if (rec.freedBytes > 0) freed += (uint64_t)rec.freedBytes;
+        else if (tree.sized) freed += tree.freedBytes;
+        else unsized = YES;
         lastRid = rec.rid;
         [lines addObject:[NSString stringWithFormat:@"%@ %@", tree.repoName, tree.branch ?: tree.name]];
     }

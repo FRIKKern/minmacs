@@ -67,18 +67,32 @@ wu_removal_old() {   # the old value
   wu_fresh
 }
 
-# A Wrap Up whose last part git refuses, the review's must-fix. The worktree holds a submodule, which
-# `git worktree remove` never takes without --force, and nothing before that part can see it. So the caches and
-# config parts run first and the worktree part fails. Nothing they moved may stay away: the worktree stays, so its
-# .env.local and node_modules come back from the Trash.
+# Refuse only the final Git remove, after the earlier parts moved their files. A nested repo would make the plan
+# refuse before any part runs.
 wu_refused_fixture() {
-  SUBR="$wu/sublib"; SW="$W/subw"
-  G init -q "$SUBR" && ( cd "$SUBR" && echo lib >lib.txt && G add -A && G commit -qm lib )
-  ( cd "$A" && G -c protocol.file.allow=always submodule add -q "$SUBR" lib >/dev/null 2>&1 && G commit -qm "add lib" && G push -q origin main 2>/dev/null )
-  G -C "$A" worktree add -q -b subw "$SW" main 2>/dev/null
-  ( cd "$SW" && G -c protocol.file.allow=always submodule update -q --init >/dev/null 2>&1 )
+  SW="$W/refused"
+  G -C "$A" worktree add -q -b refused "$SW" main 2>/dev/null
   printf 'SUB_SECRET=1\n' >"$SW/.env"
-  wu_session "$SW" subw
+  wu_session "$SW" refused
+  wu_git=$(command -v git)
+  cat >"$wu/bin/refuse-worktree-git" <<REFUSE
+#!/bin/sh
+refuse_staged_remove() {
+  while [ "\$#" -gt 3 ]; do shift; done
+  [ "\$#" = 3 ] && [ "\$1" = worktree ] && [ "\$2" = remove ] || return 0
+  case "\$3" in
+    "$W/.refused.minmacs-deleting-"*)
+      if [ ! -e "\$3/.env.local" ] && [ ! -e "\$3/node_modules" ]; then
+        printf '%s\n' "\$3" >"$wu/refused-git-path"
+      fi
+      echo "fixture refuses the final Git remove" >&2
+      exit 1 ;;
+  esac
+}
+refuse_staged_remove "\$@"
+exec "$wu_git" "\$@"
+REFUSE
+  chmod +x "$wu/bin/refuse-worktree-git"
 }
 wu_refused_fresh() {
   printf 'KEEP=me\n' >"$SW/.env.local"
@@ -94,10 +108,13 @@ wu_removal_refused() {   # an old value of the pref
     "$(echo "$J" | json "str(j['ready']) + ' ' + ' '.join(p['step'] for p in j['parts']) + ('' if j['ready'] else ' (' + str(j['whyNot']) + ')')")"
   wu_t0=$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')
   wu_ino0="$(stat -f %i "$SW/.env.local") $(stat -f %i "$SW/node_modules/pkg/index.js")"
-  J=$("$T" verb work wrap-up "$SW" --json); r=$?
+  : >"$wu/refused-git-path"
+  J=$(MINMACS_GIT="$wu/bin/refuse-worktree-git" "$T" verb work wrap-up "$SW" --json); r=$?
+  check "wrapup refused $1: the wrapper saw Git remove the staged checkout after the earlier parts ran" yes \
+    "$(case "$(cat "$wu/refused-git-path")" in ("$W/.refused.minmacs-deleting-"*) echo yes;; (*) echo no;; esac)"
   check "wrapup refused $1: git refuses the worktree part, and the run fails there" "1 failed worktree yes" \
-    "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'git worktree remove refused' in j['error'] else ' ' + j['error'])")"
-  check "wrapup refused $1: the worktree is still there" yes "$(wu_has "$SW/lib/lib.txt")"
+    "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'git worktree remove refused' in j['error'] and 'fixture refuses' not in j['error'] and '.minmacs-deleting-' not in j['error'] else ' ' + j['error'])")"
+  check "wrapup refused $1: the worktree is still there" yes "$(wu_has "$SW")"
   check "wrapup refused $1: its .env.local is still there, as it was" "KEEP=me" "$(cat "$SW/.env.local" 2>/dev/null)"
   check "wrapup refused $1: its node_modules is still there, as it was" "module.exports = 2" "$(cat "$SW/node_modules/pkg/index.js" 2>/dev/null)"
   check "wrapup refused $1: both came back by a rename, the same files and not copies" "$wu_ino0" \
@@ -106,6 +123,7 @@ wu_removal_refused() {   # an old value of the pref
   check "wrapup refused $1: nothing of it is left in the Trash" "$wu_t0" "$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')"
   check "wrapup refused $1: the staging folder is gone, and the worktree holds no trace of it" "0 clean" \
     "$(ls -A "$wu/staged" 2>/dev/null | wc -l | tr -d ' ') $([ -z "$(G -C "$SW" status --porcelain --ignore-submodules=none | grep -v '^?? .env.local$')" ] && echo clean || G -C "$SW" status --porcelain)"
+  check "wrapup refused $1: the move-aside path is gone" no "$(wu_has "$(cat "$wu/refused-git-path")")"
   U=$(wu_rec "$(echo "$J" | json "j['rid']")")
   check "wrapup refused $1: no part's record says deleted, and none lists a deleted path" "False False False 0" \
     "$(echo "$U" | json "' '.join(str(j['parts'][s]['payload']['removal']['deleted']) for s in ('caches', 'config', 'worktree')) + ' ' + str(sum(len(j['parts'][s]['payload'].get('deleted', [])) for s in ('caches', 'config', 'worktree')))")"

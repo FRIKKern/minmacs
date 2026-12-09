@@ -24,6 +24,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 - **Release tooling.** `release.sh` builds the zip, its checksum, the release notes and the Homebrew cask, and publishes nothing. `install.sh` installs a local build or a release zip, and both scripts take `--prefix`. packaging/README.md has the steps after a release build.
 
 ### Changed from MinMacs 1.2
+- WorkForest Remove keeps the shared branch and its reflog. Undo recreates the checkout detached at the commit that was saved when it was removed.
 - The MinMacs expert holds 1.2's apps, agents, Quit, Force Quit, browser tab trimming and Restore. Apps come from the shared sample, and helpers roll up to their app.
 - Proactive never quits an app. Eager quits a close-list app only under memory pressure or heat. No mode trims tabs on its own.
 - 1.x verbs such as `plan` and `agents` map to their 2.0 verbs.

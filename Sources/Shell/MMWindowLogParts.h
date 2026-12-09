@@ -23,8 +23,8 @@ MMWindowLogEntry *MMWindowLogAskEntry(MMLogEntry *row, NSDate *now);
 /// where they are." e is the entry of a failed record's row, read newest first, and last the entry the list ends on.
 /// YES when e went into the fold that last is, which then says them all: e is then not listed. NO when e starts a
 /// fold of its own, *fold, and is listed. The same kind, the same words why, the same who and the same day fold, and
-/// any entry between ends a fold.
+/// any entry between ends a fold. failureReason is the reason used in the entry's sentence, if any.
 BOOL MMWindowLogFoldFailed(MMWindowLogFold *_Nullable *_Nonnull fold, MMWindowLogEntry *e, MMLogEntry *row, NSString *day,
-                           MMWindowLogEntry *_Nullable last);
+                           MMWindowLogEntry *_Nullable last, NSString *_Nullable failureReason);
 
 NS_ASSUME_NONNULL_END

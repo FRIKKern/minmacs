@@ -30,29 +30,38 @@ static NSDictionary<NSString *, NSString *> *CleanEnvironment(void) {
     return e;
 }
 
-static void NonBlocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+static BOOL NonBlocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
 
-/// Reads what fd holds now into d. NO once the writer closed it or it failed.
-static BOOL Drain(int fd, NSMutableData *d) {
+/// Reads what fd holds now. Returns 1 for more to come, 0 at EOF and -1 on a capture error.
+static int Drain(int fd, NSMutableData *d) {
     char buf[65536];
     for (;;) {
         ssize_t n = read(fd, buf, sizeof buf);
         if (n > 0) { [d appendBytes:buf length:(NSUInteger)n]; continue; }
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && errno == EAGAIN) return YES;
-        return NO;
+        if (n < 0 && errno == EAGAIN) return 1;
+        return n < 0 ? -1 : 0;
     }
 }
 
-MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+static MMRunResult RunTask(NSTask *t, NSData *input, NSFileHandle *stdinFile, NSTimeInterval timeout,
+                           NSData **outData, NSData **errData) {
     MMRunResult r = { .status = -1, .timedOut = NO, .didRun = NO };
     if (outData) *outData = nil;
     if (errData) *errData = nil;
     if (!t) return r;
     NSPipe *out = [NSPipe pipe], *err = [NSPipe pipe], *in = input ? [NSPipe pipe] : nil;
+    if (!out || !err || (input && !in)) return r;
     t.standardOutput = out;
     t.standardError = err;
-    t.standardInput = in ?: [NSFileHandle fileHandleWithNullDevice];
+    t.standardInput = in ?: stdinFile ?: [NSFileHandle fileHandleWithNullDevice];
+    int ofd = out.fileHandleForReading.fileDescriptor, efd = err.fileHandleForReading.fileDescriptor;
+    int wfd = in ? in.fileHandleForWriting.fileDescriptor : -1;
+    if (!NonBlocking(ofd) || !NonBlocking(efd) ||
+        (in && (!NonBlocking(wfd) || fcntl(wfd, F_SETNOSIGPIPE, 1) != 0))) return r;
     if (![t launchAndReturnError:nil]) return r;
     r.didRun = YES;
     pid_t pid = t.processIdentifier;
@@ -61,13 +70,6 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     [out.fileHandleForWriting closeFile];
     [err.fileHandleForWriting closeFile];
     if (in) [in.fileHandleForReading closeFile];
-    int ofd = out.fileHandleForReading.fileDescriptor, efd = err.fileHandleForReading.fileDescriptor;
-    int wfd = in ? in.fileHandleForWriting.fileDescriptor : -1;
-    NonBlocking(ofd); NonBlocking(efd);
-    if (wfd >= 0) {
-        NonBlocking(wfd);
-        fcntl(wfd, F_SETNOSIGPIPE, 1);   // a child that exits without reading its input gives EPIPE, not a signal
-    }
     // A kqueue fd can be polled. It turns readable when the child exits.
     int kq = kqueue();
     BOOL exited = NO;
@@ -82,8 +84,13 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     NSUInteger written = 0;
     NSMutableData *o = [NSMutableData new], *x = [NSMutableData new];
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(timeout, 0)], *killAt = nil, *stopAt = nil;
+    BOOL captureFailed = NO;
+#ifdef MM_TESTS
+    NSString *testError = getenv("MINMACS_HOME") && getenv("MINMACS_TEST_RUN_CAPTURE_ERROR") ?
+                          @(getenv("MINMACS_TEST_RUN_CAPTURE_ERROR")) : nil;
+#endif
 
-    for (;;) {
+    while (!captureFailed) {
         BOOL running = !exited && t.running;
         if (!outOpen && !errOpen && !inOpen && !running) break;
         NSDate *now = NSDate.date;
@@ -109,16 +116,25 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
         NSDate *next = stopAt ?: killAt ?: deadline;
         double wait = MIN(MAX(next.timeIntervalSinceNow, 0), 0.05);   // a short step also notices the exit
         int got = poll(n ? p : NULL, n, (int)ceil(wait * 1000));
-        if (got < 0 && errno != EINTR) break;
+#ifdef MM_TESTS
+        if (o.length && [testError isEqualToString:@"poll"]) { got = -1; errno = EIO; }
+#endif
+        if (got < 0 && errno != EINTR) { captureFailed = YES; break; }
         if (got <= 0) continue;
         for (nfds_t i = 0; i < n; i++) {
             if (!p[i].revents) continue;
             if (p[i].fd == kq) {
                 struct kevent got1; struct timespec zero = {0, 0};
                 if (kevent(kq, NULL, 0, &got1, 1, &zero) > 0) { exited = YES; exitWait = (int)got1.data; }
-            } else if (p[i].fd == ofd) outOpen = Drain(ofd, o);
-            else if (p[i].fd == efd) errOpen = Drain(efd, x);
-            else if (p[i].fd == wfd) {
+            } else if (p[i].fd == ofd || p[i].fd == efd) {
+                BOOL stdoutPipe = p[i].fd == ofd;
+                int drained = p[i].revents & (POLLERR | POLLNVAL) ? -1 : Drain(p[i].fd, stdoutPipe ? o : x);
+#ifdef MM_TESTS
+                if (o.length && [testError isEqualToString:@"read"]) drained = -1;
+#endif
+                if (drained < 0) { captureFailed = YES; break; }
+                if (stdoutPipe) outOpen = drained > 0; else errOpen = drained > 0;
+            } else if (p[i].fd == wfd) {
                 ssize_t w = write(wfd, (const uint8_t *)input.bytes + written, input.length - written);
                 if (w > 0) written += (NSUInteger)w;
                 if ((w < 0 && errno != EAGAIN && errno != EINTR) || written >= input.length || (p[i].revents & (POLLERR | POLLHUP))) {
@@ -132,20 +148,31 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     [out.fileHandleForReading closeFile];
     [err.fileHandleForReading closeFile];
     if (inOpen) [in.fileHandleForWriting closeFile];
-    if (r.timedOut) {
+    if (captureFailed && t.running) {
+        [t terminate];
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:kKillAfter];
+        while (t.running && until.timeIntervalSinceNow > 0) usleep(10000);
+    }
+    if (r.timedOut || captureFailed) {
         if (t.running && pid > 1) kill(pid, SIGKILL);
         [t waitUntilExit];
-        return r;   // the output of a child that ran past its limit is not used
+        return r;
     }
     if (exitWait >= 0 && WIFEXITED(exitWait)) r.status = WEXITSTATUS(exitWait);
     else { [t waitUntilExit]; r.status = t.terminationStatus; }
     if (outData) *outData = o;
     if (errData) *errData = x;
+    r.inputComplete = written == input.length;
     return r;
 }
 
-MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,
-                  NSString *cwd, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+MMRunResult MMRunTask(NSTask *task, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+    return RunTask(task, input, nil, timeout, outData, errData);
+}
+
+static MMRunResult Run(NSString *path, NSArray<NSString *> *args, NSData *input, NSFileHandle *stdinFile,
+                      NSDictionary<NSString *, NSString *> *env, NSString *cwd, NSTimeInterval timeout,
+                      NSData **outData, NSData **errData) {
     MMRunResult r = { .status = -1, .timedOut = NO, .didRun = NO };
     if (outData) *outData = nil;
     if (errData) *errData = nil;
@@ -157,5 +184,16 @@ MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDi
     [e addEntriesFromDictionary:env ?: @{}];
     t.environment = e;
     if (cwd.length) t.currentDirectoryURL = [NSURL fileURLWithPath:cwd];
-    return MMRunTask(t, input, timeout, outData, errData);
+    return RunTask(t, input, stdinFile, timeout, outData, errData);
+}
+
+MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,
+                  NSString *cwd, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+    return Run(path, args, input, nil, env, cwd, timeout, outData, errData);
+}
+
+MMRunResult MMRunWithStdin(NSString *path, NSArray<NSString *> *args, NSFileHandle *stdinFile,
+                           NSDictionary<NSString *, NSString *> *env, NSTimeInterval timeout,
+                           NSData **outData, NSData **errData) {
+    return Run(path, args, nil, stdinFile, env, nil, timeout, outData, errData);
 }

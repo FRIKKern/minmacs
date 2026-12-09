@@ -5,6 +5,7 @@
 // registry finds in that sample, the session index and the repo index. A rebuild never samples on its own,
 // except right after an exit, when the last sample still lists the process that ended.
 #import "Core/MMCore.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import <os/log.h>
 #import <stdatomic.h>
 #import <unistd.h>
@@ -356,6 +357,8 @@ void MMCoreStart(void) {
             // A record comes from disk. Whatever one makes this raise, MinMacs still starts: recovery and the sweep
             // each skip and name such a record themselves, and this is the last wall behind them.
             @try {
+                NSInteger worktrees = MMWorktreeRecoverStagedDeletes();
+                if (worktrees) os_log(CoreLog(), "settled %ld interrupted worktree removal(s)", (long)worktrees);
                 NSInteger n = MMRemovalRecoverStaged();
                 if (n) os_log(CoreLog(), "settled %ld Wrap Up(s) the last run left unfinished", (long)n);
                 NSArray<NSString *> *orphans = nil;
