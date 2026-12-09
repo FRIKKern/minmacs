@@ -1,9 +1,13 @@
 // The permissions onboarding's checks, test/perms.sh. Built with all of Core, Sources/UI and the panel's controller
 // under -DMM_TESTS. The probe and the actor are fakes: nothing here asks macOS a question, reads a real permission,
 // opens System Settings or shows a window. The panel is made headless and never put on screen.
-//   perms <mode>    state | words | dock | drag | controller | motion
+//   perms <mode>    state | full-disk | words | dock | drag | controller | motion | elevated
 // Each check is one line, CHECK<tab>name<tab>want<tab>got, and the last line is END.
 #import <Cocoa/Cocoa.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #import "Core/Senses/MMPermissions.h"
 #import "Core/MMExpert.h"
 #import "Core/Store/MMStore.h"
@@ -41,6 +45,15 @@ static MMNoteSettings N(MMNoteAuth a, MMNoteStyle st, MMNoteSwitch c, MMNoteSwit
 }
 - (NSArray<MMAutoTarget *> *)automation { @synchronized (self) { return self.autos ?: @[]; } }
 - (BOOL)settingsWindow:(CGRect *)frame { @synchronized (self) { self.windowCalls++; if (self.found) *frame = self.frame; return self.found; } }
+@end
+
+@interface SlowDiskProbe : FakeProbe
+@end
+@implementation SlowDiskProbe
+- (NSInteger)fullDiskAccess {
+    [NSThread sleepForTimeInterval:0.1];
+    return [super fullDiskAccess];
+}
 @end
 
 @interface FakeActor : NSObject <MMPermsActor>
@@ -110,6 +123,57 @@ static void State(void) {
       [NSString stringWithFormat:@"%@ %@ %@", MMPermPaneURL(MMPermFullDisk, nil), MMPermPaneURL(MMPermAutomation, nil), MMPermPaneURL(MMPermNotifications, @"no.guerrilla.minmacs")]);
     T(@"order and kinds: Full Disk Access by drag, Automation optional", @"fullDisk,notifications,automation yes no no yes",
       [NSString stringWithFormat:@"%@ %@ %@ %@ %@", [MMPermIDs() componentsJoinedByString:@","], YN(MMPermByDrag(MMPermFullDisk)), YN(MMPermByDrag(MMPermNotifications)), YN(MMPermOptional(MMPermNotifications)), YN(MMPermOptional(MMPermAutomation))]);
+}
+
+#pragma mark Full Disk Access
+
+static int OpenInterruptedOnce(const char *path, int flags, ...) {
+    static BOOL interrupted;
+    if (!interrupted) {
+        interrupted = YES;
+        errno = EINTR;
+        return -1;
+    }
+    return open(path, flags);
+}
+
+static void FullDisk(void) {
+    NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
+    if (!home.length) { T(@"disk fixtures need a test home", @"yes", @"no"); return; }
+    NSString *root = [home stringByAppendingPathComponent:[NSString stringWithFormat:@"disk-probe-%d", getpid()]];
+    NSString *file = [root stringByAppendingPathComponent:@"file"];
+    NSString *pipe = [root stringByAppendingPathComponent:@"fifo"];
+    NSString *link = [root stringByAppendingPathComponent:@"symlink"];
+    BOOL made = [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:NO attributes:nil error:NULL] &&
+        [@"fixture" writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL] &&
+        mkfifo(pipe.fileSystemRepresentation, 0600) == 0 && symlink(file.fileSystemRepresentation, link.fileSystemRepresentation) == 0;
+    T(@"disk probe fixtures created", @"yes", YN(made));
+    if (!made) return;
+    T(@"nonregular disk paths do not prove access", @"-1",
+      @(MMProbeDiskPaths(@[root, pipe, link], open)).stringValue);
+    T(@"the next disk path can prove access", @"1", @(MMProbeDiskPaths(@[pipe, file], open)).stringValue);
+    T(@"the disk probe retries an interrupted open", @"1", @(MMProbeDiskPaths(@[file], OpenInterruptedOnce)).stringValue);
+
+    FakeProbe *probe = [SlowDiskProbe new];
+    probe.disk = 1;
+    MMUsePermProbe(probe);
+    dispatch_apply(12, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
+        (void)MMPermFullDiskQuick();
+    });
+    NSInteger cached = MMPermFullDiskQuick();
+    T(@"concurrent quick reads share a single probe", @"1 1", [NSString stringWithFormat:@"%ld %ld", (long)cached, (long)probe.diskCalls]);
+
+    __block NSNumber *granted;
+    id observer = [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil
+                                                               usingBlock:^(NSNotification *note) { granted = note.userInfo[MMPermFullDiskGrantedKey]; }];
+    probe.disk = 2;
+    NSInteger fresh = MMPermFullDiskFresh();
+    cached = MMPermFullDiskQuick();
+    T(@"a malformed fresh reply is cached as unknown", @"-1 -1 2",
+      [NSString stringWithFormat:@"%ld %ld %ld", (long)fresh, (long)cached, (long)probe.diskCalls]);
+    T(@"a malformed reply after a grant reports access lost", @"0", granted.stringValue);
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    MMUsePermProbe(nil);
 }
 
 #pragma mark words
@@ -368,10 +432,11 @@ static void Motion(void) {
 }
 
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc < 2) { fprintf(stderr, "usage: perms state|words|dock|drag|controller|motion\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: perms state|full-disk|words|dock|drag|controller|motion|elevated\n"); return 2; }
     [NSApplication sharedApplication];
     NSString *mode = @(argv[1]);
     if ([mode isEqualToString:@"state"]) State();
+    else if ([mode isEqualToString:@"full-disk"]) FullDisk();
     else if ([mode isEqualToString:@"words"]) Words();
     else if ([mode isEqualToString:@"elevated"]) ElevatedSettings();
     else if ([mode isEqualToString:@"dock"]) DockChecks();

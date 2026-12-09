@@ -139,6 +139,8 @@ id<MMPermProbe> MMPermProbeNow(void);
 #ifdef MM_TESTS
 /// A fake in place of the real probe. nil goes back to the real one. Compiled only with -DMM_TESTS.
 void MMUsePermProbe(id<MMPermProbe> _Nullable probe);
+/// The guarded open against fixture paths, with an injectable open for interrupted reads.
+NSInteger MMProbeDiskPaths(NSArray<NSString *> *paths, int (*openPath)(const char *, int, ...));
 #endif
 
 /// Full Disk Access alone, as the probe's fullDiskAccess answers, kept for a minute: the menu window's Settings says

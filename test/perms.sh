@@ -18,7 +18,7 @@ check "perms: each file stays under 500 lines" 0 "$(wc -l $pm_files | awk '$2 !=
 check "perms: the probes never ask, open or write" 0 "$(grep -cE 'requestAuthorization|openURL|askUserIfNeeded *= *true|, true\)|O_WRONLY|O_RDWR|O_CREAT' Sources/Core/Senses/MMPermProbe.m)"
 check "perms: the panel asks for notifications in its actor only, behind Grant" "1 1" \
   "$(grep -c 'requestAuthorization' Sources/Shell/MMPermsController.m) $(grep -c '\[self.actor askNotifications:' Sources/Shell/MMPermsController.m)"
-check "perms: the probe opens the TCC database read only" 1 "$(grep -c 'open(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)' Sources/Core/Senses/MMPermProbe.m)"
+check "perms: the probe opens the TCC database read only" 1 "$(grep -c 'openPath(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)' Sources/Core/Senses/MMPermProbe.m)"
 check "perms: the real actor opens and asks nothing under a test home" "1 1 1" \
   "$(grep -c 'if (!u || TestHome()) return;' Sources/Shell/MMPermsController.m) $(grep -c 'if (TestHome() || !NSBundle.mainBundle.bundleIdentifier.length' Sources/Shell/MMPermsController.m) $(grep -c 'if (TestHome()) { done(); return; }' Sources/Shell/MMPermsController.m)"
 check "perms: the panel's one timer is the controller's, on its labeled queue" "1 0" \
@@ -112,6 +112,8 @@ pm_run() { # mode
 if [ "$pm_r" = 0 ]; then
   echo "-- each state, and Notifications' spots"
   pm_run state
+  echo "-- the Full Disk probe and cache"
+  pm_run full-disk
   echo "-- the words of each state"
   pm_run words
   echo "-- docking beside System Settings: right, left, over, centered, several screens"
