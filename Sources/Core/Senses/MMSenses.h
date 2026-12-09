@@ -41,8 +41,8 @@ typedef struct {
     uint8_t localAddr[16], remoteAddr[16];
 } MMSocket;
 
-/// The current TCP listeners of the given MMProcKeys, as {family, address, port} dictionaries.
-NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes);
+/// The TCP listeners on port for the given MMProcKeys, as {family, address, port} dictionaries.
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port);
 /// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
 /// Returns a listener's pid on success. Sets running to NO only when the group has no live members.
 pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary *> *endpoints, BOOL *running);

@@ -620,7 +620,7 @@ static NSArray<NSDictionary *> *ProcessTCPListeners(const struct kinfo_proc *bef
     return endpoints;
 }
 
-NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes) {
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port) {
     NSMutableOrderedSet<NSDictionary *> *endpoints = [NSMutableOrderedSet new];
     for (NSValue *value in processes) {
         MMProcKey key;
@@ -628,8 +628,8 @@ NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes) {
         struct kinfo_proc proc;
         if (key.pid <= 1 || !KInfo(key.pid, &proc) || proc.kp_proc.p_stat == SZOMB ||
             (uint64_t)proc.kp_proc.p_starttime.tv_sec != key.startSec) continue;
-        NSArray *found = ProcessTCPListeners(&proc);
-        if (found.count) [endpoints addObjectsFromArray:found];
+        for (NSDictionary *endpoint in ProcessTCPListeners(&proc))
+            if ([endpoint[@"port"] unsignedShortValue] == port) [endpoints addObject:endpoint];
     }
     return endpoints.array;
 }
