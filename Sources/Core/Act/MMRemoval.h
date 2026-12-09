@@ -315,24 +315,24 @@ void MMRemovalTestStopTrash(const char *point);
 
 /// The folder's own list, .minmacs-items, or nil when it has none that MinMacs wrote: a plain file of this user's.
 NSDictionary *MMRemovalStagingItems(NSString *folder);
-/// Writes into the folder's list that the item to be at to was at from, staged by the part rid, with its identity.
+/// Writes into the open folder's list that the item to be at name was at from, staged by the part rid, with its identity.
 /// NO, and nothing written over, when something else holds that name or the list cannot be read.
-BOOL MMRemovalStagingNoteItem(NSString *folder, NSString *to, NSString *from, NSString *rid, NSDictionary *identity);
+BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString *rid, NSDictionary *identity);
 /// After the rename, issue #79: writes the identity the item has at its new place into the entry the list holds
 /// under name. Its "from" and "part" stay. NO when the list has no such entry or cannot be written.
-BOOL MMRemovalStagingNoteIdentity(NSString *folder, NSString *name, NSDictionary *identity);
+BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identity);
 /// For the waiting list: the old path the folder's list holds under the name of the file at stagedAt, when the list
 /// means another file than the one that is there now, by inode and volume UUID. Then that old path is not this
 /// file's own. nil when the file is the one the list names, or the list does not say.
 NSString *MMRemovalStagingListsAnother(NSString *stagedAt);
 /// Takes name out of the folder's list again, when the rename it was written for did not happen.
-void MMRemovalStagingForgetItem(NSString *folder, NSString *name);
+void MMRemovalStagingForgetItem(int dir, NSString *name);
 /// YES when folder holds the marker MinMacs wrote for this rid: a plain file of ours that says the rid.
 BOOL MMRemovalStagingMarkerSays(NSString *folder, NSString *rid);
 /// YES when the folder's .gitignore and list are each a plain file of ours with MinMacs's own words, or not there.
 BOOL MMRemovalStagingOwnFilesAreOurs(NSString *folder);
-/// Makes the folder, 0700, with its marker for rid and its .gitignore. NO when it cannot be made.
-BOOL MMRemovalStagingMake(NSString *folder, NSString *rid);
+/// Makes or verifies the folder with its marker for rid. Returns its open descriptor, which the caller closes, or -1.
+int MMRemovalStagingMake(NSString *folder, NSString *rid);
 /// A Wrap Up whose state cannot be read, -[MMUndoRecord stateUnread], is left pending by recovery, since it may have
 /// ended. Once the person has moved what it staged by hand, only they can say it is over. Each such Wrap Up, for the
 /// CLI: {rid, subject, waiting: how many of its items still wait where MinMacs staged them, problem: why it cannot be
