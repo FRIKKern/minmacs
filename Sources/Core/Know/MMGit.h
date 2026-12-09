@@ -14,6 +14,9 @@ MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDi
 /// P23. The runner under MMRun, for a task the caller set up with its own path, arguments, environment and cwd.
 /// It sets the task's stdin, stdout and stderr. The review broker runs claude and codex through it.
 MMRunResult MMRunTask(NSTask *task, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData);
+/// Runs with stdin closed to input and the child's working directory set from an open directory descriptor.
+MMRunResult MMRunInDirectory(NSString *path, NSArray<NSString *> *args, NSDictionary<NSString *, NSString *> *env,
+                             int directory, NSTimeInterval timeout, NSData **outData, NSData **errData);
 
 /// P24. git, read-only by default, with LC_ALL=C, GIT_OPTIONAL_LOCKS=0, no prompts and no pager.
 /// Starts from WF Common.m:71-105. Returns stdout without the trailing newline, or nil when git could not run
