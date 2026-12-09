@@ -15,6 +15,7 @@
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMStatusItem.h"
 #import "UI/Window/MMWindowParts.h"
+#import "../window/welcome-animation.h"
 
 @interface MMWindowController (RaceTest)
 - (void)take:(MMSnapshot *)s;
@@ -352,7 +353,7 @@ static void CheckAskLinkQueueRace(MMArgs *a) {
     [c askFromLink:@"link A"];
     BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome && bar.field.stringValue.length == 0 && !bar.focused;
     panel.view.welcomeView.arrival = 1;
-    [panel.view.welcomeView.controls.lastObject performClick:nil];
+    MMFixtureStartWelcome(^{ [panel.view.welcomeView.controls.lastObject performClick:nil]; });
     dispatch_queue_t wq = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
     dispatch_semaphore_t hold = dispatch_semaphore_create(0);
     dispatch_async(wq, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
@@ -386,7 +387,7 @@ static void CheckAskLinkLaterReplace(MMArgs *a) {
     [c askFromLink:@"link A"];
     BOOL gotA = SpinMainUntil(5, ^BOOL { return models > beforeA; }) && panel.view.showsWelcome;
     panel.view.welcomeView.arrival = 1;
-    [panel.view.welcomeView.controls.lastObject performClick:nil];
+    MMFixtureStartWelcome(^{ [panel.view.welcomeView.controls.lastObject performClick:nil]; });
     BOOL filledA = SpinMainUntil(5, ^BOOL {
         return MMWindowTakesPresses(bar.field) && bar.focused && [bar.field.stringValue isEqualToString:@"link A"]
                && [bar.field.currentEditor.string isEqualToString:@"link A"];
@@ -425,7 +426,7 @@ static void CheckAskHoldReturnWelcome(MMArgs *a) {
     // Key-repeat Return on Welcome does not start onboarding; a non-repeat Return does.
     [panel.view keyDown:ReturnKey(panel, YES)];
     BOOL repeatWelcomeIgnored = panel.view.showsWelcome && MMWindowTakesPresses(panel.view.welcomeView.controls.lastObject);
-    [panel.view keyDown:ReturnKey(panel, NO)];
+    MMFixtureStartWelcome(^{ [panel.view keyDown:ReturnKey(panel, NO)]; });
     BOOL ready = SpinMainUntil(5, ^BOOL {
         return MMWindowTakesPresses(bar.field) && bar.focused && [bar.field.stringValue isEqualToString:@"link A"];
     });

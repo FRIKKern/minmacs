@@ -2,6 +2,7 @@
 // answer with entries, one with its action button, one whose button was pressed, the plan and the honest fallback.
 // tools/render.m includes this file after render-window-pulls.m and uses its Check, PolishHost, PolishView,
 // WordViews and LogDraw. It is not built on its own.
+#import "../test/window/welcome-animation.h"
 
 /// fixture, state, the row the pointer rests on.
 static NSArray<NSArray *> *WindowAskShots(void) {
@@ -378,7 +379,7 @@ static void WindowAskChecks(void) {
     wm3.askFill = nil;
     wv.model = wm3;
     BOOL survivedNil = wv.showsWelcome && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
-    [wv.welcomeView.controls.lastObject performClick:nil];
+    MMFixtureStartWelcome(^{ [wv.welcomeView.controls.lastObject performClick:nil]; });
     BOOL heldDuringGuard = !wv.showsWelcome && !MMWindowTakesPresses(wab.field) && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
     BOOL guardEnded = SpinUntil(^BOOL { return MMWindowTakesPresses(wab.field); });
     BOOL focusedAfterGuard = guardEnded && wab.focused && [wab.field.stringValue isEqualToString:@"why did you stop :3000"] && wh.asks == 0;
@@ -417,7 +418,7 @@ static void WindowAskChecks(void) {
     cm2.askFill = nil;
     [wp show:cm2];
     wp.view.welcomeView.arrival = 1;
-    [wp.view.welcomeView.controls.lastObject performClick:nil];
+    MMFixtureStartWelcome(^{ [wp.view.welcomeView.controls.lastObject performClick:nil]; });
     BOOL startSettled = SpinUntil(^BOOL { return !wp.view.showsWelcome && MMWindowTakesPresses(cab.field); });
     BOOL noStaleReplay = cab.field.stringValue.length == 0 && !cab.focused && ch2.asks == 0;
     Check(heldBeforeClose && startSettled && noStaleReplay,
@@ -440,7 +441,7 @@ static void WindowAskChecks(void) {
     qm1.generation = 1;
     qm1.askFill = @"link A during welcome";
     qv.model = qm1;
-    [qv.welcomeView.controls.lastObject performClick:nil];
+    MMFixtureStartWelcome(^{ [qv.welcomeView.controls.lastObject performClick:nil]; });
     BOOL heldAfterStart = !qv.showsWelcome && !MMWindowTakesPresses(qab.field) && qab.field.stringValue.length == 0 && !qab.focused && qh.asks == 0;
     MMWindowModel *qm2 = MMWindowFixture(@"ask-empty");
     qm2.generation = 2;
@@ -505,8 +506,8 @@ static void WindowAskChecks(void) {
     qcm1.askFill = @"link A before close";
     [qcp show:qcm1];
     qcp.view.welcomeView.arrival = 1;
-    [qcp.view.welcomeView.controls.lastObject performClick:nil];
-    BOOL welcomeHid = SpinUntil(^BOOL { return !qcp.view.showsWelcome; });
+    MMFixtureStartWelcome(^{ [qcp.view.welcomeView.controls.lastObject performClick:nil]; });
+    BOOL welcomeHid = !qcp.view.showsWelcome;
     MMWindowModel *qcm2 = MMWindowFixture(@"ask-empty");
     qcm2.generation = 2;
     qcm2.askFill = @"link B during quiet before close";
