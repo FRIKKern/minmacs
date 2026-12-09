@@ -17,6 +17,7 @@
 #import "Core/Store/MMGains.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMTCPPort.h"
+#import "Core/Senses/MMSenses.h"
 
 static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
@@ -362,7 +363,9 @@ static NSString *Tail(NSString *s, NSUInteger max) {
 
 #pragma mark - The engine
 
-@implementation MMUndo
+@implementation MMUndo {
+    NSMutableDictionary<NSString *, NSTask *> *_startingRestarts;
+}
 
 + (instancetype)shared {
     static MMUndo *u;
@@ -760,10 +763,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)restart:(NSDictionary *)r port:(NSInteger)port pid:(pid_t *)pid {
-    NSString *cmd = r[@"command"];
-    if (![cmd isKindOfClass:NSString.class] || !cmd.length) return @"the record has no restart command";
-    if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
+- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r task:(NSTask **)task {
     NSDictionary *env = [r[@"env"] isKindOfClass:NSDictionary.class] ? r[@"env"] : nil;
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
@@ -785,8 +785,44 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
     t.standardInput = NSFileHandle.fileHandleWithNullDevice; t.standardOutput = out; t.standardError = out;
     NSError *err = nil;
     if (![t launchAndReturnError:&err]) return [@"the restart command would not start: " stringByAppendingString:err.localizedDescription];
-    if (pid) *pid = t.processIdentifier;
+    *task = t;
     return nil;
+}
+
+- (NSString *)restart:(MMUndoRecord *)record pid:(pid_t *)pid {
+    NSDictionary *restart = MMRecordDict(record.payload, @"restart");
+    NSString *command = MMRecordString(restart, @"command");
+    if (!command.length) return @"the record has no restart command";
+    NSInteger port = record.restartPort;
+    NSTask *task;
+    @synchronized (self) {
+        task = _startingRestarts[record.rid];
+        [_startingRestarts removeObjectForKey:record.rid];
+    }
+    if (!task.running) {
+        if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
+        NSString *problem = [self launchRestart:command options:restart task:&task];
+        if (problem) return problem;
+    }
+    if (!port) { *pid = task.processIdentifier; return nil; }
+
+    // Even if someone else claimed the port after the bind probe, the restarted tree must own the listener.
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 30;
+    while (task.running) {
+        pid_t listener = MMProcessTreeTCPListener(task.processIdentifier, (uint16_t)port);
+        if (listener && task.running) { *pid = listener; return nil; }
+        if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
+        usleep(100000);
+    }
+    if (!task.running)
+        return [NSString stringWithFormat:@"the restart command exited before listening on :%ld; see restart.log", (long)port];
+
+    // A slow command can still bind. A retry should check that attempt before starting another copy.
+    @synchronized (self) {
+        if (!_startingRestarts) _startingRestarts = [NSMutableDictionary new];
+        _startingRestarts[record.rid] = task;
+    }
+    return [NSString stringWithFormat:@"the restart command did not listen on :%ld within 30 seconds; see restart.log", (long)port];
 }
 
 BOOL MMPathLiesInTrash(NSString *real, NSString *home, uid_t uid, NSString *testTrash) {
@@ -1106,7 +1142,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     BOOL failed = r.state == MMUndoFailed;   // only what it moved aside comes back, never a restart or a relaunch
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;
-        problem = [self restart:MMRecordDict(p, @"restart") port:r.restartPort pid:&pid];
+        problem = [self restart:r pid:&pid];
         if (pid) done[@"restartedPid"] = @(pid);
     }
     NSArray<NSDictionary *> *trashed = MMRecordList(p, @"trashed"), *staged = MMRecordList(p, @"staged");

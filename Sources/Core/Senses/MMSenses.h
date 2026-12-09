@@ -41,6 +41,9 @@ typedef struct {
     uint8_t localAddr[16], remoteAddr[16];
 } MMSocket;
 
+/// The pid listening on port in a process tree now, or 0. Reads only that tree, without using the periodic sample.
+pid_t MMProcessTreeTCPListener(pid_t root, uint16_t port);
+
 /// P6 and P8. One immutable pass over every process. A zombie, a process that exited and waits to be reaped,
 /// is left out. Every array a sample hands out is immutable. A new sample replaces the old one every 5 seconds.
 /// Starts from -[LHScanner sample] at LH Ports.m:439. The tree and roll-ups start from LH Ports.m:536,
