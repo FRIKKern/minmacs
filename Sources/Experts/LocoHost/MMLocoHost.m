@@ -202,11 +202,16 @@ static id<MMExpertPolicy> WrapPolicy(void) {
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMLHHost *h = HostOf(self.finding);
+    NSArray<NSValue *> *keys = StopKeys(h);
+    NSArray<NSDictionary *> *endpoints = MMTCPListenerEndpoints(keys);
+    if (!endpoints.count) {
+        if (error) *error = @"cannot verify the server's listening endpoints";
+        return NO;
+    }
     NSMutableDictionary *restart = [@{@"command": h.command, @"port": @(h.port), @"framework": h.framework ?: @"",
-                                      @"project": h.project ?: @""} mutableCopy];
+                                      @"project": h.project ?: @"", @"endpoints": endpoints} mutableCopy];
     if (h.restartDir.length) restart[@"cwd"] = h.restartDir;
     [MMUndo.shared note:record payload:@{@"restart": restart}];
-    NSArray<NSValue *> *keys = StopKeys(h);
     NSArray<NSValue *> *left;
     if (self.step == MMStopKill) {
         // SIGKILL reaches only what got SIGTERM on an earlier request. What never got one gets it now.
@@ -656,7 +661,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     NSMutableArray *stopped = [NSMutableArray new];
     for (NSDictionary *x in records) {
         NSMutableDictionary *y = [x mutableCopy];
-        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0]);
+        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0] && ![MMUndo.shared hasRestartAttempt:x[@"rid"]]);
         [stopped addObject:y];
     }
     v.stopped = stopped;

@@ -10,6 +10,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <copyfile.h>
+#include <arpa/inet.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <os/lock.h>
 #import "Core/Store/MMStore.h"
@@ -364,7 +367,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
 #pragma mark - The engine
 
 @implementation MMUndo {
-    NSMutableDictionary<NSString *, NSTask *> *_startingRestarts;
+    NSMutableDictionary<NSString *, NSNumber *> *_startingRestarts;  // record id to the attempt's private process group
 }
 
 + (instancetype)shared {
@@ -761,32 +764,78 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 
 #pragma mark Restore
 
+#ifdef MM_TESTS
+static NSTimeInterval gRestartTestTimeout = 30;
+void MMSetRestartTestTimeout(NSTimeInterval seconds) { gRestartTestTimeout = seconds; }
+#endif
+
+static void ReapRestartLauncher(pid_t pid) {
+    dispatch_source_t exit = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT,
+                                                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    void (^reap)(void) = ^{
+        pid_t result;
+        do { result = waitpid(pid, NULL, WNOHANG); } while (result < 0 && errno == EINTR);
+        if (result != 0) dispatch_source_cancel(exit);
+    };
+    dispatch_source_set_event_handler(exit, reap);
+    dispatch_source_set_registration_handler(exit, reap);  // also catch a launcher that exited before registration
+    dispatch_activate(exit);
+}
+
+static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, NSString *log, pid_t *pid) {
+    BOOL login = !env[@"PATH"];
+    const char *shell = login ? "/bin/zsh" : "/bin/sh";
+    char *args[] = {(char *)shell, login ? "-lc" : "-c", (char *)command.UTF8String, NULL};
+    NSMutableDictionary *merged = [NSProcessInfo.processInfo.environment mutableCopy];
+    [merged addEntriesFromDictionary:env ?: @{}];
+    // Keep the strings alive while posix_spawn reads their UTF-8 representations.
+    __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *entries = [NSMutableArray new];
+    NSMutableData *environment = [NSMutableData dataWithLength:(merged.count + 1) * sizeof(char *)];
+    char **values = environment.mutableBytes;
+    for (NSString *key in merged) {
+        NSString *entry = [NSString stringWithFormat:@"%@=%@", key, merged[key]];
+        values[entries.count] = (char *)entry.UTF8String;
+        [entries addObject:entry];
+    }
+
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t files;
+    int error = posix_spawnattr_init(&attr);
+    if (error) return error;
+    error = posix_spawn_file_actions_init(&files);
+    if (error) { posix_spawnattr_destroy(&attr); return error; }
+    // Starting a private session creates a process group with the launcher's pid and keeps outsiders from joining it.
+    error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
+    // addchdir without the suffix was introduced in macOS 26. MinMacs also runs on 14 and 15.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!error && cwd.length) error = posix_spawn_file_actions_addchdir_np(&files, cwd.fileSystemRepresentation);
+#pragma clang diagnostic pop
+    if (!error) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (!error) error = posix_spawn_file_actions_addopen(&files, STDOUT_FILENO, log.fileSystemRepresentation, O_WRONLY | O_APPEND, 0);
+    if (!error) error = posix_spawn_file_actions_adddup2(&files, STDOUT_FILENO, STDERR_FILENO);
+    if (!error) error = posix_spawn(pid, shell, &files, &attr, args, values);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+    if (!error) ReapRestartLauncher(*pid);
+    return error;
+}
+
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r task:(NSTask **)task {
-    NSDictionary *env = [r[@"env"] isKindOfClass:NSDictionary.class] ? r[@"env"] : nil;
+- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r group:(pid_t *)group {
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
-    if (![NSFileManager.defaultManager fileExistsAtPath:log]) [NSData.data writeToFile:log atomically:YES];
-    NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:log];
-    [out seekToEndOfFile];
-    [out writeData:[[NSString stringWithFormat:@"\n%@ $ %@\n", NSDate.date, cmd] dataUsingEncoding:NSUTF8StringEncoding]];
-    NSTask *t = [NSTask new];
-    BOOL login = !env[@"PATH"];
-    t.executableURL = [NSURL fileURLWithPath:login ? @"/bin/zsh" : @"/bin/sh"];
-    t.arguments = login ? @[@"-lc", cmd] : @[@"-c", cmd];
-    NSString *cwd = r[@"cwd"];
-    if ([cwd isKindOfClass:NSString.class] && cwd.length) t.currentDirectoryURL = [NSURL fileURLWithPath:cwd];
-    if (env) {
-        NSMutableDictionary *e = [NSProcessInfo.processInfo.environment mutableCopy];
-        [e addEntriesFromDictionary:env];
-        t.environment = e;
-    }
-    t.standardInput = NSFileHandle.fileHandleWithNullDevice; t.standardOutput = out; t.standardError = out;
-    NSError *err = nil;
-    if (![t launchAndReturnError:&err]) return [@"the restart command would not start: " stringByAppendingString:err.localizedDescription];
-    *task = t;
-    return nil;
+    int fd = open(log.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return [NSString stringWithFormat:@"could not open restart.log: %s", strerror(errno)];
+    dprintf(fd, "\n%s $ %s\n", NSDate.date.description.UTF8String, cmd.UTF8String);
+    close(fd);
+    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), log, group);
+    return error ? [NSString stringWithFormat:@"the restart command would not start: %s", strerror(error)] : nil;
+}
+
+- (BOOL)hasRestartAttempt:(NSString *)rid {
+    @synchronized (self) { return _startingRestarts[rid] != nil; }
 }
 
 - (NSString *)restart:(MMUndoRecord *)record pid:(pid_t *)pid {
@@ -794,35 +843,58 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
     NSString *command = MMRecordString(restart, @"command");
     if (!command.length) return @"the record has no restart command";
     NSInteger port = record.restartPort;
-    NSTask *task;
-    @synchronized (self) {
-        task = _startingRestarts[record.rid];
-        [_startingRestarts removeObjectForKey:record.rid];
+    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints");
+    id saved = restart[@"endpoints"];
+    if (saved && (!endpoints.count || endpoints.count != [saved count])) return @"the record's restart endpoints are damaged";
+    NSMutableOrderedSet<NSNumber *> *ports = [NSMutableOrderedSet new];
+    for (NSDictionary *endpoint in endpoints) {
+        NSInteger family = MMRecordNumber(endpoint, @"family").integerValue;
+        NSString *address = MMRecordString(endpoint, @"address");
+        NSNumber *number = MMRecordNumber(endpoint, @"port");
+        struct in6_addr bytes;
+        if ((family != AF_INET && family != AF_INET6) || !address.length || !inet_pton((int)family, address.UTF8String, &bytes) ||
+            number.integerValue < 1 || number.integerValue > UINT16_MAX || number.doubleValue != number.integerValue)
+            return @"the record's restart endpoints are damaged";
+        [ports addObject:number];
     }
-    if (!task.running) {
-        if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
-        NSString *problem = [self launchRestart:command options:restart task:&task];
-        if (problem) return problem;
-    }
-    if (!port) { *pid = task.processIdentifier; return nil; }
+    if (!ports.count && port) [ports addObject:@(port)];
 
-    // Even if someone else claimed the port after the bind probe, the restarted tree must own the listener.
-    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 30;
-    while (task.running) {
-        pid_t listener = MMProcessTreeTCPListener(task.processIdentifier, (uint16_t)port);
-        if (listener && task.running) { *pid = listener; return nil; }
+    pid_t group;
+    @synchronized (self) { group = [_startingRestarts[record.rid] intValue]; }
+    BOOL running = NO;
+    if (group) {
+        *pid = MMProcessGroupTCPListener(group, (uint16_t)port, endpoints, &running);
+        if (*pid) return nil;
+    }
+    if (!running) {
+        @synchronized (self) { [_startingRestarts removeObjectForKey:record.rid]; }
+        for (NSNumber *required in ports)
+            if (!MMTCPPortAvailable(required.integerValue, YES)) return [NSString stringWithFormat:@":%@ is already taken", required];
+        NSString *problem = [self launchRestart:command options:restart group:&group];
+        if (problem) return problem;
+        if (!ports.count) { *pid = group; return nil; }
+        @synchronized (self) {
+            if (!_startingRestarts) _startingRestarts = [NSMutableDictionary new];
+            _startingRestarts[record.rid] = @(group);
+        }
+    }
+
+    NSTimeInterval timeout = 30;
+#ifdef MM_TESTS
+    timeout = gRestartTestTimeout;
+#endif
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + timeout;
+    do {
+        *pid = MMProcessGroupTCPListener(group, (uint16_t)port, endpoints, &running);
+        if (*pid) return nil;
+        if (!running) {
+            @synchronized (self) { [_startingRestarts removeObjectForKey:record.rid]; }
+            return [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+        }
         if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
         usleep(100000);
-    }
-    if (!task.running)
-        return [NSString stringWithFormat:@"the restart command exited before listening on :%ld; see restart.log", (long)port];
-
-    // A slow command can still bind. A retry should check that attempt before starting another copy.
-    @synchronized (self) {
-        if (!_startingRestarts) _startingRestarts = [NSMutableDictionary new];
-        _startingRestarts[record.rid] = task;
-    }
-    return [NSString stringWithFormat:@"the restart command did not listen on :%ld within 30 seconds; see restart.log", (long)port];
+    } while (YES);
+    return [NSString stringWithFormat:@"the restart command did not restore its listeners on :%@ within %.0f seconds; see restart.log", ports.firstObject, timeout];
 }
 
 BOOL MMPathLiesInTrash(NSString *real, NSString *home, uid_t uid, NSString *testTrash) {
@@ -1087,6 +1159,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
         r.payload = np;
         r.state = MMUndoRestored;
         [self write:r];
+        [_startingRestarts removeObjectForKey:rid];
     }
     [MMGains.shared takeBack:rid];
     return nil;
@@ -1178,6 +1251,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
         r.payload = np;
         r.state = MMUndoRestored;
         [self write:r];
+        [_startingRestarts removeObjectForKey:rid];
     }
     // An undone action takes its gain back, MMGains.h.
     [MMGains.shared takeBack:rid];
