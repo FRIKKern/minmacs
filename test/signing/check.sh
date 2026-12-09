@@ -29,8 +29,12 @@ chmod +x "$bs/bin/"*
 bs_run() {
   : >"$bs/signed"
   : >"$bs/security.log"
-  PATH="$bs/bin:$PATH" HOME="$bs/home" BUILD_DIR="$bs/out" BS_SECURITY_LOG="$bs/security.log" BS_SIGN_LOG="$bs/signed" \
-    "$@" </dev/null >"$bs/build.out" 2>&1
+  # Capture through a pipe as test/core.sh does. A file redirect makes the first fixture build's final echo fail.
+  bs_status=0
+  bs_output=$(PATH="$bs/bin:$PATH" HOME="$bs/home" BUILD_DIR="$bs/out" BS_SECURITY_LOG="$bs/security.log" BS_SIGN_LOG="$bs/signed" \
+    "$@" </dev/null 2>&1) || bs_status=$?
+  printf '%s\n' "$bs_output" >"$bs/build.out" || return
+  return "$bs_status"
 }
 bs_build() (
   unset MINMACS_SIGN_IDENTITY MINMACS_UNATTENDED
