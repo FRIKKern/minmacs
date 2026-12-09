@@ -46,17 +46,7 @@
 
 BOOL MMGitConfigFlattenAll(id items, id (^load)(NSString *path), NSMutableArray *out);   // MMGitConfig.m
 BOOL MMGitConfigMayMap(NSArray *fetch, NSString *src, NSString *ref);                   // MMGitConfig.m
-
-/// git_env_bool: @YES, @NO, or nil for a value git refuses.
-static NSNumber *EnvBool(NSString *v) {
-    if (!v) return @NO;
-    NSString *l = v.lowercaseString;
-    if ([@[@"true", @"yes", @"on"] containsObject:l]) return @YES;
-    if ([@[@"false", @"no", @"off", @""] containsObject:l]) return @NO;
-    NSScanner *sc = [NSScanner scannerWithString:l];
-    long long n = 0;
-    return [sc scanLongLong:&n] && sc.isAtEnd ? @(n != 0) : nil;
-}
+NSNumber *MMGitConfigBool(NSString *value);                                            // MMGitConfigValues.m
 
 /// MINMACS_TEST_GIT_ROOT, read only in a build with MM_TESTS, issue #130: the shipped app always reads the Mac's own.
 static NSString *TestRoot(NSDictionary<NSString *, NSString *> *env) {
@@ -74,7 +64,7 @@ static NSArray<NSString *> *Files(NSDictionary<NSString *, NSString *> *env) {
     if (env[@"GIT_CONFIG_PARAMETERS"].length || (count.length && [count stringByTrimmingCharactersInSet:
             [NSCharacterSet characterSetWithCharactersInString:@"0"]].length)) return nil;
     NSMutableArray *files = [NSMutableArray new];
-    NSNumber *nosystem = EnvBool(env[@"GIT_CONFIG_NOSYSTEM"]);
+    NSNumber *nosystem = MMGitConfigBool(env[@"GIT_CONFIG_NOSYSTEM"] ?: @"");
     if (!nosystem) return nil;
     if (!nosystem.boolValue) {
         NSString *root = TestRoot(env) ?: @"";
@@ -113,7 +103,7 @@ static NSSet<NSString *> *Own(NSDictionary<NSString *, NSString *> *env) {
     NSMutableSet *own = [NSMutableSet new];
     NSString *git = MMGitPath(), *system = env[@"GIT_CONFIG_SYSTEM"], *home = env[@"HOME"], *xdg = env[@"XDG_CONFIG_HOME"];
     NSString *root = TestRoot(env);
-    if (![EnvBool(env[@"GIT_CONFIG_NOSYSTEM"]) boolValue]) {
+    if (![MMGitConfigBool(env[@"GIT_CONFIG_NOSYSTEM"] ?: @"") boolValue]) {
         if (system) [own addObject:system];
         for (NSString *dev in @[@"/Library/Developer/CommandLineTools/", @"/Applications/Xcode.app/Contents/Developer/"])
             if ([git isEqualToString:[(root ?: @"") stringByAppendingFormat:@"%@usr/bin/git", dev]]) {

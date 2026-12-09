@@ -59,7 +59,7 @@ NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout
     return MMGitInput(dir, args, nil, timeout, status);
 }
 
-/// git one | git patch-id --stable, piped through /bin/sh so a long diff streams and is never held in memory.
+/// git one | git patch-id --stable, piped through Bash so a long diff streams and either failure is reported.
 /// That pipe took WorkForest's peak from 1,192 MB to 3 MB in TESTS.md question 7. Returns patch-id's output.
 NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
     if (status) *status = -1;
@@ -69,7 +69,7 @@ NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input,
     // $0 is git and $1 the folder. The rest are the first git's arguments, passed through untouched.
     NSString *script = @"g=\"$0\"; d=\"$1\"; shift; \"$g\" -C \"$d\" --no-pager \"$@\" | \"$g\" -C \"$d\" patch-id --stable";
     NSData *out = nil;
-    MMRunResult r = MMRun(@"/bin/sh", [@[@"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
+    MMRunResult r = MMRun(@"/bin/bash", [@[@"-o", @"pipefail", @"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
                           MMGitEnvironment(), nil, timeout, &out, NULL);
     if (!r.didRun || r.timedOut) return nil;
     if (status) *status = r.status;
@@ -84,8 +84,7 @@ MMWorktree *MMWorktreeFresh(MMWorktree *w) {
     NSString *file = [gitDir stringByAppendingPathComponent:@"locked"];
     struct stat st;
     BOOL locked = stat(file.fileSystemRepresentation, &st) == 0 || errno != ENOENT;
-    NSString *reason = locked ? [[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL]
-                                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    NSString *reason = locked ? MMReadLine(file, NULL) : nil;
     if (!reason.length) reason = nil;
     if (locked == w.locked && (reason == w.lockReason || [reason isEqualToString:w.lockReason])) return w;
     MMWorktree *now = [MMWorktree path:w.path real:w.realPath repo:w.repo branch:w.branch locked:locked];

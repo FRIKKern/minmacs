@@ -192,6 +192,7 @@ check "git: with the link and its target both listed, a new file reaches every n
 . test/git/bytes.sh
 . test/git/config.sh
 . test/git/outside.sh
+. test/git/resilience.sh
 
 echo "-- bench: about 100 worktrees"
 GB="$G/bench/roots"; mkdir -p "$GB"

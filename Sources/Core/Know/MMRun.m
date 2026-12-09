@@ -30,44 +30,38 @@ static NSDictionary<NSString *, NSString *> *CleanEnvironment(void) {
     return e;
 }
 
-static void NonBlocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
+static BOOL NonBlocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
 
-/// Reads what fd holds now into d. NO once the writer closed it or it failed.
-static BOOL Drain(int fd, NSMutableData *d) {
+/// Reads what fd holds now into d. NO on EOF or a pipe error.
+static BOOL Drain(int fd, NSMutableData *d, BOOL *failed) {
     char buf[65536];
-    for (;;) {
+    // Return to the deadline check even if the child writes continuously.
+    for (NSUInteger reads = 0; reads < 8; reads++) {
         ssize_t n = read(fd, buf, sizeof buf);
         if (n > 0) { [d appendBytes:buf length:(NSUInteger)n]; continue; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) return YES;
+        if (n < 0) *failed = YES;
         return NO;
     }
+    return YES;
 }
 
-MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData) {
-    MMRunResult r = { .status = -1, .timedOut = NO, .didRun = NO };
-    if (outData) *outData = nil;
-    if (errData) *errData = nil;
-    if (!t) return r;
-    NSPipe *out = [NSPipe pipe], *err = [NSPipe pipe], *in = input ? [NSPipe pipe] : nil;
-    t.standardOutput = out;
-    t.standardError = err;
-    t.standardInput = in ?: [NSFileHandle fileHandleWithNullDevice];
-    if (![t launchAndReturnError:nil]) return r;
-    r.didRun = YES;
-    pid_t pid = t.processIdentifier;
-
+static MMRunResult MMRunChild(pid_t pid, NSPipe *out, NSPipe *err, NSPipe *in, NSData *input, NSTimeInterval timeout,
+                            BOOL (^alive)(void), void (^stop)(int), int (^reap)(void), NSData **outData, NSData **errData) {
+    MMRunResult r = { .status = -1, .didRun = YES };
     // Our copies of the child's ends close now, so EOF arrives when the child and its children close theirs.
     [out.fileHandleForWriting closeFile];
     [err.fileHandleForWriting closeFile];
     if (in) [in.fileHandleForReading closeFile];
     int ofd = out.fileHandleForReading.fileDescriptor, efd = err.fileHandleForReading.fileDescriptor;
     int wfd = in ? in.fileHandleForWriting.fileDescriptor : -1;
-    NonBlocking(ofd); NonBlocking(efd);
-    if (wfd >= 0) {
-        NonBlocking(wfd);
-        fcntl(wfd, F_SETNOSIGPIPE, 1);   // a child that exits without reading its input gives EPIPE, not a signal
-    }
+    BOOL ioFailed = !NonBlocking(ofd) || !NonBlocking(efd);
+    // A child that exits without reading its input gives EPIPE, not a signal.
+    if (wfd >= 0 && (!NonBlocking(wfd) || fcntl(wfd, F_SETNOSIGPIPE, 1) != 0)) ioFailed = YES;
     // A kqueue fd can be polled. It turns readable when the child exits.
     int kq = kqueue();
     BOOL exited = NO;
@@ -80,68 +74,104 @@ MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData *
     BOOL outOpen = YES, errOpen = YES, inOpen = wfd >= 0;
     if (inOpen && !input.length) { [in.fileHandleForWriting closeFile]; inOpen = NO; }
     NSUInteger written = 0;
-    NSMutableData *o = [NSMutableData new], *x = [NSMutableData new];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(timeout, 0)], *killAt = nil, *stopAt = nil;
+    NSMutableData *o = outData ? [NSMutableData new] : nil, *x = errData ? [NSMutableData new] : nil;
+    double deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9 + fmax(timeout, 0);
+    double killAt = 0, stopAt = 0;
+    BOOL stopping = NO;
 
     for (;;) {
-        BOOL running = !exited && t.running;
-        if (!outOpen && !errOpen && !inOpen && !running) break;
-        NSDate *now = NSDate.date;
-        if (!r.timedOut && [now compare:deadline] != NSOrderedAscending) {
-            r.timedOut = YES;
-            if (running) [t terminate];
-            killAt = [now dateByAddingTimeInterval:kKillAfter];
+        BOOL running = !exited && alive();
+        if (!running && (ioFailed || (!outOpen && !errOpen && !inOpen))) break;
+        double now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+        if (!stopping && (ioFailed || now >= deadline)) {
+            stopping = YES;
+            r.timedOut = !ioFailed;
+            if (running) {
+                stop(SIGTERM);
+                killAt = now + kKillAfter;
+            }
         }
-        if (killAt && [now compare:killAt] != NSOrderedAscending) {
-            killAt = nil;
+        if (killAt && now >= killAt) {
+            killAt = 0;
             // Only the child this call started, and only while it still runs.
-            if (t.running && pid > 1) kill(pid, SIGKILL);
-            stopAt = [now dateByAddingTimeInterval:kDrainAfter];
+            if (running && alive()) stop(SIGKILL);
+            stopAt = now + kDrainAfter;
         }
-        if (stopAt && [now compare:stopAt] != NSOrderedAscending) break;   // a grandchild may hold the pipes
-        if (r.timedOut && !killAt && !stopAt && !running) stopAt = [now dateByAddingTimeInterval:kDrainAfter];
+        if (stopAt && now >= stopAt) break;   // a grandchild may hold the pipes
+        if (stopping && !stopAt && !running) { killAt = 0; stopAt = now + kDrainAfter; }
+
+        double next = stopAt ?: killAt ?: deadline;
+        double wait = MIN(MAX(next - now, 0), 0.05);   // a short step also notices the exit
+        // The pipe descriptors cannot be trusted after an I/O failure. Keep waiting on the same stop deadline.
+        if (ioFailed) { usleep((useconds_t)ceil(wait * 1e6)); continue; }
 
         struct pollfd p[4]; nfds_t n = 0;
         if (kq >= 0 && !exited) p[n++] = (struct pollfd){ .fd = kq, .events = POLLIN };
         if (outOpen) p[n++] = (struct pollfd){ .fd = ofd, .events = POLLIN };
         if (errOpen) p[n++] = (struct pollfd){ .fd = efd, .events = POLLIN };
         if (inOpen) p[n++] = (struct pollfd){ .fd = wfd, .events = POLLOUT };
-        NSDate *next = stopAt ?: killAt ?: deadline;
-        double wait = MIN(MAX(next.timeIntervalSinceNow, 0), 0.05);   // a short step also notices the exit
         int got = poll(n ? p : NULL, n, (int)ceil(wait * 1000));
-        if (got < 0 && errno != EINTR) break;
+        if (got < 0 && errno != EINTR) ioFailed = YES;
         if (got <= 0) continue;
         for (nfds_t i = 0; i < n; i++) {
             if (!p[i].revents) continue;
-            if (p[i].fd == kq) {
+            int fd = p[i].fd;
+            if (p[i].revents & POLLNVAL) { ioFailed = YES; break; }
+            if (fd == kq) {
                 struct kevent got1; struct timespec zero = {0, 0};
                 if (kevent(kq, NULL, 0, &got1, 1, &zero) > 0) { exited = YES; exitWait = (int)got1.data; }
-            } else if (p[i].fd == ofd) outOpen = Drain(ofd, o);
-            else if (p[i].fd == efd) errOpen = Drain(efd, x);
-            else if (p[i].fd == wfd) {
+            } else if (fd == wfd) {
                 ssize_t w = write(wfd, (const uint8_t *)input.bytes + written, input.length - written);
+                int error = w < 0 ? errno : 0;
                 if (w > 0) written += (NSUInteger)w;
-                if ((w < 0 && errno != EAGAIN && errno != EINTR) || written >= input.length || (p[i].revents & (POLLERR | POLLHUP))) {
+                if (error && error != EPIPE && error != EAGAIN && error != EINTR) { ioFailed = YES; break; }
+                if (error == EPIPE || written >= input.length || (p[i].revents & (POLLERR | POLLHUP))) {
                     [in.fileHandleForWriting closeFile];
                     inOpen = NO;
                 }
+            } else if (p[i].revents & POLLERR) {
+                ioFailed = YES;
+            } else if (fd == ofd) {
+                outOpen = Drain(ofd, o, &ioFailed);
+            } else if (fd == efd) {
+                errOpen = Drain(efd, x, &ioFailed);
             }
+            if (ioFailed) break;
         }
     }
     if (kq >= 0) close(kq);
     [out.fileHandleForReading closeFile];
     [err.fileHandleForReading closeFile];
     if (inOpen) [in.fileHandleForWriting closeFile];
-    if (r.timedOut) {
-        if (t.running && pid > 1) kill(pid, SIGKILL);
-        [t waitUntilExit];
-        return r;   // the output of a child that ran past its limit is not used
+    if (stopping || ioFailed) {
+        if (!exited && alive()) stop(SIGKILL);
+        reap();
+        return r;   // Partial output cannot stand in for a successful run.
     }
     if (exitWait >= 0 && WIFEXITED(exitWait)) r.status = WEXITSTATUS(exitWait);
-    else { [t waitUntilExit]; r.status = t.terminationStatus; }
+    else r.status = reap();
     if (outData) *outData = o;
     if (errData) *errData = x;
     return r;
+}
+
+MMRunResult MMRunTask(NSTask *t, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData) {
+    if (outData) *outData = nil;
+    if (errData) *errData = nil;
+    if (!t) return (MMRunResult){ .status = -1 };
+    NSPipe *out = [NSPipe pipe], *err = [NSPipe pipe], *in = input ? [NSPipe pipe] : nil;
+    t.standardOutput = out;
+    t.standardError = err;
+    t.standardInput = in ?: [NSFileHandle fileHandleWithNullDevice];
+    if (![t launchAndReturnError:nil]) return (MMRunResult){ .status = -1 };
+    pid_t pid = t.processIdentifier;
+    return MMRunChild(pid, out, err, in, input, timeout, ^BOOL{ return t.running; }, ^(int sig) {
+        if (sig == SIGTERM) [t terminate];
+        else if (pid > 1) kill(pid, sig);
+    }, ^int{
+        [t waitUntilExit];
+        return t.terminationStatus;
+    }, outData, errData);
 }
 
 MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,
