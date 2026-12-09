@@ -248,6 +248,7 @@ static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count,
         }
         if (!haveDev || st.st_dev != lastDev) {
             if (!mount) {
+                // A mount can appear or move after the snapshot. Check its device before walking any further.
                 mount = MountOf(mounts, count, st.st_dev);
                 why = MountWhy(mount, failure, &attributesKey);
                 if (why || *failure) return why;
@@ -278,6 +279,7 @@ static int MountChanges(void) {
         queue = kqueue();
         if (queue < 0) return;
         struct kevent watch;
+        // XNU posts VQ_UPDATE when a mount point is renamed.
         EV_SET(&watch, 0, EVFILT_FS, EV_ADD | EV_CLEAR, VQ_MOUNT | VQ_UNMOUNT | VQ_UPDATE, 0, NULL);
         if (fcntl(queue, F_SETFD, FD_CLOEXEC) < 0 || kevent(queue, &watch, 1, NULL, 0, NULL) < 0) {
             close(queue);
@@ -286,45 +288,20 @@ static int MountChanges(void) {
     });
     if (queue < 0) return -1;
     struct kevent change;
-    return kevent(queue, NULL, 0, &change, 1, &(struct timespec){0});
-}
-
-// Renaming a directory above a mount can change its table name without a VFS event. A mount can be
-// cached when its parent is itself a mount point or is the system volume's fixed /System/Volumes directory.
-static BOOL MountNamesAreStable(const struct statfs *mounts, int count) {
-    for (int i = 0; i < count; i++) {
-        const char *name = mounts[i].f_mntonname;
-        if (name[0] != '/' || strnlen(name, sizeof mounts[i].f_mntonname) == sizeof mounts[i].f_mntonname) return NO;
-        const char *slash = strrchr(name, '/');
-        if (slash == name) continue;
-        size_t parentLength = (size_t)(slash - name);
-        if (parentLength == sizeof "/System/Volumes" - 1 && !strncmp(name, "/System/Volumes", parentLength)) continue;
-        BOOL parentIsMount = NO;
-        for (int j = 0; j < count; j++) {
-            const char *parent = mounts[j].f_mntonname;
-            if (parentLength < sizeof mounts[j].f_mntonname && parent[parentLength] == '\0' &&
-                !strncmp(parent, name, parentLength)) {
-                parentIsMount = YES;
-                break;
-            }
-        }
-        if (!parentIsMount) return NO;
-    }
-    return YES;
+    int count = kevent(queue, NULL, 0, &change, 1, &(struct timespec){0});
+    return count > 0 && (change.flags & (EV_ERROR | EV_EOF)) ? -1 : count;
 }
 
 static NSData *MountTable(void) {
     os_unfair_lock_lock(&gLock);
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    // While a table cannot be cached, go straight to the kernel until the next cache eligibility check.
-    int changes = gMounts || now >= gMountsUntil ? MountChanges() : -1;
+    int changes = MountChanges();
     if (changes == 0 && gMounts && now < gMountsUntil) {
         NSData *table = gMounts;
         os_unfair_lock_unlock(&gLock);
         return table;
     }
     gMounts = nil;
-    if (changes >= 0) gMountsUntil = now + 3 * NSEC_PER_SEC;
     struct statfs *mounts = NULL;
 #ifdef MM_TESTS
     MMMountTableReader read = gMountReader ?: getmntinfo_r_np;
@@ -335,7 +312,10 @@ static NSData *MountTable(void) {
     NSData *table = nil;
     if (count > 0 && mounts) {
         table = [[NSData alloc] initWithBytesNoCopy:mounts length:(size_t)count * sizeof *mounts freeWhenDone:YES];
-        if (changes >= 0 && MountNamesAreStable(mounts, count)) gMounts = table;
+        if (changes >= 0) {
+            gMounts = table;
+            gMountsUntil = now + 3 * NSEC_PER_SEC;
+        }
     } else {
         free(mounts);
     }

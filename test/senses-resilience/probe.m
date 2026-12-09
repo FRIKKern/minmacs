@@ -1,3 +1,4 @@
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Senses/MMFolders.h"
 #import "Core/Senses/MMNet.h"
 #import "Core/Senses/MMSenses.h"
@@ -12,6 +13,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "mount-fixture.h"
 
 static void Check(const char *name, BOOL ok) {
     printf("%s|%s\n", ok ? "yes" : "no", name);
@@ -185,7 +187,7 @@ static void Volumes(NSString *root) {
     Check("volumes: a Unicode case variant can be distinct on a case-sensitive parent",
           MMPathGuardedWhy(folded) == nil && sawParent && !sawOtherPath);
     caseSensitive = 0;
-    Check("volumes: a Unicode case variant guards before touching the mount on a case-insensitive parent",
+    Check("volumes: a Unicode case variant is guarded on a case-insensitive parent",
           [MMPathGuardedWhy(folded) hasPrefix:@"on a network volume"] && !sawOtherPath);
     MMVolumesUseClassifier(nil);
     MMVolumesUseCaseSensitivityReader(nil);
@@ -252,52 +254,62 @@ static void Volumes(NSString *root) {
 }
 
 static int cacheReads;
-static dev_t cacheDevice;
-static uint32_t cacheFlags = MNT_LOCAL;
-static NSString *movableMount;
+static struct statfs cacheMounts[kMMFixtureMountCount + 1];
+static NSString *cacheNetworkPath;
 
 static int CacheMounts(struct statfs **out, int flags) {
     cacheReads++;
-    int count = movableMount ? 2 : 1;
-    struct statfs *table = calloc((size_t)count, sizeof *table);
-    if (!table) return 0;
-    table[0].f_fsid.val[0] = cacheDevice;
-    table[0].f_flags = cacheFlags;
-    strlcpy(table[0].f_mntonname, "/", sizeof table[0].f_mntonname);
-    if (movableMount) strlcpy(table[1].f_mntonname, movableMount.UTF8String, sizeof table[1].f_mntonname);
-    *out = table;
+    int count = kMMFixtureMountCount;
+    if (cacheNetworkPath) {
+        struct statfs *entry = &cacheMounts[count++];
+        strlcpy(entry->f_mntonname, cacheNetworkPath.fileSystemRepresentation, sizeof entry->f_mntonname);
+    }
+    size_t size = (size_t)count * sizeof **out;
+    *out = malloc(size);
+    if (!*out) return 0;
+    memcpy(*out, cacheMounts, size);
     return count;
 }
 
 static void MountCache(NSString *root) {
-    struct stat st;
-    BOOL observed = lstat(root.fileSystemRepresentation, &st) == 0;
-    if (observed) cacheDevice = st.st_dev;
+    struct stat startup = {0}, data = {0};
+    BOOL observed = lstat("/", &startup) == 0 && lstat(root.fileSystemRepresentation, &data) == 0;
+    MMFillFixtureMounts(cacheMounts, startup.st_dev, data.st_dev);
+    NSString *before = [root stringByAppendingPathComponent:@"cache-mount/child"];
+    NSString *after = [root stringByAppendingPathComponent:@"cache-renamed/child"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL made = [fm createDirectoryAtPath:before withIntermediateDirectories:YES attributes:nil error:nil] &&
+                [fm createDirectoryAtPath:after withIntermediateDirectories:YES attributes:nil error:nil];
     __block int changes = 0;
     MMVolumesUseMountReader(CacheMounts);
     MMVolumesUseMountChangeReader(^int{
         int result = changes;
-        changes = 0;
+        if (changes > 0) changes = 0;
         return result;
     });
-    Check("volumes: consecutive checks reuse a stable mount table",
-          observed && !MMBackgroundReadWhyNot(root) && !MMBackgroundReadWhyNot(root) && cacheReads == 1);
-    cacheFlags |= MNT_REMOVABLE;
-    changes = 1;
+    Check("volumes: consecutive checks reuse a table with external volumes and the SFR mount",
+          observed && made && !MMBackgroundReadWhyNot(before) && !MMBackgroundReadWhyNot(after) && cacheReads == 1);
+    cacheNetworkPath = before.stringByDeletingLastPathComponent;
+    changes = VQ_MOUNT;
     Check("volumes: a mount event invalidates the table before the next walk",
-          [MMPathGuardedWhy(root) hasPrefix:@"on a removable volume"] && cacheReads == 2);
-    cacheFlags = MNT_LOCAL;
-    changes = 1;
+          [MMPathGuardedWhy(before) hasPrefix:@"on a network volume"] && cacheReads == 2);
+    cacheNetworkPath = after.stringByDeletingLastPathComponent;
+    changes = VQ_UPDATE;
+    Check("volumes: a mount-point rename event guards the new path and clears the old one",
+          [MMPathGuardedWhy(after) hasPrefix:@"on a network volume"] && !MMPathGuardedWhy(before) && cacheReads == 3);
+    cacheNetworkPath = nil;
+    changes = VQ_UNMOUNT;
     Check("volumes: an unmount event allows the underlying local path again",
-          !MMPathGuardedWhy(root) && cacheReads == 3);
+          !MMPathGuardedWhy(after) && cacheReads == 4);
     [NSThread sleepForTimeInterval:3.1];
     Check("volumes: a quiet mount table still expires",
-          !MMPathGuardedWhy(root) && cacheReads == 4);
+          !MMPathGuardedWhy(after) && cacheReads == 5);
 
-    movableMount = [root stringByAppendingPathComponent:@"movable/mount"];
-    changes = 1;
-    Check("volumes: mounts under movable directories use a fresh table every time",
-          !MMPathGuardedWhy(root) && !MMPathGuardedWhy(root) && cacheReads == 6);
+    changes = -1;
+    BOOL readable = !MMPathGuardedWhy(after);
+    cacheNetworkPath = after.stringByDeletingLastPathComponent;
+    Check("volumes: an unavailable notification source reads the table on every check",
+          readable && [MMPathGuardedWhy(after) hasPrefix:@"on a network volume"] && cacheReads == 7);
     MMVolumesUseMountChangeReader(nil);
     MMVolumesUseMountReader(NULL);
 }
@@ -308,6 +320,10 @@ static NSString *Cursor(NSString *name) {
 
 static NSString *ReadCursor(NSString *name) {
     return [NSString stringWithContentsOfFile:Cursor(name) encoding:NSUTF8StringEncoding error:nil];
+}
+
+static FSEventStreamEventId CursorId(NSString *name) {
+    return strtoull(ReadCursor(name).UTF8String ?: "", NULL, 10);
 }
 
 static void Folders(NSString *root) {
@@ -326,7 +342,20 @@ static void Folders(NSString *root) {
           live && touched && dispatch_semaphore_wait(event, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
     [live stop];
     [live stop];
-    Check("folders: stopping preserves the processed cursor", ReadCursor(name).longLongValue >= cursor.longLongValue);
+    FSEventStreamEventId saved = CursorId(name);
+    Check("folders: stopping preserves the processed cursor", saved >= (FSEventStreamEventId)cursor.longLongValue);
+    dispatch_semaphore_t rescanOnReplay = dispatch_semaphore_create(0);
+    live = [MMFolderWatch watch:@[root] name:name skip:@[] changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
+        if (rescan) dispatch_semaphore_signal(rescanOnReplay);
+    }];
+    BOOL replayedWithoutRescan = live &&
+        dispatch_semaphore_wait(rescanOnReplay, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) != 0;
+    FSEventStreamEventId replayCursor = CursorId(name);
+    [live stop];
+    Check("folders: a valid saved cursor restarts without rescanning a root",
+          saved > 0 && saved <= FSEventsGetCurrentEventId() && replayedWithoutRescan);
+    Check("folders: restarting does not backdate the saved cursor",
+          live && saved > 0 && replayCursor >= saved && CursorId(name) >= saved);
 
     name = @"senses-resilience-future";
     FSEventStreamEventId future = kFSEventStreamEventIdSinceNow - 1;
@@ -338,20 +367,26 @@ static void Folders(NSString *root) {
     NSSet *roots = [NSSet setWithArray:@[root, other]];
     dispatch_semaphore_t rescannedRoots = dispatch_semaphore_create(0);
     dispatch_semaphore_t liveChange = dispatch_semaphore_create(0);
+    __block FSEventStreamEventId cursorAtRescan = 0;
     live = [MMFolderWatch watch:@[root, other] name:name skip:@[] changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
-        if (rescan && [dirs isEqualToSet:roots]) dispatch_semaphore_signal(rescannedRoots);
+        if (rescan && [dirs isEqualToSet:roots]) {
+            cursorAtRescan = CursorId(name);
+            dispatch_semaphore_signal(rescannedRoots);
+        }
         if (!rescan && [dirs containsObject:root]) dispatch_semaphore_signal(liveChange);
     }];
-    FSEventStreamEventId reseeded = strtoull(ReadCursor(name).UTF8String ?: "", NULL, 10);
-    Check("folders: a future cursor reseeds and asks to rescan every root",
-          wrote && made && live && reseeded > 0 && reseeded <= FSEventsGetCurrentEventId() &&
-          dispatch_semaphore_wait(rescannedRoots, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+    BOOL rescannedAll = live &&
+        dispatch_semaphore_wait(rescannedRoots, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
+    dispatch_sync(MMQueue(@"core", name, QOS_CLASS_UTILITY), ^{}); // wait for the cursor write after the callback
+    FSEventStreamEventId reseeded = CursorId(name);
+    Check("folders: a future cursor rescans every root before saving the new cursor",
+          wrote && made && rescannedAll && cursorAtRescan == future && reseeded > 0 && reseeded <= FSEventsGetCurrentEventId());
     touched = [@"fixture" writeToFile:[root stringByAppendingPathComponent:@"after-reset"] atomically:YES
                              encoding:NSUTF8StringEncoding error:nil];
     BOOL delivered = live && touched &&
         dispatch_semaphore_wait(liveChange, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
     [live stop];
-    FSEventStreamEventId saved = strtoull(ReadCursor(name).UTF8String ?: "", NULL, 10);
+    saved = CursorId(name);
     Check("folders: live changes advance the cursor after a future reset", delivered && saved > reseeded && saved < future);
 
     __block NSSet<NSString *> *changed;

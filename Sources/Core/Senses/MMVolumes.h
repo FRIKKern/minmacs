@@ -6,8 +6,9 @@
 // So a pass that nobody started never opens such a place unless MinMacs has Full Disk Access, which covers all of
 // them and makes macOS answer at once. The check uses the kernel's mount table and lstat()s and readlink()s the path
 // from the top down, stopping at the first part that lies on another volume or in a guarded folder: nothing inside
-// a guarded place is ever touched. A table with stable mount names is cached for up to three seconds and dropped
-// on kernel mount changes. Local volume kinds are kept after checking the device and querying its attributes.
+// a guarded place is ever touched. With kernel notifications available, the mount table is cached for up to
+// three seconds and dropped on mount, unmount or mount-point rename. Local volume kinds are kept after checking
+// the device and querying its attributes.
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
