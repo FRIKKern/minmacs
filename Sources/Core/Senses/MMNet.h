@@ -92,4 +92,7 @@ MMNet *MMNetRead(MMNet *prev);
 - (double)clock;                            // seconds, as MMNetNext takes it
 @end
 void MMUseNetSource(id<MMNetSource> source); // nil goes back to the system
+/// Decodes one IFMIB_IFDATA reply, or returns nil for a truncated or unnamed interface.
+struct ifmibdata;
+NSDictionary *MMNetCounterFromInterfaceData(const struct ifmibdata *data, size_t length);
 #endif

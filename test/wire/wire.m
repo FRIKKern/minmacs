@@ -195,6 +195,14 @@ static int Start(NSString *sleepCopy, NSString *repoArg, NSString *outsideArg) {
     out[@"stillSamplingAfterStop"] = @(![MMSenses.shared.latest.at isEqualToDate:sampledAt]);
     MMSnapshot *after = MMGraph.shared.current;
     out[@"publishedAfterStop"] = @(after.generation > gen);
+    __block MMFacts *stoppedFacts = nil;
+    dispatch_async(MMQueue(@"wiretest", @"fresh", QOS_CLASS_UTILITY), ^{
+        stoppedFacts = [MMGraph.shared freshFactsFor:[MMFinding expert:@"wiretest" kind:@"x" stableKey:@"y" build:nil]];
+        dispatch_semaphore_signal(got);
+    });
+    out[@"freshAfterStop"] = dispatch_semaphore_wait(got, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0
+        ? @(stoppedFacts != nil) : @(-1);
+    out[@"sampledForFreshAfterStop"] = @(![MMSenses.shared.latest.at isEqualToDate:sampledAt]);
     Print(out);
     return 0;
 }

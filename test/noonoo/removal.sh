@@ -25,7 +25,7 @@ nnr_fill() {
   [ -L "$nnr_pip/docs-link" ] || ln -s "$nnh/Documents" "$nnr_pip/docs-link"
   printf 'c\n' >"$nnr_cur/c"
   printf 'scratch\n' >"$nn_scr/$nn_dead/scratchpad/run/out.txt"
-  for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/mv-test-$s"; printf 'x\n' >"$nn_T/mv-test-$s/f"; done
+  for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/mv-test-$s"; done
   printf 'old phone\n' >"$nn_dev/$nn_gone/data/app.db"; : >"$nn_dev/$nn_gone/unavailable"
   nn_old "$nn_scr/$nn_dead" "$nn_T"/mv-test-*
   nnx_fill

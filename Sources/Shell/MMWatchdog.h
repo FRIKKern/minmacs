@@ -25,7 +25,7 @@ extern const double MMWatchdogDefaultMs;
 
 /// Starts the watchdog on main's run loop. Call on the main thread. A second call changes only the threshold.
 void MMWatchdogStart(double thresholdMs);
-/// Stops it. Stalls already recorded stay until MMWatchdogReset.
+/// Stops it on the main thread and waits for any admitted file append. Recorded stalls stay until MMWatchdogReset.
 void MMWatchdogStop(void);
 BOOL MMWatchdogRunning(void);
 /// YES in a debug build or with MINMACS_WATCHDOG=1, so MMMain starts it.
@@ -37,6 +37,15 @@ BOOL MMWatchdogWanted(NSDictionary<NSString *, NSString *> *env);
 /// lock, and "runs" when it was on the CPU or ready for it. stack is main's frames at the threshold, innermost first, as
 /// "image symbol + offset". what is the innermost frame in MinMacs's own code, or the innermost frame.
 NSArray<NSDictionary *> *MMWatchdogStalls(void);
+/// Clears the in-memory stalls, discards pending stalls, and waits for any admitted file append.
 void MMWatchdogReset(void);
 /// Passes the watchdog saw start, so a test can tell the observer runs.
 NSUInteger MMWatchdogPasses(void);
+
+#ifdef MM_TESTS
+typedef NS_ENUM(NSUInteger, MMWatchdogTestPhase) {
+    MMWatchdogTestSampled, MMWatchdogTestBeforePublish, MMWatchdogTestBeforeAppend, MMWatchdogTestAfterPublish,
+};
+/// Set on main before starting a run. The worker supplies the pass number outside the in-memory lock.
+void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase, uint64_t pass));
+#endif

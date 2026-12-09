@@ -6,19 +6,24 @@
 //   the trend math, internal/trend/trend.go and internal/heuristics/cache_velocity.go
 // Nothing here runs a tool to find a path, deletes a file or runs on main. Scans run on MMQueue(@"core", @"clutter").
 #import "Core/Know/MMClutter.h"
+#import "Core/MMCore.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMSessions.h"
 #import "Core/Senses/MMSenses.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
 #include <errno.h>
 #include <fnmatch.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <fts.h>
 #include <glob.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <sys/ioccom.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -37,6 +42,29 @@ static NSString *const kWholeSession = @"its session ended, so the whole session
 static const NSUInteger kToolFileMax = 4 * 1024 * 1024;
 static NSString *const kPlaywrightKind = @"playwright-browsers";
 static NSString *const kPlaywrightUnknown = @"local Playwright browser revisions could not be verified";
+
+BOOL MMClutterElevatedTemp(NSString *kindID) {
+    static NSSet<NSString *> *rows;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rows = [NSSet setWithArray:@[@"private-tmp", @"tmpdir-families", @"claude-code-scratch", @"tmp-gocache", @"agent-trial"]];
+    });
+    return kindID && [rows containsObject:kindID];
+}
+
+static BOOL IsTrash(MMClutterKind *kind) { return [kind.kindID isEqualToString:@"trash"]; }
+
+static NSArray<MMClutterItem *> *WithoutTrash(NSArray<MMClutterItem *> *items) {
+    return [items filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) {
+        return !IsTrash(i.kind);
+    }]];
+}
+
+static BOOL ScopeOn(MMClutterKind *kind, BOOL trash, BOOL temp) {
+    if (IsTrash(kind)) return trash;
+    if (MMClutterElevatedTemp(kind.kindID)) return temp;
+    return YES;
+}
 
 /// Issue #96: another tool's file through MMReadPlain, so one that is a named pipe, a socket or a device is no file.
 static NSString *ToolText(NSString *path) {
@@ -113,6 +141,103 @@ NSString *MMClutterHome(void) {
     NSString *root = MMClutterRoot();
     if (!root) return nil;
     return root.length ? [root stringByAppendingPathComponent:@"home"] : Real(NSHomeDirectory());
+}
+
+static BOOL StartupDataDevice(NSString *root, dev_t *device) {
+    if (!root) return NO;
+    struct stat st;
+    if (stat((root.length ? root : @"/System/Volumes/Data").fileSystemRepresentation, &st) != 0) return NO;
+    *device = st.st_dev;
+    return YES;
+}
+
+static BOOL ScopedPathIsReal(NSString *path) {
+    char resolved[PATH_MAX];
+    return realpath(path.fileSystemRepresentation, resolved) && [path isEqualToString:@(resolved)];
+}
+
+static BOOL PlainScopedDirectory(NSString *path, dev_t device, BOOL own) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode) && st.st_dev == device &&
+           (!own || st.st_uid == getuid()) && ScopedPathIsReal(path);
+}
+
+/// Stay in the public temp folder and the current user's macOS temp directory.
+static NSString *ScopedTempPattern(NSString *pattern, NSString *root) {
+    if (!root) return nil;
+    NSString *publicTemp = [root stringByAppendingString:@"/private/tmp"];
+    NSString *userPattern = [root stringByAppendingString:@"/private/var/folders/*/*/T"];
+    if (InsideOrSame(pattern, publicTemp)) return pattern;
+    if (!InsideOrSame(pattern, userPattern)) return nil;
+    if (root.length) return pattern;
+    static NSString *temp;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        char dir[PATH_MAX], canonical[PATH_MAX];
+        size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof(dir));
+        if (n && n <= sizeof(dir) && realpath(dir, canonical) && Inside(@(canonical), @"/private/var/folders")) temp = @(canonical);
+    });
+    return [temp stringByAppendingString:[pattern substringFromIndex:userPattern.length]];
+}
+
+/// Walk the glob a component at a time so an intermediate symlink or mount cannot redirect the enumeration.
+static NSArray<NSString *> *ScopedDirectories(NSString *pattern, dev_t device, BOOL own) {
+    if (!pattern) return @[];
+    NSRange wildcard = [pattern rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*?["]];
+    if (wildcard.location == NSNotFound) return PlainScopedDirectory(pattern, device, own) ? @[pattern] : @[];
+    NSRange slash = [pattern rangeOfString:@"/" options:NSBackwardsSearch range:NSMakeRange(0, wildcard.location)];
+    if (slash.location == NSNotFound) return @[];
+    NSString *base = [pattern substringToIndex:slash.location];
+    if (!PlainScopedDirectory(base, device, NO)) return @[];
+    NSArray<NSString *> *dirs = @[base];
+    NSArray<NSString *> *parts = [[pattern substringFromIndex:slash.location + 1] pathComponents];
+    for (NSString *part in parts) {
+        NSMutableArray *next = [NSMutableArray new];
+        for (NSString *dir in dirs) {
+            BOOL wild = [part rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"*?["]].location != NSNotFound;
+            NSArray *names = wild ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] : @[part];
+            for (NSString *name in names) {
+                if (wild && fnmatch(part.fileSystemRepresentation, [name fileSystemRepresentation], FNM_PERIOD) != 0) continue;
+                NSString *path = [dir stringByAppendingPathComponent:name];
+                if (PlainScopedDirectory(path, device, own)) [next addObject:path];
+            }
+        }
+        dirs = next;
+    }
+    return dirs;
+}
+
+static BOOL SameTime(struct timespec a, struct timespec b) {
+    return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+}
+
+static BOOL SameTrashStat(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_gen == b->st_gen &&
+           a->st_mode == b->st_mode && a->st_uid == b->st_uid && a->st_gid == b->st_gid &&
+           a->st_nlink == b->st_nlink && a->st_size == b->st_size && a->st_flags == b->st_flags &&
+           SameTime(a->st_birthtimespec, b->st_birthtimespec) && SameTime(a->st_ctimespec, b->st_ctimespec) &&
+           SameTime(a->st_mtimespec, b->st_mtimespec);
+}
+
+static DIR *OpenEmptyScopedDirectory(const char *path, const struct stat *expected) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return NULL; }
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(dir)) && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))) {}
+    struct stat st;
+    if (!entry && errno == 0 && fstat(fd, &st) == 0 && SameTrashStat(&st, expected)) return dir;
+    closedir(dir);
+    return NULL;
+}
+
+static BOOL EmptyScopedDirectory(NSString *path, const struct stat *expected) {
+    DIR *dir = OpenEmptyScopedDirectory(path.fileSystemRepresentation, expected);
+    if (!dir) return NO;
+    closedir(dir);
+    return YES;
 }
 
 /// An env var's folder. In a test only when it points inside MINMACS_HOME, so the person's own caches never count.
@@ -284,8 +409,9 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
     k.klass = ClassFrom(j[@"class"]);
     k.paths = Strings(j[@"paths"]); k.names = Strings(j[@"names"]); k.beside = Strings(j[@"beside"]);
     k.never = Strings(j[@"never"]); k.quitFirst = Strings(j[@"quitFirst"]);
-    k.cleanupArgs = Strings(j[@"cleanup"]).count ? Strings(j[@"cleanup"]) : nil;
-    k.dryRunArgs = Strings(j[@"dryRun"]).count ? Strings(j[@"dryRun"]) : nil;
+    BOOL scoped = IsTrash(k) || MMClutterElevatedTemp(k.kindID);
+    k.cleanupArgs = !scoped && Strings(j[@"cleanup"]).count ? Strings(j[@"cleanup"]) : nil;
+    k.dryRunArgs = !scoped && Strings(j[@"dryRun"]).count ? Strings(j[@"dryRun"]) : nil;
     k.cleanup = k.cleanupArgs ? [k.cleanupArgs componentsJoinedByString:@" "] : nil;
     k.dryRun = k.dryRunArgs ? [k.dryRunArgs componentsJoinedByString:@" "] : nil;
     // A tool row with no command of its own is shown, never acted on.
@@ -293,7 +419,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
     k.ownerSetting = Str(j[@"ownerSetting"]); k.owner = Str(j[@"owner"]); k.rebuild = Str(j[@"rebuild"]);
     k.advice = Str(j[@"advice"]); k.workaround = Str(j[@"workaround"]); k.signature = Str(j[@"signature"]);
     k.reportOnlyWhen = Str(j[@"reportOnlyWhen"]);
-    k.reportOnly = k.klass == MMClutterReport || k.klass == MMClutterData || Flag(j[@"reportOnly"], NO);
+    k.reportOnly = IsTrash(k) || k.klass == MMClutterReport || k.klass == MMClutterData || Flag(j[@"reportOnly"], NO);
     k.skipWhenTracked = Flag(j[@"skipWhenTracked"], NO);
     k.rebuiltFrom = Strings(j[@"rebuiltFrom"]).count ? Strings(j[@"rebuiltFrom"]) : k.beside;
     // Only a row that acts may say a tool rebuilds it, and only with YES written out. A leftover never does.
@@ -316,7 +442,8 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
         if (!e) continue;
         for (NSString *b in Braces(e)) {
             [out addObject:b];
-            if (self.isScratch && Str(self.session[@"scratchDir"])) [out addObject:[NSString stringWithFormat:@"%@/%@/*", b, self.session[@"scratchDir"]]];
+            if (self.isScratch && !MMClutterElevatedTemp(self.kindID) && Str(self.session[@"scratchDir"]))
+                [out addObject:[NSString stringWithFormat:@"%@/%@/*", b, self.session[@"scratchDir"]]];
         }
     }
     @synchronized (self) { self.leafCache = out; }
@@ -339,6 +466,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 @property (readwrite, copy) NSString *databaseName;
 @property (readwrite) NSArray<NSString *> *members;
 @property (readwrite) NSArray<NSString *> *leftovers;
+@property (readwrite, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
 @property (readwrite) BOOL ownerGone;
 @property (readwrite) MMSize size;
 /// What the walk measured for the members, with everything in them. size is this less the items that lie inside,
@@ -558,17 +686,23 @@ NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots) {
 typedef struct { NSTimeInterval newest; NSUInteger entries; BOOL special, tooBig, failed; } MMTreeFacts;
 
 /// NN treeFacts: the newest mtime in the tree and whether it holds a socket, FIFO or device. Never follows a symlink.
-static MMTreeFacts TreeFacts(NSString *path) {
+static MMTreeFacts ReadTreeFacts(NSString *path, const dev_t *scopeDevice, BOOL (^visit)(FTSENT *)) {
     MMTreeFacts t = {0};
     char *argv[] = { (char *)path.fileSystemRepresentation, NULL };
     FTS *fts = fts_open(argv, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) { t.failed = YES; return t; }
     FTSENT *e;
-    while ((e = fts_read(fts))) {
+    for (;;) {
+        errno = 0;
+        e = fts_read(fts);
+        if (!e) { if (errno) t.failed = YES; break; }
         if (e->fts_info == FTS_DP) continue;
-        if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS) { t.failed = YES; continue; }
+        if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS || e->fts_info == FTS_DC) { t.failed = YES; continue; }
         if (++t.entries > kWalkMax) { t.tooBig = YES; break; }
         struct stat *st = e->fts_statp;
+        if (scopeDevice && (!st || st->st_dev != *scopeDevice || st->st_uid != getuid() ||
+            (!S_ISDIR(st->st_mode) && (!S_ISREG(st->st_mode) || st->st_nlink != 1)))) { t.failed = YES; break; }
+        if (visit && !visit(e)) { t.failed = YES; break; }
         if (!st) continue;
         double m = st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
         if (m > t.newest) t.newest = m;
@@ -576,6 +710,120 @@ static MMTreeFacts TreeFacts(NSString *path) {
     }
     fts_close(fts);
     return t;
+}
+
+static MMTreeFacts TreeFacts(NSString *path) { return ReadTreeFacts(path, NULL, nil); }
+
+typedef NSDictionary<NSString *, NSData *> MMClutterTrashManifest;
+
+/// Read the same scratch structure for scope validation and at the point of mutation. Include change times so
+/// writes, link changes and replaced descendants are caught even when the top-level directory is unchanged.
+static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutableDictionary *capture,
+                              MMClutterTrashManifest *expected, NSTimeInterval *newest) {
+    __block BOOL sawScratchpad = NO;
+    MMTreeFacts tree = ReadTreeFacts(path, &root->st_dev, ^BOOL(FTSENT *e) {
+        if (e->fts_level == 0 && !SameTrashStat(e->fts_statp, root)) return NO;
+        if (e->fts_level == 1) {
+            if (strcmp(e->fts_name, "scratchpad") != 0 || e->fts_info != FTS_D) return NO;
+            sawScratchpad = YES;
+        }
+        if (!capture && !expected) return YES;
+        NSString *name = @(e->fts_path);
+        if (!name) return NO;
+        if (capture) capture[name] = [NSData dataWithBytes:e->fts_statp length:sizeof(struct stat)];
+        NSData *saved = expected[name];
+        return !expected || (saved && SameTrashStat(e->fts_statp, saved.bytes));
+    });
+    if (newest) *newest = tree.newest;
+    return sawScratchpad && !tree.failed && !tree.tooBig && (!expected || expected.count == tree.entries);
+}
+
+@interface MMClutterTrashCheck ()
+@property (readonly) NSTimeInterval newest;
+- (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
+                     manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest;
+@end
+
+@implementation MMClutterTrashCheck {
+    NSString *_path;
+    struct stat _root;
+    MMClutterTrashManifest *_manifest;
+}
+
+- (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
+                     manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest {
+    if ((self = [super init])) {
+        _path = [path copy];
+        _root = *root;
+        _manifest = [manifest copy];
+        _newest = newest;
+        _identity = @{@"ino": @(root->st_ino), @"dev": @(root->st_dev)};
+    }
+    return self;
+}
+
+- (BOOL)matchesPath:(NSString *)path {
+    if (![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return NO;
+    if (_manifest ? !ScopedScratchTree(path, &_root, nil, _manifest, NULL) : !EmptyScopedDirectory(path, &_root)) return NO;
+    return [self matchesIdentityAtPath:path];
+}
+
+- (int)emptyDirectoryUseErrorAtPath:(NSString *)path {
+    if (_manifest || ![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return ESTALE;
+    const char *name = path.fileSystemRepresentation;
+    DIR *dir = OpenEmptyScopedDirectory(name, &_root);
+    if (!dir) return ESTALE;
+    // Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
+    // The kernel accounts for this descriptor and returns EBUSY for another vnode reference, including a cwd.
+    static const unsigned long onlyOpenOnce = _IOWR('A', 21, uint32_t);
+    uint32_t unused = 0;
+    int error = ffsctl(dirfd(dir), onlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    closedir(dir);
+    if (error) return error;
+    struct stat st;
+    if (!MMElevatedEnabled(MMElevatedTempCleanup) ||
+        fstatat(AT_FDCWD, name, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) != 0 || !SameTrashStat(&st, &_root)) return ESTALE;
+    return 0;
+}
+
+- (BOOL)matchesIdentityAtPath:(NSString *)path {
+    struct stat st;
+    return [_path isEqualToString:path] && MMElevatedEnabled(MMElevatedTempCleanup) &&
+        ScopedPathIsReal(path) && lstat(path.fileSystemRepresentation, &st) == 0 && SameTrashStat(&st, &_root);
+}
+@end
+
+static BOOL IsUUID(NSString *s);
+
+static BOOL ScopedTempMatches(NSString *target, MMClutterKind *kind, NSString *root) {
+    for (NSString *pat in kind.leafPatterns) {
+        NSString *scoped = ScopedTempPattern(pat, root);
+        if (scoped && Match(scoped, target)) return YES;
+    }
+    return NO;
+}
+
+static NSString *ElevatedTempWhyNot(NSString *path, MMClutterKind *kind, NSString *root, const struct stat *st,
+                                    MMClutterTrashCheck **check) {
+    NSString *target = kind.isFamily ? path.stringByDeletingLastPathComponent : path;
+    if (!ScopedTempMatches(target, kind, root)) return @"it is outside MinMacs’s temp cleanup scope";
+    dev_t device;
+    if (!StartupDataDevice(root, &device) || st->st_dev != device || !S_ISDIR(st->st_mode) || !ScopedPathIsReal(path))
+        return @"it is not a folder you own on the startup volume";
+    NSMutableDictionary *manifest = nil;
+    NSTimeInterval newest = st->st_mtimespec.tv_sec + st->st_mtimespec.tv_nsec / 1e9;
+    if (kind.isScratch) {
+        NSString *scratch = [path stringByAppendingPathComponent:@"scratchpad"];
+        NSArray *children = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:nil];
+        if (!IsUUID(path.lastPathComponent) || ![children isEqualToArray:@[@"scratchpad"]] || !PlainScopedDirectory(scratch, device, YES))
+            return @"it is not a session folder containing only Claude Code scratch";
+        if (check) manifest = [NSMutableDictionary new];
+        if (!ScopedScratchTree(path, st, manifest, nil, &newest)) return @"its scratch contains linked, unreadable or unverified files";
+    } else if (!EmptyScopedDirectory(path, st)) {
+        return @"only empty temp folders can go";
+    }
+    if (check) *check = [[MMClutterTrashCheck alloc] initWithPath:path root:st manifest:manifest newest:newest];
+    return nil;
 }
 
 static NSString *PostgresClient(NSString *cluster) {
@@ -999,6 +1247,9 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
     NSMutableDictionary<NSString *, NSNumber *> *_scanned;
     dispatch_source_t _timer;
     BOOL _loaded;
+    BOOL _trashVerified;
+    NSUInteger _trashRevocation;
+    NSObject *_stateWriteLock;
     NSSet<NSString *> *_allNames;
 }
 
@@ -1040,6 +1291,7 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
         _byID = [byID copy];
         _items = @[];
         _scanned = [NSMutableDictionary new];
+        _stateWriteLock = [NSObject new];
     }
     return self;
 }
@@ -1077,19 +1329,88 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
 }
 
 - (void)save {
-    NSMutableArray *items = [NSMutableArray new];
-    NSDictionary *scanned;
-    @synchronized (self) {
-        for (MMClutterItem *i in _items) [items addObject:i.json];
-        scanned = [_scanned copy];
+    @synchronized (_stateWriteLock) {
+        NSMutableArray *items = [NSMutableArray new];
+        NSDictionary *scanned;
+        @synchronized (self) {
+            for (MMClutterItem *i in _items) [items addObject:i.json];
+            scanned = [_scanned copy];
+        }
+        NSDictionary *j = @{@"root": MMClutterRoot() ?: @"-", @"items": items, @"scanned": scanned, @"playwrightPins": @YES};
+        [[NSJSONSerialization dataWithJSONObject:j options:0 error:nil] writeToFile:self.statePath atomically:YES];
     }
-    NSDictionary *j = @{@"root": MMClutterRoot() ?: @"-", @"items": items, @"scanned": scanned, @"playwrightPins": @YES};
-    [[NSJSONSerialization dataWithJSONObject:j options:0 error:nil] writeToFile:self.statePath atomically:YES];
 }
 
 - (NSArray<MMClutterItem *> *)items {
     [self loadIfNeeded];
-    @synchronized (self) { return _items; }
+    BOOL optedIn = MMElevatedEnabled(MMElevatedTrashMeasurement), temp = MMElevatedEnabled(MMElevatedTempCleanup);
+    @synchronized (self) {
+        BOOL trash = optedIn && _trashVerified;
+        if (trash && temp) return _items;
+        NSMutableArray *visible = [NSMutableArray new];
+        for (MMClutterItem *i in _items) if (ScopeOn(i.kind, trash, temp)) [visible addObject:i];
+        return visible;
+    }
+}
+
+- (BOOL)applyTrashVerification:(BOOL)verified invalidate:(BOOL)invalidate since:(NSUInteger)revocation {
+    if (!_byID[@"trash"]) return NO;
+    [self loadIfNeeded];
+    BOOL invalidated = NO, changed = NO;
+    @synchronized (self) {
+        // A positive probe already in flight cannot supersede a failed probe that invalidated its measurement.
+        if (verified && revocation != _trashRevocation) return NO;
+        NSArray *keep = WithoutTrash(_items);
+        BOOL hadTrash = keep.count != _items.count;
+        changed = hadTrash && _trashVerified != verified;
+        _trashVerified = verified;
+        if (invalidate) {
+            _trashRevocation++;
+            invalidated = hadTrash || _scanned[@"trash"] != nil;
+            if (hadTrash) _items = keep;
+            [_scanned removeObjectForKey:@"trash"];
+        }
+    }
+    if (invalidated) [self save];
+    if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMClutterDidChangeNotification object:self];
+    return changed;
+}
+
+/// The app checks access even when the measurement is still within its daily interval. Readers only use the
+/// verification made in this process. A cold CLI cannot verify the app's grant or revoke it on the app's behalf.
+- (BOOL)verifyTrashMeasurement {
+    if (!_byID[@"trash"]) return NO;
+    BOOL canVerify = MMCoreRunning();
+#ifdef MM_TESTS
+    canVerify |= MMClutterRoot().length > 0;
+#endif
+    BOOL optedIn = MMElevatedEnabled(MMElevatedTrashMeasurement);
+    NSUInteger revocation;
+    @synchronized (self) { revocation = _trashRevocation; }
+    BOOL verified = optedIn && canVerify &&
+        MMElevatedMayMeasureTrash(MMPermFromFullDisk([MMPermProbeNow() fullDiskAccess], NO).state);
+    return [self applyTrashVerification:verified invalidate:!verified && (canVerify || !optedIn) since:revocation];
+}
+
+- (void)invalidateTrashMeasurement {
+    [self applyTrashVerification:NO invalidate:YES since:0];
+}
+
+- (BOOL)hasVerifiedTrashMeasurementIn:(NSArray<MMClutterItem *> *)items {
+    if (!items.count || !MMElevatedEnabled(MMElevatedTrashMeasurement)) return NO;
+    @synchronized (self) {
+        if (!_trashVerified) return NO;
+        BOOL found = NO;
+        for (MMClutterItem *published in items) {
+            if (!IsTrash(published.kind)) continue;
+            NSUInteger match = [_items indexOfObjectPassingTest:^BOOL(MMClutterItem *item, NSUInteger index, BOOL *stop) {
+                return item == published || (IsTrash(item.kind) && [item.json isEqual:published.json]);
+            }];
+            if (match == NSNotFound) return NO;
+            found = YES;
+        }
+        return found;
+    }
 }
 
 /// Never reads the state file, since menus ask on main. The fact source's read of items loads it first.
@@ -1241,10 +1562,16 @@ static BOOL NeverHits(NSString *never, NSString *p) {
 }
 
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind {
-    return [self whyNot:path kind:kind playwrightOwner:NULL];
+    return [self whyNot:path kind:kind trashCheck:NULL];
 }
 
-- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind playwrightOwner:(NSString **)owner {
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind trashCheck:(MMClutterTrashCheck **)check {
+    return [self whyNot:path kind:kind playwrightOwner:NULL trashCheck:check];
+}
+
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind playwrightOwner:(NSString **)owner
+          trashCheck:(MMClutterTrashCheck **)check {
+    if (check) *check = nil;
     if (!path.length || ![path hasPrefix:@"/"]) return @"it is not a full path";
     if ([path.pathComponents containsObject:@".."] || [path.pathComponents containsObject:@"."]) return @"the path holds . or ..";
     NSString *raw = Clean(path);
@@ -1266,6 +1593,10 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     // The row that claims it first decides, so a path two rows match is judged once.
     if (first && first != k) return [NSString stringWithFormat:@"it belongs to the %@ row", first.title];
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
+    if (MMClutterElevatedTemp(k.kindID)) {
+        if (!MMElevatedEnabled(MMElevatedTempCleanup)) return @"Temp cleanup is off in Elevated Settings";
+        return ElevatedTempWhyNot(raw, k, ScanMemo() ? ScanMemo().root : MMClutterRoot(), &st, check);
+    }
     if (k.skipWhenTracked) {
         // dist and build are part of a project when git tracks them, research track D recommendation 6.
         int status = -1;
@@ -1287,9 +1618,19 @@ static BOOL NeverHits(NSString *never, NSString *p) {
 }
 
 - (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind {
+    return [self whyNotEach:paths kind:kind trashChecks:nil];
+}
+
+- (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind
+                                        trashChecks:(NSMutableDictionary<NSString *, MMClutterTrashCheck *> *)checks {
     NSMutableDictionary *out = [NSMutableDictionary new];
     WithScanMemoProjects([self currentProjects], ^{
-        for (NSString *p in paths) @autoreleasepool { NSString *w = [self whyNot:p kind:kind]; if (w) out[p] = w; }
+        for (NSString *p in paths) @autoreleasepool {
+            MMClutterTrashCheck *check = nil;
+            NSString *w = [self whyNot:p kind:kind trashCheck:checks ? &check : NULL];
+            if (w) out[p] = w;
+            else if (check) checks[p] = check;
+        }
     });
     return out;
 }
@@ -1340,10 +1681,22 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     }
     for (MMClutterKind *k in kinds) {
         if (k.names.count) continue;
+        BOOL trash = IsTrash(k), scoped = MMClutterElevatedTemp(k.kindID);
+        dev_t device = 0;
+        NSString *scopeRoot = ScanMemo().root;
+        if ((trash || scoped) && !StartupDataDevice(scopeRoot, &device)) continue;
+        NSArray<NSString *> *(^rootsFor)(NSString *) = ^NSArray<NSString *> *(NSString *pat) {
+            if (trash) {
+                NSString *homeTrash = [MMClutterHome() stringByAppendingPathComponent:@".Trash"];
+                return [pat isEqualToString:homeTrash] ? ScopedDirectories(pat, device, YES) : @[];
+            }
+            BOOL own = !scopeRoot.length && ![pat isEqualToString:@"/private/tmp"];
+            return scoped ? ScopedDirectories(ScopedTempPattern(pat, scopeRoot), device, own) : Glob(pat);
+        };
         if (k.isFamily) {
             NSInteger minMembers = MAX(2, (NSInteger)Num(k.family[@"minMembers"], 0) ?: 5);
             for (NSString *pat in k.leafPatterns)
-                for (NSString *root in Glob(pat)) {
+                for (NSString *root in rootsFor(pat)) {
                     NSMutableDictionary<NSString *, NSMutableArray *> *byKey = [NSMutableDictionary new];
                     for (NSString *name in [[fm contentsOfDirectoryAtPath:root error:nil] sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
                         // Issue #52: a name with no family key is no member of any family row, so kindFor: could
@@ -1368,18 +1721,21 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 }
             continue;
         }
-        NSString *trashPath = [k.kindID isEqualToString:@"trash"] ? [ScanMemo().chome stringByAppendingPathComponent:@".Trash"] : nil;
+        NSString *trashPath = trash ? [ScanMemo().chome stringByAppendingPathComponent:@".Trash"] : nil;
         for (NSString *pat in k.leafPatterns) {
-            // The Trash's literal path still names an item when macOS denies even the stat. glob would simply drop it.
-            BOOL trash = [pat isEqualToString:trashPath];
-            for (NSString *p in (trash ? @[pat] : Glob(pat))) @autoreleasepool {
+            // After the grant gate, the literal home Trash can report a denial even when its stat fails.
+            for (NSString *p in ([pat isEqualToString:trashPath] ? @[pat] : rootsFor(pat))) @autoreleasepool {
                 struct stat st;
+                BOOL denied = NO;
                 if (lstat(p.fileSystemRepresentation, &st) != 0) {
                     if (!trash || (errno != EPERM && errno != EACCES)) continue;
+                    denied = YES;
                 } else if (S_ISLNK(st.st_mode)) continue;
+                else if (trash && (!S_ISDIR(st.st_mode) || st.st_dev != device || st.st_uid != getuid() || !ScopedPathIsReal(p))) continue;
                 if ([self kindFor:p projects:projects] != k) continue;
                 MMClutterItem *i = [MMClutterItem new];
                 i.kind = k; i.path = p; i.members = @[p];
+                if (denied) i.size = (MMSize){.errors = 1, .permissionDenied = YES};
                 [out addObject:i];
             }
         }
@@ -1471,7 +1827,8 @@ static BOOL IsUUID(NSString *s) {
 }
 
 /// The state of one item on what the disk and the kernel say now. open is the set MMOpenUnder found, or nil to ask.
-- (void)judge:(MMClutterItem *)i open:(NSSet<NSString *> *)open sample:(MMSample *)sample projects:(NSArray<NSString *> *)projects {
+- (void)judge:(MMClutterItem *)i open:(NSSet<NSString *> *)open sample:(MMSample *)sample projects:(NSArray<NSString *> *)projects
+  captureTrash:(BOOL)capture {
     MMClutterKind *k = i.kind;
     i.state = MMClutterFree; i.why = nil;
     i.unproven = [self unprovenFor:i];
@@ -1482,12 +1839,15 @@ static BOOL IsUUID(NSString *s) {
         struct stat st;
         if (lstat(i.path.fileSystemRepresentation, &st) == 0 && st.st_uid != getuid()) { i.state = MMClutterKept; i.why = @"root owns it, so MinMacs only reports it"; return; }
     }
-    if (k.isFamily) { [self judgeFamily:i open:open now:now]; return; }
+    if (k.isFamily) { [self judgeFamily:i open:open now:now captureTrash:capture]; return; }
+    NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = capture ? [NSMutableDictionary new] : nil;
     for (NSString *m in i.members) {
         NSString *install = nil;
-        NSString *w = [self whyNot:m kind:k playwrightOwner:&install];
+        MMClutterTrashCheck *check = nil;
+        NSString *w = [self whyNot:m kind:k playwrightOwner:&install trashCheck:capture ? &check : NULL];
         if (install) i.ownerPath = install;
         if (w) { i.state = MMClutterKept; i.why = w; return; }
+        if (check) checks[m] = check;
     }
     NSString *sig = k.signature;
     MMTreeFacts tf = {0};
@@ -1495,7 +1855,8 @@ static BOOL IsUUID(NSString *s) {
     if (leak) {
         double newest = 0;
         for (NSString *m in i.members) {
-            MMTreeFacts t = TreeFacts(m);
+            MMClutterTrashCheck *check = checks[m];
+            MMTreeFacts t = check ? (MMTreeFacts){.newest = check.newest} : TreeFacts(m);
             if (t.failed || t.tooBig) { i.state = MMClutterLive; i.why = t.tooBig ? @"it is too large to prove quiet" : @"part of it cannot be read"; return; }
             if (t.special) { i.state = MMClutterLive; i.why = @"it holds a socket or a pipe, so it is not plain scratch"; return; }
             newest = MAX(newest, t.newest);
@@ -1509,6 +1870,7 @@ static BOOL IsUUID(NSString *s) {
     }
     NSTimeInterval age = tf.newest > 0 ? now - tf.newest : 0;
     if ([sig isEqualToString:@"agent-scratch"]) {
+        if (!sample) { i.state = MMClutterKept; i.why = @"its session activity could not be checked"; return; }
         NSDictionary *s = k.session;
         NSString *scratch = Str(s[@"scratchDir"]);
         NSString *last = i.path.lastPathComponent, *parent = i.path.stringByDeletingLastPathComponent;
@@ -1532,6 +1894,7 @@ static BOOL IsUUID(NSString *s) {
     // Nothing held open: a process's cwd, executable or open file under it keeps it, in every class.
     NSSet *held = open ?: MMOpenUnder(i.members);
     for (NSString *m in i.members) if ([held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
+    i.trashChecks = checks;
     if (leak) i.why = [NSString stringWithFormat:@"nothing has used it for %@", Span(age)];
     if ([k.kindID isEqualToString:kPlaywrightKind]) i.why = @"no local Playwright install declares this browser revision";
 }
@@ -1561,24 +1924,28 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 ///   no process has it as cwd, executable or open file ......... else it is in use
 /// What passes all four is a leftover, in i.leftovers, and only those go. The item is free when there is one, and its
 /// why says the split. lastUsed is the newest change of any member, as before.
-- (void)judgeFamily:(MMClutterItem *)i open:(NSSet<NSString *> *)open now:(NSTimeInterval)now {
+- (void)judgeFamily:(MMClutterItem *)i open:(NSSet<NSString *> *)open now:(NSTimeInterval)now captureTrash:(BOOL)capture {
     MMClutterKind *k = i.kind;
     NSInteger minMembers = MAX(2, (NSInteger)Num(k.family[@"minMembers"], 0) ?: 5);
     NSTimeInterval emptyQuiet = EmptyQuiet(k);
+    BOOL scoped = MMClutterElevatedTemp(k.kindID);
+    NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = scoped ? [NSMutableDictionary new] : nil;
+    NSDictionary *walls = scoped ? [self whyNotEach:i.members kind:k trashChecks:checks] : nil;
     NSSet *held = open ?: MMOpenUnder(i.members);
     NSMutableArray<NSString *> *left = [NSMutableArray new];
     NSInteger empty = 0, old = 0, recentEmpty = 0, recentFull = 0, inUse = 0, walled = 0, unread = 0, special = 0;
     NSString *firstWall = nil;
     double newest = 0, youngest = 0;
     for (NSString *m in i.members) @autoreleasepool {
-        NSString *w = [self whyNot:m kind:k];
+        NSString *w = scoped ? walls[m] : [self whyNot:m kind:k];
         if (w) { walled++; firstWall = firstWall ?: w; continue; }
-        MMTreeFacts t = TreeFacts(m);
+        MMClutterTrashCheck *check = checks[m];
+        MMTreeFacts t = check ? (MMTreeFacts){.newest = check.newest, .entries = 1} : TreeFacts(m);
         if (t.failed || t.tooBig) { unread++; continue; }
         if (t.special) { special++; continue; }
         newest = MAX(newest, t.newest);
         struct stat st;
-        BOOL isEmpty = t.entries == 1 && lstat(m.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+        BOOL isEmpty = check || (t.entries == 1 && lstat(m.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode));
         NSTimeInterval age = t.newest > 0 ? now - t.newest : 0;
         if (age < (isEmpty ? emptyQuiet : k.minAge)) { if (isEmpty) recentEmpty++; else recentFull++; youngest = MAX(youngest, t.newest); continue; }
         if ([held containsObject:m]) { inUse++; continue; }
@@ -1593,7 +1960,14 @@ static NSString *Split(NSArray<NSArray *> *parts) {
                               @[@(recentEmpty), [NSString stringWithFormat:@"empty and written in the last %@", Span(emptyQuiet)]],
                               @[@(recentFull), [NSString stringWithFormat:@"written in the last %@", Span(k.minAge)]], @[@(inUse), @"in use"], @[@(walled), @"MinMacs never touches"],
                               @[@(unread), @"that cannot be read"], @[@(special), @"holding a socket or a pipe"]]);
-    if (left.count) { i.state = MMClutterFree; i.why = split; return; }
+    if (left.count) {
+        if (capture) {
+            NSMutableDictionary *approved = [NSMutableDictionary new];
+            for (NSString *m in left) if (checks[m]) approved[m] = checks[m];
+            i.trashChecks = approved;
+        }
+        i.state = MMClutterFree; i.why = split; return;
+    }
     // Nothing may go. One reason alone reads as before.
     if (walled == (NSInteger)i.members.count) { i.state = MMClutterKept; i.why = firstWall; return; }
     i.state = MMClutterLive;
@@ -1606,7 +1980,10 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 - (void)size:(NSArray<MMClutterItem *> *)items {
     NSMutableArray *roots = [NSMutableArray new];
     // A family counts what goes: its leftovers. Its other members stay, so deleting frees nothing of theirs.
-    for (MMClutterItem *i in items) if (i.kind.walk) [roots addObjectsFromArray:i.actOn];
+    for (MMClutterItem *i in items)
+        if (i.kind.walk && !i.size.permissionDenied &&
+            (!MMClutterElevatedTemp(i.kind.kindID) || (i.state == MMClutterFree && !i.kind.isFamily)))
+            [roots addObjectsFromArray:i.actOn];
     NSMutableDictionary<NSString *, NSDictionary *> *sizes = [NSMutableDictionary new];
     if (self.sizeWithWorker && roots.count) {
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -1621,9 +1998,12 @@ static NSString *Split(NSArray<NSArray *> *parts) {
                      @"errors": @(s.errors), @"permissionDenied": @(s.permissionDenied)};
     }
     for (MMClutterItem *i in items) {
-        MMSize total = {0};
+        // A failed discovery stat gave no identity to walk, but its denial is already known.
+        MMSize total = i.size.permissionDenied ? i.size : (MMSize){0};
         BOOL trash = [i.kind.kindID isEqualToString:@"trash"];
-        if (i.kind.walk) for (NSString *m in i.actOn) {
+        // An elevated family's eligible directories were already read and proved empty. The Sizer counts regular files.
+        BOOL emptyFamily = i.kind.isFamily && MMClutterElevatedTemp(i.kind.kindID);
+        if (i.kind.walk && !emptyFamily && !total.permissionDenied) for (NSString *m in i.actOn) {
             NSDictionary *s = sizes[m];
             total.allocated += [s[@"allocated"] unsignedLongLongValue];
             total.freedIfDeleted += [s[@"freedIfDeleted"] unsignedLongLongValue];
@@ -1696,9 +2076,18 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 - (MMClutterItem *)inspectNow:(MMClutterItem *)old projects:(NSArray<NSString *> *)projects {
     MMClutterItem *i = [MMClutterItem new];
     i.kind = old.kind; i.path = old.path;
+    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
+    if (scoped && !MMElevatedEnabled(MMElevatedTempCleanup)) {
+        i.state = MMClutterKept; i.why = @"Temp cleanup is off in Elevated Settings";
+        return i;
+    }
+    NSString *scopeRoot = ScanMemo().root;
+    if (scoped && !ScopedTempMatches(i.kind.isFamily ? i.path.stringByDeletingLastPathComponent : i.path, i.kind, scopeRoot)) return nil;
     if (old.kind.isFamily) {
         // A family is found again from its root, so members that came or went since the scan count.
         NSString *root = old.path.stringByDeletingLastPathComponent, *key = [old.path.lastPathComponent stringByReplacingOccurrencesOfString:@"*" withString:@""];
+        dev_t device;
+        if (scoped && (!StartupDataDevice(scopeRoot, &device) || !PlainScopedDirectory(root, device, NO))) return nil;
         NSMutableArray *members = [NSMutableArray new];
         for (NSString *name in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil] sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
             if (![FamilyKey(name) isEqualToString:key]) continue;
@@ -1713,7 +2102,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     }
     if (!i.members.count) return nil;
     [self linkOwner:i projects:projects];
-    [self judge:i open:nil sample:[self sampleForLiveness] projects:projects];
+    [self judge:i open:nil sample:[self sampleForLiveness] projects:projects captureTrash:scoped];
     [self size:@[i]];
     i.trend = old.trend;
     return i;
@@ -1725,16 +2114,25 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     [self loadIfNeeded];
     if (!MMClutterRoot()) return @[];   // a test with no clutter root scans nothing
     NSArray *projects = [self currentProjects];
+    BOOL temp = MMElevatedEnabled(MMElevatedTempCleanup), trash;
+    NSUInteger revocation;
+    @synchronized (self) { trash = _trashVerified; revocation = _trashRevocation; }
+    NSMutableArray *eligible = [NSMutableArray new];
+    NSMutableSet *scannedIDs = [NSMutableSet new];
+    for (MMClutterKind *k in kinds) {
+        if (ScopeOn(k, trash, temp)) [eligible addObject:k];
+        if (!IsTrash(k) || trash) [scannedIDs addObject:k.kindID];
+    }
     __block NSArray<MMClutterItem *> *found = nil;
     MMSample *sample = [self sampleForLiveness];
     // One memo of the walls and the checkouts for the whole pass: discovery and judging. inspect:, right before an
     // action, makes its own.
     WithScanMemoProjects(projects, ^{
-        found = [self discover:kinds projects:projects];
+        found = [self discover:eligible projects:projects];
         NSMutableArray *candidates = [NSMutableArray new];
         for (MMClutterItem *i in found) @autoreleasepool { [self linkOwner:i projects:projects]; [candidates addObjectsFromArray:i.members]; }
         NSSet *open = MMOpenUnder(candidates);
-        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open sample:sample projects:projects]; }
+        for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open sample:sample projects:projects captureTrash:NO]; }
     });
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;
@@ -1744,6 +2142,14 @@ static NSString *Split(NSArray<NSArray *> *parts) {
             [databases addObjectsFromArray:StalePostgresDatabases(i, now)];
     found = [found arrayByAddingObjectsFromArray:databases];
     [self size:found];
+    if ([scannedIDs containsObject:@"trash"]) {
+        [self verifyTrashMeasurement];
+        @synchronized (self) { trash = _trashVerified && revocation == _trashRevocation; }
+        if (!trash) {
+            [scannedIDs removeObject:@"trash"];
+            found = WithoutTrash(found);
+        }
+    }
     // Trends: one point a day per row, its total on disk, and the fit over the last 30 days.
     NSMutableDictionary<NSString *, NSNumber *> *totals = [NSMutableDictionary new];
     for (MMClutterItem *i in found)
@@ -1767,9 +2173,12 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         MMClutterTrend t; [v getValue:&t size:sizeof t];
         i.trend = t;
     }
-    NSSet *scannedIDs = [NSSet setWithArray:[kinds valueForKey:@"kindID"]];
     BOOL changed = NO;
     @synchronized (self) {
+        if ([scannedIDs containsObject:@"trash"] && (!_trashVerified || revocation != _trashRevocation)) {
+            [scannedIDs removeObject:@"trash"];
+            found = WithoutTrash(found);
+        }
         NSMutableArray *keep = [NSMutableArray new];
         for (MMClutterItem *i in _items) if (![scannedIDs containsObject:i.kind.kindID]) [keep addObject:i];
         NSArray *before = [[_items valueForKey:@"json"] copy];
@@ -1788,17 +2197,33 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     return found;
 }
 
+- (void)refreshTrashMeasurement {
+    MMClutterKind *trash = [self kind:@"trash"];
+    [self verifyTrashMeasurement];
+    BOOL verified;
+    @synchronized (self) { verified = _trashVerified; }
+    if (trash && verified) [self scanKinds:@[trash]];
+}
+
+- (void)refreshTempCleanup {
+    NSMutableArray *rows = [NSMutableArray new];
+    for (MMClutterKind *k in _kinds) if (MMClutterElevatedTemp(k.kindID)) [rows addObject:k];
+    if (rows.count) [self scanKinds:rows];
+}
+
 - (MMClutterTrend)volumeTrend {
     NSDate *now = NSDate.date;
     return MMClutterTrendOf([MMLog.shared points:MMClutterSeries(MMClutterVolumeKind) since:[now dateByAddingTimeInterval:-kTrendDays * 86400]], now);
 }
 
 - (NSArray<MMClutterItem *> *)scan {
+    [self verifyTrashMeasurement];
     [self scanKinds:_kinds];
     return self.items;
 }
 
 - (BOOL)scanDue {
+    BOOL changed = [self verifyTrashMeasurement];
     [self loadIfNeeded];
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSMutableArray *due = [NSMutableArray new];
@@ -1807,14 +2232,15 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         NSMutableSet<NSString *> *denied = [NSMutableSet new];
         for (MMClutterItem *i in _items) if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
         for (MMClutterKind *k in _kinds) {
+            if (IsTrash(k) && !_trashVerified) continue;
             NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : k.every;
             if (now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
         }
     }
-    if (!due.count) return NO;
+    if (!due.count) return changed;
     NSArray *before = [self.items valueForKey:@"json"];
     [self scanKinds:due];
-    return ![before isEqualToArray:[self.items valueForKey:@"json"]];
+    return changed || ![before isEqualToArray:[self.items valueForKey:@"json"]];
 }
 
 - (void)start {
@@ -1822,6 +2248,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         if (_timer) return;
         dispatch_queue_t q = MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY);
         __weak MMClutterCatalog *weak = self;
+        dispatch_async(q, ^{ [weak verifyTrashMeasurement]; });
         _timer = MMTimer(q, kTimerEvery, 60, ^{
             [MMJob run:@"clutter.scan" expert:@"core" on:q budget:900 work:^(MMJob *job) { [weak scanDue]; }];
         });

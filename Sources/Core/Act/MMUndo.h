@@ -2,6 +2,7 @@
 // Principle 5: nothing is lost unless the person chose so. The record is written before the action, MinMacs never
 // empties the Trash, and what cannot be verified is kept. Where a removed thing goes is MMRemoval.h's one decision.
 #import <Foundation/Foundation.h>
+@class MMClutterTrashCheck;
 
 /// P52. The states of one undo record. Each change is a new row in the log of P38.
 typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFailed, MMUndoRestored };
@@ -62,6 +63,7 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error;
+- (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error;
 /// A temp-folder family's members, all in one folder, to the Trash as one folder, so 45,000 empty folders are one
 /// item in the Trash and one entry in MinMacs's list and the record, not 45,000. A new empty folder named name is made
 /// beside them and goes to the Trash as -trash: sends an item, through MinMacs's own list. The record's "held" then
@@ -72,7 +74,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// -restore: and -moveBackOnly: move each member back from that folder to its old name, the very file only and never
 /// over something there, once the folder passes the checks a "trashed" entry passes. The empty folder stays in the
 /// Trash, and nothing is deleted.
-- (NSInteger)trashMembers:(NSArray<NSString *> *)paths asFolder:(NSString *)name record:(MMUndoRecord *)record
+- (NSInteger)trashMembers:(NSArray<NSString *> *)paths checked:(NSDictionary<NSString *, MMClutterTrashCheck *> *)checks
+                 asFolder:(NSString *)name record:(MMUndoRecord *)record
                   refused:(NSMutableArray<NSString *> *)refused error:(NSError **)error;
 /// P52. `git bundle create` of every commit in the worktree that is on no remote, into <expert>/bundles/<rid>.bundle.
 /// Returns the bundle path, or nil with *error. An action that needs a bundle does not run without one.

@@ -6,6 +6,7 @@
 //                               graph, the busy line, the stall's notice, and the late read once it is let go
 //   tool volumes <fixture>      the volume check and what the passes leave alone without Full Disk Access
 //   tool fda <fixture>          the same folder with Full Disk Access: read
+//   tool roots <fixture> granted|denied [text|app|lock]   scan fixture roots with a fake Full Disk Access probe
 // Each prints one line per check, CHECK<TAB>name<TAB>want<TAB>got, and END last.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
@@ -16,6 +17,7 @@
 #import "Experts/Insomnia/MMInsomnia.h"
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "Experts/NooNoo/MMNooNoo.h"
+#import <objc/runtime.h>
 #include <stdatomic.h>
 
 static void T(NSString *name, NSString *want, NSString *got) { printf("CHECK\t%s\t%s\t%s\n", name.UTF8String, want.UTF8String, (got ?: @"(nil)").UTF8String); fflush(stdout); }
@@ -206,6 +208,16 @@ static int Volumes(NSString *f, NSInteger disk) {
     return 0;
 }
 
+static void FailScanLock(void) {
+    // Model MMStateFile returning before calling its block when it cannot lock the inventory.
+    Method m = class_getInstanceMethod(MMStateFile.class, @selector(update:));
+    IMP update = method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(MMStateFile *file, id (^change)(id)) {
+        if ([file.path.lastPathComponent isEqualToString:@"repo-scan.json"]) return;
+        ((void (*)(id, SEL, id (^)(id)))update)(file, @selector(update:), change);
+    }));
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *cmd = argc > 1 ? @(argv[1]) : @"";
@@ -214,6 +226,23 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"hang"]) return Hang(arg);
         if ([cmd isEqualToString:@"volumes"]) return Volumes(arg, 0);
         if ([cmd isEqualToString:@"fda"]) return Volumes(arg, 1);
+        if ([cmd isEqualToString:@"roots"]) {
+            char real[PATH_MAX];
+            NSString *guarded = [@(realpath(arg.fileSystemRepresentation, real) ?: arg.fileSystemRepresentation) stringByAppendingPathComponent:@"guarded"];
+            UseDisk(argc > 3 && !strcmp(argv[3], "denied") ? 0 : 1);
+            MMVolumesUseClassifier(^NSString *(NSString *p) { return [p isEqualToString:guarded] ? @"in Documents" : nil; });
+            NSString *mode = argc > 4 ? @(argv[4]) : @"";
+            if ([mode isEqualToString:@"app"]) {
+                MMRepoIndex *index = MMRepoIndex.shared;
+                [index refresh:nil];
+                BOOL done = Spin(30, ^BOOL { return [index.stats[@"walksDone"] integerValue] > 0; });
+                return done && index.walked ? 0 : 1;
+            }
+            if ([mode isEqualToString:@"lock"]) FailScanLock();
+            MMRegisterExpert(MMWorkForestExpert.shared);
+            const char *words[] = {"minmacs", "status", "--json"};
+            return MMRunCLI([mode isEqualToString:@"text"] ? 2 : 3, words);
+        }
         fprintf(stderr, "usage: tool hang <folder> | volumes <fixture> | fda <fixture>\n");
         return 2;
     }

@@ -66,14 +66,16 @@ NSString *MMExpertPlainName(NSString *expertID) {
 #pragma mark - The fact source
 
 @interface MMCoreFactSource : NSObject <MMFactSource>
-/// Set when a watched process exited. The next rebuild drops it from the last sample, so the process is gone.
-@property (atomic) BOOL wantsFreshSample;
-/// The keys that exited since the last rebuild. Main adds, the graph queue takes, under @synchronized (self).
-@property (strong) NSMutableArray<NSValue *> *exited;
+/// Main only. An exit rebuild waits briefly for more exits from this run of Core.
+@property (nonatomic) BOOL exitRebuildQueued;
 - (void)noteExit:(NSValue *)key;
 @end
 
-@implementation MMCoreFactSource
+@implementation MMCoreFactSource {
+    /// Pending exits, handed from main to the graph queue together under @synchronized (self).
+    NSMutableArray<NSValue *> *_exited;
+    BOOL _needsFullSample;
+}
 
 /// Everything but the sample and power, which the caller picks. Git facts come from the index's memory with
 /// wait NO, so a rebuild never reads git's files or runs git. A worktree a change marked is brought up to date
@@ -119,21 +121,32 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
 }
 
 - (void)noteExit:(NSValue *)key {
-    @synchronized (self) { if (!_exited) _exited = [NSMutableArray new]; if (key) [_exited addObject:key]; }
+    @synchronized (self) {
+        if (!key) {
+            _needsFullSample = YES;
+            _exited = nil;
+        } else if (!_needsFullSample) {
+            if (!_exited) _exited = [NSMutableArray new];
+            [_exited addObject:key];
+        }
+    }
 }
 
 - (MMFacts *)factsFor:(uint64_t)generation {
     MMSenses *senses = MMSenses.shared;
     MMSample *s = senses.latest;
-    if (!s || self.wantsFreshSample) {
-        self.wantsFreshSample = NO;
-        NSArray *gone;
-        @synchronized (self) { gone = [_exited copy]; [_exited removeAllObjects]; }
-        // Issue #52: the last sample without the processes that exited, which costs a copy, not a pass.
-        // An exit with no key, or no sample yet, takes a pass. The graph queue may wait on the Senses queue;
-        // Senses never waits on the graph.
-        s = s && gone.count ? [senses sampleWithout:gone] : [senses sampleNow];
+    NSArray<NSValue *> *gone;
+    BOOL needsFullSample;
+    @synchronized (self) {
+        gone = _exited;
+        _exited = nil;
+        needsFullSample = _needsFullSample;
+        _needsFullSample = NO;
     }
+    // Issue #52: dropping known exits costs a copy. An exit with no key, or no sample yet, needs a pass.
+    // The graph queue may wait on the Senses queue; Senses never waits on the graph.
+    if (!s || needsFullSample) s = [senses sampleNow];
+    else if (gone.count) s = [senses sampleWithout:gone];
     return FactsFrom(generation, s, senses.power, NO);
 }
 
@@ -207,7 +220,6 @@ static id gSensesToken, gGraphToken, gReposToken, gGitToken, gClutterToken, gSes
 static dispatch_source_t gReposTimer, gReviewTimer;
 static MMCoreSocket *gSocket;
 static NSMutableSet<NSString *> *gWatchedExits;   // main only: the pid:start keys handed to watchExits
-static BOOL gExitRebuildQueued;                    // main only: a rebuild for exits waits to gather more
 static const NSTimeInterval kExitGather = 0.3;     // how long an exit's rebuild waits for more exits
 static const NSTimeInterval kExitPassNear = 0.5;   // a pass due sooner than this after that rebuilds for them
 
@@ -371,20 +383,20 @@ void MMCoreStart(void) {
                                    MMSignalMemory | MMSignalThermal | MMSignalSleep | MMSignalDisk
                              block:^(MMSignal changed, id detail) {
         if (changed & MMSignalExit) {
-            if ([detail isKindOfClass:NSValue.class]) {
-                MMProcKey k; [(NSValue *)detail getValue:&k size:sizeof k];
+            NSValue *key = [detail isKindOfClass:NSValue.class] ? detail : nil;
+            if (key) {
+                MMProcKey k; [key getValue:&k size:sizeof k];
                 [gWatchedExits removeObject:MMProcKeyString(k)];
-                [source noteExit:detail];
             }
-            source.wantsFreshSample = YES;
+            [source noteExit:key];
             // Issue #52. Exits come in bursts, such as a server and its workers, so one rebuild waits a moment for
             // the rest. When the next pass is due by then, its rebuild drops them. Either way within a second.
             if (changed == MMSignalExit) {
-                if (gExitRebuildQueued) return;
-                gExitRebuildQueued = YES;
+                if (source.exitRebuildQueued) return;
+                source.exitRebuildQueued = YES;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kExitGather * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    gExitRebuildQueued = NO;
-                    if (!gStarted) return;
+                    source.exitRebuildQueued = NO;
+                    if (MMGraph.shared.source != source) return;
                     NSTimeInterval next = MMSenses.shared.untilNextPass;
                     if (next > 0.05 && next < kExitPassNear) return;   // the pass about to run rebuilds without it
                     [MMGraph.shared rebuild:@"exit"];
@@ -432,6 +444,7 @@ void MMCoreStop(void) {
     atomic_store(&gRunning, false);
     // The graph first: a build that a sample or a notification started a moment ago publishes nothing after this.
     [MMGraph.shared stop];
+    MMGraph.shared.source = nil;
     [gSocket stop]; gSocket = nil;
     if (gReviewTimer) { dispatch_source_cancel(gReviewTimer); gReviewTimer = nil; }
     if (gReposTimer) { dispatch_source_cancel(gReposTimer); gReposTimer = nil; }

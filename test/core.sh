@@ -30,3 +30,5 @@ mkdir -p "$MINMACS_HOME/bin" && ln -sf "$BIN" "$MINMACS_HOME/bin/minmacs"
 check "it works through a symlink, as installed" "MinMacs $want, phase 1" "$("$MINMACS_HOME/bin/minmacs" version 2>/dev/null)"
 "$BIN" no-such-verb >/dev/null 2>&1
 check "an unknown verb exits 2" 2 "$?"
+
+. ./test/signing/check.sh
