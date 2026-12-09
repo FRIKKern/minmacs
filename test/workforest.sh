@@ -391,10 +391,11 @@ echo "== recoverable removal checks Git's ident attribute"
 wt ident
 printf 'id.txt ident\n' >"$W/ident/.gitattributes"
 printf '$Id: %040d $\n' 41 >"$W/ident/id.txt"
-G -C "$W/ident" add .gitattributes id.txt && G -C "$W/ident" commit -qm ident
+G -C "$W/ident" add .gitattributes id.txt
+GIT_AUTHOR_DATE=2025-01-01T12:00:00 GIT_COMMITTER_DATE=2025-01-01T12:00:00 G -C "$W/ident" commit -qm ident
 G -C "$W/ident" push -q -u origin ident 2>/dev/null
 printf '$Id: %040d $\n' 42 >"$W/ident/id.txt"
-touch -t 202501011200 "$W/ident/id.txt"
+find "$W/ident" -exec touch -h -t 202501011200 {} +
 check "ident: Git reports no change after the same-length rewrite" "" \
   "$(G -C "$W/ident" -c core.fsmonitor=false -c core.untrackedCache=false -c core.checkStat=default -c core.trustctime=true status --porcelain)"
 r=$("$WF" remove "$W/ident" --yes 2>&1); wf_ident_exit=$?
