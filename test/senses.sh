@@ -150,6 +150,10 @@ sn_fold="$sn_dir/watched"; mkdir -p "$sn_fold"
 sn_out=$(sn folders "$sn_fold")
 check "a new watch saves the current event id at once" True "$(sj 'j["savedAtStart"]')"
 check "a change in the watched folder is pushed" True "$(sj 'j["live"]')"
+# A busy fseventsd can hold back every stream's events for minutes, past any test budget. Say so in the log.
+if [ "$(sj 'j["live"]')" != True ]; then
+  echo "  note  no FSEvents delivery in $(test_time 30) s; fseventsd here: $(ps -Ao pcpu=,time=,comm= | awk '/\/fseventsd$/ {print $1 "% CPU, " $2 " CPU time"}')"
+fi
 check "node_modules is filtered in the callback" False "$(sj 'j["sawSkipped"]')"
 check "stop saves the event id" 1 "$(sj 'j["savedId"]')"
 check "the next watch replays what changed while stopped" True "$(sj 'j["replayed"]')"
