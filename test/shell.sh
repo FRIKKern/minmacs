@@ -12,7 +12,7 @@ export MINMACS_HOME="$sh_dir/home"
 sh_tag="mmshell$$"
 sh_fx="$sh_dir/bin/$sh_tag"
 sh_tab=$(printf '\t')
-sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION=\"2.0.0\""
+sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_VERSION=\"2.0.0\""
 sh_fw="-framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3"
 # shellcheck disable=SC2086
 $sh_cc $sh_fw $(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' | LC_ALL=C sort) test/shell/fixture.m -o "$sh_fx" >"$sh_dir/build.log" 2>&1

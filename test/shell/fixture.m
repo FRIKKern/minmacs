@@ -256,11 +256,12 @@ static NSDictionary *Row(MMFinding *f) {
             [a print:@"closed %@", [a word:0]];
             return 0;
         }],
-        [MMVerbSpec verb:@"_restart-record" usage:@"_restart-record <port> <command>" mutates:NO run:^int(MMArgs *a) {
+        [MMVerbSpec verb:@"_restart-record" usage:@"_restart-record <port> <command> [port-only]" mutates:NO run:^int(MMArgs *a) {
             NSNumber *port = @([a word:0].intValue);
             NSDictionary *endpoint = @{@"family": @AF_INET, @"address": @"127.0.0.1", @"port": port};
-            NSDictionary *restart = @{@"command": [a word:1], @"env": @{@"PATH": @"/usr/bin:/bin"},
-                                      @"port": port, @"endpoints": @[endpoint]};
+            NSMutableDictionary *restart = [@{@"command": [a word:1], @"env": @{@"PATH": @"/usr/bin:/bin"},
+                                              @"port": port} mutableCopy];
+            if (![[a word:2] isEqual:@"port-only"]) restart[@"endpoints"] = @[endpoint];
             MMUndoRecord *record = [MMUndo.shared begin:@"locohost" kind:@"stop" finding:@"restart" subject:@"restart"
                                                    why:@"test" by:@"cli" parent:nil payload:@{@"restart": restart}];
             if (!record) return MMExitFailed;
@@ -269,10 +270,6 @@ static NSDictionary *Row(MMFinding *f) {
             return 0;
         }],
         [MMVerbSpec verb:@"_serve" usage:@"_serve" mutates:NO run:^int(MMArgs *a) {
-#ifdef MM_TESTS
-            NSString *timeout = NSProcessInfo.processInfo.environment[@"SHELL_RESTART_TIMEOUT"];
-            if (timeout) MMSetRestartTestTimeout(timeout.doubleValue);
-#endif
             NSString *err = nil;
             MMCoreSocket *s = [MMCoreSocket serve:^NSDictionary *(NSDictionary *req) {
                 if ([req[@"verb"] isEqual:@"ping"]) return @{@"ok": @YES, @"pid": @(getpid())};

@@ -948,22 +948,22 @@ static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *r
     NSMutableDictionary *env = [MMRecordDict(restart, @"env") mutableCopy] ?: [NSMutableDictionary new];
     env[MMRestartTokenEnv] = token;
     options[@"env"] = env;
-    NSString *problem = [self launchRestart:command options:options gate:input group:pid];
-    close(input);
-    if (!problem) {
+    @try {
+        NSString *problem = [self launchRestart:command options:options gate:input group:pid];
+        close(input);
+        input = -1;
+        if (problem) return problem;
         uint64_t start = MMRestartGroupStart(*pid);
-        if (!start) problem = @"the restart command's identity could not be read";
-        else {
-            NSDictionary *attempt = @{@"boot": boot, @"group": @(*pid), @"start": @(start), @"token": token,
-                                      @"port": @(record.restartPort), @"endpoints": endpoints, @"deadline": @(deadline)};
-            if (![self writeRestartAttempt:attempt problem:nil record:record]) problem = @"could not save the restart attempt";
-            // Until this write the private launcher only waits on the socket. If MinMacs stops before the commit,
-            // closing the socket on exit leaves the launcher with EOF and it runs no recorded command.
-            else if (write(gate[1], "go\n", 3) != 3) problem = @"could not release the restart command";
-        }
+        if (!start) return @"the restart command's identity could not be read";
+        NSDictionary *attempt = @{@"boot": boot, @"group": @(*pid), @"start": @(start), @"token": token,
+                                  @"port": @(record.restartPort), @"endpoints": endpoints, @"deadline": @(deadline)};
+        if (![self writeRestartAttempt:attempt problem:nil record:record]) return @"could not save the restart attempt";
+        // The private launcher only runs its command after the commit. A stop before then closes the gate at EOF.
+        return write(gate[1], "go\n", 3) == 3 ? nil : @"could not release the restart command";
+    } @finally {
+        if (input >= 0) close(input);
+        close(gate[1]);
     }
-    close(gate[1]);
-    return problem;
 }
 
 static NSArray<MMUndoRecord *> *RestartRecords(void) {
@@ -980,7 +980,7 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
     NSString *command = MMRecordString(restart, @"command");
     if (!command.length) return @"the record has no restart command";
     NSInteger port = record.restartPort;
-    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints");
+    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints") ?: @[];
     id saved = restart[@"endpoints"];
     if (saved && (![saved isKindOfClass:NSArray.class] || !endpoints.count || endpoints.count != [saved count]))
         return @"the record's restart endpoints are damaged";

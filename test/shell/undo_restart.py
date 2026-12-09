@@ -12,8 +12,8 @@ import sys
 import tempfile
 
 
-def recv(fd):
-    assert select.select([fd], [], [], 8)[0], "fixture handshake timed out"
+def recv(fd, timeout=8):
+    assert select.select([fd], [], [], timeout)[0], "fixture handshake timed out"
     data = os.read(fd, 256)
     assert data, "fixture closed its handshake"
     return data
@@ -25,7 +25,7 @@ def listen(folder, port):
     with (folder / "commands").open("rb", buffering=0) as commands:
         with (folder / "events").open("wb", buffering=0) as events:
             events.write(b"started\n")
-            if recv(commands.fileno()) != b"bind\n":
+            if recv(commands.fileno(), timeout=40) != b"bind\n":
                 return
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", port))
@@ -39,12 +39,12 @@ def check(name, ok):
     print(f"undo restart: {name}\tyes\t{'yes' if ok else 'no'}", flush=True)
 
 
-def run(env, *args):
-    return subprocess.run([BINARY, *args], env=env, capture_output=True, text=True, timeout=8)
+def run(env, *args, timeout=8):
+    return subprocess.run([BINARY, *args], env=env, capture_output=True, text=True, timeout=timeout)
 
 
-def seed(env, port, command):
-    result = run(env, "_restart-record", str(port), command)
+def seed(env, port, command, *mode):
+    result = run(env, "_restart-record", str(port), command, *mode)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -75,10 +75,10 @@ def server(env, *args):
 
 
 @contextlib.contextmanager
-def setup(home, timeout):
+def setup(home):
     with tempfile.TemporaryDirectory(prefix="undo-", dir=home) as tmp:
         folder = Path(tmp)
-        env = dict(os.environ, MINMACS_HOME=tmp, SHELL_RESTART_TIMEOUT=str(timeout))
+        env = dict(os.environ, MINMACS_HOME=tmp)
         env.pop("MINMACS_COLD", None)
         for name in ("events", "commands"):
             os.mkfifo(folder / name, 0o600)
@@ -96,7 +96,7 @@ def setup(home, timeout):
 
 
 def durability_and_socket(home):
-    with setup(home, 30) as (folder, env, port, command, events, commands):
+    with setup(home) as (folder, env, port, command, events, commands):
         rid = seed(env, port, command)
         with server(env):
             with process(env, "restore", rid, "--json"):
@@ -118,17 +118,17 @@ def durability_and_socket(home):
 
 
 def same_port(home):
-    with setup(home, 2) as (folder, env, port, command, events, commands):
-        first = seed(env, port, command)
+    with setup(home) as (folder, env, port, command, events, commands):
+        first = seed(env, port, command, "port-only")
         duplicate = folder / "duplicate"
         second = seed(env, port, "touch " + shlex.quote(str(duplicate)))
         with server(env):
             with process(env, "restore", first, "--json") as restoring:
                 assert recv(events) == b"started\n"
                 # The original launcher cannot bind until the request for the second record has answered.
-                refused = run(env, "restore", second, "--json")
+                refused = run(env, "restore", second, "--json", timeout=40)
                 body = json.loads(refused.stdout)["restored"][0]
-                check("two records on one port cannot launch in parallel",
+                check("a port-only record blocks a competing record on the same port",
                       refused.returncode == 1 and "another restart is still running" in body["problem"]
                       and not duplicate.exists())
                 assert restoring.wait(timeout=8) == 1
