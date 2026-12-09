@@ -113,7 +113,17 @@ static void Rest(void) {
     RestTable();
     RestWorld();
     MMSnapshot *s = WorldSnapshot();
-    MMPerformance *p = Build(s);
+    __block MMPerformance *p;
+    __block MMPerformanceSideRing *limitedRing;
+    dispatch_sync(MMQueue(@"windowtest", @"build", QOS_CLASS_USER_INITIATED), ^{
+        MMPerformanceUseMemoryTotal(7 * GB);
+        limitedRing = [MMPerformance from:s history:s.history lookBack:nil].memory;
+        MMPerformanceUseMemoryTotal(16 * GB);
+        p = [MMPerformance from:s history:s.history lookBack:nil];
+        MMPerformanceUseMemoryTotal(0);
+    });
+    T(@"rest: the ring caps the 8 GiB reading at 7 GiB", @"yes", YN(limitedRing.total == 7 * GB && limitedRing.used == limitedRing.total));
+    T(@"rest: the fixture's 16 GiB total leaves all 8 GiB in use", @"yes", YN(p.memory.total == 16 * GB && p.memory.used == 8 * GB));
     MMWindowExtras *x = [MMWindowExtras readWithLogin:NO];
     MMWindowModel *m = MMWindowModelFrom(s, p, x);
     MMWindowGroup *rest = RestOf(m);
@@ -135,7 +145,7 @@ static void Rest(void) {
       [NSString stringWithFormat:@"%@ | %ld %llu", [[two.lines valueForKey:@"name"] componentsJoinedByString:@","], (long)two.more, two.moreBytes]);
     MMWindowRestList *cut = MMWindowRestListOf(mac, 1);
     T(@"rest: macOS's memory in no process is a line of its own, and the rest say how many and how much", @"yes and 1 smaller, 9 MB",
-      [NSString stringWithFormat:@"%@ %@", YN([cut.lines.firstObject.name isEqualToString:@"Kernel and system memory"] || cut.lines.count == 1), MMWindowRestMoreLine(cut.more, cut.moreBytes)]);
+      [NSString stringWithFormat:@"%@ %@", YN([cut.lines.firstObject.name isEqualToString:@"Kernel and system memory"]), MMWindowRestMoreLine(cut.more, cut.moreBytes)]);
     T(@"rest: macOS counts its root daemons, which cannot be measured", @"3 2", [NSString stringWithFormat:@"%ld %ld", (long)MMWindowRestProcessCount(mac), (long)MMWindowRestListOf(mac, 12).unmeasured]);
     uint64_t sum = 0;
     for (MMWindowRow *r in rest.rows) sum += r.bytes;

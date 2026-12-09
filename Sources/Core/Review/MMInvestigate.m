@@ -18,8 +18,26 @@ const NSInteger MMInvestigateDefaultEstimate = 35000;
                     audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema;
 @end
 
+MMUsage *MMReviewStoredUsage(id value);
+
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
+
+static NSInteger NonnegativeInteger(id v) {
+    if (![v isKindOfClass:NSNumber.class]) return 0;
+    double n = [v doubleValue];
+    if (!isfinite(n) || n < 0) return 0;
+    return n < (double)NSIntegerMax ? (NSInteger)n : NSIntegerMax;
+}
+
+static NSString *Prefix(NSString *s, NSUInteger length) {
+    if (s.length <= length) return s;
+    return [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:length].location];
+}
+
+static NSString *Ellipsize(NSString *s, NSUInteger length) {
+    return s.length > length ? [Prefix(s, length - 1) stringByAppendingString:@"…"] : s;
+}
 
 static NSString *Tilde(NSString *s) {
     NSString *home = NSHomeDirectory();
@@ -29,12 +47,17 @@ static NSString *Tilde(NSString *s) {
 }
 
 static NSString *Real(NSString *path) {
-    char buf[PATH_MAX];
-    return path.length && realpath(path.fileSystemRepresentation, buf) ? @(buf) : nil;
+    if (!Str(path).length) return nil;
+    unichar nul = 0;
+    if ([path rangeOfString:[NSString stringWithCharacters:&nul length:1] options:NSLiteralSearch].location != NSNotFound) return nil;
+    char input[PATH_MAX], real[PATH_MAX];
+    if (![path getFileSystemRepresentation:input maxLength:sizeof input] || !realpath(input, real)) return nil;
+    return [[NSFileManager defaultManager] stringWithFileSystemRepresentation:real length:strlen(real)];
 }
 
 /// YES when path is folder or lies below it. Both are real paths.
 static BOOL Inside(NSString *path, NSString *folder) {
+    if (!path.length || !folder.length) return NO;
     if ([folder isEqualToString:@"/"]) return YES;
     return [path isEqualToString:folder] || [path hasPrefix:[folder stringByAppendingString:@"/"]];
 }
@@ -42,14 +65,16 @@ static BOOL Inside(NSString *path, NSString *folder) {
 #pragma mark - Scope
 
 NSString *MMInvestigateScoped(NSArray<NSString *> *folders, NSString *path, NSString **reason) {
-    if (!folders.count) { if (reason) *reason = @"no folder is in scope"; return nil; }
+    if (reason) *reason = nil;
+    if (!Str(folders.firstObject).length) { if (reason) *reason = @"no folder is in scope"; return nil; }
+    if (path && !Str(path)) { if (reason) *reason = @"file_path is missing"; return nil; }
     NSString *p = path.length ? path : folders.firstObject;
     if ([p isEqualToString:@"~"] || [p hasPrefix:@"~/"]) p = p.stringByExpandingTildeInPath;
     if (!p.isAbsolutePath) p = [folders.firstObject stringByAppendingPathComponent:p];
     // realpath resolves every symlink and every .. before the check, so neither can lead out.
     NSString *real = Real(p);
     if (!real) { if (reason) *reason = [NSString stringWithFormat:@"%@ does not exist", Tilde(p)]; return nil; }
-    for (NSString *f in folders) if (Inside(real, f)) return real;
+    for (NSString *f in folders) if (Str(f) && Inside(real, f)) return real;
     if (reason) *reason = [NSString stringWithFormat:@"%@ is outside the folders of this investigation", Tilde(p)];
     return nil;
 }
@@ -95,10 +120,14 @@ NSArray<NSString *> *MMInvestigateFolders(NSArray<NSString *> *candidates) {
     MMInvestigation *r = [MMInvestigation new];
     r.subjectID = j[@"subject"]; r.title = Str(j[@"title"]); r.question = Str(j[@"question"]);
     r.answer = Str(j[@"answer"]); r.error = Str(j[@"error"]); r.model = Str(j[@"model"]);
-    r.folders = [j[@"folders"] isKindOfClass:NSArray.class] ? j[@"folders"] : @[];
-    r.usage = [MMUsage fromJSON:Dict(j[@"usage"])];
-    r.toolCalls = [j[@"tool_calls"] integerValue]; r.refused = [j[@"refused"] integerValue]; r.bytesRead = [j[@"bytes_read"] integerValue];
-    if ([j[@"at"] isKindOfClass:NSNumber.class]) r.at = [NSDate dateWithTimeIntervalSince1970:[j[@"at"] doubleValue]];
+    NSMutableArray *folders = [NSMutableArray new];
+    if ([j[@"folders"] isKindOfClass:NSArray.class])
+        for (id f in j[@"folders"]) if (Str(f).length) [folders addObject:f];
+    r.folders = folders;
+    r.usage = MMReviewStoredUsage(j[@"usage"]);
+    r.toolCalls = NonnegativeInteger(j[@"tool_calls"]); r.refused = NonnegativeInteger(j[@"refused"]);
+    r.bytesRead = NonnegativeInteger(j[@"bytes_read"]);
+    if ([j[@"at"] isKindOfClass:NSNumber.class] && isfinite([j[@"at"] doubleValue])) r.at = [NSDate dateWithTimeIntervalSince1970:[j[@"at"] doubleValue]];
     return r;
 }
 
@@ -107,7 +136,11 @@ NSArray<NSString *> *MMInvestigateFolders(NSArray<NSString *> *candidates) {
 @implementation MMInvestigateEstimate
 
 - (NSString *)sentence {
-    NSString *model = self.model.length ? [[self.model substringToIndex:1].uppercaseString stringByAppendingString:[self.model substringFromIndex:1]] : @"Opus";
+    NSString *model = @"Opus";
+    if (self.model.length) {
+        NSRange first = [self.model rangeOfComposedCharacterSequenceAtIndex:0];
+        model = [[self.model substringWithRange:first].uppercaseString stringByAppendingString:[self.model substringFromIndex:NSMaxRange(first)]];
+    }
     NSNumberFormatter *f = [NSNumberFormatter new];
     f.numberStyle = NSNumberFormatterDecimalStyle; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
     NSString *n = [f stringFromNumber:@(self.tokens)];
@@ -195,9 +228,13 @@ static NSString *const kSystem =
     @"Never print secrets, keys, tokens or the contents of .env files. Use few tool calls: read what answers the question, then stop. "
     @"Answer in at most five plain sentences, and name the files and facts you used.";
 
+static BOOL MMInvestigateCountsForEstimate(MMInvestigation *run) {
+    return [run.model isEqualToString:MMInvestigateModel] && run.answer && run.usage.uncached > 0;
+}
+
 @implementation MMInvestigations {
     NSMutableDictionary<NSString *, MMInvestigation *> *_latest;
-    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished runs, newest first
+    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished Opus runs, newest first
     BOOL _loaded, _loading;
     dispatch_queue_t _queue;                            // runs, one at a time
     dispatch_queue_t _prepare;                          // loads and estimates, so an alert never waits on a run
@@ -246,7 +283,8 @@ static NSString *const kSystem =
     if (!last.count) { e.tokens = MMInvestigateDefaultEstimate; return e; }
     NSArray *sorted = [last sortedArrayUsingSelector:@selector(compare:)];
     NSUInteger n = sorted.count;
-    e.tokens = n % 2 ? [sorted[n / 2] integerValue] : ([sorted[n / 2 - 1] integerValue] + [sorted[n / 2] integerValue]) / 2;
+    NSInteger hi = [sorted[n / 2] integerValue], lo = [sorted[(n - 1) / 2] integerValue];
+    e.tokens = lo + (hi - lo) / 2;
     e.basedOn = (NSInteger)n;
     return e;
 }
@@ -260,7 +298,7 @@ static NSString *const kSystem =
             MMInvestigation *r = [MMInvestigation fromJSON:e.body];
             if (!r) continue;
             if (!_latest[r.subjectID]) _latest[r.subjectID] = r;
-            if (r.answer && r.usage.uncached > 0) [_costs addObject:@(r.usage.uncached)];
+            if (MMInvestigateCountsForEstimate(r)) [_costs addObject:@(r.usage.uncached)];
         }
         _loaded = YES; _loading = NO;
     }
@@ -271,24 +309,30 @@ static NSString *const kSystem =
     @synchronized (self) {
         _loaded = YES;
         _latest[run.subjectID] = run;
-        if (run.answer && run.usage.uncached > 0) [_costs insertObject:@(run.usage.uncached) atIndex:0];
+        if (MMInvestigateCountsForEstimate(run)) [_costs insertObject:@(run.usage.uncached) atIndex:0];
     }
 }
 
 /// The audit lines the tool server wrote: how many calls, how many refused, and the bytes handed over.
 static void ReadAudit(NSString *path, MMInvestigation *r) {
-    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
-        NSDictionary *j = line.length ? Dict([NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil]) : nil;
-        if (!j) continue;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length;) {
+        const uint8_t *end = memchr(bytes + i, '\n', data.length - i);
+        NSUInteger n = end ? (NSUInteger)(end - bytes) - i : data.length - i;
+        NSData *line = [NSData dataWithBytes:bytes + i length:n];
+        i += n + (end != NULL);
+        NSDictionary *j = n ? Dict([NSJSONSerialization JSONObjectWithData:line options:0 error:nil]) : nil;
+        if (!Str(j[@"tool"])) continue;
         r.toolCalls++;
         if (Str(j[@"refused"])) r.refused++;
-        r.bytesRead += [j[@"bytes"] integerValue];
+        r.bytesRead += MIN(NonnegativeInteger(j[@"bytes"]), NSIntegerMax - r.bytesRead);
     }
 }
 
 /// The running record for subject, put in memory, or nil when one already runs for it.
 - (MMInvestigation *)reserve:(MMInvestigateSubject *)subject question:(NSString *)question {
+    if (!subject.subjectID.length) return nil;
     MMInvestigation *r = [MMInvestigation new];
     r.subjectID = subject.subjectID; r.title = subject.title; r.folders = subject.folders; r.model = MMInvestigateModel;
     r.question = question.length ? question : subject.question; r.at = NSDate.date; r.running = YES;
@@ -320,29 +364,31 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
     NSString *audit = [dir stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".jsonl"]];
     NSMutableArray *shown = [NSMutableArray new];
     for (NSString *f in subject.folders) [shown addObject:Tilde(f)];
-    NSString *prompt = [NSString stringWithFormat:@"Subject: %@\nFolders: %@\nQuestion: %@\n", MMClip(subject.title, 200) ?: @"a folder",
-                        [shown componentsJoinedByString:@", "], MMClip(r.question, 1000) ?: @""];
+    NSString *prompt = [NSString stringWithFormat:@"Subject: %@\nFolders: %@\nQuestion: %@\n", Ellipsize(MMClip(subject.title, 0), 200) ?: @"a folder",
+                        [shown componentsJoinedByString:@", "], Ellipsize(MMClip(r.question, 0), 1000) ?: @""];
     MMAnswer *a = [MMModel investigate:prompt system:system folders:subject.folders audit:audit
                               maxTurns:[tier isEqualToString:MMInvestigateModel] && !schema ? MMInvestigateMaxTurns : MMInvestigateTurns(tier)
                                   tier:tier schema:schema];
-    if (json) *json = a.json;
+    NSDictionary *answer = Dict(a.json);
+    if (json) *json = answer;
     [MMBudget.shared record:a.usage expert:@"investigate"];
-    ReadAudit(audit, r);
-    [NSFileManager.defaultManager removeItemAtPath:audit error:nil];
     MMInvestigation *done = [MMInvestigation fromJSON:r.json];
+    ReadAudit(audit, done);
+    [NSFileManager.defaultManager removeItemAtPath:audit error:nil];
     done.usage = a.usage;
     done.model = a.model ?: MMInvestigateModel;
-    NSString *text = Str(a.json[@"text"]) ?: Str(a.json[@"evidence"]);
-    if (schema && Str(a.json[@"reason"]).length)
-        text = [NSString stringWithFormat:@"%@ %@", Str(a.json[@"evidence"]) ?: @"", Str(a.json[@"reason"])];
+    NSString *text = Str(answer[@"text"]) ?: Str(answer[@"evidence"]);
+    if (schema && Str(answer[@"reason"]).length)
+        text = [NSString stringWithFormat:@"%@ %@", Str(answer[@"evidence"]) ?: @"", Str(answer[@"reason"])];
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     // The answer is redacted with the home folder as ~, as everything the review sends or saves.
-    if (text.length) done.answer = MMRedact(Tilde([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]));
+    if (text.length) done.answer = MMRedact(Tilde(text));
     else done.error = a.error ?: @"the model did not answer";
     [MMLog.shared append:@"investigate" rid:nil expert:subject.expert ?: @"investigate" subject:done.subjectID
                    state:done.answer ? @"done" : @"failed" body:done.json];
     @synchronized (self) {
         _latest[done.subjectID] = done;
-        if (done.answer && done.usage.uncached > 0) [_costs insertObject:@(done.usage.uncached) atIndex:0];
+        if (MMInvestigateCountsForEstimate(done)) [_costs insertObject:@(done.usage.uncached) atIndex:0];
     }
     if (!done.answer && error) *error = done.error;
     return done;
@@ -370,10 +416,10 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
         NSMutableString *text = [[self costText:x estimate:e] mutableCopy];
         MMInvestigation *last = [self latestFor:x.subjectID];
         if (last.answer) {
-            NSString *a = last.answer.length > 600 ? [[last.answer substringToIndex:599] stringByAppendingString:@"…"] : last.answer;
+            NSString *a = Ellipsize(last.answer, 600);
             [text appendFormat:@"\n\nThe last answer: %@", a];
         }
-        NSString *title = x.title.length > 60 ? [[x.title substringToIndex:59] stringByAppendingString:@"…"] : x.title;
+        NSString *title = Ellipsize(x.title, 60);
         NSString *q = confirm ? confirm([NSString stringWithFormat:@"Investigate %@?", title ?: @"this"], text, x.question) : nil;
         if (!q) return;
         [self start:x question:q.length ? q : nil done:^(MMInvestigation *run, NSString *error) {
@@ -431,7 +477,47 @@ static BOOL SecretName(NSString *name) {
 }
 
 static BOOL Binary(NSData *d) {
-    return memchr(d.bytes, 0, MIN(d.length, (NSUInteger)8192)) != NULL;
+    return d.length && memchr(d.bytes, 0, MIN(d.length, (NSUInteger)8192)) != NULL;
+}
+
+/// The trailing bytes of a UTF-8 scalar that could be completed, or zero.
+static NSUInteger IncompleteUTF8Suffix(NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger start = data.length - 1;
+    while (start > 0 && data.length - start < 3 && (bytes[start] & 0xC0) == 0x80) start--;
+    uint8_t lead = bytes[start];
+    if (lead < 0xC2 || lead > 0xF4) return 0;
+    NSUInteger width = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    NSUInteger tail = data.length - start;
+    if (tail >= width) return 0;
+    if (tail > 1) {
+        // These lead bytes restrict the second byte to the Unicode scalar range and exclude overlong encodings.
+        uint8_t second = bytes[start + 1];
+        if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second >= 0xA0) ||
+            (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second >= 0x90)) return 0;
+    }
+    return tail;
+}
+
+static NSString *ReadText(NSData *data, BOOL truncated) {
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text && truncated) {
+        NSUInteger tail = IncompleteUTF8Suffix(data);
+        if (tail)
+            text = [[NSString alloc] initWithBytes:data.bytes length:data.length - tail encoding:NSUTF8StringEncoding];
+    }
+    return text ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+}
+
+static NSString *BoundedOutput(NSString *text) {
+    if ([text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= kMaxOutput) return text;
+    NSString *marker = @"[cut here: the output limit]\n";
+    NSMutableData *prefix = [NSMutableData dataWithLength:kMaxOutput - [marker lengthOfBytesUsingEncoding:NSUTF8StringEncoding]];
+    NSUInteger used = 0;
+    [text getBytes:prefix.mutableBytes maxLength:prefix.length usedLength:&used encoding:NSUTF8StringEncoding
+           options:0 range:NSMakeRange(0, text.length) remainingRange:NULL];
+    prefix.length = used;
+    return [[[NSString alloc] initWithData:prefix encoding:NSUTF8StringEncoding] stringByAppendingString:marker];
 }
 
 /// Hard links. A file with more than one link is one file under several names, and a name inside the folders may be
@@ -459,9 +545,13 @@ static BOOL Binary(NSData *d) {
         char *roots[] = {(char *)f.fileSystemRepresentation, NULL};
         FTS *fts = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
         if (!fts) { _complete = NO; continue; }
-        FTSENT *e;
-        while ((e = fts_read(fts))) {
+        for (;;) {
+            errno = 0;
+            FTSENT *e = fts_read(fts);
+            if (!e) { if (errno) _complete = NO; break; }
             if (++seen > kMaxWalk * 4) { _complete = NO; break; }
+            if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS || e->fts_info == FTS_DC)
+                _complete = NO;
             if (e->fts_info != FTS_F || e->fts_statp->st_nlink < 2) continue;
             NSString *k = [NSString stringWithFormat:@"%d:%llu", e->fts_statp->st_dev, (unsigned long long)e->fts_statp->st_ino];
             _names[k] = @(_names[k].integerValue + 1);
@@ -480,14 +570,20 @@ static BOOL Binary(NSData *d) {
 
 /// Opens a real path for reading and checks the file it got, so a swap after the check cannot lead out.
 /// A file with more than one hard link is read only when links finds every one of its names inside the folders.
-static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString *real, NSUInteger max, NSString **reason) {
+static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString *real, NSUInteger max,
+                          BOOL *truncated, NSString **reason) {
     // O_NONBLOCK, so a named pipe or a device in the folder never holds the tool server. A regular file reads as before.
     int fd = open(real.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) { *reason = [NSString stringWithFormat:@"%@ could not be opened", Tilde(real)]; return nil; }
     struct stat st;
     char got[PATH_MAX];
-    BOOL ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && fcntl(fd, F_GETPATH, got) == 0;
-    if (ok) { ok = NO; for (NSString *f in folders) if (Inside(@(got), f)) ok = YES; }
+    BOOL ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && fcntl(fd, F_GETPATH, got) == 0;
+    if (ok) {
+        NSString *opened = [NSFileManager.defaultManager stringWithFileSystemRepresentation:got length:strlen(got)];
+        ok = NO;
+        for (NSString *f in folders) if (Inside(opened, f)) { ok = YES; break; }
+        if (ok && SecretName(opened.lastPathComponent)) ok = NO;
+    }
     if (!ok) { close(fd); *reason = [NSString stringWithFormat:@"%@ is not a file inside the folders", Tilde(real)]; return nil; }
     if (![links allInside:&st]) {
         close(fd);
@@ -495,10 +591,18 @@ static NSData *ReadScoped(NSArray *folders, MMInvestigateLinks *links, NSString 
         return nil;
     }
     NSMutableData *d = [NSMutableData dataWithLength:MIN((NSUInteger)st.st_size, max)];
-    ssize_t n = d.length ? read(fd, d.mutableBytes, d.length) : 0;
+    uint8_t *bytes = d.mutableBytes;
+    NSUInteger used = 0;
+    while (used < d.length) {
+        ssize_t n = read(fd, bytes + used, d.length - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { close(fd); *reason = @"the file could not be read"; return nil; }
+        if (n == 0) break;
+        used += (NSUInteger)n;
+    }
+    if (truncated) *truncated = used == max && fstat(fd, &st) == 0 && st.st_size > (off_t)used;
     close(fd);
-    if (n < 0) { *reason = @"the file could not be read"; return nil; }
-    d.length = (NSUInteger)n;
+    d.length = used;
     return d;
 }
 
@@ -518,7 +622,12 @@ static NSRegularExpression *GlobRegex(NSString *glob) {
         else if (c == '{') { [r appendString:@"(?:"]; brace = YES; }
         else if (c == '}' && brace) { [r appendString:@")"]; brace = NO; }
         else if (c == ',' && brace) [r appendString:@"|"];
-        else [r appendString:[NSRegularExpression escapedPatternForString:[NSString stringWithCharacters:&c length:1]]];
+        else {
+            NSUInteger end = NSMaxRange([glob rangeOfComposedCharacterSequenceAtIndex:i]);
+            [r appendString:[NSRegularExpression escapedPatternForString:[glob substringWithRange:NSMakeRange(i, end - i)]]];
+            i = end;
+            continue;
+        }
         i++;
     }
     [r appendString:@"$"];
@@ -534,19 +643,24 @@ static BOOL Matches(NSRegularExpression *re, NSString *s) {
 static BOOL Walk(NSString *base, BOOL (^visit)(NSString *path, NSString *rel, off_t size)) {
     char *roots[] = {(char *)base.fileSystemRepresentation, NULL};
     FTS *fts = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
-    if (!fts) return YES;
+    if (!fts) return NO;
     NSUInteger seen = 0;
     BOOL whole = YES;
-    FTSENT *e;
-    while ((e = fts_read(fts))) {
+    for (;;) {
+        errno = 0;
+        FTSENT *e = fts_read(fts);
+        if (!e) { if (errno) whole = NO; break; }
         if (++seen > kMaxWalk) { whole = NO; break; }
+        if (e->fts_info == FTS_DNR || e->fts_info == FTS_ERR || e->fts_info == FTS_NS || e->fts_info == FTS_DC)
+            whole = NO;
         if (e->fts_info == FTS_D && e->fts_level > 0 && (!strcmp(e->fts_name, ".git") || !strcmp(e->fts_name, "node_modules"))) {
             fts_set(fts, e, FTS_SKIP); continue;
         }
         if (e->fts_info != FTS_F) continue;   // a symlink is FTS_SL under FTS_PHYSICAL, and is never read
-        NSString *p = @(e->fts_path);
+        NSString *p = [NSFileManager.defaultManager stringWithFileSystemRepresentation:e->fts_path length:e->fts_pathlen];
+        if (!p || !Inside(p, base)) continue;
         NSString *rel = p.length > base.length ? [p substringFromIndex:base.length + 1] : p.lastPathComponent;
-        if (!visit(p, rel, e->fts_statp->st_size)) break;
+        if (!visit(p, rel, e->fts_statp->st_size)) { whole = NO; break; }
     }
     fts_close(fts);
     return whole;
@@ -581,19 +695,20 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
         if (!path.length) { *refused = @"file_path is missing"; return nil; }
         NSString *real = MMInvestigateScoped(folders, path, &reason);
         if (!real) { *refused = reason; return nil; }
-        if (SecretName(real.lastPathComponent)) { *refused = [NSString stringWithFormat:@"%@ may hold secrets and is not read", Tilde(real)]; return nil; }
-        NSData *d = ReadScoped(folders, links, real, kMaxReadBytes, &reason);
+        if (SecretName(real.lastPathComponent) || SecretName(path.lastPathComponent)) {
+            *refused = [NSString stringWithFormat:@"%@ may hold secrets and is not read", Tilde(real)]; return nil;
+        }
+        BOOL truncated;
+        NSData *d = ReadScoped(folders, links, real, kMaxReadBytes, &truncated, &reason);
         if (!d) { *refused = reason; return nil; }
         if (Binary(d)) { *refused = [NSString stringWithFormat:@"%@ is not a text file", Tilde(real)]; return nil; }
-        NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:d encoding:NSISOLatin1StringEncoding];
+        NSString *text = ReadText(d, truncated);
         NSArray *lines = [text componentsSeparatedByString:@"\n"];
-        NSInteger offset = MAX(1, [args[@"offset"] integerValue]), limit = [args[@"limit"] integerValue];
+        NSInteger offset = MAX(1, NonnegativeInteger(args[@"offset"])), limit = NonnegativeInteger(args[@"limit"]);
         if (limit <= 0 || limit > 2000) limit = 2000;
         NSMutableString *out = [NSMutableString new];
-        for (NSInteger i = offset - 1; i < (NSInteger)lines.count && i < offset - 1 + limit; i++) {
-            NSString *l = lines[i];
-            if (l.length > 2000) l = [l substringToIndex:2000];
-            [out appendFormat:@"%6ld\t%@\n", (long)i + 1, MMRedact(l)];
+        for (NSInteger i = offset - 1; i < (NSInteger)lines.count && i - (offset - 1) < limit; i++) {
+            [out appendFormat:@"%6ld\t%@\n", (long)i + 1, Prefix(MMRedact(lines[i]), 2000)];
             if (out.length > kMaxOutput) { [out appendString:@"[cut here: the output limit]\n"]; break; }
         }
         if (!out.length) [out appendString:@"[no lines in this range]\n"];
@@ -615,13 +730,15 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
         }
         NSRegularExpression *re = nil, *whole = nil;
         if (grep) {
-            NSRegularExpressionOptions o = [args[@"case_insensitive"] boolValue] ? NSRegularExpressionCaseInsensitive : 0;
+            id fold = args[@"case_insensitive"];
+            NSRegularExpressionOptions o = [fold isKindOfClass:NSNumber.class] && [fold boolValue] ? NSRegularExpressionCaseInsensitive : 0;
             re = [NSRegularExpression regularExpressionWithPattern:pattern options:o error:nil];
             // One pass over the whole file first, with ^ and $ at each line, so a file with no match is never split.
             whole = [NSRegularExpression regularExpressionWithPattern:pattern options:o | NSRegularExpressionAnchorsMatchLines error:nil];
             if (!re || !whole) { *refused = @"the pattern is not a valid regular expression"; return nil; }
         }
         NSRegularExpression *g = glob.length ? GlobRegex(glob) : nil;
+        if (glob.length && !g) { *refused = @"the pattern is not a valid regular expression"; return nil; }
         BOOL nameOnly = glob.length && ![glob containsString:@"/"];
         NSMutableString *out = [NSMutableString new];
         __block NSUInteger hits = 0, more = 0;
@@ -641,7 +758,7 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
                 }
                 if (SecretName(p.lastPathComponent) || size > (off_t)kMaxFileForGrep) return YES;
                 NSString *why = nil;
-                NSData *d = ReadScoped(folders, links, p, kMaxFileForGrep, &why);
+                NSData *d = ReadScoped(folders, links, p, kMaxFileForGrep, NULL, &why);
                 if (!d || Binary(d)) return YES;
                 NSString *text = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
                 if (!text || !Matches(whole, text)) return YES;
@@ -650,8 +767,7 @@ static NSString *CallTool(NSArray *folders, NSString *name, NSDictionary *args, 
                     lineNo++;
                     if (!Matches(re, line)) return;
                     if (hits < cap) {
-                        NSString *l = line.length > 300 ? [line substringToIndex:300] : line;
-                        [out appendFormat:@"%@:%ld: %@\n", Tilde(p), (long)lineNo, MMRedact(l)];
+                        [out appendFormat:@"%@:%ld: %@\n", Tilde(p), (long)lineNo, Prefix(MMRedact(line), 300)];
                     } else more++;
                     hits++;
                 }];
@@ -673,11 +789,17 @@ static NSString *Line(id obj) {
 }
 
 int MMInvestigateServeTools(NSArray<NSString *> *folders, NSString *audit, MMInvestigateReadLine readLine, MMInvestigateWriteLine write) {
+    // Only keep original, canonical directories and count overlapping roots once.
+    NSMutableArray *roots = [NSMutableArray new];
+    for (NSString *folder in MMInvestigateFolders(folders)) if ([folders containsObject:folder]) [roots addObject:folder];
     NSFileHandle *log = nil;
     if (audit.length) {
-        [NSFileManager.defaultManager createFileAtPath:audit contents:nil attributes:@{NSFilePosixPermissions: @0600}];
-        log = [NSFileHandle fileHandleForWritingAtPath:audit];
-        [log seekToEndOfFile];
+        int fd = open(audit.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) log = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+            else close(fd);
+        }
     }
     NSString *line;
     while ((line = readLine())) {
@@ -686,7 +808,7 @@ int MMInvestigateServeTools(NSArray<NSString *> *folders, NSString *audit, MMInv
             if (!m) continue;
             id rid = m[@"id"];
             NSString *method = Str(m[@"method"]);
-            if (!rid || rid == NSNull.null) continue;   // a notification, such as notifications/initialized
+            if (!Str(rid) && ![rid isKindOfClass:NSNumber.class]) continue;
             NSDictionary *params = Dict(m[@"params"]) ?: @{};
             id result = nil;
             if ([method isEqualToString:@"initialize"]) {
@@ -698,18 +820,21 @@ int MMInvestigateServeTools(NSArray<NSString *> *folders, NSString *audit, MMInv
                 result = @{@"tools": ToolList()};
             } else if ([method isEqualToString:@"tools/call"]) {
                 NSString *subject = nil, *refused = nil;
-                NSString *text = CallTool(folders, Str(params[@"name"]), Dict(params[@"arguments"]) ?: @{}, &subject, &refused);
+                NSString *text = BoundedOutput(CallTool(roots, Str(params[@"name"]), Dict(params[@"arguments"]) ?: @{}, &subject, &refused));
                 NSString *body = text ?: [NSString stringWithFormat:@"Refused: %@.", refused];
                 result = @{@"content": @[@{@"type": @"text", @"text": body}], @"isError": text ? @NO : @YES};
                 NSMutableDictionary *a = [@{@"tool": Str(params[@"name"]) ?: @"", @"bytes": @(text ? [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] : 0)} mutableCopy];
                 if (subject) a[@"path"] = Tilde(subject);
                 if (refused) a[@"refused"] = MMRedact(Tilde(refused)) ?: @"";
-                [log writeData:[[Line(a) stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+                if (log && ![log writeData:[[Line(a) stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding] error:nil]) {
+                    [log closeAndReturnError:nil];
+                    log = nil;
+                }
             }
             if (result) write(Line(@{@"jsonrpc": @"2.0", @"id": rid, @"result": result}));
             else write(Line(@{@"jsonrpc": @"2.0", @"id": rid, @"error": @{@"code": @(-32601), @"message": @"method not found"}}));
         }
     }
-    [log closeFile];
+    [log closeAndReturnError:nil];
     return 0;
 }

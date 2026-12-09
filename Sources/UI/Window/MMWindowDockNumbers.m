@@ -21,8 +21,7 @@
         BOOL onDisk = row.kind == MMWindowWorktree || row.kind == MMWindowCache;
         [out addObject:@{@"name": row.shownName}];
         NSArray<NSString *> *size = row.showsSize ? MMWindowSize2(row.bytes, onDisk) : @[@(row.tabs).stringValue, row.tabs == 1 ? @"tab" : @"tabs"];
-        // A size not measured yet is a line of words, and no number stands for it.
-        if (row.sizeWord) [out addObject:@{@"label": MMWindowNotMeasured}];
+        if (row.sizeDetail) [out addObject:@{@"label": row.sizeDetail}];
         else [out addObject:@{@"big": size[0], @"unit": size[1]}];
         if (row.showsSize) {
             uint64_t used = ring.diskTotal > ring.diskFree ? ring.diskTotal - ring.diskFree : 0;

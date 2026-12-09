@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380" role="img" aria-labelledby="title description">
+  <title id="title">MinMacs architecture</title>
+  <desc id="description">One Core sampler normally runs every five seconds. It shares a snapshot with MinMacs, LocoHost, WorkForest, Noo-Noo and Insomnia. A shared broker applies rules before asking a model when needed. Core checks actions and records undo before acting. Removed items can be recovered through Git, the Trash or a recovery copy.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; text-anchor: middle; fill: #f3eee4; }
+    .heading { font-size: 24px; font-weight: 650; }
+    .expert { font-size: 20px; font-weight: 650; }
+    .detail { font-size: 17px; fill: #c8bfb4; }
+    .box { stroke: #57504a; }
+    .shared { fill: #2c2826; }
+    .routes { fill: none; stroke: #a89d91; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+
+  <rect x=".5" y=".5" width="759" height="379" rx="14" fill="#201e1d" stroke="#46403b"/>
+
+  <g class="routes">
+    <path d="M380 94v56 M94 150v-28h572v28 M237 122v28 M523 122v28"/>
+    <path d="m89 144 5 6 5-6 m133 0 5 6 5-6 m133 0 5 6 5-6 m133 0 5 6 5-6 m133 0 5 6 5-6"/>
+    <path d="M94 220v27h572v-27 M237 220v27 M380 220v27 M523 220v27 M201 247v38 M559 247v38"/>
+    <path d="m196 279 5 6 5-6 m348 0 5 6 5-6"/>
+  </g>
+  <path d="M378 116h4v4h4v4h-4v4h-4v-4h-4v-4h4z" fill="#e5577a" shape-rendering="crispEdges"/>
+
+  <rect class="box shared" x="206" y="26" width="348" height="68" rx="8"/>
+  <text class="heading" x="380" y="55">Shared Core</text>
+  <text class="detail" x="380" y="79">One 5-second sampler</text>
+
+  <g class="box" fill="#201e1d">
+    <rect x="27" y="150" width="134" height="70" rx="8"/>
+    <rect x="170" y="150" width="134" height="70" rx="8"/>
+    <rect x="313" y="150" width="134" height="70" rx="8"/>
+    <rect x="456" y="150" width="134" height="70" rx="8"/>
+    <rect x="599" y="150" width="134" height="70" rx="8"/>
+  </g>
+  <g class="expert">
+    <text x="94" y="181">MinMacs</text>
+    <text x="237" y="181">LocoHost</text>
+    <text x="380" y="181">WorkForest</text>
+    <text x="523" y="181">Noo-Noo</text>
+    <text x="666" y="181">Insomnia</text>
+  </g>
+  <g class="detail">
+    <text x="94" y="204">Apps</text>
+    <text x="237" y="204">Dev servers</text>
+    <text x="380" y="204">Git worktrees</text>
+    <text x="523" y="204">Disk cleanup</text>
+    <text x="666" y="204">Wake and sleep</text>
+  </g>
+
+  <text class="detail" x="380" y="272">Findings</text>
+
+  <rect class="box shared" x="27" y="285" width="348" height="68" rx="8"/>
+  <text class="heading" x="201" y="314">One review broker</text>
+  <text class="detail" x="201" y="338">Rules first, model when needed</text>
+
+  <rect class="box shared" x="385" y="285" width="348" height="68" rx="8"/>
+  <text class="heading" x="559" y="314">Undo and recovery</text>
+  <text class="detail" x="559" y="338">Git, Trash and recovery copies</text>
+</svg>

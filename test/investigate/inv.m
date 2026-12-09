@@ -4,6 +4,7 @@
 //   inv unit <fixture folder>     the scope checks, one line each: name, want, got
 //   inv card                      the card note and action of LocoHost and WorkForest from a run in memory
 //   inv start <subject>           the app's path: a run on its own queue, then the card's state, as checks
+//   inv dispatch <subject>        a Haiku look through the broker's entry point, then the in-memory estimate
 //   inv app <verb> [args]         a verb as the app runs it, handed over core.sock
 //   inv <verb> [args]             a verb as the cold CLI runs it, _investigate-tools included
 #import <Foundation/Foundation.h>
@@ -58,6 +59,29 @@ static NSString *AppFolder(void) { return NSProcessInfo.processInfo.environment[
 
 static MMSnapshot *Snapshot(void) {
     return [MMSnapshot snapshotFrom:[[INVSource new] factsFor:1] experts:MMExperts() reviews:nil holds:nil];
+}
+
+static int DispatchLook(NSString *name) {
+    dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    __block int status = 1;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MMInvestigateSubject *subject = [MMInvestigateSubject named:name snapshot:Snapshot() cwd:nil];
+        NSString *error = nil;
+        MMInvestigations *investigations = MMInvestigations.shared;
+        MMInvestigation *run = [investigations dispatch:subject tier:@"haiku" question:nil
+                                                 system:@"Look at the fixture." schema:nil json:nil error:&error];
+        if (run.answer && [run.model isEqualToString:@"haiku"]) {
+            MMInvestigateEstimate *estimate = investigations.estimate;
+            Out(@"a Haiku run leaves the in-memory Opus estimate alone", @"460 3",
+                [NSString stringWithFormat:@"%ld %ld", (long)estimate.tokens, (long)estimate.basedOn]);
+            status = 0;
+        } else {
+            fprintf(stderr, "Expected a Haiku answer: %s\n", (error ?: run.model ?: @"no answer").UTF8String);
+        }
+        dispatch_semaphore_signal(finished);
+    });
+    dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+    return status;
 }
 
 static int Unit(NSString *fx) {
@@ -230,11 +254,12 @@ int main(int argc, const char *argv[]) {
         MMRegisterExpert([INVExpert new]);
         INVSource *src = [INVSource new];
         MMSetCLIFactSource(src);
-        if (argc < 2) { fprintf(stderr, "usage: inv unit | card | start | app <verb> | <verb>\n"); return 2; }
+        if (argc < 2) { fprintf(stderr, "usage: inv unit | card | start | dispatch | app <verb> | <verb>\n"); return 2; }
         NSString *cmd = @(argv[1]);
         if ([cmd isEqualToString:@"unit"] && argc > 2) return Unit(@(argv[2]));
         if ([cmd isEqualToString:@"card"]) return Card();
         if ([cmd isEqualToString:@"start"] && argc > 2) { MMGraph.shared.source = src; return Start(@(argv[2])); }
+        if ([cmd isEqualToString:@"dispatch"] && argc > 2) return DispatchLook(@(argv[2]));
         NSMutableArray *words = [NSMutableArray new];
         BOOL inApp = [cmd isEqualToString:@"app"];
         for (int i = inApp ? 2 : 1; i < argc; i++) [words addObject:@(argv[i])];
