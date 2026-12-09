@@ -135,7 +135,7 @@ NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured,
 /// What a fix gives back on disk: "456 MB", "456 MB or more" when a part is not measured yet, and "not measured yet"
 /// when nothing of it is. `size` is the measured sum as its words, and `nothing` says that sum is 0.
 NSString *MMWindowBackText(NSString *size, BOOL nothing, BOOL partial);
-/// A tabs row's name, "1 localhost tab in Safari", "14 localhost tabs in Google Chrome".
+/// A tabs row's name, "1 localhost tab in Chrome", "14 localhost tabs in Chrome".
 NSString *MMWindowTabsName(NSInteger tabs, NSString *_Nullable browser);
 
 NSString *_Nullable MMWindowSpan(NSTimeInterval seconds);
@@ -323,7 +323,7 @@ extern const NSInteger MMWindowCollapseLeast;
 @property (readonly) NSArray<MMWindowFact *> *storyFacts;
 /// The first fact with this label, or nil.
 - (nullable MMWindowFact *)factLabelled:(NSString *)label;
-/// The name as every view draws it: a tabs row's is its count and its browser, "3 localhost tabs in Safari".
+/// The name as every view draws it: a tabs row's is its count and its browser, "3 localhost tabs in Chrome".
 @property (readonly) NSString *shownName;
 /// A worktree's project, its repo's folder name, "minmacs". nil for any other row, and for a worktree with no repo.
 @property (copy, nullable) NSString *project;

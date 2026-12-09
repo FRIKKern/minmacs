@@ -5,8 +5,8 @@
 //                  Downloads) refuse a look without it: the gains check what went to the Trash, MMGains.m, the
 //                  recovery looks there, MMRemovalTrashStranded.m, and the Sizer measures worktrees and caches there.
 //   notifications  The one notifier, P55 in MMAct.h, with Undo in the notification.
-//   automation     Apple events to Chrome and Safari, optional: Wrap Up closes a finished worktree's localhost tabs,
-//                  MMMinMacsBrowser.m.
+//   automation     Optional Apple events to supported Chromium browsers. Wrap Up closes a finished worktree's
+//                  localhost tabs, MMMinMacsBrowser.m.
 // Accessibility and Screen Recording are not asked for: nothing in MinMacs reads another app's interface or pixels.
 // The window bounds that dock the companion panel come from CGWindowListCopyWindowInfo, which needs neither.
 //
@@ -84,7 +84,7 @@ typedef NS_ENUM(NSInteger, MMAutoAnswer) { MMAutoNotRunning = 0, MMAutoGranted, 
 @property MMAutoAnswer answer;
 + (instancetype)target:(NSString *)bundleID name:(NSString *)name answer:(MMAutoAnswer)answer;
 @end
-/// The browsers whose tabs MinMacs reads, the ones MMMinMacsBrowser.m speaks to.
+/// The supported Chromium browsers for both the Automation probe and the Grant request.
 NSArray<NSString *> *MMAutoBrowsers(void);
 
 #pragma mark One permission's state
