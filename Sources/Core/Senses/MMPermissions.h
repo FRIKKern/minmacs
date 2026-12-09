@@ -77,7 +77,7 @@ extern NSString *const MMNoteSpotAllow, *const MMNoteSpotStyle, *const MMNoteSpo
 
 #pragma mark Automation
 
-typedef NS_ENUM(NSInteger, MMAutoAnswer) { MMAutoNotRunning = 0, MMAutoGranted, MMAutoDenied, MMAutoWouldAsk };
+typedef NS_ENUM(NSInteger, MMAutoAnswer) { MMAutoNotRunning = 0, MMAutoGranted, MMAutoDenied, MMAutoWouldAsk, MMAutoUnknown };
 /// One running browser and what macOS says about Apple events to it.
 @interface MMAutoTarget : NSObject
 @property (copy) NSString *bundleID, *name;
@@ -171,7 +171,8 @@ CGRect MMDockFromCG(CGRect cg, CGFloat primaryHeight);
 /// Settings when that is at least minHeight, flush to its right with gap between, or to its left when the right has
 /// no room, or over Settings' right edge when neither has. Never past the screen's visible frame. Without it:
 /// centered on the first screen. frames are each screen's frame and visible frames, count of them. Pure.
-MMDock MMDockPlace(CGSize panel, CGFloat minHeight, BOOL found, CGRect settings, const CGRect *frames, const CGRect *visible, NSInteger count, CGFloat gap);
+MMDock MMDockPlace(CGSize panel, CGFloat minHeight, BOOL found, CGRect settings, const CGRect *_Nullable frames,
+                   const CGRect *_Nullable visible, NSInteger count, CGFloat gap);
 
 /// The corner radius System Settings' window has on this macOS, so the two read as a pair.
 CGFloat MMDockCornerRadius(NSInteger macOSMajor);
