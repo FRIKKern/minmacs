@@ -37,6 +37,16 @@ sh_headless_cli() (
   [ ! -s "$sh_cli_dir/oldapp.log" ] || { echo 'The permissions preview reached the older app socket' >&2; exit 1; }
   printf '%s\n' 'permissions open --dry-run --json against older app: exit 0, app=false, opened=false'
 
+  sh_cli_status=0
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --dry-rnu --json >"$sh_cli_dir/typo.out" 2>"$sh_cli_dir/typo.err" || sh_cli_status=$?
+  [ ! -s "$sh_cli_dir/oldapp.log" ] || { echo 'The invalid permissions command reached the older app socket' >&2; exit 1; }
+  [ "$sh_cli_status" -eq 2 ] && [ ! -s "$sh_cli_dir/typo.out" ] && grep -q '^usage: minmacs permissions ' "$sh_cli_dir/typo.err" || {
+    printf 'Expected a permissions usage error, got exit %s\n' "$sh_cli_status" >&2
+    cat "$sh_cli_dir/typo.out" "$sh_cli_dir/typo.err" >&2
+    exit 1
+  }
+  printf '%s\n' 'permissions open --dry-rnu --json against older app: exit 2, no socket requests'
+
   perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --json >"$sh_cli_dir/open.json" 2>"$sh_cli_dir/open.err" || {
     cat "$sh_cli_dir/open.err" >&2
     exit 1

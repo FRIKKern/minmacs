@@ -11,13 +11,19 @@ static NSString *Word(MMPermsFact *f) {
     return MMPermsStatusWords(f) ?: @"not granted";
 }
 
-static int Permissions(MMArgs *a) {
+static BOOL ValidArguments(MMArgs *a) {
     NSString *what = a.words.firstObject;
-    if (a.words.count > 1 || (what && ![what isEqualToString:@"open"])) return [a usageError];
+    if (a.words.count > 1 || (what && ![what isEqualToString:@"open"])) return NO;
     for (NSString *arg in a.all) {
         if ([arg isEqualToString:@"--"]) break;
-        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run"] containsObject:arg]) return [a usageError];
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run"] containsObject:arg]) return NO;
     }
+    return YES;
+}
+
+static int Permissions(MMArgs *a) {
+    if (!ValidArguments(a)) return [a usageError];
+    NSString *what = a.words.firstObject;
     if (what && a.dryRun) {
         if (a.json) [a printJSON:@{@"app": @(a.inApp), @"opened": @NO}];
         else [a print:@"minmacs permissions open shows the panel beside System Settings."];
@@ -64,5 +70,6 @@ MMVerbSpec *MMPermsVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"permissions" usage:@"permissions [open] [--json]   what macOS lets MinMacs do: Full Disk Access, Notifications and Automation, each granted or what is still off. open shows the panel beside System Settings"
                     mutates:NO run:^int(MMArgs *a) { return Permissions(a); }];
     v.mutatingForms = @[@"open"];
+    v.validate = ^BOOL(MMArgs *a) { return ValidArguments(a); };
     return v;
 }
