@@ -23,6 +23,8 @@
 //   waitgraph                  waits up to 3 seconds for the graph to carry a hold
 //   A word $<id> in a cli line becomes that process's pid.
 //   fake lid 0|1 | fake rule on|off | fake fail on|off | fake other on|off
+//   fake lid-read-missing on|off | fake lid-read-stale on|off
+//   fake lid-action-read-missing on   makes the next lid recheck lose readback until lid-read-missing is turned off
 //   keep on|off                the fresh check a lid write meets right before it runs, for expect keep
 //   step                       one pass
 //   wait held <n>              waits up to 3 seconds for MMAwake to hold n
@@ -79,7 +81,8 @@ static NSTimeInterval gOffset;
 - (MMPower *)read {
     NSMutableDictionary *d;
     @synchronized (gPower) { d = [gPower mutableCopy]; }
-    d[@"lidOverride"] = @([Read(@"lid") isEqualToString:@"1"]);
+    if (!Exists(@"lid-read-missing")) d[@"lidOverride"] = @([Read(@"lid") isEqualToString:@"1"]);
+    if (Exists(@"lid-read-stale")) d[@"at"] = gBase;
     return MMPowerFrom(d);
 }
 @end
@@ -95,7 +98,13 @@ static NSTimeInterval gOffset;
     @synchronized (gDisabled) { off = [gDisabled copy]; }
     return gRemote ? [f withRemoteHosts:[gRemote hostsIn:s disabled:off]] : f;
 }
-- (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
+- (MMFacts *)freshFactsFor:(MMFinding *)finding {
+    if ([finding.kind isEqualToString:@"lid"] && Exists(@"lid-action-read-missing")) {
+        Remove(@"lid-action-read-missing");
+        Write(@"lid-read-missing", @"");
+    }
+    return [self factsFor:0];
+}
 @end
 
 #pragma mark Workers
@@ -339,6 +348,7 @@ static int RunScript(NSString *path) {
             else if ([field isEqualToString:@"types"]) got = OurTypes();
             else if ([field isEqualToString:@"held"]) got = @(MMAwake.held.count).stringValue;
             else if ([field isEqualToString:@"lid"]) got = [Read(@"lid") isEqualToString:@"1"] ? @"live" : @"paused";
+            else if ([field isEqualToString:@"lid-read-known"]) got = MMSenses.shared.power.lidOverrideKnown ? @"yes" : @"no";
             else if ([field isEqualToString:@"holding"]) got = st.holding ? @"yes" : @"no";
             else if ([field isEqualToString:@"holders"]) got = @(st.holders.count).stringValue;
             else if ([field isEqualToString:@"reason"]) got = st.pauseReason ? [st.pauseReason componentsSeparatedByString:@" "].firstObject : @"none";

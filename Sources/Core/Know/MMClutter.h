@@ -21,13 +21,13 @@ NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, 
 BOOL MMClutterElevatedTemp(NSString *kindID);
 BOOL MMClutterCheckedTrash(NSString *kindID);
 
-/// A directory accepted during inspection, held through the final check at the Trash move.
+/// The identity and any contents accepted by inspection, carried through the Trash move.
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
 - (BOOL)matchesPath:(NSString *)path;
 /// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
 - (int)emptyDirectoryUseErrorAtPath:(NSString *)path;
-/// Recheck the root and opt-in after the final process-use scan.
+/// Recheck the root and the applicable parent or opt-in after the final process-use scan.
 - (BOOL)matchesIdentityAtPath:(NSString *)path;
 @end
 
@@ -57,9 +57,9 @@ BOOL MMClutterCheckedTrash(NSString *kindID);
 /// "beside" when it has none. Empty for a row with neither, whose folders are then never proven.
 @property (readonly) NSArray<NSString *> *rebuiltFrom;
 @property (readonly) BOOL walk;                         // NO for a mount that must never be walked, such as simulator runtimes
-/// NN's leak signature: "agent-scratch", "open", "aged" or "family". nil for a row with none.
+/// A leak signature: "agent-scratch", "open", "aged", "family", or "aged-cache". Nil for a row with none.
 @property (readonly, copy) NSString *signature;
-@property (readonly) NSTimeInterval minAge;             // the newest file must be this old before a leak goes
+@property (readonly) NSTimeInterval minAge;             // quiet time since the newest write or guarded cache access
 @property (readonly) NSTimeInterval every;              // the shortest time between two scans of this row
 @property (readonly) NSDictionary *json;
 @end
@@ -111,7 +111,7 @@ typedef struct {
 /// What the item holds, less any other item that lies inside it, so a sum over the items counts no byte twice.
 /// -inspect: reads the whole folder again, since removing the item takes all of it.
 @property (readonly) MMSize size;
-@property (readonly) NSDate *lastUsed;                  // the newest modification in the tree
+@property (readonly) NSDate *lastUsed;                  // newest modification or guarded cache file access
 @property (readonly) MMClutterState state;
 @property (readonly, copy) NSString *why;               // why it is live or kept, or why it may go
 @property (readonly) MMClutterTrend trend;              // the growth of this item's row

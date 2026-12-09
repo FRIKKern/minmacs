@@ -36,6 +36,13 @@ static BOOL FolderIsOurs(NSString *dir) {
     return S_ISDIR(st.st_mode) && st.st_uid == getuid();
 }
 
+/// YES when path is spelled as a real path is: full, with no "." or ".." name in it and no slash at its end.
+static BOOL Spelled(NSString *path) {
+    if (![path hasPrefix:@"/"] || (path.length > 1 && [path hasSuffix:@"/"])) return NO;
+    for (NSString *c in [path componentsSeparatedByString:@"/"]) if ([c isEqualToString:@".."] || [c isEqualToString:@"."]) return NO;
+    return YES;
+}
+
 /// What the list at path holds: its entries, an empty list when there is no file, or nil when something is there that
 /// is not a list MinMacs wrote: a link, a folder, a file of another user's, or text that is no list. One read that
 /// never follows a link and never opens a pipe, MMReadOwnPlain, so nothing can take the name between a check and it.
@@ -45,8 +52,13 @@ static NSMutableArray<NSDictionary *> *Read(NSString *path) {
     NSData *data = MMReadOwnPlain(path, 4 << 20, &why);
     if (!data) return why == ENOENT ? [NSMutableArray new] : nil;
     id j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![j isKindOfClass:NSDictionary.class] || ![((NSDictionary *)j)[@"items"] isKindOfClass:NSArray.class]) return nil;
-    return [MMRecordList(j, @"items") mutableCopy];
+    id items = [j isKindOfClass:NSDictionary.class] ? j[@"items"] : nil;
+    if (![items isKindOfClass:NSArray.class]) return nil;
+    // A list with a malformed entry cannot witness an Undo or authorize a later move to the Trash.
+    for (id e in items)
+        if (![e isKindOfClass:NSDictionary.class] || !Spelled(MMRecordString(e, @"from")) || !MMRecordNumber(e, @"ino") ||
+            (MMRecordHas(e, @"to") && !Spelled(MMRecordString(e, @"to")))) return nil;
+    return [items mutableCopy];
 }
 
 static BOOL Write(NSString *path, NSArray<NSDictionary *> *items) {
@@ -98,7 +110,7 @@ static BOOL SameFile(NSDictionary *a, NSDictionary *b) {
 
 NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to, NSDictionary *identity) {
     NSString *path = ListPath(rid);
-    if (!path || !from.length || !MMRecordNumber(identity, @"ino")) return nil;
+    if (!path || !Spelled(from) || (to.length && !Spelled(to)) || !MMRecordNumber(identity, @"ino")) return nil;
     @synchronized (Lock()) {
         NSMutableArray<NSDictionary *> *items = Read(path);
         if (!items) return nil;   // something MinMacs did not write holds that name: never written over
@@ -146,34 +158,21 @@ void MMRemovalTrashListDrop(NSString *rid, NSString *from, NSString *to) {
     }
 }
 
-/// YES when path is spelled as a real path is: full, with no "." or ".." name in it and no slash at its end.
-static BOOL Spelled(NSString *path) {
-    if (![path hasPrefix:@"/"] || (path.length > 1 && [path hasSuffix:@"/"])) return NO;
-    for (NSString *c in [path componentsSeparatedByString:@"/"]) if ([c isEqualToString:@".."] || [c isEqualToString:@"."]) return NO;
-    return YES;
-}
-
 NSArray<NSDictionary *> *MMRemovalTrashListItems(NSString *rid, BOOL *unread) {
     if (unread) *unread = NO;
     NSString *path = ListPath(rid);
     if (!path) return nil;
     NSArray<NSDictionary *> *items = nil;
     @synchronized (Lock()) { items = Read(path); }
-    // An entry MinMacs never writes: an old path that is no real path, no inode, or a Trash path that is no real
-    // path. Then nothing in the list is believed.
-    for (NSDictionary *e in items)
-        if (!Spelled(MMRecordString(e, @"from")) || !MMRecordNumber(e, @"ino") || (MMRecordHas(e, @"to") && !Spelled(MMRecordString(e, @"to")))) { items = nil; break; }
     if (!items && unread) *unread = YES;
     return items;
 }
 
 NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry) {
-    NSString *from = MMRecordString(entry, @"from"), *to = MMRecordString(entry, @"to"), *path = ListPath(rid);
+    NSString *from = MMRecordString(entry, @"from"), *to = MMRecordString(entry, @"to");
     // Issue #113: never to an old path with a "." or ".." name in it, whatever the record and the list say.
     if (from.length && !Spelled(from)) return @"its old path is not a real path";
-    NSArray<NSDictionary *> *items = nil;
-    if (path) @synchronized (Lock()) { items = Read(path); }
-    for (NSDictionary *e in items)
+    for (NSDictionary *e in MMRemovalTrashListItems(rid, NULL))
         if (from.length && to.length && [MMRecordString(e, @"from") isEqualToString:from] && [MMRecordString(e, @"to") isEqualToString:to] && SameFile(e, entry)) return nil;
     return @"MinMacs's own list of what it sent to the Trash does not name it, so MinMacs does not move it";
 }

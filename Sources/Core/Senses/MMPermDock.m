@@ -12,45 +12,54 @@ NSString *MMDockSideWord(MMDockSide side) {
     return @"centered";
 }
 
-CGRect MMDockFromCG(CGRect cg, CGFloat primaryHeight) {
-    return CGRectMake(cg.origin.x, primaryHeight - cg.origin.y - cg.size.height, cg.size.width, cg.size.height);
+static BOOL MMUsableRect(CGRect r) {
+    return isfinite(r.origin.x) && isfinite(r.origin.y) &&
+           r.size.width > 0 && r.size.height > 0 && isfinite(CGRectGetMaxX(r)) && isfinite(CGRectGetMaxY(r));
 }
 
-/// The screen that holds most of r, or -1 when none touches it.
-static NSInteger ScreenOf(CGRect r, const CGRect *frames, NSInteger count) {
-    NSInteger best = -1;
-    CGFloat most = 0;
-    for (NSInteger i = 0; i < count; i++) {
-        CGRect x = CGRectIntersection(r, frames[i]);
-        CGFloat a = CGRectIsNull(x) ? 0 : x.size.width * x.size.height;
-        if (a > most) { most = a; best = i; }
-    }
-    return best;
+CGRect MMDockFromCG(CGRect cg, CGFloat primaryHeight) {
+    if (!MMUsableRect(cg) || !isfinite(primaryHeight) || primaryHeight <= 0) return CGRectNull;
+    return CGRectMake(cg.origin.x, primaryHeight - CGRectGetMaxY(cg), cg.size.width, cg.size.height);
 }
 
 MMDock MMDockPlace(CGSize panel, CGFloat minHeight, BOOL found, CGRect settings, const CGRect *frames, const CGRect *visible, NSInteger count, CGFloat gap) {
+    panel.width = isfinite(panel.width) ? MAX(0, panel.width) : 0;
+    panel.height = isfinite(panel.height) ? MAX(0, panel.height) : 0;
+    minHeight = isfinite(minHeight) ? MAX(0, minHeight) : 0;
+    gap = isfinite(gap) ? MAX(0, gap) : 0;
     MMDock d = { CGRectMake(0, 0, panel.width, MAX(panel.height, minHeight)), MMDockCentered, 0 };
-    if (count <= 0) return d;
-    NSInteger s = found ? ScreenOf(settings, frames, count) : -1;
-    if (s < 0) {
-        // No System Settings to stand beside: centered on the first screen, a little above the middle, as a window opens.
-        CGRect v = visible[0];
-        CGFloat h = MIN(d.frame.size.height, v.size.height);
-        d.frame = CGRectMake(round(CGRectGetMidX(v) - panel.width / 2), round(CGRectGetMinY(v) + (v.size.height - h) * 0.6), panel.width, h);
-        return d;
+    if (!visible) return d;
+    BOOL match = found && frames && MMUsableRect(settings);
+    NSInteger s = -1;
+    CGFloat most = 0;
+    for (NSInteger i = 0; i < count; i++) {
+        if (!MMUsableRect(visible[i])) continue;
+        if (s < 0) s = i;
+        if (!match || !MMUsableRect(frames[i])) continue;
+        CGRect overlap = CGRectIntersection(settings, frames[i]);
+        CGFloat area = CGRectIsNull(overlap) ? 0 : overlap.size.width * overlap.size.height;
+        if (area > most) { most = area; s = i; }
     }
+    if (s < 0) return d;
     CGRect v = visible[s];
     d.screen = s;
-    // As tall as Settings, so the two read as one pair, but never shorter than the panel needs or taller than the screen.
-    CGFloat h = MIN(MAX(settings.size.height, minHeight), v.size.height);
-    CGFloat top = MIN(CGRectGetMaxY(settings), CGRectGetMaxY(v));
-    CGFloat y = MAX(top - h, CGRectGetMinY(v));
-    CGFloat right = CGRectGetMaxX(settings) + gap, left = CGRectGetMinX(settings) - gap - panel.width;
-    CGFloat x;
-    if (right + panel.width <= CGRectGetMaxX(v)) { x = right; d.side = MMDockRight; }
-    else if (left >= CGRectGetMinX(v)) { x = left; d.side = MMDockLeft; }
-    else { x = CGRectGetMaxX(v) - panel.width; d.side = MMDockOver; }
-    d.frame = CGRectMake(round(x), round(y), panel.width, round(h));
+    CGFloat w = MIN(panel.width, v.size.width);
+    CGFloat h = MIN(round(most > 0 ? MAX(settings.size.height, minHeight) : d.frame.size.height), v.size.height);
+    CGFloat x, y;
+    if (most == 0) {
+        // No System Settings to stand beside: centered on the first screen, a little above the middle, as a window opens.
+        x = CGRectGetMidX(v) - w / 2;
+        y = CGRectGetMinY(v) + (v.size.height - h) * 0.6;
+    } else {
+        y = MIN(CGRectGetMaxY(settings), CGRectGetMaxY(v)) - h;
+        CGFloat right = CGRectGetMaxX(settings) + gap, left = CGRectGetMinX(settings) - gap - w;
+        if (right + w <= CGRectGetMaxX(v)) { x = right; d.side = MMDockRight; }
+        else if (left >= CGRectGetMinX(v)) { x = left; d.side = MMDockLeft; }
+        else { x = CGRectGetMaxX(v) - w; d.side = MMDockOver; }
+    }
+    x = MAX(CGRectGetMinX(v), MIN(round(x), CGRectGetMaxX(v) - w));
+    y = MAX(CGRectGetMinY(v), MIN(round(y), CGRectGetMaxY(v) - h));
+    d.frame = CGRectMake(x, y, w, h);
     return d;
 }
 

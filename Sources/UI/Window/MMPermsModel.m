@@ -62,7 +62,7 @@ static NSString *Title(NSString *p) {
 static NSString *Say(NSString *p) {
     return @{MMPermsFullDisk: @"Reads guarded folders and lets Elevated Settings measure the Trash.",
              MMPermsNotifications: @"Tells you what MinMacs did on its own, with Undo right in the notification.",
-             MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chrome or Safari."}[p] ?: @"";
+             MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chromium browsers."}[p] ?: @"";
 }
 
 /// What is lost without it, under the instruction.
@@ -72,7 +72,7 @@ static NSString *Without(NSString *p) {
              MMPermsAutomation: @"Without it, Wrap Up leaves those tabs open. Nothing else changes."}[p] ?: @"";
 }
 
-/// "Safari", "Google Chrome and Safari", "A, B and C".
+/// "Google Chrome", "Google Chrome and Brave Browser", "A, B and C".
 static NSString *Joined(NSArray<NSString *> *names) {
     if (names.count <= 1) return names.firstObject ?: @"";
     return [NSString stringWithFormat:@"%@ and %@", [[names subarrayWithRange:NSMakeRange(0, names.count - 1)] componentsJoinedByString:@", "], names.lastObject];
@@ -88,7 +88,7 @@ NSString *MMPermsStatusWords(MMPermsFact *f) {
     switch (f.look) {
         case MMPermsLookGranted: return nil;
         case MMPermsLookUnknown:
-            if ([p isEqualToString:MMPermsAutomation]) return @"Open Chrome or Safari to check";
+            if ([p isEqualToString:MMPermsAutomation]) return @"Open a supported browser to check";
             return @"Could not be read";
         case MMPermsLookNotAdded:
             if ([p isEqualToString:MMPermsFullDisk]) return @"Not on yet";
@@ -130,7 +130,7 @@ static NSString *Step(MMPermsFact *f, NSString *folder) {
         return [NSString stringWithFormat:@"On MinMacs's page in Notifications, %@.", Joined(todo.count ? todo : @[@"switch on Allow notifications"])];
     }
     if (f.look == MMPermsLookAddedOff) return [NSString stringWithFormat:@"In Automation, open MinMacs and switch on %@.", Joined(f.deniedBy)];
-    if (f.look == MMPermsLookUnknown) return @"Open Chrome or Safari, then press Grant and choose Allow when macOS asks.";
+    if (f.look == MMPermsLookUnknown) return @"Open a supported browser like Chrome, then press Grant and choose Allow when macOS asks.";
     return @"Press Grant and choose Allow when macOS asks, once for each browser.";
 }
 

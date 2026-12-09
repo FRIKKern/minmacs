@@ -123,7 +123,7 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalAsk(record, i.members);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
-    BOOL checked = MMClutterCheckedTrash(i.kind.kindID);
+    BOOL checked = MMClutterCheckedTrash(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];
     for (NSString *m in i.members) {
         NSString *w = [self.catalog whyNot:m kind:i.kind];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }

@@ -1,0 +1,23 @@
+{
+  "id": "codex-installer-downloads",
+  "title": "Codex installer downloads",
+  "group": "agents",
+  "class": "leak",
+  "paths": [
+    "~/Library/Caches/{com.openai.codex,Codex}/{Codex*,codex-*}.{dmg,pkg,zip,tar.gz}",
+    "~/Library/Caches/{com.openai.codex,Codex}/{Downloads,downloads,updates,pending}/*.{dmg,pkg,zip,tar.gz}",
+    "~/Library/Caches/{com.openai.codex,Codex}/org.sparkle-project.Sparkle/PersistentDownloads/*/",
+    "${cache:brew}/downloads/*--Codex*.{dmg,zip}",
+    "/private/var/folders/*/*/T/tmp.??????????/codex-{package-*.tar.gz,npm-*.tgz}",
+    "/private/tmp/tmp.??????????/codex-{package-*.tar.gz,npm-*.tgz}"
+  ],
+  "signature": "aged-cache",
+  "minAge": 604800,
+  "every": 21600,
+  "rebuild": "Codex can download the installer or update again",
+  "sources": [
+    "https://chatgpt.com/codex/install.sh",
+    "https://github.com/Homebrew/homebrew-cask/blob/main/Casks/c/codex-app.rb",
+    "https://github.com/sparkle-project/Sparkle"
+  ]
+}
