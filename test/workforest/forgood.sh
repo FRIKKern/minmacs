@@ -616,6 +616,7 @@ fg_old_main=$(G --git-dir="$fg_o" rev-parse main)
 fg_inplace_head=$(G -C "$FW/inplace" rev-parse HEAD)
 G --git-dir="$fg_o" update-ref refs/heads/main "$fg_inplace_head" "$fg_old_main"
 fg_age "$FW/inplace"
+fg_inplace_inode=$(stat -f %i "$FW/inplace/tracked.txt")
 cat >"$wf/bin/inplacegit" <<INPLACE
 #!/bin/sh
 case " \$* " in
@@ -637,9 +638,12 @@ exec "$fg_git" "\$@"
 INPLACE
 chmod +x "$wf/bin/inplacegit"
 MINMACS_GIT="$wf/bin/inplacegit" fg_forgood "$FW/inplace"; fg_x=$?
-check "in-place writes force recoverable removal even after a successful permanent proof of the commit" "0 no trash yes"   "$fg_x $(wf_has "$FW/inplace") $(fg_last "'%s %s' % (r['removal']['choice'], 'yes' if 'recovery link' in r['removal'].get('notForGood', '') else r['removal'].get('notForGood'))")"
+fg_inplace_rid=$(fg_last "r['rid']")
+check "recoverable removal keeps the original tracked inode through unlink" "0 no trash $fg_inplace_inode" \
+  "$fg_x $(wf_has "$FW/inplace") $(fg_last "r['removal']['choice']") $(stat -f %i "$MINMACS_HOME/workforest/tracked-recovery/$fg_inplace_rid/tracked.txt")"
 "$WF" restore "$FW/inplace" >/dev/null 2>&1
-check "Undo preserves the same inode's late writes at the pinned commit" "0 $fg_inplace_head|original|after Git checked|after Git unlinked"   "$? $(G -C "$FW/inplace" rev-parse HEAD)|$(paste -sd '|' "$FW/inplace/tracked.txt")"
+check "Undo preserves the same inode's late writes at the pinned commit" "0 $fg_inplace_head|original|after Git checked|after Git unlinked" \
+  "$? $(G -C "$FW/inplace" rev-parse HEAD)|$(paste -sd '|' "$FW/inplace/tracked.txt")"
 G --git-dir="$fg_o" update-ref refs/heads/main "$fg_old_main" "$fg_inplace_head"
 
 # Stop after Git's move and both guards are installed, before the removal command can delete anything.
