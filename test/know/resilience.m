@@ -3,9 +3,12 @@
 #import "Core/Know/MMAppInsides.h"
 #import "Core/Know/MMRegistry.h"
 #import "Core/Know/MMSessions.h"
+#import "Core/Know/MMSizer.h"
+#import "Core/Know/MMTreeDisk.h"
 #import "Core/Runtime/MMRuntime.h"
 #include <sqlite3.h>
 #include <err.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -261,6 +264,116 @@ static void Events(void) {
     Check(seen == 1, "the end of an oversized event frame is discarded before the next frame");
 }
 
+@interface MMKnowTreeDisk : MMTreeDisk
+@property (copy) dispatch_block_t beforeWalk;
+@end
+
+@implementation MMKnowTreeDisk
+- (NSArray<NSString *> *)cacheNames {
+    // The walk has read the checkout's initial stamp by the time it asks for cache names.
+    if (self.beforeWalk) self.beforeWalk();
+    return super.cacheNames;
+}
+@end
+
+static int DenySizerOpen(const char *path, int flags) {
+    errno = EACCES;
+    return -1;
+}
+
+static void TreeDisk(NSString *home) {
+    NSDictionary *bad = @{@"allocated": @[], @"freed": @0, @"cache": @0, @"files": @0, @"at": @1};
+    NSMutableDictionary *negative = [bad mutableCopy]; negative[@"allocated"] = @(-1);
+    Check(![MMTreeDiskFacts fromJSON:bad] && ![MMTreeDiskFacts fromJSON:negative], "bad disk cache values are rejected");
+    NSString *root = Dir(home, @"tree"), *nested = Dir(root, @"nested"), *outside = Dir(home, @"other");
+    NSString *cache = Dir(root, @"node_modules");
+    Put(cache, @"cache", @"cache");
+    Put(nested, @".git", @"gitdir: /fixture");
+    Put(nested, @"file", @"nested checkout file");
+    Put(outside, @"file", @"outside the checkout");
+    Put(root, @".git", @"gitdir: /fixture");
+    Put(root, @"first", @"first");
+    if (symlink(outside.fileSystemRepresentation, [root stringByAppendingPathComponent:@"link"].fileSystemRepresentation))
+        err(2, "creating link inside fixture checkout");
+    NSString *alias = [home stringByAppendingPathComponent:@"link-root"];
+    if (symlink(root.fileSystemRepresentation, alias.fileSystemRepresentation)) err(2, "creating link to fixture checkout");
+    Put(home, @"treedisk.json", @"{\"incomplete\":");
+    Check(![[MMTreeDisk new] lastWalkOf:root], "a truncated disk cache reads as a miss");
+    Write(home, @"treedisk.json", JSON(@{root: @{@"fp": @"old", @"at": @1, @"value": bad}}));
+    MMKnowTreeDisk *disk = [MMKnowTreeDisk new];
+    Check(![disk lastWalkOf:root], "a corrupt cached walk reads as a miss");
+    Check(![disk factsFor:[alias stringByAppendingString:@"/"] read:MMTreeDiskNow], "a linked checkout root is not walked");
+    MMTreeDiskFacts *first = [disk factsFor:root read:MMTreeDiskFresh];
+    Check(first.files == 3 && first.cacheBytes > 0, "disk counts the cache separately and skips git files and linked targets");
+    Put(cache, @"next", @"second cache file");
+    struct stat cached, changed, replacement;
+    if (stat(root.fileSystemRepresentation, &cached)) err(2, "reading cached fixture checkout details");
+    MMTreeDiskFacts *second = [disk factsFor:root read:MMTreeDiskNow];
+    Check(second && second.files == first.files + 1 && [disk lastWalkOf:root].files == second.files,
+          "a forced walk replaces a cached result with the same root mtime");
+    Check(second && [MMTreeDiskFacts fromJSON:second.json].files == second.files, "a valid disk walk round-trips");
+    uint64_t generation = disk.generation;
+    MMUseSizerOpen(DenySizerOpen);
+    MMTreeDiskFacts *partial = [disk factsFor:root read:MMTreeDiskNow];
+    MMUseSizerOpen(NULL);
+    Check(!partial && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "a sizer root open failure keeps the last complete totals and timestamp");
+    if (chmod(cache.fileSystemRepresentation, 0000)) err(2, "making fixture cache unreadable");
+    BOOL unreadable = ![Files() contentsOfDirectoryAtPath:cache error:nil];
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    Check(unreadable && !partial, "a forced disk walk refuses an unreadable nested directory");
+    Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "an incomplete disk walk keeps the last complete totals and timestamp");
+    disk.beforeWalk = ^{ Put(root, @"new", @"new top-level file"); };
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
+    if (stat(root.fileSystemRepresentation, &changed)) err(2, "reading changed fixture checkout details");
+    Check(!partial && cached.st_dev == changed.st_dev && cached.st_ino == changed.st_ino &&
+          (cached.st_mtimespec.tv_sec != changed.st_mtimespec.tv_sec || cached.st_mtimespec.tv_nsec != changed.st_mtimespec.tv_nsec),
+          "the incomplete disk walk sees a changed mtime on the same checkout");
+    Check(disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "an incomplete disk walk with a changed root mtime keeps the last complete totals and timestamp");
+    disk.beforeWalk = ^{
+        struct timespec newer[] = {changed.st_atimespec, changed.st_mtimespec};
+        newer[1].tv_sec++;
+        if (utimensat(AT_FDCWD, root.fileSystemRepresentation, newer, 0)) err(2, "touching fixture checkout during the walk");
+    };
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    Check(!partial && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:second.json],
+          "a readable checkout touched during the walk keeps the last complete totals and timestamp");
+    NSError *error;
+    if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-tree"] error:&error])
+        errx(2, "moving fixture checkout: %s", error.description.UTF8String);
+    Dir(home, @"tree");
+    Put(root, @"replacement", @"new checkout");
+    struct timespec times[] = {cached.st_atimespec, cached.st_mtimespec};
+    if (utimensat(AT_FDCWD, root.fileSystemRepresentation, times, 0)) err(2, "restoring fixture checkout mtime");
+    if (stat(root.fileSystemRepresentation, &replacement)) err(2, "reading replacement fixture checkout details");
+    Check((replacement.st_dev != cached.st_dev || replacement.st_ino != cached.st_ino) &&
+          replacement.st_mtimespec.tv_sec == cached.st_mtimespec.tv_sec && replacement.st_mtimespec.tv_nsec == cached.st_mtimespec.tv_nsec,
+          "the replacement checkout has a different identity and the cached checkout mtime");
+    Check([disk factsFor:root read:MMTreeDiskFresh].files == 1, "a replacement checkout invalidates the cache even with the same mtime");
+    if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-replacement"] error:&error])
+        errx(2, "moving replacement fixture checkout: %s", error.description.UTF8String);
+    NSString *blocked = Dir(Dir(home, @"tree"), @"blocked");
+    Put(blocked, @"file", @"unreadable replacement file");
+    if (utimensat(AT_FDCWD, root.fileSystemRepresentation, times, 0)) err(2, "restoring unreadable replacement checkout mtime");
+    generation = disk.generation;
+    if (chmod(blocked.fileSystemRepresentation, 0000)) err(2, "making replacement fixture directory unreadable");
+    unreadable = ![Files() contentsOfDirectoryAtPath:blocked error:nil];
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    if (chmod(blocked.fileSystemRepresentation, 0700)) err(2, "restoring replacement fixture directory permissions");
+    Check(unreadable && !partial, "the first walk of a replacement with the cached mtime fails on an unreadable directory");
+    Check(disk.generation == generation + 1 && ![disk lastWalkOf:root],
+          "an incomplete replacement walk drops the old checkout totals and timestamp");
+    Check([disk factsFor:root read:MMTreeDiskNow].files == 1, "the replacement is cached once its walk can finish");
+    if (![Files() moveItemAtPath:root toPath:[home stringByAppendingPathComponent:@"old-blocked-tree"] error:&error])
+        errx(2, "moving formerly unreadable fixture checkout: %s", error.description.UTF8String);
+    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root], "a vanished checkout drops its cached walk");
+}
+
 int MMKnowResilience(void) {
     NSString *home = Dir(@(getenv("MINMACS_HOME")), NSUUID.UUID.UUIDString);
     Env("MINMACS_HOME", home);
@@ -268,6 +381,7 @@ int MMKnowResilience(void) {
     Registry(home);
     Insides(home);
     Events();
+    TreeDisk(home);
     printf("Know resilience: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

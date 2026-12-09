@@ -27,6 +27,8 @@
 - (V)peek:(NSString *)key;
 /// The subjects currently in the cache, including any read from disk.
 - (NSArray<NSString *> *)keys;
+/// The fingerprint stored with the cached value, or nil when there is no entry.
+- (NSString *)fingerprintFor:(NSString *)key;
 /// YES when key has no value, or its value was made for another fingerprint.
 - (BOOL)changed:(NSString *)key fingerprint:(NSString *)fingerprint;
 /// Stores value for key now, made for fingerprint. nil removes the key.
