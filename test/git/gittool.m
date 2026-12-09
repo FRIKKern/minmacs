@@ -125,10 +125,8 @@ static BOOL WatchReady(MMWorktree *w) {
     NSInteger untracked = before.untracked;
     NSString *marker = [w.path stringByAppendingPathComponent:[@"watch-ready-" stringByAppendingString:NSUUID.UUID.UUIDString]];
     if (![@"fixture\n" writeToFile:marker atomically:NO encoding:NSUTF8StringEncoding error:nil]) return NO;
-    [ix flushEventsForTesting];
     BOOL sawMarker = WaitForFacts(w, Now(), 10, ^BOOL(MMGitFacts *g) { return g.untracked == untracked + 1; }) >= 0;
     if (![NSFileManager.defaultManager removeItemAtPath:marker error:nil] || !sawMarker) return NO;
-    [ix flushEventsForTesting];
     BOOL sawRemoval = WaitForFacts(w, Now(), 10, ^BOOL(MMGitFacts *g) { return g.untracked == untracked; }) >= 0;
     [ix flushEventsForTesting];
     Settle();
@@ -232,7 +230,6 @@ static int Watch(NSString *root, NSString *file, NSString *other) {
         dispatch_semaphore_signal(added);
     });
     dispatch_semaphore_wait(added, DISPATCH_TIME_FOREVER);
-    [ix flushEventsForTesting];
     double addDeadline = Now() + MMTestTime(10);
     while (addStatus == 0 && Stat(@"statusRuns") == beforeAdd[@"statusRuns"].integerValue && Now() < addDeadline)
         usleep(5000);
@@ -349,10 +346,11 @@ static NSArray<NSString *> *UnexplainedReplayStatuses(MMWorktree *changed) {
         if ([path isEqualToString:changed.path]) continue;
         NSString *real = path.stringByResolvingSymlinksInPath;
         NSString *prefix = [real stringByAppendingString:@"/"];
-        NSString *gitPrefix = [real stringByAppendingString:@"/.git/"];
+        NSString *gitDir = [real stringByAppendingString:@"/.git"];
+        NSString *gitPrefix = [gitDir stringByAppendingString:@"/"];
         BOOL covered = NO;
         for (NSString *dir in replayDirs) {
-            if ([dir isEqualToString:real] || ([dir hasPrefix:prefix] && ![dir hasPrefix:gitPrefix])) {
+            if ([dir isEqualToString:real] || ([dir hasPrefix:prefix] && ![dir isEqualToString:gitDir] && ![dir hasPrefix:gitPrefix])) {
                 covered = YES;
                 break;
             }
@@ -500,8 +498,11 @@ int main(int argc, const char **argv) {
             MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
                 @synchronized (statusPaths) {
                     if ([step isEqualToString:@"status"]) [statusPaths addObject:path];
-                    else if (replayDirs && [step isEqualToString:@"event"]) [replayDirs addObject:path.stringByResolvingSymlinksInPath];
-                    else if (replayRescans && [step isEqualToString:@"rescan"]) [replayRescans addObject:path.stringByResolvingSymlinksInPath];
+                    else if (replayDirs && ([step isEqualToString:@"event"] || [step isEqualToString:@"rescan"])) {
+                        NSString *dir = path.stringByResolvingSymlinksInPath;
+                        [replayDirs addObject:dir];
+                        if ([step isEqualToString:@"rescan"]) [replayRescans addObject:dir];
+                    }
                 }
             };
         }
