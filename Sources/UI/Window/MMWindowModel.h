@@ -824,6 +824,9 @@ void MMWindowAddSelf(MMWindowModel *m, NSDictionary *_Nullable report, NSArray *
 @property (strong, nullable) MMWindowLog *log;
 /// The answer to the last ask in the window, shown in the middle in place of the log. nil when none.
 @property (strong, nullable) MMWindowAnswer *answer;
+/// A question a link brought, minmacs://ask?q=, on one model only: the window puts it in Ask's field and asks nothing.
+/// A link can come from any web page, so only the person's Return asks it. nil on every other model.
+@property (copy, nullable) NSString *askFill;
 - (nullable MMWindowRow *)row:(NSString *)key;
 /// What Fix Everything gives back in memory with each process once, MMPerformance's memoryBackOnce, as the feed sets
 /// it: a stop of a server and a quit of the app it rolls up into end that server once. nil sums the fixes, as a
