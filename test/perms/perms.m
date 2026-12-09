@@ -47,12 +47,17 @@ static MMNoteSettings N(MMNoteAuth a, MMNoteStyle st, MMNoteSwitch c, MMNoteSwit
 - (BOOL)settingsWindow:(CGRect *)frame { @synchronized (self) { self.windowCalls++; if (self.found) *frame = self.frame; return self.found; } }
 @end
 
-@interface SlowDiskProbe : FakeProbe
+@interface BlockingDiskProbe : FakeProbe
+@property dispatch_semaphore_t entered, resume;
 @end
-@implementation SlowDiskProbe
+@implementation BlockingDiskProbe
 - (NSInteger)fullDiskAccess {
-    [NSThread sleepForTimeInterval:0.1];
-    return [super fullDiskAccess];
+    NSInteger got = [super fullDiskAccess];
+    if (self.resume) {
+        dispatch_semaphore_signal(self.entered);
+        dispatch_semaphore_wait(self.resume, DISPATCH_TIME_FOREVER);
+    }
+    return got;
 }
 @end
 
@@ -137,6 +142,35 @@ static int OpenInterruptedOnce(const char *path, int flags, ...) {
     return open(path, flags);
 }
 
+static dispatch_time_t DiskDeadline(void) { return dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC); }
+
+static void ConcurrentDiskReads(void) {
+    BlockingDiskProbe *probe = [BlockingDiskProbe new];
+    probe.disk = -1;
+    probe.entered = dispatch_semaphore_create(0);
+    probe.resume = dispatch_semaphore_create(0);
+    MMUsePermProbe(probe);
+    dispatch_semaphore_t entered = dispatch_semaphore_create(0);
+    dispatch_group_t finished = dispatch_group_create();
+    const NSUInteger readers = 12;
+    for (NSUInteger i = 0; i < readers; i++) {
+        dispatch_group_enter(finished);
+        [NSThread detachNewThreadWithBlock:^{
+            @autoreleasepool {
+                (void)MMReadFullDiskQuick(^{ dispatch_semaphore_signal(entered); });
+            }
+            dispatch_group_leave(finished);
+        }];
+    }
+    dispatch_time_t deadline = DiskDeadline();
+    BOOL ready = dispatch_semaphore_wait(probe.entered, deadline) == 0;
+    for (NSUInteger i = 0; ready && i < readers; i++) ready = dispatch_semaphore_wait(entered, deadline) == 0;
+    for (NSUInteger i = 0; i < readers; i++) dispatch_semaphore_signal(probe.resume);
+    BOOL done = dispatch_group_wait(finished, DiskDeadline()) == 0;
+    T(@"twelve concurrent cache misses share one probe even when it returns unknown", @"yes yes 1",
+      [NSString stringWithFormat:@"%@ %@ %ld", YN(ready), YN(done), (long)probe.diskCalls]);
+}
+
 static void FullDisk(void) {
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     if (!home.length) { T(@"disk fixtures need a test home", @"yes", @"no"); return; }
@@ -154,24 +188,36 @@ static void FullDisk(void) {
     T(@"the next disk path can prove access", @"1", @(MMProbeDiskPaths(@[pipe, file], open)).stringValue);
     T(@"the disk probe retries an interrupted open", @"1", @(MMProbeDiskPaths(@[file], OpenInterruptedOnce)).stringValue);
 
-    FakeProbe *probe = [SlowDiskProbe new];
+    ConcurrentDiskReads();
+    BlockingDiskProbe *probe = [BlockingDiskProbe new];
     probe.disk = 1;
     MMUsePermProbe(probe);
-    dispatch_apply(12, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
-        (void)MMPermFullDiskQuick();
-    });
-    NSInteger cached = MMPermFullDiskQuick();
-    T(@"concurrent quick reads share a single probe", @"1 1", [NSString stringWithFormat:@"%ld %ld", (long)cached, (long)probe.diskCalls]);
+    (void)MMPermFullDiskFresh();
 
     __block NSNumber *granted;
     id observer = [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil
                                                                usingBlock:^(NSNotification *note) { granted = note.userInfo[MMPermFullDiskGrantedKey]; }];
     probe.disk = 2;
-    NSInteger fresh = MMPermFullDiskFresh();
-    cached = MMPermFullDiskQuick();
+    probe.entered = dispatch_semaphore_create(0);
+    probe.resume = dispatch_semaphore_create(0);
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+    dispatch_group_t finished = dispatch_group_create();
+    __block NSInteger fresh, cached;
+    dispatch_group_async(finished, q, ^{ fresh = MMPermFullDiskFresh(); });
+    BOOL reading = dispatch_semaphore_wait(probe.entered, DiskDeadline()) == 0;
+    dispatch_semaphore_t quickDone = dispatch_semaphore_create(0);
+    dispatch_group_async(finished, q, ^{
+        cached = MMPermProbeNow() == probe ? MMPermFullDiskQuick() : -1;
+        dispatch_semaphore_signal(quickDone);
+    });
+    BOOL hit = dispatch_semaphore_wait(quickDone, DiskDeadline()) == 0 && cached == 1;
+    T(@"the probe getter and a valid cache hit finish while a fresh probe is blocked", @"yes yes",
+      [NSString stringWithFormat:@"%@ %@", YN(reading), YN(hit)]);
+    dispatch_semaphore_signal(probe.resume);
+    BOOL done = dispatch_group_wait(finished, DiskDeadline()) == 0;
     T(@"a malformed fresh reply is cached as unknown", @"-1 -1 2",
-      [NSString stringWithFormat:@"%ld %ld %ld", (long)fresh, (long)cached, (long)probe.diskCalls]);
-    T(@"a malformed reply after a grant reports access lost", @"0", granted.stringValue);
+      done ? [NSString stringWithFormat:@"%ld %ld %ld", (long)fresh, (long)MMPermFullDiskQuick(), (long)probe.diskCalls] : @"timed out");
+    T(@"a malformed reply after a grant reports access lost", @"0", done ? granted.stringValue : nil);
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     MMUsePermProbe(nil);
 }

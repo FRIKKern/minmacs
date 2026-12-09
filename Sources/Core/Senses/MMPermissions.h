@@ -141,6 +141,8 @@ id<MMPermProbe> MMPermProbeNow(void);
 void MMUsePermProbe(id<MMPermProbe> _Nullable probe);
 /// The guarded open against fixture paths, with an injectable open for interrupted reads.
 NSInteger MMProbeDiskPaths(NSArray<NSString *> *paths, int (*openPath)(const char *, int, ...));
+/// The quick read with a fixture callback once it has joined or started a refresh.
+NSInteger MMReadFullDiskQuick(dispatch_block_t _Nullable onMiss);
 #endif
 
 /// Full Disk Access alone, as the probe's fullDiskAccess answers, kept for a minute: the menu window's Settings says
