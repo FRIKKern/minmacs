@@ -45,6 +45,9 @@ enum {
 - (BOOL)has:(NSString *)flag;
 /// The value of a flag given as "--port 3000" or "--port=3000", or nil.
 - (NSString *)option:(NSString *)flag;
+/// Checks long flags before --. --json and --dry-run are always switches, and switches cannot take a value.
+/// Value flags take a following argument or use --flag=value. The verb checks positional words and value ranges.
+- (BOOL)hasOnlyFlags:(NSArray<NSString *> *)switches valueFlags:(NSArray<NSString *> *)valueFlags;
 
 /// The snapshot the verb reads. In the app, the current one. In the CLI, one built cold, once per run.
 @property (readonly) MMSnapshot *snapshot;

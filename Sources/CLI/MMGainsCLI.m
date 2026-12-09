@@ -3,6 +3,7 @@
 // It reads the gains table only. It samples nothing and changes nothing but dropping rows past 30 days and
 // settling rows whose items left the Trash, as every read of the table does.
 #import "CLI/MMCLI.h"
+#import "Core/MMExpert.h"
 #import "Core/Store/MMGains.h"
 #import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
@@ -62,19 +63,25 @@ static void Most(MMArgs *a, NSArray<NSDictionary *> *gains, BOOL memory) {
     }
 }
 
-int MMGainsVerb(MMArgs *a) {
-    NSInteger days = 7;
+static BOOL Arguments(MMArgs *a, NSInteger *days) {
+    if (a.words.count || ![a hasOnlyFlags:nil valueFlags:@[@"--days"]]) return NO;
+    NSInteger n = 7;
     NSString *d = [a option:@"--days"];
     if (d) {
         NSScanner *sc = [NSScanner scannerWithString:d];
-        NSInteger n = 0;
+        sc.charactersToBeSkipped = nil;
         if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > MMGainsKeepDays) {
             [a error:@"--days takes a whole number from 1 to %ld", (long)MMGainsKeepDays];
-            return [a usageError];
+            return NO;
         }
-        days = n;
     }
-    if (a.words.count) return [a usageError];
+    if (days) *days = n;
+    return YES;
+}
+
+static int Gains(MMArgs *a) {
+    NSInteger days;
+    if (!Arguments(a, &days)) return [a usageError];
     NSDictionary *j = [MMGains.shared summary:days now:NSDate.date];
     if (a.json) { [a printJSON:j]; return 0; }
     [a print:@"What came back. Memory and disk are two numbers and are never added together."];
@@ -110,4 +117,12 @@ int MMGainsVerb(MMArgs *a) {
     Most(a, j[@"gains"], NO);
     if (![j[@"total"][@"actions"] integerValue]) [a print:@"Nothing came back in these days."];
     return 0;
+}
+
+MMVerbSpec *MMGainsVerbSpec(void) {
+    MMVerbSpec *v = [MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it"
+                             mutates:NO run:^int(MMArgs *a) { return Gains(a); }];
+    v.reads = MMVerbReadsNoWorktrees;
+    v.validate = ^BOOL(MMArgs *a) { return Arguments(a, NULL); };
+    return v;
 }

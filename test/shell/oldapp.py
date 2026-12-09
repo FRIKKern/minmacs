@@ -1,5 +1,5 @@
-# A fake MinMacs app of an older build on core.sock: it answers ping with its version and build, and every CLI
-# request as an app from before "unknownVerb" did, with exit 2 and only the error line. It runs nothing.
+# A fake MinMacs app of an older build on core.sock. It answers ping and accepts ask without checking flags.
+# Other CLI verbs get an exit 2 error line, as before "unknownVerb". It runs nothing.
 #   oldapp.py <socket> <log>      each request it took goes to <log>, one JSON line each
 import json
 import os
@@ -36,6 +36,8 @@ while True:
         f.write(json.dumps(req) + "\n")
     if req.get("verb") == "ping":
         rep = {"ok": True, "pid": os.getpid(), "version": "1.9.0", "build": "41"}
+    elif req.get("verb") == "cli" and req.get("cli", [])[:1] == ["ask"]:
+        rep = {"status": 0, "out": "The older app answered ask.\n", "err": "", "inApp": True}
     elif req.get("verb") == "cli":
         w = (req.get("cli") or [""])[0]
         rep = {"status": 2, "out": "", "err": "minmacs: unknown verb '%s'. Try 'minmacs help'.\n" % w, "inApp": True}

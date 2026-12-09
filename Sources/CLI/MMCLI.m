@@ -458,8 +458,17 @@ int MMRunCLI(int argc, const char *argv[]) {
         return MMExitUsage;
     }
     NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
-    // Ask the running app first. MINMACS_COLD=1 skips it, for scripts that want Core cold.
+    // MINMACS_COLD=1 skips the app. Check the resolved arguments before any socket request.
     BOOL cold = [NSProcessInfo.processInfo.environment[@"MINMACS_COLD"] isEqualToString:@"1"];
+    if (spec.validate) {
+        NSArray *rest = [resolved subarrayWithRange:NSMakeRange(1, resolved.count - 1)];
+        MMArgs *args = [MMArgs verb:spec.verb words:rest usage:spec.usage];
+        args.program = program;
+        if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
+        if (!spec.validate(args)) return [args usageError];
+        // Older apps accept permissions open and ignore --dry-run, so the preview stays local.
+        if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;
+    }
     NSDictionary *ping = RunsHere(spec.verb) || cold ? nil : [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.2];
     if ([ping[@"ok"] boolValue]) {
         NSDictionary *r = [MMCoreSocket ask:@{@"verb": @"cli", @"cli": words, @"program": program, @"cwd": cwd ?: @"",

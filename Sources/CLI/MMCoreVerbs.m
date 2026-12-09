@@ -12,12 +12,12 @@
 int MMInvestigateVerb(MMArgs *a);
 int MMInvestigateToolsVerb(MMArgs *a);
 // From MMHistoryCLI.m.
-int MMHistoryVerb(MMArgs *a);
+MMVerbSpec *MMHistoryVerbSpec(void);
 // From MMGainsCLI.m.
-int MMGainsVerb(MMArgs *a);
+MMVerbSpec *MMGainsVerbSpec(void);
 int MMSelfVerb(MMArgs *a);
 // From MMPerformanceCLI.m.
-int MMPerformanceVerb(MMArgs *a);
+MMVerbSpec *MMPerformanceVerbSpec(void);
 // From MMDeviceCLI.m: device and quiet.
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
@@ -830,12 +830,9 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],
                   MMVerbReadsNoWorktrees, @[@"!--list"]),
-            Reads([MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log" mutates:NO run:^(MMArgs *a) { return MMHistoryVerb(a); }],
-                  MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it" mutates:NO run:^(MMArgs *a) { return MMGainsVerb(a); }],
-                  MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
-                  MMVerbReadsCachedGit, nil),
+            MMHistoryVerbSpec(),
+            MMGainsVerbSpec(),
+            MMPerformanceVerbSpec(),
             Reads([MMVerbSpec verb:@"mode" usage:@"mode <expert> [idle|proactive|eager] [--dry-run] [--json]   show or set an expert's mode" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],

@@ -185,13 +185,37 @@ kill "$sh_srv" 2>/dev/null; wait "$sh_srv" 2>/dev/null
 check "with the app gone the CLI runs cold again" False "$(fx status --json | jq_ 'j["app"]')"
 
 echo "  -- a newer CLI against an older app"
-# A fake app of an older build answers ping and says every verb is unknown, as an app from before unknownVerb did.
+# A fake older app answers ping and accepts ask even with unknown flags. Its other verbs return unknown.
 # The app before left its socket file behind, so wait for the fake's own.
 rm -f "$MINMACS_HOME/core.sock"
 python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_dir/oldapp.log" >/dev/null 2>"$sh_dir/oldapp.err" &
 sh_old=$!; procs="$procs $sh_old"
 sh_i=0; while [ ! -S "$MINMACS_HOME/core.sock" ] && [ $sh_i -lt 50 ]; do sleep 0.1; sh_i=$((sh_i+1)); done
 check "the fake older app serves core.sock" yes "$([ -S "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
+sh_bad_cli() {
+  # Keep even an unintended cold fallback away from real model CLIs.
+  MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false \
+    perl -e 'alarm 10; exec @ARGV' "$BIN" "$@" >"$sh_dir/old-usage.out" 2>"$sh_dir/old-usage.err"
+  check "older app: $* exits with usage" "2 1" "$? $(grep -c '^usage: ' "$sh_dir/old-usage.err")"
+}
+sh_bad_cli ask --no-modle "what would you fix"
+sh_bad_cli ask --no-model "  "
+sh_bad_cli ask --no-model=false "what would you fix"
+sh_bad_cli gains --dayz=2
+sh_bad_cli gains --days=31
+sh_bad_cli history --days --json --days=2
+sh_bad_cli history --days=9
+sh_bad_cli performance --json=no
+sh_bad_cli window extra
+sh_bad_cli self --widnow=1
+sh_bad_cli permissions open --dry-rnu
+check "invalid arguments reached no socket, even for ping" empty "$([ -s "$sh_dir/oldapp.log" ] && echo written || echo empty)"
+sh_preview=$(perl -e 'alarm 10; exec @ARGV' "$BIN" permissions open --dry-run --json)
+check "permissions preview answers locally without opening" "0 False False" "$? $(printf '%s' "$sh_preview" | jq_ 'str(j["app"]) + " " + str(j["opened"])')"
+check "permissions preview sends no socket request" empty "$([ -s "$sh_dir/oldapp.log" ] && echo written || echo empty)"
+sh_answer=$(perl -e 'alarm 10; exec @ARGV' "$BIN" ask --json --dry-run --no-model -- "what changed --today")
+check "ask sends a valid question with literal words after --" "0 The older app answered ask." "$? $sh_answer"
+
 fx hosts --json >"$sh_dir/old-hosts.json" 2>"$sh_dir/old-hosts.err"
 check "a verb that reads runs cold when the app does not know it" "0 False" "$? $(jq_ 'j["inApp"]' <"$sh_dir/old-hosts.json")"
 check "it reads what a cold run reads" "$(MINMACS_COLD=1 fx hosts --json | jq_ 'j["hosts"]')" "$(jq_ 'j["hosts"]' <"$sh_dir/old-hosts.json")"

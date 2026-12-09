@@ -60,6 +60,21 @@ static NSSet<NSString *> *ValueFlags(NSString *usage) {
 - (BOOL)yesKeepingAWayBack { return [self has:@"--yes"] || self.noPerson; }
 - (NSString *)option:(NSString *)flag { return self.values[flag]; }
 
+- (BOOL)hasOnlyFlags:(NSArray<NSString *> *)switches valueFlags:(NSArray<NSString *> *)valueFlags {
+    for (NSUInteger i = 0; i < self.all.count; i++) {
+        NSString *arg = self.all[i];
+        if ([arg isEqualToString:@"--"]) break;
+        if (![arg hasPrefix:@"--"]) continue;
+        if ([arg isEqualToString:@"--json"] || [arg isEqualToString:@"--dry-run"] || [switches containsObject:arg]) continue;
+        NSRange eq = [arg rangeOfString:@"="];
+        NSString *flag = eq.location == NSNotFound ? arg : [arg substringToIndex:eq.location];
+        if (![valueFlags containsObject:flag]) return NO;
+        if (eq.location != NSNotFound) continue;
+        if (++i == self.all.count || [self.all[i] hasPrefix:@"--"]) return NO;
+    }
+    return YES;
+}
+
 - (MMSnapshot *)snapshot {
     @synchronized (self) {
         if (!self.cachedSnapshot) self.cachedSnapshot = MMCLISnapshot(self.inApp);

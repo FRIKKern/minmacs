@@ -51,13 +51,23 @@ static NSString *DiskTrend(MMHistoryWeekTrend t) {
     return [NSString stringWithFormat:@"%@ At that pace the disk is full %@.", line, full];
 }
 
-static int Week(MMArgs *a, NSString *d) {
-    NSScanner *sc = [NSScanner scannerWithString:d];
-    NSInteger days = 0;
-    if (![sc scanInteger:&days] || !sc.isAtEnd || days < 1 || days > MMHistoryWeekKeepDays) {
-        [a error:@"--days takes a whole number from 1 to %d", MMHistoryWeekKeepDays];
-        return [a usageError];
+static BOOL Arguments(MMArgs *a, NSInteger *days) {
+    if (a.words.count || ![a hasOnlyFlags:nil valueFlags:@[@"--days"]]) return NO;
+    NSInteger n = 0;
+    NSString *d = [a option:@"--days"];
+    if (d) {
+        NSScanner *sc = [NSScanner scannerWithString:d];
+        sc.charactersToBeSkipped = nil;
+        if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > MMHistoryWeekKeepDays) {
+            [a error:@"--days takes a whole number from 1 to %d", MMHistoryWeekKeepDays];
+            return NO;
+        }
     }
+    if (days) *days = n;
+    return YES;
+}
+
+static int Week(MMArgs *a, NSInteger days) {
     MMLog *log = MMLog.shared;
     if (!log) { [a error:@"the log is not open yet"]; return 1; }
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -76,9 +86,9 @@ static int Week(MMArgs *a, NSString *d) {
     return 0;
 }
 
-int MMHistoryVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
-    NSString *days = [a option:@"--days"];
+static int History(MMArgs *a) {
+    NSInteger days;
+    if (!Arguments(a, &days)) return [a usageError];
     if (days) return Week(a, days);
     MMHistoryView *v = a.inApp ? (a.snapshot.history ?: MMHistory.shared.latest) : MMHistory.shared.latest;
     if (a.json) {
@@ -101,4 +111,12 @@ int MMHistoryVerb(MMArgs *a) {
     [a print:@"%@ and %@, %lu of them gone. %@ started.", MMPlural((NSInteger)agents, @"agent"),
              MMPlural((NSInteger)servers, @"server"), (unsigned long)gone, MMPlural((NSInteger)v.subagentStarts.count, @"subagent")];
     return 0;
+}
+
+MMVerbSpec *MMHistoryVerbSpec(void) {
+    MMVerbSpec *v = [MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log"
+                             mutates:NO run:^int(MMArgs *a) { return History(a); }];
+    v.reads = MMVerbReadsNoWorktrees;
+    v.validate = ^BOOL(MMArgs *a) { return Arguments(a, NULL); };
+    return v;
 }

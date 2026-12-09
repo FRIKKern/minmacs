@@ -29,8 +29,12 @@ static NSString *Parts(MMPerformanceSideRing *r, NSArray<MMPerformanceGroup *> *
     return [a componentsJoinedByString:@", "];
 }
 
-int MMPerformanceVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
+static BOOL ValidArguments(MMArgs *a) {
+    return !a.words.count && [a hasOnlyFlags:nil valueFlags:nil];
+}
+
+static int Performance(MMArgs *a) {
+    if (!ValidArguments(a)) return [a usageError];
     MMSnapshot *s = a.snapshot;
     MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
                                   lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]
@@ -58,4 +62,12 @@ int MMPerformanceVerb(MMArgs *a) {
     [a print:@"Back    this week memory %@, disk %@; today memory %@, disk %@", Bytes(b.weekMemory, YES), DiskBack(b.weekDisk, b.weekDiskPartial),
              Bytes(b.todayMemory, YES), DiskBack(b.todayDisk, b.todayDiskPartial)];
     return 0;
+}
+
+MMVerbSpec *MMPerformanceVerbSpec(void) {
+    MMVerbSpec *v = [MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back"
+                             mutates:NO run:^int(MMArgs *a) { return Performance(a); }];
+    v.reads = MMVerbReadsCachedGit;
+    v.validate = ^BOOL(MMArgs *a) { return ValidArguments(a); };
+    return v;
 }

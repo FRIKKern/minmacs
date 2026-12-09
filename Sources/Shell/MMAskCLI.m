@@ -73,8 +73,13 @@ NSDictionary *MMAskJSON(MMWindowAnswer *a) {
 
 #pragma mark - The verb
 
+static NSString *Question(MMArgs *a) {
+    if (![a hasOnlyFlags:@[@"--no-model"] valueFlags:nil]) return nil;
+    return MMAskQuestion([a.words componentsJoinedByString:@" "]);
+}
+
 static int AskVerb(MMArgs *a) {
-    NSString *q = MMAskQuestion([a.words componentsJoinedByString:@" "]);
+    NSString *q = Question(a);
     if (!q) return [a usageError];
     MMSnapshot *s = a.snapshot;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:NO];
@@ -111,5 +116,6 @@ MMVerbSpec *MMAskVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"ask" usage:@"ask <question> [--json] [--no-model]   ask MinMacs about what it did, would do or knows, answered from the log and the window; what no rule answers goes to Claude unless --no-model; it never acts"
                              mutates:NO run:^int(MMArgs *a) { return AskVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
+    v.validate = ^BOOL(MMArgs *a) { return Question(a) != nil; };
     return v;
 }

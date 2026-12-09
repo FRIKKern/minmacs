@@ -13,15 +13,16 @@ static NSString *Pct(double v) { return [NSString stringWithFormat:v < 10 ? @"%.
 static NSString *Mark(double v, double budget) { return v > budget ? @"over the budget" : @"within the budget"; }
 
 int MMSelfVerb(MMArgs *a) {
+    if (a.words.count || ![a hasOnlyFlags:nil valueFlags:@[@"--window"]]) return [a usageError];
     double window = 5;
     NSString *w = [a option:@"--window"];
     if (w) {
         NSScanner *sc = [NSScanner scannerWithString:w];
+        sc.charactersToBeSkipped = nil;
         double n = 0;
-        if (![sc scanDouble:&n] || !sc.isAtEnd || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return [a usageError]; }
+        if (![sc scanDouble:&n] || !sc.isAtEnd || !isfinite(n) || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return [a usageError]; }
         window = n;
     }
-    if (a.words.count) return [a usageError];
     // The app's pid, from its own answer on core.sock. With no answer there is no app to read.
     NSDictionary *ping = [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.5];
     pid_t pid = (pid_t)[ping[@"pid"] intValue];
