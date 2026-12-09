@@ -41,6 +41,79 @@ static NSInteger Stat(NSString *k) { return MMRepoIndex.shared.stats[k].integerV
 static NSMutableSet<NSString *> *statusPaths;
 static NSMutableSet<NSString *> *replayDirs, *replayRescans;
 
+NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
+
+/// A watch can receive delayed setup events or a rescan alongside a Git operation. Match walk requests to
+/// the batch that triggered them, including requests that are still delayed or coalesced in the index.
+@interface WalkTrace : NSObject
+- (instancetype)initWithWorktree:(NSString *)path;
+- (void)observe:(NSString *)step path:(NSString *)path;
+- (void)beginOperation;
+- (NSDictionary *)result;
+@end
+
+@implementation WalkTrace {
+    NSArray<NSString *> *_gitDirs;
+    NSMutableSet<NSString *> *_discoveryGitDirs;
+    NSThread *_watchThread;
+    NSInteger _walksBeforeWatch, _walksBeforeOperation, _explained, _unexplained;
+    BOOL _batchCanWalk;
+}
+
+- (instancetype)initWithWorktree:(NSString *)path {
+    if (!(self = [super init])) return nil;
+    _gitDirs = [[MMGitDirsOf(path).allValues valueForKey:@"stringByResolvingSymlinksInPath"] copy];
+    _walksBeforeWatch = Stat(@"walks");
+    return self;
+}
+
+// The caller holds this trace's lock while changing phases or recording watch callbacks.
+- (void)observe:(NSString *)step path:(NSString *)path {
+    if ([step isEqualToString:@"batch-begin"]) {
+        _watchThread = NSThread.currentThread;
+        _batchCanWalk = NO;
+    } else if ([step isEqualToString:@"batch-end"]) {
+        _watchThread = nil;
+    } else if ([step isEqualToString:@"walk-request"] && _watchThread == NSThread.currentThread) {
+        if (_batchCanWalk) { _explained++; _batchCanWalk = NO; }
+        else _unexplained++;
+    } else if ([step isEqualToString:@"event"] || [step isEqualToString:@"rescan"]) {
+        BOOL needsWalk = [MMRepoIndex.shared changeNeedsWalkForTesting:path];
+        if (needsWalk && _discoveryGitDirs) {
+            NSString *dir = path.stringByResolvingSymlinksInPath;
+            for (NSString *gitDir in _gitDirs) {
+                if ([dir isEqualToString:gitDir] || [dir hasPrefix:[gitDir stringByAppendingString:@"/"]]) {
+                    [_discoveryGitDirs addObject:path];
+                    break;
+                }
+            }
+        }
+        _batchCanWalk |= needsWalk || [step isEqualToString:@"rescan"];
+    }
+}
+
+- (void)beginOperation {
+    @synchronized (self) {
+        _walksBeforeOperation = Stat(@"walks");
+        _discoveryGitDirs = [NSMutableSet new];
+    }
+}
+
+- (NSDictionary *)result {
+    @synchronized (self) {
+        NSInteger walks = Stat(@"walks");
+        // A request from setup or a preceding operation may start later. It can explain a walk only if its
+        // own batch passed the filter. A request without such a batch fails even before its walk starts.
+        return @{@"walks": @(walks - _walksBeforeOperation), @"walksSinceStart": @(walks - _walksBeforeWatch),
+                 @"explainedRequests": @(_explained), @"unexplainedRequests": @(_unexplained),
+                 @"discoveryGitDirs": [_discoveryGitDirs.allObjects sortedArrayUsingSelector:@selector(compare:)],
+                 @"knownGitDirs": @(_gitDirs.count > 0)};
+    }
+}
+@end
+
+static WalkTrace *walkTrace;
+
 static NSArray<NSString *> *StatusPaths(void) {
     @synchronized (statusPaths) { return [statusPaths.allObjects sortedArrayUsingSelector:@selector(compare:)]; }
 }
@@ -169,8 +242,6 @@ static int Keeps(NSString *root) {
     return 0;
 }
 
-NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
-
 static int Dirs(NSString *path) {
     Print(@{@"dirs": MMGitDirsOf(path.stringByStandardizingPath) ?: NSNull.null});
     return 0;
@@ -196,6 +267,7 @@ static int Watch(NSString *root, NSString *file, NSString *other) {
     ix.roots = @[root.stringByStandardizingPath];
     Scan();
     MMWorktree *w = [ix worktreeAt:file], *o = [ix worktreeAt:other];
+    walkTrace = [[WalkTrace alloc] initWithWorktree:w.path];
     BOOL ready = WatchReady(w);
     __block NSDictionary *sizeBefore = nil;
     dispatch_semaphore_t sized = dispatch_semaphore_create(0);
@@ -223,6 +295,7 @@ static int Watch(NSString *root, NSString *file, NSString *other) {
     // git add writes the worktree's index in its git dir: its fingerprint moves, and no walk starts.
     NSDictionary<NSString *, NSNumber *> *beforeAdd = ix.stats;
     ResetStatusPaths();
+    [walkTrace beginOperation];
     dispatch_semaphore_t added = dispatch_semaphore_create(0);
     __block int addStatus;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -233,6 +306,7 @@ static int Watch(NSString *root, NSString *file, NSString *other) {
     double addDeadline = Now() + MMTestTime(10);
     while (addStatus == 0 && Stat(@"statusRuns") == beforeAdd[@"statusRuns"].integerValue && Now() < addDeadline)
         usleep(5000);
+    [ix flushEventsForTesting];
     [ix stopWatching];
     Settle();
     Drain();
@@ -243,7 +317,7 @@ static int Watch(NSString *root, NSString *file, NSString *other) {
             @"otherDirty": @([ix factsFor:o wait:NO].dirty),
             @"sizeFiles": sizeBefore[@"files"] ?: @(-1), @"staleSizeFiles": staleSize[@"files"] ?: @(-1),
             @"sizeWalksQueued": @(walksAfter - walks),
-            @"addStatus": @(addStatus), @"addStatusPaths": StatusPaths()});
+            @"addStatus": @(addStatus), @"addStatusPaths": StatusPaths(), @"addWalks": [walkTrace result]});
     return 0;
 }
 
@@ -425,15 +499,15 @@ static void GitOff(NSString *dir, NSArray *args) {
 }
 
 /// A branch switch and a lock in one worktree, with FSEvents on: how long until the index's worktree shows each,
-/// and whether an event in its Git directory requests discovery. A live batch can also ask for a wider rescan.
+/// and whether each real operation starts a discovery walk without an event that calls for one.
 static int Moves(NSString *root, NSString *path, NSString *branch) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root.stringByStandardizingPath];
     Scan();
+    walkTrace = [[WalkTrace alloc] initWithWorktree:path];
     StartWatching();
     [ix flushEventsForTesting];
-    NSString *gitDir = MMGitDirsOf(path)[@"gitDir"];
-    BOOL gitDirNeedsWalk = !gitDir || [ix changeNeedsWalkForTesting:gitDir];
+    [walkTrace beginOperation];
     double t0 = Now(), branchAt = -1, lockAt = -1;
     GitOff(path, @[@"checkout", @"-q", @"-b", branch]);
     while (Now() - t0 < MMTestTime(10)) {
@@ -444,15 +518,20 @@ static int Moves(NSString *root, NSString *path, NSString *branch) {
         }
         usleep(5000);
     }
+    [ix flushEventsForTesting];
+    NSDictionary *branchWalks = [walkTrace result];
+    [walkTrace beginOperation];
     double t1 = Now();
     GitOff(path, @[@"worktree", @"lock", @"--reason", @"fixture", path]);
     while (Now() - t1 < MMTestTime(10)) {
         if (TreeAt(path).locked) { lockAt = Now() - t1; break; }
         usleep(5000);
     }
+    [ix flushEventsForTesting];
     [ix stopWatching];
     Drain();
-    Print(@{@"branchSeconds": @(branchAt), @"lockSeconds": @(lockAt), @"gitDirNeedsWalk": @(gitDirNeedsWalk),
+    Print(@{@"branchSeconds": @(branchAt), @"lockSeconds": @(lockAt),
+            @"branchWalks": branchWalks, @"lockWalks": [walkTrace result],
             @"branch": TreeAt(path).branch ?: NSNull.null, @"factsBranch": [ix factsFor:TreeAt(path) wait:NO].branch ?: NSNull.null});
     return 0;
 }
@@ -493,9 +572,10 @@ int main(int argc, const char **argv) {
         NSMutableArray<NSString *> *a = [NSMutableArray new];
         for (int i = 2; i < argc; i++) [a addObject:@(argv[i])];
         if ([cmd isEqualToString:@"_walk"]) return MMWorkerChildMain();
-        if ([@[@"watch", @"bench", @"restart-b"] containsObject:cmd]) {
+        if ([@[@"watch", @"bench", @"restart-b", @"moves"] containsObject:cmd]) {
             statusPaths = [NSMutableSet new];
             MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
+                @synchronized (walkTrace) { [walkTrace observe:step path:path]; }
                 @synchronized (statusPaths) {
                     if ([step isEqualToString:@"status"]) [statusPaths addObject:path];
                     else if (replayDirs && ([step isEqualToString:@"event"] || [step isEqualToString:@"rescan"])) {

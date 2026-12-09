@@ -488,6 +488,9 @@ static NSArray<NSString *> *DefaultRoots(void) {
         for (NSString *d in changedDirs) if ([self matters:d]) { any = YES; break; }
         if (!any) return;
     }
+#ifdef MM_TESTS
+    if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"walk-request", @"");
+#endif
     @synchronized (self) {
         if (_walking) { _again = YES; return; }
         NSTimeInterval since = _lastWalk ? -_lastWalk.timeIntervalSinceNow : INFINITY;
@@ -1137,10 +1140,16 @@ static size_t UpdateWidth(void) {
                                          changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
 #ifdef MM_TESTS
-            if (MMRepoIndexTestStep) for (NSString *dir in dirs) MMRepoIndexTestStep(rescan ? @"rescan" : @"event", dir);
+            if (MMRepoIndexTestStep) {
+                MMRepoIndexTestStep(@"batch-begin", root);
+                for (NSString *dir in dirs) MMRepoIndexTestStep(rescan ? @"rescan" : @"event", dir);
+            }
 #endif
             [me invalidate:dirs subtrees:rescan];
             [me refresh:rescan ? nil : dirs];
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"batch-end", root);
+#endif
         }];
         if (fw) [watches addObject:fw];
     }

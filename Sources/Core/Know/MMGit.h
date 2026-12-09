@@ -173,7 +173,8 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row);
 /// Compiled only with -DMM_TESTS. Runs where one worktree's facts are brought up to date: with step "read" right
 /// before the cached status and its drop are read, and with "write" after git ran, right before the facts are kept.
 /// A check lands a change at either point, issue #84. The "status" step records which checkout runs git status.
-/// The watch reports each delivered directory with step "event" or "rescan".
+/// The watch reports "batch-begin" and "batch-end" with the root and each directory with "event" or "rescan".
+/// "walk-request" reports that refresh passed its directory filter, before it schedules or coalesces a walk.
 typedef void (^MMRepoIndexStep)(NSString *step, NSString *path);
 extern MMRepoIndexStep MMRepoIndexTestStep;
 

@@ -30,7 +30,20 @@ v=j['facts'][k]; print(v if v is None else v[sys.argv[2]])" "$1" "$2"; }
 gs() { printf '%s' "$GO" | json "j['stats'].get('$1', 0)"; }
 gt_fast() { printf '%s' "$GO" | json "'yes' if 0 <= j['$1'] < $(test_time 1) else j['$1']"; }
 gt_status_only() { printf '%s' "$GO" | json "'yes' if j['$1'] == [j['changedPath']] else j['$1']"; }
+gt_no_unexplained_walks() {
+  printf '%s' "$GO" | json "(lambda w: 'yes' if w['knownGitDirs'] and not w['discoveryGitDirs'] and w['unexplainedRequests'] == 0 and 0 <= w['walks'] <= w['walksSinceStart'] <= w['explainedRequests'] else w)(j['$1'])"
+}
 gt_up() { git -C "$1" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo None; }
+
+# Give replay and metadata-only checks separate roots, so no prior watch can replay the fixture's Git writes.
+gt_pair() {
+  mkdir -p "$1"
+  gq init -q "$1/main"
+  gc "$1/main" a.txt a a
+  gq -C "$1/main" worktree add -q --detach "$1/linked" HEAD
+}
+
+GM="$G/moves/roots"; gt_pair "$GM"
 
 echo "-- one repo with a remote: the fixture"
 GR="$G/solo/roots"; mkdir -p "$GR/wt"
@@ -136,17 +149,9 @@ check "  git status ran for that worktree alone, and no history" "yes|0" "$(gt_s
 check "  another worktree keeps its facts" 0 "$(gw otherDirty)"
 check "  the size of the changed worktree goes stale, the other's does not" 1 "$(gw sizeWalksQueued)"
 check "  a stale size is still shown until the walk ends" yes "$(printf '%s' "$GO" | json "'yes' if j['staleSizeFiles'] == j['sizeFiles'] > 0 else j")"
-check "git: git add in a worktree refreshes its status" "0|yes" \
-  "$(gw addStatus)|$(gt_status_only addStatusPaths)"
+check "git: git add refreshes status without an unexplained discovery walk" "0|yes|yes" \
+  "$(gw addStatus)|$(gt_status_only addStatusPaths)|$(gt_no_unexplained_walks addWalks)"
 check "git: the root's stream saved its own event id" 1 "$(($(gt_idn) - gt_ids))"
-
-# Give replay and metadata-only checks separate roots, so no prior watch can replay the fixture's Git writes.
-gt_pair() {
-  mkdir -p "$1"
-  gq init -q "$1/main"
-  gc "$1/main" a.txt a a
-  gq -C "$1/main" worktree add -q --detach "$1/linked" HEAD
-}
 
 echo "-- a restart reads only what changed"
 GP="$G/replay/roots"; gt_pair "$GP"
@@ -167,13 +172,13 @@ check "git: a change that lands before a pass reads the worktree runs git status
 check "  and a second change that lands after git ran runs it once more" 2 "$(printf '%s' "$GO" | json "j['afterGit']")"
 
 echo "-- a branch switch and a lock show with no walk"
-GM="$G/moves/roots"; gt_pair "$GM"
 GO=$("$GT" moves "$GM" "$GM/linked" "named")
 gm() { printf '%s' "$GO" | json "j['$1']"; }
 check "git: a branch switch in a worktree reaches the index's worktree" "named|named" "$(gm branch)|$(gm factsBranch)"
 check "  within a second" yes "$(gt_fast branchSeconds)"
-check "  a notification for its known git directory schedules no walk" False "$(gm gitDirNeedsWalk)"
+check "  the branch switch starts no unexplained discovery walk" yes "$(gt_no_unexplained_walks branchWalks)"
 check "git: git worktree lock reaches the index within a second" yes "$(gt_fast lockSeconds)"
+check "  the lock starts no unexplained discovery walk" yes "$(gt_no_unexplained_walks lockWalks)"
 
 echo "-- a worktree outside every root"
 GX="$G/out"; mkdir -p "$GX/roots"
@@ -226,7 +231,7 @@ check "git: the bench walks 100 worktrees and has facts for each" "100|100" "$(g
 check "git: merge kinds across the bench" "ancestor=20 none=60 patch=10 squash=10" \
   "$(gbv "' '.join('%s=%d' % kv for kv in sorted(j['merged'].items()))")"
 check "git: a warm full scan runs no git" 0 "$(gbv "j['warmFullGitRuns']")"
-check "  and takes under a second" yes "$(gt_fast warmFullSeconds)"
+check "  and takes under a second" yes "$(gbv "'yes' if 0 <= j['warmFullSeconds'] < 1 else j['warmFullSeconds']")"
 check "git: the bench watch saw its setup edits" True "$(gbv "j['watchReady']")"
 check "git: after one file changes, git status runs for its worktree alone, with no history" "yes|0" \
   "$(gt_status_only changeStatusPaths)|$(gbv "j['changeHistories']")"
