@@ -3,7 +3,8 @@
 # Usage: ./build.sh [--install | --no-install]
 #   BUILD_DIR=dir    output folder, default build. Give each parallel build its own.
 #   DEBUG=1          a debug build: -O0 -g and MM_DEBUG, which turns on the main-thread watchdog of Sources/Shell.
-#   MINMACS_SIGN_IDENTITY=name or hash   use a Keychain signing identity. Defaults to ad hoc signing (-).
+#   MINMACS_SIGN_IDENTITY=name or hash   override signing identity. Use - for ad hoc.
+#   A terminal build picks a Keychain identity when available. No TTY or MINMACS_UNATTENDED=1 defaults to ad hoc.
 #   --install        also installs ~/Applications/MinMacs.app and ~/.local/bin/minmacs.
 #                    The default is no install, so a 2.0 build never replaces an installed 1.2.
 # A compiler warning fails the build.
@@ -58,7 +59,18 @@ cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
 mkdir -p "$APP/Contents/Resources/registry/remote"
 cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
 # The entitlements file is the one the release signature uses, so a hardened-runtime signature and this one agree.
-SIGN_IDENTITY=${MINMACS_SIGN_IDENTITY:--}
+SIGN_IDENTITY=${MINMACS_SIGN_IDENTITY:-}
+if [ -z "${MINMACS_SIGN_IDENTITY+x}" ] && [ -t 0 ] && [ "${MINMACS_UNATTENDED:-0}" != 1 ]; then
+  # Choose by certificate type and then by hash, independent of the order of Keychain's results.
+  identities=$(security find-identity -v -p codesigning 2>/dev/null) || identities=
+  SIGN_IDENTITY=$(printf '%s\n' "$identities" | awk '
+    length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ {
+      if ($0 ~ /"Developer ID Application:/) print 1, $2
+      else if ($0 ~ /"(Apple Development|Mac Developer):/) print 2, $2
+      else if ($0 !~ /"(Developer ID Installer|Apple Distribution|3rd Party Mac Developer|Mac App Distribution|iPhone Developer|iPhone Distribution)/) print 3, $2
+    }' | LC_ALL=C sort | awk 'NR == 1 {print $2}')
+fi
+SIGN_IDENTITY=${SIGN_IDENTITY:--}
 if ! codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"; then
   printf 'Could not sign MinMacs with %s.\n' "$SIGN_IDENTITY" >&2
   exit 1

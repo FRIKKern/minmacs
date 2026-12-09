@@ -14,7 +14,9 @@ EOF
 cat >"$bs/bin/security" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$BS_SECURITY_LOG"
-exit 1
+[ "$*" = 'find-identity -v -p codesigning' ] || exit 2
+echo '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Development: Fixture (TEAM)"'
+echo '     1 valid identities found'
 EOF
 cat >"$bs/bin/codesign" <<'EOF'
 #!/bin/sh
@@ -24,14 +26,21 @@ EOF
 printf '#!/bin/sh\necho x86_64 arm64\n' >"$bs/bin/lipo"
 printf '#!/bin/sh\nexit 0\n' >"$bs/bin/lsregister"
 chmod +x "$bs/bin/"*
-bs_build() (
-  unset MINMACS_SIGN_IDENTITY
-  if [ "$#" -gt 1 ]; then export MINMACS_SIGN_IDENTITY="$2"; fi
+bs_run() {
   : >"$bs/signed"
+  : >"$bs/security.log"
   PATH="$bs/bin:$PATH" HOME="$bs/home" BUILD_DIR="$bs/out" BS_SECURITY_LOG="$bs/security.log" BS_SIGN_LOG="$bs/signed" \
-    sh "$bs/build.sh" "$1" </dev/null >"$bs/build.out" 2>&1
+    "$@" </dev/null >"$bs/build.out" 2>&1
+}
+bs_build() (
+  unset MINMACS_SIGN_IDENTITY MINMACS_UNATTENDED
+  if [ "$#" -gt 1 ]; then export MINMACS_SIGN_IDENTITY="$2"; fi
+  bs_run sh "$bs/build.sh" "$1"
 )
-: >"$bs/security.log"
+bs_tty_build() {
+  bs_run env -u MINMACS_SIGN_IDENTITY -u MINMACS_UNATTENDED "$@" \
+    perl -e 'alarm shift; exec @ARGV' 20 /usr/bin/script -q /dev/null sh "$bs/build.sh" --no-install
+}
 bs_build --no-install
 check "build: a non-interactive build with no signing env succeeds" 0 "$?"
 check "build: a non-interactive build signs ad hoc by default" - "$(cat "$bs/signed")"
@@ -49,3 +58,14 @@ bs_build --install 'Developer ID Application: Fixture (TEAM)'
 check "build: an explicit Developer ID is passed to codesign" 'Developer ID Application: Fixture (TEAM)' "$(cat "$bs/signed")"
 check "build: a signed install explains how to verify access and restart" '1 1' \
   "$(grep -c 'Quit MinMacs' "$bs/build.out") $(grep -c 'Privacy & Security > Full Disk Access' "$bs/build.out")"
+
+bs_tty_build MINMACS_UNATTENDED=1
+check "build: an unattended build with a terminal signs ad hoc" - "$(cat "$bs/signed")"
+check "build: an unattended build with a terminal never calls security" "" "$(cat "$bs/security.log")"
+bs_tty_build
+check "build: a terminal build uses the available signing identity" \
+  0123456789ABCDEF0123456789ABCDEF01234567 "$(cat "$bs/signed")"
+check "build: a terminal build looks up signing identities once" 'find-identity -v -p codesigning' "$(cat "$bs/security.log")"
+bs_tty_build MINMACS_SIGN_IDENTITY='Developer ID Application: Explicit (TEAM)'
+check "build: an explicit identity takes precedence with a terminal" 'Developer ID Application: Explicit (TEAM)' "$(cat "$bs/signed")"
+check "build: an explicit identity with a terminal skips security" "" "$(cat "$bs/security.log")"

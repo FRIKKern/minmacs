@@ -207,6 +207,17 @@ mv "$st_backpointer.moved" "$st_backpointer"
 check "roots: a missing backpointer reports no denial and allows cache pruning" '0 0 0' \
   "$(json "len(j['unreadableWorktreeRoots'])" <"$st_roots/backpointer-missing.json") $(st_cached "$st_roots/backpointer" "$st_extra")"
 
+echo "-- a pipe at .git is treated as absent metadata"
+st_status metadata-pipe granted >/dev/null
+st_seed_caches "$st_roots/metadata-pipe" "$st_extra"
+mv "$st_extra/.git" "$st_extra/.git.saved"
+mkfifo "$st_extra/.git"
+st_status metadata-pipe granted >"$st_roots/metadata-pipe.json"
+rm "$st_extra/.git"
+mv "$st_extra/.git.saved" "$st_extra/.git"
+check "roots: a .git pipe reports no denial and allows cache pruning" '0 2 0 0' \
+  "$(json "str(len(j['unreadableWorktreeRoots'])) + ' ' + str($st_wf['findings'])" <"$st_roots/metadata-pipe.json") $(st_cached "$st_roots/metadata-pipe" "$st_extra")"
+
 echo "-- linked metadata read errors other than absence keep the last checkout"
 st_status read-error granted >/dev/null
 st_seed_caches "$st_roots/read-error" "$st_extra"

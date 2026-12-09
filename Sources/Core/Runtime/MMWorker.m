@@ -288,7 +288,8 @@ static NSMutableDictionary *Entry(NSString *path, NSString *repo, NSString *gitD
 static NSString *LinkedLine(NSString *path, NSString *scope, NSMutableDictionary *unreadable) {
     int why;
     NSString *line = MMReadLine(path, &why);
-    if (why) WalkFailure(unreadable, scope, why);
+    // A pipe, socket or device cannot hold Git metadata.
+    if (why && why != EFTYPE) WalkFailure(unreadable, scope, why);
     return line;
 }
 
