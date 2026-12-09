@@ -1,13 +1,14 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
 # Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions and window CLI under -DMM_TESTS.
-# Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
-# a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
+# Fixtures only, all inside $MINMACS_HOME/nn<pid>.noindex. These include a stand-in for / under root/, a git repo
+# with a worktree, caches, simulator Devices, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
 # person's files. Tool commands run only the fake xcrun in $MINMACS_TOOLS. With MINMACS_HOME set, MMUndo moves items
 # into $nn/Trash, never the person's Trash, and every check that moves one restores it. Cleanup stops only the pid
 # this section started.
 
-nn=$(cd "$MINMACS_HOME" && pwd -P)/nn$$
+# RUNNER_TEMP can be indexed. A Spotlight worker opening a fixture cache makes Noo-Noo keep it as in use.
+nn=$(cd "$MINMACS_HOME" && pwd -P)/nn$$.noindex
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')
