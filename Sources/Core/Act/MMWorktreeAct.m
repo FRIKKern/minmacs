@@ -43,7 +43,6 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout,
 }
 
 static int GitRun(NSString *dir, NSArray<NSString *> *args, NSDictionary *env, NSData *input, NSTimeInterval timeout, NSString **out);
-static NSString *RecoverableWhyNot(NSString *worktree);
 
 NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString *> *cacheNames) {
     return MMWorktreeIgnoredFilesWhy(worktree, cacheNames, NULL);
@@ -139,28 +138,6 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
     return found;
 }
 
-BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSString *branch, BOOL deleteBranch,
-                      BOOL *branchDeleted, NSString **error) {
-    if (branchDeleted) *branchDeleted = NO;
-    if (!repo.length || !worktree.length || [repo isEqualToString:worktree]) {
-        if (error) *error = @"a main checkout is never removed";
-        return NO;
-    }
-    NSString *why = RecoverableWhyNot(worktree);
-    if (why) { if (error) *error = [why stringByAppendingString:@", so the worktree stays"]; return NO; }
-    NSString *out = nil;
-    if (Git(repo, @[@"worktree", @"remove", worktree], 120, &out) != 0) {
-        if (error) *error = [NSString stringWithFormat:@"git worktree remove refused, and the worktree is unchanged: %@",
-                             out.length > 300 ? [out substringToIndex:300] : out ?: @""];
-        return NO;
-    }
-    if (deleteBranch && branch.length) {
-        BOOL gone = Git(repo, @[@"branch", @"-d", branch], 30, nil) == 0;
-        if (branchDeleted) *branchDeleted = gone;
-    }
-    return YES;
-}
-
 BOOL MMWorktreePrune(NSString *repo, NSString **output) {
     if (!repo.length) return NO;
     return Git(repo, @[@"worktree", @"prune", @"--verbose"], 30, output) == 0;
@@ -200,6 +177,7 @@ BOOL MMWorktreeDeleteMergedOn(void) { return MMPrefBool(MMWorktreeDeleteMergedKe
 /// commit look like an ancestor that the remote does not hold.
 static NSDictionary *ProofEnvironment(void) {
     NSMutableDictionary *e = [MMGitEnvironment() mutableCopy];
+    e[@"GIT_OPTIONAL_LOCKS"] = @"0";
     e[@"GIT_NO_REPLACE_OBJECTS"] = @"1";
     e[@"GIT_GRAFT_FILE"] = @"/dev/null";
     return e;
@@ -471,40 +449,79 @@ static NSNumber *CountOutside(NSString *wt, NSOrderedSet<NSString *> *tips, NSSt
     return MMGitParseCount(out);
 }
 
-/// A clean filter may discard worktree bytes before Git compares them to HEAD. The recovery copy saves only ignored paths.
-static NSString *FilterWhyNot(NSString *wt) {
+static NSString *Nul(void) { return [NSString stringWithFormat:@"%C", (unichar)0]; }
+
+/// Git's comparisons may lose raw bytes with a clean filter or ident expansion.
+static NSString *ConversionWhyNot(NSString *wt) {
     NSString *out = nil, *attrs = nil;
     if (GitOut(wt, @[@"ls-files", @"-z"], 60, &out) != 0) return @"cannot verify: git could not list its files";
     if (!out.length) return nil;
-    if (GitRun(wt, @[@"check-attr", @"-z", @"--stdin", @"filter"], ProofEnvironment(),
+    NSArray *names = @[@"filter", @"ident"];
+    if (GitRun(wt, [@[@"check-attr", @"-z", @"--stdin"] arrayByAddingObjectsFromArray:names], ProofEnvironment(),
                [out dataUsingEncoding:NSUTF8StringEncoding], 60, &attrs) != 0)
         return @"cannot verify: git could not read its attributes";
-    NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
-    NSArray *paths = [out componentsSeparatedByString:nul], *fields = [attrs componentsSeparatedByString:nul];
-    if (fields.count != 3 * (paths.count - 1) + 1) return @"cannot verify: git returned incomplete attributes";
+    NSArray *paths = [out componentsSeparatedByString:Nul()], *fields = [attrs componentsSeparatedByString:Nul()];
+    if (fields.count != 3 * names.count * (paths.count - 1) + 1) return @"cannot verify: git returned incomplete attributes";
     for (NSUInteger i = 0; i < paths.count - 1; i++) {
-        NSString *path = fields[i * 3], *attr = fields[i * 3 + 1], *value = fields[i * 3 + 2];
-        if (!path.length || ![path isEqualToString:paths[i]] || ![attr isEqualToString:@"filter"] || !value.length)
-            return @"cannot verify: git returned invalid attributes";
-        if (![value isEqualToString:@"unspecified"] && ![value isEqualToString:@"unset"])
-            return [NSString stringWithFormat:@"%@ passes through the %@ filter, so git status does not see the file itself", path, value];
+        for (NSUInteger j = 0; j < names.count; j++) {
+            NSUInteger k = 3 * (i * names.count + j);
+            NSString *path = fields[k], *attr = fields[k + 1], *value = fields[k + 2];
+            if (!path.length || ![path isEqualToString:paths[i]] || ![attr isEqualToString:names[j]] || !value.length)
+                return @"cannot verify: git returned invalid attributes";
+            if ([value isEqualToString:@"unspecified"] || [value isEqualToString:@"unset"]) continue;
+            return j == 0 ? [NSString stringWithFormat:@"%@ passes through the %@ filter, so git status does not see the file itself", path, value]
+                          : [NSString stringWithFormat:@"%@ uses ident, so git status does not see the file itself", path];
+        }
     }
     return nil;
 }
 
+static NSString *OperationWhyNot(NSString *wt) {
+    NSString *gd = nil;
+    if (GitOut(wt, @[@"rev-parse", @"--absolute-git-dir"], 30, &gd) != 0 || !gd.isAbsolutePath)
+        return @"cannot verify: its git folder could not be read";
+    for (NSString *name in @[@"rebase-merge", @"rebase-apply", @"MERGE_HEAD", @"MERGE_AUTOSTASH", @"CHERRY_PICK_HEAD",
+                              @"REVERT_HEAD", @"BISECT_LOG", @"sequencer"]) {
+        struct stat st;
+        if (lstat([gd stringByAppendingPathComponent:name].fileSystemRepresentation, &st) == 0)
+            return [NSString stringWithFormat:@"a git operation is in progress in it, %@", name];
+        if (errno != ENOENT) return @"cannot verify: its git operation state could not be read";
+    }
+    return nil;
+}
+
+static NSString *FilesWhyNot(NSString *wt) {
+    NSString *out = nil;
+    if (GitOut(wt, @[@"status", @"--porcelain=v1", @"--untracked-files=all", @"--ignore-submodules=none"], 60, &out) != 0)
+        return @"cannot verify: git status failed";
+    if (out.length) {
+        NSUInteger n = Lines(out).count;
+        return [NSString stringWithFormat:@"%lu %@ not committed", (unsigned long)n, n == 1 ? @"file is" : @"files are"];
+    }
+    int diff = GitOut(wt, @[@"diff", @"--quiet", @"--no-ext-diff", @"HEAD", @"--"], 60, NULL);
+    if (diff == 1) return @"its files differ from its HEAD";
+    if (diff != 0) return @"cannot verify: git diff failed";
+    return MMWorktreeHidesChanges(wt) ?: MMWorktreeNestedRepo(wt) ?: ConversionWhyNot(wt);
+}
+
 static NSArray<NSString *> *WorktreeRefPrefixes(void) { return @[@"refs/worktree", @"refs/bisect", @"refs/rewritten"]; }
 
-static NSString *RecoverableWhyNot(NSString *wt) {
-    NSString *filter = FilterWhyNot(wt);
-    if (filter) return filter;
+static NSString *RecoverableWhyNot(NSString *wt, NSDictionary *snapshot) {
+    NSString *why = OperationWhyNot(wt) ?: FilesWhyNot(wt);
+    if (why) return why;
     NSString *head = nil, *branchRef = nil, *refs = nil;
     if (GitOut(wt, @[@"rev-parse", @"--verify", @"HEAD^{commit}"], 30, &head) != 0 || !IsSha(head))
         return @"cannot verify: its HEAD could not be read";
+    if (![head isEqualToString:MMRecordString(snapshot, @"head")]) return @"its HEAD moved since recovery was saved";
     int branchStatus = GitOut(wt, @[@"symbolic-ref", @"--quiet", @"HEAD"], 30, &branchRef);
     if (branchStatus != 1 && (branchStatus != 0 || ![branchRef hasPrefix:@"refs/heads/"]))
         return @"cannot verify: its branch could not be read";
     NSMutableOrderedSet<NSString *> *tips = [NSMutableOrderedSet new];
-    NSString *why = ReflogTips(wt, branchStatus == 0 ? branchRef : nil, tips);
+    NSString *branch = branchStatus == 0 ? [branchRef substringFromIndex:11] : @"";
+    if (![branch isEqualToString:MMRecordString(snapshot, @"branch") ?: @""])
+        return @"its branch changed since recovery was saved";
+    // The shared branch and its reflog stay. Only the linked checkout's private Git state disappears.
+    why = ReflogTips(wt, nil, tips);
     if (why) return why;
     if (GitOut(wt, [@[@"for-each-ref", @"--format=%(objectname)"] arrayByAddingObjectsFromArray:WorktreeRefPrefixes()], 30, &refs) != 0)
         return @"cannot verify: git could not list its refs";
@@ -520,10 +537,9 @@ static NSString *RecoverableWhyNot(NSString *wt) {
 /// The worktree's own git state: nothing in progress, no ref of its own, and no commit its reflogs remember that
 /// the remote's tip does not hold. nil when all of that holds.
 static NSString *GitStateWhyNot(MMWorktreeProof *p) {
-    NSString *wt = p.worktree, *gd = nil, *out = nil;
-    if (GitOut(wt, @[@"rev-parse", @"--absolute-git-dir"], 30, &gd) != 0 || !gd.length) return @"cannot verify: its git folder could not be read";
-    for (NSString *name in @[@"rebase-merge", @"rebase-apply", @"MERGE_HEAD", @"CHERRY_PICK_HEAD", @"REVERT_HEAD", @"BISECT_LOG", @"sequencer"])
-        if (Exists([gd stringByAppendingPathComponent:name])) return [NSString stringWithFormat:@"a git operation is in progress in it, %@", name];
+    NSString *wt = p.worktree, *out = nil;
+    NSString *operation = OperationWhyNot(wt);
+    if (operation) return operation;
     if (GitOut(wt, [@[@"for-each-ref", @"--format=%(refname)"] arrayByAddingObjectsFromArray:WorktreeRefPrefixes()], 30, &out) != 0)
         return @"cannot verify: git could not list its refs";
     if (out.length) return [@"it holds refs of its own, such as " stringByAppendingString:Lines(out).firstObject];
@@ -535,6 +551,24 @@ static NSString *GitStateWhyNot(MMWorktreeProof *p) {
     if (count.unsignedLongLongValue) return [NSString stringWithFormat:@"its reflog remembers %@ commit%@ not on %@ on the remote", count,
                                              count.unsignedLongLongValue == 1 ? @"" : @"s", p.defaultBranch];
     return nil;
+}
+
+/// The tracked files whose on-disk inodes can still receive a write after the last Git status.
+static NSArray<NSString *> *TrackedRegularFiles(NSString *wt) {
+    NSString *out = nil;
+    if (GitOut(wt, @[@"ls-files", @"-z"], 60, &out) != 0) return nil;
+    NSMutableArray *paths = [NSMutableArray new];
+    for (NSString *rel in [out componentsSeparatedByString:Nul()]) {
+        if (!rel.length) continue;
+        if (rel.isAbsolutePath || [rel.pathComponents containsObject:@".."]) return nil;
+        struct stat st;
+        if (lstat([wt stringByAppendingPathComponent:rel].fileSystemRepresentation, &st) != 0) {
+            if (errno == ENOENT) continue;  // sparse checkout
+            return nil;
+        }
+        if (S_ISREG(st.st_mode)) [paths addObject:rel];
+    }
+    return paths;
 }
 
 /// Everything but the remote, read again: nil when all of it holds.
@@ -555,29 +589,14 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
     int anc = GitOut(wt, @[@"merge-base", @"--is-ancestor", p.head, p.remoteTip], 60, NULL);
     if (anc == 1) return [NSString stringWithFormat:@"its HEAD is not on %@ on the remote", p.defaultBranch];
     if (anc != 0) return @"cannot verify: git could not compare it with the remote";
-    // Every untracked file, whatever status.showUntrackedFiles says, and the submodules' own changes. And the files
-    // themselves against HEAD, as diff reads them.
-    if (GitOut(wt, @[@"status", @"--porcelain=v1", @"--untracked-files=all", @"--ignore-submodules=none"], 60, &out) != 0)
-        return @"cannot verify: git status failed";
-    if (out.length) {
-        NSUInteger n = Lines(out).count;
-        return [NSString stringWithFormat:@"%lu %@ not committed", (unsigned long)n, n == 1 ? @"file is" : @"files are"];
-    }
-    int diff = GitOut(wt, @[@"diff", @"--quiet", @"--no-ext-diff", @"HEAD", @"--"], 60, NULL);
-    if (diff == 1) return @"its files differ from its HEAD";
-    if (diff != 0) return @"cannot verify: git diff failed";
-    // A file marked assume-unchanged or skip-worktree hides its changes from git status, so its change is not proven
-    // to be on main.
-    NSString *hidden = MMWorktreeHidesChanges(wt);
-    if (hidden) return hidden;
+    NSString *files = FilesWhyNot(wt);
+    if (files) return files;
     NSString *ignored = IgnoredWhyNot(wt);
     if (ignored) return ignored;
     NSString *state = GitStateWhyNot(p);
     if (state) return state;
-    NSString *nested = MMWorktreeNestedRepo(wt);
-    if (nested) return nested;
-    NSString *filter = FilterWhyNot(wt);
-    if (filter) return filter;
+    NSArray *regular = TrackedRegularFiles(wt);
+    if (!regular) return @"cannot verify: its tracked files could not be read";
     // The stashes last. A stash lives in the repo, not the folder, and still a stash made here keeps a way back.
     if (GitOut(wt, @[@"stash", @"list", @"--format=%P%x09%gs"], 30, &out) != 0) return @"cannot verify: git could not list the stashes";
     NSString *on = p.branch.length ? p.branch : @"(no branch)";
@@ -589,6 +608,7 @@ static NSString *LocalWhyNot(MMWorktreeProof *p, NSArray<NSString *> *cacheNames
         BOOL named = [subject hasPrefix:[NSString stringWithFormat:@"WIP on %@:", on]] || [subject hasPrefix:[NSString stringWithFormat:@"On %@:", on]];
         if (base || named) return @"it has a stash";
     }
+    if (regular.count) return @"its tracked files need a recovery link for writes during removal";
     return nil;
 }
 
@@ -873,7 +893,7 @@ static BOOL WriteStaging(MMUndoRecord *record, NSDictionary *staging) {
 static NSString *SettleWorktree(MMUndoRecord *record, BOOL *deleted) {
     if (deleted) *deleted = NO;
     NSDictionary *stage = MMRecordDict(record.payload, kWorktreeStaging);
-    NSDictionary *tree = MMRecordDict(record.payload, @"worktree");
+    NSDictionary *tree = MMRecordDict(record.payload, @"bundle") ?: MMRecordDict(record.payload, @"worktree");
     NSString *wt = MMRecordString(tree, @"worktree"), *aside = MMRecordString(stage, @"aside");
     NSString *gitDir = MMRecordString(stage, @"gitDir");
     NSArray *paths = MMRecordStrings(record.payload, @"asked");
@@ -897,7 +917,19 @@ static NSString *SettleWorktree(MMUndoRecord *record, BOOL *deleted) {
     BOOL atHome = RecordedDirectory(wt, identity, &original);
     BOOL moved = !atHome && RecordedDirectory(aside, identity, &original);
     BOOL sameGitDir = RecordedDirectory(gitDir, MMRecordDict(stage, @"admin"), &admin);
-    if (!atHome && !moved && PathAbsent(wt) && PathAbsent(aside) && PathAbsent(gitDir) && MMRecordFlag(stage, @"removing")) {
+    if (!atHome && !moved && PathAbsent(wt) && PathAbsent(aside) && MMRecordFlag(stage, @"removing")) {
+        // Git removes the checkout before its admin directory. Preserve a surviving admin directory outside
+        // Git's worktrees list so it cannot hold the name of a restored checkout. A different inode is left alone.
+        if (sameGitDir) {
+            uuid_t everyone, marker;
+            [tag getUUIDBytes:marker];
+            NSString *savedAdmin = [gitDir.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent
+                                    stringByAppendingPathComponent:[@".minmacs-interrupted-" stringByAppendingString:record.rid]];
+            if (!EveryoneUUID(everyone) || !ClearWorktreeGuard(gitDir, &admin, everyone, marker) ||
+                !SameDirectory(gitDir, &admin) ||
+                renamex_np(gitDir.fileSystemRepresentation, savedAdmin.fileSystemRepresentation, RENAME_EXCL) != 0)
+                NSLog(@"MinMacs: the interrupted worktree removal left Git metadata at %@", gitDir);
+        }
         if (deleted) *deleted = YES;
         return nil;
     }
@@ -926,14 +958,15 @@ NSInteger MMWorktreeRecoverStagedDeletes(void) {
         MMUndoRecord *record = [MMUndoRecord fromBody:entry.body hasParts:NO];
         if (!MMRecordDict(record.payload, kWorktreeStaging) || record.damage ||
             ![record.expert isEqualToString:@"workforest"] || ![record.kind isEqualToString:@"remove"] ||
-            ![MMRecordString(MMRecordDict(record.payload, @"removal"), @"choice") isEqualToString:@"permanent"] ||
             (record.state != MMUndoPending && record.state != MMUndoFailed)) continue;
         BOOL deleted = NO;
         NSString *why = SettleWorktree(record, &deleted);
         if (why) {
-            if (![record.error isEqualToString:why]) {
-                [MMUndo.shared finish:record ok:NO freed:0 error:why];
-                MMNotice(@"workforest", @"An interrupted worktree removal needs attention", why);
+            NSString *public = @"The worktree could not be put back automatically. Its original location should be checked.";
+            if (![record.error isEqualToString:public]) {
+                NSLog(@"MinMacs: interrupted worktree removal %@: %@", record.rid, why);
+                [MMUndo.shared finish:record ok:NO freed:0 error:public];
+                MMNotice(@"workforest", @"An interrupted worktree removal needs attention", public);
             }
             continue;
         }
@@ -948,11 +981,26 @@ NSInteger MMWorktreeRecoverStagedDeletes(void) {
     return settled;
 }
 
-BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted, NSString **diagnostic) {
-    if (branchDeleted) *branchDeleted = NO;
-    NSString *why = MMWorktreeProofHolds(p, cacheNames);
+static NSString *SaveRecoverableFiles(NSString *staged, NSString *original, NSArray<NSString *> *cacheNames, MMUndoRecord *record) {
+    NSArray<NSString *> *tracked = TrackedRegularFiles(staged);
+    if (!tracked || ![MMUndo.shared linkTracked:tracked from:staged record:record])
+        return @"its tracked files could not be held for recovery on this volume, so the worktree stays";
+    NSString *why = nil;
+    NSArray<NSString *> *files = MMWorktreeIgnoredFilesWhy(staged, cacheNames, &why);
+    if (!files) return [@"its ignored files could not all be checked: " stringByAppendingString:why ?: @"git failed"];
+    if (!files.count) return nil;
+    if (![MMUndo.shared recover:files from:staged restoreTo:original record:record error:&why])
+        return [@"its ignored files could not be saved: " stringByAppendingString:why ?: @""];
+    NSString *skipped = MMRecordStrings(MMRecordDict(record.payload, @"recovery"), @"skipped").firstObject;
+    return skipped ? [NSString stringWithFormat:@"an ignored file could not be saved, so the worktree stays: %@", skipped] : nil;
+}
+
+static BOOL RemoveStaged(NSString *repo, NSString *wt, MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record,
+                         NSString **diagnostic) {
+    NSDictionary *snapshot = MMRecordDict(record.payload, @"bundle") ?: MMRecordDict(record.payload, @"worktree");
+    NSString *why = p ? MMWorktreeProofHolds(p, cacheNames) : RecoverableWhyNot(wt, snapshot);
     if (why) { if (diagnostic) *diagnostic = why; return NO; }
-    NSString *wt = p.worktree, *out = nil;
+    NSString *out = nil;
     if (!record || record.state != MMUndoPending) {
         if (diagnostic) *diagnostic = @"there is no pending record to write first";
         return NO;
@@ -980,7 +1028,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         return NO;
     }
     gitDir = MMRemovalRealPath(gitDir);
-    NSString *common = CommonGitDir(p.repo);
+    NSString *common = CommonGitDir(repo);
     NSString *gitParent = gitDir.stringByDeletingLastPathComponent;
     NSString *parent = MMRemovalRealPath(wt.stringByDeletingLastPathComponent);
     NSString *dotGit = [wt stringByAppendingPathComponent:@".git"];
@@ -1012,17 +1060,22 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         return NO;
     }
 
-    MMWorktreeProof *moved = [MMWorktreeProof new];
-    moved.repo = p.repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
-    moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
+    MMWorktreeProof *moved = nil;
+    if (p) {
+        moved = [MMWorktreeProof new];
+        moved.repo = repo; moved.worktree = aside; moved.head = p.head; moved.branch = p.branch;
+        moved.remote = p.remote; moved.defaultBranch = p.defaultBranch; moved.remoteTip = p.remoteTip;
+    }
     @try {
-        if (GitRunWithStdin(p.repo, @[@"worktree", @"move", wt, aside], ProofEnvironment(), nil, lock, 60, &out) != 0)
+        if (GitRunWithStdin(repo, @[@"worktree", @"move", wt, aside], ProofEnvironment(), nil, lock, 60, &out) != 0)
             why = [@"git worktree move refused: " stringByAppendingString:out ?: @""];
-        NSString *branch = nil, *tip = nil;
-        if (!why) why = ReadOrigin(p, &branch, &tip);
-        if (!why && (![branch isEqualToString:p.defaultBranch] || ![tip isEqualToString:p.remoteTip]))
-            why = @"the default branch on origin changed since it was checked";
-        if (!why) why = LocalWhyNot(moved, cacheNames);
+        if (!why && p) {
+            NSString *branch = nil, *tip = nil;
+            why = ReadOrigin(p, &branch, &tip);
+            if (!why && (![branch isEqualToString:p.defaultBranch] || ![tip isEqualToString:p.remoteTip]))
+                why = @"the default branch on origin changed since it was checked";
+            if (!why) why = LocalWhyNot(moved, cacheNames);
+        }
         if (!why) {
             NSString *w = WallWhyNot(aside, record);
             if (w) why = [@"the removal wall refuses it: " stringByAppendingString:w];
@@ -1033,8 +1086,9 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
             why = @"its folder permissions could not be verified or its git state is locked";
         // Read HEAD, reflogs and files again once both trees deny new entries. A detached commit or index update
         // must create a lock in the Git directory, and a lock already present caused the guard to refuse.
-        if (!why) why = LocalWhyNot(moved, cacheNames);
-        NSString *named = why ? nil : ProcessNaming(wt, YES);
+        if (!why) why = p ? LocalWhyNot(moved, cacheNames) : RecoverableWhyNot(aside, snapshot);
+        if (!why && !p) why = SaveRecoverableFiles(aside, wt, cacheNames, record);
+        NSString *named = why ? nil : ProcessNaming(wt, p != nil);
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
         if (!why && (!SameDirectory(aside, &original) || !SameDirectory(gitDir, &gitDirectory)))
             why = @"the folder set aside is no longer the worktree that was checked";
@@ -1043,7 +1097,7 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         if (!why) {
             stage[@"removing"] = @YES;
             if (!WriteStaging(record, [stage copy])) why = @"the undo record could not be written";
-            else if (GitRunWithStdin(p.repo, @[@"worktree", @"remove", aside], ProofEnvironment(), nil, lock, 120, &out) != 0)
+            else if (GitRunWithStdin(repo, @[@"worktree", @"remove", aside], ProofEnvironment(), nil, lock, 120, &out) != 0)
                 why = [@"git worktree remove refused: " stringByAppendingString:out ?: @""];
             else if (!PathAbsent(aside) || !PathAbsent(gitDir)) why = @"git did not remove the whole worktree";
         }
@@ -1055,15 +1109,27 @@ BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames,
         NSString *problem = SettleWorktree(record, &removed);
         if (!removed) {
             if (!problem) WriteStaging(record, nil);
-            if (diagnostic) *diagnostic = problem ? [NSString stringWithFormat:@"%@. %@", why, problem] : why;
+            if (problem && !p) {
+                NSLog(@"MinMacs: worktree removal at %@: %@. %@", wt, why, problem);
+                if (diagnostic) *diagnostic = @"the interrupted worktree move needs attention";
+            } else if (diagnostic) *diagnostic = problem ? [NSString stringWithFormat:@"%@. %@", why, problem] : why;
             return NO;
         }
     }
-    // Its branch, by the name the proof read and only while it still names the commit that was proven. -d alone.
-    if (p.branch.length && GitOut(p.repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:p.branch]], 30, &out) == 0
-        && [out isEqualToString:p.head])
-        if (branchDeleted) *branchDeleted = GitOut(p.repo, @[@"branch", @"-d", p.branch], 30, NULL) == 0;
+    // Shared branches stay, including reflog entries added while the checkout is being removed.
     return YES;
+}
+
+BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **error) {
+    if (!repo.length || !worktree.length || [RealOrSame(repo) isEqualToString:RealOrSame(worktree)]) {
+        if (error) *error = @"a main checkout is never removed";
+        return NO;
+    }
+    return RemoveStaged(repo, worktree, nil, cacheNames, record, error);
+}
+
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *p, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **diagnostic) {
+    return RemoveStaged(p.repo, p.worktree, p, cacheNames, record, diagnostic);
 }
 
 NSString *MMWorktreeForGoodCallerWhyNot(BOOL confirmed, NSString *by) {

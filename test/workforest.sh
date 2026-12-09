@@ -7,10 +7,10 @@
 # Git facts come from Core's repo index, which reads the fixture repos through the cold CLI's fact source.
 
 wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P)
-mkdir -p "$wf/bin" "$wf/home" "$wf/legacy" "$wf/claude" "$wf/codex"
+mkdir -p "$wf/bin" "$wf/legacy" "$wf/claude" "$wf/codex"
 # A support folder of its own, so this section's reviews and undo rows never reach another section's counts.
 wf_top="$MINMACS_HOME"
-export MINMACS_HOME="$wf/home"
+export MINMACS_HOME="$wf"
 wf_saved_claude="$CLAUDE_CONFIG_DIR"; wf_saved_codex="$CODEX_HOME"
 export CLAUDE_CONFIG_DIR="$wf/claude" CODEX_HOME="$wf/codex" GIT_CONFIG_NOSYSTEM=1
 export MINMACS_ROOTS="$wf/code" WORKFOREST_HOME="$wf/legacy"
@@ -296,7 +296,7 @@ RV_TEST_GO=/squash "$WF" review --model haiku --mode eager --fresh >/dev/null 2>
 r=$("$WF" auto --mode eager --path "$W/squash" --json | json "'removed' if j['actions'] and j['actions'][0]['removed'] else j")
                                                                           check "eager removes a squash merge on no remote" removed "$r"
 check "after a git bundle" True "$("$WF" removed --json | json "j[0]['bundle']")"
-G -C "$A" rev-parse --verify -q squash >/dev/null;                         check "git branch -d keeps a squash-merged branch" 0 "$?"
+G -C "$A" rev-parse --verify -q squash >/dev/null;                         check "removal keeps the squash-merged branch" 0 "$?"
 "$WF" restore "$W/squash" >/dev/null;                                     check "restore recreates it from the record" 0 "$?"
 check "at its commit" "squash part two" "$(G -C "$W/squash" log -1 --format=%s 2>/dev/null)"
 r=$(python3 -c "import sqlite3; c=sqlite3.connect('$MINMACS_HOME/minmacs.sqlite'); print(c.execute(\"select count(distinct rid) from rows where tbl='undo' and expert='workforest'\").fetchone()[0])" 2>&1)

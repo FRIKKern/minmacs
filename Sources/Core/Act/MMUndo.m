@@ -615,6 +615,11 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
+    return [self recover:files from:root restoreTo:root record:record error:error];
+}
+
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
@@ -646,7 +651,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
         else [skipped addObject:rel];
     }
-    [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": root ?: @"", @"saved": saved, @"skipped": skipped}}];
+    [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": original ?: @"", @"saved": saved, @"skipped": skipped}}];
     return dir;
 }
 
@@ -662,12 +667,14 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     if (Git(worktree, @[@"symbolic-ref", @"--quiet", @"--short", @"HEAD"], &branch) != 0) branch = nil;
-    NSNumber *commits = Git(worktree, @[@"rev-list", @"--count", @"HEAD", @"--not", @"--remotes"], &count) == 0 ? MMGitParseCount(count) : nil;
+    NSNumber *commits = Git(worktree, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], &count) == 0 ? MMGitParseCount(count) : nil;
     if (!commits) {
         if (error) *error = @"its commits could not be counted";
         return nil;
     }
+    NSDictionary *snapshot = @{@"repo": repo, @"worktree": worktree, @"head": head, @"branch": branch ?: @""};
     if (commits.unsignedLongLongValue == 0) {
+        [self note:record payload:@{@"worktree": snapshot}];
         if (error) *error = @"every commit is on a remote, so no bundle is needed";
         return nil;
     }
@@ -682,9 +689,14 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         if (error) *error = [@"git bundle verify failed: " stringByAppendingString:Tail(out, 300)];
         return nil;
     }
-    NSMutableDictionary *b = [@{@"path": path, @"repo": repo, @"worktree": worktree, @"head": head,
-                                @"commits": commits} mutableCopy];
-    if (branch.length) b[@"branch"] = branch;
+    if (Git(worktree, @[@"bundle", @"list-heads", path, @"HEAD"], &out) != 0 ||
+        ![out isEqualToString:[head stringByAppendingString:@" HEAD"]]) {
+        if (error) *error = @"its HEAD changed while the bundle was taken";
+        return nil;
+    }
+    NSMutableDictionary *b = [snapshot mutableCopy];
+    b[@"path"] = path;
+    b[@"commits"] = commits;
     [self note:record payload:@{@"bundle": b}];
     return path;
 }
@@ -844,9 +856,72 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     return problems.count ? [problems componentsJoinedByString:@"; "] : nil;
 }
 
+// The recovery folder and the checkout must share a volume. A hard link keeps the actual inode alive while Git
+// unlinks the checkout name. The file can still receive writes through a descriptor already open before removal.
+static NSString *TrackedRecoveryDir(MMUndoRecord *record) {
+    return [[MMExpertDir(@"workforest") stringByAppendingPathComponent:@"tracked-recovery"] stringByAppendingPathComponent:record.rid];
+}
+
+static BOOL PlainRelativePath(NSString *rel) {
+    return rel.length && !rel.isAbsolutePath && ![rel.pathComponents containsObject:@".."] &&
+           ![rel.pathComponents containsObject:@"."] && ![rel.pathComponents.firstObject.lowercaseString isEqualToString:@".git"];
+}
+
+- (BOOL)linkTracked:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record {
+    if (!files.count) return YES;
+    NSString *dir = TrackedRecoveryDir(record);
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm createDirectoryAtPath:dir.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+        mkdir(dir.fileSystemRepresentation, 0700) != 0) return NO;
+    for (NSString *rel in files) {
+        if (!PlainRelativePath(rel)) return NO;
+        NSString *src = [root stringByAppendingPathComponent:rel], *dst = [dir stringByAppendingPathComponent:rel];
+        struct stat before, after;
+        if (lstat(src.fileSystemRepresentation, &before) != 0 || !S_ISREG(before.st_mode) ||
+            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+            link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0 ||
+            lstat(dst.fileSystemRepresentation, &after) != 0 || before.st_dev != after.st_dev || before.st_ino != after.st_ino)
+            return NO;
+    }
+    [self note:record payload:@{@"trackedRecovery": files}];
+    return YES;
+}
+
+static NSString *CheckoutWithTrackedRecovery(NSString *path, NSString *head, MMUndoRecord *record) {
+    // Populate the index from the pinned commit. Check out only paths that have no original inode in recovery.
+    if (Git(path, @[@"read-tree", head], nil) != 0) return @"the checkout index could not be restored";
+    NSString *git = MMGitPath();
+    if (!git) return @"git is no longer available";
+    NSData *out = nil;
+    MMRunResult list = MMRun(git, @[@"-C", path, @"ls-files", @"-z"], nil, MMGitEnvironment(), nil, 120, &out, NULL);
+    NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
+    NSString *paths = [[NSString alloc] initWithData:out ?: NSData.data encoding:NSUTF8StringEncoding];
+    if (list.status != 0 || !paths || (paths.length && ![paths hasSuffix:nul])) return @"the checkout index could not be read";
+    NSArray<NSString *> *saved = MMRecordStrings(record.payload, @"trackedRecovery");
+    NSMutableSet *remaining = [NSMutableSet setWithArray:saved];
+    NSMutableString *others = [NSMutableString new];
+    NSString *dir = TrackedRecoveryDir(record);
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *rel in [paths componentsSeparatedByString:nul]) {
+        if (!rel.length) continue;
+        if (![remaining containsObject:rel]) { [others appendFormat:@"%@%@", rel, nul]; continue; }
+        NSString *src = [dir stringByAppendingPathComponent:rel], *dst = [path stringByAppendingPathComponent:rel];
+        struct stat st;
+        if (!PlainRelativePath(rel) || lstat(src.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) ||
+            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+            link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0)
+            return @"a tracked file could not be restored from recovery";
+        [remaining removeObject:rel];
+    }
+    if (remaining.count) return @"the tracked recovery files did not match the recorded commit";
+    MMRunResult checkout = MMRun(git, @[@"-C", path, @"checkout-index", @"--stdin", @"-z"],
+                                [others dataUsingEncoding:NSUTF8StringEncoding], MMGitEnvironment(), nil, 120, NULL, NULL);
+    return checkout.status == 0 && checkout.inputComplete ? nil : @"the other tracked files could not be checked out";
+}
+
 /// Recreates a worktree at its commit, as WFRestore does. The commit comes from the bundle when the repo lost it.
-- (NSString *)unbundle:(NSDictionary *)b {
-    NSString *repo = MMRecordString(b, @"repo"), *path = MMRecordString(b, @"worktree"), *head = MMRecordString(b, @"head"), *branch = MMRecordString(b, @"branch"), *bundle = MMRecordString(b, @"path");
+- (NSString *)unbundle:(NSDictionary *)b record:(MMUndoRecord *)record {
+    NSString *repo = MMRecordString(b, @"repo"), *path = MMRecordString(b, @"worktree"), *head = MMRecordString(b, @"head"), *bundle = MMRecordString(b, @"path");
     if (!repo.length || !path.length || !head.length) return @"the record does not say which worktree it was";
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return @"something already exists at that path";
     NSString *out = nil;
@@ -862,15 +937,13 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
         if (Git(repo, @[@"fetch", @"--no-tags", bundle, @"HEAD"], &out) != 0)
             return [@"the commits could not be read back from the bundle: " stringByAppendingString:Tail(out, 300)];
     }
-    NSArray *args = @[@"worktree", @"add", @"--detach", path, head];
-    if (branch.length) {
-        NSString *tip = nil;
-        int status = Git(repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:branch]], &tip);
-        if (status == 0 && [tip isEqualToString:head]) args = @[@"worktree", @"add", path, branch];
-        else if (status == 1) args = @[@"worktree", @"add", @"-b", branch, path, head];
-    }
-    if (Git(repo, args, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
-    return nil;
+    BOOL raw = MMRecordStrings(record.payload, @"trackedRecovery").count > 0;
+    NSMutableArray *args = [@[@"worktree", @"add"] mutableCopy];
+    if (raw) [args addObject:@"--no-checkout"];
+    // A branch can move while Git checks out files or be in use by another worktree.
+    NSArray *detached = [args arrayByAddingObjectsFromArray:@[@"--detach", path, head]];
+    if (Git(repo, detached, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
+    return raw ? CheckoutWithTrackedRecovery(path, head, record) : nil;
 }
 
 - (NSString *)unrecover:(NSDictionary *)r {
@@ -1060,10 +1133,10 @@ static NSMutableSet<NSString *> *Restoring(void) {
         NSArray *ps = [@[a ?: @"", b ?: @"", c ?: @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
         problem = ps.count ? [ps componentsJoinedByString:@"; "] : nil;
     }
-    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle")];
+    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle") record:r];
     // A removed worktree with no bundle: its commit is still in the repo, so it is recreated from there.
     // A failed removal left the worktree in place, so it is not recreated.
-    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree")];
+    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree") record:r];
     if (!problem && MMRecordDict(p, @"recovery")) problem = [self unrecover:MMRecordDict(p, @"recovery")];
     if (!problem && MMRecordDict(p, @"relaunch") && !failed) problem = [self relaunch:MMRecordDict(p, @"relaunch")];
     // What an expert registered with MMUndoRestoreKey, such as MinMacs's reopen of closed tabs. Never for a failed record.

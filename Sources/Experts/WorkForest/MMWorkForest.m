@@ -422,11 +422,9 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     // Everything keeps a way back, MMRemoval.h: its ignored files are always saved first.
     NSMutableArray *steps = [NSMutableArray new];
     if (!t.onRemote) [steps addObject:@"take a git bundle of the commits on no remote"];
-    [steps addObject:@"save its ignored files except caches"];
+    [steps addObject:@"keep its tracked files for recovery and save its ignored files except caches"];
     [steps addObject:@"run git worktree remove with no --force"];
-    [steps addObject:t.merged.length && t.branch.length ? [NSString stringWithFormat:@"delete the merged branch %@ with git branch -d", t.branch]
-                                                         : t.branch.length ? [NSString stringWithFormat:@"keep the branch %@", t.branch]
-                                                                           : @"its HEAD is detached, so no branch is touched"];
+    if (t.branch.length) [steps addObject:[NSString stringWithFormat:@"keep the branch %@", t.branch]];
     NSString *end = [NSString stringWithFormat:@"Restore recreates it at %@.", t.head.length >= 8 ? [t.head substringToIndex:8] : @"its commit"];
     // A dry run asks no remote: it only says when the setting may delete it for good once that is proven.
     NSString *maybe = MMWorktreeDeleteMergedOn() && [t.merged isEqualToString:@"ancestor"] && t.onRemote
@@ -437,7 +435,6 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMWFTree *t = MMWFTreeOf(self.finding);
     MMUndo *u = MMUndo.shared;
-    NSDictionary *where = @{@"repo": t.repo ?: @"", @"worktree": t.path ?: @"", @"head": t.head ?: @"", @"branch": t.branch ?: @""};
     [u note:record payload:@{@"removed": @{@"path": t.path ?: @"", @"repo": t.repo ?: @"", @"branch": t.branch ?: @"", @"head": t.head ?: @"",
                                            @"merged": t.merged ?: @"", @"diskBytes": t.sized ? @(t.diskBytes) : NSNull.null, @"freedBytes": t.sized ? @(t.freedBytes) : NSNull.null}}];
     // MMRemoval.h, on git facts read now. git removes the folder, and git is the way back for what it holds, so the
@@ -453,7 +450,6 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     NSString *notForGood = proof ? (proof.whyNot ?: MMWorktreeProofHolds(proof, MMTreeDisk.shared.cacheNames)) : nil;
     BOOL forGood = proof && !notForGood;
     NSString *err = nil;
-    BOOL deleted = NO;
     if (forGood) {
         MMRemovalNotePermanent(record, proof);
         // Undo still recreates the folder from that commit, which the remote's default branch holds, and fetches it
@@ -462,7 +458,7 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
                                                 @"branch": proof.branch ?: @"", @"fetch": @"origin"}}];
         // The record is written. Core sets the worktree aside, checks again and reconciles the move if Git refuses.
         NSString *diagnostic = nil;
-        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, record, &deleted, &diagnostic)) {
+        if (!MMWorktreeDeleteProven(proof, MMTreeDisk.shared.cacheNames, record, &diagnostic)) {
             NSLog(@"MinMacs: worktree removal at %@: %@", t.path, diagnostic);
             if (error) *error = @"it was not removed";
             return NO;
@@ -484,30 +480,11 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
             if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
             return NO;
         }
-        if (!bundle) [u note:record payload:@{@"worktree": where}];
-        NSString *unsure = nil;
-        NSArray *files = MMWorktreeIgnoredFilesWhy(t.path, MMTreeDisk.shared.cacheNames, &unsure);
-        if (!files) {
-            if (error) *error = [NSString stringWithFormat:@"its ignored files could not all be checked, so it stays: %@", unsure ?: @"git failed"];
-            return NO;
-        }
-        if (files.count) {
-            if (![u recover:files from:t.path record:record error:&err]) {
-                if (error) *error = [@"its ignored files could not be saved: " stringByAppendingString:err ?: @""];
-                return NO;
-            }
-            NSArray<NSString *> *skipped = MMRecordStrings(MMRecordDict(record.payload, @"recovery"), @"skipped");
-            if (skipped.count) {
-                if (error) *error = [NSString stringWithFormat:@"an ignored file could not be saved, so the worktree stays: %@", skipped.firstObject];
-                return NO;
-            }
-        }
-        if (!MMWorktreeRemove(t.repo, t.path, t.branch, t.merged.length > 0, &deleted, &err)) {
+        if (!MMWorktreeRemove(t.repo, t.path, MMTreeDisk.shared.cacheNames, record, &err)) {
             if (error) *error = err;
             return NO;
         }
     }
-    [u note:record payload:@{@"branchDeleted": @(deleted)}];
     // Only now is it gone, so only now does the record say where it and its ignored files went.
     MMRemovalDone(record, nil);
     MMRemovalDone(record, @"ignored");
@@ -1053,7 +1030,7 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
 }
 
 /// Wrap Up, issue #27: the untracked config files to the Trash when there are any, then the worktree itself,
-/// with its ignored files such as .env saved and its merged branch deleted with git branch -d.
+/// with its ignored files such as .env saved and its branch kept.
 - (NSArray<MMWrapUpPart *> *)wrapUpParts:(MMWrapUpSubject *)subject snapshot:(MMSnapshot *)s {
     MMFinding *f = [s finding:[NSString stringWithFormat:@"%@:worktree:%@", kExpert, subject.path]];
     if (!f) for (MMFinding *g in [s findingsFor:kExpert]) if ([Real(g.path) isEqualToString:subject.path]) f = g;

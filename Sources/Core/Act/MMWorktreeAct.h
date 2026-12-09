@@ -1,6 +1,5 @@
 // Removing a git worktree the safe way. Part of P52, beside the undo engine in MMUndo.h.
-// Starts from WFRemove and SaveIgnored in WF Forest.m:486-539. Git runs with no --force, so git itself refuses a
-// worktree with changes, and a branch is deleted with -d only, which git refuses for a branch it cannot see merged.
+// Git runs with no --force, so git itself refuses a worktree with changes. Shared branches and their reflogs stay.
 #import <Foundation/Foundation.h>
 @class MMUndoRecord;
 
@@ -14,11 +13,8 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
 /// entries, or holds a git repo, which may hold commits of its own. Any of those keeps the worktree.
 NSArray<NSString *> *MMWorktreeIgnoredFilesWhy(NSString *worktree, NSArray<NSString *> *cacheNames, NSString **why);
 
-/// P52. `git worktree remove <worktree>` in repo, never with --force. When deleteBranch is YES and branch is set,
-/// `git branch -d <branch>` follows, and *branchDeleted says whether git deleted it.
-/// Returns NO with *error when git refused, and the worktree is then unchanged. Blocks. Never on main.
-BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSString *branch, BOOL deleteBranch,
-                      BOOL *branchDeleted, NSString **error);
+/// Stages the checkout, verifies the recorded recovery commit, saves its files, and runs git worktree remove.
+BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **error);
 
 /// P52. `git worktree prune` in repo, which tidies git's record of worktrees whose folder is gone. It removes no file.
 /// Returns NO when git failed. *output holds what git said.
@@ -110,11 +106,11 @@ BOOL MMWorktreeSecretLike(NSString *name);
 NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, BOOL *repo, NSString **error);
 /// Deletes a proven worktree for good, never with --force: looks again, moves it aside with `git worktree move` to a
 /// hidden folder beside it, reads origin's default branch and tip again and rechecks the moved folder. Both paths
-/// must pass MMRemovalWallWhyNot and appear in the pending record on disk before Git may remove the worktree. Then
-/// `git branch -d` of the branch the proof read while it still names the proven commit. On failure, tries to move the
+/// must pass MMRemovalWallWhyNot and appear in the pending record on disk before Git may remove the worktree.
+/// Tracked regular files require recovery links. On failure, tries to move the
 /// worktree back without replacing an entry at its old path. Returns NO with *diagnostic for internal logging.
-BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record, BOOL *branchDeleted,
+BOOL MMWorktreeDeleteProven(MMWorktreeProof *proof, NSArray<NSString *> *cacheNames, MMUndoRecord *record,
                             NSString **diagnostic);
-/// Settles interrupted permanent deletes on startup. Restores the exact directories, ACLs and Git links from the
+/// Settles interrupted worktree removals on startup. Restores the exact directories, ACLs and Git links from the
 /// pending record where possible. Runs off main, waits for any Git move/remove still holding the lock, and runs no Git.
 NSInteger MMWorktreeRecoverStagedDeletes(void);

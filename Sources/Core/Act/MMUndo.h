@@ -85,6 +85,11 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// itself, and the payload names each entry that was not saved by its own path. Returns the folder, or nil with *error.
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record
                 error:(NSString **)error;
+/// Reads files in a staged checkout and records where they belong after Undo.
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error;
+/// Hold the original inodes of tracked files while Git removes their checkout names. Requires the same volume.
+- (BOOL)linkTracked:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record;
 /// Undoes a done record: restarts, moves back from the Trash, recreates a worktree from its bundle,
 /// and copies back what the recovery folder holds.
 /// A Wrap Up record restores each of its parts, newest first. A tool command's record cannot be restored.

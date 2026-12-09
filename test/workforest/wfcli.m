@@ -8,6 +8,7 @@
 #import "Core/MMCore.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "CLI/MMCLI.h"
+#import "Shell/MMWindowLog.h"
 #import "Experts/WorkForest/MMWorkForest.h"
 
 int WFFreshKeep(int argc, const char **argv);   // test/workforest/freshkeep.m, issue #125
@@ -19,8 +20,17 @@ int main(int argc, const char *argv[]) {
         if (argc > 1 && !strcmp(argv[1], "_freshkeep")) return WFFreshKeep(argc - 2, argv + 2);
         MMRegisterExpert(MMWorkForestExpert.shared);
         if (argc > 1 && !strcmp(argv[1], "_forgood")) return WFForGood(argc - 2, argv + 2);
-        if (argc == 2 && !strcmp(argv[1], "_recover-forgood")) {
-            printf("%ld\n", (long)MMWorktreeRecoverStagedDeletes());
+        if (argc > 1 && !strcmp(argv[1], "_recover-forgood")) {
+            NSInteger settled = MMWorktreeRecoverStagedDeletes();
+            if (argc == 2) printf("%ld\n", (long)settled);
+            else if (argc == 3 && !strcmp(argv[2], "--notice-json")) {
+                MMLogEntry *notice = [MMLog.shared rows:@[MMLogNoticeTable] before:0 limit:1].firstObject;
+                MMWindowLog *window = MMWindowLogFrom(notice ? @[notice] : @[], NSDate.date, 10, 0, 0);
+                NSDictionary *row = @{@"settled": @(settled), @"text": notice.body[@"text"] ?: @"",
+                                      @"line": window.entries.firstObject.sentence ?: @""};
+                NSData *data = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nil];
+                printf("%s\n", [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String);
+            } else return 2;
             return 0;
         }
         if (argc > 1 && !strcmp(argv[1], "_verbs")) {

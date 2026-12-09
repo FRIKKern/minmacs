@@ -239,7 +239,8 @@ J=$("$T" verb restore "$RID" --json); r=$?
 check "wrapup: restore exits 0" 0 "$r"
 check "wrapup: restore says restored" True "$(echo "$J" | json "j['restored'][0]['restored']")"
 check "wrapup: the worktree is back at its commit" "$WU_HEAD" "$(G -C "$F" rev-parse HEAD 2>/dev/null)"
-check "wrapup: on its branch again" feat "$(G -C "$F" symbolic-ref --short HEAD 2>/dev/null)"
+check "wrapup: restored detached and kept its shared branch" "1 $WU_HEAD" \
+  "$(G -C "$F" symbolic-ref --quiet HEAD >/dev/null; echo $?) $(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: with .env" "DB_PASSWORD=wu-fixture" "$(cat "$F/.env" 2>/dev/null)"
 check "wrapup: with .env.local" "API_URL=http://127.0.0.1" "$(cat "$F/.env.local" 2>/dev/null)"
 check "wrapup: with node_modules" "module.exports = 1" "$(cat "$F/node_modules/pkg/index.js" 2>/dev/null)"

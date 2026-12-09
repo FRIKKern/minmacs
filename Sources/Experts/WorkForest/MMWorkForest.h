@@ -28,7 +28,7 @@ MMWFTree *MMWFTreeOf(MMFinding *f);
 id<MMExpertPolicy> MMWFModePolicy(void);
 id<MMExpertPolicy> MMWFManualPolicy(void);
 /// Removes one worktree: a git bundle when commits are on no remote, ignored files saved, `git worktree remove`
-/// with no --force, and `git branch -d` when it is merged. Restore recreates it at its commit.
+/// with no --force. Restore recreates it detached at its recorded commit. Shared branches stay.
 id<MMAction> MMWFRemoveAction(MMFinding *f);
 /// The same for the menu's Remove after the person confirmed Delete for Good for this very worktree, MMAskPerson.
 /// Only then, by "manual" and with the Mac attended, may it delete for good, MMWorktreeForGoodCallerWhyNot.
