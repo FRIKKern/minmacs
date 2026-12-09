@@ -50,11 +50,13 @@ void MMNotice(NSString *expert, NSString *title, NSString *text) {
 NSString *MMNoticeLines(NSArray<NSArray<NSString *> *> *failures) {
     NSMutableArray<NSString *> *order = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *by = [NSMutableDictionary new];
-    for (NSArray<NSString *> *x in failures) {
-        if (x.count < 2) continue;
-        NSString *why = x[1].length ? x[1] : @"it failed";
+    for (id row in failures) {
+        if (![row isKindOfClass:NSArray.class] || [row count] < 2) continue;
+        NSArray *x = row;
+        NSString *why = [x[1] isKindOfClass:NSString.class] && [x[1] length] ? x[1] : @"it failed";
+        NSString *subject = [x[0] isKindOfClass:NSString.class] && [x[0] length] ? x[0] : @"something";
         if (!by[why]) { by[why] = [NSMutableArray new]; [order addObject:why]; }
-        [by[why] addObject:x[0].length ? x[0] : @"something"];
+        [by[why] addObject:subject];
     }
     NSMutableArray<NSString *> *lines = [NSMutableArray new];
     for (NSString *why in order) {

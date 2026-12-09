@@ -55,7 +55,7 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// P52. The one undo engine for every expert.
 @interface MMUndo : NSObject
 + (instancetype)shared;
-/// Writes a pending record and returns it. Always called before the action starts.
+/// Writes a pending record and returns it, or nil if it could not be written. Called before the action starts.
 /// parent is the rid of a Wrap Up record, or nil. A Wrap Up is one record with a part for each action in it.
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;

@@ -39,8 +39,9 @@ static MMUndoState StateFrom(NSString *s) {
 
 #pragma mark - The log
 
-static void LogAppend(NSDictionary *body) {
-    [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+static BOOL LogAppend(NSDictionary *body) {
+    MMLogEntry *entry = [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+    return [MMRecordString(entry.body, @"rid") isEqualToString:body[@"rid"]];
 }
 /// Issue #52. What the log said for a question, kept until MMLogTableStamp(kTable) moves, so a list asked again with nothing
 /// written since parses nothing: the stranded and waiting lists each read every record, and Noo-Noo's Undo list read
@@ -395,7 +396,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     return u;
 }
 
-- (void)write:(MMUndoRecord *)r { LogAppend(r.body); }
+- (BOOL)write:(MMUndoRecord *)r { return LogAppend(r.body); }
 
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload {
@@ -403,7 +404,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     r.rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] substringToIndex:12].lowercaseString;
     r.expert = expert; r.kind = kind; r.findingID = findingID; r.subject = subject; r.why = why; r.by = by;
     r.parentRid = parent; r.state = MMUndoPending; r.at = NSDate.date; r.payload = payload ?: @{};
-    @synchronized (self) { [self write:r]; }
+    @synchronized (self) { if (![self write:r]) return nil; }
     return r;
 }
 
