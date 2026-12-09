@@ -358,9 +358,13 @@ static NSArray<NSString *> *Resolve(NSString *program, NSArray<NSString *> *word
     return words;
 }
 
+static MMArgs *VerbArgs(MMVerbSpec *spec, NSArray<NSString *> *words) {
+    return [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+}
+
 static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, NSString *cwd, BOOL inApp, BOOL noPerson,
                NSMutableString *out, NSMutableString *err) {
-    MMArgs *args = [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+    MMArgs *args = VerbArgs(spec, words);
     args.program = program; args.inApp = inApp; args.noPerson = noPerson; args.outBuffer = out; args.errBuffer = err;
     if (cwd.length) args.cwd = cwd;
     // A value flag given last, such as "gains --days", would leave the verb on its default. It is a usage error.
@@ -384,9 +388,13 @@ BOOL MMCLIRequestRunsConcurrently(NSDictionary *request) {
     if (![request[@"verb"] isEqual:@"cli"] || ![request[@"cli"] isKindOfClass:NSArray.class]) return NO;
     NSArray *words = request[@"cli"];
     for (id word in words) if (![word isKindOfClass:NSString.class]) return NO;
-    NSString *verb = words.firstObject;
-    return ([verb isEqual:@"restore"] || [verb isEqual:@"restart"]) &&
-           ![words containsObject:@"--list"] && ![words containsObject:@"--dry-run"];
+    if (!words.count) return NO;
+    NSString *program = MMRecordString(request, @"program") ?: @"minmacs";
+    MMVerbSpec *spec = nil;
+    words = Resolve(program, words, &spec);
+    if (!spec.runsConcurrently) return NO;
+    MMArgs *args = VerbArgs(spec, words);
+    return !args.dryRun && !args.missingValue && spec.runsConcurrently(args);
 }
 
 NSDictionary *MMCLIReply(NSDictionary *request) {

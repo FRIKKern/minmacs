@@ -1,6 +1,7 @@
 # ===== Shell: the app shell, the CLI verbs, core.sock and the old names, issue #20 =====
-# Sourced by test.sh after core. It builds test/shell/fixture.m with every .m under Sources except main.m:
-# the real CLI, router and shell, with two fixture experts in place of MinMacs and LocoHost and facts made by hand.
+# Sourced by test.sh after core. It links test/shell/fixture.m with the real CLI, router and shell,
+# using two fixture experts and facts made by hand.
+# The restart checks also register the real WorkForest restore forms and LocoHost restart verbs.
 # Every verb runs against those experts, cold and through core.sock. The fixture binary and the listener carry
 # this run's pid in their names, so no other run can match them. Nothing here opens the app or a status item.
 
@@ -14,8 +15,15 @@ sh_fx="$sh_dir/bin/$sh_tag"
 sh_tab=$(printf '\t')
 sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_VERSION=\"2.0.0\""
 sh_fw="-framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3"
+# Give only the launcher and this fixture the crash seam. The shell's login-item check still uses production code.
+sh_sources=$(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' ! -path 'Sources/Core/Act/MMUndo.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-$sh_cc $sh_fw $(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' | LC_ALL=C sort) test/shell/fixture.m -o "$sh_fx" >"$sh_dir/build.log" 2>&1
+{
+  $sh_cc -DMM_RESTART_TESTS -c Sources/Core/Act/MMUndo.m -o "$sh_dir/undo.o" &&
+  $sh_cc -DMM_RESTART_TESTS -c test/shell/fixture.m -o "$sh_dir/fixture.o" &&
+  $sh_cc $sh_fw $sh_sources Sources/Experts/LocoHost/*.m Sources/Experts/WorkForest/*.m \
+    "$sh_dir/undo.o" "$sh_dir/fixture.o" -o "$sh_fx"
+} >"$sh_dir/build.log" 2>&1
 check "shell: the fixture binary builds" 0 "$?"
 check "shell: Sources and the fixture have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$sh_dir/build.log")"
 clang -O1 -Wall -Werror test/shell/listener.c -o "$sh_dir/bin/${sh_tag}-listen" >>"$sh_dir/build.log" 2>&1

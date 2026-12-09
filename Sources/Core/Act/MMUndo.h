@@ -26,6 +26,10 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 @property (readonly) NSInteger restartPort;
 /// A restart on a done record, when it is starting, expired or failed.
 @property (readonly, copy) NSString *restartState;
+/// The saved process group when the launch identity belongs to the current boot.
+@property (readonly) NSNumber *restartGroup;
+/// Verifies listener ownership for a saved attempt. Use off main.
+@property (readonly) BOOL restartOwnsListener;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
@@ -118,8 +122,9 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (MMUndoRecord *)record:(NSString *)rid;
 @end
 
-#ifdef MM_TESTS
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
 void MMSetRestartTestTimeout(NSTimeInterval seconds);
+void MMSetRestartBeforeReleaseForTest(dispatch_block_t block);
 #endif
 
 #pragma mark The one checked reader

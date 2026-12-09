@@ -684,11 +684,10 @@ pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, ui
     // One snapshot carries both membership and start time, even after the launcher exits and its children are reparented.
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
     size_t size = 0;
-    *running = YES;
+    *running = NO;
     if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return 0;
     NSMutableData *data = [NSMutableData dataWithLength:size];
     if (size && sysctl(mib, 4, data.mutableBytes, &size, NULL, 0) != 0) return 0;
-    *running = NO;
 
     const struct kinfo_proc *processes = data.bytes;
     BOOL leaderMatches = NO;
@@ -705,8 +704,8 @@ pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, ui
         pid_t pid = proc->kp_proc.p_pid;
         if (pid <= 1 || proc->kp_proc.p_stat == SZOMB || proc->kp_eproc.e_pgid != group ||
             ProcessStartMicros(proc) < start || getsid(pid) != group) continue;
-        *running = YES;
         if (!leaderMatches && !HasRestartToken(pid, token)) continue;
+        *running = YES;
         for (NSDictionary *endpoint in ProcessTCPListeners(proc)) {
             if (endpoints.count) {
                 [missing removeObject:endpoint];

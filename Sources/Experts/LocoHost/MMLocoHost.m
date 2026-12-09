@@ -402,9 +402,11 @@ static NSArray<NSDictionary *> *ReadStoppedRecords(void) {
     for (MMUndoRecord *rec in [MMUndo.shared recent:kExpert limit:20]) {
         NSDictionary *rs = Dict(rec.payload[@"restart"]);
         if (![rec.kind isEqualToString:@"stop"] || rec.state != MMUndoDone || !rs) continue;
-        [stopped addObject:@{@"rid": rec.rid ?: @"", @"port": rs[@"port"] ?: @0, @"framework": rs[@"framework"] ?: @"", @"project": rs[@"project"] ?: @"",
-                             @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual",
-                             @"restartAttempt": @(MMRecordDict(rec.payload, @"restartAttempt") != nil)}];
+        NSMutableDictionary *row = [@{@"rid": rec.rid ?: @"", @"port": @(rec.restartPort),
+                                      @"framework": rs[@"framework"] ?: @"", @"project": rs[@"project"] ?: @"",
+                                      @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual"} mutableCopy];
+        if (MMRecordDict(rec.payload, @"restartAttempt")) row[@"restartRecord"] = rec;
+        [stopped addObject:row];
     }
     return stopped;
 }
@@ -660,7 +662,11 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     NSMutableArray *stopped = [NSMutableArray new];
     for (NSDictionary *x in records) {
         NSMutableDictionary *y = [x mutableCopy];
-        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0] && ![x[@"restartAttempt"] boolValue]);
+        BOOL occupied = [listening containsObject:x[@"port"] ?: @0];
+        MMUndoRecord *record = x[@"restartRecord"];
+        // The prepared graph view checks ownership fresh. The main-thread fallback for handmade snapshots reads no processes.
+        y[@"taken"] = @(occupied && (NSThread.isMainThread || !record.restartOwnsListener));
+        [y removeObjectForKey:@"restartRecord"];
         [stopped addObject:y];
     }
     v.stopped = stopped;
