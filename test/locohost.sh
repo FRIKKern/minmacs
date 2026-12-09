@@ -110,7 +110,8 @@ lh_ready=$(cd "$lh/app" && python3 -I "$ROOT/test/locohost/readiness.py" "$LH")
 check "ready --http accepts an IPv6-only listener" True "$(printf '%s' "$lh_ready" | json 'j["ipv6"]')"
 check "ready --http finds IPv6 even when IPv4 is silent on the same port" True "$(printf '%s' "$lh_ready" | json 'j["dual"]')"
 check "ready --http respects a short timeout on a silent listener" True "$(printf '%s' "$lh_ready" | json 'j["timeout"]')"
-check "ready finds IPv6 promptly while IPv4 connect stalls" True "$(printf '%s' "$lh_ready" | json 'j["dual_tcp"]')"
+check "ready finds IPv6 while IPv4 connect stalls" True "$(printf '%s' "$lh_ready" | json 'j["dual_tcp"]')"
+check "free skips an IPv6-only listener with a full backlog" True "$(printf '%s' "$lh_ready" | json 'j["saturated_ipv6"]')"
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"
