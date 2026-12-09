@@ -373,6 +373,8 @@ permissions [open] [--json]
 
 Flags: `--json`.
 
+It changes things, so it runs only through the running app, unless `--dry-run` is given.
+
 ### LocoHost
 
 #### `hosts`
