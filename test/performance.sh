@@ -42,6 +42,10 @@ if [ "$pf_r" = 0 ]; then
   pf_run linked
   echo "-- a server under an app, both in fixes: the total counts it once"
   pf_run overlap
+  echo "-- invalid samples, reused pids and oversized totals"
+  pf_run edges
+  echo "-- background processes from fixture samples"
+  pf_run rest
   echo "-- what one build costs"
   pf_run bench
   # docs/2.0/BENCH.md, section The Performance model, has the number. The ceiling is ten times it, for a loaded Mac.
