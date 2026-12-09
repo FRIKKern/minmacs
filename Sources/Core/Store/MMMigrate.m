@@ -168,6 +168,8 @@ static NSDictionary *MinMacs12Plan(NSString *home) {
     for (NSDictionary *t in tabs) {
         if (![t isKindOfClass:NSDictionary.class] || !Str(t[@"bundleID"]) || !Str(t[@"url"])) continue;
         if (![apps containsObject:t[@"bundleID"]]) [apps addObject:t[@"bundleID"]];
+        // Safari's saved tabs could have come from private windows. Keep those URLs out of the undo log.
+        if ([t[@"bundleID"] isEqual:@"com.apple.Safari"]) continue;
         if (!urls[t[@"bundleID"]]) urls[t[@"bundleID"]] = [NSMutableArray new];
         [urls[t[@"bundleID"]] addObject:t[@"url"]];
     }
