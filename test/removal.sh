@@ -46,8 +46,13 @@ check "removal: that list, and what reads it for an item no record names, move, 
   "$(grep -cE 'rename\(|copyItemAt|moveItemAt|removeItemAt|unlink\(|trashItemAtURL|clonefile|copyfile' Sources/Core/Act/MMRemovalTrashList.m) $(grep -cE 'rename\(|copyItemAt|moveItemAt|removeItemAt|unlink\(|trashItemAtURL|clonefile|copyfile|writeTo|note:|finish:' Sources/Core/Act/MMRemovalTrashStranded.m)"
 check "removal: the Trash list and the staging folder's own files are read in one read that never follows a link, issue #113" "0 0 1 3" \
   "$(grep -cE 'dataWithContentsOfFile|stringWithContentsOfFile' Sources/Core/Act/MMRemovalTrashList.m) $(grep -cE 'dataWithContentsOfFile|stringWithContentsOfFile' Sources/Core/Act/MMRemovalStaging.m) $(grep -c 'MMReadOwnPlain(path, ' Sources/Core/Act/MMRemovalTrashList.m) $(grep -cE 'OwnRead\(folder, kItems\)|OwnText\(folder, kMarker\)|OwnText\(folder, kIgnore\)' Sources/Core/Act/MMRemovalStaging.m)"
-check "removal: what a check uses to stop or hold in the move to the Trash is compiled only with MM_TESTS, issue #113" "3 1 1 1 0" \
-  "$(grep -c 'MM_TEST_STOP_TRASH("' Sources/Core/Act/MMUndo.m) $(grep -c 'MM_TEST_STOP_TRASH("' Sources/Core/Act/MMRemovalTrashList.m) $(grep -c 'getenv("MINMACS_TEST_STOP_TRASH")' Sources/Core/Act/MMRemovalTrashStranded.m) $(grep -c 'getenv("MINMACS_TEST_HOLD_TRASH")' Sources/Core/Act/MMRemovalTrashStranded.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /MINMACS_TEST_/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemovalTrashStranded.m)"
+# The crash and live-use fixtures exercise the checkpoints. Check that the hook and its environment keys stay out of the app.
+nm -j "$rm_dir/removaltest" >"$rm_dir/fixture-symbols" 2>/dev/null
+rm_fixture_nm=$?
+nm -arch all -j "$BIN" >"$rm_dir/release-symbols" 2>/dev/null && strings -a -arch all "$BIN" >"$rm_dir/release-strings" 2>/dev/null
+rm_release_read=$?
+check "removal: what a check uses to stop or hold in the move to the Trash is compiled only with MM_TESTS, issue #113" "0 1 0 0 0" \
+  "$rm_fixture_nm $(grep -cxF '_MMRemovalTestStopTrash' "$rm_dir/fixture-symbols") $rm_release_read $(grep -cxF '_MMRemovalTestStopTrash' "$rm_dir/release-symbols") $(grep -cxE 'MINMACS_TEST_(STOP|HOLD)_TRASH' "$rm_dir/release-strings" 2>/dev/null)"
 check "removal: a crash is settled at Core's start and before the next Wrap Up, and the start also sweeps what was left staged" "1 1 1" \
   "$(grep -c 'MMRemovalRecoverStaged()' Sources/Core/MMCore.m) $(grep -c '(void)MMRemovalRecoverStaged();' Sources/Core/Act/MMWrapUp.m) $(grep -c 'MMRemovalSweepStaged(&orphans)' Sources/Core/MMCore.m)"
 check "removal: staging, finish, recovery, the sweep and the waiting list read a record only through the checked reader" "0 0 0 0 0" \

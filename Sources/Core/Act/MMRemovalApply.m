@@ -105,7 +105,18 @@ BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, 
     return ok;
 }
 
-NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSString *name, MMRemovalDecision *d, MMUndoRecord *record,
+BOOL MMRemovalApplyCheckedTrash(NSString *path, MMClutterTrashCheck *check, MMRemovalDecision *d,
+                                MMUndoRecord *record, NSError **error) {
+    if (!check || !d || d.deleteNow || !record || ![path hasPrefix:@"/"] ||
+        [path.pathComponents containsObject:@".."] || [path.pathComponents containsObject:@"."]) {
+        if (error) *error = Problem(@"cannot verify what to move to the Trash");
+        return NO;
+    }
+    return [MMUndo.shared trash:[NSURL fileURLWithPath:path] checked:check record:record error:error] != nil;
+}
+
+NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSDictionary<NSString *, MMClutterTrashCheck *> *checks,
+                             NSString *name, MMRemovalDecision *d, MMUndoRecord *record,
                              NSMutableArray<NSString *> *refused, NSError **error) {
     if (!paths.count || !d || !record) { if (error) *error = Problem(@"cannot verify what to remove"); return 0; }
     // Only to the Trash. A decision that deletes, which only a check's seam makes, takes no family this way.
@@ -119,7 +130,7 @@ NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSString *name, MMRemov
         [go addObject:p];
     }
     if (!go.count) { if (error) *error = Problem(@"no member has a real path"); return 0; }
-    return [MMUndo.shared trashMembers:go asFolder:name record:record refused:refused error:error];
+    return [MMUndo.shared trashMembers:go checked:checks asFolder:name record:record refused:refused error:error];
 }
 
 #pragma mark - What a Wrap Up stages

@@ -16,6 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/FRIKKern/minmacs/main/tools/provisi
 2. **The mode.** `--fleet` runs `minmacs unattended on`, starts the app when it does not run, and turns on Insomnia's Awake While Agents Work, lid mode when the sudoers rule is in place, and `insomnia screen off`, so the screen stays lit with the lid shut and screen tasks can run lid-closed. It turns Open at Login on through `minmacs://login-on`. `--dev` runs `minmacs unattended off` and changes nothing else.
 3. **What still needs a person,** read from `provision` in [`minmacs device --json`](cli/device.md):
    - the sudoers rule for lid mode: `minmacs insomnia lid on`, which shows macOS's administrator dialog once. While unattended that turn is refused, so on a fleet Mac the command is `minmacs unattended off && minmacs insomnia lid on && minmacs unattended on`;
+   - Full Disk Access, reported as `fullDisk` in `provision.needsPerson`. Allow the installed MinMacs app in System Settings > Privacy & Security > Full Disk Access, then quit and reopen MinMacs;
    - notifications, in System Settings > Notifications;
    - the login item, when macOS waits for its approval in System Settings > General > Login Items;
    - Gatekeeper, when the app carries a quarantine flag, as an app from a browser download does: `xattr -dr com.apple.quarantine <app>`;
@@ -23,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/FRIKKern/minmacs/main/tools/provisi
 4. **Machine checks it only reports:** the firewall, automatic macOS updates (a fleet risk: a restart nobody planned, then the FileVault login window), display sleep, free disk on the home volume, and the computer name. Each note prints the command a person would run.
 
 It never runs `sudo` and never asks for a password. It changes nothing but MinMacs's own app and prefs, through MinMacs's own verbs and `canary.sh`.
+
+For local builds, `build.sh` chooses a code signing identity from Keychain, preferring Developer ID Application and then Apple Development. Set `MINMACS_SIGN_IDENTITY` to pin the same certificate by name or hash across builds. With no suitable identity the build is signed ad hoc, and macOS may refuse grants from the previous build. After `build.sh --install`, quit the running MinMacs and check Full Disk Access for the installed app before opening it again.
 
 ## The JSON
 

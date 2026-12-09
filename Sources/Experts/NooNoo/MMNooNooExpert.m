@@ -305,7 +305,7 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
                 ? [MMProposal verb:@"clean" title:[@"Clean with " stringByAppendingString:k.cleanupArgs.firstObject] reversibility:MMReversibleToolCommand]
                 : [MMProposal verb:@"remove" title:@"Move to Trash" reversibility:MMReversibleTrash];
         }
-        BOOL goes = proposal && !keep.count && watched && mode != MMModeIdle && k.klass != MMClutterTool &&
+        BOOL goes = proposal && !keep.count && watched && mode != MMModeIdle && k.klass != MMClutterTool && !MMClutterElevatedTemp(k.kindID) &&
                     (section == MMNNFinished || section == MMNNLeftovers || (mode == MMModeEager && k.klass == MMClutterCache));
         // The same item, row, owner, keeps, mode and last dry run, with the same words for its age: the same finding.
         NSDictionary *dry = k.cleanupArgs.count && !k.reportOnly ? MMClutterLastDryRun(k.kindID) : nil;
@@ -488,6 +488,7 @@ static uint64_t NNStr(NSString *s, uint64_t salt) { return NNMix((s ? s.hash ^ (
     NSMutableArray *parts = [NSMutableArray new];
     for (MMFinding *f in [s findingsFor:kExpert]) {
         if (!f.proposal || f.proposal.reversibility != MMReversibleTrash) continue;
+        if (MMClutterElevatedTemp(f.facts[@"kindID"])) continue;
         if (![subject holds:f.ownerPath] && ![subject holds:f.path]) continue;
         id<MMAction> a = [self actionFor:f step:MMStopTerm];
         NSString *title = [NSString stringWithFormat:@"Move %@ to the Trash", f.facts[@"name"] ?: f.title];
@@ -755,7 +756,11 @@ static void RunOffMain(dispatch_block_t block) {
 }
 
 /// The menu's view, made on the graph queue once per snapshot, so main never reads the mode or the day of watching.
-- (id)prepareFor:(MMSnapshot *)s { return [self makeView:s]; }
+- (id)prepareFor:(MMSnapshot *)s {
+    MMNNView *v = [self makeViewForFindings:[s findingsFor:kExpert]];
+    v.chromeCloneLine = s.facts.chromeCloneInventory.line;
+    return v;
+}
 
 /// On main, what the graph queue prepared for the snapshot. A snapshot made by hand has none and is built here.
 - (MMNNView *)viewFor:(MMSnapshot *)s {
@@ -763,12 +768,11 @@ static void RunOffMain(dispatch_block_t block) {
         MMNNView *p = [s preparedFor:kExpert];
         if ([p isKindOfClass:MMNNView.class]) return p;
     }
-    return [self makeView:s];
+    return [self prepareFor:s];
 }
 
-- (MMNNView *)makeView:(MMSnapshot *)s {
+- (MMNNView *)makeViewForFindings:(NSArray<MMFinding *> *)findings {
     MMNNView *v = [MMNNView new];
-    v.chromeCloneLine = s.facts.chromeCloneInventory.line;
     NSMutableArray *rows = [NSMutableArray new];
     NSString *growth = nil;
     double best = 0, minBytes;
@@ -779,7 +783,7 @@ static void RunOffMain(dispatch_block_t block) {
     NSMapTable *was, *made = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality
                                                     valueOptions:NSPointerFunctionsStrongMemory];
     @synchronized (self) { was = _rows; }
-    for (MMFinding *f in [s findingsFor:kExpert]) {
+    for (MMFinding *f in findings) {
         NSDictionary *x = f.facts;
         if ([x[@"kindID"] isEqual:@"trash"]) {
             if ([x[@"permissionDenied"] boolValue]) v.trashPermissionDenied = YES;
@@ -814,10 +818,15 @@ static void RunOffMain(dispatch_block_t block) {
     return v;
 }
 
-- (MMMenuSpec *)menuFor:(MMSnapshot *)s { return MMNNMenuFor([self viewFor:s], [self handlers]); }
+- (MMMenuSpec *)menuFor:(MMSnapshot *)s {
+    BOOL includeTrash = !MMCoreRunning() || [self.catalog hasVerifiedTrashMeasurementIn:s.facts.clutter];
+    return MMNNMenuWithTrash([self viewFor:s], [self handlers], includeTrash);
+}
 
 - (MMCardSpec *)cardFor:(MMFinding *)f snapshot:(MMSnapshot *)s {
     if (![f.expert isEqualToString:kExpert]) return nil;
+    if (MMCoreRunning() && [f.facts[@"kindID"] isEqualToString:@"trash"] &&
+        ![self.catalog hasVerifiedTrashMeasurementIn:s.facts.clutter]) return nil;
     return MMNNCardFor([self rowFor:f], nil, [self handlers]);
 }
 
@@ -904,6 +913,14 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     }
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *fs = [s findingsFor:kExpert];
+    NSPredicate *visible = nil;
+    // Invalidation asks the graph to rebuild. A CLI reply can still see the last snapshot in the meantime.
+    if (![c hasVerifiedTrashMeasurementIn:s.facts.clutter]) {
+        visible = [NSPredicate predicateWithBlock:^BOOL(MMFinding *f, id _) {
+            return ![f.facts[@"kindID"] isEqualToString:@"trash"];
+        }];
+        fs = [fs filteredArrayUsingPredicate:visible];
+    }
     if ([sub isEqualToString:@"trends"]) {
         NSMutableArray *out = [NSMutableArray new];
         NSMutableSet *seen = [NSMutableSet new];
@@ -913,7 +930,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             [seen addObject:f.facts[@"kindID"]];
             [out addObject:@{@"kindID": f.facts[@"kindID"], @"title": f.facts[@"kindTitle"], @"trend": t}];
         }
-        MMNNView *v = [self viewFor:s];
+        MMNNView *v = [self makeViewForFindings:fs];
         // Issue #89: the whole volume beside the rows, so growth that no row names shows up as the difference.
         MMClutterTrend vt = [MMClutterCatalog.shared volumeTrend];
         double explained = 0;
@@ -948,6 +965,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     if ([sub isEqualToString:@"show"]) {
         if (![a word:1].length) return [a usageError];
         NSArray *ts = [self targets:[a.words subarrayWithRange:NSMakeRange(1, a.words.count - 1)] args:a in:s];
+        if (visible) ts = [ts filteredArrayUsingPredicate:visible];
         if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:1] ?: @""]; return MMExitFailed; }
         if (a.json) { NSMutableArray *j = [NSMutableArray new]; for (MMFinding *f in ts) [j addObject:ItemJSON(f)]; [a printJSON:j]; return MMExitOK; }
         for (MMFinding *f in ts) {
@@ -959,7 +977,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     if (![sub isEqualToString:@"list"]) return [a usageError];
-    MMNNView *v = [self makeView:s];
+    MMNNView *v = [self makeViewForFindings:fs];
     MMChromeCloneInventory *inventory = MMCLIChromeCloneInventory(s.facts.clutter);
     if (a.json) {
         NSMutableArray *items = [NSMutableArray new];
@@ -1149,6 +1167,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 /// Proactive takes finished projects and leftovers. Eager adds caches. A tool's cleanup runs only when you ask.
 - (NSString *)modeKeeps:(MMFinding *)f mode:(MMMode)m review:(MMReview *)r {
     NSString *sec = f.facts[@"section"];
+    if (MMClutterElevatedTemp(f.facts[@"kindID"])) return @"Temp cleanup runs only when you ask";
     if (f.proposal.reversibility == MMReversibleToolCommand) return @"A tool's own cleanup runs only when you ask";
     if ([sec isEqual:@"finished"] || [sec isEqual:@"leftovers"]) return nil;
     if (m == MMModeEager && [f.facts[@"class"] isEqual:@"cache"]) return nil;

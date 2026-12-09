@@ -140,16 +140,26 @@ static NSString *KindWord(MMOwnerKind k) {
     NSDictionary *_facts;
 }
 
-/// A deep, immutable copy of a property list, so nested mutable values cannot change later.
-static id Frozen(id v) {
+typedef struct MMFactAncestor {
+    __unsafe_unretained id value;
+    const struct MMFactAncestor *parent;
+} MMFactAncestor;
+
+/// A deep, immutable copy. A back edge has no property-list value.
+static id Frozen(id v, const MMFactAncestor *parent) {
+    for (const MMFactAncestor *p = parent; p; p = p->parent) if (p->value == v) return NSNull.null;
+    MMFactAncestor ancestor = {v, parent};
     if ([v isKindOfClass:NSDictionary.class]) {
         NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:[v count]];
-        [(NSDictionary *)v enumerateKeysAndObjectsUsingBlock:^(id k, id o, BOOL *stop) { d[[k copy]] = Frozen(o); }];
+        const MMFactAncestor *next = &ancestor;
+        [(NSDictionary *)v enumerateKeysAndObjectsUsingBlock:^(id k, id o, BOOL *stop) {
+            if ([k isKindOfClass:NSString.class]) d[k] = Frozen(o, next);
+        }];
         return [d copy];
     }
     if ([v isKindOfClass:NSArray.class]) {
         NSMutableArray *a = [NSMutableArray arrayWithCapacity:[v count]];
-        for (id o in v) [a addObject:Frozen(o)];
+        for (id o in v) [a addObject:Frozen(o, &ancestor)];
         return [a copy];
     }
     return [v respondsToSelector:@selector(copyWithZone:)] ? [v copy] : v;
@@ -178,10 +188,20 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     f->_owner = b.owner;
     f->_cost = b.cost;
     f->_evidence = [b.evidence copy] ?: @[];
-    f->_keepReasons = Frozen(b.keepReasons) ?: @[];
+    f->_keepReasons = Frozen(b.keepReasons, NULL) ?: @[];
     f->_proposal = b.proposal;
-    f->_procs = [b.procs copy] ?: @[];
-    f->_facts = Frozen(b.facts) ?: @{};
+    NSMutableArray *procs = nil;
+    NSArray *listed = b.procs ?: @[];
+    for (NSUInteger i = 0; i < listed.count; i++) {
+        id v = listed[i];
+        if ([v isKindOfClass:NSValue.class] && strcmp([v objCType], @encode(MMProcKey)) == 0) {
+            [procs addObject:v];
+        } else if (!procs) {
+            procs = [[listed subarrayWithRange:NSMakeRange(0, i)] mutableCopy];
+        }
+    }
+    f->_procs = procs ? [procs copy] : listed;
+    f->_facts = Frozen(b.facts, NULL) ?: @{};
     f->_fingerprint = [b.fingerprint copy] ?: DefaultFingerprint(f->_stableKey, f->_facts);
     return f;
 }

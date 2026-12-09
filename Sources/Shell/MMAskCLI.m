@@ -77,8 +77,10 @@ static int AskVerb(MMArgs *a) {
     NSString *q = MMAskQuestion([a.words componentsJoinedByString:@" "]);
     if (!q) return [a usageError];
     MMSnapshot *s = a.snapshot;
-    MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
     MMWindowExtras *x = [MMWindowExtras readWithLogin:NO];
+    MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
+                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]
+                               includeTrash:[MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:s.facts.clutter]];
     if (!a.inApp) x.cachesLooked = MMWindowLookedNowhere;
     MMAskWorld *w = [MMAskWorld new];
     w.model = MMWindowModelFrom(s, p, x);

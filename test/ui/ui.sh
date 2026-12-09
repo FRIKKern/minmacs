@@ -125,8 +125,8 @@ check "one side alone changes the picture" "yes yes" \
 # whole rows, a side with room closing with its whole number, a story's first line, the pointed row in the dock, Stop,
 # and the slim dock with its filled running button.
 # 44: the counted phrases at 0, 1 and 2 came with the plurals fix. 49: Settings at a glance checks its rows, cards and
-# badge, the busy day's state lines and a rule turned on, and the slim dock has its own check.
-check "the second look's checks are there and pass" "52 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
+# badge, the busy day's state lines and a rule turned on, and the slim dock has its own check. 53: Elevated Settings VoiceOver check.
+check "the second look's checks are there and pass" "53 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
 # No drawn string holds an ellipsis or is cut, on every made-up day, the real-shaped one and the day of extremes among them.
 check "no drawn string holds an ellipsis or leaves its box, and the made-up rows speak the feed's words" "1 1" \
   "$(ui_look ' words: on every day and in every state no drawn string holds an ellipsis') $(ui_look ' words: every made-up row has a state word, fact labels and a fix title the feed can make')"

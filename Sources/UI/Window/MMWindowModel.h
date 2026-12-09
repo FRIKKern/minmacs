@@ -563,8 +563,8 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property (copy, nullable) NSString *startsIn;
 /// The Permissions row of "This Mac": a press that opens the permissions panel beside System Settings. NO leaves it out.
 @property BOOL permissions;
-/// Its state line, only when a missing permission holds something back: MMPermsSettingsNote.
-@property (copy, nullable) NSString *permissionsNote;
+/// The status line on the Full Disk Access row in Elevated Settings.
+@property (copy, nullable) NSString *fullDiskNote;
 @end
 
 /// The words of Settings, written once: the feed in Shell/MMWindowRules.m and the render's fixtures both build their

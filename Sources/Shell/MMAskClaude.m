@@ -28,7 +28,7 @@ NSTimeInterval MMAskClaudeTimeout(void) {
 #pragma mark - What is sent
 
 /// One line as it may be sent: on one line, with secrets redacted, the home folder as ~ and anything that looks like a
-/// path, "/Users/sam/x" or "~/code", as "a path". A row's name holds none, but a log sentence may.
+/// path, such as "~/code", as "a path". A row's name holds none, but a log sentence may.
 static NSString *Plain(NSString *s) {
     if (![s isKindOfClass:NSString.class]) return @"";
     s = [[s componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
@@ -131,7 +131,12 @@ NSString *MMAskContext(NSString *question, MMAskWorld *w, MMWindowAnswer *rules,
         if (left) [out appendFormat:@"and %lu more entries not sent\n", (unsigned long)left];
     } else [out appendString:@"\nThe log is empty.\n"];
     // Never past the cap, whatever the parts held.
-    while (Bytes(out) > MMAskContextMost && out.length) [out deleteCharactersInRange:NSMakeRange(out.length - 1, 1)];
+    NSUInteger used = Bytes(out);
+    while (used > MMAskContextMost) {
+        NSRange tail = [out rangeOfComposedCharacterSequenceAtIndex:out.length - 1];
+        used -= Bytes([out substringWithRange:tail]);
+        [out deleteCharactersInRange:tail];
+    }
     return out;
 }
 

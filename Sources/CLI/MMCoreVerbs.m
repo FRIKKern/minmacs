@@ -216,6 +216,7 @@ static NSDictionary *MacNet(MMPower *p) {
 
 static int Status(MMArgs *a) {
     MMSnapshot *s = a.snapshot;
+    NSArray<NSDictionary *> *unreadableRoots = MMRepoIndex.shared.unreadableRoots;
     NSNumber *free = s.facts.power.dataVolumeFreeBytes;
     NSString *warning = free && free.unsignedLongLongValue < 10000000000ULL
         ? [NSString stringWithFormat:@"Only %@ free on the data volume (under 10 GB).", MMBytes(free.unsignedLongLongValue)] : nil;
@@ -227,6 +228,7 @@ static int Status(MMArgs *a) {
         NSMutableDictionary *full = [j mutableCopy];
         [full addEntriesFromDictionary:MacNet(s.facts.power)];
         full[@"warnings"] = warning ? @[warning] : @[];
+        full[@"unreadableWorktreeRoots"] = unreadableRoots;
         [a printJSON:full];
         return 0;
     }
@@ -240,6 +242,8 @@ static int Status(MMArgs *a) {
         if (x[@"badge"] != NSNull.null) [parts addObject:[NSString stringWithFormat:@"%@ to act on", x[@"badge"]]];
         if (![x[@"iconVisible"] boolValue]) [parts addObject:@"icon hidden"];
         [a print:@"%@%@", Pad(PlainName(x[@"expert"], x[@"name"]), 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
+        if ([x[@"expert"] isEqualToString:@"workforest"])
+            for (NSDictionary *root in unreadableRoots) [a print:@"  %@", MMUnreadableWorktreeRootWords(root)];
     }
     return 0;
 }
@@ -316,7 +320,7 @@ static int Net(MMArgs *a) {
 
 static int WrapUp(MMArgs *a) {
     NSString *key = [a word:1];
-    if (!key.length) return [a usageError];
+    if (!key.length || a.words.count != 2) return [a usageError];
     if (!a.dryRun) { int r = [a needsApp]; if (r) return r; }
     MMSnapshot *s = a.snapshot;
     NSString *path = WrapUpPath(key, a, s);
@@ -375,6 +379,7 @@ static int WrapUp(MMArgs *a) {
 
 static int Work(MMArgs *a) {
     if ([[a word:0] isEqualToString:@"wrap-up"]) return WrapUp(a);
+    if (a.words.count > 1) return [a usageError];
     MMSnapshot *s = a.snapshot;
     if ([a has:@"--here"] || a.words.count) {
         NSString *path = [a word:0] ?: a.cwd;
@@ -461,6 +466,7 @@ static int Review(MMArgs *a) {
 }
 
 static int Tidy(MMArgs *a) {
+    if (a.words.count > 1) return [a usageError];
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
     if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     NSInteger forced = [a option:@"--mode"] ? MMModeFrom([a option:@"--mode"]) : -2;
@@ -523,7 +529,9 @@ static pid_t ListenerOn(MMSample *s, NSInteger port) {
 
 static int Where(MMArgs *a) {
     NSString *w = [a word:0];
-    NSString *portArg = [a option:@"--port"] ?: ([w hasPrefix:@":"] ? [w substringFromIndex:1] : nil);
+    NSString *portArg = [a option:@"--port"];
+    if (a.words.count > 1 || (portArg && w)) return [a usageError];
+    if (!portArg && [w hasPrefix:@":"]) portArg = [w substringFromIndex:1];
     // The whole value is the number: '1x' or '3000x' is refused, not read as 1 or 3000.
     NSScanner *sc = [NSScanner scannerWithString:(portArg ?: w) ?: @""];
     sc.charactersToBeSkipped = nil;
@@ -653,7 +661,7 @@ static int Restore(MMArgs *a) {
 
 static int Mode(MMArgs *a) {
     NSString *w = [a word:0].lowercaseString;
-    if (!w.length) return [a usageError];
+    if (!w.length || a.words.count > 2) return [a usageError];
     // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
     NSString *expert = ExpertsFrom(w).firstObject.expertID ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"minmacs"] ? w : nil);
     if (!expert) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }

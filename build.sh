@@ -3,6 +3,7 @@
 # Usage: ./build.sh [--install | --no-install]
 #   BUILD_DIR=dir    output folder, default build. Give each parallel build its own.
 #   DEBUG=1          a debug build: -O0 -g and MM_DEBUG, which turns on the main-thread watchdog of Sources/Shell.
+#   MINMACS_SIGN_IDENTITY=name or hash   pin the Keychain signing identity. Use - for ad hoc signing.
 #   --install        also installs ~/Applications/MinMacs.app and ~/.local/bin/minmacs.
 #                    The default is no install, so a 2.0 build never replaces an installed 1.2.
 # A compiler warning fails the build.
@@ -57,7 +58,22 @@ cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
 mkdir -p "$APP/Contents/Resources/registry/remote"
 cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
 # The entitlements file is the one the release signature uses, so a hardened-runtime signature and this one agree.
-codesign --force --sign - --entitlements packaging/MinMacs.entitlements "$APP" 2>/dev/null
+SIGN_IDENTITY=${MINMACS_SIGN_IDENTITY:-}
+if [ -z "$SIGN_IDENTITY" ]; then
+  # Choose by certificate type and then by hash, independent of the order of Keychain's results.
+  identities=$(security find-identity -v -p codesigning 2>/dev/null) || identities=
+  SIGN_IDENTITY=$(printf '%s\n' "$identities" | awk '
+    length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ {
+      if ($0 ~ /"Developer ID Application:/) print 1, $2
+      else if ($0 ~ /"(Apple Development|Mac Developer):/) print 2, $2
+      else if ($0 !~ /"(Developer ID Installer|Apple Distribution|3rd Party Mac Developer|Mac App Distribution|iPhone Developer|iPhone Distribution)/) print 3, $2
+    }' | LC_ALL=C sort | awk 'NR == 1 {print $2}')
+  SIGN_IDENTITY=${SIGN_IDENTITY:--}
+fi
+if ! codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"; then
+  printf 'Could not sign MinMacs with %s. Check the identity and its private key in Keychain.\n' "$SIGN_IDENTITY" >&2
+  exit 1
+fi
 echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/MinMacs"))"
 [ "$INSTALL" = 1 ] || exit 0
 
@@ -71,3 +87,10 @@ case "$APP" in /*) ABS="$APP" ;; *) ABS="$PWD/$APP" ;; esac
 "$LSREG" -u "$ABS" >/dev/null 2>&1 || true
 "$LSREG" -f ~/Applications/MinMacs.app >/dev/null 2>&1 || true
 echo "Installed ~/Applications/MinMacs.app and ~/.local/bin/minmacs"
+echo "Quit MinMacs if it is running. It keeps running the old build until you quit it."
+if [ "$SIGN_IDENTITY" = - ]; then
+  echo "This build was signed ad hoc. macOS may refuse grants from the previous build."
+fi
+echo "In System Settings > Privacy & Security > Full Disk Access, check that MinMacs is allowed."
+echo "If macOS refuses folder access, remove the old entry and add ~/Applications/MinMacs.app again."
+echo "Open ~/Applications/MinMacs.app to start the new build. Run minmacs permissions to check the grant."

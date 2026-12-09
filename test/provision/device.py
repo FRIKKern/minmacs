@@ -13,5 +13,5 @@ j = {"schema": 1, "at": 1795506021, "inApp": b("inApp", "true"),
      "load": {"diskFreeBytes": int(kv.get("free", "500000000000")), "diskTotalBytes": 994610155520},
      "provision": {"unattended": b("unattended", "false"), "lidRuleInstalled": b("lidRule", "false"),
                    "notificationsAuthorized": {"true": True, "false": False}.get(kv.get("notifications", "true")),
-                   "loginItem": kv.get("login", "enabled"), "needsPerson": []}}
+                   "loginItem": kv.get("login", "enabled"), "needsPerson": ["fullDisk"] if not b("fullDisk", "true") else []}}
 json.dump(j, open(out, "w"), indent=2)

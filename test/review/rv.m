@@ -8,7 +8,10 @@
 // title, fingerprint, instance, facts, keep_reasons and an owner {kind, key, name, path, parent}. The fixture's facts
 // hold worktrees [{path, head}] and sessions [{cwd, ago, working}] for MMReviewContext.
 #import <Foundation/Foundation.h>
+#import "Core/Review/MMInvestigate.h"
 #import "Core/Review/MMReview.h"
+#import "Core/Store/MMLog.h"
+#import "Core/Store/MMStore.h"
 
 #pragma mark - Stand-ins for the graph's types. The broker only sends them messages.
 
@@ -141,7 +144,112 @@ static void Print(id obj) {
 static void Out(NSString *name, NSString *want, NSString *got) { printf("%s\t%s\t%s\n", name.UTF8String, want.UTF8String, (got ?: @"nil").UTF8String); }
 static NSString *N(double n) { return [NSString stringWithFormat:@"%g", n]; }
 
+static NSDictionary *Tool(NSString *name, NSDictionary *args) {
+    return @{@"method": @"tools/call", @"params": @{@"name": name, @"arguments": args}};
+}
+
+static NSArray<NSDictionary *> *ToolReplies(NSArray *folders, NSString *audit, NSArray<NSDictionary *> *calls) {
+    NSMutableArray *replies = [NSMutableArray new];
+    __block NSUInteger i = 0;
+    MMInvestigateServeTools(folders, audit, ^NSString *{
+        if (i == 0) { i++; return @"{partial"; }
+        if (i > calls.count) return nil;
+        NSMutableDictionary *request = [calls[i - 1] mutableCopy];
+        request[@"id"] = @(i++);
+        NSData *data = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+        return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    }, ^(NSString *line) {
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        [replies addObject:[NSJSONSerialization JSONObjectWithData:data options:0 error:nil] ?: @{}];
+    });
+    return replies;
+}
+
+static NSString *ReplyText(NSArray<NSDictionary *> *replies, NSUInteger index) {
+    return replies[index][@"result"][@"content"][0][@"text"];
+}
+
+static void Resilience(void) {
+    [MMLog.shared append:@"review" rid:nil expert:@"rv-corrupt" subject:nil state:nil
+                    body:@{@"expert": @"rv-corrupt", @"at": NSNull.null, @"mode": @{}, @"sent": @[],
+                           @"calls": @[@{@"output": NSNull.null}, @{@"output": @6}],
+                           @"verdicts": @{@"bad": @{@"kind": @"go", @"confidence": NSNull.null, @"judged": @{}},
+                                          @"good": @{@"kind": @"keep", @"confidence": @0.9}}}];
+    MMReview *review = [MMReview lastFor:@"rv-corrupt"];
+    Out(@"a malformed stored go verdict is discarded", @"1", N(review.verdicts[@"bad"] == nil));
+    Out(@"review loading keeps the good verdict and call beside broken fields", @"1 6 0", [NSString stringWithFormat:@"%ld %ld %ld",
+        (long)review.verdicts[@"good"].kind, (long)review.calls.firstObject.output, (long)review.sent]);
+    MMInvestigation *record = [MMInvestigation fromJSON:@{@"subject": @"fixture", @"folders": @[@"folder", NSNull.null, @{}],
+        @"tool_calls": NSNull.null, @"refused": @{}, @"bytes_read": @(-1), @"usage": @{@"input": @[]}}];
+    Out(@"corrupt investigation fields preserve the usable record", @"fixture 1 0 0 0", [NSString stringWithFormat:@"%@ %lu %ld %ld %ld",
+        record.subjectID, (unsigned long)record.folders.count, (long)record.toolCalls, (long)record.refused, (long)record.bytesRead]);
+
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [MMSupportDir() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *root = [dir stringByAppendingPathComponent:@"project"];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    root = MMInvestigateFolders(@[root]).firstObject;
+    if (!root) { Out(@"the tool fixtures have a scoped directory", @"1", @"0"); return; }
+    NSString *name = @"notes-🌍.txt";
+    NSString *textPath = [root stringByAppendingPathComponent:name];
+    NSString *line = [@"" stringByPaddingToLength:1999 withString:@"α" startingAtIndex:0];
+    NSString *longLine = [line stringByAppendingString:@"🌍END\n"];
+    NSMutableString *large = [NSMutableString new];
+    for (NSUInteger i = 0; i < 57; i++) [large appendString:longLine];
+    [large writeToFile:textPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [@"needle\n" writeToFile:[root stringByAppendingPathComponent:@"match.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    const NSUInteger readLimit = 512 * 1024;
+    NSMutableData *cut = [[@"first 🌍\n" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    NSUInteger firstLineBytes = cut.length;
+    cut.length = readLimit - 2;
+    memset((uint8_t *)cut.mutableBytes + firstLineBytes, 'x', cut.length - firstLineBytes);
+    [cut appendData:[@"🌍\n" dataUsingEncoding:NSUTF8StringEncoding]];
+    [cut writeToFile:[root stringByAppendingPathComponent:@"cut.log"] atomically:YES];
+    NSMutableData *latin = [NSMutableData dataWithLength:readLimit];
+    memset(latin.mutableBytes, 'x', readLimit);
+    [latin replaceBytesInRange:NSMakeRange(readLimit - 2, 2) withBytes:"\n\xe9"];
+    [latin writeToFile:[root stringByAppendingPathComponent:@"latin.log"] atomically:YES];
+    [latin replaceBytesInRange:NSMakeRange(readLimit - 3, 3) withBytes:"\n\xe0\x80"];
+    [latin appendBytes:"\n" length:1];
+    [latin writeToFile:[root stringByAppendingPathComponent:@"invalid-utf8.log"] atomically:YES];
+    NSString *audit = [dir stringByAppendingPathComponent:@"audit"];
+    [@"{\"tool\":\"fixture\"}\n" writeToFile:audit atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSString *nulPath = [name stringByAppendingFormat:@"%Cignored", (unichar)0];
+    NSArray *replies = ToolReplies(@[root], audit, @[
+        Tool(@"Read", @{@"file_path": name, @"offset": NSNull.null, @"limit": @1}),
+        Tool(@"Read", @{@"file_path": name, @"offset": @(NSIntegerMax)}),
+        Tool(@"Grep", @{@"pattern": @"needle", @"case_insensitive": NSNull.null}),
+        Tool(@"Glob", @{@"pattern": @"*🌍.txt"}),
+        Tool(@"Glob", @{@"pattern": @"{*.txt"}),
+        Tool(@"Read", @{@"file_path": nulPath}),
+        Tool(@"Read", @{@"file_path": name}),
+        Tool(@"Read", @{@"file_path": @"cut.log", @"limit": @1}),
+        Tool(@"Read", @{@"file_path": @"latin.log", @"offset": @2, @"limit": @1}),
+        Tool(@"Read", @{@"file_path": @"invalid-utf8.log", @"offset": @2, @"limit": @1}),
+    ]);
+    Out(@"a partial JSON-RPC request does not stop the tool loop", @"10", N(replies.count));
+    if (replies.count != 10) return;
+    Out(@"Read clips at a composed-character boundary", @"1", N([ReplyText(replies, 0) hasSuffix:[line stringByAppendingString:@"\n"]]));
+    Out(@"Read with the largest offset returns an empty range", @"1", N([ReplyText(replies, 1) containsString:@"no lines"]));
+    Out(@"Grep accepts a missing optional case flag", @"1", N([ReplyText(replies, 2) containsString:@":1: needle"]));
+    Out(@"Glob can match a filename with a supplementary character", @"1", N([ReplyText(replies, 3) containsString:name]));
+    Out(@"an invalid glob fails the call", @"1", N([replies[4][@"result"][@"isError"] boolValue]));
+    Out(@"a path with an embedded NUL fails the call", @"1", N([replies[5][@"result"][@"isError"] boolValue]));
+    NSString *full = ReplyText(replies, 6);
+    Out(@"the tool output limit counts UTF-8 bytes", @"1", N([full lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 100 * 1024
+        && [full hasSuffix:@"[cut here: the output limit]\n"]));
+    Out(@"a byte cut in the final UTF-8 scalar preserves earlier text", @"1", N([ReplyText(replies, 7) containsString:@"first 🌍"]));
+    Out(@"a 512 KiB Latin-1 file keeps its final character", @"1", N([ReplyText(replies, 8) hasSuffix:@"\té\n"]));
+    NSString *invalidSuffix = [NSString stringWithFormat:@"\tà%C\n", (unichar)0x80];
+    Out(@"an invalid UTF-8 suffix at the cutoff stays Latin-1", @"1", N([ReplyText(replies, 9) hasSuffix:invalidSuffix]));
+    NSString *auditText = [NSString stringWithContentsOfFile:audit encoding:NSUTF8StringEncoding error:nil];
+    Out(@"the audit appends to existing records", @"12", N([auditText componentsSeparatedByString:@"\n"].count));
+    NSArray *withoutLog = ToolReplies(@[root], dir, @[Tool(@"Read", @{@"file_path": @"match.txt"})]);
+    Out(@"an unwritable audit path leaves the tool available", @"1", N(withoutLog.count == 1 && [ReplyText(withoutLog, 0) containsString:@"needle"]));
+}
+
 static int Unit(void) {
+    Resilience();
     Out(@"redact passes nil through", @"nil", MMRedact(nil));
     Out(@"redact a --token style flag", @"run --api-key <redacted> now", MMRedact(@"run --api-key SUPERSECRET123 now"));
     Out(@"redact key=value with a secret key", @"API_TOKEN=<redacted>", MMRedact(@"API_TOKEN=ENVSECRET999"));

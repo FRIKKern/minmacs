@@ -130,7 +130,7 @@ NSString *MMWindowKindName(MMWindowKind kind) {
     for (MMWindowSwitch *s in self.switches)
         [switches addObject:@{@"switchID": s.switchID ?: @"", @"title": s.title ?: @"", @"on": @(s.on), @"inert": @(s.inert), @"note": Or(s.note),
                                 @"help": Or(s.help)}];
-    return @{@"rules": rules, @"switches": switches, @"startsIn": Or(self.startsIn)};
+    return @{@"rules": rules, @"switches": switches, @"startsIn": Or(self.startsIn), @"fullDiskNote": Or(self.fullDiskNote)};
 }
 @end
 

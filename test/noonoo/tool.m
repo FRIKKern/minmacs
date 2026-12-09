@@ -2,7 +2,7 @@
 // It runs as the app does for a handed-over verb: MMArgs says inApp, so a verb that changes things runs here.
 // Every path it reads or acts on sits under $MINMACS_CLUTTER_ROOT or $MINMACS_HOME, which the test made:
 // MMClutterRoot refuses a root outside MINMACS_HOME, and MMClutterToolPath runs only the fakes in $MINMACS_TOOLS.
-//   tool verb <clutter|clean> [words...]          one verb, as `minmacs <verb>` runs it
+//   tool verb <clutter|clean|status|window|performance> [words...]   one verb as the app runs it
 //   tool scan                                     every row now, then the item count
 //   tool scan-due [--json]                         only due rows, then 0 or 1 as text, or JSON with the inventory
 //   tool walls <dir>                              every path under dir that the walls let through, one per line
@@ -20,11 +20,16 @@
 // carry a process sample taken now.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
 #import "CLI/MMCLI.h"
 #import "UI/MMUI.h"
+#import "UI/MMSettings.h"
 #import "UI/MMSpecMenu.h"
+#import "Shell/MMPermsController.h"
+#import "Shell/MMWindowCLI.h"
+#import "Shell/MMWindowFeed.h"
 #include <errno.h>
 #include <fcntl.h>
 
@@ -33,7 +38,21 @@
 + (instancetype)fromJSON:(NSDictionary *)j kind:(MMClutterKind *)k;
 @end
 
+@interface MMClutterCatalog (NNTest)
+- (BOOL)verifyTrashMeasurement;
+@end
+
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
+
+@interface NNPermProbe : NSObject <MMPermProbe>
+@property NSInteger disk;
+@end
+@implementation NNPermProbe
+- (NSInteger)fullDiskAccess { return self.disk; }
+- (void)notificationSettings:(void (^)(MMNoteSettings))done { done((MMNoteSettings){0}); }
+- (NSArray<MMAutoTarget *> *)automation { return @[]; }
+- (BOOL)settingsWindow:(CGRect *)frame { return NO; }
+@end
 
 static char gDeniedTrash[PATH_MAX];
 static int OpenWithTrashDenied(const char *path, int flags) {
@@ -84,7 +103,8 @@ static NSArray<NSString *> *Projects(void) {
         [sessions addObject:x];
     }
     NSString *free = Env(@"NN_DATA_VOLUME_FREE");
-    MMPower *power = free ? MMPowerFrom(@{}) : nil;
+    NSString *disk = Env(@"NN_TEST_DISK_TOTAL");
+    MMPower *power = disk ? MMPowerFrom(@{@"diskTotal": @(disk.longLongValue)}) : free ? MMPowerFrom(@{}) : nil;
     if ([power respondsToSelector:NSSelectorFromString(@"dataVolumeFreeBytes")])
         [power setValue:@(free.longLongValue) forKey:@"dataVolumeFreeBytes"];
     return [MMFacts generation:generation sample:sample power:power agents:@[] sessions:sessions
@@ -96,6 +116,79 @@ static NSArray<NSString *> *Projects(void) {
 static void PrintJSON(id j) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
+}
+
+static uint64_t TrashBytes(MMClutterCatalog *catalog) {
+    for (MMClutterItem *item in catalog.items) if ([item.kind.kindID isEqualToString:@"trash"]) return item.size.allocated;
+    return 0;
+}
+
+static NSDictionary *VerbJSON(MMVerbSpec *verb, NSArray<NSString *> *words) {
+    MMArgs *a = [MMArgs verb:verb.verb words:words usage:verb.usage];
+    a.inApp = YES;
+    a.outBuffer = [NSMutableString new];
+    if (verb.run(a) != MMExitOK) return nil;
+    return [NSJSONSerialization JSONObjectWithData:[a.outBuffer dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+}
+
+static MMVerbSpec *FindVerb(NSArray<MMVerbSpec *> *verbs, NSString *name) {
+    for (MMVerbSpec *verb in verbs) if ([verb.verb isEqualToString:name]) return verb;
+    return nil;
+}
+
+static NSDictionary *TrashViews(MMVerbSpec *clutter, MMVerbSpec *performance) {
+    NSArray *json = @[@"--json"];
+    NSDictionary *list = VerbJSON(clutter, @[@"list", @"--json"]);
+    NSDictionary *window = VerbJSON(MMWindowVerbSpec(), json);
+    NSDictionary *perf = VerbJSON(performance, json);
+    return list && window && perf ? @{@"clutter": list, @"window": window, @"performance": perf} : nil;
+}
+
+static int TrashRevocation(MMClutterCatalog *c, MMNooNooExpert *e, NNPermProbe *probe, NSString *first) {
+    MMVerbSpec *clutter = FindVerb(e.verbs, @"clutter"), *performance = FindVerb(MMCoreVerbs(), @"performance");
+    BOOL settingsFirst = [first isEqualToString:@"settings"];
+    BOOL toggle = [first isEqualToString:@"toggle"];
+    if (!clutter || !performance || (!toggle && !settingsFirst && ![first isEqualToString:@"permissions"])) return 2;
+    [c verifyTrashMeasurement];
+    MMGraph *graph = MMGraph.shared;
+    [graph addExpert:e];
+    [graph start];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (!graph.latest && until.timeIntervalSinceNow > 0) [NSThread sleepForTimeInterval:0.01];
+    MMSnapshot *published = graph.latest;
+    if (!published) return 1;
+    [graph stop];   // Keep the already-published snapshot while the verbs run.
+    NSDictionary *before = TrashViews(clutter, performance);
+    if (!before) return 1;
+    if (toggle) {
+        dispatch_queue_t q = MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY);
+        dispatch_semaphore_t busy = dispatch_semaphore_create(0), release = dispatch_semaphore_create(0);
+        dispatch_async(q, ^{
+            dispatch_semaphore_signal(busy);
+            dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER);
+        });
+        if (dispatch_semaphore_wait(busy, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) != 0) {
+            dispatch_semaphore_signal(release);
+            return 1;
+        }
+        BOOL off = MMWindowSetElevatedSwitch(MMSettingsMeasureTrash, NO, @"test");
+        probe.disk = 0;
+        BOOL on = MMWindowSetElevatedSwitch(MMSettingsMeasureTrash, YES, @"test");
+        NSDictionary *after = TrashViews(clutter, performance);
+        BOOL sameSnapshot = graph.latest == published;
+        dispatch_semaphore_signal(release);
+        dispatch_sync(q, ^{});
+        if (!off || !on || !after) return 1;
+        PrintJSON(@{@"before": before, @"after": after, @"sameSnapshot": @(sameSnapshot),
+                    @"optedIn": @(MMElevatedEnabled(MMElevatedTrashMeasurement)), @"afterProbeBytes": @(TrashBytes(c))});
+        return 0;
+    }
+    probe.disk = 0;
+    NSDictionary *permission = VerbJSON(settingsFirst ? MMSettingsVerbSpec() : MMPermsVerbSpec(), @[@"--json"]);
+    NSDictionary *after = TrashViews(clutter, performance);
+    if (!permission || !after) return 1;
+    PrintJSON(@{@"before": before, @"permission": permission, @"after": after, @"sameSnapshot": @(graph.latest == published)});
+    return 0;
 }
 
 #pragma mark Render
@@ -171,6 +264,15 @@ int main(int argc, const char *argv[]) {
             }
             return MMWorkerChildMain();
         }
+        NNPermProbe *probe = [NNPermProbe new];
+        probe.disk = Env(@"NN_FULL_DISK").integerValue;
+        MMUsePermProbe(probe);
+        if ([cmd isEqualToString:@"opt-in"]) {
+            if (args.count != 3 || ![@[@"trash", @"temp"] containsObject:args[1]] || ![@[@"on", @"off"] containsObject:args[2]]) return 2;
+            MMElevatedScope scope = [args[1] isEqualToString:@"trash"] ? MMElevatedTrashMeasurement : MMElevatedTempCleanup;
+            MMSetPref(MMElevatedPrefKey(scope), @([args[2] isEqualToString:@"on"]));
+            return 0;
+        }
         MMClutterCatalog *c = MMClutterCatalog.shared;
         c.sizeWithWorker = trashWorker;
         c.projects = Projects();
@@ -182,10 +284,23 @@ int main(int argc, const char *argv[]) {
             MMClutterUseRunningApps(^NSArray<NSString *> *{ return apps; });
         }
 
+        if ([cmd isEqualToString:@"trash-revocation"] && args.count == 2) return TrashRevocation(c, e, probe, args[1]);
+        if ([cmd isEqualToString:@"trash-cache"]) {
+            uint64_t before = TrashBytes(c);
+            [c scanDue];
+            printf("%llu %llu\n", (unsigned long long)before, (unsigned long long)TrashBytes(c));
+            return 0;
+        }
+        if ([cmd isEqualToString:@"render"] || [cmd isEqualToString:@"verb"]) [c verifyTrashMeasurement];
         if ([cmd isEqualToString:@"render"]) return args.count > 1 ? Render(args[1]) : 2;
         if ([cmd isEqualToString:@"verb"] && args.count > 1) {
-            NSArray *verbs = [args[1] isEqualToString:@"status"] ? MMCoreVerbs() : e.verbs;
-            for (MMVerbSpec *v in verbs) if ([v.verb isEqualToString:args[1]]) {
+            NSString *name = args[1];
+            BOOL window = [name isEqualToString:@"window"], performance = [name isEqualToString:@"performance"];
+            if (window || performance) MMRegisterExpert(e);
+            NSArray *verbs = e.verbs;
+            if (window) verbs = @[MMWindowVerbSpec()];
+            else if (performance || [name isEqualToString:@"status"]) verbs = MMCoreVerbs();
+            for (MMVerbSpec *v in verbs) if ([v.verb isEqualToString:name]) {
                 MMArgs *a = [MMArgs verb:v.verb words:[args subarrayWithRange:NSMakeRange(2, args.count - 2)] usage:v.usage];
                 a.inApp = YES; a.program = @"minmacs"; a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
                 return v.run(a);
@@ -204,6 +319,16 @@ int main(int argc, const char *argv[]) {
                 PrintJSON(@{@"changed": @(changed), @"chromeClones": c.chromeCloneInventory.json ?: NSNull.null});
             else printf("%d\n", changed);
             return 0;
+        }
+        if ([cmd isEqualToString:@"recheck-with-scope-off"] && args.count == 2) {
+            for (MMFinding *f in [[e snapshotNow] findingsFor:@"noonoo"]) {
+                if (![f.path isEqualToString:args[1]]) continue;
+                id<MMAction> action = [e actionFor:f step:MMStopTerm];
+                MMSetPref(MMElevatedPrefKey(MMElevatedTempCleanup), @NO);
+                puts(([action recheck] ?: @"allowed").UTF8String);
+                return action ? 0 : 1;
+            }
+            return 1;
         }
         if ([cmd isEqualToString:@"walls"] && args.count > 1) {
             NSDirectoryEnumerator *en = [NSFileManager.defaultManager enumeratorAtPath:args[1]];

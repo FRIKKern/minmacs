@@ -594,6 +594,27 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     self.settings.model = MMPrefString(MMReviewModelKey, @"auto");
     self.settings.oneIcon = MMPrefBool(MMOneIconKey, NO);
     self.settings.openAtLogin = self.loginEnabled;
+    [self fillElevatedSettings:self.settings.fullDisk];
+}
+
+- (void)fillElevatedSettings:(MMPermsLook)look {
+    self.settings.fullDisk = look;
+    self.settings.elevatedSwitches = MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
+                                                               MMElevatedEnabled(MMElevatedTempCleanup), look);
+}
+
+- (void)refreshSettingsFullDisk {
+    if (!self.settings.window.visible) return;
+    __weak MMShell *weak = self;
+    dispatch_async(MMQueue(@"core", @"permissions", QOS_CLASS_UTILITY), ^{
+        NSInteger disk = MMPermFullDiskQuick();
+        MMPermsLook look = disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!weak.settings.window.visible || weak.settings.fullDisk == look) return;
+            [weak fillElevatedSettings:look];
+            if (weak.settings.pane == MMSettingsGeneral) [weak.settings reload];
+        });
+    });
 }
 
 /// Window mode only: Settings is the window turned over in place, as its gear and Command-comma do, so the window
@@ -635,6 +656,12 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         st.onMode = ^(NSString *expert, NSString *mode) { NSInteger m = MMModeFrom(mode); if (m >= 0) MMSetMode(expert, (MMMode)m, @"settings"); };
         st.onModel = ^(NSString *model) { MMSetSetting(MMReviewModelKey, model, @"settings"); };
         st.onOneIcon = ^(BOOL on) { MMSetPref(MMOneIconKey, @(on)); [weak rebuildItems]; };
+        st.onElevated = ^(NSString *switchID, BOOL on) {
+            if (MMWindowSetElevatedSwitch(switchID, on, @"settings")) {
+                [weak fillElevatedSettings:weak.settings.fullDisk];
+                [weak.settings reload];
+            }
+        };
         st.onOpenAtLogin = ^(BOOL on) {
             BOOL before = weak.loginEnabled;
             [weak setLogin:on];
@@ -652,11 +679,15 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
             [i.item.button performClick:nil];
         };
         self.settings = st;
+        [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil usingBlock:^(NSNotification *n) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [weak refreshSettingsFullDisk]; });
+        }];
     }
     [self fillSettings];
     [self.settings reload];
     [NSApp activateIgnoringOtherApps:YES];
     [self.settings show:MMSettingsOverview];
+    [self refreshSettingsFullDisk];
 }
 
 /// minmacs://ask?q=: the menu window opens, as for Settings, and the question goes in as if typed. It acts on nothing:
@@ -730,6 +761,7 @@ int MMMain(int argc, const char *argv[]) {
     MMAddVerb(MMAskVerbSpec());
     MMAddVerb(MMKeepVerbSpec());
     MMAddVerb(MMPermsVerbSpec());
+    MMAddVerb(MMSettingsVerbSpec());
     if (MMWantsCLI(argc, argv)) return MMRunCLI(argc, argv);
     NSApplication *app = NSApplication.sharedApplication;
     MMShell *delegate = [MMShell new];

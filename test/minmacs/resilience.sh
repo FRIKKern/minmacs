@@ -1,0 +1,143 @@
+# Sourced by test/minmacs.sh. The browser is the test tool's own pid and the tab bridge only edits fixture JSON.
+mx_edge="$mx/edge"
+mkdir -p "$mx_edge/home/minmacs" "$mx_edge/home/Preferences"
+mx_edge_rules="$mx_edge/home/minmacs/rules.json"
+mx_edge_tabs="$mx_edge/tabs.json"
+mxe() {
+  MINMACS_HOME="$mx_edge/home" MMM_ONLY="$mx_only" MMM_BROWSER="$mx_pid_browse" MMM_TABS="$mx_edge_tabs" \
+    MMM_HEADLESS_FIXTURES=1 PI_CODING_AGENT_SESSION_DIR="$mx/pi" "$mx/tool" "$@"
+}
+
+cp "$mx_rules" "$mx_edge_rules"
+python3 - "$mx_edge_rules" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+j = json.loads(p.read_text())
+j["version"] = {"bad": True}
+j["tabs"]["future"] = ["preserve"]
+j["tabs"]["noise"].append("Slack.COM.")
+j["tabs"]["work"].remove("slack.com")
+j["keep"].append("com.example.cache.old")
+p.write_text(json.dumps(j))
+PY
+check "minmacs: a malformed rules version keeps valid rules" keep "$(mxe verdict com.example.cache.old)"
+check "minmacs: a read leaves the malformed version and unknown fields" "{'bad': True} ['preserve']" \
+  "$(json "str(j['version']) + ' ' + str(j['tabs']['future'])" <"$mx_edge_rules")"
+mxe verb apps keep com.example.persisted >/dev/null
+check "minmacs: saving repairs the version and preserves unknown fields" "3 ['preserve']" \
+  "$(json "str(j['version']) + ' ' + str(j['tabs']['future'])" <"$mx_edge_rules")"
+check "minmacs: a rules rename with the same size and mtime reloads" "unsorted keep" \
+  "$(mxe replace-rules com.example.cache.new com.example.cache.old com.example.cache.new)"
+check "minmacs: a fully qualified work host is still work" work "$(mxe verb apps classify https://github.com./)"
+check "minmacs: a canonical default respects a moved host" noise "$(mxe verb apps classify https://slack.com/)"
+python3 - "$mx_edge_rules" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+j = json.loads(p.read_text())
+j["version"] = {"bad": True}
+j["close"].remove("com.apple.Photos")
+p.write_text(json.dumps(j))
+j["keep"].remove("com.example.cache.new")
+j["close"].append("com.example.cache.new")
+p.with_suffix(".json.replacement").write_text(json.dumps(j))
+PY
+mx_replacement_shasum=$(shasum <"$mx_edge_rules.replacement")
+check "minmacs: reload retries an atomic edit after reading old rules" close \
+  "$(mxe replace-rules-during-reload com.example.cache.new)"
+check "minmacs: reload leaves the replacement bytes intact" "$mx_replacement_shasum" "$(shasum <"$mx_edge_rules")"
+mx_reload_home="$mx_edge/reload-home"
+mx_reload_rules="$mx_reload_home/minmacs/rules.json"
+check "minmacs: reload recreates the rules parent and file" 3 \
+  "$(MINMACS_HOME="$mx_reload_home" "$mx/tool" reload-rules-after-parent-removal &&
+     [ -f "$mx_reload_home/minmacs.removed/rules.json" ] &&
+     if [ -f "$mx_reload_rules" ]; then json "j['version']" <"$mx_reload_rules"; else echo missing; fi)"
+check "minmacs: row facts ignore malformed values and copy strings" "['first', 'second', 'third']" "$(mxe row-facts | json j)"
+check "minmacs: helper keys reserve literal suffixed names" "['/fixture#watch', '/fixture#watch#3', '/fixture#watch#2']" \
+  "$(mxe helper-keys | json j)"
+python3 - "$mx_edge/home/Preferences/no.guerrilla.minmacs.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"minmacs.grace": float("inf")}, f)
+PY
+check "minmacs: a nonfinite quit grace falls back to eight seconds" 8 "$(mxe grace)"
+python3 - "$mx_edge/home/Preferences/no.guerrilla.minmacs.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"minmacs.grace": "2 seconds"}, f)
+PY
+check "minmacs: a malformed quit grace falls back to eight seconds" 8 "$(mxe grace)"
+check "minmacs: a port larger than 65535 is invalid" 'yes 0' "$(mxe localtab http://localhost:65536/)"
+check "minmacs: port zero is invalid" 'yes 0' "$(mxe localtab http://localhost:0/)"
+check "minmacs: an HTTP URL without a host has no port" 'no 0' "$(mxe localtab 'http:/localhost:3000/')"
+check "minmacs: expanded IPv6 loopback is recognized" 'yes 3000' "$(mxe localtab 'http://[0:0:0:0:0:0:0:1]:3000/')"
+check "minmacs: mapped IPv4 loopback is recognized" 'yes 3000' "$(mxe localtab 'http://[::ffff:127.1.2.3]:3000/')"
+
+mxe verb apps close "$mx_pid_browse" >/dev/null
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[
+  {"window":1,"id":1,"url":"https://youtube.com/one"},
+  {"window":1,"id":2,"url":"https://vimeo.com/two"},
+  {"window":2,"id":3,"url":"https://youtube.com/private","private":true}
+]}
+EOF
+check "minmacs: an empty equals-form host is refused" 2 \
+  "$(mxe verb apps trim "$mx_pid_browse" --only-host= >/dev/null 2>&1; echo $?)"
+check "minmacs: a missing host cannot swallow --dry-run" 2 \
+  "$(mxe verb apps trim "$mx_pid_browse" --only-host --dry-run --only-host=youtube.com >/dev/null 2>&1; echo $?)"
+check "minmacs: invalid host options change no tabs" "" "$(json "' '.join(j.get('closed', []))" <"$mx_edge_tabs")"
+check "minmacs: an equals-form trim stays on the named host" 0 \
+  "$(mxe verb apps trim "$mx_pid_browse" --only-host=youtube.com >/dev/null; echo $?)"
+check "minmacs: other hosts and private tabs stay" "['https://youtube.com/one'] [2, 3]" \
+  "$(json "str(j['closed']) + ' ' + str([t['id'] for t in j['tabs']])" <"$mx_edge_tabs")"
+mx_trim_rid=$(mxe undo | json "j[0]['rid']")
+check "minmacs: shared restore can reopen a trim record" 0 "$(mxe cli restore "$mx_trim_rid" >/dev/null; echo $?)"
+check "minmacs: a restored trim cannot be repeated through the expert" 1 \
+  "$(mxe verb restore "$mx_trim_rid" >/dev/null; echo $?)"
+check "minmacs: the trimmed URL was reopened once" "['https://youtube.com/one']" "$(json "j['opened']" <"$mx_edge_tabs")"
+
+mxe verb apps unsorted "$mx_pid_browse" >/dev/null
+check "minmacs: fresh policy keeps an unsorted app" yes \
+  "$(mxe verb apps quit "$mx_pid_browse" --dry-run | grep -q 'kept: on no list' && echo yes || echo no)"
+check "minmacs: unattended Force Quit requires --yes" 2 \
+  "$(MINMACS_UNATTENDED=1 mxe verb apps quit "$mx_pid_browse" --force 2>&1; echo $?)"
+mxe verb apps close "$mx_pid_browse" >/dev/null
+
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[
+  {"window":1,"id":1,"url":"http://localhost:3000/replaced"},
+  {"window":1,"id":2,"url":"http://localhost:3000/unchanged"}
+]}
+EOF
+check "minmacs: Wrap Up skips a stale browser instance" skipped "$(MMM_STALE=1 mxe wrap-tabs)"
+check "minmacs: Wrap Up closes only a planned tab identity" "['http://localhost:3000/unchanged'] 1" \
+  "$(mxe wrap-tabs | json "str(j['reopen']['urls']) + ' ' + str(j['kept'])")"
+check "minmacs: Wrap Up leaves the replacement tab open" "[99]" "$(json "[t['id'] for t in j['tabs']]" <"$mx_edge_tabs")"
+
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[
+  {"window":"window-1","id":"99","url":"http://localhost:3000/replaced"},
+  {"window":"window-1","id":"tab-2","url":"http://localhost:3000/unchanged"}
+]}
+EOF
+check "minmacs: Wrap Up matches text IDs and keeps a numeric replacement" "['http://localhost:3000/unchanged'] 1" \
+  "$(mxe wrap-tabs | json "str(j['reopen']['urls']) + ' ' + str(j['kept'])")"
+
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[{"window":1,"id":1,"url":"http://localhost:3000/replaced","title":"Original tab"}]}
+EOF
+check "minmacs: Wrap Up skips index-only Safari tabs" skipped "$(mxe wrap-safari-tabs)"
+check "minmacs: a Safari replacement at the same index and URL stays open" \
+  "[(1, 1, 'http://localhost:3000/replaced', 'Replacement tab')] []" \
+  "$(json "str([(t['window'], t['id'], t['url'], t['title']) for t in j['tabs']]) + ' ' + str(j['closed'])" <"$mx_edge_tabs")"
+
+mx_restore_fixture() {
+  mx_payload=$(printf '{"bundleID":"%s",%s}' "$mx_pid_browse" "$1")
+  mxe restore-fixture "$mx_payload" | json "str(j['refused']) + ' ' + str(j['restorable'])"
+}
+mx_bad_urls='"urls":["http://localhost/",null]'
+mx_bad_ports='"urls":["http://localhost/"],"ports":[65536]'
+mx_bad_path='"urls":["http://localhost/"],"appPath":"Browser.app"'
+check "minmacs: malformed restore URLs keep the record restorable" "True True" "$(mx_restore_fixture "$mx_bad_urls")"
+check "minmacs: out-of-range restore ports keep the record restorable" "True True" "$(mx_restore_fixture "$mx_bad_ports")"
+check "minmacs: a relative restore path keeps the record restorable" "True True" "$(mx_restore_fixture "$mx_bad_path")"
+check "minmacs: malformed restore records never call the bridge" "[]" "$(json "j.get('opened', [])" <"$mx_edge_tabs")"
