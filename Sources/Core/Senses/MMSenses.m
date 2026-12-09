@@ -573,6 +573,51 @@ static MMPower *ReadPower(void) {
 
 #pragma mark - P10 sockets
 
+static BOOL ReadTCPSocket(pid_t pid, int fd, struct socket_fdinfo *info) {
+    return proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, info, sizeof *info) == sizeof *info &&
+           info->psi.soi_kind == SOCKINFO_TCP;
+}
+
+static BOOL ProcessListens(pid_t pid, uint16_t port) {
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0) return NO;
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)size];
+    struct proc_fdinfo *fds = data.mutableBytes;
+    int count = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size) / (int)sizeof *fds;
+    for (int i = 0; i < count; i++) {
+        struct socket_fdinfo info;
+        if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET || !ReadTCPSocket(pid, fds[i].proc_fd, &info)) continue;
+        const struct tcp_sockinfo *tcp = &info.psi.soi_proto.pri_tcp;
+        if (tcp->tcpsi_state == TCPS_LISTEN && ntohs((uint16_t)tcp->tcpsi_ini.insi_lport) == port) return YES;
+    }
+    return NO;
+}
+
+static pid_t ProcessTreeListener(pid_t pid, pid_t parent, uint16_t port) {
+    struct kinfo_proc k;
+    if (pid <= 1 || !KInfo(pid, &k) || k.kp_proc.p_stat == SZOMB || (parent && k.kp_eproc.e_ppid != parent)) return 0;
+    if (ProcessListens(pid, port)) return pid;
+
+    pid_t small[16];
+    pid_t *children = small;
+    int count = proc_listchildpids(pid, children, sizeof small);
+    if (count == (int)(sizeof small / sizeof *small)) {
+        int capacity = proc_listchildpids(pid, NULL, 0);
+        if (capacity <= 0) return 0;
+        children = calloc((size_t)capacity, sizeof *children);
+        if (!children) return 0;
+        count = proc_listchildpids(pid, children, (int)((size_t)capacity * sizeof *children));
+    }
+    pid_t listener = 0;
+    for (int i = 0; i < count && !listener; i++) listener = ProcessTreeListener(children[i], pid, port);
+    if (children != small) free(children);
+    return listener;
+}
+
+pid_t MMProcessTreeTCPListener(pid_t root, uint16_t port) {
+    return ProcessTreeListener(root, 0, port);
+}
+
 /// The socket fds of one pid, listed into a buffer reused for every pid. One call while the buffer is big enough.
 /// Returns the count, and in *hash a digest of the socket fd numbers. Senses queue only.
 static int ListSocketFds(pid_t pid, int32_t **out, uint64_t *hash) {
@@ -608,8 +653,7 @@ static int ListSocketFds(pid_t pid, int32_t **out, uint64_t *hash) {
 static void ScanSocketFds(pid_t pid, const int32_t *fds, int n, NSMutableData *out, NSMutableData *tcp) {
     for (int i = 0; i < n; i++) {
             struct socket_fdinfo si;
-            if (proc_pidfdinfo(pid, fds[i], PROC_PIDFDSOCKETINFO, &si, sizeof si) != sizeof si) continue;
-            if (si.psi.soi_kind != SOCKINFO_TCP) continue;
+            if (!ReadTCPSocket(pid, fds[i], &si)) continue;
             [tcp appendBytes:&fds[i] length:sizeof fds[i]];
             struct tcp_sockinfo *t = &si.psi.soi_proto.pri_tcp;
             if (t->tcpsi_state != TCPS_LISTEN && t->tcpsi_state != TCPS_ESTABLISHED) continue;

@@ -564,27 +564,63 @@ static void Stops(void) {
     if (once > 0 && Running(KeyOf(once))) { MMStop(@[V(KeyOf(once))], MMStopTerm, 3); Reap(); }
 }
 
-static void UndoOccupiedPort(void) {
+static int UndoListener(unsigned *port) {
     int fd = socket(AF_INET6, SOCK_STREAM, 0);
     int onlyIPv6 = 1;
-    struct sockaddr_in6 address = { .sin6_len = sizeof address, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr_in6 address = { .sin6_len = sizeof address, .sin6_family = AF_INET6,
+                                    .sin6_port = htons((uint16_t)*port), .sin6_addr = IN6ADDR_LOOPBACK_INIT };
     socklen_t length = sizeof address;
     BOOL listening = fd >= 0 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0 &&
                      bind(fd, (const struct sockaddr *)&address, length) == 0 && listen(fd, 1) == 0 &&
                      getsockname(fd, (struct sockaddr *)&address, &length) == 0;
-    T(@"undo: the IPv6-only fixture listens", @"yes", YN(listening));
-    if (!listening) { if (fd >= 0) close(fd); return; }
+    if (!listening) { if (fd >= 0) close(fd); return -1; }
+    *port = ntohs(address.sin6_port);
+    return fd;
+}
 
-    unsigned port = ntohs(address.sin6_port);
+static void UndoOccupiedPort(void) {
+    unsigned port = 0;
+    int fd = UndoListener(&port);
+    T(@"undo: the IPv6-only fixture listens", @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+
+    NSString *started = [gDir stringByAppendingPathComponent:@"restart-started"];
+    NSString *gate = [gDir stringByAppendingPathComponent:@"restart-try-bind"];
+    // Keep the shell around so its child, rather than the shell itself, owns the listener on a successful retry.
+    NSString *command = [NSString stringWithFormat:@"'%@' listen 30 %u '%@' '%@'; exit $?", gFixture, port, started, gate];
     MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"ipv6" subject:@"ipv6" why:@"test" by:@"manual"
-                                         parent:nil payload:@{@"restart": @{@"command": @"/usr/bin/true", @"port": @(port),
+                                         parent:nil payload:@{@"restart": @{@"command": command, @"port": @(port),
                                                                             @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
     [MMUndo.shared finish:record ok:YES freed:0 error:nil];
     T(@"undo: a stopped server cannot restart on the occupied IPv6 port",
       [NSString stringWithFormat:@":%u is already taken", port], Or([MMUndo.shared restore:record.rid]));
     T(@"undo: the refused restart keeps its record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
     close(fd);
+
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        problem = [MMUndo.shared restore:record.rid];
+    });
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 15;
+    while (!Exists(started) && NSProcessInfo.processInfo.systemUptime < deadline) usleep(20000);
+    BOOL launched = Exists(started);
+    fd = launched ? UndoListener(&port) : -1;
+    T(@"undo: a competitor takes the port after the restart launches", @"yes", YN(fd >= 0));
+    [NSData.data writeToFile:gate atomically:YES];
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"undo: the competitor's listener does not complete the restart", @"yes", YN([problem hasPrefix:@"the restart command exited before listening"]));
+    T(@"undo: a failed bind keeps the stop record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (fd >= 0) close(fd);
+
     T(@"undo: the restart can be retried after the listener closes", @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    T(@"undo: a successful bind marks the record restored", @"yes", YN(restored.state == MMUndoRestored));
+    pid_t pid = [restored.payload[@"restored"][@"restartedPid"] intValue];
+    if (pid > 1 && MMProcessTreeTCPListener(pid, (uint16_t)port) == pid) {
+        MMStop(@[V(KeyOf(pid))], MMStopTerm, 3);
+        Reap();
+    }
 }
 
 static void Bundles(void) {
