@@ -4,15 +4,16 @@
 // on a removable volume after an update re-signed the app, and every CLI call behind them failed.
 //
 // So a pass that nobody started never opens such a place unless MinMacs has Full Disk Access, which covers all of
-// them and makes macOS answer at once. The check reads the kernel's mount table and lstat()s and readlink()s the path
+// them and makes macOS answer at once. The check uses the kernel's mount table and lstat()s and readlink()s the path
 // from the top down, stopping at the first part that lies on another volume or in a guarded folder: nothing inside
-// a guarded place is ever touched. Local volume kinds are kept after NSURL verifies them.
+// a guarded place is ever touched. A table with stable mount names is cached for up to three seconds and dropped
+// on kernel mount changes. Local volume kinds are kept after checking the device and querying its attributes.
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
 /// Why path is in a place macOS guards with a prompt, or why its path or volume could not be inspected.
-/// Symlinks and mounts on the way are checked on each call. Any queue.
+/// Symlinks and device identity on the way are checked on each call. Any queue.
 NSString *_Nullable MMPathGuardedWhy(NSString *path);
 
 /// Why a pass that nobody started leaves path alone. Full Disk Access clears guards for macOS prompts.
@@ -32,6 +33,10 @@ void MMVolumesUseClassifier(NSString *_Nullable (^_Nullable classify)(NSString *
 struct statfs;
 typedef int (*MMMountTableReader)(struct statfs *_Nullable *_Nonnull mounts, int flags);
 void MMVolumesUseMountReader(MMMountTableReader _Nullable reader);
+/// Supplies mount change notifications for a fixture table. 0 for none, positive for a change, negative if unavailable.
+void MMVolumesUseMountChangeReader(int (^_Nullable reader)(void));
+/// Supplies NSURL volume attributes, queried with the verified path. nil restores the real attribute read.
+void MMVolumesUseAttributeReader(NSDictionary *(^_Nullable reader)(NSString *path));
 /// Supplies _PC_CASE_SENSITIVE for a parent directory. nil restores pathconf.
 void MMVolumesUseCaseSensitivityReader(long (^_Nullable reader)(const char *parent));
 /// Drops every kept answer.

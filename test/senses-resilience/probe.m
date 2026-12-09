@@ -77,7 +77,7 @@ static int Mounts(struct statfs **out, int flags) {
     memset(entry, 0, sizeof *entry);
     entry->f_flags = mountFlags;
     entry->f_fsid.val[0] = mountDevice;
-    strlcpy(entry->f_mntonname, mountPath.fileSystemRepresentation, sizeof entry->f_mntonname);
+    strlcpy(entry->f_mntonname, mountPath.UTF8String, sizeof entry->f_mntonname);
     strlcpy(entry->f_mntfromname, "fixture", sizeof entry->f_mntfromname);
     strlcpy(entry->f_fstypename, "apfs", sizeof entry->f_fstypename);
     if (malformedMount) memset(entry->f_mntfromname, 'x', sizeof entry->f_mntfromname);
@@ -174,6 +174,19 @@ static void Volumes(NSString *root) {
     Check("volumes: unknown case sensitivity keeps the alternate spelling guarded",
           [MMPathGuardedWhy(localLeaf) hasPrefix:@"on a network volume"]);
     Check("volumes: the case sensitivity check only queries the enclosing directory", sawParent && !sawOtherPath);
+
+    mountPath = [root stringByAppendingPathComponent:@"Øvré"];
+    NSString *decomposed = [root stringByAppendingPathComponent:@"Øvre\u0301/child"];
+    NSString *folded = [root stringByAppendingPathComponent:@"øvre\u0301/child"];
+    caseSensitive = 1;
+    sawParent = sawOtherPath = NO;
+    Check("volumes: canonically equivalent Unicode names guard even on a case-sensitive parent",
+          [MMPathGuardedWhy(decomposed) hasPrefix:@"on a network volume"] && !sawParent && !sawOtherPath);
+    Check("volumes: a Unicode case variant can be distinct on a case-sensitive parent",
+          MMPathGuardedWhy(folded) == nil && sawParent && !sawOtherPath);
+    caseSensitive = 0;
+    Check("volumes: a Unicode case variant guards before touching the mount on a case-insensitive parent",
+          [MMPathGuardedWhy(folded) hasPrefix:@"on a network volume"] && !sawOtherPath);
     MMVolumesUseClassifier(nil);
     MMVolumesUseCaseSensitivityReader(nil);
 
@@ -201,6 +214,24 @@ static void Volumes(NSString *root) {
     if (observed) mountDevice = st.st_dev;
     Check("volumes: a matching mount device allows the walk to continue",
           observed && MMPathGuardedWhy(oldLeaf) == nil && reachedChild);
+    mountPath = oldPath;
+    mountDevice = INT32_MAX;
+    reachedChild = NO;
+    __block NSUInteger attributeReads = 0;
+    __block BOOL readVerifiedPath = NO;
+    MMVolumesUseAttributeReader(^NSDictionary *(NSString *path) {
+        attributeReads++;
+        readVerifiedPath = [path isEqualToString:oldPath];
+        return @{NSURLVolumeIsLocalKey: @YES, NSURLVolumeIsInternalKey: @YES,
+                 NSURLVolumeIsRemovableKey: @NO, NSURLVolumeIsEjectableKey: @NO};
+    });
+    why = MMBackgroundReadWhyNotWithHint(oldLeaf, &needsAccess);
+    Check("volumes: a replaced local mount is refused before any attribute lookup",
+          observed && st.st_dev != mountDevice && why.length && !needsAccess && attributeReads == 0 && !reachedChild);
+    if (observed) mountDevice = st.st_dev;
+    Check("volumes: an uncached local mount reads attributes at the verified path",
+          observed && MMPathGuardedWhy(oldLeaf) == nil && attributeReads == 1 && readVerifiedPath && reachedChild);
+    MMVolumesUseAttributeReader(nil);
     MMVolumesUseClassifier(nil);
     mountPath = nil;
     Check("volumes: a dangling link has no readable target", MMPathGuardedWhy(leaf) == nil);
@@ -217,6 +248,57 @@ static void Volumes(NSString *root) {
     mountUnavailable = YES;
     why = MMBackgroundReadWhyNotWithHint(root, &needsAccess);
     Check("volumes: an unavailable mount table skips without asking for Full Disk Access", why.length && !needsAccess);
+    MMVolumesUseMountReader(NULL);
+}
+
+static int cacheReads;
+static dev_t cacheDevice;
+static uint32_t cacheFlags = MNT_LOCAL;
+static NSString *movableMount;
+
+static int CacheMounts(struct statfs **out, int flags) {
+    cacheReads++;
+    int count = movableMount ? 2 : 1;
+    struct statfs *table = calloc((size_t)count, sizeof *table);
+    if (!table) return 0;
+    table[0].f_fsid.val[0] = cacheDevice;
+    table[0].f_flags = cacheFlags;
+    strlcpy(table[0].f_mntonname, "/", sizeof table[0].f_mntonname);
+    if (movableMount) strlcpy(table[1].f_mntonname, movableMount.UTF8String, sizeof table[1].f_mntonname);
+    *out = table;
+    return count;
+}
+
+static void MountCache(NSString *root) {
+    struct stat st;
+    BOOL observed = lstat(root.fileSystemRepresentation, &st) == 0;
+    if (observed) cacheDevice = st.st_dev;
+    __block int changes = 0;
+    MMVolumesUseMountReader(CacheMounts);
+    MMVolumesUseMountChangeReader(^int{
+        int result = changes;
+        changes = 0;
+        return result;
+    });
+    Check("volumes: consecutive checks reuse a stable mount table",
+          observed && !MMBackgroundReadWhyNot(root) && !MMBackgroundReadWhyNot(root) && cacheReads == 1);
+    cacheFlags |= MNT_REMOVABLE;
+    changes = 1;
+    Check("volumes: a mount event invalidates the table before the next walk",
+          [MMPathGuardedWhy(root) hasPrefix:@"on a removable volume"] && cacheReads == 2);
+    cacheFlags = MNT_LOCAL;
+    changes = 1;
+    Check("volumes: an unmount event allows the underlying local path again",
+          !MMPathGuardedWhy(root) && cacheReads == 3);
+    [NSThread sleepForTimeInterval:3.1];
+    Check("volumes: a quiet mount table still expires",
+          !MMPathGuardedWhy(root) && cacheReads == 4);
+
+    movableMount = [root stringByAppendingPathComponent:@"movable/mount"];
+    changes = 1;
+    Check("volumes: mounts under movable directories use a fresh table every time",
+          !MMPathGuardedWhy(root) && !MMPathGuardedWhy(root) && cacheReads == 6);
+    MMVolumesUseMountChangeReader(nil);
     MMVolumesUseMountReader(NULL);
 }
 
@@ -245,6 +327,32 @@ static void Folders(NSString *root) {
     [live stop];
     [live stop];
     Check("folders: stopping preserves the processed cursor", ReadCursor(name).longLongValue >= cursor.longLongValue);
+
+    name = @"senses-resilience-future";
+    FSEventStreamEventId future = kFSEventStreamEventIdSinceNow - 1;
+    wrote = [[NSString stringWithFormat:@"%llu\n", future] writeToFile:Cursor(name) atomically:YES
+                                                             encoding:NSUTF8StringEncoding error:nil];
+    NSString *other = [root stringByAppendingPathComponent:@"other"];
+    BOOL made = [NSFileManager.defaultManager createDirectoryAtPath:other
+                                    withIntermediateDirectories:YES attributes:nil error:nil];
+    NSSet *roots = [NSSet setWithArray:@[root, other]];
+    dispatch_semaphore_t rescannedRoots = dispatch_semaphore_create(0);
+    dispatch_semaphore_t liveChange = dispatch_semaphore_create(0);
+    live = [MMFolderWatch watch:@[root, other] name:name skip:@[] changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
+        if (rescan && [dirs isEqualToSet:roots]) dispatch_semaphore_signal(rescannedRoots);
+        if (!rescan && [dirs containsObject:root]) dispatch_semaphore_signal(liveChange);
+    }];
+    FSEventStreamEventId reseeded = strtoull(ReadCursor(name).UTF8String ?: "", NULL, 10);
+    Check("folders: a future cursor reseeds and asks to rescan every root",
+          wrote && made && live && reseeded > 0 && reseeded <= FSEventsGetCurrentEventId() &&
+          dispatch_semaphore_wait(rescannedRoots, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+    touched = [@"fixture" writeToFile:[root stringByAppendingPathComponent:@"after-reset"] atomically:YES
+                             encoding:NSUTF8StringEncoding error:nil];
+    BOOL delivered = live && touched &&
+        dispatch_semaphore_wait(liveChange, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+    [live stop];
+    FSEventStreamEventId saved = strtoull(ReadCursor(name).UTF8String ?: "", NULL, 10);
+    Check("folders: live changes advance the cursor after a future reset", delivered && saved > reseeded && saved < future);
 
     __block NSSet<NSString *> *changed;
     __block BOOL rescanned;
@@ -279,6 +387,7 @@ int main(int argc, const char **argv) {
         Net();
         Routes();
         Volumes(root);
+        MountCache(root);
         Folders(root);
     }
     return 0;

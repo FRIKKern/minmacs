@@ -3,9 +3,12 @@
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Senses/MMPermissions.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <os/lock.h>
+#include <sys/event.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static const int kMaxLinks = 32;             // symlinks followed on one path, as the kernel's MAXSYMLINKS
@@ -13,11 +16,15 @@ static NSString *const kMissingMount = @"on a volume MinMacs could not find in t
 static const char kDataPrefix[] = "/System/Volumes/Data";
 
 static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
+static NSData *gMounts;
+static uint64_t gMountsUntil;
 static NSMutableDictionary<NSString *, id> *gVolumes;      // mount identity to why, or NSNull for verified internal volumes
 static NSMutableDictionary<NSString *, NSString *> *gSkips;
 #ifdef MM_TESTS
 static NSString *_Nullable (^gClassify)(NSString *);
 static MMMountTableReader gMountReader;
+static int (^gReadMountChanges)(void);
+static NSDictionary *(^gReadVolumeAttributes)(NSString *);
 static long (^gReadCaseSensitivity)(const char *);
 #endif
 
@@ -73,37 +80,49 @@ static NSString *HomeGuardWhy(NSString *path) {
     return guarded[folder];
 }
 
-static BOOL MountSpellingMatches(const char *mountName, const char *path, const char *suffix) {
-    if (strcasecmp(mountName, suffix) != 0) return NO;
+static BOOL HasNonASCII(const char *bytes, size_t length) {
+    unsigned char bits = 0;
+    for (size_t i = 0; i < length; i++) bits |= (unsigned char)bytes[i];
+    return (bits & 0x80) != 0;
+}
+
+static BOOL MountSpellingMatches(const char *mountName, const char *path, const char *suffix, BOOL unicode) {
+    if (!unicode && strcasecmp(mountName, suffix) != 0) return NO;
     if (strcmp(mountName, suffix) == 0) return YES;
-    // Only query parents already cleared by the walk. Each differing component can be on a different volume.
-    for (const char *part = suffix + 1; *part; ) {
-        size_t length = strcspn(part, "/");
-        if (memcmp(mountName + (part - suffix), part, length) != 0) {
-            size_t parentLength = MAX(1, part - path - 1);
-            char parent[PATH_MAX];
-            if (parentLength >= sizeof parent) return YES;
-            memcpy(parent, path, parentLength);
-            parent[parentLength] = 0;
-            if (ParentIsCaseSensitive(parent)) return NO;
-        }
-        part += length;
-        if (*part == '/') part++;
+    NSString *expected = [@(mountName) decomposedStringWithCanonicalMapping];
+    NSString *actual = [@(suffix) decomposedStringWithCanonicalMapping];
+    if (!expected || !actual ||
+        CFStringCompare((__bridge CFStringRef)expected, (__bridge CFStringRef)actual,
+                        kCFCompareCaseInsensitive | kCFCompareNonliteral) != kCFCompareEqualTo) return NO;
+    if ([expected isEqualToString:actual]) return YES;
+
+    // Only query parents already cleared by the walk. Each differently cased component can cross a volume.
+    NSArray<NSString *> *parts = actual.pathComponents;
+    NSArray<NSString *> *mountParts = expected.pathComponents;
+    if (parts.count != mountParts.count) return NO;
+    NSString *parent = @(path);
+    for (NSUInteger i = parts.count; i > 1; i--) {
+        parent = parent.stringByDeletingLastPathComponent;
+        if (![parts[i - 1] isEqualToString:mountParts[i - 1]] &&
+            ParentIsCaseSensitive(parent.fileSystemRepresentation)) return NO;
     }
     return YES;
 }
 
 static const struct statfs *MountAt(const struct statfs *mounts, int count, const char *path) {
     const char *relative = DataRelative(path);
+    BOOL unicodePath = HasNonASCII(path, strlen(path));
     const struct statfs *folded = NULL;
     const struct statfs *alias = NULL;
     for (int i = 0; i < count; i++) {
         const char *at = mounts[i].f_mntonname;
-        if (at[0] != '/' || strnlen(at, sizeof mounts[i].f_mntonname) == sizeof mounts[i].f_mntonname) continue;
+        size_t length = strnlen(at, sizeof mounts[i].f_mntonname);
+        if (at[0] != '/' || length == sizeof mounts[i].f_mntonname) continue;
         if (strcmp(at, path) == 0) return &mounts[i];
-        if (MountSpellingMatches(at, path, path)) folded = &mounts[i];
+        BOOL unicode = unicodePath || HasNonASCII(at, length);
+        if (MountSpellingMatches(at, path, path, unicode)) folded = &mounts[i];
         const char *relativeAt = DataRelative(at);
-        if ((relativeAt != at) != (relative != path) && MountSpellingMatches(relativeAt, path, relative)) alias = &mounts[i];
+        if ((relativeAt != at) != (relative != path) && MountSpellingMatches(relativeAt, path, relative, unicode)) alias = &mounts[i];
     }
     return folded ?: alias;
 }
@@ -132,7 +151,8 @@ static void KeepVolume(NSString *key, NSString *why) {
     os_unfair_lock_unlock(&gLock);
 }
 
-static NSString *VolumeWhy(const struct statfs *m, NSString **failure, NSString **allowKey) {
+// Table and cached denials can stop the walk before lstat. A new attribute read needs a verified device first.
+static NSString *MountWhy(const struct statfs *m, NSString **failure, NSString **attributesKey) {
     if (!m || m->f_mntonname[0] != '/') { *failure = kMissingMount; return nil; }
     if ((m->f_flags & MNT_LOCAL) && !(m->f_flags & MNT_REMOVABLE) &&
         (!strcmp(m->f_mntonname, "/") || (!strncmp(m->f_mntonname, "/System/Volumes/", 16) &&
@@ -150,8 +170,24 @@ static NSString *VolumeWhy(const struct statfs *m, NSString **failure, NSString 
     os_unfair_lock_unlock(&gLock);
     if (kept) return kept == NSNull.null ? nil : kept;
 
-    NSDictionary *v = [[NSURL fileURLWithPath:at isDirectory:YES] resourceValuesForKeys:@[NSURLVolumeIsRemovableKey,
+    *attributesKey = key;
+    return nil;
+}
+
+static NSDictionary *ReadVolumeAttributes(NSString *path) {
+#ifdef MM_TESTS
+    os_unfair_lock_lock(&gLock);
+    NSDictionary *(^read)(NSString *) = gReadVolumeAttributes;
+    os_unfair_lock_unlock(&gLock);
+    if (read) return read(path);
+#endif
+    return [[NSURL fileURLWithPath:path isDirectory:YES] resourceValuesForKeys:@[NSURLVolumeIsRemovableKey,
         NSURLVolumeIsEjectableKey, NSURLVolumeIsInternalKey, NSURLVolumeIsLocalKey] error:nil];
+}
+
+static NSString *VolumeWhy(const struct statfs *mount, NSString *verifiedPath, NSString *key, NSString **failure) {
+    NSString *at = @(mount->f_mntonname);   // already validated by MountWhy
+    NSDictionary *v = ReadVolumeAttributes(verifiedPath);
     NSString *why = nil;
     if ([v[NSURLVolumeIsLocalKey] isEqual:@NO]) why = [@"on a network volume, " stringByAppendingString:at];
     else if ([v[NSURLVolumeIsRemovableKey] isEqual:@YES] || [v[NSURLVolumeIsEjectableKey] isEqual:@YES])
@@ -163,8 +199,7 @@ static NSString *VolumeWhy(const struct statfs *m, NSString **failure, NSString 
         return nil;
     }
 
-    if (why) KeepVolume(key, why);
-    else *allowKey = key;
+    KeepVolume(key, why);
     return why;
 }
 
@@ -185,15 +220,19 @@ static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count,
         if (why) return why;
         const char *name = next.fileSystemRepresentation;
         const struct statfs *mount = MountAt(mounts, count, name);
-        NSString *allowKey = nil;
-        if (mount) {   // check a known mount before even lstat() can reach it
-            why = VolumeWhy(mount, failure, &allowKey);
+        NSString *attributesKey = nil;
+        if (mount) {
+            why = MountWhy(mount, failure, &attributesKey);
             if (why || *failure) return why;
         }
         struct stat st;
         if (lstat(name, &st) != 0) {
             int error = errno;
             if (error != ENOENT && error != ENOTDIR) *failure = InspectionWhy(error);
+            return nil;
+        }
+        if (mount && (dev_t)mount->f_fsid.val[0] != st.st_dev) {
+            *failure = InspectionWhy(0);   // a different mount is visible at this path
             return nil;
         }
         if (S_ISLNK(st.st_mode)) {
@@ -207,45 +246,118 @@ static NSString *PathWhy(NSString *full, const struct statfs *mounts, int count,
             [todo replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:target.pathComponents];
             continue;
         }
-        if (mount && (dev_t)mount->f_fsid.val[0] != st.st_dev) {
-            *failure = InspectionWhy(0);   // a different mount is visible at this path
-            return nil;
-        }
         if (!haveDev || st.st_dev != lastDev) {
             if (!mount) {
-                why = VolumeWhy(MountOf(mounts, count, st.st_dev), failure, &allowKey);
+                mount = MountOf(mounts, count, st.st_dev);
+                why = MountWhy(mount, failure, &attributesKey);
                 if (why || *failure) return why;
             }
             lastDev = st.st_dev;
             haveDev = YES;
         }
-        if (allowKey) KeepVolume(allowKey, nil);
+        if (attributesKey) {
+            why = VolumeWhy(mount, next, attributesKey, failure);
+            if (why || *failure) return why;
+        }
         if (todo.count && !S_ISDIR(st.st_mode)) return nil;
         at = next;
     }
     return nil;
 }
 
+// Poll queued kernel notifications before using a snapshot. This works in a headless CLI and leaves no timer.
+// The cache lock serializes draining the event with replacing the table so another reader cannot miss it.
+static int MountChanges(void) {
+#ifdef MM_TESTS
+    if (gReadMountChanges) return gReadMountChanges();
+    if (gMountReader) return -1;
+#endif
+    static int queue = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = kqueue();
+        if (queue < 0) return;
+        struct kevent watch;
+        EV_SET(&watch, 0, EVFILT_FS, EV_ADD | EV_CLEAR, VQ_MOUNT | VQ_UNMOUNT | VQ_UPDATE, 0, NULL);
+        if (fcntl(queue, F_SETFD, FD_CLOEXEC) < 0 || kevent(queue, &watch, 1, NULL, 0, NULL) < 0) {
+            close(queue);
+            queue = -1;
+        }
+    });
+    if (queue < 0) return -1;
+    struct kevent change;
+    return kevent(queue, NULL, 0, &change, 1, &(struct timespec){0});
+}
+
+// Renaming a directory above a mount can change its table name without a VFS event. A mount can be
+// cached when its parent is itself a mount point or is the system volume's fixed /System/Volumes directory.
+static BOOL MountNamesAreStable(const struct statfs *mounts, int count) {
+    for (int i = 0; i < count; i++) {
+        const char *name = mounts[i].f_mntonname;
+        if (name[0] != '/' || strnlen(name, sizeof mounts[i].f_mntonname) == sizeof mounts[i].f_mntonname) return NO;
+        const char *slash = strrchr(name, '/');
+        if (slash == name) continue;
+        size_t parentLength = (size_t)(slash - name);
+        if (parentLength == sizeof "/System/Volumes" - 1 && !strncmp(name, "/System/Volumes", parentLength)) continue;
+        BOOL parentIsMount = NO;
+        for (int j = 0; j < count; j++) {
+            const char *parent = mounts[j].f_mntonname;
+            if (parentLength < sizeof mounts[j].f_mntonname && parent[parentLength] == '\0' &&
+                !strncmp(parent, name, parentLength)) {
+                parentIsMount = YES;
+                break;
+            }
+        }
+        if (!parentIsMount) return NO;
+    }
+    return YES;
+}
+
+static NSData *MountTable(void) {
+    os_unfair_lock_lock(&gLock);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    // While a table cannot be cached, go straight to the kernel until the next cache eligibility check.
+    int changes = gMounts || now >= gMountsUntil ? MountChanges() : -1;
+    if (changes == 0 && gMounts && now < gMountsUntil) {
+        NSData *table = gMounts;
+        os_unfair_lock_unlock(&gLock);
+        return table;
+    }
+    gMounts = nil;
+    if (changes >= 0) gMountsUntil = now + 3 * NSEC_PER_SEC;
+    struct statfs *mounts = NULL;
+#ifdef MM_TESTS
+    MMMountTableReader read = gMountReader ?: getmntinfo_r_np;
+#else
+    int (*read)(struct statfs **, int) = getmntinfo_r_np;
+#endif
+    int count = read(&mounts, MNT_NOWAIT);
+    NSData *table = nil;
+    if (count > 0 && mounts) {
+        table = [[NSData alloc] initWithBytesNoCopy:mounts length:(size_t)count * sizeof *mounts freeWhenDone:YES];
+        if (changes >= 0 && MountNamesAreStable(mounts, count)) gMounts = table;
+    } else {
+        free(mounts);
+    }
+    os_unfair_lock_unlock(&gLock);
+    return table;
+}
+
 static NSString *PathGuardedWhy(NSString *path, NSString **failure) {
     if (!path.length) return nil;
     NSString *full = path.stringByExpandingTildeInPath;
     if (![full hasPrefix:@"/"]) full = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:full];
-    struct statfs *mounts = NULL;
 #ifdef MM_TESTS
     os_unfair_lock_lock(&gLock);
-    MMMountTableReader read = gMountReader ?: getmntinfo_r_np;
     NSString *(^classify)(NSString *) = gClassify;
     os_unfair_lock_unlock(&gLock);
-    int count = read(&mounts, MNT_NOWAIT);
 #else
-    int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
     NSString *(^classify)(NSString *) = nil;
 #endif
-    NSString *why = nil;
-    if (count > 0 && mounts) why = PathWhy(full, mounts, count, classify, failure);
-    else *failure = kMissingMount;
-    free(mounts);
-    return why;
+    NSData *table __attribute__((objc_precise_lifetime)) = MountTable();   // the walk borrows its bytes
+    if (table) return PathWhy(full, table.bytes, (int)(table.length / sizeof(struct statfs)), classify, failure);
+    *failure = kMissingMount;
+    return nil;
 }
 
 NSString *MMPathGuardedWhy(NSString *path) {
@@ -294,6 +406,20 @@ void MMVolumesUseMountReader(MMMountTableReader reader) {
     MMVolumesForget();
 }
 
+void MMVolumesUseMountChangeReader(int (^reader)(void)) {
+    os_unfair_lock_lock(&gLock);
+    gReadMountChanges = [reader copy];
+    os_unfair_lock_unlock(&gLock);
+    MMVolumesForget();
+}
+
+void MMVolumesUseAttributeReader(NSDictionary *(^reader)(NSString *)) {
+    os_unfair_lock_lock(&gLock);
+    gReadVolumeAttributes = [reader copy];
+    os_unfair_lock_unlock(&gLock);
+    MMVolumesForget();
+}
+
 void MMVolumesUseCaseSensitivityReader(long (^reader)(const char *)) {
     os_unfair_lock_lock(&gLock);
     gReadCaseSensitivity = reader;
@@ -303,6 +429,8 @@ void MMVolumesUseCaseSensitivityReader(long (^reader)(const char *)) {
 
 void MMVolumesForget(void) {
     os_unfair_lock_lock(&gLock);
+    gMounts = nil;
+    gMountsUntil = 0;
     [gVolumes removeAllObjects]; [gSkips removeAllObjects];
     os_unfair_lock_unlock(&gLock);
 }
