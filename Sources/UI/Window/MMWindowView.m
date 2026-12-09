@@ -374,6 +374,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
 - (void)setShowsSettings:(BOOL)on {
     if (_showsSettings == on || (on && self.showsWelcome)) return;
     _showsSettings = on;
+    NSUInteger turn = ++_settingsTurn;
     _settings.host = self.host;
     _gear.lit = on;
     self.needsDisplay = YES;
@@ -391,29 +392,36 @@ BOOL MMWindowTakesPresses(NSView *view) {
     comes.alphaValue = 0; goes.alphaValue = 0;
     comes.frame = NSOffsetRect(home, 0, 6);
     // Neither side takes a press while it rises. The gear and the keys still do, and the last of them wins.
-    // The hold ends when the fade ends, or a little after its time at the latest: an animation never completes while
-    // the display is off, and a window driven with the display asleep or the lid closed must not stay deaf to presses.
+    // AppKit may never complete an animation with the display off. Settle the panes at the deadline too.
     _flips++;
-    __block BOOL held = YES;
-    void (^release)(void) = ^{ if (!held) return; held = NO; if (!--self->_flips) { [self applyPendingAskFill]; [self finishAskFocus]; } };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFlip + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), release);
+    __block BOOL settled = NO;
+    void (^finish)(void) = ^{
+        if (settled) return;
+        settled = YES;
+        self->_flips--;
+        if (turn == self->_settingsTurn) {
+            if (self.showsWelcome) {
+                self->_settings.hidden = YES;
+                self->_settings.alphaValue = 1;
+                self->_main.alphaValue = 1;
+            } else if (self.showsSettings == on) {
+                if (comes.frame.origin.y != self.bandTop) comes.frame = NSMakeRect(0, self.bandTop, home.size.width, home.size.height);
+                comes.alphaValue = 1;
+                goes.hidden = YES;
+                goes.alphaValue = 1;
+            }
+        }
+        if (!self->_flips) { [self applyPendingAskFill]; [self finishAskFocus]; }
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFlip + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
         c.duration = kFlip;
         c.timingFunction = [(id)NSClassFromString(@"CAMediaTimingFunction") functionWithControlPoints:0.3 :0.7 :0.2 :1.0];
         comes.animator.alphaValue = 1; comes.animator.frame = home;
-    } completionHandler:^{
-        if (comes.frame.origin.y != self.bandTop) comes.frame = NSMakeRect(0, self.bandTop, home.size.width, home.size.height);
-        release();
-        // The welcome came meanwhile and put Settings away. Nothing of this fade is left to finish.
-        if (self.showsWelcome) { self->_settings.hidden = YES; self->_settings.alphaValue = 1; self->_main.alphaValue = 1; return; }
-        // A second press during the fade wins.
-        BOOL still = self.showsSettings == on;
-        goes.hidden = still; goes.alphaValue = 1;
-        if (!still) comes.hidden = YES;
-    }];
+    } completionHandler:finish];
 }
 
-#pragma mark Presses and keys
+#pragma mark Presses
 
 - (void)pressFix:(id)sender {
     if (_dock.phase == MMWindowDockRunning) [self.host windowStopRun];
@@ -422,36 +430,6 @@ BOOL MMWindowTakesPresses(NSView *view) {
 
 - (void)pressGear:(id)sender { self.showsSettings = !self.showsSettings; }
 - (void)pressPower:(id)sender { [self.host windowQuit]; }
-
-- (BOOL)performKeyEquivalent:(NSEvent *)e {
-    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    // Only the key window's keys are the window's own. AppKit also offers a key no window took to every other window.
-    if (self.window.isKeyWindow && (flags & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand) {
-        NSString *key = e.charactersIgnoringModifiers.lowercaseString;
-        // The welcome has no Settings behind it: its two choices are on it.
-        if ([key isEqualToString:@","]) { if (!self.showsWelcome && !_quiet) self.showsSettings = !self.showsSettings; return YES; }
-        if ([key isEqualToString:@"q"]) { [self.host windowQuit]; return YES; }
-        if ([self editKey:e]) return YES;
-    }
-    return [super performKeyEquivalent:e];
-}
-
-- (void)keyDown:(NSEvent *)e {
-    // Return presses Start, wherever the keyboard is in the welcome.
-    if (self.showsWelcome && !_started && !e.isARepeat && (e.keyCode == 36 || e.keyCode == 76)) { [_welcome pressStart]; return; }
-    // Until the menu has arrived no key reaches it, Tab among them. Escape still closes the window.
-    if (_quiet && e.keyCode != 53) return;
-    // The Menu key and Shift-F10 open the active row's menu, as a right-click does.
-    if (_model && !self.showsWelcome && !self.showsSettings && [self menuKey:e]) return;
-    if (e.keyCode == 53 && self.window.isKeyWindow) [self cancelOperation:nil];
-    else if (!(_model && !self.showsWelcome && !self.showsSettings && [self arrow:e.keyCode]) && ![self typeIntoAsk:e]) [super keyDown:e];
-}
-
-/// Escape leaves Settings first, then lets go of the active row, then puts an answer away, and else closes the window.
-- (void)cancelOperation:(id)sender {
-    if (!self.window.isKeyWindow) return;
-    [self escape];
-}
 
 - (void)escape {
     if (self.showsSettings) self.showsSettings = NO;

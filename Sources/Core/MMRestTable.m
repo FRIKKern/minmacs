@@ -342,6 +342,11 @@ static const struct { __unsafe_unretained NSString *parent, *key; } kParents[] =
 };
 
 MMRestAnswer MMRestClassify(NSString *name, NSString *path, NSString *parentName, BOOL mine) {
+    // A path can distinguish names that share the same kernel prefix, such as WebKit's page and network helpers.
+    if (name.length == 15 || name.length == 16) {
+        NSString *full = path.lastPathComponent;
+        if ([full hasPrefix:name]) name = full;
+    }
     MMRestAnswer a = MMRestByName(name);
     if (!a.needsPath) return a;
     a.needsPath = NO;

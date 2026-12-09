@@ -30,6 +30,7 @@
     NSInteger _flips;                   // fades between the menu and Settings under way
     BOOL _focusAsk;                     // a link filled Ask during a fade or Start guard: focus it once the hold ends
     NSString *_pendingAskFill;          // a link's question deferred while Welcome, Start guard, or Settings fade holds Ask
+    NSUInteger _settingsTurn;           // the latest turn, which owns the final pane state
     NSInteger _answerSeen;              // the serial of the newest answer this view took
 }
 @end

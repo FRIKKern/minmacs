@@ -1,8 +1,6 @@
 // `minmacs performance`: the Performance tab's model, Core/MMPerformance.h, as short numbers. It reads the snapshot and
 // the gains table, and changes nothing but what every read of that table does. Memory and disk print apart.
-// A worktree's size is not measured until its first walk ends. A number that holds such a worktree prints with the
-// menu window's own words, UI/Window/MMWindowModel.h, issue #76: a part of the ring counts its measured rows "so far",
-// or is "measuring" with none, and a fix gives back that much "or more", or is "not measured yet".
+// The ring uses the menu window's words for pending worktree walks and sizes unavailable through a permission denial.
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
 #import "UI/MMFormat.h"
@@ -20,8 +18,13 @@ static NSString *Parts(MMPerformanceSideRing *r, NSArray<MMPerformanceGroup *> *
     NSMutableArray *a = [NSMutableArray new];
     for (NSString *k in r.order) {
         NSInteger count = 0, unmeasured = 0;
-        for (MMPerformanceGroup *g in groups) if ([g.key isEqualToString:k]) { count = (NSInteger)g.rows.count; unmeasured = g.unmeasured; }
-        [a addObject:[NSString stringWithFormat:@"%@ %@", k, MMWindowSumText(Bytes([r.parts[k] unsignedLongLongValue], memory), count, unmeasured)]];
+        BOOL permissionDenied = NO;
+        for (MMPerformanceGroup *g in groups) if ([g.key isEqualToString:k]) {
+            count = (NSInteger)g.rows.count; unmeasured = g.unmeasured; permissionDenied = g.hasSizePermissionDenied;
+            break;
+        }
+        NSString *size = MMWindowSumText(Bytes([r.parts[k] unsignedLongLongValue], memory), count, unmeasured, permissionDenied);
+        [a addObject:[NSString stringWithFormat:@"%@ %@", k, size]];
     }
     return [a componentsJoinedByString:@", "];
 }
@@ -30,7 +33,8 @@ int MMPerformanceVerb(MMArgs *a) {
     if (a.words.count) return [a usageError];
     MMSnapshot *s = a.snapshot;
     MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
-                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
+                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]
+                               includeTrash:[MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:s.facts.clutter]];
     if (a.json) {
         NSMutableDictionary *j = [p.json mutableCopy];
         j[@"app"] = @(a.inApp);

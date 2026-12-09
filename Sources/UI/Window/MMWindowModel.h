@@ -129,9 +129,9 @@ NSString *_Nullable MMWindowMoreLine(NSInteger below, NSInteger above);
 /// says "3 more". Where a line a project does not fit, one line at the group's foot: "12 more in 4 projects".
 NSString *MMWindowProjectMoreLine(NSInteger hidden, NSString *_Nullable project);
 NSString *MMWindowProjectsMoreLine(NSInteger hidden, NSInteger projects);
-/// What `count` things hold together when `unmeasured` of them have no size yet: "456 MB" with none missing,
-/// "456 MB so far" with some, and "measuring" when none is measured. `size` is the measured sum as its words.
-NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured);
+/// The sum of the measured rows. Pending walks read "so far" or "measuring". A permission denial says that
+/// sizes are unavailable.
+NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured, BOOL permissionDenied);
 /// What a fix gives back on disk: "456 MB", "456 MB or more" when a part is not measured yet, and "not measured yet"
 /// when nothing of it is. `size` is the measured sum as its words, and `nothing` says that sum is 0.
 NSString *MMWindowBackText(NSString *size, BOOL nothing, BOOL partial);
@@ -294,9 +294,10 @@ extern const NSInteger MMWindowCollapseLeast;
 @property (copy, nullable) NSString *stateInFull;
 @property double cpuPercent;                            // of one core; below 0 when not known, then not drawn
 @property uint64_t bytes;                               // the one number
-/// The size was not measured yet: a worktree whose files have not been walked. bytes is then 0 and no reading, so no
-/// view and no verb shows it as a number. Each shows sizeWord where the size would stand. A measured 0 is a reading.
+/// A pending worktree walk or a size that could not be read. Each shows sizeWord where the size would stand.
+/// A measured 0 is a reading.
 @property BOOL unmeasured;
+@property BOOL sizePermissionDenied;
 @property NSInteger tabs;                               // for MMWindowTabs, the count shown in the name
 @property BOOL needsYou;                                // an agent that asks: a white diamond on its icon
 @property BOOL inFix;                                   // Fix Everything touches it: a small orange mark
@@ -334,8 +335,10 @@ extern const NSInteger MMWindowCollapseLeast;
 /// NO for a tabs row that holds no bytes: its count in the name is its number, and no size of 0 is drawn or read out.
 /// NO for a row whose size is not measured yet, too.
 @property (readonly) BOOL showsSize;
-/// The word that stands where the size would while it is not measured, MMWindowMeasuring. nil for any other row.
+/// The word in the size column for an unmeasured row, "measuring" or "unavailable".
 @property (readonly, nullable) NSString *sizeWord;
+/// The size line in the story and the dock for an unmeasured row.
+@property (readonly, nullable) NSString *sizeDetail;
 /// A worktree's pull request, or nil while nothing is known of one. The feed sets it from MMPulls, memory only.
 @property (strong, nullable) MMWindowPull *pull;
 /// The kin it may stand with, or nil for a row that always stands alone.
@@ -558,8 +561,8 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property (copy, nullable) NSString *startsIn;
 /// The Permissions row of "This Mac": a press that opens the permissions panel beside System Settings. NO leaves it out.
 @property BOOL permissions;
-/// Its state line, only when a missing permission holds something back: MMPermsSettingsNote.
-@property (copy, nullable) NSString *permissionsNote;
+/// The status line on the Full Disk Access row in Elevated Settings.
+@property (copy, nullable) NSString *fullDiskNote;
 @end
 
 /// The words of Settings, written once: the feed in Shell/MMWindowRules.m and the render's fixtures both build their

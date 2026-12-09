@@ -102,7 +102,7 @@ read_device() {
   "$MM" device --json </dev/null >"$TMP/device.json" 2>/dev/null || { warn "minmacs device --json did not answer, so this MinMacs predates it"; return 0; }
   "$MM" unattended --json </dev/null >"$TMP/unattended.json" 2>/dev/null || true
   F=$(jread "$TMP/device.json" inApp identity.minmacs.version identity.minmacs.build identity.computerName \
-        provision.unattended provision.lidRuleInstalled provision.notificationsAuthorized provision.loginItem \
+        provision.unattended provision.lidRuleInstalled provision.notificationsAuthorized provision.loginItem provision.needsPerson \
         lid.insomniaLidMode lid.screenOff awake.agentsMode awake.displaySleepMinutes load.diskFreeBytes load.diskTotalBytes)
   F="$F
 $(jread "$TMP/unattended.json" pref | sed 's/^pref/unattended.pref/')"
@@ -221,6 +221,10 @@ if [ "$INSTALLED" = true ]; then
   elif [ "$FLEETISH" = 1 ] || [ "$(fact lid.insomniaLidMode)" = true ]; then
     need "the sudoers rule for Insomnia's lid mode, so the Mac runs with the lid shut. macOS shows its administrator dialog once" "$LIDCMD"
   fi
+  case ",$(fact provision.needsPerson)," in
+    *,fullDisk,*) need "Full Disk Access. Allow MinMacs in System Settings > Privacy & Security > Full Disk Access" \
+                      "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'" ;;
+  esac
   case "$(fact provision.notificationsAuthorized)" in
     true) done_ "MinMacs may show notifications" ;;
     false) need "notifications: allow MinMacs in System Settings > Notifications, so a notice can reach a person" \

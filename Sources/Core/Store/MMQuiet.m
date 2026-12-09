@@ -1,7 +1,6 @@
 // Quiet holds. See MMQuiet.h.
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <fcntl.h>
-#import <sys/file.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
 #import "Core/Store/MMQuiet.h"
@@ -48,11 +47,8 @@ static BOOL SameKey(MMProcKey a, MMProcKey b) { return a.pid == b.pid && a.start
 
 /// The file's lock across processes, around each read, change and write of holds.json.
 static int LockFile(void) {
-    int fd = open([Dir() stringByAppendingPathComponent:@".lock"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd >= 0) flock(fd, LOCK_EX);
-    return fd;
+    return MMLockStoreFile([Dir() stringByAppendingPathComponent:@".lock"], YES);
 }
-static void UnlockFile(int fd) { if (fd >= 0) { flock(fd, LOCK_UN); close(fd); } }
 
 static NSObject *CacheLock(void) { static NSObject *o; static dispatch_once_t once; dispatch_once(&once, ^{ o = [NSObject new]; }); return o; }
 static NSString *gStamp;
@@ -62,7 +58,7 @@ static NSDictionary *gParsed;
 static NSDictionary<NSString *, NSDictionary *> *ReadHolds(void) {
     NSString *path = HoldsPath();
     struct stat st;
-    NSString *stamp = stat(path.fileSystemRepresentation, &st) == 0
+    NSString *stamp = stat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode)
         ? [NSString stringWithFormat:@"%llu:%ld.%ld:%lld", (unsigned long long)st.st_ino, (long)st.st_mtimespec.tv_sec,
                                      st.st_mtimespec.tv_nsec, (long long)st.st_size] : @"-";
     @synchronized (CacheLock()) { if ([stamp isEqualToString:gStamp]) return gParsed; }
@@ -84,8 +80,9 @@ static BOOL WriteHolds(NSDictionary *holds) {
 }
 
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
+static NSNumber *Num(id v) { return [v isKindOfClass:NSNumber.class] ? v : nil; }
 /// When an entry's hold ends by its time, in seconds since 1970, or 0 when it lasts while its process runs.
-static NSTimeInterval UntilOf(NSDictionary *e) { return [e[@"until"] isKindOfClass:NSNumber.class] ? [e[@"until"] doubleValue] : 0; }
+static NSTimeInterval UntilOf(NSDictionary *e) { return Num(e[@"until"]).doubleValue; }
 static BOOL TimeRanOut(NSDictionary *e) { NSTimeInterval u = UntilOf(e); return u > 0 && u <= NSDate.date.timeIntervalSince1970; }
 
 /// One row of the quiet table for a hold that ended.
@@ -93,7 +90,7 @@ static void LogEnd(NSString *ks, NSDictionary *entry, NSString *how, NSString *b
     MMProcKey k = KeyFrom(ks);
     BOOL gone = [how isEqualToString:@"gone"], expired = [how isEqualToString:@"expired"];
     NSDictionary *row = @{@"holdRid": Str(entry[@"rid"]) ?: @"", @"pid": @(k.pid), @"process": ks, @"reason": Str(entry[@"reason"]) ?: @"",
-                          @"since": [entry[@"since"] isKindOfClass:NSNumber.class] ? entry[@"since"] : NSNull.null,
+                          @"since": Num(entry[@"since"]) ?: (id)NSNull.null,
                           @"until": gone ? NSNull.null : @(expired ? UntilOf(entry) : NSDate.date.timeIntervalSince1970),
                           @"how": how, @"by": by ?: @"unknown"};
     MMLogWhenOpen(^(MMLog *log) { [log append:MMLogQuietTable rid:nil expert:kExpert subject:ks state:@"ended" body:row]; });
@@ -127,7 +124,7 @@ NSArray<MMQuietHolder *> *MMQuietHolders(void) {
         if (!MMProcAlive(k) || TimeRanOut(e)) continue;
         MMQuietHolder *h = [MMQuietHolder new];
         h.key = k; h.reason = Str(e[@"reason"]) ?: @""; h.by = Str(e[@"by"]); h.rid = Str(e[@"rid"]);
-        h.since = [NSDate dateWithTimeIntervalSince1970:[e[@"since"] doubleValue]];
+        h.since = [NSDate dateWithTimeIntervalSince1970:Num(e[@"since"]).doubleValue];
         h.until = UntilOf(e) > 0 ? [NSDate dateWithTimeIntervalSince1970:UntilOf(e)] : nil;
         h.keeper = KeyFrom(e[@"keeper"]);
         h.awake = h.keeper.pid > 0 && MMProcAlive(h.keeper);
@@ -183,11 +180,14 @@ NSDictionary<NSString *, NSString *> *MMQuietKept(void) {
 /// A held process exited: its entry leaves the file with a row, and this process lets go of its assertions.
 static void Exited(NSString *ks) {
     int fd = LockFile();
-    NSMutableDictionary *holds = [ReadHolds() mutableCopy];
-    NSDictionary *e = holds[ks];
-    if (e) { [holds removeObjectForKey:ks]; WriteHolds(holds); }
-    UnlockFile(fd);
-    if (e) LogEnd(ks, e, @"exited", @"exit");
+    if (fd >= 0) {
+        NSMutableDictionary *holds = [ReadHolds() mutableCopy];
+        NSDictionary *e = holds[ks];
+        [holds removeObjectForKey:ks];
+        BOOL wrote = e && WriteHolds(holds);
+        close(fd);
+        if (wrote) LogEnd(ks, e, @"exited", @"exit");
+    }
     Drop(ks);
 }
 
@@ -246,25 +246,30 @@ static void Keep(MMProcKey key, NSString *reason, NSTimeInterval until) {
     if (!MMProcAlive(key)) dispatch_async(QuietQueue(), ^{ Exited(ks); });
 }
 
-/// Entries whose time ran out, each with a row of kind "expired", and entries whose process ended while no MinMacs
-/// kept them, each with a row of kind "gone": out of the file. Call with the file locked. Returns the holds left.
-static NSMutableDictionary *Prune(NSMutableDictionary *holds, BOOL *changed) {
+/// Removes expired and abandoned entries from the next version of the file, recording how each ended.
+static NSDictionary<NSString *, NSString *> *Prune(NSMutableDictionary *holds) {
+    NSMutableDictionary *ended = [NSMutableDictionary new];
     for (NSString *ks in holds.allKeys) {
         if (TimeRanOut(holds[ks])) {
-            LogEnd(ks, holds[ks], @"expired", @"time");
+            ended[ks] = @"expired";
             [holds removeObjectForKey:ks];
-            Drop(ks);
-            *changed = YES;
             continue;
         }
         if (MMProcAlive(KeyFrom(ks))) continue;
         MMProcKey keeper = KeyFrom(holds[ks][@"keeper"]);
         if (keeper.pid > 0 && MMProcAlive(keeper) && !SameKey(keeper, SelfKey())) continue;   // its keeper's exit watch ends it
-        LogEnd(ks, holds[ks], SameKey(keeper, SelfKey()) ? @"exited" : @"gone", @"exit");
+        ended[ks] = SameKey(keeper, SelfKey()) ? @"exited" : @"gone";
         [holds removeObjectForKey:ks];
-        *changed = YES;
     }
-    return holds;
+    return ended;
+}
+
+static void FinishPruned(NSDictionary *previous, NSDictionary<NSString *, NSString *> *ended) {
+    for (NSString *ks in ended) {
+        NSString *how = ended[ks];
+        LogEnd(ks, previous[ks], how, [how isEqualToString:@"expired"] ? @"time" : @"exit");
+        Drop(ks);
+    }
 }
 
 /// Ends each hold whose time ran out. Takes the file's lock only when one did, so a read blocks on no other process
@@ -274,12 +279,17 @@ static void Expire(void) {
     for (NSDictionary *e in ReadHolds().allValues) any = any || TimeRanOut(e);
     if (!any) return;
     int fd = LockFile();
+    if (fd < 0) {
+        NSDictionary *holds = ReadHolds();
+        for (NSString *ks in MMQuietKept()) if (TimeRanOut(holds[ks])) Drop(ks);
+        return;
+    }
     NSMutableDictionary *holds = [ReadHolds() mutableCopy];
     NSMutableArray *ended = [NSMutableArray new];
     for (NSString *ks in holds.allKeys)
         if (TimeRanOut(holds[ks])) { [ended addObject:@[ks, holds[ks]]]; [holds removeObjectForKey:ks]; }
     BOOL wrote = ended.count && WriteHolds(holds);
-    UnlockFile(fd);
+    close(fd);
     // The time ran out either way, so the assertions end. The row only once the file says so: a file that cannot be
     // written keeps the entry, MMQuietHolders skips it, and each later read would otherwise log it again.
     for (NSArray *x in ended) { if (wrote) LogEnd(x[0], x[1], @"expired", @"time"); Drop(x[0]); }
@@ -309,19 +319,25 @@ static void Expire(void) {
     NSString *ks = MMProcKeyString(self.key);
     [MMUndo.shared note:record payload:@{@"pid": @(self.key.pid), @"process": ks, @"reason": self.reason ?: @""}];
     int fd = LockFile();
-    BOOL changed = NO;
-    NSMutableDictionary *holds = Prune([ReadHolds() mutableCopy], &changed);
+    if (fd < 0) {
+        if (error) *error = [NSString stringWithFormat:@"could not lock %@", HoldsPath()];
+        return NO;
+    }
+    NSDictionary *previous = ReadHolds();
+    NSMutableDictionary *holds = [previous mutableCopy];
+    NSDictionary *pruned = Prune(holds);
     NSMutableDictionary *e = [@{@"pid": @(self.key.pid), @"start": @(self.key.startSec), @"reason": self.reason ?: @"", @"by": self.by ?: @"",
                                 @"since": @(round(NSDate.date.timeIntervalSince1970)), @"rid": record.rid ?: @"",
                                 @"keeper": MMProcKeyString(SelfKey())} mutableCopy];
     if (self.until > 0) e[@"until"] = @(self.until);
     holds[ks] = e;
     BOOL wrote = WriteHolds(holds);
-    UnlockFile(fd);
+    close(fd);
     if (!wrote) {
         if (error) *error = [NSString stringWithFormat:@"could not write %@, so the hold would not outlast this process", HoldsPath()];
         return NO;
     }
+    FinishPruned(previous, pruned);
     Keep(self.key, self.reason, self.until);
     return YES;
 }
@@ -368,25 +384,33 @@ NSString *MMQuietHold(pid_t pid, NSString *reason, NSDate *until, NSString *by, 
 NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
     if (why) *why = nil;
     int fd = LockFile();
-    BOOL changed = NO;
-    NSMutableDictionary *holds = Prune([ReadHolds() mutableCopy], &changed);
+    if (fd < 0) {
+        if (why) *why = [NSString stringWithFormat:@"could not lock %@", HoldsPath()];
+        return 0;
+    }
+    NSDictionary *previous = ReadHolds();
+    NSMutableDictionary *holds = [previous mutableCopy];
+    NSDictionary *pruned = Prune(holds);
     NSMutableArray *ended = [NSMutableArray new];
     for (NSString *ks in holds.allKeys) if (KeyFrom(ks).pid == pid) { [ended addObject:@[ks, holds[ks]]]; [holds removeObjectForKey:ks]; }
-    BOOL wrote = (ended.count || changed) ? WriteHolds(holds) : YES;
-    UnlockFile(fd);
-    if (!wrote && ended.count) {
+    BOOL wrote = (!ended.count && !pruned.count) || WriteHolds(holds);
+    close(fd);
+    if (!wrote) {
         // holds.json still lists them, so the next MMQuietResume would take them again: nothing ended.
         if (why) *why = [NSString stringWithFormat:@"could not write %@, so the hold would come back", HoldsPath()];
         return 0;
     }
+    FinishPruned(previous, pruned);
     for (NSArray *x in ended) { LogEnd(x[0], x[1], @"released", by); Drop(x[0]); }
     return ended.count;
 }
 
 void MMQuietResume(void) {
     int fd = LockFile();
-    BOOL changed = NO;
-    NSMutableDictionary *holds = Prune([ReadHolds() mutableCopy], &changed);
+    if (fd < 0) return;
+    NSDictionary *previous = ReadHolds();
+    NSMutableDictionary *holds = [previous mutableCopy];
+    NSDictionary *pruned = Prune(holds);
     NSMutableArray *take = [NSMutableArray new];
     for (NSString *ks in holds.allKeys) {
         MMProcKey keeper = KeyFrom(holds[ks][@"keeper"]);
@@ -394,10 +418,11 @@ void MMQuietResume(void) {
         NSMutableDictionary *e = [holds[ks] mutableCopy];
         e[@"keeper"] = MMProcKeyString(SelfKey());
         holds[ks] = e;
-        changed = YES;
         [take addObject:@[ks, Str(e[@"reason"]) ?: @"", @(UntilOf(e))]];
     }
-    if (changed) WriteHolds(holds);
-    UnlockFile(fd);
+    BOOL wrote = (take.count || pruned.count) && WriteHolds(holds);
+    close(fd);
+    if (!wrote) return;
+    FinishPruned(previous, pruned);
     for (NSArray *x in take) Keep(KeyFrom(x[0]), x[1], [x[2] doubleValue]);
 }

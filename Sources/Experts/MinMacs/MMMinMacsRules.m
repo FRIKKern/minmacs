@@ -2,6 +2,7 @@
 // The file keeps 1.2's shape, so the migration's copy of an old rules file works unchanged.
 // It lives in minmacs/rules.json and goes through MMStateFile, which locks it and writes by rename.
 #import "Experts/MinMacs/MMMinMacs.h"
+#import <errno.h>
 #import <sys/stat.h>
 
 // Developer and agent essentials. Never quit, never even offered.
@@ -107,6 +108,20 @@ static BOOL Match(NSString *pattern, NSString *bid) {
     if ([pattern hasSuffix:@"*"]) return [bid hasPrefix:[pattern substringToIndex:pattern.length - 1]];
     return [bid isEqualToString:pattern];
 }
+static NSString *CanonicalHost(NSString *host) {
+    if ([host hasSuffix:@"."]) host = [host substringToIndex:host.length - 1];
+    return host.lowercaseString;
+}
+
+static NSArray<NSString *> *Hosts(id value) {
+    NSMutableArray *hosts = [NSMutableArray new];
+    for (NSString *raw in Strings(value)) {
+        NSString *host = CanonicalHost(raw);
+        if (host.length) [hosts addObject:host];
+    }
+    return hosts;
+}
+
 static BOOL HostMatch(NSString *rule, NSString *host) {
     return [host isEqualToString:rule] || [host hasSuffix:[@"." stringByAppendingString:rule]];
 }
@@ -141,7 +156,7 @@ static MMMinMacsLists *ListsFrom(id disk) {
     MMMinMacsLists *l = [MMMinMacsLists new];
     NSDictionary *tabs = [j[@"tabs"] isKindOfClass:NSDictionary.class] ? j[@"tabs"] : @{};
     l.keep = Strings(j[@"keep"]); l.close = Strings(j[@"close"]); l.unsorted = Strings(j[@"unsorted"]) ?: @[];
-    l.noise = Strings(tabs[@"noise"]) ?: @[]; l.work = Strings(tabs[@"work"]) ?: @[];
+    l.noise = Hosts(tabs[@"noise"]); l.work = Hosts(tabs[@"work"]);
     l.ignore = Strings(j[@"ignoreServing"]) ?: @[];
     return l;
 }
@@ -156,8 +171,7 @@ static MMMinMacsLists *DefaultLists(void) {
 /// #45. Adds each default the file does not mention, on every load, whatever the file's version.
 /// Never removes or moves an entry. A default app the lists already decide, or that is on the unsorted list, is skipped.
 /// So is an ignoreServing default with a !<bundle id> exception, and a host on either host list.
-static BOOL MergeDefaults(MMMinMacsLists *l) {
-    NSUInteger before = l.keep.count + l.close.count + l.noise.count + l.work.count + l.ignore.count;
+static void MergeDefaults(MMMinMacsLists *l) {
     NSMutableArray *k = [l.keep mutableCopy], *c = [l.close mutableCopy];
     MMMinMacsLists *now = [MMMinMacsLists new];
     now.keep = k; now.close = c; now.unsorted = l.unsorted;
@@ -175,7 +189,6 @@ static BOOL MergeDefaults(MMMinMacsLists *l) {
     for (NSString *b in ARR(kDefaultIgnoreServing))
         if (![i containsObject:b] && ![i containsObject:[@"!" stringByAppendingString:b]]) [i addObject:b];
     l.keep = k; l.close = c; l.noise = n; l.work = w; l.ignore = i;
-    return l.keep.count + l.close.count + l.noise.count + l.work.count + l.ignore.count != before;
 }
 
 static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
@@ -190,16 +203,24 @@ static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
                       "!<bundle id> is an exception to a pattern.";
     j[@"version"] = @(kRulesVersion);
     j[@"keep"] = l.keep; j[@"close"] = l.close; j[@"unsorted"] = l.unsorted;
-    j[@"tabs"] = @{@"noise": l.noise, @"work": l.work};
+    NSMutableDictionary *tabs = [j[@"tabs"] isKindOfClass:NSDictionary.class] ? [j[@"tabs"] mutableCopy] : [NSMutableDictionary new];
+    tabs[@"noise"] = l.noise; tabs[@"work"] = l.work;
+    j[@"tabs"] = tabs;
     j[@"ignoreServing"] = l.ignore;
     return j;
+}
+
+static BOOL SameFile(struct stat a, struct stat b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_size == b.st_size &&
+           a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+           a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec;
 }
 
 @implementation MMMinMacsRules {
     MMStateFile *_file;
     MMMinMacsLists *_lists;
-    struct timespec _mtime;
-    off_t _size;
+    struct stat _stamp;
+    BOOL _stamped;
 }
 
 + (instancetype)shared {
@@ -211,44 +232,47 @@ static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
 
 - (NSString *)path { return _file.path; }
 
-/// Loads under the file's lock. A missing or broken file gets the defaults. Writes only when something changed.
+/// Only an explicit change saves merged defaults over an existing file. Editors can replace it without taking our lock.
 - (void)reload {
-    __block MMMinMacsLists *loaded = nil;
-    [_file update:^id(id disk) {
-        MMMinMacsLists *l = ListsFrom(disk);
-        if (!l) { loaded = DefaultLists(); return FileFrom(loaded, nil); }
-        BOOL added = MergeDefaults(l);
-        loaded = l;
-        return added || [disk[@"version"] integerValue] != kRulesVersion ? FileFrom(l, disk) : nil;
-    }];
-    @synchronized (self) { _lists = loaded; [self stamp]; }
-}
-
-- (void)stamp {
-    struct stat st;
-    if (stat(_file.path.fileSystemRepresentation, &st) == 0) { _mtime = st.st_mtimespec; _size = st.st_size; }
+    @synchronized (self) {
+        const char *path = _file.path.fileSystemRepresentation;
+        // Retry a replacement during the read. If the file keeps changing, leave the cache unstamped.
+        for (NSUInteger attempt = 0; attempt < 2; attempt++) {
+            struct stat before, after;
+            int status = stat(path, &before);
+            if (status != 0 && errno == ENOENT) {
+                [_file createIfMissing:FileFrom(DefaultLists(), nil)];
+                status = stat(path, &before);
+            }
+            MMMinMacsLists *l = ListsFrom([_file read]);
+            if (l) MergeDefaults(l);
+            _lists = l ?: DefaultLists();
+            _stamped = status == 0 && stat(path, &after) == 0 && SameFile(before, after);
+            if (_stamped) { _stamp = after; break; }
+        }
+    }
 }
 
 /// The lists, read again when the file changed on disk, as when the CLI or the person edits it.
 - (MMMinMacsLists *)lists {
-    struct stat st;
-    BOOL changed = stat(_file.path.fileSystemRepresentation, &st) != 0 || st.st_size != _size ||
-                   st.st_mtimespec.tv_sec != _mtime.tv_sec || st.st_mtimespec.tv_nsec != _mtime.tv_nsec;
-    if (changed) [self reload];
-    @synchronized (self) { return _lists; }
+    @synchronized (self) {
+        struct stat st;
+        if (!_stamped || stat(_file.path.fileSystemRepresentation, &st) != 0 || !SameFile(_stamp, st)) [self reload];
+        return _lists;
+    }
 }
 
 /// One change under the file's lock, on what is on disk now.
 - (void)change:(void (^)(MMMinMacsLists *l))block {
-    __block MMMinMacsLists *after = nil;
-    [_file update:^id(id disk) {
-        MMMinMacsLists *l = ListsFrom(disk) ?: DefaultLists();
-        MergeDefaults(l);
-        block(l);
-        after = l;
-        return FileFrom(l, disk);
-    }];
-    @synchronized (self) { _lists = after; [self stamp]; }
+    @synchronized (self) {
+        [_file update:^id(id disk) {
+            MMMinMacsLists *l = ListsFrom(disk) ?: DefaultLists();
+            MergeDefaults(l);
+            block(l);
+            return FileFrom(l, disk);
+        }];
+        _stamped = NO;
+    }
 }
 
 - (id)current { return self.lists; }
@@ -279,6 +303,7 @@ static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
 }
 
 - (NSString *)tabVerdictForHost:(NSString *)host {
+    host = CanonicalHost(host);
     if (!host.length) return @"other";
     MMMinMacsLists *l = self.lists;
     for (NSString *r in l.work) if (HostMatch(r, host)) return @"work";
@@ -287,6 +312,7 @@ static NSDictionary *FileFrom(MMMinMacsLists *l, id disk) {
 }
 
 - (void)moveHost:(NSString *)host toWork:(BOOL)toWork {
+    host = CanonicalHost(host);
     if (!host.length) return;
     [self change:^(MMMinMacsLists *l) {
         NSMutableArray *n = [l.noise mutableCopy], *w = [l.work mutableCopy];
