@@ -21,6 +21,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// What restore needs: a restart command, cwd and env; a git bundle path and commit; trashed URLs and their old paths;
 /// the tool command's dry-run output.
 @property (readonly) NSDictionary *payload;
+/// The TCP port of a stopped server, or 0 when its record has no port.
+@property (readonly) NSInteger restartPort;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,

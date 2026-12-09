@@ -1,5 +1,6 @@
 // LocoHost's ports, from MMLHCLI.m. See MMLHPorts.h.
 #import "Experts/LocoHost/MMLHPorts.h"
+#import "Core/Runtime/MMTCPPort.h"
 #import <netinet/in.h>
 #import <sys/socket.h>
 #import <errno.h>
@@ -67,26 +68,13 @@ static BOOL Connects(NSInteger port, double deadline) {
     return connected;
 }
 
-BOOL MMLHListening(NSInteger port) {
-    return Connects(port, Uptime() + kProbeInterval);
-}
-
-BOOL MMLHPortFree(NSInteger port) {
-    if (MMLHListening(port)) return NO;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_ANY);
-    BOOL ok = bind(fd, (struct sockaddr *)&a, sizeof a) == 0;
-    close(fd);
-    return ok;
-}
-
 NSInteger MMLHFreePort(NSInteger start, NSDictionary<NSNumber *, id> *holds, NSArray **skipped) {
     NSMutableArray *passed = [NSMutableArray new];
     NSInteger found = 0;
     for (NSInteger p = start; p < 65536 && !found; p++) {
         id hold = holds[@(p)];
         if (hold) [passed addObject:hold];   // held for a server MinMacs may start again: its Restore needs this port
-        else if (MMLHPortFree(p)) found = p;
+        else if (MMTCPPortAvailable(p, NO)) found = p;
     }
     if (skipped) *skipped = passed;
     return found;
