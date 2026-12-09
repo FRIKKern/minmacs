@@ -8,12 +8,26 @@
 #   check <name> <want> <got>   one result line; a mismatch counts as a failure
 #   json <expr>                 evaluates a Python expression on JSON from stdin, with the parsed value as j
 #   APP, BIN, MINMACS_HOME, ROOT, PORT    PORT is the port probe of test/port.c, which sections use in place of nc
+#   test_time <seconds>        multiplies a wall-clock test budget by MINMACS_TEST_TIME_SCALE
+# MINMACS_TEST_TIME_SCALE accepts an integer from 1 to 99. Default: 1 locally and 8 when CI=true, to cover
+# the observed 6-second FSEvents deliveries. Product timers and CPU budgets use their original values.
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
 set -u
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
-MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-test.XXXXXX")
-export MINMACS_HOME
+if [ "${CI:-}" = true ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+  touch "$ROOT/.metadata_never_index"
+fi
+. ./test/fixtures.sh
+MINMACS_TEST_TIME_SCALE=${MINMACS_TEST_TIME_SCALE:-$([ "${CI:-}" = true ] && echo 8 || echo 1)}
+case "$MINMACS_TEST_TIME_SCALE" in
+  [1-9]|[1-9][0-9]) ;;
+  *) echo "MINMACS_TEST_TIME_SCALE must be an integer from 1 to 99" >&2; exit 2 ;;
+esac
+export MINMACS_TEST_TIME_SCALE
+test_time() { printf '%s\n' "$(($1 * MINMACS_TEST_TIME_SCALE))"; }
+test_home=$(test_fixture_root "${TMPDIR:-/tmp}") || exit 1
+export MINMACS_HOME="$test_home"
 # Agent session logs move into the temp folder, so the agent running the tests never feeds a fixture.
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/claude" CODEX_HOME="$MINMACS_HOME/codex"
 # git and MinMacs's reader of the files git reads outside the repo see none of this Mac's: no global or XDG file, no
@@ -53,7 +67,7 @@ p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)
 d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}
 d["core.removal"]=sys.argv[2]; plistlib.dump(d, open(p,"wb"))' "$1/Preferences/no.guerrilla.minmacs.plist" "$2"
 }
-cleanup() { for p in $procs; do kill "$p" 2>/dev/null; done; rm -rf "$MINMACS_HOME"; }
+cleanup() { for p in $procs; do kill "$p" 2>/dev/null; done; test_fixture_cleanup "$test_home"; }
 trap cleanup EXIT
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Every clang a section runs, through this
 # function, uses a private folder inside MINMACS_HOME, which cleanup removes. Scripts the sections run do the same.

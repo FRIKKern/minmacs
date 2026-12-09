@@ -962,7 +962,12 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = old[@"status"], *history = old[@"history"];
     BOOL statusOK = !force && status && [old[@"sfp"] isEqualToString:sfp];
-    if (!statusOK) { status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
+    if (!statusOK) {
+#ifdef MM_TESTS
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
+#endif
+        status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
+    }
     if (!history || ![old[@"hfp"] isEqualToString:hfp]) {
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
@@ -1140,6 +1145,18 @@ static size_t UpdateWidth(void) {
     @synchronized (self) { stopped = gen != _watchGen; if (!stopped) _watches = watches; }
     if (stopped) for (MMFolderWatch *fw in watches) [fw stop];   // stopWatching came while the streams started
 }
+
+#ifdef MM_TESTS
+- (BOOL)changeNeedsWalkForTesting:(NSString *)dir {
+    return [self matters:dir];
+}
+
+- (void)flushEventsForTesting {
+    NSArray *watches;
+    @synchronized (self) { watches = _watches; }
+    for (MMFolderWatch *watch in watches) [watch flushEventsForTesting];
+}
+#endif
 
 - (void)stopWatching {
     NSArray *watches;

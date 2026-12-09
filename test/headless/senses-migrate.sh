@@ -1,8 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-mm_headless=$(mktemp -d "${MINMACS_HOME:-/tmp}/minmacs-senses-migrate.XXXXXXXX")
-trap 'rm -rf "$mm_headless"' EXIT
+. ./test/fixtures.sh
+mm_headless_fixture=$(test_fixture_root "${MINMACS_HOME:-${TMPDIR:-/tmp}}")
+trap 'test_fixture_cleanup "$mm_headless_fixture"' EXIT
+mm_headless="$mm_headless_fixture"
 trap 'exit 1' HUP INT TERM
 mm_headless=$(cd "$mm_headless" && pwd -P)
 export MINMACS_PREFS_TRIPWIRE="${MINMACS_PREFS_TRIPWIRE:-$mm_headless/prefs-tripwire}"
