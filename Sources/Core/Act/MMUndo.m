@@ -19,6 +19,7 @@
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMTCPPort.h"
 #import "Core/Senses/MMSenses.h"
 
@@ -782,7 +783,7 @@ static void ReapRestartLauncher(pid_t pid) {
     dispatch_activate(exit);
 }
 
-static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, NSString *log, pid_t *pid) {
+static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int logFD, pid_t *pid) {
     BOOL login = !env[@"PATH"];
     const char *shell = login ? "/bin/zsh" : "/bin/sh";
     char *args[] = {(char *)shell, login ? "-lc" : "-c", (char *)command.UTF8String, NULL};
@@ -811,9 +812,10 @@ static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, NSS
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     if (!error && cwd.length) error = posix_spawn_file_actions_addchdir_np(&files, cwd.fileSystemRepresentation);
 #pragma clang diagnostic pop
-    if (!error) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    if (!error) error = posix_spawn_file_actions_addopen(&files, STDOUT_FILENO, log.fileSystemRepresentation, O_WRONLY | O_APPEND, 0);
+    // Pass the verified log descriptor to the child before replacing stdin, in case stdin was closed.
+    if (!error) error = posix_spawn_file_actions_adddup2(&files, logFD, STDOUT_FILENO);
     if (!error) error = posix_spawn_file_actions_adddup2(&files, STDOUT_FILENO, STDERR_FILENO);
+    if (!error) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (!error) error = posix_spawn(pid, shell, &files, &attr, args, values);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
@@ -826,11 +828,11 @@ static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, NSS
 - (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r group:(pid_t *)group {
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
-    int fd = open(log.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    int fd = MMOpenOwnPlainForAppend(log);
     if (fd < 0) return [NSString stringWithFormat:@"could not open restart.log: %s", strerror(errno)];
     dprintf(fd, "\n%s $ %s\n", NSDate.date.description.UTF8String, cmd.UTF8String);
+    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), fd, group);
     close(fd);
-    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), log, group);
     return error ? [NSString stringWithFormat:@"the restart command would not start: %s", strerror(error)] : nil;
 }
 

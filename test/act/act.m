@@ -643,15 +643,19 @@ static void UndoSplitOwnership(void) {
     if (v4 < 0 || v6 < 0) { if (v6 >= 0) close(v6); return; }
 
     NSArray *keys = @[V(KeyOf(getpid()))];
-    NSArray *endpoints = MMTCPListenerEndpoints(keys);
+    unsigned otherPort = 0;
+    int other = UndoListener(AF_INET, &otherPort);
+    T(@"undo endpoints: an unrelated listener is open", @"yes", YN(other >= 0));
+    NSArray *endpoints = MMTCPListenerEndpoints(keys, (uint16_t)port);
     NSSet *expected = [NSSet setWithArray:@[@{@"family": @(AF_INET), @"address": @"127.0.0.1", @"port": @(port)},
                                            @{@"family": @(AF_INET6), @"address": @"::1", @"port": @(port)}]];
-    T(@"undo endpoints: capture keeps the port, address and family of both listeners", @"yes", YN([[NSSet setWithArray:endpoints] isEqual:expected]));
+    T(@"undo endpoints: capture keeps both listeners on the original port only", @"yes", YN([[NSSet setWithArray:endpoints] isEqual:expected]));
     MMEmulateListenerPIDReuse(getpid());
-    T(@"undo endpoints: a new start time after the fd scan invalidates the listeners", @"0", @(MMTCPListenerEndpoints(keys).count).stringValue);
+    T(@"undo endpoints: a new start time after the fd scan invalidates the listeners", @"0", @(MMTCPListenerEndpoints(keys, (uint16_t)port).count).stringValue);
     MMEmulateListenerPIDReuse(0);
     close(v4);
     close(v6);
+    if (other >= 0) close(other);
 
     NSString *four = @"restart-split-v4", *six = @"restart-split-v6";
     NSString *command = [NSString stringWithFormat:@"%@ & %@; wait", ListenCommand(six, AF_INET6, port), ListenCommand(four, AF_INET, port)];

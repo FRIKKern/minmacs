@@ -60,3 +60,24 @@ static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL 
 
 NSData *MMReadPlainWhy(NSString *path, NSUInteger max, MMPlainPart part, int *why) { return ReadPlain(path, max, part, NO, why); }
 NSData *MMReadOwnPlain(NSString *path, NSUInteger max, int *why) { return ReadPlain(path, max, MMPlainWhole, YES, why); }
+
+int MMOpenOwnPlainForAppend(NSString *path) {
+    const char *p = path.length ? path.fileSystemRepresentation : NULL;
+    if (!p) { errno = EINVAL; return -1; }
+    struct stat st;
+    if (lstat(p, &st) == 0) {
+        if (S_ISLNK(st.st_mode)) { errno = ELOOP; return -1; }
+        if (!S_ISREG(st.st_mode)) { errno = NotPlain(&st); return -1; }
+    } else if (errno != ENOENT) return -1;
+
+    int fd = open(p, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    int problem = 0;
+    if (fstat(fd, &st) != 0) problem = errno;
+    else if (!S_ISREG(st.st_mode)) problem = NotPlain(&st);
+    else if (st.st_uid != getuid()) problem = EPERM;
+    if (!problem) return fd;
+    close(fd);
+    errno = problem;
+    return -1;
+}

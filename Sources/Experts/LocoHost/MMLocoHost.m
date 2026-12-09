@@ -203,13 +203,11 @@ static id<MMExpertPolicy> WrapPolicy(void) {
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMLHHost *h = HostOf(self.finding);
     NSArray<NSValue *> *keys = StopKeys(h);
-    NSArray<NSDictionary *> *endpoints = MMTCPListenerEndpoints(keys);
-    if (!endpoints.count) {
-        if (error) *error = @"cannot verify the server's listening endpoints";
-        return NO;
-    }
+    NSArray<NSDictionary *> *endpoints = MMTCPListenerEndpoints(keys, (uint16_t)h.port);
     NSMutableDictionary *restart = [@{@"command": h.command, @"port": @(h.port), @"framework": h.framework ?: @"",
-                                      @"project": h.project ?: @"", @"endpoints": endpoints} mutableCopy];
+                                      @"project": h.project ?: @""} mutableCopy];
+    // Without verified endpoints, Undo checks that the restarted group listens on the recorded port.
+    if (endpoints.count) restart[@"endpoints"] = endpoints;
     if (h.restartDir.length) restart[@"cwd"] = h.restartDir;
     [MMUndo.shared note:record payload:@{@"restart": restart}];
     NSArray<NSValue *> *left;
