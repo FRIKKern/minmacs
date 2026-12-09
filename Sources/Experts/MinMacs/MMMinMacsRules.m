@@ -78,6 +78,7 @@ static NSString *const kDefaultIgnoreServing[] = {
     @"com.valvesoftware.steam", @"com.apple.Music",
 };
 static const NSInteger kRulesVersion = 3;
+static const NSTimeInterval kRulesReadRetry = 1;
 #define ARR(c) [NSArray arrayWithObjects:c count:sizeof(c) / sizeof(*c)]
 
 NSString *MMMinMacsVerdictName(MMMinMacsVerdict v) {
@@ -221,7 +222,8 @@ static BOOL SameFile(struct stat a, struct stat b) {
     MMStateFile *_file;
     MMMinMacsLists *_lists;
     struct stat _stamp;
-    BOOL _stamped, _noticedUnavailable;
+    NSTimeInterval _retryAt;
+    BOOL _stamped, _hasGoodLists, _noticedUnavailable;
 }
 
 + (instancetype)shared {
@@ -236,7 +238,10 @@ static BOOL SameFile(struct stat a, struct stat b) {
 - (void)noticeUnavailable {
     if (_noticedUnavailable) return;
     _noticedUnavailable = YES;
-    MMNotice(@"minmacs", @"App Rules Unavailable", @"MinMacs will keep using the rules it has and try reading the saved rules again.");
+    NSString *status = _hasGoodLists ? @"MinMacs is using the last rules it could read." :
+                                     @"Quit and Trim are paused until MinMacs can read the app rules.";
+    MMNotice(@"minmacs", @"App Rules Unavailable",
+             [status stringByAppendingString:@" Use Edit Rules… to fix the JSON or check the file’s permissions."]);
 }
 
 /// Only an explicit change saves merged defaults over an existing file. Editors can replace it without taking our lock.
@@ -244,21 +249,29 @@ static BOOL SameFile(struct stat a, struct stat b) {
     @synchronized (self) {
         const char *path = _file.path.fileSystemRepresentation;
         _stamped = NO;
-        // Retry a replacement during the read. A failed read never stamps the cache.
+        MMMinMacsLists *loaded = nil;
+        BOOL stable = NO;
+        // Retry an atomic replacement. If both reads race an editor, use the latest usable lists briefly.
         for (NSUInteger attempt = 0; attempt < 2; attempt++) {
             struct stat before, after;
             if (stat(path, &before) != 0) {
+                _stamped = NO;
                 if (errno != ENOENT) break;
                 [_file createIfMissing:FileFrom(DefaultLists(), nil)];
                 if (stat(path, &before) != 0) break;
             }
             MMMinMacsLists *l = ListsFrom([_file read]);
-            if (stat(path, &after) != 0 || !SameFile(before, after)) continue;
-            if (!l) break;
-            MergeDefaults(l);
-            _lists = l;
-            _stamp = after;
-            _stamped = YES;
+            _stamped = stat(path, &after) == 0;
+            if (_stamped) _stamp = after;
+            stable = _stamped && SameFile(before, after);
+            if (stable) { loaded = l; break; }
+            if (l) loaded = l;
+        }
+        _retryAt = stable && loaded ? 0 : NSProcessInfo.processInfo.systemUptime + kRulesReadRetry;
+        if (loaded) {
+            MergeDefaults(loaded);
+            _lists = loaded;
+            _hasGoodLists = YES;
             _noticedUnavailable = NO;
             return;
         }
@@ -276,7 +289,9 @@ static BOOL SameFile(struct stat a, struct stat b) {
 - (MMMinMacsLists *)lists {
     @synchronized (self) {
         struct stat st;
-        if (!_stamped || stat(_file.path.fileSystemRepresentation, &st) != 0 || !SameFile(_stamp, st)) [self reload];
+        BOOL found = stat(_file.path.fileSystemRepresentation, &st) == 0;
+        BOOL changed = found != _stamped || (found && !SameFile(_stamp, st));
+        if (changed || (_retryAt && NSProcessInfo.processInfo.systemUptime >= _retryAt)) [self reload];
         return _lists;
     }
 }
@@ -291,7 +306,7 @@ static BOOL SameFile(struct stat a, struct stat b) {
             block(l);
             return FileFrom(l, disk);
         }];
-        _stamped = NO;
+        _retryAt = NSProcessInfo.processInfo.systemUptime + (saved ? 0 : kRulesReadRetry);
         if (!saved) [self noticeUnavailable];
         return saved;
     }

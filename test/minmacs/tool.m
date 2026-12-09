@@ -402,10 +402,12 @@ static int ReplaceRulesDuringReload(MMMinMacsRules *rules, NSString *bundleID) {
 
 @interface TUnreadableRulesFile : MMStateFile
 @property BOOL unreadable;
+@property NSUInteger reads;
 @end
 
 @implementation TUnreadableRulesFile
 - (id)readWithError:(NSError **)error {
+    _reads++;
     if (!_unreadable) return [super readWithError:error];
     if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:EIO userInfo:nil];
     return nil;
@@ -421,21 +423,61 @@ static int RetryRulesAfterReadError(MMMinMacsRules *rules, NSString *bundleID) {
     file.unreadable = YES;
     if ([rules setVerdict:MMMinMacsClose forBundleID:bundleID]) return 1;
     [rules reload];
-    if (rules.current != good || [rules verdictFor:bundleID] != MMMinMacsKeep) return 1;
+    NSUInteger reads = file.reads;
+    if (rules.current != good || [rules verdictFor:bundleID] != MMMinMacsKeep || file.reads != reads) return 1;
 
     file.unreadable = NO;
-    // The error cleared without changing the file. Access must retry the read.
+    // The error cleared without changing the file. Access retries when the backoff elapses.
+    [NSThread sleepForTimeInterval:1.1];
     if (rules.current == good || [rules verdictFor:bundleID] != MMMinMacsKeep) return 1;
     return 0;
 }
 
-static int SaveBrowserUndoFixture(NSString *kind, NSString *rid, NSString *json) {
+static MMCardSpec *RuleCard(MMMinMacsExpert *expert, NSString *bid, NSString *group, NSString *verdict) {
+    MMFinding *f = [MMFinding expert:@"minmacs" kind:@"app" stableKey:bid build:^(MMFindingBuilder *b) {
+        b.title = @"Fixture App";
+        b.facts = @{@"bundleID": bid, @"group": group, @"verdict": verdict, @"processes": @1, @"ports": @[@1234]};
+    }];
+    return [expert cardFor:f snapshot:nil];
+}
+
+static int RefuseCardRuleEdits(MMMinMacsExpert *expert, MMMinMacsRules *rules) {
+    NSString *closed = @"com.example.menu-close", *kept = @"com.example.menu-keep";
+    id good = rules.current;
+    if ([rules verdictFor:closed] != MMMinMacsClose || [rules verdictFor:kept] != MMMinMacsKeep) return 1;
+    MMCardSpec *closeCard = RuleCard(expert, closed, @"spared", @"close");
+    MMCardSpec *keepCard = RuleCard(expert, kept, @"keep", @"keep");
+    TUnreadableRulesFile *file = [TUnreadableRulesFile fileNamed:@"rules" expert:@"minmacs"];
+    [rules setValue:file forKey:@"file"];
+    file.unreadable = YES;
+    [rules reload];
+    NSUInteger presses = 0;
+    for (MMCardSpec *card in @[closeCard, keepCard]) {
+        for (MMActionSpec *action in card.actions) {
+            if (![@[@"Always Keep", @"Quit on MinMacs", @"Leave Unsorted", @"Close Even When Serving", @"Spare When Serving"]
+                  containsObject:action.title]) continue;
+            for (NSUInteger i = 0; i < 2; i++) {
+                action.run(NO);
+                // The same queue the card uses. By the time it reaches here the notice must be in the log.
+                dispatch_sync(MMQueue(@"minmacs", @"act", QOS_CLASS_USER_INITIATED), ^{});
+                presses++;
+                NSArray *notices = [MMLog.shared latest:@"notice" expert:@"minmacs" subject:@"App Rule Could Not Be Saved" since:nil limit:0];
+                if (notices.count != presses || rules.current != good) return 1;
+            }
+        }
+    }
+    return presses == 12 && ![rules ignoresServing:closed] && [rules ignoresServing:kept] ? 0 : 1;
+}
+
+static int SaveBrowserUndoFixture(NSString *kind, NSString *rid, NSString *json, NSString *parent, NSString *state) {
     if (!Env(@"MINMACS_HOME").length || !Env(@"MMM_TABS").length) return 2;
     NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if (![payload isKindOfClass:NSDictionary.class]) return 2;
-    NSDictionary *body = @{@"rid": rid, @"expert": @"minmacs", @"state": @"done", @"kind": kind, @"subject": @"Safari",
-                            @"at": @(NSDate.date.timeIntervalSince1970), @"payload": payload};
-    return [MMLog.shared append:@"undo" rid:rid expert:@"minmacs" subject:@"Safari" state:@"done" body:body] ? 0 : 1;
+    NSMutableDictionary *body = [@{@"rid": rid, @"expert": @"minmacs", @"state": state, @"kind": kind, @"subject": @"Safari",
+                                    @"at": @(NSDate.date.timeIntervalSince1970), @"payload": payload} mutableCopy];
+    body[@"parentRid"] = parent;
+    if ([state isEqualToString:@"failed"]) body[@"error"] = @"Could not close Private Wrap Title at https://private-wrap.invalid/safari-wrap-url";
+    return [MMLog.shared append:@"undo" rid:rid expert:@"minmacs" subject:@"Safari" state:state body:body] ? 0 : 1;
 }
 
 static int ReloadRulesAfterParentRemoval(MMMinMacsRules *rules) {
@@ -489,8 +531,8 @@ int main(int argc, const char *argv[]) {
         NSString *cmd = args[0];
         if ([cmd isEqualToString:@"bridge-ids"] && args.count == 2) return BridgeIDs(args[1]);
         if ([cmd isEqualToString:@"bridge-privacy"] && args.count == 2) return BridgePrivacy([args[1] isEqualToString:@"safari"]);
-        if ([cmd isEqualToString:@"save-browser-undo-fixture"] && args.count == 4)
-            return SaveBrowserUndoFixture(args[1], args[2], args[3]);
+        if ([cmd isEqualToString:@"save-browser-undo-fixture"] && args.count >= 4)
+            return SaveBrowserUndoFixture(args[1], args[2], args[3], args.count > 4 ? args[4] : nil, args.count > 5 ? args[5] : @"done");
         if ([cmd isEqualToString:@"import-browser-fixture"]) {
             NSString *testHome = Env(@"MINMACS_HOME");
             if (!testHome.length) return 2;
@@ -622,6 +664,7 @@ int main(int argc, const char *argv[]) {
         MMMinMacsRules *rules = MMMinMacsRules.shared;
         if ([cmd isEqualToString:@"replace-rules"] && args.count == 4) return ReplaceRules(rules, args[1], args[2], args[3]);
         if ([cmd isEqualToString:@"replace-rules-during-reload"] && args.count == 2) return ReplaceRulesDuringReload(rules, args[1]);
+        if ([cmd isEqualToString:@"refuse-card-rule-edits"]) return RefuseCardRuleEdits(e, rules);
         if ([cmd isEqualToString:@"retry-rules-after-read-error"] && args.count == 2) return RetryRulesAfterReadError(rules, args[1]);
         if ([cmd isEqualToString:@"reload-rules-after-parent-removal"]) return ReloadRulesAfterParentRemoval(rules);
         if ([cmd isEqualToString:@"list"] && args.count > 1) {
