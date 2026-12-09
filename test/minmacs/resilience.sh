@@ -72,6 +72,18 @@ check "minmacs: an HTTP URL without a host has no port" 'no 0' "$(mxe localtab '
 check "minmacs: expanded IPv6 loopback is recognized" 'yes 3000' "$(mxe localtab 'http://[0:0:0:0:0:0:0:1]:3000/')"
 check "minmacs: mapped IPv4 loopback is recognized" 'yes 3000' "$(mxe localtab 'http://[::ffff:127.1.2.3]:3000/')"
 
+cat >"$mx_edge_tabs" <<'EOF'
+{"tabs":[{"window":1,"id":1,"url":"https://youtube.com/safari-private-fixture"}]}
+EOF
+mx_safari_tabs=$(shasum <"$mx_edge_tabs")
+mx_safari_result=$(MMM_SAFARI_FIXTURE=1 mxe verb apps trim com.apple.Safari --json)
+check "minmacs: Trim refuses the Safari fixture" 1 "$?"
+check "minmacs: Trim says Safari tabs stay" "False it is not a browser MinMacs can trim" \
+  "$(printf '%s\n' "$mx_safari_result" | json "str(j['results'][0]['ok']) + ' ' + j['results'][0]['problem']")"
+check "minmacs: Safari's unmarked tabs stay open" "$mx_safari_tabs" "$(shasum <"$mx_edge_tabs")"
+check "minmacs: Safari Trim writes no undo record or URL to the log" 0 \
+  "$(sqlite3 "$mx_edge/home/minmacs.sqlite" "SELECT COUNT(*) FROM rows WHERE tbl = 'undo' OR instr(body, 'safari-private-fixture') > 0;")"
+
 mxe verb apps close "$mx_pid_browse" >/dev/null
 cat >"$mx_edge_tabs" <<'EOF'
 {"tabs":[
@@ -141,3 +153,16 @@ check "minmacs: malformed restore URLs keep the record restorable" "True True" "
 check "minmacs: out-of-range restore ports keep the record restorable" "True True" "$(mx_restore_fixture "$mx_bad_ports")"
 check "minmacs: a relative restore path keeps the record restorable" "True True" "$(mx_restore_fixture "$mx_bad_path")"
 check "minmacs: malformed restore records never call the bridge" "[]" "$(json "j.get('opened', [])" <"$mx_edge_tabs")"
+
+python3 - "$mx_edge/home/legacy-browser/Library/Preferences/no.guerrilla.minmacs.plist" <<'PY'
+import pathlib, plistlib, sys
+p = pathlib.Path(sys.argv[1])
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_bytes(plistlib.dumps({"minmacs.closedTabs": [
+    {"bundleID": "com.apple.Safari", "url": "https://youtube.com/safari-import-fixture"},
+    {"bundleID": "com.google.Chrome", "url": "https://youtube.com/chrome-import-fixture"},
+]}))
+PY
+check "minmacs: the fixture browser history imports" 0 "$(mxe import-browser-fixture; echo $?)"
+check "minmacs: legacy import keeps Chromium URLs and omits Safari URLs" "0|1" \
+  "$(sqlite3 "$mx_edge/home/minmacs.sqlite" "SELECT SUM(instr(body, 'safari-import-fixture') > 0), SUM(instr(body, 'chrome-import-fixture') > 0) FROM rows;")"

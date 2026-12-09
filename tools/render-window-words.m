@@ -265,7 +265,7 @@ static void WindowWordChecks(void) {
         @[three(^(NSInteger n) { return MMWindowAfterTitle(n); }), @"none | After the fix | After all 2 fixes"],
         @[three(^(NSInteger n) { return MMWindowMoreLine(n, 0); }), @"none | 1 more below | 2 more below"],
         @[three(^(NSInteger n) { return MMWindowMoreLine(0, n); }), @"none | 1 more above | 2 more above"],
-        @[three(^(NSInteger n) { return MMWindowTabsName(n, @"Safari"); }), @"Safari | 1 localhost tab in Safari | 2 localhost tabs in Safari"],
+        @[three(^(NSInteger n) { return MMWindowTabsName(n, @"Chrome"); }), @"Chrome | 1 localhost tab in Chrome | 2 localhost tabs in Chrome"],
         @[three(^(NSInteger n) { return MMWindowReadyNote(n); }), @"none | 1 ready. It waits for your press. | 2 ready. They wait for your press."],
         @[three(^(NSInteger n) { return MMWindowCount(n, @"minute", @"minutes"); }), @"0 minutes | 1 minute | 2 minutes"],
         @[three(^(NSInteger n) { return MMWindowFactOpenTabs(n).phrase; }), @"none | 1 tab open | 2 tabs open"],
@@ -279,7 +279,7 @@ static void WindowWordChecks(void) {
     for (NSArray<NSString *> *c in counted) if (![c[0] isEqualToString:c[1]]) [miscounted addObject:[NSString stringWithFormat:@"%@, want %@", c[0], c[1]]];
     // And as the window draws them: a tabs row of one, the dock with one fix and with two.
     MMWindowRow *oneTab = [MMWindowRow new];
-    oneTab.kind = MMWindowTabs; oneTab.tabs = 1; oneTab.name = @"Safari";
+    oneTab.kind = MMWindowTabs; oneTab.tabs = 1; oneTab.name = @"Chrome";
     NSMutableArray<NSString *> *dockSaid = [NSMutableArray new];
     for (NSNumber *n in @[@0, @1, @2]) {
         MMWindowModel *dm = MMWindowFixture(@"busy");
@@ -296,7 +296,7 @@ static void WindowWordChecks(void) {
         [dockSaid addObject:[NSString stringWithFormat:@"%@ / %@ / %@", dd.fix.accessibilityLabel, n.integerValue ? dd.macLines.firstObject : @"-", drawn.firstObject ?: @"-"]];
     }
     NSString *dockLines = [dockSaid componentsJoinedByString:@" | "];
-    Check(miscounted.count == 0 && [oneTab.shownName isEqualToString:@"1 localhost tab in Safari"] &&
+    Check(miscounted.count == 0 && [oneTab.shownName isEqualToString:@"1 localhost tab in Chrome"] &&
           [dockLines isEqualToString:@"Fix Everything, no fixes to run / - / - | Fix Everything, 1 fix / After the fix / - | Fix Everything, 2 fixes / After all 2 fixes / 2 fixes, Wrap Up fix-auth-redirect first"],
           @"window words: every counted phrase reads right at 0, 1 and 2, one of a thing is never plural, in the model and as the dock draws it",
           [NSString stringWithFormat:@"%@ / %@. %@", oneTab.shownName, dockLines, [miscounted componentsJoinedByString:@" | "]]);
