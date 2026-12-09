@@ -89,16 +89,23 @@ fx_g() { git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gp
 fx_tree="$fx_dir/cli/app.worktrees/cli-tree"; mkdir -p "$fx_dir/cli/app" "$fx_dir/cli/app.worktrees"
 ( cd "$fx_dir/cli/app" && fx_g init -q && echo one > a.txt && fx_g add -A && fx_g commit -qm first && fx_g worktree add -q -b cli-tree "$fx_tree" main ) >/dev/null 2>&1
 fx_wf() { MINMACS_HOME="$fx_dir/cli" MINMACS_COLD=1 MINMACS_ROOTS="$fx_dir/cli" "$BIN" "$@"; }
+fx_rule_writes() {
+  python3 -I -c 'import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def state(name):
+    path = root / name
+    return json.loads(path.read_text()) if path.exists() else {}
+print(len(state("keeps.json")) + len(state("rules.json").get("protect", [])))' "$fx_dir/cli/workforest"
+}
 fx_wf trees keep "$fx_tree" >/dev/null 2>&1
 check "fixes: trees keep without the app exits 3" 3 "$?"
 fx_wf trees protect "$fx_tree" >/dev/null 2>&1
 check "fixes: trees protect without the app exits 3" 3 "$?"
-check "fixes: and neither wrote a keep or a protect rule" 0 \
-  "$(cat "$fx_dir/cli/workforest/"*.json 2>/dev/null | grep -c "$fx_tree")"
+check "fixes: and neither wrote a keep or a protect rule" 0 "$(fx_rule_writes)"
 check "fixes: trees keep --dry-run says what it would do" "would keep $(tilde "$fx_tree") for 7 days" "$(fx_wf trees keep "$fx_tree" --dry-run 2>/dev/null)"
 check "fixes: trees keep --days 1 --dry-run says 1 day" "would keep $(tilde "$fx_tree") for 1 day" "$(fx_wf trees keep "$fx_tree" --days 1 --dry-run 2>/dev/null)"
 check "fixes: trees protect --dry-run says what it would do" "would protect $(tilde "$fx_tree")" "$(fx_wf trees protect "$fx_tree" --dry-run 2>/dev/null)"
-check "fixes: the dry runs wrote nothing either" 0 "$(cat "$fx_dir/cli/workforest/"*.json 2>/dev/null | grep -c "$fx_tree")"
+check "fixes: the dry runs wrote nothing either" 0 "$(fx_rule_writes)"
 
 echo "-- Insomnia's hold has a record"
 check "fixes: insomnia hold runs through MMRunAction" "0 1" \

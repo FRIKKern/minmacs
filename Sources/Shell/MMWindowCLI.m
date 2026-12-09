@@ -8,6 +8,7 @@
 #import "Shell/MMWindowJSON.h"
 #import "Shell/MMWindowInsides.h"
 #import "CLI/MMCLI.h"
+#import "Core/Know/MMClutter.h"
 #import "UI/MMFormat.h"
 
 /// Sizes by the window's one rule, so the verb and the window give one number for one thing: memory in 1024s, the
@@ -48,8 +49,6 @@ static int Window(MMArgs *a) {
         if (![@[@"--json", @"--dry-run"] containsObject:arg]) return [a usageError];
     }
     MMSnapshot *s = a.snapshot;
-    MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
-                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
     // Open at login as the system holds it for this app bundle. A read only: nothing is registered here.
     BOOL login = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:login];
@@ -57,6 +56,9 @@ static int Window(MMArgs *a) {
     if (!a.inApp) x.cachesLooked = MMWindowLookedNowhere;
     // MinMacs itself, only where this runs in the app: a cold CLI is no MinMacs app, and has no row of its own.
     if (a.inApp) x.own = MMSelfOnBuild();
+    MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
+                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]
+                               includeTrash:[MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:s.facts.clutter]];
     MMWindowModel *m = MMWindowModelFrom(s, p, x);
     // cmux's insides, read once now, since the verb asks for what the window would show, D11. Only with a cmux row.
     MMWindowInsidesAttach(m, s, MMWindowInsidesReadOnce(m));

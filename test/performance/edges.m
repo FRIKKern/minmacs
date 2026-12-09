@@ -22,7 +22,8 @@
 @interface TThrowingPerformance : MMPerformance
 @end
 @implementation TThrowingPerformance
-+ (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack {
++ (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+          includeTrash:(BOOL)includeTrash {
     [NSException raise:@"FixtureBuild" format:@"fixture stopped the build"];
     return nil;
 }

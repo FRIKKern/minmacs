@@ -191,4 +191,6 @@ typedef NS_OPTIONS(NSUInteger, MMSignal) {
 void MMUsePowerSource(id<MMPowerSource> source);       // nil goes back to IOKit
 /// A power fact sheet built from a dictionary with the property names above as keys.
 MMPower *MMPowerFrom(NSDictionary *facts);
+/// Checks a buffer of NET_RT_FLAGS replies for an up, unscoped default gateway.
+BOOL MMRouteTableHasDefault(const void *bytes, size_t length);
 #endif

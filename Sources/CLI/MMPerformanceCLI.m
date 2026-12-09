@@ -37,7 +37,8 @@ int MMPerformanceVerb(MMArgs *a) {
     }
     MMSnapshot *s = a.snapshot;
     MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
-                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]];
+                                  lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]
+                               includeTrash:[MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:s.facts.clutter]];
     if (a.json) {
         NSMutableDictionary *j = [p.json mutableCopy];
         j[@"app"] = @(a.inApp);

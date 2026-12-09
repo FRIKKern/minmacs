@@ -396,13 +396,19 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
 /// The whole build reads the snapshot alone, as a Wrap Up plan does. A keep outside every Wrap Up walked a merged
 /// worktree's disk here, and the window waited on its first look for 169 of them, issue #253. MMRunAction checks fresh.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack {
+    return [self from:s history:history lookBack:lookBack includeTrash:YES];
+}
+
++ (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+         includeTrash:(BOOL)includeTrash {
     BOOL was = MMWrapUpOnSnapshot;
     MMWrapUpOnSnapshot = YES;
-    @try { return [self build:s history:history lookBack:lookBack]; }
+    @try { return [self build:s history:history lookBack:lookBack includeTrash:includeTrash]; }
     @finally { MMWrapUpOnSnapshot = was; }
 }
 
-+ (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack {
++ (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+          includeTrash:(BOOL)includeTrash {
     MMPerformance *m = [MMPerformance new];
     MMFacts *facts = s.facts;
     MMSample *sample = facts.sample;
@@ -429,7 +435,8 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
         }
         else if ([ek isEqualToString:@"minmacs/app"]) r = RowFor(f, MMPerformanceApps, MMPerformanceMemory);
         else if ([ek isEqualToString:@"workforest/worktree"]) r = RowFor(f, MMPerformanceWorktrees, MMPerformanceDisk);
-        else if ([ek isEqualToString:@"noonoo/clutter"]) r = RowFor(f, MMPerformanceClutter, MMPerformanceDisk);
+        else if ([ek isEqualToString:@"noonoo/clutter"] && (includeTrash || ![f.facts[@"kindID"] isEqualToString:@"trash"]))
+            r = RowFor(f, MMPerformanceClutter, MMPerformanceDisk);
         if (r) add(r);
     }
 

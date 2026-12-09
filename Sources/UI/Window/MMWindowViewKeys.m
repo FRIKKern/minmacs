@@ -1,5 +1,4 @@
-// The keys that move the active row, MMWindowViewParts.h: the arrows between the two sides, and Home, End, Page Up
-// and Page Down on its side.
+// The window's keyboard handling: shortcuts, Escape, and the keys that move the active row.
 #import "UI/Window/MMWindowViewParts.h"
 #import "UI/Window/MMWindowTree.h"
 
@@ -29,6 +28,35 @@ static NSString *MMWindowPageKey(MMWindowListView *list, NSString *active, unsig
 }
 
 @implementation MMWindowView (Keys)
+
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    // Only the key window's keys are the window's own. AppKit also offers a key no window took to every other window.
+    if (self.window.isKeyWindow && (flags & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand) {
+        NSString *key = e.charactersIgnoringModifiers.lowercaseString;
+        // The welcome has no Settings behind it: its two choices are on it.
+        if ([key isEqualToString:@","]) { if (!self.showsWelcome && !_quiet) self.showsSettings = !self.showsSettings; return YES; }
+        if ([key isEqualToString:@"q"]) { [self.host windowQuit]; return YES; }
+        if ([self editKey:e]) return YES;
+    }
+    return [super performKeyEquivalent:e];
+}
+
+- (void)keyDown:(NSEvent *)e {
+    // Return presses Start, wherever the keyboard is in the welcome.
+    if (self.showsWelcome && !_started && (e.keyCode == 36 || e.keyCode == 76)) { [_welcome pressStart]; return; }
+    // Until the menu has arrived no key reaches it, Tab among them. Escape still closes the window.
+    if (_quiet && e.keyCode != 53) return;
+    // The Menu key and Shift-F10 open the active row's menu, as a right-click does.
+    if (self.model && !self.showsWelcome && !self.showsSettings && [self menuKey:e]) return;
+    if (e.keyCode == 53 && self.window.isKeyWindow) [self cancelOperation:nil];
+    else if (!(self.model && !self.showsWelcome && !self.showsSettings && [self arrow:e.keyCode]) && ![self typeIntoAsk:e]) [super keyDown:e];
+}
+
+- (void)cancelOperation:(id)sender {
+    if (!self.window.isKeyWindow) return;
+    [self escape];
+}
 
 /// The arrow keys move the active row: up and down in its side, group after group, left and right to the row of
 /// the other side at its height. With none active, the first row of the side the key points to. Home, End, Page Up

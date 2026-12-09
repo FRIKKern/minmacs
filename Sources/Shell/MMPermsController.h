@@ -29,6 +29,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Shows the panel, reads at once, and opens System Settings at the pane of the first row that is not granted.
 /// A second open brings the panel back and opens nothing new.
 - (void)open:(NSString *)from;
+/// Opens the Full Disk Access pane and verifies the status in the companion panel.
+- (void)openFullDisk:(NSString *)from;
 - (void)close;
 @property (readonly) BOOL isOpen;
 @property (readonly, nullable) MMPermsModel *model;
@@ -52,8 +54,9 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @class MMVerbSpec;
-/// `minmacs permissions [open] [--json]`, MMPermsCLI.m. The shell adds it with MMAddVerb.
+/// The permissions panel and read-only status verbs, MMPermsCLI.m.
 MMVerbSpec *MMPermsVerbSpec(void);
+MMVerbSpec *MMSettingsVerbSpec(void);
 
 /// The statuses as the panel's facts, plain values for the UI.
 NSArray<MMPermsFact *> *MMPermsFacts(NSArray<MMPermStatus *> *statuses);

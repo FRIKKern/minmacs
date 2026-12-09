@@ -1,6 +1,7 @@
 // Made-up days for the render tool and the checks, in the spirit of 195-a's Quiet, Busy and Peak.
 // Nothing here is measured. Every name is invented, and the numbers only have to look like a working Mac.
 #import "UI/Window/MMPermsModel.h"
+#import "UI/MMSettings.h"
 #import "UI/Window/MMWindowFixtureParts.h"
 #import "UI/MMFormat.h"
 
@@ -44,7 +45,6 @@ static MMWindowSettings *SettingsLike(NSArray<NSNumber *> *picked, NSDictionary<
                     MMWindowServerSwitch(YES, MMWindowServerNote(YES, nil, YES, @"Rex Server")),
                     MMWindowLidSwitch(YES, NO, @"Working with the lid shut now."), MMWindowLoginSwitch(YES, nil), MMWindowPullsSwitch(YES), MMWindowAskClaudeSwitch(YES)];
     s.permissions = YES;
-    s.permissionsNote = MMPermsSettingsNote(MMPermsLookNotAdded);
     return s;
 }
 
@@ -96,7 +96,7 @@ static uint64_t LeftoversBack(NSArray<MMWindowRow *> *caches) {
 
 /// Each day with its log. "log-empty", "log-new", "log-busy" and "log-undo" are the young, the young, the busy and the
 /// young day with an empty log, a new Mac's first hour, 300 entries over a month and the Undo presses with two runs. The days of a new Mac show the first hour too.
-MMWindowModel *MMWindowFixture(NSString *name) {
+static MMWindowModel *Fixture(NSString *name) {
     // Ask MinMacs on the busy day: the field alone, or an answer in the log's place, MMWindowFixtureAsk.m.
     if ([name hasPrefix:@"ask-"]) {
         MMWindowModel *m = Day(@"busy");
@@ -125,6 +125,15 @@ MMWindowModel *MMWindowFixture(NSString *name) {
                   : [name isEqualToString:@"log-new"] || [name isEqualToString:@"young"] || [name isEqualToString:@"calm"] || week || [name hasPrefix:@"strip-"] || [name hasPrefix:@"welcome"] ? @"new" : @"day";
     m.log = MMWindowFixtureLog(log);
     if ([name hasPrefix:@"strip-"]) MMWindowFixtureStripHour(m, name);
+    return m;
+}
+
+MMWindowModel *MMWindowFixture(NSString *name) {
+    BOOL enabled = [name isEqualToString:@"elevated-enabled"];
+    MMWindowModel *m = Fixture(enabled ? @"calm" : name);
+    MMPermsLook disk = enabled ? MMPermsLookGranted : MMPermsLookNotAdded;
+    m.settings.fullDiskNote = MMPermsSettingsNote(disk);
+    m.settings.switches = [m.settings.switches arrayByAddingObjectsFromArray:MMSettingsElevatedSwitches(enabled, enabled, disk)];
     return m;
 }
 

@@ -18,7 +18,7 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 /// A trailing * matches a prefix, *text* matches inside the id, and an exact id wins over any pattern (#43).
 /// ignoreServing matches the same way, and !<bundle id> is an exception to a pattern (#44).
 /// Defaults are merged on every load, never moving or removing an entry the person made (#45).
-/// Reads and writes go through MMStateFile, so the app and the CLI take turns on the file.
+/// Writes go through MMStateFile, so the app and the CLI take turns on the file.
 @interface MMMinMacsRules : NSObject
 + (instancetype)shared;
 @property (readonly, copy) NSString *path;
@@ -31,7 +31,7 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 - (void)addNoiseHost:(NSString *)host;
 - (BOOL)ignoresServing:(NSString *)bundleID;
 - (void)setIgnoresServing:(BOOL)ignore forBundleID:(NSString *)bundleID;
-/// Reads the file again and merges defaults it lacks. Writes only when something was added.
+/// Reads the file again and merges defaults in memory. Creates a default file if it is missing.
 - (void)reload;
 /// The lists as they stand, as one object that is replaced whenever they change, on disk or through this class.
 /// The expert's input digest reads its identity, issue #52.
@@ -44,7 +44,8 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 @interface MMMinMacsTab : NSObject
 @property (copy) NSString *url, *title, *host;
 @property (copy) NSString *verdict;                     // noise, work or other, from the rules
-@property NSInteger windowID, tabID;                    // tabID is the tab's id in Chromium, its index in Safari
+/// AppleScript IDs are strings or numbers. Safari uses a one-based number for the tab position.
+@property (nonatomic, strong) id windowID, tabID;
 /// YES for a tab of a private window. A bridge skips those windows, and the expert drops any such tab it is handed.
 @property BOOL privateWindow;
 @end
@@ -67,14 +68,21 @@ void MMMinMacsUseTabBridge(id<MMMinMacsTabBridge> bridge);   // nil goes back to
 id<MMMinMacsTabBridge> MMMinMacsTabBridgeNow(void);
 BOOL MMMinMacsIsBrowser(NSString *bundleID);            // a browser MinMacs knows
 BOOL MMMinMacsCanTrim(NSString *bundleID);              // one whose tabs it can read
+BOOL MMMinMacsHasStableTabIDs(NSString *bundleID);      // tab IDs survive changes to tab positions
 /// YES for localhost, any name under .localhost, any 127.x.x.x address and ::1, with or without a trailing dot:
 /// the loopback hosts whose tabs Wrap Up closes when a server part stops their port.
 BOOL MMMinMacsIsLocalHost(NSString *host);
 /// The TCP port of url: the one it names, else 80 for http and 443 for https. 0 for any other scheme.
 NSInteger MMMinMacsPortOf(NSString *url);
+/// Reads a canonical MMProcKeyString, or returns a zero key.
+MMProcKey MMMinMacsProcKey(NSString *instance);
+/// Validates the browser and URLs in a reopen record, then calls the tab bridge.
+NSString *MMMinMacsReopenTabs(NSString *bundleID, NSString *appPath, NSArray<NSString *> *urls);
 #ifdef MM_TESTS
 /// Treats a fixture app as a Chromium browser, so a test never needs a real browser's bundle id.
 void MMMinMacsAddTestBrowser(NSString *bundleID);
+/// Runs the Apple events bridge against a fixture instead of asking ScriptingBridge for an application.
+id<MMMinMacsTabBridge> MMMinMacsTabBridgeForTestApp(id app);
 #endif
 
 #pragma mark Input
@@ -129,7 +137,7 @@ void MMMinMacsAddTestBrowser(NSString *bundleID);
 - (NSDictionary *)statusJSON:(MMSnapshot *)s;
 - (NSString *)statusLine:(MMSnapshot *)s;
 /// Its part of `minmacs restore`: every MinMacs record that can be restored, or the one with rid.
-/// Reopens trimmed tabs through the tab bridge, then restores the record through MMUndo. Blocks. Never on main.
+/// Restores each record through MMUndo. Blocks. Never on main.
 /// Returns one result per record: rid, subject, ok and problem.
 - (NSArray<NSDictionary *> *)restore:(NSString *)rid dryRun:(BOOL)dryRun;
 /// YES when this app instance was asked to quit before, so Force Quit is a second request.
@@ -138,7 +146,7 @@ void MMMinMacsAddTestBrowser(NSString *bundleID);
 
 #pragma mark Wrap Up
 
-/// Wrap Up, issue #27. Helpers: the processes a finished workstream left behind. Tabs: for each running browser
+/// Wrap Up, issue #27. Helpers: the processes a finished workstream left behind. Tabs: for each running browser with stable tab IDs
 /// whose tabs MinMacs reads, one part that closes its tabs on a loopback host (MMMinMacsIsLocalHost) at a port a server part
 /// stops, titled "Close 3 localhost tabs in Google Chrome". A browser off the close list, one a working agent
 /// started, and private windows are never touched. No browser is quit. The record keeps what closed, and the

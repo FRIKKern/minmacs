@@ -112,6 +112,10 @@ check "trees list with no roots says no folder is watched" yes "$(case "$r" in (
 check "trees list with no roots never prints under ." no "$(case "$r" in (*"under ."*) echo yes;; (*) echo no;; esac)"
 r=$(env -u MINMACS_ROOTS "$MM" trees rules 2>&1)
 check "trees rules with no roots says no folder is watched" yes "$(case "$r" in (*"No folder is watched for worktrees"*core/rules.json*) echo yes;; (*) echo no;; esac)"
+wf_long_root="$wf/$(python3 -c 'print("x" * 256)')"
+r=$(MINMACS_ROOTS="$wf_long_root" "$WF" rules 2>&1)
+check "workforest rules skips an uninspectable root without asking for Full Disk Access" yes \
+  "$(case "$r" in (*"Full Disk Access"*) echo no;; (*"leaves alone $(tilde "$wf_long_root"), "*) echo yes;; (*) echo no;; esac)"
 
 echo "== a worktree's story: its last commit, where it stands against main, and its pull request"
 check "the last commit's subject is read in the same git run as its time" "squash part two|try a thing" "$(get squash "['subject']")|$(get judged "['subject']")"
