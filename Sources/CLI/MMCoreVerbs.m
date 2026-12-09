@@ -216,6 +216,7 @@ static NSDictionary *MacNet(MMPower *p) {
 
 static int Status(MMArgs *a) {
     MMSnapshot *s = a.snapshot;
+    NSArray<NSDictionary *> *unreadableRoots = MMRepoIndex.shared.unreadableRoots;
     NSNumber *free = s.facts.power.dataVolumeFreeBytes;
     NSString *warning = free && free.unsignedLongLongValue < 10000000000ULL
         ? [NSString stringWithFormat:@"Only %@ free on the data volume (under 10 GB).", MMBytes(free.unsignedLongLongValue)] : nil;
@@ -227,6 +228,7 @@ static int Status(MMArgs *a) {
         NSMutableDictionary *full = [j mutableCopy];
         [full addEntriesFromDictionary:MacNet(s.facts.power)];
         full[@"warnings"] = warning ? @[warning] : @[];
+        full[@"unreadableWorktreeRoots"] = unreadableRoots;
         [a printJSON:full];
         return 0;
     }
@@ -240,6 +242,8 @@ static int Status(MMArgs *a) {
         if (x[@"badge"] != NSNull.null) [parts addObject:[NSString stringWithFormat:@"%@ to act on", x[@"badge"]]];
         if (![x[@"iconVisible"] boolValue]) [parts addObject:@"icon hidden"];
         [a print:@"%@%@", Pad(PlainName(x[@"expert"], x[@"name"]), 12), parts.count ? [parts componentsJoinedByString:@", "] : @"nothing found"];
+        if ([x[@"expert"] isEqualToString:@"workforest"])
+            for (NSDictionary *root in unreadableRoots) [a print:@"  %@", MMUnreadableWorktreeRootWords(root)];
     }
     return 0;
 }
