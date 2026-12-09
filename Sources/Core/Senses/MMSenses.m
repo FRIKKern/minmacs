@@ -439,30 +439,54 @@ static io_service_t RootDomain(void) {
     return rd;
 }
 
-/// YES when the routing table holds an up default route, IPv4 or IPv6. One NET_RT_FLAGS sysctl per family.
+#ifndef MM_TESTS
+static
+#endif
+BOOL MMRouteTableHasDefault(const void *bytes, size_t length) {
+    const uint8_t *next = bytes;
+    while (length >= sizeof(struct rt_msghdr)) {
+        struct rt_msghdr rtm;
+        memcpy(&rtm, next, sizeof rtm);
+        size_t messageLength = rtm.rtm_msglen;
+        if (messageLength < sizeof rtm || messageLength > length) break;
+        const uint8_t *dst = next + sizeof rtm;
+        size_t available = messageLength - sizeof rtm;
+        next += messageLength;
+        length -= messageLength;
+        if (rtm.rtm_version != RTM_VERSION || !(rtm.rtm_flags & RTF_UP) || !(rtm.rtm_flags & RTF_GATEWAY) ||
+            (rtm.rtm_flags & RTF_IFSCOPE) || !(rtm.rtm_addrs & RTA_DST) || available < 2) continue;
+        size_t addressLength = dst[0];
+        if (addressLength > available) continue;
+        if (dst[1] == AF_INET && addressLength >= sizeof(struct sockaddr_in)) {
+            struct sockaddr_in address;
+            memcpy(&address, dst, sizeof address);
+            if (address.sin_addr.s_addr == INADDR_ANY) return YES;
+        } else if (dst[1] == AF_INET6 && addressLength >= sizeof(struct sockaddr_in6)) {
+            struct sockaddr_in6 address;
+            memcpy(&address, dst, sizeof address);
+            if (IN6_IS_ADDR_UNSPECIFIED(&address.sin6_addr)) return YES;
+        }
+    }
+    return NO;
+}
+
+/// YES when the routing table holds an up default route, IPv4 or IPv6.
 static BOOL HasDefaultRoute(void) {
     int families[2] = { AF_INET, AF_INET6 };
     for (int f = 0; f < 2; f++) {
         int mib[6] = { CTL_NET, PF_ROUTE, 0, families[f], NET_RT_FLAGS, RTF_GATEWAY };
-        size_t len = 0;
-        if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) continue;
-        char *buf = malloc(len);
-        if (!buf) continue;
-        BOOL found = NO;
-        if (sysctl(mib, 6, buf, &len, NULL, 0) == 0) {
-            for (char *p = buf; p + sizeof(struct rt_msghdr) <= buf + len && !found; ) {
-                struct rt_msghdr *rtm = (struct rt_msghdr *)p;
-                if (rtm->rtm_msglen == 0) break;
-                struct sockaddr *dst = (struct sockaddr *)(rtm + 1);
-                if ((rtm->rtm_flags & RTF_UP) && (rtm->rtm_addrs & RTA_DST) && !(rtm->rtm_flags & RTF_IFSCOPE)) {
-                    if (dst->sa_family == AF_INET) found = ((struct sockaddr_in *)dst)->sin_addr.s_addr == 0;
-                    else if (dst->sa_family == AF_INET6) found = IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)dst)->sin6_addr);
-                }
-                p += rtm->rtm_msglen;
-            }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            size_t len = 0;
+            if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) break;
+            void *buf = malloc(len);
+            if (!buf) break;
+            int status = sysctl(mib, 6, buf, &len, NULL, 0);
+            BOOL grew = status != 0 && errno == ENOMEM;
+            BOOL found = status == 0 && MMRouteTableHasDefault(buf, len);
+            free(buf);
+            if (found) return YES;
+            if (!grew) break;
         }
-        free(buf);
-        if (found) return YES;
     }
     return NO;
 }
@@ -508,13 +532,14 @@ static MMPower *ReadPowerFromSystem(void) {
         p.dataVolumeFreeBytes = @((uint64_t)fs.f_bavail * fs.f_bsize);
     CFDictionaryRef byPid = NULL;
     if (IOPMCopyAssertionsByProcess(&byPid) == kIOReturnSuccess && byPid) {
-        NSDictionary *d = CFBridgingRelease(byPid);
+        NSDictionary *d = (__bridge NSDictionary *)byPid;
         NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:d.count];
         for (id k in d) if ([k isKindOfClass:NSNumber.class] && [d[k] isKindOfClass:NSArray.class]) out[k] = d[k];
         p.assertionsByPid = out;
     } else {
         p.assertionsByPid = @{};
     }
+    if (byPid) CFRelease(byPid);
     return p;
 }
 

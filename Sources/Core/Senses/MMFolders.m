@@ -50,13 +50,18 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
 
 - (FSEventStreamEventId)savedId {
     NSString *s = [NSString stringWithContentsOfFile:self.idPath encoding:NSUTF8StringEncoding error:nil];
-    return (FSEventStreamEventId)strtoull(s.UTF8String ?: "0", NULL, 10);
+    const char *start = s.UTF8String;
+    if (!start || *start < '0' || *start > '9' || strlen(start) != s.length) return 0;
+    char *end;
+    errno = 0;
+    FSEventStreamEventId eid = strtoull(start, &end, 10);
+    if (errno || (*end && strcmp(end, "\n") != 0) || eid == kFSEventStreamEventIdSinceNow) return 0;
+    return eid;
 }
 
 - (void)saveId:(FSEventStreamEventId)eid {
-    if (!eid) return;
-    [[NSString stringWithFormat:@"%llu\n", eid] writeToFile:self.idPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    _savedAt = NSDate.date;
+    if ([[NSString stringWithFormat:@"%llu\n", eid] writeToFile:self.idPath atomically:YES encoding:NSUTF8StringEncoding error:nil])
+        _savedAt = NSDate.date;
 }
 
 + (instancetype)watch:(NSArray<NSString *> *)roots name:(NSString *)name skip:(NSArray<NSString *> *)skip
@@ -71,20 +76,32 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     _q = MMQueue(@"core", self.name, QOS_CLASS_UTILITY);
     dispatch_queue_set_specific(_q, &kQueueKey, (__bridge void *)_q, NULL);
     FSEventStreamEventId since = [self savedId];
-    if (!since) { since = kFSEventStreamEventIdSinceNow; [self saveId:FSEventsGetCurrentEventId()]; }
-    _replaying = since != kFSEventStreamEventIdSinceNow;
+    _replaying = since != 0;
+    _lastId = since ?: FSEventsGetCurrentEventId();
     FSEventStreamContext ctx = { .info = (__bridge void *)self };
     // FSEvents opens each root here. A root macOS guards with a prompt holds the open() until someone answers, so
     // the start is marked, and a long one is named in a notice, D3. Callers leave such roots out, MMVolumes.h.
     MMStall *stall = [MMStall enter:[NSString stringWithFormat:@"The folder watch %@", self.name]];
     stall.path = self.roots.firstObject;
-    _stream = FSEventStreamCreate(NULL, Changed, &ctx, (__bridge CFArrayRef)self.roots, since, kLatency,
+    _stream = FSEventStreamCreate(NULL, Changed, &ctx, (__bridge CFArrayRef)self.roots,
+                                  since ?: kFSEventStreamEventIdSinceNow, kLatency,
                                   kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
     [stall leave];
     if (!_stream) return NO;
     FSEventStreamSetDispatchQueue(_stream, _q);
-    if (!FSEventStreamStart(_stream)) { FSEventStreamInvalidate(_stream); FSEventStreamRelease(_stream); _stream = NULL; return NO; }
-    return YES;
+    __block BOOL started;
+    dispatch_block_t start = ^{
+        started = FSEventStreamStart(self->_stream);
+        if (started) {
+            if (!since) [self saveId:self->_lastId];
+        } else {
+            FSEventStreamInvalidate(self->_stream);
+            FSEventStreamRelease(self->_stream);
+            self->_stream = NULL;
+        }
+    };
+    if (dispatch_get_specific(&kQueueKey) == (__bridge void *)_q) start(); else dispatch_sync(_q, start);
+    return started;
 }
 
 /// YES when the replay already delivered the event with this id, so this delivery is its second. Only the same id
@@ -115,34 +132,46 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags
            ids:(const FSEventStreamEventId *)ids {
     NSMutableSet *dirs = [NSMutableSet new];
-    BOOL rescan = NO;
+    BOOL rescan = NO, wrapped = NO;
     for (size_t i = 0; i < n; i++) {
-        if (ids[i] > _lastId) _lastId = ids[i];
         FSEventStreamEventFlags f = flags[i];
+        if (f & kFSEventStreamEventFlagEventIdsWrapped) {
+            _lastId = _replayedCount = _replayedMax = 0;
+            _replaying = NO;
+            wrapped = rescan = YES;
+            [dirs addObjectsFromArray:self.roots];
+        }
+        if (ids[i] != kFSEventStreamEventIdSinceNow && ids[i] > _lastId) _lastId = ids[i];
         if (f & kFSEventStreamEventFlagHistoryDone) { _replaying = NO; continue; }
-        if (f & kFSEventStreamEventFlagEventIdsWrapped) _replayedCount = 0;
         if ([self deliveredBefore:ids[i]] && !(f & kNeverFolded)) continue;
-        NSString *path = [NSFileManager.defaultManager stringWithFileSystemRepresentation:paths[i] length:strlen(paths[i])];
+        const char *bytes = paths ? paths[i] : NULL;
+        NSString *path = bytes ? [[NSString alloc] initWithUTF8String:bytes] : nil;
+        if (![path hasPrefix:@"/"]) {
+            [dirs addObjectsFromArray:self.roots];
+            rescan = YES;
+            continue;
+        }
         if (path.length > 1 && [path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
         if ([self skips:path]) continue;
         if (f & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
                  kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)) rescan = YES;
         [dirs addObject:path];
     }
-    if (!_savedAt || -_savedAt.timeIntervalSinceNow >= kSaveEvery) [self saveId:_lastId];
     if (dirs.count && self.changed) self.changed(dirs, rescan);
+    if (wrapped || (_lastId && (!_savedAt || -_savedAt.timeIntervalSinceNow >= kSaveEvery))) [self saveId:_lastId];
 }
 
 - (void)stop {
-    if (!_stream) return;
-    FSEventStreamRef s = _stream;
-    _stream = NULL;
-    FSEventStreamStop(s);
-    FSEventStreamInvalidate(s);
-    // Callbacks run on _q, so waiting on it means none is running when the id is saved and the stream freed.
-    void (^finish)(void) = ^{
-        FSEventStreamEventId latest = FSEventStreamGetLatestEventId(s);
-        [self saveId:MAX(latest, self->_lastId)];
+    if (!_q) return;
+    // stop also runs during dealloc. The synchronous block uses the watch without retaining it.
+    __unsafe_unretained MMFolderWatch *watch = self;
+    dispatch_block_t finish = ^{
+        FSEventStreamRef s = watch->_stream;
+        if (!s) return;
+        watch->_stream = NULL;
+        FSEventStreamStop(s);
+        FSEventStreamInvalidate(s);
+        [watch saveId:watch->_lastId];
         FSEventStreamRelease(s);
     };
     if (dispatch_get_specific(&kQueueKey) == (__bridge void *)_q) finish(); else dispatch_sync(_q, finish);

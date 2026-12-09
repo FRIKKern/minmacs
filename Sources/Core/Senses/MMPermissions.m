@@ -39,8 +39,11 @@ NSString *MMPermPaneURL(NSString *permID, NSString *bundleID) {
     if ([permID isEqualToString:MMPermFullDisk]) return @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
     if ([permID isEqualToString:MMPermAutomation]) return @"x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
     // MinMacs's own page in Notifications, by its bundle id. Without one, the list of every app.
-    if (bundleID.length) return [@"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" stringByAppendingString:bundleID];
-    return @"x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+    NSString *pane = @"x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+    NSCharacterSet *valid = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"];
+    if (bundleID.length && [bundleID rangeOfCharacterFromSet:valid.invertedSet].location == NSNotFound)
+        return [pane stringByAppendingFormat:@"?id=%@", bundleID];
+    return pane;
 }
 
 NSArray<NSString *> *MMAutoBrowsers(void) {
@@ -80,7 +83,6 @@ static MMPermStatus *Status(NSString *permID, MMPermState state) {
 
 MMPermStatus *MMPermFromNotes(MMNoteSettings n) {
     switch (n.auth) {
-        case MMNoteAuthUnknown: return Status(MMPermNotifications, MMPermUnknown);
         // Not asked yet: MinMacs is not in Notifications' list until it asks once.
         case MMNoteAuthNotDetermined: return Status(MMPermNotifications, MMPermNotAdded);
         // Denied, or delivered quietly to Notification Center only: Allow notifications is off.
@@ -91,7 +93,12 @@ MMPermStatus *MMPermFromNotes(MMNoteSettings n) {
             return s;
         }
         case MMNoteAuthAuthorized: break;
+        default: return Status(MMPermNotifications, MMPermUnknown);
     }
+    if (n.style < MMNoteStyleNone || n.style > MMNoteStyleAlert ||
+        n.center < MMNoteSwitchNotSupported || n.center > MMNoteSwitchOn ||
+        n.lockScreen < MMNoteSwitchNotSupported || n.lockScreen > MMNoteSwitchOn)
+        return Status(MMPermNotifications, MMPermUnknown);
     // Allowed. Granted only when a notification is shown in every spot that matters.
     NSMutableArray *off = [NSMutableArray new];
     if (n.style == MMNoteStyleNone) [off addObject:MMNoteSpotStyle];
@@ -103,22 +110,29 @@ MMPermStatus *MMPermFromNotes(MMNoteSettings n) {
 }
 
 MMPermStatus *MMPermFromFullDisk(NSInteger probe, BOOL dropped) {
-    MMPermStatus *s = Status(MMPermFullDisk, probe > 0 ? MMPermGranted : probe < 0 ? MMPermUnknown : dropped ? MMPermAddedOff : MMPermNotAdded);
+    MMPermState state = MMPermUnknown;
+    if (probe == 1) state = MMPermGranted;
+    if (probe == 0) state = dropped ? MMPermAddedOff : MMPermNotAdded;
+    MMPermStatus *s = Status(MMPermFullDisk, state);
     s.dropped = dropped;
     return s;
 }
 
 MMPermStatus *MMPermFromAutomation(NSArray<MMAutoTarget *> *targets) {
     NSMutableArray *waiting = [NSMutableArray new], *denied = [NSMutableArray new];
-    NSInteger running = 0;
+    BOOL granted = NO, unknown = NO;
     for (MMAutoTarget *t in targets) {
-        if (t.answer == MMAutoNotRunning) continue;
-        running++;
-        if (t.answer == MMAutoDenied) [denied addObject:t.name];
-        if (t.answer == MMAutoWouldAsk) [waiting addObject:t.name];
+        NSString *name = t.name.length ? t.name : t.bundleID ?: @"";
+        switch (t.answer) {
+            case MMAutoNotRunning: break;
+            case MMAutoGranted: granted = YES; break;
+            case MMAutoDenied: [denied addObject:name]; break;
+            case MMAutoWouldAsk: [waiting addObject:name]; break;
+            default: unknown = YES; break;
+        }
     }
     // No browser runs: macOS cannot be asked about one, so nothing is claimed.
-    MMPermState st = !running ? MMPermUnknown : denied.count ? MMPermAddedOff : waiting.count ? MMPermNotAdded : MMPermGranted;
+    MMPermState st = denied.count ? MMPermAddedOff : waiting.count ? MMPermNotAdded : granted && !unknown ? MMPermGranted : MMPermUnknown;
     MMPermStatus *s = Status(MMPermAutomation, st);
     s.waitingOn = waiting; s.deniedBy = denied;
     return s;
@@ -132,37 +146,41 @@ NSString *MMPermActive(NSArray<MMPermStatus *> *statuses, NSString *picked) {
 }
 
 BOOL MMPermRequiredDone(NSArray<MMPermStatus *> *statuses) {
-    NSInteger required = 0;
+    BOOL disk = NO, notes = NO;
     for (MMPermStatus *s in statuses) {
-        if (MMPermOptional(s.permID)) continue;
-        required++;
+        BOOL isDisk = [s.permID isEqualToString:MMPermFullDisk];
+        BOOL isNotes = [s.permID isEqualToString:MMPermNotifications];
+        if (!isDisk && !isNotes) continue;
         if (s.state != MMPermGranted) return NO;
+        disk |= isDisk;
+        notes |= isNotes;
     }
-    return required > 0;
+    return disk && notes;
 }
 
 @implementation MMPermTrack {
     NSArray<MMPermStatus *> *_last;
     NSArray<NSString *> *_lost;
+    NSDictionary<NSString *, NSNumber *> *_states;
 }
 - (NSArray<MMPermStatus *> *)last { @synchronized (self) { return _last ?: @[]; } }
 - (NSArray<NSString *> *)lost { @synchronized (self) { return _lost ?: @[]; } }
 - (NSArray<NSString *> *)take:(NSArray<MMPermStatus *> *)now {
     @synchronized (self) {
         NSMutableArray *flipped = [NSMutableArray new], *lost = [NSMutableArray new];
-        if (_last) {
-            NSMutableDictionary<NSString *, MMPermStatus *> *was = [NSMutableDictionary new];
-            for (MMPermStatus *s in _last) was[s.permID] = s;
-            for (MMPermStatus *s in now) {
-                MMPermStatus *w = was[s.permID];
-                if (!w) continue;
-                if (s.state == MMPermGranted && w.state != MMPermGranted) [flipped addObject:s.permID];
-                if (s.state != MMPermGranted && w.state == MMPermGranted) [lost addObject:s.permID];
-            }
+        NSMutableDictionary *states = [NSMutableDictionary new];
+        for (MMPermStatus *s in now) {
+            if (!s.permID.length || states[s.permID]) continue;
+            states[s.permID] = @(s.state);
+            NSNumber *previous = _states[s.permID];
+            if (!previous) continue;
+            if (s.state == MMPermGranted && previous.integerValue != MMPermGranted) [flipped addObject:s.permID];
+            if (s.state != MMPermGranted && previous.integerValue == MMPermGranted) [lost addObject:s.permID];
         }
+        _states = states;
         _last = [now copy];
-        _lost = lost;
-        return flipped;
+        _lost = [lost copy];
+        return [flipped copy];
     }
 }
 @end

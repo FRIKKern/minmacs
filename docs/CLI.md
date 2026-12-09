@@ -45,6 +45,10 @@ status [--json]
 
 Flags: `--json`.
 
+WorkForest lists each unreadable root below its summary. The summary counts worktrees from the readable scan. Where a previous scan found checkouts under an unreadable root, the line gives the last known count, including main checkouts. Those checkouts stay out of reviews and actions until the scan can read them again.
+
+`status --json` lists these roots in `unreadableWorktreeRoots`. Each entry gives `path`, `state` set to `"not readable"`, `reason`, and `lastKnownCheckouts`, which is null when no previous count is available.
+
 #### `net`
 
 The whole Mac's network: the route out, bytes and rates, and the home volume's size.
@@ -236,7 +240,7 @@ Flags: `--json`.
 | `agents.list` | Each agent: `pid`, `name`, `harness`, `state` (`working`, `waiting`, `idle` or `unknown`), `working`, and the TCP `ports` its process tree listens on |
 | `quiet.active`, `quiet.holders` | Whether a quiet hold is active, and each one as `quiet --json` gives it |
 | `minmacs` | What the app costs, since its launch: `pid`, `runningSeconds`, `sinceLaunch.cpuPercent` and `sinceLaunch.idleWakeupsPerSecond`, `memory.footprintBytes` and `memory.peakBytes`, the `budgets` and the budgets it is `over`. In the app it reads itself; from the CLI it reads the pid the app gives on core.sock. Null with no app |
-| `provision` | D3: what this Mac still needs a person for once, read without asking anything. `unattended`; `lidRuleInstalled`, whether the sudoers rule lid mode needs is in place; `notificationsAuthorized`, null outside the app, which alone can read it; `loginItem`, `enabled`, `requiresApproval`, `notRegistered` or `notFound`, and `loginItemApproved`, null where it cannot be read; `needsPerson`, the names of what is missing: `lidRule`, `notifications`, `loginItem` |
+| `provision` | D3: what this Mac still needs a person for once, read without asking anything. `unattended`; `lidRuleInstalled`, whether the sudoers rule lid mode needs is in place; `notificationsAuthorized`, null outside the app, which alone can read it; `loginItem`, `enabled`, `requiresApproval`, `notRegistered` or `notFound`, and `loginItemApproved`, null where it cannot be read. `needsPerson` lists missing grants or setup as `lidRule`, `fullDisk`, `notifications` or `loginItem`. `fullDisk` appears when the Full Disk Access probe was refused. A cold read probes the CLI process, while a running app reports its own access. |
 
 An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, the screen left on and a quiet hold for a screen recording. `test/device.sh` checks these cases on fixture power facts and displays:
 

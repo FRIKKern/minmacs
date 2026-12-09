@@ -12,6 +12,8 @@ clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14
   -lsqlite3 -o "$KT" >"$K/clang.log" 2>&1
 check "the Know tool builds" 0 "$?"
 check "the Know sources have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$K/clang.log")"
+"$KT" resilience
+check "the Know resilience checks pass" 0 "$?"
 # The fixtures run under names of their own, so nothing else that looks for a fakeagent can reach them.
 # Other runs on this Mac start fake agents too, so the names carry this run's pid and stay under 16 characters.
 KA="mmka$$"; KH="mmkh$$"
@@ -244,8 +246,11 @@ echo "-- a file Know reads that is a named pipe, a socket or a device, issue #96
 
 echo "-- Codex turns, TESTS.md question 10"
 stop "$FA"
+# Only match the Codex row, so a launcher above the test cannot count the fixture as its own agent.
+mkdir -p "$K/codexrows"
+cp "$bundled/codex.json" "$K/codexrows/"
 ( cd "$K/proj" && exec "$K/bin/codex" ) & CX=$!; procs="$procs $CX"; sleep 1
-codexstate() { "$KT" agents --rows "$bundled" | of "$CX" "$1"; }
+codexstate() { "$KT" agents --rows "$K/codexrows" | of "$CX" "$1"; }
 check "a fake codex process matches the codex row" codex "$(codexstate id)"
 check "  newest turn completed: the row signals decide, and it is idle" idle "$(codexstate state)"
 python3 test/know/codexdb.py "$CODEX_HOME" "$K/proj" inProgress
