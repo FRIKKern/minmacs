@@ -157,7 +157,9 @@ printf 'while no MinMacs ran\n' >"$GP/linked/a.new"
 mv "$GP/linked/a.new" "$GP/linked/a.txt"
 GO=$("$GT" restart-b "$GP" "$GP/linked")
 check "git: the replay from the saved event id marks the changed worktree" 1 "$(printf '%s' "$GO" | json "j['facts']['dirty']")"
-check "  and git status runs for it alone" "yes|0" "$(gt_status_only statusPaths)|$(gs historyRuns)"
+gt_replay_status=$(printf '%s' "$GO" | json "'yes' if j['changedPath'] in j['statusPaths'] and not j['unexpectedStatusPaths'] else j['statusPaths']")
+check "  and git status runs only for checkouts covered by replay, with no history" "yes|0" \
+  "$gt_replay_status|$(gs historyRuns)"
 
 echo "-- a change in the middle of an update pass"
 GO=$("$GT" midpass "$GR" "$W/cp")

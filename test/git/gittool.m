@@ -39,6 +39,7 @@ static NSInteger Stat(NSString *k) { return MMRepoIndex.shared.stats[k].integerV
 // Separate FSEvents batches can drop the same checkout's status more than once. Keep the paths of actual
 // git status runs, so a second run for the changed checkout cannot hide a run in any other checkout.
 static NSMutableSet<NSString *> *statusPaths;
+static NSMutableSet<NSString *> *replayDirs, *replayRescans;
 
 static NSArray<NSString *> *StatusPaths(void) {
     @synchronized (statusPaths) { return [statusPaths.allObjects sortedArrayUsingSelector:@selector(compare:)]; }
@@ -340,9 +341,34 @@ static int RestartA(NSString *root) {
     return 0;
 }
 
+/// FSEvents can include setup writes that only reached the journal after the first watch saved its cursor.
+/// A rerun in another checkout needs its own file event or an explicit subtree rescan covering that checkout.
+static NSArray<NSString *> *UnexplainedReplayStatuses(MMWorktree *changed) {
+    NSMutableArray<NSString *> *unexpected = [NSMutableArray new];
+    for (NSString *path in StatusPaths()) {
+        if ([path isEqualToString:changed.path]) continue;
+        NSString *real = path.stringByResolvingSymlinksInPath;
+        NSString *prefix = [real stringByAppendingString:@"/"];
+        NSString *gitPrefix = [real stringByAppendingString:@"/.git/"];
+        BOOL covered = NO;
+        for (NSString *dir in replayDirs) {
+            if ([dir isEqualToString:real] || ([dir hasPrefix:prefix] && ![dir hasPrefix:gitPrefix])) {
+                covered = YES;
+                break;
+            }
+        }
+        for (NSString *dir in replayRescans)
+            if ([real isEqualToString:dir] || [real hasPrefix:[dir stringByAppendingString:@"/"]]) { covered = YES; break; }
+        if (!covered) [unexpected addObject:path];
+    }
+    return unexpected;
+}
+
 static int RestartB(NSString *root, NSString *path) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root.stringByStandardizingPath];
+    replayDirs = [NSMutableSet new];
+    replayRescans = [NSMutableSet new];
     StartWatching();   // replays from each root's saved event id
     Scan();
     [ix flushEventsForTesting];
@@ -353,7 +379,8 @@ static int RestartB(NSString *root, NSString *path) {
     NSDictionary *g = [ix factsFor:w wait:NO].json;
     Drain();
     Print(@{@"stats": ix.stats, @"facts": g ?: NSNull.null, @"worktrees": @(ix.worktrees.count),
-            @"statusPaths": StatusPaths(), @"changedPath": w.path ?: NSNull.null});
+            @"statusPaths": StatusPaths(), @"unexpectedStatusPaths": UnexplainedReplayStatuses(w),
+            @"changedPath": w.path ?: NSNull.null});
     return 0;
 }
 
@@ -471,8 +498,10 @@ int main(int argc, const char **argv) {
         if ([@[@"watch", @"bench", @"restart-b"] containsObject:cmd]) {
             statusPaths = [NSMutableSet new];
             MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
-                if ([step isEqualToString:@"status"]) {
-                    @synchronized (statusPaths) { [statusPaths addObject:path]; }
+                @synchronized (statusPaths) {
+                    if ([step isEqualToString:@"status"]) [statusPaths addObject:path];
+                    else if (replayDirs && [step isEqualToString:@"event"]) [replayDirs addObject:path.stringByResolvingSymlinksInPath];
+                    else if (replayRescans && [step isEqualToString:@"rescan"]) [replayRescans addObject:path.stringByResolvingSymlinksInPath];
                 }
             };
         }

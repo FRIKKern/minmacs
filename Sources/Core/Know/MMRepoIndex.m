@@ -1136,6 +1136,9 @@ static size_t UpdateWidth(void) {
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
                                          changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) for (NSString *dir in dirs) MMRepoIndexTestStep(rescan ? @"rescan" : @"event", dir);
+#endif
             [me invalidate:dirs subtrees:rescan];
             [me refresh:rescan ? nil : dirs];
         }];
