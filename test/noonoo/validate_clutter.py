@@ -45,6 +45,14 @@ for f in sys.argv[1:]:
         if d is not None and not (isinstance(d, list) and d and all(isinstance(a, str) and a for a in d)):
             errs.append("dryRun is the command's dry-run argv as a list of strings, or null when it has none")
         if c == "leak" and not row.get("signature"): errs.append("a leak row needs a signature")
+        if row.get("signature") == "aged-cache":
+            age = row.get("minAge")
+            if c != "leak" or not isinstance(age, (float, int)) or age < 86400:
+                errs.append("aged-cache needs a leak row and minAge of at least one day")
+        if "keepWhileRunning" in row:
+            guards = row["keepWhileRunning"]
+            if row.get("signature") != "aged-cache" or not isinstance(guards, list) or not guards or any(not isinstance(g, str) or not g for g in guards):
+                errs.append("keepWhileRunning needs an aged-cache row and at least one process name glob")
         if c in ("data", "report") and not row.get("ownerSetting") and c == "data": errs.append("a data row says who keeps it in ownerSetting")
         paths = [p for p in row["paths"] if isinstance(p, str)] if isinstance(row.get("paths"), list) else []   # check() reports a wrong type
         if row.get("rebuilt"):
