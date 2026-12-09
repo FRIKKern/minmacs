@@ -51,7 +51,8 @@ int MMWFExplain(MMArgs *a, MMFinding *f, MMSnapshot *s) {
     MMReview *r = [s reviewFor:@"workforest"];
     MMWFTree *t = MMWFTreeOf(f);
     // What the window last heard from gh about its branch, when that is known. The CLI never asks gh itself.
-    MMPullAnswer *pr = t.isMain || !t.branch.length ? nil : [MMPulls.shared knownFor:t.repo branch:t.branch head:t.head];
+    MMPullAnswer *pr = t.isMain || !t.branch.length || !t.head.length ? nil : [MMPulls.shared knownFor:t.repo branch:t.branch head:t.head];
+    if (![pr.head isEqualToString:t.head]) pr = nil;
     if (a.json) {
         NSMutableDictionary *j = [MMWFTreeJSON(f, s, r) mutableCopy];
         j[@"sentToModel"] = [MMWorkForestExpert.shared reviewFactsFor:f];
