@@ -52,7 +52,7 @@ static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment
         if ([t[@"pid"] intValue] != pid) continue;
         MMMinMacsTab *x = [MMMinMacsTab new];
         x.url = t[@"url"]; x.title = t[@"title"] ?: t[@"url"]; x.host = [NSURL URLWithString:x.url].host.lowercaseString ?: @"";
-        x.windowID = [t[@"window"] integerValue]; x.tabID = [t[@"id"] integerValue];
+        x.windowID = t[@"window"]; x.tabID = t[@"id"];
         x.privateWindow = [t[@"mode"] isEqual:@"incognito"];
         [out addObject:x];
     }
@@ -65,7 +65,7 @@ static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment
     NSMutableArray *closed = [NSMutableArray new];
     for (MMMinMacsTab *t in tabs) {
         for (NSMutableDictionary *e in [j[@"tabs"] copy]) {
-            if ([e[@"pid"] intValue] != pid || [e[@"window"] integerValue] != t.windowID || [e[@"id"] integerValue] != t.tabID) continue;
+            if ([e[@"pid"] intValue] != pid || ![e[@"window"] isEqual:t.windowID] || ![e[@"id"] isEqual:t.tabID]) continue;
             if (self.moveURL && [e[@"url"] isEqualToString:self.moveURL]) e[@"url"] = @"https://moved.example.org/";
             if (![e[@"url"] isEqualToString:t.url]) continue;
             [j[@"tabs"] removeObject:e];
@@ -298,7 +298,15 @@ int main(int argc, const char *argv[]) {
         for (int i = 2; i < argc; i++) [words addObject:@(argv[i])];
         NSDictionary *req = @{@"cli": words, @"program": @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath};
         __block NSDictionary *reply;
-        OffMain(^{ reply = MMCLIReply(req); });
+        BOOL wrapUp = words.count >= 2 && [words[0] isEqual:@"work"] && [words[1] isEqual:@"wrap-up"];
+        OffMain(^{
+            // Finish the cold snapshot's worktree walks before Wrap Up rechecks the caches. A queued walk can
+            // still have node_modules open during the recheck, which correctly keeps an open cache.
+            BOOL readNow = MMWFReadNow;
+            if (wrapUp) MMWFReadNow = YES;
+            reply = MMCLIReply(req);
+            MMWFReadNow = readNow;
+        });
         fputs([reply[@"out"] description].UTF8String ?: "", stdout);
         fputs([reply[@"err"] description].UTF8String ?: "", stderr);
         fflush(stdout);

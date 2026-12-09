@@ -1,10 +1,24 @@
 // Permissions, MMPermissions.h: the ids, the panes, the pure readings and the track of reads. The probes are in
 // MMPermProbe.m and the docking in MMPermDock.m.
 #import "Core/Senses/MMPermissions.h"
+#import "Core/Store/MMStore.h"
 
 NSString *const MMPermFullDisk = @"fullDisk";
 NSString *const MMPermNotifications = @"notifications";
 NSString *const MMPermAutomation = @"automation";
+
+NSString *MMElevatedPrefKey(MMElevatedScope scope) {
+    return scope == MMElevatedTrashMeasurement ? @"core.elevated.measureTrash" : @"core.elevated.tempCleanup";
+}
+
+BOOL MMElevatedEnabled(MMElevatedScope scope) {
+    id value = MMPref(MMElevatedPrefKey(scope));
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() && [value boolValue];
+}
+
+BOOL MMElevatedMayMeasureTrash(MMPermState fullDisk) {
+    return fullDisk == MMPermGranted && MMElevatedEnabled(MMElevatedTrashMeasurement);
+}
 NSString *const MMNoteSpotAllow = @"allow", *const MMNoteSpotStyle = @"style", *const MMNoteSpotCenter = @"center", *const MMNoteSpotLockScreen = @"lockScreen";
 
 NSString *MMPermStateWord(MMPermState state) {

@@ -25,6 +25,8 @@
 - (V)valueFor:(NSString *)key fingerprint:(NSString *)fingerprint orCompute:(V (^)(void))work wait:(BOOL)wait;
 /// The cached value whatever its fingerprint, or nil.
 - (V)peek:(NSString *)key;
+/// The subjects currently in the cache, including any read from disk.
+- (NSArray<NSString *> *)keys;
 /// YES when key has no value, or its value was made for another fingerprint.
 - (BOOL)changed:(NSString *)key fingerprint:(NSString *)fingerprint;
 /// Stores value for key now, made for fingerprint. nil removes the key.

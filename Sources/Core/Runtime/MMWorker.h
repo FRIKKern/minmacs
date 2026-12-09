@@ -8,14 +8,17 @@
 /// New code. Research track B built and timed an ad-hoc signed XPC service on this Mac: 13.9 ms cold, 0.03 ms a call.
 /// Requests and replies are property lists, so the same calls cross XPC and a pipe to a child unchanged.
 @protocol MMWorker <NSObject>
-/// The quick tier of the Sizer, P16, for each root. Each value holds the keys allocated, freedIfDeleted, files and errors.
+/// The quick tier of the Sizer, P16, for each root: allocated, freedIfDeleted, files, errors and permissionDenied.
 - (void)sizeTrees:(NSArray<NSString *> *)roots
             reply:(void (^)(NSDictionary<NSString *, NSDictionary *> *sizes, NSError *error))reply;
 /// The exact tier of the Sizer: the bytes deleting all roots together frees, with clone extents counted once.
 - (void)exactSize:(NSArray<NSString *> *)roots reply:(void (^)(uint64_t freed, NSError *error))reply;
 /// Repo and worktree discovery under roots, P25. Each entry holds path, repo, branch, locked, gitDir and common.
+/// Entries found through a backpointer also name the main checkout in discoveredBy. Both error maps hold path to POSIX error.
+/// Discovery errors come from the worktree catalog or its backpointers. Missing paths are omitted.
 - (void)findWorktrees:(NSArray<NSString *> *)roots skip:(NSArray<NSString *> *)names
-                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSError *error))reply;
+                reply:(void (^)(NSArray<NSDictionary *> *worktrees, NSDictionary<NSString *, NSNumber *> *unreadable,
+                                NSDictionary<NSString *, NSNumber *> *discoveryErrors, NSError *error))reply;
 @end
 
 /// The one worker. It starts on first use and is restarted when it dies. A request in flight then fails with an error.

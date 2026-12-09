@@ -10,5 +10,3 @@ MMMenuSpec *MMMinMacsMenu(void);
 MMCardFact *MMMinMacsFact(NSString *label, NSString *value);
 MMCardSpec *MMMinMacsCard(void);
 MMVerbSpec *MMMinMacsVerb(NSString *verb, NSString *usage, BOOL mutates, int (^run)(MMArgs *args));
-/// The words after the verb, such as @[@"quit", @"com.spotify.client", @"--force"].
-NSArray<NSString *> *MMMinMacsWords(MMArgs *args, NSString *verb);

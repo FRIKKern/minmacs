@@ -270,6 +270,28 @@ static NSString *Row(NSString *rid, double at) {
             " VALUES ('%@', 'server', 'you', 'manual', 'gainstest', '%@', %.3f, 1000, 0, 'none', 1);", rid, rid, at];
 }
 
+static void CorruptTrash(void) {
+    NSString *path = Path(@"corrupt-gains.sqlite");
+    MMGains *g = [[MMGains alloc] initWithPath:path];
+    NSString *to = Path(@"missing-trash-item"), *from = MakeFile(@"original-location");
+    NSArray *normal = @[@{@"to": to, @"from": from}];
+    for (NSString *rid in @[@"truncated", @"bad-entry", @"bad-inode", @"good"]) {
+        [g add:rid run:nil kind:MMGainCache part:nil who:MMGainByYou by:@"manual" expert:gExpert subject:rid workstream:nil
+            at:NSDate.date memory:0 disk:100 diskState:MMGainDiskTrash trashed:normal items:1];
+    }
+    Exec(path, @"UPDATE gains SET trashed = '[{' WHERE rid = 'truncated';"
+                "UPDATE gains SET trashed = '[null]' WHERE rid = 'bad-entry';");
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[@{@"to": to, @"from": from, @"ino": NSNull.null, @"dev": @1}]
+                                                  options:0 error:nil];
+    NSString *body = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    char *sql = sqlite3_mprintf("UPDATE gains SET trashed = %Q WHERE rid = 'bad-inode';", body.UTF8String);
+    Exec(path, @(sql));
+    sqlite3_free(sql);
+    NSDictionary *summary = [g summary:1 now:NSDate.date];
+    T(@"gains: corrupt Trash records leave their bytes waiting", @"300", summary[@"total"][@"diskInTrash"]);
+    T(@"gains: a good Trash row still settles beside corrupt rows", @"100", summary[@"total"][@"diskBack"]);
+}
+
 static void Seeded(void) {
     // The migration: a log an older build made, with rows and no gains table, gets the table and keeps its rows.
     NSString *old = Path(@"old.sqlite");
@@ -331,6 +353,7 @@ int main(int argc, char **argv) {
         }
         Actions();
         Seeded();
+        CorruptTrash();
         // Stop only what this test started, and only while its start time still matches.
         for (NSValue *v in gStarted) { MMProcKey k; [v getValue:&k size:sizeof k]; if (MMProcAlive(k)) kill(k.pid, SIGKILL); }
         Reap();

@@ -5,8 +5,12 @@
 // The view holds no state of its own. The app fills it from Core Store and gets each change back through a block,
 // so tools/render.sh can draw it from fixtures with Sources/UI and the plain specs of Core/MMSpecs.m. Main thread only.
 #import <Cocoa/Cocoa.h>
+#import "UI/Window/MMPermsModel.h"
 
-@class MMPrefSpec;
+@class MMPrefSpec, MMWindowSwitch;
+
+extern NSString *const MMSettingsElevatedCard, *const MMSettingsMeasureTrash, *const MMSettingsTempCleanup;
+NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, MMPermsLook disk);
 
 typedef NS_ENUM(NSInteger, MMSettingsPane) { MMSettingsOverview = 0, MMSettingsExperts, MMSettingsGeneral };
 
@@ -32,6 +36,8 @@ NSString *MMSettingsPaneTitle(MMSettingsPane pane);     // "Overview", "Experts"
 @property (copy) NSArray<MMSettingsExpert *> *experts;
 @property (copy) NSString *model;
 @property BOOL oneIcon, openAtLogin;
+@property (copy) NSArray<MMWindowSwitch *> *elevatedSwitches;
+@property MMPermsLook fullDisk;
 
 /// Each change the person makes. A nil block leaves that control dimmed.
 @property (copy) void (^onIcon)(NSString *expert, BOOL visible);
@@ -39,6 +45,7 @@ NSString *MMSettingsPaneTitle(MMSettingsPane pane);     // "Overview", "Experts"
 @property (copy) void (^onModel)(NSString *model);
 @property (copy) void (^onOneIcon)(BOOL on);
 @property (copy) void (^onOpenAtLogin)(BOOL on);
+@property (copy) void (^onElevated)(NSString *switchID, BOOL on);
 @property (copy) void (^onOpenMenu)(NSString *expert, NSView *from);
 /// A change in an expert's own pane: the spec's key and the new value, YES or NO for a switch.
 @property (copy) void (^onPref)(NSString *expert, NSString *key, NSNumber *value);

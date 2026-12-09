@@ -17,6 +17,17 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
     MMClutterReport,    // shown with its size and the owner's own command, never acted on, such as the Trash
 };
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
+BOOL MMClutterElevatedTemp(NSString *kindID);
+
+/// The directory and contents accepted by an elevated temp scope check, held through the Trash move.
+@interface MMClutterTrashCheck : NSObject
+@property (readonly) NSDictionary *identity;
+- (BOOL)matchesPath:(NSString *)path;
+/// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
+- (int)emptyDirectoryUseErrorAtPath:(NSString *)path;
+/// Recheck the root and opt-in after the final process-use scan.
+- (BOOL)matchesIdentityAtPath:(NSString *)path;
+@end
 
 /// P28. One row of registry/clutter/*.json.
 /// Starts from NN's knowledge, seeded from the 52 rows of research track D, plus three leak rows of NN's signatures.
@@ -79,8 +90,10 @@ typedef struct {
 @property (readonly) NSArray<NSString *> *leftovers;
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
+/// Scope checks captured during inspection for the members approved by the age and activity checks.
+@property (readonly, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
-/// DerivedData info.plist WorkspacePath, Playwright .links, pnpm .modules.yaml storeDir, simulator device.plist.
+/// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.
 @property (readonly, copy) NSString *ownerPath;
 @property (readonly) BOOL ownerGone;                    // the back-link points at a path that is gone
@@ -135,16 +148,28 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 /// Why path must not be touched, or nil when it may. Only a path a listed row names may ever be acted on.
 /// /System, /Library, /usr, /bin, /sbin, /private/etc, the home folder, its parents and its first level, the
 /// support folder, a symlink, a path of another user and anything a row's "never" protects are always refused.
+/// A Playwright revision also needs fresh evidence that no known install pins it.
 /// kind nil looks the row up with kindFor:.
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind;
+/// Also captures the checked identity of an allowed elevated temp item.
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind trashCheck:(MMClutterTrashCheck **)check;
 /// whyNot:kind: of each path, read now in one pass, so a family's thousands of members resolve the walls' folders
 /// and the checkouts once. Only the refused paths are keys, each with why.
 - (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind;
+- (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind
+                                        trashChecks:(NSMutableDictionary<NSString *, MMClutterTrashCheck *> *)checks;
 /// Starts the scan timer on MMQueue(@"core", @"clutter"): due rows a few minutes after launch, then every 5 minutes.
 - (void)start;
 - (void)stop;
 /// Forgets the times of the last scans, so the next scanDue scans every row.
 - (void)forgetScanTimes;
+/// Refresh the selected scope after a setting or macOS permission changes, on the clutter queue.
+- (void)refreshTrashMeasurement;
+- (void)refreshTempCleanup;
+/// Apply a failed Full Disk Access probe from the running app without waiting for a scan.
+- (void)invalidateTrashMeasurement;
+/// Whether the published Trash rows still match measurements in the verified catalog.
+- (BOOL)hasVerifiedTrashMeasurementIn:(NSArray<MMClutterItem *> *)items;
 @end
 
 /// P30. A tool's cache folder, read from env vars and config files, never by running the tool.

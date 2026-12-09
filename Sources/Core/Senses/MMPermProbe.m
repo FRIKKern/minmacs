@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #import "Core/Senses/MMPermissions.h"
+#import "Core/MMCore.h"
 
 @interface MMRealPermProbe : NSObject <MMPermProbe>
 @end
@@ -15,6 +16,7 @@
 /// The TCC database, opened read only. Its folder is one macOS guards for Full Disk Access alone, so the open
 /// succeeds only with it. The descriptor is closed at once, and nothing is read from it.
 - (NSInteger)fullDiskAccess {
+    if (getenv("MINMACS_HOME") || getenv("MINMACS_PREFS_TRIPWIRE")) return -1;
     NSArray *paths = @[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"],
                        @"/Library/Application Support/com.apple.TCC/TCC.db"];
     BOOL refused = NO;
@@ -93,6 +95,10 @@
 @end
 
 static id<MMPermProbe> gProbe;
+static NSInteger gFullDisk = -1;
+static NSTimeInterval gFullDiskAt;
+NSNotificationName const MMPermFullDiskDidChange = @"MMPermFullDiskDidChange";
+NSString *const MMPermFullDiskGrantedKey = @"granted";
 
 id<MMPermProbe> MMPermProbeNow(void) {
     @synchronized (MMRealPermProbe.class) {
@@ -102,22 +108,47 @@ id<MMPermProbe> MMPermProbeNow(void) {
 }
 
 #ifdef MM_TESTS
-void MMUsePermProbe(id<MMPermProbe> probe) { @synchronized (MMRealPermProbe.class) { gProbe = probe; } }
+void MMUsePermProbe(id<MMPermProbe> probe) {
+    @synchronized (MMRealPermProbe.class) { gProbe = probe; gFullDisk = -1; gFullDiskAt = 0; }
+}
 #endif
 
-NSInteger MMPermFullDiskQuick(void) {
-    static NSInteger last = -1;
-    static NSDate *at;
+static NSInteger ReadFullDisk(id<MMPermProbe> probe) {
+    NSTimeInterval at = NSProcessInfo.processInfo.systemUptime;
+    NSInteger got = [probe fullDiskAccess];
+    BOOL changed = NO;
     @synchronized (MMRealPermProbe.class) {
-        if (at && -at.timeIntervalSinceNow < 60) return last;
+        if (probe == gProbe) {
+            BOOL app = MMCoreRunning();
+#ifdef MM_TESTS
+            app |= MMClutterRoot().length > 0;
+#endif
+            if (app && got <= 0) [MMClutterCatalog.shared invalidateTrashMeasurement];
+            if (at >= gFullDiskAt) {
+                changed = got != gFullDisk;
+                gFullDisk = got;
+                gFullDiskAt = at;
+            }
+        }
     }
-    NSInteger got = [MMPermProbeNow() fullDiskAccess];
-    @synchronized (MMRealPermProbe.class) { last = got; at = [NSDate date]; }
+    if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMPermFullDiskDidChange object:nil
+                                                                  userInfo:@{MMPermFullDiskGrantedKey: @(got > 0)}];
     return got;
 }
 
+NSInteger MMPermFullDiskQuick(void) {
+    @synchronized (MMRealPermProbe.class) {
+        if (gFullDiskAt && NSProcessInfo.processInfo.systemUptime - gFullDiskAt < 60) return gFullDisk;
+    }
+    return MMPermFullDiskFresh();
+}
+
+NSInteger MMPermFullDiskFresh(void) {
+    return ReadFullDisk(MMPermProbeNow());
+}
+
 void MMPermReadAll(id<MMPermProbe> probe, BOOL dropped, void (^done)(NSArray<MMPermStatus *> *)) {
-    MMPermStatus *disk = MMPermFromFullDisk([probe fullDiskAccess], dropped);
+    MMPermStatus *disk = MMPermFromFullDisk(ReadFullDisk(probe), dropped);
     MMPermStatus *automation = MMPermFromAutomation([probe automation]);
     // The notification settings come back on a queue of their own. A read that never answers still ends: after two
     // seconds it says unknown, and an answer after that is dropped.

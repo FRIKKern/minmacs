@@ -504,10 +504,20 @@ static void WindowModel(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@", st.startsIn ?: @"(nil)", st.rules[0].note ?: @"(nil)", st.rules[2].note ?: @"(nil)", st.rules[3].note ?: @"(nil)"]);
     T(@"window: a rule maps back to its expert", @"locohost minmacs workforest noonoo (null)", [NSString stringWithFormat:@"%@ %@ %@ %@ %@",
       MMWindowRuleExpert(@"servers"), MMWindowRuleExpert(@"apps"), MMWindowRuleExpert(@"worktrees"), MMWindowRuleExpert(@"caches"), MMWindowRuleExpert(@"icons")]);
-    T(@"window: the switches are Keep awake now, While agents work, Server Mode, the lid, Open at login, Pull requests and Ask uses Claude, and no other", @"awake=Keep awake now:0,agents=While agents work:1,server=Server Mode:0,lid=Keep working with the lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1", ({
+    T(@"window: Settings shows both elevated switches off in a new home",
+      @"awake=Keep awake now:0,agents=While agents work:1,server=Server Mode:0,lid=Keep working with the lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1,measureTrash=Measure the home Trash:0,tempCleanup=System and agent temp cleanup:0", ({
         NSMutableArray *a = [NSMutableArray new];
         for (MMWindowSwitch *x in st.switches) [a addObject:[NSString stringWithFormat:@"%@=%@:%d", x.switchID, x.title, x.on]];
         [a componentsJoinedByString:@","]; }));
+    BOOL savedTrash = MMWindowSetElevatedSwitch(@"measureTrash", YES, @"window");
+    BOOL savedTemp = MMWindowSetElevatedSwitch(@"tempCleanup", YES, @"window");
+    MMWindowSettings *elevated = MMWindowSettingsFrom(p, nil);
+    NSDictionary *bySwitch = [NSDictionary dictionaryWithObjects:elevated.switches forKeys:[elevated.switches valueForKey:@"switchID"]];
+    MMWindowSwitch *measure = bySwitch[@"measureTrash"], *temp = bySwitch[@"tempCleanup"];
+    T(@"window: the Settings handler persists both scopes and the configured read awaits verification", @"yes yes Waiting for Full Disk Access",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(savedTrash && measure.on), YN(savedTemp && temp.on), measure.note]);
+    MMWindowSetElevatedSwitch(@"measureTrash", NO, @"window");
+    MMWindowSetElevatedSwitch(@"tempCleanup", NO, @"window");
     T(@"window: the lid switch says the guard that pauses it", @"Paused, battery under 20%.", (([[st.switches filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"switchID == %@", @"lid"]] firstObject]).note));
     lid.pauseReason = nil; lid.lidLive = YES;
     T(@"window: and when it is live", @"Working with the lid shut now.", [MMWindowExtras readWithLogin:NO].lidNote);
