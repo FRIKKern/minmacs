@@ -352,6 +352,16 @@ static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
     return RunGit(dir, args, nil, NO, output);
 }
 
+/// Identity reads take only stdout and remove Git's terminating newline, preserving whitespace in paths.
+static int GitLine(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+    NSString *raw = nil;
+    int status = RunGit(dir, args, nil, YES, &raw);
+    if (status != 0) return status;
+    if (![raw hasSuffix:@"\n"]) return -1;
+    *output = [raw substringToIndex:raw.length - 1];
+    return 0;
+}
+
 static NSString *Quoted(NSArray<NSString *> *argv) {
     NSMutableArray *parts = [NSMutableArray new];
     for (NSString *a in argv) {
@@ -730,18 +740,18 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 
 - (NSString *)bundle:(NSString *)worktree record:(MMUndoRecord *)record error:(NSString **)error {
     NSString *common = nil, *head = nil, *branch = nil, *count = nil, *out = nil;
-    if (Git(worktree, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], &common) != 0 || !common.length) {
+    if (GitLine(worktree, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], &common) != 0 || !common.isAbsolutePath) {
         if (error) *error = @"not a git worktree";
         return nil;
     }
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
-    if (Git(worktree, @[@"rev-parse", @"--verify", @"HEAD^{commit}"], &head) != 0 ||
+    if (GitLine(worktree, @[@"rev-parse", @"--verify", @"HEAD^{commit}"], &head) != 0 ||
         (head.length != 40 && head.length != 64) ||
         [head rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound) {
         if (error) *error = @"its HEAD could not be read";
         return nil;
     }
-    int branchStatus = Git(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], &branch);
+    int branchStatus = GitLine(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], &branch);
     if (branchStatus != 1 && (branchStatus != 0 || ![branch hasPrefix:@"refs/heads/"] || branch.length <= 11)) {
         if (error) *error = @"its branch could not be read";
         return nil;
@@ -770,7 +780,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         if (error) *error = [@"git bundle verify failed: " stringByAppendingString:Tail(out, 300)];
         return nil;
     }
-    if (Git(worktree, @[@"bundle", @"list-heads", path, @"HEAD"], &out) != 0 ||
+    if (GitLine(worktree, @[@"bundle", @"list-heads", path, @"HEAD"], &out) != 0 ||
         ![out isEqualToString:[head stringByAppendingString:@" HEAD"]]) {
         if (error) *error = @"its HEAD changed while the bundle was taken";
         return nil;
