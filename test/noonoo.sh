@@ -179,6 +179,7 @@ for s in 101 102 103 104 105; do mkdir -p "$nn_T/build-out-$s"; printf 'x\n' >"$
 nn_old "$nn_T"/mv-test-* "$nn_T"/com.apple.launchd.* "$nn_T"/dev-chrome-* "$nn_T"/build-out-*
 nn_clone="$nnr/private/var/folders/ab/cdef/X/com.google.Chrome.code_sign_clone/code_sign_clone.Ab12Cd"
 mkdir -p "$nn_clone/Contents"; printf 'bin\n' >"$nn_clone/Contents/Chrome"
+nn_old "$nn_clone"
 mkdir -p "$nnr/System/Library/Caches"; printf 'sys\n' >"$nnr/System/Library/Caches/x"
 mkdir -p "$nnr/Library/Caches/shared"; printf 'lib\n' >"$nnr/Library/Caches/shared/x"
 

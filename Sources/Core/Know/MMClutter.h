@@ -24,6 +24,7 @@ BOOL MMClutterCheckedTrash(NSString *kindID);
 /// A directory accepted during inspection, held through the final check at the Trash move.
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
+@property (readonly, getter=isChromeClone) BOOL chromeClone;
 - (BOOL)matchesPath:(NSString *)path;
 /// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
 - (int)emptyDirectoryUseErrorAtPath:(NSString *)path;
