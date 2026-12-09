@@ -15,7 +15,7 @@
 /// The online displays now, built in first. nil when CoreGraphics could not be asked, such as with no window server.
 NSArray<MMDisplay *> *MMDisplaysNow(void);
 
-/// What the displays mean for a task that draws on or captures the screen, from the displays and the lid.
+/// What the active displays mean for a task that draws on or captures the screen, from the displays and the lid.
 /// The built-in panel counts only while the lid is open, or while Insomnia's lid override is live and its screenOff is
 /// off: then the panel stays lit with the lid shut until display sleep turns it off. Pure.
 typedef struct {

@@ -285,6 +285,12 @@ static const CGFloat MMWindowAskBand = 44;
 @property (nonatomic) BOOL asksClaude;
 /// The keyboard goes to the field with the caret at its end, and the key is typed there, through the input method.
 - (void)typeKey:(NSEvent *)key;
+/// Focuses the field with the caret at its end when it takes presses. NO when hidden or held back.
+- (BOOL)focus;
+/// A link's question in the field, with the keyboard there and the caret at its end. It asks nothing: Return does.
+/// Any words the person wrote or edited stay, even after focus moved, while an unedited link prompt gives way to a
+/// newer link; a hidden field takes neither words nor focus.
+- (BOOL)fill:(NSString *)question;
 - (void)rest;                                                        // the window closed: an empty field
 @end
 
@@ -505,6 +511,12 @@ typedef NS_ENUM(NSInteger, MMWindowButtonKind) { MMWindowButtonClear = 0, MMWind
 - (void)wireAsk;
 /// A new answer in the model: one that names a row makes it the active one, so its story shows.
 - (void)takeAnswer;
+/// A link's question in the model, askFill: it goes into the field and waits there for the person's Return.
+- (void)takeAskFill;
+/// Applies a link's question deferred while Welcome, the Start guard, or a Settings fade held Ask.
+- (void)applyPendingAskFill;
+/// Focuses Ask once a Settings fade or Start guard ends when a link filled the field during the hold.
+- (void)finishAskFocus;
 /// Escape over an answer puts it away. NO when no answer shows.
 - (BOOL)escapeAsk;
 /// A key typed while the keyboard is nowhere else goes to the field. NO for a key that is not typing.

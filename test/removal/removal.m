@@ -13,6 +13,7 @@
 // folder, so the path it is asked to delete is a fixture too, and would only cost a fixture if the wall failed.
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and removal.sh hands each to check.
 #import <sys/stat.h>
+#import <unistd.h>
 #import "Core/MMCore.h"
 
 static void T(NSString *name, id want, id got) {

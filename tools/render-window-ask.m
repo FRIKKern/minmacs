@@ -2,6 +2,7 @@
 // answer with entries, one with its action button, one whose button was pressed, the plan and the honest fallback.
 // tools/render.m includes this file after render-window-pulls.m and uses its Check, PolishHost, PolishView,
 // WordViews and LogDraw. It is not built on its own.
+#import "../test/window/welcome-animation.h"
 
 /// fixture, state, the row the pointer rests on.
 static NSArray<NSArray *> *WindowAskShots(void) {
@@ -273,5 +274,329 @@ static void WindowAskChecks(void) {
     Check(atSign && dead && shifted && !command && !control && !optArrow && !optSpace,
           @"window ask: an Option key and a dead key go into the field from anywhere, and Command or Control keys do not",
           [NSString stringWithFormat:@"@ %d dead %d shift %d command %d control %d option-arrow %d option-space %d", atSign, dead, shifted, command, control, optArrow, optSpace]);
+
+    // Link fill while Settings is open: Settings leaves cleanly to reveal Ask, and a hidden Ask field never steals
+    // keyboard focus or submits on Return.
+    AskHost *sh2 = [AskHost new];
+    MMWindowView *sv = PolishView(@"ask-empty");
+    sv.host = sh2;
+    NSWindow *sw = [[NSWindow alloc] initWithContentRect:sv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    sw.releasedWhenClosed = NO;
+    sw.contentView = sv;
+    [sw makeFirstResponder:sv];
+    sv.showsSettings = YES;
+    MMWindowAskBar *sab = AskMiddle(sv).askBar;
+    [sab fill:@"hidden prompt"];
+    BOOL hiddenBlocked = !sab.focused && sab.field.stringValue.length == 0;
+    sab.field.stringValue = @"hidden draft";
+    [sab.field.delegate control:sab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL hiddenNoSubmit = sh2.asks == 0 && [sab.field.stringValue isEqualToString:@"hidden draft"];
+    sab.field.stringValue = @"";
+    MMWindowModel *sm = MMWindowFixture(@"ask-empty");
+    sm.askFill = @"what is :6006";
+    sv.model = sm;
+    BOOL leftSettings = !sv.showsSettings && [sab.field.stringValue isEqualToString:@"what is :6006"] && sab.focused && sh2.asks == 0;
+    sv.showsSettings = YES;
+    BOOL resignedOnSettings = !sab.focused;
+    [sab.field.delegate control:sab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL noSubmitAfterSettings = sh2.asks == 0;
+    Check(hiddenBlocked && hiddenNoSubmit && leftSettings && resignedOnSettings && noSubmitAfterSettings,
+          @"window ask: a link leaves Settings to show Ask, and a hidden field never takes focus or submits on Return",
+          [NSString stringWithFormat:@"hiddenBlocked %d hiddenNoSubmit %d leftSettings %d resigned %d noSubmit %d (showsSettings %d focused %d asks %ld text '%@')",
+           hiddenBlocked, hiddenNoSubmit, leftSettings, resignedOnSettings, noSubmitAfterSettings, sv.showsSettings, sab.focused, (long)sh2.asks, sab.field.stringValue]);
+    [sw close];
+
+    // Unfinished draft in Ask: moving focus elsewhere in the panel still protects the draft from a later link fill,
+    // while an empty field takes a subsequent link fill.
+    MMWindowView *dv = PolishView(@"ask-empty");
+    NSWindow *dw = [[NSWindow alloc] initWithContentRect:dv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    dw.releasedWhenClosed = NO;
+    dw.contentView = dv;
+    MMWindowAskBar *dab = AskMiddle(dv).askBar;
+    [dw makeFirstResponder:dab.field];
+    dab.field.stringValue = @"my unfinished draft";
+    [dw makeFirstResponder:dv];
+    BOOL unfocusedDraft = !dab.focused && [dab.field.stringValue isEqualToString:@"my unfinished draft"];
+    MMWindowModel *dm1 = MMWindowFixture(@"ask-empty");
+    dm1.askFill = @"from a web page";
+    dv.model = dm1;
+    BOOL draftKept = !dab.focused && [dab.field.stringValue isEqualToString:@"my unfinished draft"];
+    dab.field.stringValue = @"";
+    MMWindowModel *dm2 = MMWindowFixture(@"ask-empty");
+    dm2.askFill = @"after clear";
+    dv.model = dm2;
+    BOOL filledWhenEmpty = [dab.field.stringValue isEqualToString:@"after clear"] && dab.focused;
+    Check(unfocusedDraft && draftKept && filledWhenEmpty,
+          @"window ask: a link never overwrites an unfinished draft after focus moved, and fills once the field is empty",
+          [NSString stringWithFormat:@"unfocused %d kept %d filledEmpty %d text '%@'", unfocusedDraft, draftKept, filledWhenEmpty, dab.field.stringValue]);
+    [dw close];
+
+    // Closed panel recreated via MMWindowHolder: a one-shot link fill delivered before close is never replayed.
+    MMWindowHolder *holder = [[MMWindowHolder alloc] initWithHost:nil];
+    holder.rest = 0.05;
+    MMWindowPanel *p1 = holder.panel;
+    [p1 openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *hm = MMWindowFixture(@"ask-empty");
+    hm.askFill = @"one shot from link";
+    [holder show:hm];
+    BOOL firstFilled = [AskMiddle(p1.view).askBar.field.stringValue isEqualToString:@"one shot from link"];
+    [p1 close];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (holder.madePanel && until.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    BOOL letGo = holder.madePanel == nil;
+    MMWindowPanel *p2 = holder.panel;
+    BOOL recreated = holder.made == 2 && p2 != p1;
+    NSString *replayed = AskMiddle(p2.view).askBar.field.stringValue;
+    Check(firstFilled && letGo && recreated && replayed.length == 0,
+          @"window ask: closing and recreating the panel via MMWindowHolder never replays an old link prompt",
+          [NSString stringWithFormat:@"first %d letGo %d recreated %d replayed '%@'", firstFilled, letGo, recreated, replayed]);
+    [p2 close];
+
+    // First-launch Welcome visible: an Ask link prompt is deferred without focusing or submitting the hidden field,
+    // a newer link replaces it, a subsequent snapshot with askFill == nil preserves it, clicking Start fills and
+    // focuses Ask without auto-sending, and later snapshots never overwrite user edits.
+    AskHost *wh = [AskHost new];
+    MMWindowView *wv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    wv.host = wh;
+    NSWindow *ww = [[NSWindow alloc] initWithContentRect:wv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    ww.releasedWhenClosed = NO;
+    ww.contentView = wv;
+    [ww makeFirstResponder:wv];
+    MMWindowAskBar *wab = AskMiddle(wv).askBar;
+    MMWindowModel *wm1 = MMWindowFixture(@"welcome");
+    wm1.generation = 1;
+    wm1.askFill = @"first welcome prompt";
+    wv.model = wm1;
+    BOOL deferred1 = wv.showsWelcome && wm1.askFill == nil && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    MMWindowModel *wm2 = MMWindowFixture(@"welcome");
+    wm2.generation = 2;
+    wm2.askFill = @"why did you stop :3000";
+    wv.model = wm2;
+    BOOL replaced = wv.showsWelcome && wm2.askFill == nil && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    MMWindowModel *wm3 = MMWindowFixture(@"welcome");
+    wm3.generation = 3;
+    wm3.askFill = nil;
+    wv.model = wm3;
+    BOOL survivedNil = wv.showsWelcome && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    MMFixtureStartWelcome(^{ [wv.welcomeView.controls.lastObject performClick:nil]; });
+    BOOL heldDuringGuard = !wv.showsWelcome && !MMWindowTakesPresses(wab.field) && wab.field.stringValue.length == 0 && !wab.focused && wh.asks == 0;
+    BOOL guardEnded = SpinUntil(^BOOL { return MMWindowTakesPresses(wab.field); });
+    BOOL focusedAfterGuard = guardEnded && wab.focused && [wab.field.stringValue isEqualToString:@"why did you stop :3000"] && wh.asks == 0;
+    wab.field.stringValue = @"user edited prompt";
+    MMWindowModel *wm4 = MMWindowFixture(@"ask-empty");
+    wm4.generation = 4;
+    wm4.askFill = nil;
+    wv.model = wm4;
+    BOOL editPreserved = [wab.field.stringValue isEqualToString:@"user edited prompt"] && wh.asks == 0;
+    wab.field.stringValue = @"";
+    MMWindowModel *wm5 = MMWindowFixture(@"ask-empty");
+    wm5.generation = 5;
+    wm5.askFill = nil;
+    wv.model = wm5;
+    BOOL noReplayAfterClear = wab.field.stringValue.length == 0 && wh.asks == 0;
+    Check(deferred1 && replaced && survivedNil && heldDuringGuard && focusedAfterGuard && editPreserved && noReplayAfterClear,
+          @"window ask: a link prompt over Welcome survives nil snapshots, replaces an older deferred prompt, waits for the Start guard before filling and focusing without auto-sending, and never overwrites user edits",
+          [NSString stringWithFormat:@"def1 %d repl %d surv %d hold %d focus %d edit %d noRep %d (text '%@' focused %d asks %ld)",
+           deferred1, replaced, survivedNil, heldDuringGuard, focusedAfterGuard, editPreserved, noReplayAfterClear, wab.field.stringValue, wab.focused, (long)wh.asks]);
+    [ww close];
+
+    // Welcome visible -> Ask link arrives -> panel closes before Start -> panel reopens -> click Start -> Ask is empty.
+    AskHost *ch2 = [AskHost new];
+    MMWindowPanel *wp = [[MMWindowPanel alloc] initWithHost:ch2];
+    [wp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *cm1 = MMWindowFixture(@"welcome");
+    cm1.generation = 1;
+    cm1.askFill = @"stale before close";
+    [wp show:cm1];
+    MMWindowAskBar *cab = AskMiddle(wp.view).askBar;
+    BOOL heldBeforeClose = wp.view.showsWelcome && cm1.askFill == nil && cab.field.stringValue.length == 0 && !cab.focused;
+    [wp close];
+    [wp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *cm2 = MMWindowFixture(@"welcome");
+    cm2.generation = 2;
+    cm2.askFill = nil;
+    [wp show:cm2];
+    wp.view.welcomeView.arrival = 1;
+    MMFixtureStartWelcome(^{ [wp.view.welcomeView.controls.lastObject performClick:nil]; });
+    BOOL startSettled = SpinUntil(^BOOL { return !wp.view.showsWelcome && MMWindowTakesPresses(cab.field); });
+    BOOL noStaleReplay = cab.field.stringValue.length == 0 && !cab.focused && ch2.asks == 0;
+    Check(heldBeforeClose && startSettled && noStaleReplay,
+          @"window ask: closing the panel before Start clears a deferred link prompt so reopening and clicking Start never replays it",
+          [NSString stringWithFormat:@"held %d settled %d noStale %d (text '%@' focused %d asks %ld)",
+           heldBeforeClose, startSettled, noStaleReplay, cab.field.stringValue, cab.focused, (long)ch2.asks]);
+    [wp close];
+
+    // Welcome visible -> Link A arrives -> Start pressed -> Link B arrives during Start guard (_quiet) -> guard ends
+    // -> Ask holds Link B, is focused, and Return submits Link B (not Link A).
+    AskHost *qh = [AskHost new];
+    MMWindowView *qv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    qv.host = qh;
+    NSWindow *qw = [[NSWindow alloc] initWithContentRect:qv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    qw.releasedWhenClosed = NO;
+    qw.contentView = qv;
+    [qw makeFirstResponder:qv];
+    MMWindowAskBar *qab = AskMiddle(qv).askBar;
+    MMWindowModel *qm1 = MMWindowFixture(@"welcome");
+    qm1.generation = 1;
+    qm1.askFill = @"link A during welcome";
+    qv.model = qm1;
+    MMFixtureStartWelcome(^{ [qv.welcomeView.controls.lastObject performClick:nil]; });
+    BOOL heldAfterStart = !qv.showsWelcome && !MMWindowTakesPresses(qab.field) && qab.field.stringValue.length == 0 && !qab.focused && qh.asks == 0;
+    MMWindowModel *qm2 = MMWindowFixture(@"ask-empty");
+    qm2.generation = 2;
+    qm2.askFill = @"link B during guard";
+    qv.model = qm2;
+    BOOL heldAfterB = !MMWindowTakesPresses(qab.field) && qm2.askFill == nil && qab.field.stringValue.length == 0 && !qab.focused && qh.asks == 0;
+    BOOL qGuardEnded = SpinUntil(^BOOL { return MMWindowTakesPresses(qab.field); });
+    BOOL gotB = qGuardEnded && qab.focused && [qab.field.stringValue isEqualToString:@"link B during guard"] && qh.asks == 0;
+    [qab.field.delegate control:qab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL submittedB = qh.asks == 1 && [qh.lastAsk isEqualToString:@"link B during guard"] && qab.field.stringValue.length == 0;
+    Check(heldAfterStart && heldAfterB && gotB && submittedB,
+          @"window ask: a second link arriving during the Start guard replaces the first once the guard ends and Return submits it",
+          [NSString stringWithFormat:@"heldStart %d heldB %d gotB %d subB %d (text '%@' lastAsk '%@' asks %ld focused %d)",
+           heldAfterStart, heldAfterB, gotB, submittedB, qab.field.stringValue, qh.lastAsk ?: @"", (long)qh.asks, qab.focused]);
+    [qw close];
+
+    // Animated Settings fade (_flips > 0): Link A closes Settings and defers filling while the fade runs, Link B
+    // arriving during the fade (or immediately under Reduce Motion, replacing unedited Link A) wins once Ask takes
+    // input, and Return submits Link B; a pre-existing user draft typed before Settings opened is never overwritten.
+    BOOL askMotion = !MMWindowReduceMotion();
+    AskHost *sfh = [AskHost new];
+    MMWindowView *sfv = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
+    sfv.host = sfh;
+    NSWindow *sfw = ShownWindow(sfv);
+    sfv.model = MMWindowFixture(@"ask-empty");
+    MMWindowAskBar *sfab = AskMiddle(sfv).askBar;
+    sfv.showsSettings = YES;
+    SpinUntil(^BOOL { return sfv.showsSettings && (!askMotion || MMWindowTakesPresses(WordViews(sfv, MMWindowSettingsView.class).firstObject)); });
+    MMWindowModel *sfm1 = MMWindowFixture(@"ask-empty");
+    sfm1.askFill = @"link A from settings";
+    sfv.model = sfm1;
+    BOOL sfHeldA = !sfv.showsSettings && sfm1.askFill == nil && (!askMotion ? [sfab.field.stringValue isEqualToString:@"link A from settings"] : (!MMWindowTakesPresses(sfab.field) && sfab.field.stringValue.length == 0 && !sfab.focused));
+    MMWindowModel *sfm2 = MMWindowFixture(@"ask-empty");
+    sfm2.askFill = @"link B during settings fade";
+    sfv.model = sfm2;
+    BOOL sfSettled = SpinUntil(^BOOL { return MMWindowTakesPresses(sfab.field); });
+    NSString *sfWant = @"link B during settings fade";
+    BOOL sfGot = sfSettled && sfab.focused && [sfab.field.stringValue isEqualToString:sfWant] && sfh.asks == 0;
+    [sfab.field.delegate control:sfab.field textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+    BOOL sfSubmitted = sfh.asks == 1 && [sfh.lastAsk isEqualToString:sfWant] && sfab.field.stringValue.length == 0;
+    sfab.field.stringValue = @"my draft before settings";
+    sfv.showsSettings = YES;
+    SpinUntil(^BOOL { return sfv.showsSettings && (!askMotion || MMWindowTakesPresses(WordViews(sfv, MMWindowSettingsView.class).firstObject)); });
+    MMWindowModel *sfm3 = MMWindowFixture(@"ask-empty");
+    sfm3.askFill = @"link must not overwrite draft";
+    sfv.model = sfm3;
+    BOOL sfDraftSettled = SpinUntil(^BOOL { return !sfv.showsSettings && MMWindowTakesPresses(sfab.field); });
+    BOOL sfDraftKept = sfDraftSettled && [sfab.field.stringValue isEqualToString:@"my draft before settings"] && sfh.asks == 1;
+    Check(sfHeldA && sfGot && sfSubmitted && sfDraftKept,
+          @"window ask: links arriving while Settings fades out defer until Ask takes input so the newest link wins, while a pre-existing user draft stays protected",
+          [NSString stringWithFormat:@"motion %d heldA %d got %d sub %d draft %d (text '%@' lastAsk '%@' asks %ld focused %d)",
+           askMotion, sfHeldA, sfGot, sfSubmitted, sfDraftKept, sfab.field.stringValue, sfh.lastAsk ?: @"", (long)sfh.asks, sfab.focused]);
+    [sfw close];
+
+    // Welcome visible -> Link A arrives -> Start pressed -> Link B arrives during _quiet -> panel closes during _quiet
+    // -> panel reopens and guard finishes -> Ask is empty (no stale replay).
+    AskHost *qch = [AskHost new];
+    MMWindowPanel *qcp = [[MMWindowPanel alloc] initWithHost:qch];
+    [qcp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    MMWindowModel *qcm1 = MMWindowFixture(@"welcome");
+    qcm1.generation = 1;
+    qcm1.askFill = @"link A before close";
+    [qcp show:qcm1];
+    qcp.view.welcomeView.arrival = 1;
+    MMFixtureStartWelcome(^{ [qcp.view.welcomeView.controls.lastObject performClick:nil]; });
+    BOOL welcomeHid = !qcp.view.showsWelcome;
+    MMWindowModel *qcm2 = MMWindowFixture(@"ask-empty");
+    qcm2.generation = 2;
+    qcm2.askFill = @"link B during quiet before close";
+    [qcp show:qcm2];
+    MMWindowAskBar *qcab = AskMiddle(qcp.view).askBar;
+    BOOL quietBeforeClose = welcomeHid && !qcp.view.showsWelcome && !MMWindowTakesPresses(qcab.field) && qcab.field.stringValue.length == 0;
+    [qcp close];
+    [qcp openInFrame:NSMakeRect(-30000, -30000, MMWindowSize.width, MMWindowSize.height) key:NO];
+    BOOL qcpSettled = SpinUntil(^BOOL { return !qcp.view.showsWelcome && MMWindowTakesPresses(qcab.field); });
+    BOOL qcpClean = qcpSettled && qcab.field.stringValue.length == 0 && !qcab.focused && qch.asks == 0;
+    Check(quietBeforeClose && qcpClean,
+          @"window ask: closing the panel during the Start guard clears any deferred link prompt so reopening never replays it",
+          [NSString stringWithFormat:@"welcomeHid %d quietBefore %d settled %d clean %d (text '%@' focused %d asks %ld)",
+           welcomeHid, quietBeforeClose, qcpSettled, qcpClean, qcab.field.stringValue, qcab.focused, (long)qch.asks]);
+    [qcp close];
+
+    // Already-focused field replacement: Link A fills & focuses Ask, then Link B arrives while focused -> BOTH
+    // field.stringValue and field.currentEditor.string become "B" with caret at end, and Return submits "B".
+    AskHost *frh = [AskHost new];
+    MMWindowView *frv = PolishView(@"ask-empty");
+    frv.host = frh;
+    NSWindow *frw = [[NSWindow alloc] initWithContentRect:frv.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    frw.releasedWhenClosed = NO;
+    frw.contentView = frv;
+    [frw makeFirstResponder:frv];
+    MMWindowAskBar *frab = AskMiddle(frv).askBar;
+    MMWindowModel *frm1 = MMWindowFixture(@"ask-empty");
+    frm1.askFill = @"A";
+    frv.model = frm1;
+    NSText *frEd1 = frab.field.currentEditor;
+    BOOL frGotA = frab.focused && frEd1 != nil && [frab.field.stringValue isEqualToString:@"A"] && [frEd1.string isEqualToString:@"A"]
+                  && NSEqualRanges(frEd1.selectedRange, NSMakeRange(1, 0)) && frh.asks == 0;
+    MMWindowModel *frm2 = MMWindowFixture(@"ask-empty");
+    frm2.askFill = @"B";
+    frv.model = frm2;
+    NSText *frEd2 = frab.field.currentEditor;
+    BOOL frGotB = frab.focused && frEd2 != nil && [frab.field.stringValue isEqualToString:@"B"] && [frEd2.string isEqualToString:@"B"]
+                  && NSEqualRanges(frEd2.selectedRange, NSMakeRange(1, 0)) && frh.asks == 0;
+    [frab.field.delegate control:frab.field textView:(NSTextView *)frEd2 doCommandBySelector:@selector(insertNewline:)];
+    BOOL frSubB = frh.asks == 1 && [frh.lastAsk isEqualToString:@"B"] && frab.field.stringValue.length == 0
+                  && (!frab.field.currentEditor || frab.field.currentEditor.string.length == 0);
+    Check(frGotA && frGotB && frSubB,
+          @"window ask: a newer link replaces an unedited link prompt while focused, updating both field and editor with caret at end, and Return submits it",
+          [NSString stringWithFormat:@"gotA %d gotB %d subB %d (field '%@' editor '%@' sel %@ lastAsk '%@' asks %ld focused %d)",
+           frGotA, frGotB, frSubB, frab.field.stringValue, frab.field.currentEditor.string ?: @"(nil)",
+           NSStringFromRange(frab.field.currentEditor.selectedRange), frh.lastAsk ?: @"", (long)frh.asks, frab.focused]);
+    [frw close];
+
+    // User edit protection after Link A: once a person edits the filled text (via controlTextDidChange:, even if
+    // reverted to the exact same string, or via typeKey: while unfocused), a later link never overwrites it.
+    AskHost *ueh = [AskHost new];
+    MMWindowView *uev = PolishView(@"ask-empty");
+    uev.host = ueh;
+    NSWindow *uew = [[NSWindow alloc] initWithContentRect:uev.frame styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+    uew.releasedWhenClosed = NO;
+    uew.contentView = uev;
+    [uew makeFirstResponder:uev];
+    MMWindowAskBar *ueab = AskMiddle(uev).askBar;
+    MMWindowModel *uem1 = MMWindowFixture(@"ask-empty");
+    uem1.askFill = @"link A";
+    uev.model = uem1;
+    NSTextView *ueEd = (NSTextView *)ueab.field.currentEditor;
+    BOOL ueFilledA = ueab.focused && ueEd != nil && [ueEd.string isEqualToString:@"link A"];
+    // Edit and revert to the exact same string through the field editor so controlTextDidChange: fires.
+    [ueEd insertText:@"!" replacementRange:NSMakeRange(ueEd.string.length, 0)];
+    [ueEd deleteBackward:nil];
+    BOOL ueReverted = [ueab.field.stringValue isEqualToString:@"link A"] && [ueEd.string isEqualToString:@"link A"];
+    MMWindowModel *uem2 = MMWindowFixture(@"ask-empty");
+    uem2.askFill = @"link B after edit";
+    uev.model = uem2;
+    BOOL ueKeptAfterEdit = [ueab.field.stringValue isEqualToString:@"link A"] && [ueab.field.currentEditor.string isEqualToString:@"link A"] && ueh.asks == 0;
+    // Unfocused typeKey: path after Link A (even a dead key before a character lands) also protects against Link B.
+    [ueab rest];
+    MMWindowModel *uem3 = MMWindowFixture(@"ask-empty");
+    uem3.askFill = @"link A unfocused";
+    uev.model = uem3;
+    [uew makeFirstResponder:uev];
+    BOOL ueUnfocused = !ueab.focused && [ueab.field.stringValue isEqualToString:@"link A unfocused"];
+    BOOL ueTyped = [uev typeIntoAsk:AskKey(14, NSEventModifierFlagOption, @"", @"e")];
+    MMWindowModel *uem4 = MMWindowFixture(@"ask-empty");
+    uem4.askFill = @"link B after typeKey";
+    uev.model = uem4;
+    BOOL ueKeptAfterTypeKey = ueTyped && ueab.focused && [ueab.field.stringValue isEqualToString:@"link A unfocused"]
+                              && [ueab.field.currentEditor.string isEqualToString:@"link A unfocused"] && ueh.asks == 0;
+    Check(ueFilledA && ueReverted && ueKeptAfterEdit && ueUnfocused && ueKeptAfterTypeKey,
+          @"window ask: editing a link prompt or typing into an unfocused link prompt protects it from later links, even if reverted to the same string",
+          [NSString stringWithFormat:@"fillA %d rev %d keptEdit %d unfocus %d keptType %d (field '%@' editor '%@' focused %d)",
+           ueFilledA, ueReverted, ueKeptAfterEdit, ueUnfocused, ueKeptAfterTypeKey,
+           ueab.field.stringValue, ueab.field.currentEditor.string ?: @"(nil)", ueab.focused]);
+    [uew close];
     MMWindowWatchDraws(nil);
 }

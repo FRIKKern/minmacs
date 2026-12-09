@@ -33,6 +33,7 @@ static BOOL TestHome(void) { return NSProcessInfo.processInfo.environment[@"MINM
     if (TestHome()) { done(); return; }
     // macOS asks the person once per browser and waits for the answer, so this runs off main.
     dispatch_async(MMQueue(@"core", @"permissions-ask", QOS_CLASS_USER_INITIATED), ^{
+        // Use the same supported browser list as the permission probe.
         for (NSString *bid in MMAutoBrowsers()) {
             NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:bid].firstObject;
             if (!app) continue;

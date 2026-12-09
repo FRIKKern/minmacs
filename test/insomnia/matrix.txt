@@ -266,6 +266,31 @@ fake other off
 step
 expect lid live once it quits, MinMacs takes over
 
+section readback goes missing during a lid action
+pref insomnia.agents false
+mark
+fake lid-action-read-missing on
+step
+expect lid-read-known no the clear reached the action recheck and readback went missing
+expect writes-new 0 the clear is deferred
+expect problem none the deferred clear does not report a write failure
+fake lid-read-missing off
+step
+expect writes-new 1 the clear runs as soon as readback returns
+expect lid paused the override is off again
+
+pref insomnia.agents true
+mark
+fake lid-action-read-missing on
+step
+expect lid-read-known no the set reached the action recheck and readback went missing
+expect writes-new 0 the set is deferred
+expect problem none the deferred set does not report a write failure
+fake lid-read-missing off
+step
+expect writes-new 1 the set runs as soon as readback returns
+expect lid live the override is on again
+
 section a failed write
 fake fail on
 worker a idle
@@ -280,6 +305,90 @@ fake fail off
 clock +6
 step
 expect lid paused it is tried again after five minutes
+
+section lid readback and recovery
+set manual on
+step
+fake lid 0
+step
+expect lid live a change after confirmed readback is corrected immediately
+step
+fake fail on
+set manual off
+step
+expect problem yes the failed clear is reported
+
+mark
+set manual on
+step
+set manual off
+clock +4
+step
+expect lid live the override stays on through both toggles
+expect writes-new 0 toggling Keep Mac Awake leaves the failed clear in backoff
+
+mark
+fake lid-read-missing on
+step
+set manual on
+step
+expect writes-new 0 turning Keep Mac Awake on without readback does not try to set the override
+mark
+fake lid-read-missing off
+step
+set manual off
+step
+expect lid live the recovered read still sees the override on
+expect writes-new 0 turning Keep Mac Awake off after readback returns does not retry the failed clear
+
+mark
+fake lid-read-missing on
+step
+fake lid-read-missing off
+step
+expect writes-new 0 an unavailable read leaves the clear backoff in place
+
+mark
+fake lid-read-stale on
+fake lid 0
+step
+fake lid-read-stale off
+fake lid 1
+step
+expect writes-new 0 a read from before the failed clear leaves the backoff in place
+
+mark
+fake lid-read-stale on
+fake lid 0
+step
+set manual on
+step
+expect writes-new 1 the stale off read leads to an opposite set attempt
+expect problem yes the opposite set fails
+mark
+fake lid-read-stale off
+fake lid 1
+step
+set manual off
+step
+expect writes-new 0 a failed opposite set leaves the failed clear in backoff
+
+fake lid 0
+step
+expect problem none the next read sees that the override cleared
+fake fail off
+fake lid 1
+step
+expect lid paused a new clear can run without waiting for the earlier backoff
+mark
+fake lid-read-missing on
+step
+fake lid-read-missing off
+fake lid 1
+step
+expect writes-new 0 an unavailable read does not retire a remembered clear
+fake lid 0
+step
 
 section the sudoers rule
 set lid off
