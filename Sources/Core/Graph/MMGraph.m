@@ -172,23 +172,24 @@ static uint64_t KnowDigest(MMFacts *f, BOOL sessionFields) {
         memcpy(agentSels, as, sizeof as);
     });
     MMPower *pw = f.power;
-    static SEL powerSels[11];
+    static SEL powerSels[12];
     static dispatch_once_t powerOnce;
     dispatch_once(&powerOnce, ^{
-        SEL ws[11] = { @selector(onAC), @selector(lidClosed), @selector(lowPowerMode), @selector(lidOverride), @selector(online),
+        SEL ws[12] = { @selector(onAC), @selector(lidClosed), @selector(lowPowerMode), @selector(lidOverride), @selector(lidOverrideKnown), @selector(online),
                        @selector(batteryPercent), @selector(thermal), @selector(memoryPressure), @selector(diskFree),
                        @selector(assertionsByPid), @selector(at) };
         memcpy(powerSels, ws, sizeof ws);
     });
     MMDigestClass wc = { Nil, NO };
-    if (pw && Answers(pw, powerSels, 11, &wc)) {
+    if (pw && Answers(pw, powerSels, sizeof powerSels / sizeof *powerSels, &wc)) {
         // The free disk space in GB, or for the graph's own digest only on which side of what a snapshot's reader tells
         // apart, WorkForest's 15 GB and the Performance model's 100 GB: other work on the Mac moves it by GBs. A
         // snapshot's power facts may be up to 30 seconds old, and its readers take Senses' own when newer.
         uint64_t disk = sessionFields ? (uint64_t)(pw.diskFree < 15000000000ull) | (uint64_t)(pw.diskFree < 100000000000ull) << 1
                                       : pw.diskFree >> 30;
         h ^= Mix(++i * ((uint64_t)pw.onAC | (uint64_t)pw.lidClosed << 1 | (uint64_t)pw.lowPowerMode << 2 |
-                        (uint64_t)pw.lidOverride << 3 | (uint64_t)pw.online << 4 | (uint64_t)(pw.batteryPercent + 1) << 8 |
+                        (uint64_t)pw.lidOverride << 3 | (uint64_t)pw.online << 4 | (uint64_t)pw.lidOverrideKnown << 5 |
+                        (uint64_t)(pw.batteryPercent + 1) << 8 |
                         (uint64_t)pw.thermal << 16 | (uint64_t)pw.memoryPressure << 24 | disk << 32));
         // The assertions are the registry's, which reads them into the agents above. No snapshot reader reads them.
         uint64_t a = 0;

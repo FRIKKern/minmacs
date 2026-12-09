@@ -6,7 +6,9 @@
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and act.sh hands each to check.
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <libproc.h>
+#import <netinet/in.h>
 #import <spawn.h>
+#import <sys/socket.h>
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/wait.h>
@@ -562,6 +564,29 @@ static void Stops(void) {
     if (once > 0 && Running(KeyOf(once))) { MMStop(@[V(KeyOf(once))], MMStopTerm, 3); Reap(); }
 }
 
+static void UndoOccupiedPort(void) {
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    int onlyIPv6 = 1;
+    struct sockaddr_in6 address = { .sin6_len = sizeof address, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    socklen_t length = sizeof address;
+    BOOL listening = fd >= 0 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0 &&
+                     bind(fd, (const struct sockaddr *)&address, length) == 0 && listen(fd, 1) == 0 &&
+                     getsockname(fd, (struct sockaddr *)&address, &length) == 0;
+    T(@"undo: the IPv6-only fixture listens", @"yes", YN(listening));
+    if (!listening) { if (fd >= 0) close(fd); return; }
+
+    unsigned port = ntohs(address.sin6_port);
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"ipv6" subject:@"ipv6" why:@"test" by:@"manual"
+                                         parent:nil payload:@{@"restart": @{@"command": @"/usr/bin/true", @"port": @(port),
+                                                                            @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    T(@"undo: a stopped server cannot restart on the occupied IPv6 port",
+      [NSString stringWithFormat:@":%u is already taken", port], Or([MMUndo.shared restore:record.rid]));
+    T(@"undo: the refused restart keeps its record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
+    close(fd);
+    T(@"undo: the restart can be retried after the listener closes", @"nil", Or([MMUndo.shared restore:record.rid]));
+}
+
 static void Bundles(void) {
     NSString *wt = NSProcessInfo.processInfo.environment[@"ACT_WORKTREE"], *repo = NSProcessInfo.processInfo.environment[@"ACT_REPO"];
     NSString *err = nil;
@@ -802,6 +827,7 @@ int main(int argc, char **argv) {
         Plans();
         Runs();
         Stops();
+        UndoOccupiedPort();
         Bundles();
         Tools();
         WrapUp();

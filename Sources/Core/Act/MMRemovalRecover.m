@@ -271,7 +271,11 @@ NSInteger MMRemovalSweepStaged(NSArray<NSString *> **orphans) {
     NSMutableDictionary<NSString *, MMUndoRecord *> *all = [NSMutableDictionary new];
     NSMutableArray<MMUndoRecord *> *left = [NSMutableArray new];
     NSMutableSet<NSString *> *named = [NSMutableSet new];
-    NSArray<MMUndoRecord *> *recent = [MMUndo.shared recent:nil limit:5000];
+    NSUInteger limit = 5000;
+#ifdef MM_TESTS
+    if (MMRemovalTestHome() && getenv("MINMACS_TEST_SHORT_SWEEP")) limit = 1;
+#endif
+    NSArray<MMUndoRecord *> *recent = [MMUndo.shared recent:nil limit:limit];
     for (MMUndoRecord *r in recent) all[r.rid] = r;
     for (MMUndoRecord *given in recent) {
         MMUndoRecord *r = given;
@@ -284,7 +288,9 @@ NSInteger MMRemovalSweepStaged(NSArray<NSString *> **orphans) {
         BOOL ended = r.state == MMUndoDone || r.state == MMUndoFailed;
         // An item its record never named though its Wrap Up ended, issue #75: the folder's own list names it, and
         // the record does from now on, so it is settled as any staged item.
-        MMUndoRecord *parent = all[r.parentRid];
+        // A recent part can belong to a Wrap Up older than the search window.
+        MMUndoRecord *parent = all[r.parentRid] ?: [MMUndo.shared record:r.parentRid];
+        if (parent) all[parent.rid] = parent;
         if (ended && parent && parent.state != MMUndoPending && MMRemovalAdoptStranded(r, parent)) r = [MMUndo.shared record:r.rid] ?: r;
         if (MMRecordList(r.payload, @"staged").count && ended) [left addObject:r];
     }
@@ -324,7 +330,7 @@ NSInteger MMRemovalSweepStaged(NSArray<NSString *> **orphans) {
         NSString *folder = [root stringByAppendingPathComponent:name];
         struct stat st;
         if (lstat(folder.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || [named containsObject:folder]) continue;
-        MMUndoRecord *parent = all[name];
+        MMUndoRecord *parent = all[name] ?: [MMUndo.shared record:name];
         if (parent && (parent.state == MMUndoPending || parent.damage)) continue;
         // Empty but for what MinMacs wrote: nothing waits in it, so it goes. Otherwise nobody knows whose files these are.
         MMRemovalDropEmptyStagingFolder(folder, name);
