@@ -277,7 +277,8 @@ int64_t MMClutterFreedFromOutput(NSString *output) {
             NSUInteger power = [@"KMGT" rangeOfString:[u substringToIndex:1].uppercaseString].location + 1;
             scale = pow([u characterAtIndex:1] == 'i' ? 1024.0 : 1000.0, (double)power);
         }
-        found = (int64_t)llround(n * scale);
+        double bytes = n * scale;
+        if (bytes < 0x1p63) found = llround(bytes);
     }
     return found;
 }
