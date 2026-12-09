@@ -848,12 +848,29 @@ NSArray<NSDictionary *> *MMNooNooStoreRows(int fd) {
     return rows;
 }
 
+// Noo-Noo joins paths lexically. Leave symlink checks to MMOpenLegacyFile.
+static NSString *MMLexicalAbsolutePath(NSString *path) {
+    if (![path hasPrefix:@"/"]) return nil;
+    NSMutableArray<NSString *> *components = [NSMutableArray new];
+    for (NSString *component in [path componentsSeparatedByString:@"/"]) {
+        if (!component.length || [component isEqualToString:@"."]) continue;
+        if ([component isEqualToString:@".."]) [components removeLastObject];
+        else [components addObject:component];
+    }
+    return [@"/" stringByAppendingString:[components componentsJoinedByString:@"/"]];
+}
+
 static NSString *MMConfiguredStorePath(NSString *path, NSString *home, NSString *resolvedHome) {
-    if (!path.length || [path.pathComponents containsObject:@".."]) return nil;
-    if ([path hasPrefix:@"~/"]) return [resolvedHome stringByAppendingPathComponent:[path substringFromIndex:2]];
-    NSString *prefix = [home stringByAppendingString:@"/"];
-    if ([path hasPrefix:prefix]) return [resolvedHome stringByAppendingPathComponent:[path substringFromIndex:prefix.length]];
-    return [path hasPrefix:[resolvedHome stringByAppendingString:@"/"]] ? path : nil;
+    if ([path hasPrefix:@"~/"]) path = [resolvedHome stringByAppendingString:[path substringFromIndex:1]];
+    path = MMLexicalAbsolutePath(path);
+    NSString *resolvedPrefix = [resolvedHome isEqualToString:@"/"] ? @"/" : [resolvedHome stringByAppendingString:@"/"];
+    if (path.length > resolvedPrefix.length && [path hasPrefix:resolvedPrefix]) return path;
+
+    // An absolute path can use the supplied home's spelling, such as /var instead of /private/var.
+    NSString *homePrefix = [MMLexicalAbsolutePath(home) stringByAppendingString:@"/"];
+    if (homePrefix && [path hasPrefix:homePrefix])
+        return [resolvedPrefix stringByAppendingString:[path substringFromIndex:homePrefix.length]];
+    return nil;
 }
 
 static void MMMigrationReadError(NSMutableDictionary *plan, NSString *path) {

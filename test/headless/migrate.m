@@ -188,7 +188,7 @@ static void MMCheckRecords(NSString *home) {
             "the two WorkForest importers keep one completed undo row per legacy record");
 }
 
-static void MMCheckStore(NSString *home, NSString *outside) {
+static void MMCheckStore(NSString *home, NSString *outside, NSString *override) {
     NSString *path = [home stringByAppendingPathComponent:@"Library/Application Support/noo-noo/store.db"];
     NSString *config = [home stringByAppendingPathComponent:@".config/noo-noo/config.toml"];
     MMStateFile *archive = [MMStateFile fileNamed:@"legacy-config" expert:@"noonoo"];
@@ -215,11 +215,11 @@ static void MMCheckStore(NSString *home, NSString *outside) {
     MMStoreFixture(escaped);
     NSString *link = [home stringByAppendingPathComponent:@"linked"];
     if (symlink(outside.fileSystemRepresentation, link.fileSystemRepresentation) != 0) abort();
-    MMWriteText(config, @"[daemon]\nstore_path = '~/linked/outside.db'\n");
+    MMWriteText(config, @"[daemon]\nstore_path = '~/db/../linked/outside.db'\n");
     NSString *linked = [link stringByAppendingPathComponent:@"outside.db"];
     plan = MMLegacyPlan(home);
     MMCheck([plan[@"errors"][linked] isEqual:@"unreadable"] && [plan[@"rows"] count] == 0,
-            "custom store cannot follow a parent symlink");
+            "normalized custom store cannot follow a parent symlink");
     if (symlink(escaped.fileSystemRepresentation, path.fileSystemRepresentation) != 0) abort();
     MMWriteText(config, @"[daemon]\nstore_path = '~/../outside/outside.db'\n");
     plan = MMLegacyPlan(home);
@@ -253,10 +253,12 @@ static void MMCheckStore(NSString *home, NSString *outside) {
 
     MMSQL(custom, "DROP TABLE auto_clean_events;");
     NSData *before = [NSData dataWithContentsOfFile:custom];
+    MMWriteText(config, [NSString stringWithFormat:@"[daemon]\nstore_path = '%@'\n", override]);
     plan = MMLegacyPlan(home);
-    MMCheck([plan[@"sources"] containsObject:custom] &&
+    MMCheck(![NSFileManager.defaultManager fileExistsAtPath:path] && [plan[@"sources"] containsObject:custom] &&
             [MMRow(plan, @"legacy.noonoo.action.101")[@"subject"] isEqual:@"fixture"] &&
-            [MMRow(plan, @"legacy.noonoo.action.101")[@"body"][@"at"] doubleValue] > 0, "valid override and older actions-only schema");
+            [MMRow(plan, @"legacy.noonoo.action.101")[@"body"][@"at"] doubleValue] > 0,
+            "the normalized override supplies history when the default store is absent");
     MMCheck([MMRow(plan, @"legacy.noonoo.action.102")[@"subject"] isEqual:@""] &&
             [MMRow(plan, @"legacy.noonoo.action.102")[@"body"][@"at"] isEqual:@0], "invalid SQLite text and date");
     MMImportLegacy(home);
@@ -276,6 +278,8 @@ static void MMCheckStore(NSString *home, NSString *outside) {
     if ([home hasPrefix:@"/private/var/"] || [home hasPrefix:@"/private/tmp/"])
         aliasHome = [home substringFromIndex:@"/private".length];
     MMCheck([MMLegacyPlan(aliasHome)[@"sources"] containsObject:custom], "a noncanonical home path still works");
+    MMWriteText(config, [NSString stringWithFormat:@"[daemon]\nstore_path = '%@/db/../custom-store.db'\n", aliasHome]);
+    MMCheck([MMLegacyPlan(aliasHome)[@"sources"] containsObject:custom], "an absolute override can use the supplied home path");
     int fd = open(custom.fileSystemRepresentation, O_RDONLY | O_NONBLOCK);
     if (fd < 0 || unlink(custom.fileSystemRepresentation) || mkfifo(custom.fileSystemRepresentation, 0600)) abort();
     NSDictionary *first = MMNooNooStoreRows(fd).firstObject;
@@ -501,12 +505,12 @@ static void MMCheckAppPaths(NSString *home, NSString *outside) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 2;
+        if (argc != 3) return 2;
         NSString *root = @(argv[1]);
         if (setenv("MINMACS_HOME", [root stringByAppendingPathComponent:@"support"].fileSystemRepresentation, 1)) return 2;
         NSString *outside = [root stringByAppendingPathComponent:@"outside"];
         MMCheckRecords([root stringByAppendingPathComponent:@"records"]);
-        MMCheckStore([root stringByAppendingPathComponent:@"store"], outside);
+        MMCheckStore([root stringByAppendingPathComponent:@"store"], outside, @(argv[2]));
         MMCheckTOML([root stringByAppendingPathComponent:@"config"]);
         MMCheckAppPaths([root stringByAppendingPathComponent:@"apps"], outside);
         printf("Migration: %d passed / %d failed\n", passed, failed);
