@@ -28,7 +28,7 @@ NSTimeInterval MMAskClaudeTimeout(void) {
 #pragma mark - What is sent
 
 /// One line as it may be sent: on one line, with secrets redacted, the home folder as ~ and anything that looks like a
-/// path, "/Users/sam/x" or "~/code", as "a path". A row's name holds none, but a log sentence may.
+/// path, such as "~/code", as "a path". A row's name holds none, but a log sentence may.
 static NSString *Plain(NSString *s) {
     if (![s isKindOfClass:NSString.class]) return @"";
     s = [[s componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];

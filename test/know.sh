@@ -244,11 +244,11 @@ echo "-- a file Know reads that is a named pipe, a socket or a device, issue #96
 
 echo "-- Codex turns, TESTS.md question 10"
 stop "$FA"
-# Use the shipped Codex row without the host rows, which can fold the fixture into the coding agent running this test.
-mkdir -p "$K/codex-row"
-cp "$bundled/codex.json" "$K/codex-row/"
+# Only match the Codex row, so a launcher above the test cannot count the fixture as its own agent.
+mkdir -p "$K/codexrows"
+cp "$bundled/codex.json" "$K/codexrows/"
 ( cd "$K/proj" && exec "$K/bin/codex" ) & CX=$!; procs="$procs $CX"; sleep 1
-codexstate() { "$KT" agents --rows "$K/codex-row" | of "$CX" "$1"; }
+codexstate() { "$KT" agents --rows "$K/codexrows" | of "$CX" "$1"; }
 check "a fake codex process matches the codex row" codex "$(codexstate id)"
 check "  newest turn completed: the row signals decide, and it is idle" idle "$(codexstate state)"
 python3 test/know/codexdb.py "$CODEX_HOME" "$K/proj" inProgress

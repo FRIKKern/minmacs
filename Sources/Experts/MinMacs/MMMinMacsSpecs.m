@@ -70,7 +70,12 @@ MMActionSpec *MMMinMacsAction(NSString *title, NSString *tail, NSString *disable
 MMRowSpec *MMMinMacsRow(NSString *name, NSArray<NSString *> *facts, MMRowMark mark, NSString *findingID) {
     MMRowSpec *r = Make(@"MMRowSpec", MMMinMacsRowValue.class);
     NSMutableArray *f = [NSMutableArray new];
-    for (NSString *s in facts) if (s.length && f.count < 3) [f addObject:s];
+    if ([facts isKindOfClass:NSArray.class]) {
+        for (id s in facts) {
+            if ([s isKindOfClass:NSString.class] && [s length]) [f addObject:[s copy]];
+            if (f.count == 3) break;
+        }
+    }
     r.name = name; r.facts = f; r.mark = mark; r.findingID = findingID;
     return r;
 }
@@ -95,24 +100,4 @@ MMVerbSpec *MMMinMacsVerb(NSString *verb, NSString *usage, BOOL mutates, int (^r
     MMVerbSpec *v = Make(@"MMVerbSpec", MMMinMacsVerbValue.class);
     v.verb = verb; v.usage = usage; v.mutates = mutates; v.run = run;
     return v;
-}
-
-/// The words after the verb, flags included. MMArgs's `all` keeps every word as typed, while its `words` drops
-/// the flags, so `all` is read first: else apps, status and restore never see --json, --dry-run, --force or --all.
-/// Without either, the words come from the process's own arguments after the verb.
-NSArray<NSString *> *MMMinMacsWords(MMArgs *args, NSString *verb) {
-    id a = args;
-    for (NSString *name in @[@"all", @"arguments", @"argv", @"words"]) {
-        SEL sel = NSSelectorFromString(name);
-        if (![a respondsToSelector:sel]) continue;
-        id v = ((id (*)(id, SEL))[a methodForSelector:sel])(a, sel);
-        if ([v isKindOfClass:NSArray.class]) {
-            NSMutableArray *out = [v mutableCopy];
-            if (out.count && [out.firstObject isEqual:verb]) [out removeObjectAtIndex:0];
-            return out;
-        }
-    }
-    NSArray *all = NSProcessInfo.processInfo.arguments;
-    NSUInteger i = [all indexOfObject:verb];
-    return i == NSNotFound ? @[] : [all subarrayWithRange:NSMakeRange(i + 1, all.count - i - 1)];
 }

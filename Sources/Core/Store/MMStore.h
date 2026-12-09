@@ -84,6 +84,8 @@ void MMRulesCheckNow(void);
 + (instancetype)fileNamed:(NSString *)name expert:(NSString *)expert;
 @property (readonly, copy) NSString *path;
 - (id)read;                                             // nil when the file is missing or broken
+/// Publishes a complete file only if the path is still absent.
+- (void)createIfMissing:(id)value;
 /// change runs only under the lock, gets what is on disk now, and returns what to write. nil leaves the file as it is.
 - (void)update:(id (^)(id disk))change;
 @end

@@ -184,5 +184,7 @@ sn_out=$(MM_WORKER_IDLE=0.1 sn workerrace 40)
 check "requests sent at the idle close are all answered" '40 40 0' "$(sj '"%d %d %d" % (j["sent"], j["answered"], j["errors"])')"
 check "the idle close ends the child and the next request starts one" yes "$(sj '"yes" if j["children"] > 10 else j["children"]')"
 sn_req=$(printf '{"id":1,"method":"findWorktrees","args":{"roots":["%s"],"skip":["node_modules"]}}' "$sn_repos")
-check "minmacs _walk answers on stdout" 4 "$(printf '%s\n' "$sn_req" | "$BIN" _walk 2>/dev/null | json 'len(j["result"])')"
+check "minmacs _walk answers on stdout" '4 0' "$(printf '%s\n' "$sn_req" | "$BIN" _walk 2>/dev/null | json '"%s %s" % (len(j["result"]["trees"]), len(j["result"]["unreadable"]))')"
 check "minmacs help does not list _walk" 0 "$("$BIN" help 2>/dev/null | grep -c _walk)"
+
+. "$ROOT/test/senses-resilience/check.sh"
