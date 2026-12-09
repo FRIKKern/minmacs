@@ -2,6 +2,8 @@
 #import <CoreServices/CoreServices.h>
 #import <UserNotifications/UserNotifications.h>
 #import "Shell/MMPermsController.h"
+#import "Core/MMCore.h"
+#import "Core/Know/MMClutter.h"
 #import "Core/Runtime/MMRuntime.h"
 
 static const NSTimeInterval kLook = 0.25;          // a look for System Settings' window, so the panel follows it
@@ -84,7 +86,17 @@ NSArray<MMPermsFact *> *MMPermsFacts(NSArray<MMPermStatus *> *statuses) {
 
 + (void)load {
     // The welcome and Settings open the panel through this, since Sources/UI cannot name the shell.
-    MMPermsOpener = ^(NSString *from) { [MMPermsController.shared open:from]; };
+    MMPermsOpener = ^(NSString *from) {
+        if ([from isEqualToString:MMPermFullDisk]) [MMPermsController.shared openFullDisk:@"settings"];
+        else [MMPermsController.shared open:from];
+    };
+    [NSNotificationCenter.defaultCenter addObserverForName:MMPermFullDiskDidChange object:nil queue:nil usingBlock:^(NSNotification *n) {
+        if (![n.userInfo[MMPermFullDiskGrantedKey] boolValue] || !MMCoreRunning() ||
+            !MMElevatedEnabled(MMElevatedTrashMeasurement)) return;
+        dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
+            [MMClutterCatalog.shared refreshTrashMeasurement];
+        });
+    }];
 }
 
 + (instancetype)shared {
@@ -108,6 +120,13 @@ NSArray<MMPermsFact *> *MMPermsFacts(NSArray<MMPermStatus *> *statuses) {
 - (NSInteger)looks { @synchronized (self) { return _looks; } }
 
 #pragma mark Open and close
+
+- (void)openFullDisk:(NSString *)from {
+    [self open:from];
+    _openedPane = YES;
+    [self pane:MMPermFullDisk];
+    [self readSoon];
+}
 
 - (void)open:(NSString *)from {
     if (_panel) { if (!self.headless) [_panel orderFrontRegardless]; return; }
@@ -224,7 +243,8 @@ NSArray<MMPermsFact *> *MMPermsFacts(NSArray<MMPermStatus *> *statuses) {
 - (void)show:(NSArray<NSString *> *)flipped {
     if (!_statuses) return;
     NSString *bundle = [self bundleURL].path;
-    MMPermsModel *m = MMPermsModelFrom(MMPermsFacts(_statuses), MMPermActive(_statuses, _picked), [self bundleURL],
+    NSString *active = [_picked isEqualToString:MMPermFullDisk] ? _picked : MMPermActive(_statuses, _picked);
+    MMPermsModel *m = MMPermsModelFrom(MMPermsFacts(_statuses), active, [self bundleURL],
                                        bundle ? MMPermsFolderWords(bundle, NSHomeDirectory()) : nil);
     m.flipped = flipped ?: @[];
     _model = m;

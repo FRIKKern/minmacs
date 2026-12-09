@@ -53,9 +53,8 @@ NSString *MMPermsFolderWords(NSString *bundlePath, NSString *home);
 /// The words of one row's state, nil once granted.
 NSString *_Nullable MMPermsStatusWords(MMPermsFact *fact);
 
-/// The state line of Settings' Permissions row: what a missing Full Disk Access holds back, "Full Disk Access is off,
-/// so the Trash goes unmeasured.", and nil when it is on or could not be read.
-NSString *_Nullable MMPermsSettingsNote(MMPermsLook fullDisk);
+/// The state shown in Elevated Settings, from the verified Full Disk Access probe.
+NSString *MMPermsSettingsNote(MMPermsLook fullDisk);
 
 /// Whether the ghost icon plays its way from the panel into System Settings' list: only for a row added by a drag
 /// that is not granted, while Settings' window is found, nobody drags, and Reduce Motion is off.

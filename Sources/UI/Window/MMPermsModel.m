@@ -2,9 +2,29 @@
 // both build their models here, so a fixture cannot show a row the app does not have.
 #import <AppKit/AppKit.h>
 #import "UI/Window/MMPermsModel.h"
+#import "UI/MMSettings.h"
+#import "UI/Window/MMWindowModel.h"
 
 NSString *const MMPermsFullDisk = @"fullDisk", *const MMPermsNotifications = @"notifications", *const MMPermsAutomation = @"automation";
 void (^MMPermsOpener)(NSString *from);
+
+NSString *const MMSettingsElevatedCard = @"Elevated Settings";
+NSString *const MMSettingsMeasureTrash = @"measureTrash";
+NSString *const MMSettingsTempCleanup = @"tempCleanup";
+
+NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, MMPermsLook disk) {
+    MMWindowSwitch *measure = [MMWindowSwitch new];
+    measure.switchID = MMSettingsMeasureTrash; measure.card = MMSettingsElevatedCard;
+    measure.title = @"Measure the home Trash"; measure.on = trash;
+    measure.note = !trash ? @"Off · reports disk usage only" : disk == MMPermsLookGranted ? @"On · read-only" : @"Waiting for Full Disk Access";
+    measure.help = @"Reports space used by the Trash on this Mac. MinMacs never empties the Trash.";
+    MMWindowSwitch *cleanup = [MMWindowSwitch new];
+    cleanup.switchID = MMSettingsTempCleanup; cleanup.card = MMSettingsElevatedCard;
+    cleanup.title = @"System and agent temp cleanup"; cleanup.on = temp;
+    cleanup.note = temp ? @"On · cleanup on request" : @"Off · old temp folders and agent scratch";
+    cleanup.help = @"Offers to move old empty temp folders and idle Claude Code scratch to the Trash. Personal folders and external drives stay protected.";
+    return @[measure, cleanup];
+}
 
 @implementation MMPermsFact
 - (instancetype)init {
@@ -40,7 +60,7 @@ static NSString *Title(NSString *p) {
 
 /// What it unlocks, in at most two lines of the row.
 static NSString *Say(NSString *p) {
-    return @{MMPermsFullDisk: @"Lets MinMacs measure the Trash and read guarded folders and external drives.",
+    return @{MMPermsFullDisk: @"Reads guarded folders and lets Elevated Settings measure the Trash.",
              MMPermsNotifications: @"Tells you what MinMacs did on its own, with Undo right in the notification.",
              MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chrome or Safari."}[p] ?: @"";
 }
@@ -164,7 +184,9 @@ MMPermsModel *MMPermsModelFrom(NSArray<MMPermsFact *> *facts, NSString *active, 
 }
 
 NSString *MMPermsSettingsNote(MMPermsLook fullDisk) {
-    return fullDisk == MMPermsLookNotAdded || fullDisk == MMPermsLookAddedOff ? @"Full Disk Access is off, so the Trash goes unmeasured." : nil;
+    if (fullDisk == MMPermsLookGranted) return @"Granted by macOS";
+    if (fullDisk == MMPermsLookUnknown) return @"Could not verify access";
+    return @"Off in System Settings";
 }
 
 BOOL MMPermsGhostWanted(MMPermsModel *m, BOOL found, BOOL dragging, BOOL reduce) {

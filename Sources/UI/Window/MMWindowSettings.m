@@ -7,6 +7,7 @@
 // Permissions, in This Mac, is no switch: a press that opens the permissions panel beside System Settings.
 #import "UI/Window/MMWindowParts.h"
 #import "UI/Window/MMPermsModel.h"
+#import "UI/MMSettings.h"
 
 static const CGFloat kHead = 48, kRow = 44, kRowWithNote = 54, kTile = 24, kCardPad = 6;
 
@@ -16,16 +17,21 @@ static NSColor *RGB(CGFloat r, CGFloat g, CGFloat b) { return [NSColor colorWith
 static NSColor *CardTint(NSString *card) {
     if ([card isEqualToString:MMWindowAwakeCard]) return RGB(255, 176, 64);
     if ([card isEqualToString:MMWindowCleanupCard]) return MMWindowGroupColor(@"worktree");
+    if ([card isEqualToString:MMSettingsElevatedCard]) return RGB(130, 157, 255);
     return MMWindowGroupColor(@"");
 }
 
 static NSString *CardMark(NSString *card) {
     if ([card isEqualToString:MMWindowAwakeCard]) return @"cup";
     if ([card isEqualToString:MMWindowCleanupCard]) return @"sparkles";
+    if ([card isEqualToString:MMSettingsElevatedCard]) return @"lock";
     return @"display";
 }
 
 static NSString *RowMark(NSString *ownerID) {
+    if ([ownerID isEqualToString:MMSettingsMeasureTrash]) return @"trash";
+    if ([ownerID isEqualToString:MMSettingsTempCleanup]) return @"layers";
+    if ([ownerID isEqualToString:MMPermsFullDisk]) return @"lock";
     return @{@"awake": @"sun", @"agents": @"spark", @"server": @"server", @"lid": @"laptop", @"login": @"power", @"rule:servers": @"server",
              @"rule:apps": @"memory", @"rule:worktrees": @"branch", @"rule:caches": @"layers", @"prs": @"branch", @"askclaude": @"spark", @"permissions": @"lock"}[ownerID ?: @""] ?: @"display";
 }
@@ -158,7 +164,7 @@ static NSString *RowMark(NSString *ownerID) {
     for (MMWindowRule *r in settings.rules) [sig appendFormat:@"%@|%ld|%@;", r.ruleID, (long)r.picked, r.note ?: @""];
     for (MMWindowSwitch *s in settings.switches)
         [sig appendFormat:@"%@|%@|%@|%d|%d|%@|%@;", s.switchID, s.card, s.title, s.on, s.inert, s.note ?: @"", s.help ?: @""];
-    [sig appendFormat:@"%@|%d|%d|%@", settings.startsIn ?: @"", MMWindowContrast(), settings.permissions, settings.permissionsNote ?: @""];
+    [sig appendFormat:@"%@|%d|%d|%@", settings.startsIn ?: @"", MMWindowContrast(), settings.permissions, settings.fullDiskNote ?: @""];
     if ([sig isEqualToString:_built]) return;
     _built = sig;
     [self build];
@@ -208,21 +214,27 @@ static NSString *RowMark(NSString *ownerID) {
         [self explain:o help:st.startsIn.length ? [NSString stringWithFormat:@"%@ %@.", help ?: @"", st.startsIn] : help];
         c.badge = st.startsIn; c.badgeHelp = MMWindowStartsHelp;
     }
-    for (MMWindowSwitch *sw in st.switches) if (![(sw.card ?: MMWindowAwakeCard) isEqualToString:MMWindowAwakeCard]) {
+    for (MMWindowSwitch *sw in st.switches) if ([(sw.card ?: MMWindowMacCard) isEqualToString:MMWindowMacCard]) {
         MMWindowOption *o = [self option:sw.title note:sw.note picked:sw.on owner:sw.switchID card:cardFor(sw.card ?: MMWindowMacCard)];
         o.inert = sw.inert; o.enabled = !sw.inert;
         [self explain:o help:sw.help];
     }
     if (st.permissions) {
-        MMWindowOption *o = [self option:@"Permissions" note:st.permissionsNote picked:NO owner:@"permissions" card:cardFor(MMWindowMacCard)];
-        o.isSwitch = NO;
-        o.accessibilityRole = NSAccessibilityButtonRole;
-        o.accessibilitySubrole = nil;
-        o.accessibilityValue = nil;
+        MMWindowOption *o = [self link:@"Permissions" note:nil owner:@"permissions" card:cardFor(MMWindowMacCard)];
         [self explain:o help:@"Opens System Settings with MinMacs's own panel beside it, to grant Full Disk Access, Notifications and Automation."];
     }
     // Everything MinMacs removes goes to the Trash: one line at the foot of This Mac.
     cardFor(MMWindowMacCard).footer = MMWindowTrashLine;
+    if (st.fullDiskNote) {
+        MMWindowSettingsCard *elevated = cardFor(MMSettingsElevatedCard);
+        elevated.footer = @"Personal folders and external drives stay protected.";
+        MMWindowOption *o = [self link:@"Full Disk Access" note:st.fullDiskNote owner:MMPermsFullDisk card:elevated];
+        [self explain:o help:@"Opens Full Disk Access in System Settings and verifies MinMacs’s access."];
+    }
+    for (MMWindowSwitch *sw in st.switches) if ([sw.card isEqualToString:MMSettingsElevatedCard]) {
+        MMWindowOption *o = [self option:sw.title note:sw.note picked:sw.on owner:sw.switchID card:cardFor(MMSettingsElevatedCard)];
+        [self explain:o help:sw.help];
+    }
 
     CGFloat top = 44, gap = 12, w = floor((self.bounds.size.width - 28 - gap) / 2);
     CGFloat columns[2] = {top, top};
@@ -273,6 +285,15 @@ static NSString *RowMark(NSString *ownerID) {
     return o;
 }
 
+- (MMWindowOption *)link:(NSString *)label note:(NSString *)note owner:(NSString *)owner card:(MMWindowSettingsCard *)card {
+    MMWindowOption *o = [self option:label note:note picked:NO owner:owner card:card];
+    o.isSwitch = NO;
+    o.accessibilityRole = NSAccessibilityButtonRole;
+    o.accessibilitySubrole = nil;
+    o.accessibilityValue = nil;
+    return o;
+}
+
 /// What a switch does is not drawn: it is the row's tooltip and what VoiceOver says after its name.
 - (void)explain:(MMWindowOption *)o help:(NSString *)help {
     if (!help.length) return;
@@ -308,7 +329,10 @@ static NSString *RowMark(NSString *ownerID) {
 
 /// A press shows at once and goes to the host, which applies it. The next model confirms it.
 - (void)pressed:(MMWindowOption *)o {
-    if (!o.isSwitch) { if (MMPermsOpener) MMPermsOpener(@"settings"); return; }
+    if (!o.isSwitch) {
+        if (MMPermsOpener) MMPermsOpener([o.ownerID isEqualToString:MMPermsFullDisk] ? MMPermsFullDisk : @"settings");
+        return;
+    }
     if ([o.ownerID hasPrefix:@"rule:"]) {
         // A rule's switch: on turns it to the mode that acts on its own, off to Off.
         NSString *ruleID = [o.ownerID substringFromIndex:5];
@@ -361,7 +385,8 @@ static NSString *RowMark(NSString *ownerID) {
         if (!c.footer.length) continue;
         // The foot line is no switch: a quiet mark and the sentence, level with the rows above it.
         CGFloat fm = floor(y + kRow / 2);
-        MMWindowDrawSettingMark(@"trash", NSMakeRect(NSMinX(card) + kCardPad + 10, fm - kTile / 2, kTile, kTile), c.tint, NO, NO);
+        NSString *mark = [c.title isEqualToString:MMSettingsElevatedCard] ? @"lock" : @"trash";
+        MMWindowDrawSettingMark(mark, NSMakeRect(NSMinX(card) + kCardPad + 10, fm - kTile / 2, kTile, kTile), c.tint, NO, NO);
         MMWindowDrawBlock(c.footer, 13, 11, NSFontWeightRegular, t2, lineX, fm, NSMaxX(card) - 16 - lineX, -1, 0, 20);
     }
 }

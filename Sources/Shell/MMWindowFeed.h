@@ -11,6 +11,7 @@
 // None of them names AppKit or an expert's class, so the checks link them with Sources/Core alone.
 #import <Foundation/Foundation.h>
 #import "Core/MMCore.h"
+#import "UI/Window/MMPermsModel.h"
 #import "UI/Window/MMWindowModel.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -30,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (copy, nullable) NSString *loginNote;
 @property BOOL pullsOn;                                 // workforest.pullRequests: the window may ask gh about a pull request
 @property BOOL askClaudeOn;                             // ask.claude: Ask asks Claude what the rules cannot answer
+@property MMPermsLook fullDiskLook;
 @property (strong, nullable) MMWindowRun *run;
 /// How far the look for worktrees and for caches went, for the line of an empty group. Worktrees: nowhere with no
 /// folder to look in, which is MMRepoIndex's roots being empty, and not yet until its first walk ended. Caches:
@@ -131,6 +133,7 @@ NSString *MMWindowFixTitleShown(MMPerformanceFix *fix, NSInteger shown);
 NSString *_Nullable MMWindowRuleExpert(NSString *ruleID);
 /// Settings: one rule per expert that has modes, picked from MMModeFor, and the lid and login switches.
 MMWindowSettings *MMWindowSettingsFrom(MMPerformance *_Nullable p, MMWindowExtras *_Nullable extras);
+BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by);
 
 #pragma mark The welcome, MMWindowRules.m
 
