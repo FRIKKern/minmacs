@@ -57,6 +57,7 @@ typedef struct { uint32_t at; uint8_t state; } MMHistoryMark;
 typedef struct {
     MMHistoryKind kind;                                 // 0 when the slot is free
     uint8_t lastState;
+    BOOL hasValue;
     uint16_t stateCount, stateNext;
     MMProcKey key;
     NSTimeInterval firstSeen, lastSeen, goneAt;
@@ -72,7 +73,8 @@ typedef struct {
 
 enum { kMacSlot = 0, kDiskSlot = 1, kFirstTree = 2, kNoCPU = 0xFFFF, kMaxMB = (1 << 24) - 1 };
 
-static uint32_t MinuteOf(NSTimeInterval t) { return t > 0 ? (uint32_t)(t / 60) : 0; }
+static BOOL HistoryTime(NSTimeInterval t) { return t >= 0 && t <= UINT32_MAX; }
+static uint32_t MinuteOf(NSTimeInterval t) { return (uint32_t)(t / 60); }
 
 static void Copy(char *dst, size_t size, NSString *s) {
     if (!s.length) { dst[0] = 0; return; }
@@ -88,13 +90,19 @@ static NSString *Str(const char *s) { return s[0] ? @(s) : nil; }
 /// cpu below 0 is none, as for the disk.
 static void AddValue(MMHistorySlot *s, NSTimeInterval t, double cpu, double mb) {
     uint32_t m = MinuteOf(t);
+    uint32_t last = MinuteOf(s->lastSeen);
+    if (s->hasValue) {
+        if (t < s->lastSeen || m - last >= MMHistoryMinutes) memset(s->cells, 0, sizeof s->cells);
+        else for (uint32_t gap = last + 1; gap < m; gap++) s->cells[gap % MMHistoryMinutes].passes = 0;
+    }
     MMHistoryCell *x = &s->cells[m % MMHistoryMinutes];
-    if (x->minute != (uint16_t)m || !x->passes) *x = (MMHistoryCell){ .minute = (uint16_t)m, .cpuTenths = cpu < 0 ? kNoCPU : 0 };
+    if (m != last || !x->passes) *x = (MMHistoryCell){ .minute = (uint16_t)m, .cpuTenths = cpu < 0 ? kNoCPU : 0 };
     double n = x->passes;
     if (cpu >= 0) x->cpuTenths = (uint16_t)lround(MIN((x->cpuTenths * n + cpu * 10) / (n + 1), kNoCPU - 1));
     x->megabytes = (uint32_t)lround(MIN((x->megabytes * n + MAX(mb, 0)) / (n + 1), kMaxMB));
     if (x->passes < 255) x->passes++;
-    if (!s->firstSeen) s->firstSeen = t;
+    if (!s->hasValue) s->firstSeen = t;
+    s->hasValue = YES;
     s->lastSeen = t;
 }
 
@@ -157,10 +165,13 @@ static const size_t kBufferBytes = MMHistoryMaxRings * sizeof(MMHistorySlot) + M
 - (NSTimeInterval)goneAt { return self.slot->goneAt; }
 
 - (MMHistoryMinute)minuteAt:(NSUInteger)i {
-    uint32_t want = self.viewMinute - (uint32_t)(MMHistoryMinutes - 1) + (uint32_t)MIN(i, (NSUInteger)MMHistoryMinutes - 1);
+    int64_t want = (int64_t)self.viewMinute - (MMHistoryMinutes - 1) + (int64_t)MIN(i, (NSUInteger)MMHistoryMinutes - 1);
+    uint32_t last = MinuteOf(self.slot->lastSeen);
+    MMHistoryMinute gap = { .minute = (uint32_t)MAX(want, 0), .cpuPercent = -1, .megabytes = -1 };
+    if (want < 0 || want > last || last - want >= MMHistoryMinutes) return gap;
     MMHistoryCell x = self.slot->cells[want % MMHistoryMinutes];
-    if (x.minute != (uint16_t)want || !x.passes) return (MMHistoryMinute){ .minute = want, .passes = 0, .cpuPercent = -1, .megabytes = -1 };
-    return (MMHistoryMinute){ .minute = want, .passes = x.passes, .cpuPercent = x.cpuTenths == kNoCPU ? -1 : x.cpuTenths / 10.0f,
+    if (x.minute != (uint16_t)want || !x.passes) return gap;
+    return (MMHistoryMinute){ .minute = (uint32_t)want, .passes = x.passes, .cpuPercent = x.cpuTenths == kNoCPU ? -1 : x.cpuTenths / 10.0f,
                               .megabytes = (float)x.megabytes };
 }
 
@@ -171,7 +182,7 @@ static const size_t kBufferBytes = MMHistoryMaxRings * sizeof(MMHistorySlot) + M
     for (NSUInteger i = 0; i < s->stateCount; i++) {
         MMHistoryMark m = s->states[(first + i) % MMHistoryMaxStates];
         MMHistoryStateChange c = { .at = m.at, .state = (MMAgentState)m.state };
-        if (c.at < self.viewAt - MMHistoryMinutes * 60) continue;
+        if (c.at < self.viewAt - MMHistoryMinutes * 60 || c.at > self.viewAt) continue;
         [out addObject:[NSValue valueWithBytes:&c objCType:@encode(MMHistoryStateChange)]];
     }
     return out;
@@ -289,7 +300,7 @@ static NSString *StateWord(MMAgentState st) {
     for (NSDictionary *d in self.subagentStarts)
         [subs addObject:@{@"at": @(round([d[@"at"] doubleValue])), @"agent": d[@"agent"] ?: NSNull.null, @"session": d[@"session"] ?: NSNull.null}];
     return @{@"at": @(round(self.at)), @"minute": @(self.minute), @"minutes": @(MMHistoryMinutes),
-             @"from": @((double)(self.minute - (MMHistoryMinutes - 1)) * 60),
+             @"from": @(((double)self.minute - (MMHistoryMinutes - 1)) * 60),
              @"rings": @(self.rings), @"maxRings": @(MMHistoryMaxRings), @"refused": @(self.refused), @"dropped": @(self.dropped),
              @"fills": @(self.fills), @"storeBytes": @(self.storeBytes), @"copyBytes": @(self.copyBytes),
              @"goneKeepSeconds": @(MMHistoryGoneKeep),
@@ -309,7 +320,8 @@ static NSString *StateWord(MMAgentState st) {
     NSUInteger _subCount, _subNext;
     NSUInteger _refused, _dropped, _fills;
     MMHostLoad _lastLoad;
-    uint32_t _hour;                                     // the hour of the last Mac value noted, hours since 1970
+    NSTimeInterval _lastHostTick;
+    BOOL _hasHostTick;
     MMHistoryView *_latest;
     id _eventsToken;
 }
@@ -326,6 +338,7 @@ static NSString *StateWord(MMAgentState st) {
     // calloc hands out zero pages, so a slot never used costs no memory until a ring lands in it.
     _slots = calloc(MMHistoryMaxRings, sizeof(MMHistorySlot));
     _subs = calloc(MMHistoryMaxSubagents, sizeof(MMHistorySubagent));
+    if (!_slots || !_subs) return nil;
     return self;
 }
 
@@ -344,8 +357,10 @@ static NSUInteger StoreBytes(void) { return MMHistoryMaxRings * sizeof(MMHistory
 /// Lock held. The mean of a slot's filled minutes in one hour, in bytes, or -1 when none is filled. The 60 cells hold
 /// exactly one hour, so the hour that just ended is still whole when the first value of a later hour comes.
 static double HourMean(const MMHistorySlot *s, uint32_t hour) {
+    uint32_t last = MinuteOf(s->lastSeen), first = hour * 60;
+    if (!s->hasValue || last < first || last >= first + 60) return -1;
     double sum = 0; NSUInteger n = 0;
-    for (uint32_t m = hour * 60; m < hour * 60 + 60; m++) {
+    for (uint32_t m = first; m < first + 60; m++) {
         MMHistoryCell x = s->cells[m % MMHistoryMinutes];
         if (x.minute != (uint16_t)m || !x.passes) continue;
         sum += x.megabytes; n++;
@@ -354,18 +369,23 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
 }
 
 - (void)noteMacCPU:(double)cpuPercent memoryUsed:(uint64_t)used diskFree:(uint64_t)free at:(NSTimeInterval)t {
+    if (!HistoryTime(t)) return;
     os_unfair_lock_lock(&_lock);
     // The hour turned: the one that ended is read before this value takes the first of its cells.
-    uint32_t hour = t > 0 ? (uint32_t)(t / 3600) : 0, ended = 0;
+    uint32_t hour = (uint32_t)(t / 3600), previousHour = (uint32_t)(_lastHostTick / 3600);
     double memoryMean = -1, diskMean = -1;
-    if (_hour && hour > _hour) {
-        ended = _hour;
-        if (_slots[kMacSlot].kind) memoryMean = HourMean(&_slots[kMacSlot], ended);
-        if (_slots[kDiskSlot].kind) diskMean = HourMean(&_slots[kDiskSlot], ended);
+    if (_hasHostTick && hour > previousHour) {
+        if (_slots[kMacSlot].kind) memoryMean = HourMean(&_slots[kMacSlot], previousHour);
+        if (_slots[kDiskSlot].kind) diskMean = HourMean(&_slots[kDiskSlot], previousHour);
+    } else if (_hasHostTick && t < _lastHostTick) {
+        // A rollback invalidates both rings even when this tick has missing readings.
+        memset(_slots[kMacSlot].cells, 0, sizeof _slots[kMacSlot].cells);
+        memset(_slots[kDiskSlot].cells, 0, sizeof _slots[kDiskSlot].cells);
     }
-    if (hour) _hour = hour;                             // a clock set back starts from the hour it says now
+    _lastHostTick = t;
+    _hasHostTick = YES;
     MMHistoryHourDone done = (memoryMean >= 0 || diskMean >= 0) ? self.onHour : nil;
-    if (cpuPercent >= 0) {
+    if (isfinite(cpuPercent) && cpuPercent >= 0) {
         _slots[kMacSlot].kind = MMHistoryMac;
         AddValue(&_slots[kMacSlot], t, MIN(cpuPercent, 100), used / 1048576.0);
     }
@@ -374,7 +394,7 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
         AddValue(&_slots[kDiskSlot], t, -1, free / 1048576.0);
     }
     os_unfair_lock_unlock(&_lock);
-    if (done) done((NSTimeInterval)ended * 3600, memoryMean, diskMean);
+    if (done) done((NSTimeInterval)previousHour * 3600, memoryMean, diskMean);
 }
 
 /// Lock held. The slot of a tree with this kind and key, or a new one. -1 when 200 rings are live.
@@ -395,20 +415,22 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
 }
 
 - (void)noteTrees:(NSArray<MMHistoryTreeSample *> *)trees at:(NSTimeInterval)t {
+    if (!HistoryTime(t)) return;
     os_unfair_lock_lock(&_lock);
     BOOL seen[MMHistoryMaxRings] = {NO};
     for (MMHistoryTreeSample *x in trees) {
-        if (x.kind != MMHistoryAgent && x.kind != MMHistoryServer && x.kind != MMHistorySelf) continue;
+        if (x.key.pid <= 0 || (x.kind != MMHistoryAgent && x.kind != MMHistoryServer && x.kind != MMHistorySelf)) continue;
         NSInteger i = [self slotFor:x.kind key:x.key];
         if (i < 0) { _refused++; continue; }
         if (seen[i]) continue;                          // the same tree twice in one pass counts once
         seen[i] = YES;
         MMHistorySlot *s = &_slots[i];
-        BOOL fresh = !s->firstSeen;
+        BOOL fresh = !s->hasValue || t < s->lastSeen;
+        if (fresh) s->stateNext = s->stateCount = 0;
         s->goneAt = 0;
         Copy(s->label, sizeof s->label, x.label);
         Copy(s->ident, sizeof s->ident, x.ident);
-        AddValue(s, t, MAX(x.cpuPercent, 0), x.footprint / 1048576.0);
+        AddValue(s, t, isfinite(x.cpuPercent) ? MAX(x.cpuPercent, 0) : 0, x.footprint / 1048576.0);
         if (x.kind == MMHistoryAgent && (fresh || (uint8_t)x.state != s->lastState)) AddState(s, t, x.state);
     }
     for (NSInteger i = kFirstTree; i < MMHistoryMaxRings; i++) {
@@ -421,6 +443,7 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
 }
 
 - (void)noteSubagentStart:(NSString *)agent session:(NSString *)sessionID at:(NSTimeInterval)t {
+    if (!HistoryTime(t)) return;
     os_unfair_lock_lock(&_lock);
     MMHistorySubagent x = { .at = t };
     Copy(x.agent, sizeof x.agent, agent);
@@ -439,6 +462,7 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
 }
 
 - (MMHistoryView *)viewAt:(NSTimeInterval)t {
+    if (!HistoryTime(t)) t = 0;
     MMHistoryView *v = [MMHistoryView new];
     v.at = t; v.minute = MinuteOf(t);
     v.storeBytes = StoreBytes();
@@ -449,6 +473,8 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
     os_unfair_lock_unlock(&_lock);
     // A fresh buffer is touched only as far as a copy writes, so a store with few rings dirties few pages.
     if (!bytes) bytes = malloc(kBufferBytes);
+    v.buffer = b;
+    if (!bytes) return v;
     b->bytes = bytes;
     os_unfair_lock_lock(&_lock);
     MMHistorySlot *out = bytes;
@@ -465,7 +491,6 @@ static double HourMean(const MMHistorySlot *s, uint32_t hour) {
     os_unfair_lock_unlock(&_lock);
     b->rings = n; b->subs = k;
     b.owner = self;
-    v.buffer = b;
     v.rings = n;
     v.copyBytes = n * sizeof(MMHistorySlot) + k * sizeof(MMHistorySubagent);
     return v;

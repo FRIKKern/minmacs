@@ -2,7 +2,9 @@
 // their categories, with the kept lookups that make a second pass cost a dictionary read a process.
 #import "Core/MMRest.h"
 #import "Core/MMPerformance.h"
+#import <float.h>
 #import <libproc.h>
+#import <math.h>
 #import <os/lock.h>
 
 @interface MMRestProc ()
@@ -69,11 +71,11 @@ NSSet<NSNumber *> *MMRestClaimed(MMPerformance *p, MMSample *sample) {
 
 #pragma mark - The kept lookups
 
-/// What one process was found to be, kept for its life: by pid and start time, so a pid used again is looked up again.
+/// What a process was found to be while its identity and classification inputs match.
 @interface MMRestKnown : NSObject
 @property uint64_t startSec;
-@property (copy) NSString *key, *human, *fullName, *path;
-@property uint64_t seenGeneration;
+@property uid_t uid;
+@property (copy) NSString *name, *parentName, *key, *human, *fullName, *path;
 @end
 @implementation MMRestKnown
 @end
@@ -97,14 +99,24 @@ static NSString *ReadPath(pid_t pid, MMRestPathReader reader) {
     return n > 0 ? [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding] : nil;
 }
 
-/// The kernel cuts a name at 15 or 16 characters. Such a name, and one the table does not know by name, is read by
-/// its path once, and the path's last part gives the whole name.
-static MMRestKnown *Lookup(MMSample *sample, MMProc *p, uid_t me, MMRestPathReader reader) {
-    NSNumber *pid = @(p.pid);
+static NSString *ParentName(MMSample *sample, MMProc *p) {
+    return p.ppid > 1 ? [sample proc:p.ppid].name ?: @"" : @"";
+}
+
+static MMRestKnown *KnownFor(MMProc *p, NSString *parentName) {
     os_unfair_lock_lock(&gLock);
-    MMRestKnown *k = gKnown[pid];
-    if (k && k.startSec != p.startSec) k = nil;
+    MMRestKnown *k = gKnown[@(p.pid)];
     os_unfair_lock_unlock(&gLock);
+    if (k.startSec != p.startSec || k.uid != p.uid || ![k.name isEqualToString:p.name ?: @""] ||
+        ![k.parentName isEqualToString:parentName]) return nil;
+    return k;
+}
+
+/// The kernel cuts a name at 15 or 16 characters. Such a name, and one the table does not know by name, is read by
+/// its path when the inputs change, and the path's last part gives the whole name.
+static MMRestKnown *Lookup(MMSample *sample, MMProc *p, uid_t me, MMRestPathReader reader) {
+    NSString *parentName = ParentName(sample, p);
+    MMRestKnown *k = KnownFor(p, parentName);
     if (k) return k;
     NSString *name = p.name ?: @"";
     MMRestAnswer byName = MMRestByName(name);
@@ -115,13 +127,13 @@ static MMRestKnown *Lookup(MMSample *sample, MMProc *p, uid_t me, MMRestPathRead
         NSString *last = path.lastPathComponent;
         if (name.length >= 15 && [last hasPrefix:name]) full = last;
     }
-    MMProc *parent = p.ppid > 1 ? [sample proc:p.ppid] : nil;
-    MMRestAnswer a = MMRestClassify(full, path, parent.name, p.uid == me);
+    MMRestAnswer a = MMRestClassify(full, path, parentName, p.uid == me);
     k = [MMRestKnown new];
-    k.startSec = p.startSec; k.key = a.key; k.human = a.human; k.fullName = full; k.path = path;
+    k.startSec = p.startSec; k.uid = p.uid; k.name = name; k.parentName = parentName;
+    k.key = a.key; k.human = a.human; k.fullName = full; k.path = path;
     os_unfair_lock_lock(&gLock);
     if (!gKnown) gKnown = [NSMutableDictionary new];
-    gKnown[pid] = k; gClassified++;
+    gKnown[@(p.pid)] = k; gClassified++;
     os_unfair_lock_unlock(&gLock);
     return k;
 }
@@ -157,7 +169,8 @@ NSArray<MMRestCategory *> *MMRestBuild(MMSample *sample, NSSet<NSNumber *> *clai
         x.name = k.fullName ?: p.name ?: @""; x.human = k.human;
         x.measured = p.uid == me;
         x.bytes = x.measured ? p.footprint : 0;
-        x.cpuPercent = x.measured ? p.cpuPercent : -1;
+        double cpu = p.cpuPercent;
+        x.cpuPercent = x.measured && isfinite(cpu) && cpu >= 0 ? cpu : -1;
         if (!by[k.key]) by[k.key] = [NSMutableArray new];
         [by[k.key] addObject:x];
     }
@@ -178,16 +191,17 @@ NSArray<MMRestCategory *> *MMRestBuild(MMSample *sample, NSSet<NSNumber *> *clai
             if (a.measured != b.measured) return a.measured ? NSOrderedAscending : NSOrderedDescending;
             if (a.bytes != b.bytes) return a.bytes > b.bytes ? NSOrderedAscending : NSOrderedDescending;
             NSComparisonResult r = [a.shownName compare:b.shownName];
-            return r != NSOrderedSame ? r : a.pid < b.pid ? NSOrderedAscending : NSOrderedDescending;
+            if (r != NSOrderedSame || a.pid == b.pid) return r;
+            return a.pid < b.pid ? NSOrderedAscending : NSOrderedDescending;
         }];
         double cpu = 0; BOOL anyCPU = NO;
         for (MMRestProc *p in c.procs) {
             if (!p.measured) { c.unmeasured++; continue; }
-            c.bytes += p.bytes;
-            if (p.cpuPercent >= 0) { cpu += p.cpuPercent; anyCPU = YES; }
+            c.bytes += MIN(p.bytes, UINT64_MAX - c.bytes);
+            if (p.cpuPercent >= 0) { cpu += MIN(p.cpuPercent, DBL_MAX - cpu); anyCPU = YES; }
         }
         c.cpuPercent = anyCPU ? cpu : -1;
-        measured += c.bytes;
+        measured += MIN(c.bytes, UINT64_MAX - measured);
         [out addObject:c];
     }
     // macOS holds what the rest leaves once each process took its own: the kernel, wired and compressed memory and the
@@ -210,10 +224,7 @@ NSDictionary *MMRestDetails(MMSample *sample, pid_t pid, MMRestPathReader reader
     NSMutableDictionary *d = [NSMutableDictionary new];
     MMProc *p = [sample proc:pid];
     if (!p) return d;
-    os_unfair_lock_lock(&gLock);
-    MMRestKnown *k = gKnown[@(pid)];
-    NSString *kept = k && k.startSec == p.startSec ? k.path : nil;
-    os_unfair_lock_unlock(&gLock);
+    NSString *kept = KnownFor(p, ParentName(sample, p)).path;
     NSString *path = kept ?: ReadPath(pid, reader);
     if (path.length) d[@"path"] = path;
     MMProc *parent = p.ppid > 0 ? [sample proc:p.ppid] : nil;
