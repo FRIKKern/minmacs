@@ -9,6 +9,7 @@
 #import "Experts/LocoHost/MMLocoHost.h"
 #import "Experts/LocoHost/MMLHScan.h"
 #import "Experts/LocoHost/MMLHPorts.h"
+#import "Core/Runtime/MMTCPPort.h"
 #import "UI/MMFormat.h"
 #import "CLI/MMArgs.h"
 
@@ -345,7 +346,7 @@ static int Who(MMLHArgs *a) {
         for (NSDictionary *i in MMLocoHost.shared.ignored)
             if ([i[@"ports"] containsObject:@(a.arg1.integerValue)]) { Outf(":%s is held by %s, pid %d, which MinMacs ignores\n", a.arg1.UTF8String, [i[@"name"] UTF8String], [i[@"pid"] intValue]); return 0; }
         if (n < 1 || n > 65535) return NoHost(a.arg1);   // no server has it as pid, and no port is outside 1-65535, so nothing is probed
-        Outf(":%s is %s\n", a.arg1.UTF8String, MMLHListening(a.arg1.integerValue) ? "taken by a process MinMacs cannot read, of another user or root" : "free");
+        Outf(":%s is %s\n", a.arg1.UTF8String, MMTCPPortAvailable(n, YES) ? "free" : "taken by a process MinMacs cannot read, of another user or root");
         return 1;
     }
     MMLHHost *h = Host(f);
@@ -750,7 +751,7 @@ static NSDictionary *StopJSON(MMUndoRecord *r) {
     NSDictionary *rs = MMRecordDict(r.payload, @"restart");
     NSString *cmd = MMRecordString(rs, @"command") ?: @"";
     NSString *cwd = MMRecordString(rs, @"cwd");
-    return @{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": MMRecordNumber(rs, @"port") ?: @0, @"framework": MMRecordString(rs, @"framework") ?: @"",
+    return @{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": @(r.restartPort), @"framework": MMRecordString(rs, @"framework") ?: @"",
              @"project": MMRecordString(rs, @"project") ?: @"", @"restart": cwd.length ? [NSString stringWithFormat:@"cd %@ && %@", MMLHQuote(cwd), cmd] : cmd,
              @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)};
 }
@@ -799,9 +800,12 @@ static int Stopped(MMLHArgs *a) {
 /// Starts the newest stopped server on this port again, through Core's undo record.
 static int RestartPort(NSInteger port, MMLHArgs *a) {
     for (MMUndoRecord *r in Stops()) {
-        if (MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue != port || r.state != MMUndoDone) continue;
-        if (MMLHListening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
-        if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }
+        if (r.restartPort != port || r.state != MMUndoDone) continue;
+        if (a.dry) {
+            if (!MMTCPPortAvailable(port, YES)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
+            Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]);
+            return 0;
+        }
         __block NSString *problem = nil;
         OffMain(^{ problem = [MMUndo.shared restore:r.rid]; });
         if (problem) { Err([@"could not restart: " stringByAppendingString:problem]); return 1; }
@@ -847,9 +851,12 @@ static int Restore(MMLHArgs *a) {
                                          r.state == MMUndoDone ? @" and keeps no way back" : @""]);
         return 1;
     }
-    NSInteger port = MMRecordNumber(MMRecordDict(r.payload, @"restart"), @"port").integerValue;
-    if (port && MMLHListening(port)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
-    if (a.dry) { Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]); return 0; }
+    if (a.dry) {
+        NSInteger port = r.restartPort;
+        if (port && !MMTCPPortAvailable(port, YES)) { Err([NSString stringWithFormat:@":%ld is already taken", (long)port]); return 1; }
+        Print([@"would run " stringByAppendingString:StopJSON(r)[@"restart"]]);
+        return 0;
+    }
     __block NSString *problem = nil;
     OffMain(^{ problem = [MMUndo.shared restore:r.rid]; });
     if (problem) { Err([@"could not restore: " stringByAppendingString:problem]); return 1; }

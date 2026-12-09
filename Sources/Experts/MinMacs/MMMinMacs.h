@@ -44,7 +44,7 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 @interface MMMinMacsTab : NSObject
 @property (copy) NSString *url, *title, *host;
 @property (copy) NSString *verdict;                     // noise, work or other, from the rules
-/// AppleScript IDs are strings or numbers. Safari uses a one-based number for the tab position.
+/// AppleScript IDs are strings or numbers.
 @property (nonatomic, strong) id windowID, tabID;
 /// YES for a tab of a private window. A bridge skips those windows, and the expert drops any such tab it is handed.
 @property BOOL privateWindow;
@@ -67,7 +67,7 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 void MMMinMacsUseTabBridge(id<MMMinMacsTabBridge> bridge);   // nil goes back to Apple events
 id<MMMinMacsTabBridge> MMMinMacsTabBridgeNow(void);
 BOOL MMMinMacsIsBrowser(NSString *bundleID);            // a browser MinMacs knows
-BOOL MMMinMacsCanTrim(NSString *bundleID);              // one whose tabs it can read
+BOOL MMMinMacsCanTrim(NSString *bundleID);              // one whose tabs it can read without reading private windows
 BOOL MMMinMacsHasStableTabIDs(NSString *bundleID);      // tab IDs survive changes to tab positions
 /// YES for localhost, any name under .localhost, any 127.x.x.x address and ::1, with or without a trailing dot:
 /// the loopback hosts whose tabs Wrap Up closes when a server part stops their port.

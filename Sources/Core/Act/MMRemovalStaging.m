@@ -1,5 +1,5 @@
 // Removal, MMRemoval.h: what a staging folder holds about itself, and what its own list says of an item
-// no record names. Nothing here moves or deletes a person's file: MMRemovalApply.m does both, behind the one check
+// no record names. Nothing here moves or deletes a person's file. MMRemovalApply.m does both, behind the one check
 // MMRemovalStagedItemWhyNot. Every field of a record is read through the checked reader of MMUndo.h.
 //
 //   <staging folder>/
@@ -27,47 +27,70 @@ BOOL MMRemovalStagingOwnName(NSString *name) {
     return [name isEqualToString:kMarker] || [name isEqualToString:kIgnore] || [name isEqualToString:kItems];
 }
 
-/// YES when path is a plain file of this user's, never a link or a folder.
-static BOOL OwnFile(NSString *path) {
-    struct stat st;
-    return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid();
-}
-
 /// The text of the folder's own file name: a plain file of this user's, read in one read that never follows a link
 /// and never opens a pipe, MMReadOwnPlain, issue #113. nil for anything else.
 static NSData *OwnRead(NSString *folder, NSString *name) {
     return MMReadOwnPlain([folder stringByAppendingPathComponent:name], 16 << 20, NULL);
 }
 
-NSDictionary *MMRemovalStagingItems(NSString *folder) {
-    NSData *data = OwnRead(folder, kItems);
+static NSDictionary *DecodeItems(NSData *data) {
     id j = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     return [j isKindOfClass:NSDictionary.class] ? j : nil;
 }
-static NSString *OwnText(NSString *folder, NSString *name) {
-    NSData *data = OwnRead(folder, name);
+NSDictionary *MMRemovalStagingItems(NSString *folder) { return DecodeItems(OwnRead(folder, kItems)); }
+
+static NSString *Text(NSData *data) {
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
+static NSString *OwnText(NSString *folder, NSString *name) { return Text(OwnRead(folder, name)); }
 
-/// Writes all as the folder's list. Something else under that name, or a list nobody can read, is never written over.
-static BOOL WriteItems(NSString *folder, NSDictionary *all) {
-    NSString *path = [folder stringByAppendingPathComponent:kItems];
-    struct stat st;
-    if (lstat(path.fileSystemRepresentation, &st) == 0 && !MMRemovalStagingItems(folder)) return NO;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:all options:0 error:nil];
-    return data && [data writeToFile:path atomically:YES];
+static NSDictionary *ReadItemsAt(int dir, int *why) {
+    return DecodeItems(MMReadOwnPlainAt(dir, kItems, 16 << 20, why));
 }
 
-BOOL MMRemovalStagingNoteItem(NSString *folder, NSString *to, NSString *from, NSString *rid, NSDictionary *identity) {
-    NSMutableDictionary *all = [MMRemovalStagingItems(folder) mutableCopy] ?: [NSMutableDictionary new];
+static int OpenNewFile(int dir, NSString *name) {
+    return openat(dir, name.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+}
+
+static BOOL WriteAndClose(int fd, NSData *data) {
+    const char *bytes = data.bytes;
+    size_t written = 0;
+    while (written < data.length) {
+        ssize_t n = write(fd, bytes + written, data.length - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        written += (size_t)n;
+    }
+    return close(fd) == 0 && written == data.length;
+}
+
+/// Writes the whole list before publishing it. Both names are in the same open directory.
+static BOOL WriteItems(int dir, NSDictionary *all, BOOL newList) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:all options:0 error:nil];
+    if (!data) return NO;
+    NSString *temp = [kItems stringByAppendingFormat:@".%@", NSUUID.UUID.UUIDString];
+    int fd = OpenNewFile(dir, temp);
+    if (fd < 0) return NO;
+    if (WriteAndClose(fd, data) &&
+        renameatx_np(dir, temp.fileSystemRepresentation, dir, kItems.fileSystemRepresentation, newList ? RENAME_EXCL : 0) == 0) return YES;
+    (void)unlinkat(dir, temp.fileSystemRepresentation, 0);
+    return NO;
+}
+
+BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString *rid, NSDictionary *identity) {
+    int why = 0;
+    NSMutableDictionary *all = [ReadItemsAt(dir, &why) mutableCopy];
+    if (!all && why != ENOENT) return NO;
+    BOOL newList = !all;
+    if (newList) all = [NSMutableDictionary new];
     NSMutableDictionary *entry = [@{@"from": from, @"part": rid} mutableCopy];
     [entry addEntriesFromDictionary:identity ?: @{}];
-    all[to.lastPathComponent] = entry;
-    return WriteItems(folder, all);
+    all[name] = entry;
+    return WriteItems(dir, all, newList);
 }
 
-BOOL MMRemovalStagingNoteIdentity(NSString *folder, NSString *name, NSDictionary *identity) {
-    NSMutableDictionary *all = [MMRemovalStagingItems(folder) mutableCopy];
+BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identity) {
+    NSMutableDictionary *all = [ReadItemsAt(dir, NULL) mutableCopy];
     NSMutableDictionary *entry = [MMRecordDict(all, name) mutableCopy];
     if (!entry || !MMRecordNumber(identity, @"ino")) return NO;
     // Where it was and which part staged it stay as they were written before the item moved.
@@ -75,7 +98,7 @@ BOOL MMRemovalStagingNoteIdentity(NSString *folder, NSString *name, NSDictionary
     [entry removeObjectsForKeys:@[@"ino", @"dev"]];
     [entry addEntriesFromDictionary:identity];
     all[name] = entry;
-    return WriteItems(folder, all);
+    return WriteItems(dir, all, NO);
 }
 
 NSString *MMRemovalStagingListsAnother(NSString *stagedAt) {
@@ -87,11 +110,11 @@ NSString *MMRemovalStagingListsAnother(NSString *stagedAt) {
     return MMRecordString(e, @"from");
 }
 
-void MMRemovalStagingForgetItem(NSString *folder, NSString *name) {
-    NSMutableDictionary *all = [MMRemovalStagingItems(folder) mutableCopy];
+void MMRemovalStagingForgetItem(int dir, NSString *name) {
+    NSMutableDictionary *all = [ReadItemsAt(dir, NULL) mutableCopy];
     if (!all[name]) return;
     [all removeObjectForKey:name];
-    (void)WriteItems(folder, all);
+    (void)WriteItems(dir, all, NO);
 }
 
 BOOL MMRemovalStagingMarkerSays(NSString *folder, NSString *rid) {
@@ -105,19 +128,53 @@ BOOL MMRemovalStagingOwnFilesAreOurs(NSString *folder) {
     NSString *g = [folder stringByAppendingPathComponent:kIgnore];
     if (lstat(g.fileSystemRepresentation, &st) != 0) { if (errno != ENOENT) return NO; }
     else if (![OwnText(folder, kIgnore) isEqualToString:kIgnoreSays]) return NO;
-    // Its own list of items the same way: a plain file of ours, or none.
+    // Its own list of items the same way: a readable list of ours, or none.
     NSString *items = [folder stringByAppendingPathComponent:kItems];
-    return lstat(items.fileSystemRepresentation, &st) == 0 ? OwnFile(items) : errno == ENOENT;
+    return lstat(items.fileSystemRepresentation, &st) == 0 ? MMRemovalStagingItems(folder) != nil : errno == ENOENT;
 }
 
-BOOL MMRemovalStagingMake(NSString *folder, NSString *rid) {
-    NSString *marker = [folder stringByAppendingPathComponent:kMarker], *ignore = [folder stringByAppendingPathComponent:kIgnore];
-    if (![NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
-        (!MMRemovalStagingMarkerSays(folder, rid) && ![rid writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil])) return NO;
-    // A repo that holds this folder, as a main checkout holds .worktrees/, never lists it as untracked.
+static BOOL DirectoryIsAt(int fd, NSString *path) {
+    char real[PATH_MAX];
+    return fd >= 0 && fcntl(fd, F_GETPATH, real) == 0 && [path isEqualToString:@(real)];
+}
+
+/// Creates one of the small metadata files in a new staging folder without replacing anything at that name.
+static BOOL WriteNewText(int dir, NSString *name, NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = OpenNewFile(dir, name);
+    return fd >= 0 && WriteAndClose(fd, data);
+}
+
+int MMRemovalStagingMake(NSString *folder, NSString *rid) {
+    NSString *parent = folder.stringByDeletingLastPathComponent, *support = MMRemovalRealPath(MMSupportDir());
+    if ([rid containsString:@"/"] || MMRemovalStagingWhyNot([folder stringByAppendingPathComponent:kMarker], folder, rid, support)) return -1;
+    NSString *name = folder.lastPathComponent;
+    BOOL inSupport = [parent isEqualToString:[support stringByAppendingPathComponent:@"staged"]];
+    NSString *base = inSupport ? support : parent;
+    const int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+    int baseFD = open(base.fileSystemRepresentation, flags);
+    int root = -1, dir = -1;
+    BOOL ok = NO;
+    if (!DirectoryIsAt(baseFD, base)) goto done;
+    if (inSupport) {
+        if (mkdirat(baseFD, "staged", 0700) != 0 && errno != EEXIST) goto done;
+        root = openat(baseFD, "staged", flags);
+        if (!DirectoryIsAt(root, parent)) goto done;
+    }
+    int holder = inSupport ? root : baseFD;
+    BOOL made = mkdirat(holder, name.fileSystemRepresentation, 0700) == 0;
+    if (!made && errno != EEXIST) goto done;
+    dir = openat(holder, name.fileSystemRepresentation, flags);
     struct stat st;
-    if (lstat(ignore.fileSystemRepresentation, &st) != 0) [kIgnoreSays writeToFile:ignore atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return YES;
+    if (!DirectoryIsAt(dir, folder) || fstat(dir, &st) != 0 || st.st_uid != getuid()) goto done;
+    // A repo that holds this folder never lists it as untracked. Write the marker last, after the ignore file.
+    ok = made ? WriteNewText(dir, kIgnore, kIgnoreSays) && WriteNewText(dir, kMarker, rid)
+              : [Text(MMReadOwnPlainAt(dir, kMarker, 16 << 20, NULL)) isEqualToString:rid];
+done:
+    if (!ok && dir >= 0) close(dir);
+    if (root >= 0) close(root);
+    if (baseFD >= 0) close(baseFD);
+    return ok ? dir : -1;
 }
 
 NSString *MMRemovalStagingWhyNot(NSString *item, NSString *folder, NSString *rid, NSString *support) {

@@ -6,16 +6,18 @@
 #import <errno.h>
 #import "Experts/MinMacs/MMMinMacs.h"
 
+static NSString *const kSafari = @"com.apple.Safari";
+
 static NSSet *Chromium(void) {
     static NSSet *s; static dispatch_once_t once;
     dispatch_once(&once, ^{ s = [NSSet setWithArray:@[@"com.google.Chrome", @"com.google.Chrome.canary", @"org.chromium.Chromium",
         @"com.brave.Browser", @"com.microsoft.edgemac", @"com.vivaldi.Vivaldi", @"com.operasoftware.Opera"]]; });
     return s;
 }
-// Browsers whose scripting model MinMacs does not speak.
+// Safari's scripting cannot identify private windows. Leave its tabs alone.
 static NSSet *Untrimmable(void) {
     static NSSet *s; static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [NSSet setWithArray:@[@"company.thebrowser.Browser", @"org.mozilla.firefox"]]; });
+    dispatch_once(&once, ^{ s = [NSSet setWithArray:@[kSafari, @"company.thebrowser.Browser", @"org.mozilla.firefox"]]; });
     return s;
 }
 
@@ -30,7 +32,7 @@ void MMMinMacsAddTestBrowser(NSString *bundleID) { if (bundleID) @synchronized (
 #endif
 
 BOOL MMMinMacsHasStableTabIDs(NSString *b) { return b.length && ([Chromium() containsObject:b] || IsTestBrowser(b)); }
-BOOL MMMinMacsCanTrim(NSString *b) { return MMMinMacsHasStableTabIDs(b) || [b isEqualToString:@"com.apple.Safari"]; }
+BOOL MMMinMacsCanTrim(NSString *b) { return MMMinMacsHasStableTabIDs(b); }
 BOOL MMMinMacsIsBrowser(NSString *b) { return MMMinMacsCanTrim(b) || [Untrimmable() containsObject:b]; }
 
 BOOL MMMinMacsIsLocalHost(NSString *host) {
@@ -67,7 +69,8 @@ MMProcKey MMMinMacsProcKey(NSString *instance) {
 }
 
 NSString *MMMinMacsReopenTabs(NSString *bid, NSString *path, NSArray<NSString *> *urls) {
-    if (![bid isKindOfClass:NSString.class] || !MMMinMacsCanTrim(bid) ||
+    // Older records can still reopen their saved Safari tabs without reading any open windows.
+    if (![bid isKindOfClass:NSString.class] || (!MMMinMacsCanTrim(bid) && ![bid isEqualToString:kSafari]) ||
         (path && (![path isKindOfClass:NSString.class] || (path.length && !path.isAbsolutePath))))
         return @"the record does not say which browser the tabs came from";
     for (id url in urls) if (!MMMinMacsPortOf(url)) return @"its tabs cannot be read";
@@ -85,8 +88,6 @@ static NSString *TestHomeRefuses(void) {
 @protocol MMMinMacsSBElements <NSObject>
 - (NSArray *)arrayByApplyingSelector:(SEL)selector;
 - (id)objectWithID:(id)identifier;
-- (NSUInteger)count;
-- (id)objectAtIndexedSubscript:(NSUInteger)i;
 @end
 @protocol MMMinMacsSBObject <NSObject>
 - (id)get;
@@ -183,7 +184,6 @@ static NSComparisonResult CompareIdentifiers(id a, id b) {
     if (!MMMinMacsCanTrim(bid)) { if (error) *error = @"MinMacs cannot read this browser's tabs"; return nil; }
     id app = [self appFor:pid];
     if (!app) { if (error) *error = TestHomeRefuses() ?: @"Apple events are not available"; return nil; }
-    BOOL chromium = MMMinMacsHasStableTabIDs(bid);
     NSMutableArray<MMMinMacsTab *> *out = [NSMutableArray new];
     @try {
         id<MMMinMacsSBElements> windows = [app valueForKey:@"windows"];
@@ -193,19 +193,17 @@ static NSComparisonResult CompareIdentifiers(id a, id b) {
             id windowID = Identifier(rawWindowID);
             if (!windowID) continue;
             id window = [windows objectWithID:windowID];
-            // Only Chromium's incognito windows are skipped. Safari's scripting does not say which windows are private.
-            if (chromium && ![Get(window, @"mode") isEqual:@"normal"]) continue;
+            if (![Get(window, @"mode") isEqual:@"normal"]) continue;
             id<MMMinMacsSBElements> tabs = [window valueForKey:@"tabs"];
             NSArray *urls = [tabs arrayByApplyingSelector:NSSelectorFromString(@"URL")];
-            NSArray *titles = [tabs arrayByApplyingSelector:NSSelectorFromString(chromium ? @"title" : @"name")];
-            NSArray *ids = chromium ? [tabs arrayByApplyingSelector:NSSelectorFromString(@"id")] : nil;
-            if (![urls isKindOfClass:NSArray.class] ||
-                (chromium && (![ids isKindOfClass:NSArray.class] || ids.count != urls.count))) continue;
+            NSArray *titles = [tabs arrayByApplyingSelector:NSSelectorFromString(@"title")];
+            NSArray *ids = [tabs arrayByApplyingSelector:NSSelectorFromString(@"id")];
+            if (![urls isKindOfClass:NSArray.class] || ![ids isKindOfClass:NSArray.class] || ids.count != urls.count) continue;
             if (![titles isKindOfClass:NSArray.class] || titles.count != urls.count) titles = nil;
             for (NSUInteger i = 0; i < urls.count; i++) {
                 if (![urls[i] isKindOfClass:NSString.class]) continue;
                 MMMinMacsTab *t = [MMMinMacsTab new];
-                t.tabID = chromium ? ids[i] : @(i + 1);
+                t.tabID = ids[i];
                 if (!t.tabID) continue;
                 t.url = urls[i];
                 t.title = i < titles.count && [titles[i] isKindOfClass:NSString.class] ? titles[i] : t.url;
@@ -226,8 +224,6 @@ static NSComparisonResult CompareIdentifiers(id a, id b) {
     if (!tabs.count || !MMMinMacsCanTrim(bid)) return closed;
     id app = [self appFor:pid];
     if (!app) return closed;
-    BOOL chromium = MMMinMacsHasStableTabIDs(bid);
-    // Safari names tabs by index, so each window closes from its highest index down.
     NSArray *ordered = [tabs sortedArrayUsingComparator:^NSComparisonResult(MMMinMacsTab *a, MMMinMacsTab *b) {
         NSComparisonResult windows = CompareIdentifiers(a.windowID, b.windowID);
         return windows == NSOrderedSame ? CompareIdentifiers(b.tabID, a.tabID) : windows;
@@ -236,16 +232,10 @@ static NSComparisonResult CompareIdentifiers(id a, id b) {
         id<MMMinMacsSBElements> windows = [app valueForKey:@"windows"];
         for (MMMinMacsTab *t in ordered) {
             if (t.privateWindow || !t.windowID || !t.tabID) continue;
-            if (!chromium && ![t.tabID isKindOfClass:NSNumber.class]) continue;
             id window = [windows objectWithID:t.windowID];
-            if (chromium && ![Get(window, @"mode") isEqual:@"normal"]) continue;
+            if (![Get(window, @"mode") isEqual:@"normal"]) continue;
             id<MMMinMacsSBElements> wt = [window valueForKey:@"tabs"];
-            id<MMMinMacsSBObject> tab;
-            if (chromium) tab = [wt objectWithID:t.tabID];
-            else {
-                NSUInteger index = [t.tabID unsignedIntegerValue] - 1;
-                tab = index < wt.count ? wt[index] : nil;
-            }
+            id<MMMinMacsSBObject> tab = [wt objectWithID:t.tabID];
             if (!tab) continue;
             // A tab that moved on since it was read stays open.
             NSString *now = Get(tab, @"URL");
