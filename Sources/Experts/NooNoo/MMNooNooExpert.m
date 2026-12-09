@@ -359,7 +359,7 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
         if (i.sessionID) fx[@"sessionID"] = i.sessionID;
         if (i.databaseName) fx[@"databaseName"] = i.databaseName;
         MMFinding *finding = [MMFinding expert:kExpert kind:kKind stableKey:key build:^(MMFindingBuilder *b) {
-            b.instanceKey = key;
+            b.instanceKey = i.chromeCloneIdentity ?: key;
             b.title = ownerName.length && k.names.count ? [NSString stringWithFormat:@"%@ in %@", RowName(i), ownerName] : RowName(i);
             b.path = [k.signature isEqualToString:@"family"] ? i.path.stringByDeletingLastPathComponent : i.path;
             b.ownerPath = i.ownerPath ?: tree.path;

@@ -19,8 +19,9 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
 };
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
 BOOL MMClutterElevatedTemp(NSString *kindID);
+BOOL MMClutterCheckedTrash(NSString *kindID);
 
-/// The directory and contents accepted by an elevated temp scope check, held through the Trash move.
+/// A directory accepted during inspection, held through the final check at the Trash move.
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
 - (BOOL)matchesPath:(NSString *)path;
@@ -91,8 +92,10 @@ typedef struct {
 @property (readonly) NSArray<NSString *> *leftovers;
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
-/// Scope checks captured during inspection for the members approved by the age and activity checks.
+/// Checks captured during inspection for the members approved by the age and activity checks.
 @property (readonly, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
+/// The scanned directory identity for a Chrome clone, also used as its finding's instance key.
+@property (readonly, copy) NSString *chromeCloneIdentity;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
 /// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.

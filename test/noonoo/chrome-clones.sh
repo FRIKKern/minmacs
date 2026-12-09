@@ -60,6 +60,29 @@ nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
 check "noonoo: the scheduled check also reconciles a same-count replacement" "2 2 False" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
 
+nn_ch_stamp() { json "j['scanned']['chrome-code-sign-clone']" <"$nn_ch_cache"; }
+nn_ch_states() { json "' '.join(sorted(i['path'].rsplit('/', 1)[-1] + ':' + i['state'] for i in j['items']))" <"$nn_ch_cache"; }
+check "noonoo: a verified Chrome row starts removable" "code_sign_clone.Ij56Kl:free code_sign_clone.Mn78Op:free" "$(nn_ch_states)"
+nn_ch_time=$(nn_ch_stamp)
+nn_ch_kept="code_sign_clone.Ij56Kl:kept code_sign_clone.Mn78Op:kept"
+nn_ch_env env NN_CHROME_READ_ERROR="$nn_ch_dir" "$nn/tool" scan-due --json >"$nn_ch/due.json"
+check "noonoo: EIO after the first clone makes the whole count unknown" None "$(json "j['chromeClones']" <"$nn_ch/due.json")"
+check "noonoo: interrupted enumeration protects both cached clones at their old scan time" \
+  "$nn_ch_time $nn_ch_kept" "$(nn_ch_stamp) $(nn_ch_states)"
+nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
+check "noonoo: the next complete walk verifies the retained row" "2 2 False" "$(nn_ch_counts <"$nn_ch/due.json")"
+
+nn_ch_time=$(nn_ch_stamp)
+mkdir "$nn_ch_a"
+nn_ch_env env NN_CHROME_STAT_ERROR="$nn_ch_c" "$nn/tool" scan-due --json >"$nn_ch/due.json"
+check "noonoo: EACCES during refresh after a good probe makes the count unknown" None "$(json "j['chromeClones']" <"$nn_ch/due.json")"
+check "noonoo: late EACCES keeps the prior paths and scan time and refuses removal" \
+  "$nn_ch_time $nn_ch_kept" "$(nn_ch_stamp) $(nn_ch_states)"
+rmdir "$nn_ch_a"
+check "noonoo: an unverified cached Chrome row has no complete CLI count" "None" \
+  "$(nn_ch_bin clutter list --json | json "j.get('chromeClones')")"
+nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
+
 if [ "$(id -u)" != 0 ]; then
   chmod 000 "$nn_ch_dir"
   nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
@@ -69,6 +92,57 @@ if [ "$(id -u)" != 0 ]; then
     "$(json "len(j['items'])" <"$nn_ch_cache")"
   chmod 755 "$nn_ch_dir"
 fi
+
+# The permission fixture restored access. Reconcile before exercising cleanup against the saved identities.
+nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
+mv "$nn_ch_c" "$nn_ch/moved/"
+printf 'replacement file' >"$nn_ch_c"
+nn_ch_env "$nn/tool" verb clean "$nn_ch_c" --json --yes >"$nn_ch/clean.json"
+check "noonoo: clean refuses a same-name file before recording a move" "1 False True" \
+  "$? $(json "j[0]['ok'], not j[0]['rid'] and 'same Chrome clone folder' in j[0]['problem']" <"$nn_ch/clean.json")"
+check "noonoo: the replacement file stays at its path" "replacement file" "$(cat "$nn_ch_c")"
+mv "$nn_ch_c" "$nn_ch/replacement-file"
+mv "$nn_ch/moved/${nn_ch_c##*/}" "$nn_ch_c"
+
+nn_ch_env python3 - "$nn/tool" "$nn_ch_d" "$nn_ch/moved/${nn_ch_d##*/}" >"$nn_ch/race.txt" <<'PYTEST'
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+
+tool, path, moved = sys.argv[1:]
+clone, original = Path(path), Path(moved)
+env = dict(os.environ, MINMACS_TEST_HOLD_TRASH="after-match")
+with subprocess.Popen([tool, "verb", "clean", path, "--json", "--yes"], env=env,
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+    try:
+        ready, _, _ = select.select([child.stdout], [], [], 15)
+        if not ready or child.stdout.readline().strip() != "held":
+            raise RuntimeError("clean did not reach the checked Trash move")
+        clone.rename(original)
+        clone.mkdir()
+        (clone / "new-data").write_text("replacement directory")
+        output, _ = child.communicate(timeout=15)
+        problem = json.loads(output)[0]
+        print(child.returncode, bool(problem["rid"]), problem["ok"],
+              (clone / "new-data").read_text(), list((Path(os.environ["MINMACS_HOME"]) / "Trash").iterdir()))
+    finally:
+        if child.poll() is None:
+            child.kill()
+PYTEST
+check "noonoo: the checked Trash move refuses a replacement directory after approval" \
+  "1 True False replacement directory []" "$(cat "$nn_ch/race.txt")"
+mv "$nn_ch_d" "$nn_ch/replacement-directory"
+mv "$nn_ch/moved/${nn_ch_d##*/}" "$nn_ch_d"
+
+nn_ch_env "$nn/tool" verb clean "$nn_ch_d" --json --yes >"$nn_ch/clean.json"
+check "noonoo: the same directory can still go to the Trash with Undo" "0 True True" \
+  "$? $(json "j[0]['ok'], j[0]['canRestore']" <"$nn_ch/clean.json")"
+nn_ch_rid=$(json "j[0]['rid']" <"$nn_ch/clean.json")
+check "noonoo: Undo puts the checked directory back" "0 yes" \
+  "$(nn_ch_env "$nn/tool" verb clean --undo "$nn_ch_rid" --json >/dev/null; echo $?) $([ -d "$nn_ch_d" ] && echo yes || echo no)"
 
 mv "$nn_ch_c" "$nn_ch_d" "$nn_ch/moved/"
 check "noonoo: a known zero on disk differs from two cached clones" "0 2 True" \

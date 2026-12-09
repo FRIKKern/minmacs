@@ -37,6 +37,7 @@ static const NSTimeInterval kTrendDays = 30;          // the trend window, as `n
 static const NSUInteger kWalkMax = 200000;            // a leak tree past this many entries cannot be proven quiet
 static const NSInteger kProjectDepth = 6;             // how deep build rows look below a checkout
 static NSString *const kChromeClones = @"chrome-code-sign-clone";
+static NSString *const kChromeClonesUnverified = @"the Chrome clone inventory could not be verified";
 /// A scratch entry of a session that ended. The session folder is the item then, so the entry is left out of a scan.
 static NSString *const kWholeSession = @"its session ended, so the whole session folder goes instead";
 /// The most of another tool's small file that is read: pnpm's rc, Xcode's and the simulator's plists, Playwright's links.
@@ -51,6 +52,10 @@ BOOL MMClutterElevatedTemp(NSString *kindID) {
         rows = [NSSet setWithArray:@[@"private-tmp", @"tmpdir-families", @"claude-code-scratch", @"tmp-gocache", @"agent-trial"]];
     });
     return kindID && [rows containsObject:kindID];
+}
+
+BOOL MMClutterCheckedTrash(NSString *kindID) {
+    return [kindID isEqualToString:kChromeClones] || MMClutterElevatedTemp(kindID);
 }
 
 static BOOL IsTrash(MMClutterKind *kind) { return [kind.kindID isEqualToString:@"trash"]; }
@@ -335,34 +340,61 @@ static NSArray<NSString *> *Glob(NSString *pattern) {
     return [out sortedArrayUsingSelector:@selector(compare:)];
 }
 
-/// Read only the levels named by the Chrome row. Other users' temp folders, symlinks and clone contents
-/// are skipped. An unreadable directory in this user's scope leaves the count unknown.
-static BOOL CollectChromeClonePaths(NSString *base, NSArray<NSString *> *parts, NSMutableSet<NSString *> *out) {
-    char *roots[] = {(char *)base.fileSystemRepresentation, NULL};
-    FTS *walk = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
-    if (!walk) return NO;
+#ifdef MM_TESTS
+static struct dirent *(*ChromeReadDir)(DIR *) = readdir;
+static int (*ChromeRefreshStat)(const char *, struct stat *) = lstat;
+
+void MMUseChromeCloneScanIO(struct dirent *(*readDir)(DIR *), int (*refreshStat)(const char *, struct stat *)) {
+    ChromeReadDir = readDir ?: readdir;
+    ChromeRefreshStat = refreshStat ?: lstat;
+}
+#else
+#define ChromeReadDir readdir
+#define ChromeRefreshStat lstat
+#endif
+
+static BOOL SameChromeDirectory(const struct stat *a, const struct stat *b) {
+    return S_ISDIR(a->st_mode) && a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+        a->st_uid == b->st_uid && a->st_gen == b->st_gen && SameTime(a->st_birthtimespec, b->st_birthtimespec);
+}
+
+static NSString *ChromeCloneIdentity(const struct stat *st) {
+    return [NSString stringWithFormat:@"%d:%llu:%u:%ld:%ld", st->st_dev, (unsigned long long)st->st_ino,
+            st->st_gen, st->st_birthtimespec.tv_sec, st->st_birthtimespec.tv_nsec];
+}
+
+/// Read only the levels named by the row. Owns fd. readdir distinguishes read errors from EOF,
+/// and opening children relative to fd keeps the walk inside directories that were checked.
+static BOOL CollectChromeClonePaths(int fd, const struct stat *expected, NSString *path,
+                                    NSArray<NSString *> *parts, NSUInteger level, NSMutableSet<NSString *> *out) {
+    struct stat opened;
+    DIR *dir = fstat(fd, &opened) == 0 && SameChromeDirectory(&opened, expected) ? fdopendir(fd) : NULL;
+    if (!dir) { close(fd); return NO; }
     BOOL ok = YES;
+    NSString *pattern = parts[level];
+    NSUInteger childLevel = level + 1;
     while (YES) @autoreleasepool {
         errno = 0;
-        FTSENT *entry = fts_read(walk);
+        struct dirent *entry = ChromeReadDir(dir);
         if (!entry) { ok = errno == 0; break; }
-        NSUInteger level = (NSUInteger)entry->fts_level;
-        if (entry->fts_info == FTS_DP) continue;
-        if (level > parts.count ||
-            (level && (fnmatch(parts[level - 1].fileSystemRepresentation, entry->fts_name, FNM_PERIOD) != 0 ||
-                       (level == 2 && entry->fts_info == FTS_D && entry->fts_statp->st_uid != getuid())))) {
-            if (entry->fts_info == FTS_D) fts_set(walk, entry, FTS_SKIP);
-            continue;
-        }
-        if (entry->fts_info == FTS_DNR || entry->fts_info == FTS_ERR || entry->fts_info == FTS_NS) {
-            if (entry->fts_errno == ENOENT) continue;
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+            fnmatch(pattern.fileSystemRepresentation, entry->d_name, FNM_PERIOD) != 0) continue;
+        struct stat st;
+        if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT) continue;
             ok = NO; break;
         }
-        if (level != parts.count || entry->fts_info != FTS_D) continue;
-        if (entry->fts_statp->st_uid == getuid()) [out addObject:@(entry->fts_path)];
-        fts_set(walk, entry, FTS_SKIP);
+        if (!S_ISDIR(st.st_mode) || st.st_dev != opened.st_dev ||
+            ((childLevel == 2 || childLevel == parts.count) && st.st_uid != getuid())) continue;
+        NSString *name = @(entry->d_name);
+        if (!name) { ok = NO; break; }
+        NSString *child = [path stringByAppendingPathComponent:name];
+        if (childLevel == parts.count) { [out addObject:child]; continue; }
+        int next = openat(fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0 && errno == ENOENT) continue;
+        if (next < 0 || !CollectChromeClonePaths(next, &st, child, parts, childLevel, out)) { ok = NO; break; }
     }
-    fts_close(walk);
+    closedir(dir);
     return ok;
 }
 
@@ -495,7 +527,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 @interface MMClutterItem ()
 @property (readwrite) MMClutterKind *kind;
 @property (readwrite, copy) NSString *path, *ownerPath, *sessionID, *why, *unproven;
-@property (readwrite, copy) NSString *databaseName;
+@property (readwrite, copy) NSString *databaseName, *chromeCloneIdentity;
 @property (readwrite) NSArray<NSString *> *members;
 @property (readwrite) NSArray<NSString *> *leftovers;
 @property (readwrite, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
@@ -522,6 +554,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     if (self.ownerPath) j[@"ownerPath"] = self.ownerPath;
     if (self.sessionID) j[@"sessionID"] = self.sessionID;
     if (self.databaseName) j[@"databaseName"] = self.databaseName;
+    if (self.chromeCloneIdentity) j[@"chromeCloneIdentity"] = self.chromeCloneIdentity;
     if (self.why) j[@"why"] = self.why;
     if (self.unproven) j[@"unproven"] = self.unproven;
     // A family's leftovers by name, since they all sit in the family's folder.
@@ -558,6 +591,10 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     if ([j[@"lastUsed"] doubleValue] > 0) i.lastUsed = [NSDate dateWithTimeIntervalSince1970:[j[@"lastUsed"] doubleValue]];
     NSString *st = Str(j[@"state"]);
     i.state = [st isEqualToString:@"free"] ? MMClutterFree : [st isEqualToString:@"live"] ? MMClutterLive : MMClutterKept;
+    if ([k.kindID isEqualToString:kChromeClones]) {
+        i.chromeCloneIdentity = Str(j[@"chromeCloneIdentity"]);
+        if (!i.chromeCloneIdentity.length) { i.state = MMClutterKept; i.why = kChromeClonesUnverified; }
+    }
     NSDictionary *t = [j[@"trend"] isKindOfClass:NSDictionary.class] ? j[@"trend"] : nil;
     if (t) i.trend = (MMClutterTrend){ [t[@"ok"] boolValue], [t[@"bytesPerDay"] doubleValue], [t[@"windowDays"] integerValue],
                                        [t[@"points"] integerValue], [t[@"firstBytes"] doubleValue], [t[@"lastBytes"] doubleValue], [t[@"weekRatio"] doubleValue] };
@@ -760,6 +797,7 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 
 @interface MMClutterTrashCheck ()
 @property (readonly) NSTimeInterval newest;
+- (instancetype)initWithChromeClone:(NSString *)path root:(const struct stat *)root;
 - (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
                      manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest;
 @end
@@ -768,6 +806,7 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     NSString *_path;
     struct stat _root;
     MMClutterTrashManifest *_manifest;
+    BOOL _chromeClone;
 }
 
 - (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
@@ -782,7 +821,13 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     return self;
 }
 
+- (instancetype)initWithChromeClone:(NSString *)path root:(const struct stat *)root {
+    if ((self = [self initWithPath:path root:root manifest:nil newest:0])) _chromeClone = YES;
+    return self;
+}
+
 - (BOOL)matchesPath:(NSString *)path {
+    if (_chromeClone) return [self matchesIdentityAtPath:path];
     if (![_path isEqualToString:path] || !MMElevatedEnabled(MMElevatedTempCleanup)) return NO;
     if (_manifest ? !ScopedScratchTree(path, &_root, nil, _manifest, NULL) : !EmptyScopedDirectory(path, &_root)) return NO;
     return [self matchesIdentityAtPath:path];
@@ -808,6 +853,9 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 
 - (BOOL)matchesIdentityAtPath:(NSString *)path {
     struct stat st;
+    if (_chromeClone) return [_path isEqualToString:path] &&
+        fstatat(AT_FDCWD, path.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0 &&
+        SameChromeDirectory(&st, &_root);
     return [_path isEqualToString:path] && MMElevatedEnabled(MMElevatedTempCleanup) &&
         ScopedPathIsReal(path) && lstat(path.fileSystemRepresentation, &st) == 0 && SameTrashStat(&st, &_root);
 }
@@ -1279,7 +1327,11 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
 static MMChromeCloneInventory *CompareChromeClones(NSSet<NSString *> *paths, NSArray<MMClutterItem *> *items) {
     if (!paths) return nil;
     NSMutableSet *cached = [NSMutableSet new];
-    for (MMClutterItem *i in items) if ([i.kind.kindID isEqualToString:kChromeClones]) [cached addObject:i.path];
+    for (MMClutterItem *i in items) {
+        if (![i.kind.kindID isEqualToString:kChromeClones]) continue;
+        if ([i.why isEqualToString:kChromeClonesUnverified]) return nil;
+        [cached addObject:i.path];
+    }
     MMChromeCloneInventory *inventory = [MMChromeCloneInventory new];
     inventory.diskCount = paths.count;
     inventory.cachedCount = cached.count;
@@ -1577,7 +1629,10 @@ static NSString *ProjectOf(NSString *path, NSArray<NSString *> *projects) {
     if (lstat(base.fileSystemRepresentation, &st) != 0) return errno == ENOENT ? [NSSet set] : nil;
     if (!S_ISDIR(st.st_mode) || ![Real(base) isEqualToString:base]) return nil;
     NSMutableSet<NSString *> *paths = [NSMutableSet new];
-    for (NSArray<NSString *> *parts in patterns) if (!CollectChromeClonePaths(base, parts, paths)) return nil;
+    for (NSArray<NSString *> *parts in patterns) {
+        int fd = open(base.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+        if (fd < 0 || !CollectChromeClonePaths(fd, &st, base, parts, 0, paths)) return nil;
+    }
     NSArray *projects = [self currentProjects];
     WithScanMemoProjects(projects, ^{
         [paths filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *path, id _) {
@@ -1689,6 +1744,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     // The row that claims it first decides, so a path two rows match is judged once.
     if (first && first != k) return [NSString stringWithFormat:@"it belongs to the %@ row", first.title];
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
+    if ([k.kindID isEqualToString:kChromeClones] && !S_ISDIR(st.st_mode)) return @"it is no longer a Chrome clone folder";
     if (MMClutterElevatedTemp(k.kindID)) {
         if (!MMElevatedEnabled(MMElevatedTempCleanup)) return @"Temp cleanup is off in Elevated Settings";
         return ElevatedTempWhyNot(raw, k, ScanMemo() ? ScanMemo().root : MMClutterRoot(), &st, check);
@@ -1760,7 +1816,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
 
 /// The candidate paths of these rows, each claimed by the first row in order that matches it.
 - (NSArray<MMClutterItem *> *)discover:(NSArray<MMClutterKind *> *)kinds projects:(NSArray<NSString *> *)projects
-                          chromePaths:(NSSet<NSString *> *)chromePaths {
+                          chromePaths:(NSSet<NSString *> *)chromePaths chromeFailed:(BOOL *)chromeFailed {
     NSMutableArray<MMClutterItem *> *out = [NSMutableArray new];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<MMClutterKind *> *named = [NSMutableArray new];
@@ -1820,23 +1876,33 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         }
         NSString *trashPath = trash ? [ScanMemo().chome stringByAppendingPathComponent:@".Trash"] : nil;
         NSMutableArray<NSString *> *paths = [NSMutableArray new];
-        if (chromePaths && [k.kindID isEqualToString:kChromeClones]) [paths addObjectsFromArray:chromePaths.allObjects];
+        BOOL chrome = [k.kindID isEqualToString:kChromeClones];
+        if (chrome && chromePaths) [paths addObjectsFromArray:chromePaths.allObjects];
         else for (NSString *pat in k.leafPatterns) {
             // After the grant gate, the literal home Trash can report a denial even when its stat fails.
             [paths addObjectsFromArray:[pat isEqualToString:trashPath] ? @[pat] : rootsFor(pat)];
         }
+        NSUInteger first = out.count;
         for (NSString *p in paths) @autoreleasepool {
             struct stat st;
             BOOL denied = NO;
-            if (lstat(p.fileSystemRepresentation, &st) != 0) {
+            int status = chrome ? ChromeRefreshStat(p.fileSystemRepresentation, &st) : lstat(p.fileSystemRepresentation, &st);
+            if (status != 0) {
+                if (chrome && errno != ENOENT) {
+                    *chromeFailed = YES;
+                    [out removeObjectsInRange:NSMakeRange(first, out.count - first)];
+                    break;
+                }
                 if (!trash || (errno != EPERM && errno != EACCES)) continue;
                 denied = YES;
             } else if (S_ISLNK(st.st_mode)) continue;
             else if (trash && (!S_ISDIR(st.st_mode) || st.st_dev != device || st.st_uid != getuid() || !ScopedPathIsReal(p))) continue;
+            else if (chrome && (!S_ISDIR(st.st_mode) || st.st_uid != getuid())) continue;
             if ([self kindFor:p projects:projects] != k) continue;
             MMClutterItem *i = [MMClutterItem new];
             i.kind = k; i.path = p; i.members = @[p];
             if (denied) i.size = (MMSize){.errors = 1, .permissionDenied = YES};
+            if (chrome) i.chromeCloneIdentity = ChromeCloneIdentity(&st);
             [out addObject:i];
         }
     }
@@ -1938,6 +2004,9 @@ static BOOL IsUUID(NSString *s) {
     if ([k.reportOnlyWhen isEqualToString:@"root-owned"]) {
         struct stat st;
         if (lstat(i.path.fileSystemRepresentation, &st) == 0 && st.st_uid != getuid()) { i.state = MMClutterKept; i.why = @"root owns it, so MinMacs only reports it"; return; }
+    }
+    if ([k.kindID isEqualToString:kChromeClones] && !i.chromeCloneIdentity.length) {
+        i.state = MMClutterKept; i.why = kChromeClonesUnverified; return;
     }
     if (k.isFamily) { [self judgeFamily:i open:open now:now captureTrash:capture]; return; }
     NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = capture ? [NSMutableDictionary new] : nil;
@@ -2181,6 +2250,12 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         i.state = MMClutterKept; i.why = @"Temp cleanup is off in Elevated Settings";
         return i;
     }
+    BOOL chrome = [i.kind.kindID isEqualToString:kChromeClones];
+    if (chrome && (!old.chromeCloneIdentity.length || [old.why isEqualToString:kChromeClonesUnverified])) {
+        i.state = MMClutterKept; i.why = kChromeClonesUnverified;
+        return i;
+    }
+    MMClutterTrashCheck *chromeCheck = nil;
     NSString *scopeRoot = ScanMemo().root;
     if (scoped && !ScopedTempMatches(i.kind.isFamily ? i.path.stringByDeletingLastPathComponent : i.path, i.kind, scopeRoot)) return nil;
     if (old.kind.isFamily) {
@@ -2198,11 +2273,20 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     } else {
         struct stat st;
         if (lstat(old.path.fileSystemRepresentation, &st) != 0) return nil;
+        if (chrome) {
+            if (!S_ISDIR(st.st_mode) || st.st_uid != getuid() || ![old.chromeCloneIdentity isEqualToString:ChromeCloneIdentity(&st)]) {
+                i.state = MMClutterKept; i.why = @"it is no longer the same Chrome clone folder";
+                return i;
+            }
+            i.chromeCloneIdentity = old.chromeCloneIdentity;
+            chromeCheck = [[MMClutterTrashCheck alloc] initWithChromeClone:old.path root:&st];
+        }
         i.members = @[old.path];
     }
     if (!i.members.count) return nil;
     [self linkOwner:i projects:projects];
     [self judge:i open:nil sample:[self sampleForLiveness] projects:projects captureTrash:scoped];
+    if (chromeCheck && i.state == MMClutterFree) i.trashChecks = @{old.path: chromeCheck};
     [self size:@[i]];
     i.trend = old.trend;
     return i;
@@ -2210,9 +2294,11 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 
 #pragma mark Scanning
 
-- (void)scanKinds:(NSArray<MMClutterKind *> *)kinds chromePaths:(NSSet<NSString *> *)chromePaths {
+- (BOOL)scanKinds:(NSArray<MMClutterKind *> *)kinds chromePaths:(NSSet<NSString *> *)chromePaths
+    chromeIncomplete:(BOOL)incomplete {
+    __block BOOL chromeFailed = incomplete;
     [self loadIfNeeded];
-    if (!kinds.count || !MMClutterRoot()) return;   // a test with no clutter root scans nothing
+    if ((!kinds.count && !incomplete) || !MMClutterRoot()) return !incomplete;
     NSArray *projects = [self currentProjects];
     BOOL temp = MMElevatedEnabled(MMElevatedTempCleanup), trash;
     NSUInteger revocation;
@@ -2220,6 +2306,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     NSMutableArray *eligible = [NSMutableArray new];
     NSMutableSet *scannedIDs = [NSMutableSet new];
     for (MMClutterKind *k in kinds) {
+        if (incomplete && [k.kindID isEqualToString:kChromeClones]) continue;
         if (ScopeOn(k, trash, temp)) [eligible addObject:k];
         if (!IsTrash(k) || trash) [scannedIDs addObject:k.kindID];
     }
@@ -2228,12 +2315,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     // One memo of the walls and the checkouts for the whole pass: discovery and judging. inspect:, right before an
     // action, makes its own.
     WithScanMemoProjects(projects, ^{
-        found = [self discover:eligible projects:projects chromePaths:chromePaths];
+        found = [self discover:eligible projects:projects chromePaths:chromePaths chromeFailed:&chromeFailed];
         NSMutableArray *candidates = [NSMutableArray new];
         for (MMClutterItem *i in found) @autoreleasepool { [self linkOwner:i projects:projects]; [candidates addObjectsFromArray:i.members]; }
         NSSet *open = MMOpenUnder(candidates);
         for (MMClutterItem *i in found) @autoreleasepool { [self judge:i open:open sample:sample projects:projects captureTrash:NO]; }
     });
+    if (chromeFailed) [scannedIDs removeObject:kChromeClones];
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;
     NSMutableArray<MMClutterItem *> *databases = [NSMutableArray new];
@@ -2280,7 +2368,16 @@ static NSString *Split(NSArray<NSArray *> *parts) {
             found = WithoutTrash(found);
         }
         NSMutableArray *keep = [NSMutableArray new];
-        for (MMClutterItem *i in _items) if (![scannedIDs containsObject:i.kind.kindID]) [keep addObject:i];
+        for (MMClutterItem *i in _items) {
+            if ([scannedIDs containsObject:i.kind.kindID]) continue;
+            if (chromeFailed && [i.kind.kindID isEqualToString:kChromeClones] &&
+                ![i.why isEqualToString:kChromeClonesUnverified]) {
+                MMClutterItem *cached = [MMClutterItem fromJSON:i.json kind:i.kind];
+                cached.state = MMClutterKept;
+                cached.why = kChromeClonesUnverified;
+                [keep addObject:cached];
+            } else [keep addObject:i];
+        }
         NSArray *before = [[_items valueForKey:@"json"] copy];
         [keep addObjectsFromArray:found];
         keep = [[self countedOnce:keep] mutableCopy];
@@ -2294,6 +2391,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     }
     [self save];
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMClutterDidChangeNotification object:self];
+    return !chromeFailed;
 }
 
 - (void)refreshTrashMeasurement {
@@ -2301,13 +2399,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     [self verifyTrashMeasurement];
     BOOL verified;
     @synchronized (self) { verified = _trashVerified; }
-    if (trash && verified) [self scanKinds:@[trash] chromePaths:nil];
+    if (trash && verified) [self scanKinds:@[trash] chromePaths:nil chromeIncomplete:NO];
 }
 
 - (void)refreshTempCleanup {
     NSMutableArray *rows = [NSMutableArray new];
     for (MMClutterKind *k in _kinds) if (MMClutterElevatedTemp(k.kindID)) [rows addObject:k];
-    if (rows.count) [self scanKinds:rows chromePaths:nil];
+    if (rows.count) [self scanKinds:rows chromePaths:nil chromeIncomplete:NO];
 }
 
 - (MMClutterTrend)volumeTrend {
@@ -2319,11 +2417,9 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     [self verifyTrashMeasurement];
     BOOL scoped;
     NSSet *paths = [self chromeClonePathsScoped:&scoped];
-    NSMutableArray *kinds = [_kinds mutableCopy];
-    if (scoped && !paths) [kinds removeObject:[self kind:kChromeClones]];
-    [self scanKinds:kinds chromePaths:paths];
+    BOOL complete = [self scanKinds:_kinds chromePaths:paths chromeIncomplete:scoped && !paths];
     NSArray *items = self.items;
-    [self publishChromeCloneInventory:CompareChromeClones(paths, items)];
+    [self publishChromeCloneInventory:complete ? CompareChromeClones(paths, items) : nil];
     return items;
 }
 
@@ -2333,26 +2429,35 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     BOOL scoped;
     NSSet *paths = [self chromeClonePathsScoped:&scoped];
     MMChromeCloneInventory *inventory = CompareChromeClones(paths, items);
-    // Keep the comparison that prompted an early scan until the next check, so the window can show what changed.
-    [self publishChromeCloneInventory:inventory];
+    BOOL incomplete = scoped && !paths;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSMutableArray *due = [NSMutableArray new];
     @synchronized (self) {
         // A permission may change while the app is down, so retry cached denials on the shortest scan interval.
         NSMutableSet<NSString *> *denied = [NSMutableSet new];
-        for (MMClutterItem *i in _items) if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
+        BOOL retryChrome = NO;
+        for (MMClutterItem *i in _items) {
+            if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
+            if ([i.kind.kindID isEqualToString:kChromeClones] && [i.why isEqualToString:kChromeClonesUnverified]) retryChrome = YES;
+        }
         for (MMClutterKind *k in _kinds) {
             if (IsTrash(k) && !_trashVerified) continue;
             BOOL chrome = [k.kindID isEqualToString:kChromeClones];
-            if (chrome && scoped && !paths) continue;   // leave the saved row intact when the probe could not read it
+            if (chrome && incomplete) continue;
             NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : k.every;
-            if ((chrome && inventory.stale) || now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
+            if ((chrome && (inventory.stale || retryChrome)) || now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
         }
     }
-    if (!due.count) return changed;
+    if (!due.count && !incomplete) {
+        [self publishChromeCloneInventory:inventory];
+        return changed;
+    }
     NSArray *before = [items valueForKey:@"json"];
-    [self scanKinds:due chromePaths:paths];
-    return changed || ![before isEqualToArray:[self.items valueForKey:@"json"]];
+    BOOL complete = [self scanKinds:due chromePaths:paths chromeIncomplete:incomplete];
+    NSArray *after = self.items;
+    // Keep the comparison that prompted a successful early scan so the window can show what changed.
+    [self publishChromeCloneInventory:complete ? (inventory ?: CompareChromeClones(paths, after)) : nil];
+    return changed || ![before isEqualToArray:[after valueForKey:@"json"]];
 }
 
 - (void)start {
@@ -2363,7 +2468,11 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         dispatch_async(q, ^{
             MMClutterCatalog *catalog = weak;
             [catalog verifyTrashMeasurement];
-            [catalog publishChromeCloneInventory:[catalog readChromeCloneInventoryAgainst:catalog.items]];
+            if (!catalog) return;
+            BOOL scoped;
+            NSSet *paths = [catalog chromeClonePathsScoped:&scoped];
+            if (scoped && !paths) [catalog scanKinds:@[] chromePaths:nil chromeIncomplete:YES];
+            [catalog publishChromeCloneInventory:CompareChromeClones(paths, catalog.items)];
         });
         _timer = MMTimer(q, kTimerEvery, 60, ^{
             [MMJob run:@"clutter.scan" expert:@"core" on:q budget:900 work:^(MMJob *job) { [weak scanDue]; }];
