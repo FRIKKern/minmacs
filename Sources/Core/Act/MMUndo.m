@@ -13,6 +13,8 @@
 #include <arpa/inet.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <stdio.h>
 #include <os/lock.h>
 #import "Core/Store/MMStore.h"
@@ -25,6 +27,19 @@
 
 static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
+
+static NSTimeInterval RestartClock(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / (double)NSEC_PER_SEC; }
+
+static NSString *RestartBootSession(void) {
+    static NSString *boot;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        char uuid[64] = {0};
+        size_t size = sizeof uuid;
+        if (sysctlbyname("kern.bootsessionuuid", uuid, &size, NULL, 0) == 0 && size < sizeof uuid) boot = @(uuid);
+    });
+    return boot;
+}
 
 static NSString *StateName(MMUndoState s) {
     switch (s) {
@@ -244,6 +259,11 @@ static NSString *PayloadDamage(NSDictionary *p) {
 @end
 
 @implementation MMUndoRecord
+- (NSString *)restartState {
+    NSDictionary *attempt = MMRecordDict(self.payload, @"restartAttempt");
+    if (!attempt) return MMRecordString(self.payload, @"restartProblem") ? @"failed" : nil;
+    return RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue ? @"starting" : @"expired";
+}
 - (NSInteger)restartPort {
     NSNumber *port = MMRecordNumber(MMRecordDict(self.payload, @"restart"), @"port");
     if (!port && [self.expert isEqualToString:@"locohost"])
@@ -368,9 +388,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
 
 #pragma mark - The engine
 
-@implementation MMUndo {
-    NSMutableDictionary<NSString *, NSNumber *> *_startingRestarts;  // record id to the attempt's private process group
-}
+@implementation MMUndo
 
 + (instancetype)shared {
     static MMUndo *u;
@@ -791,10 +809,13 @@ static void ReapRestartLauncher(pid_t pid) {
     dispatch_activate(exit);
 }
 
-static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int logFD, pid_t *pid) {
+static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int logFD, int gate, pid_t *pid) {
     BOOL login = !env[@"PATH"];
     const char *shell = login ? "/bin/zsh" : "/bin/sh";
-    char *args[] = {(char *)shell, login ? "-lc" : "-c", (char *)command.UTF8String, NULL};
+    char *option = login ? "-lc" : "-c";
+    char *args[] = {(char *)shell, option, (char *)command.UTF8String, NULL};
+    char *gated[] = {"/bin/sh", "-c", "IFS= read -r ready && [ \"$ready\" = go ] && exec \"$@\" </dev/null",
+                     "minmacs-restart", (char *)shell, option, (char *)command.UTF8String, NULL};
     NSMutableDictionary *merged = [NSProcessInfo.processInfo.environment mutableCopy];
     [merged addEntriesFromDictionary:env ?: @{}];
     // Keep the strings alive while posix_spawn reads their UTF-8 representations.
@@ -823,8 +844,9 @@ static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int
     // Pass the verified log descriptor to the child before replacing stdin, in case stdin was closed.
     if (!error) error = posix_spawn_file_actions_adddup2(&files, logFD, STDOUT_FILENO);
     if (!error) error = posix_spawn_file_actions_adddup2(&files, STDOUT_FILENO, STDERR_FILENO);
-    if (!error) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    if (!error) error = posix_spawn(pid, shell, &files, &attr, args, values);
+    if (!error && gate >= 0) error = posix_spawn_file_actions_adddup2(&files, gate, STDIN_FILENO);
+    if (!error && gate < 0) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (!error) error = posix_spawn(pid, gate >= 0 ? "/bin/sh" : shell, &files, &attr, gate >= 0 ? gated : args, values);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (!error) ReapRestartLauncher(*pid);
@@ -833,77 +855,202 @@ static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int
 
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r group:(pid_t *)group {
+- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r gate:(int)gate group:(pid_t *)group {
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
     int fd = MMOpenOwnPlainForAppend(log);
     if (fd < 0) return [NSString stringWithFormat:@"could not open restart.log: %s", strerror(errno)];
     dprintf(fd, "\n%s $ %s\n", NSDate.date.description.UTF8String, cmd.UTF8String);
-    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), fd, group);
+    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), fd, gate, group);
     close(fd);
     return error ? [NSString stringWithFormat:@"the restart command would not start: %s", strerror(error)] : nil;
 }
 
-- (BOOL)hasRestartAttempt:(NSString *)rid {
-    @synchronized (self) { return _startingRestarts[rid] != nil; }
+static NSTimeInterval RestartTimeout(void) {
+#ifdef MM_TESTS
+    return gRestartTestTimeout;
+#else
+    return 30;
+#endif
 }
 
-- (NSString *)restart:(MMUndoRecord *)record pid:(pid_t *)pid {
-    NSDictionary *restart = MMRecordDict(record.payload, @"restart");
-    NSString *command = MMRecordString(restart, @"command");
-    if (!command.length) return @"the record has no restart command";
-    NSInteger port = record.restartPort;
-    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints");
-    id saved = restart[@"endpoints"];
-    if (saved && (!endpoints.count || endpoints.count != [saved count])) return @"the record's restart endpoints are damaged";
+static NSArray<NSNumber *> *RestartPorts(NSInteger port, NSArray<NSDictionary *> *endpoints) {
     NSMutableOrderedSet<NSNumber *> *ports = [NSMutableOrderedSet new];
+    if (port < 0 || port > UINT16_MAX) return nil;
+    if (port) [ports addObject:@(port)];
     for (NSDictionary *endpoint in endpoints) {
         NSInteger family = MMRecordNumber(endpoint, @"family").integerValue;
         NSString *address = MMRecordString(endpoint, @"address");
         NSNumber *number = MMRecordNumber(endpoint, @"port");
         struct in6_addr bytes;
         if ((family != AF_INET && family != AF_INET6) || !address.length || !inet_pton((int)family, address.UTF8String, &bytes) ||
-            number.integerValue < 1 || number.integerValue > UINT16_MAX || number.doubleValue != number.integerValue)
-            return @"the record's restart endpoints are damaged";
+            number.integerValue < 1 || number.integerValue > UINT16_MAX || number.doubleValue != number.integerValue) return nil;
         [ports addObject:number];
     }
-    if (!ports.count && port) [ports addObject:@(port)];
+    return ports.array;
+}
 
-    pid_t group;
-    @synchronized (self) { group = [_startingRestarts[record.rid] intValue]; }
-    BOOL running = NO;
-    if (group) {
-        *pid = MMProcessGroupTCPListener(group, (uint16_t)port, endpoints, &running);
-        if (*pid) return nil;
-    }
-    if (!running) {
-        @synchronized (self) { [_startingRestarts removeObjectForKey:record.rid]; }
-        for (NSNumber *required in ports)
-            if (!MMTCPPortAvailable(required.integerValue, YES)) return [NSString stringWithFormat:@":%@ is already taken", required];
-        NSString *problem = [self launchRestart:command options:restart group:&group];
-        if (problem) return problem;
-        if (!ports.count) { *pid = group; return nil; }
-        @synchronized (self) {
-            if (!_startingRestarts) _startingRestarts = [NSMutableDictionary new];
-            _startingRestarts[record.rid] = @(group);
-        }
-    }
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
+    *running = NO;
+    NSString *boot = RestartBootSession(), *savedBoot = MMRecordString(attempt, @"boot");
+    if (boot.length && savedBoot.length && ![boot isEqualToString:savedBoot]) return 0;
+    // Refuse to trust or replace an attempt whose identity cannot be read.
+    *running = YES;
+    NSNumber *group = MMRecordNumber(attempt, @"group"), *start = MMRecordNumber(attempt, @"start");
+    NSNumber *port = MMRecordNumber(attempt, @"port");
+    NSString *token = MMRecordString(attempt, @"token");
+    NSArray *endpoints = MMRecordList(attempt, @"endpoints");
+    if (!boot.length || !savedBoot.length || group.integerValue <= 1 || group.integerValue > INT_MAX || group.doubleValue != group.integerValue ||
+        start.longLongValue <= 0 || !token.length || !port || port.doubleValue != port.integerValue ||
+        ![attempt[@"endpoints"] isKindOfClass:NSArray.class] || endpoints.count != [attempt[@"endpoints"] count] ||
+        !RestartPorts(port.integerValue, endpoints).count) return 0;
+    return MMProcessGroupTCPListener(group.intValue, start.unsignedLongLongValue, token, port.unsignedShortValue, endpoints, running);
+}
 
-    NSTimeInterval timeout = 30;
-#ifdef MM_TESTS
-    timeout = gRestartTestTimeout;
-#endif
-    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + timeout;
-    do {
-        *pid = MMProcessGroupTCPListener(group, (uint16_t)port, endpoints, &running);
-        if (*pid) return nil;
-        if (!running) {
-            @synchronized (self) { [_startingRestarts removeObjectForKey:record.rid]; }
-            return [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running) {
+    NSTimeInterval deadline = MIN(until, MMRecordNumber(attempt, @"deadline").doubleValue);
+    for (;;) {
+        @autoreleasepool {
+            pid_t pid = ProbeRestart(attempt, running);
+            if (pid || !*running || RestartClock() >= deadline) return pid;
         }
-        if (NSProcessInfo.processInfo.systemUptime >= deadline) break;
         usleep(100000);
-    } while (YES);
+    }
+}
+
+- (BOOL)writeRestartAttempt:(NSDictionary *)attempt problem:(NSString *)problem record:(MMUndoRecord *)record {
+    NSDictionary *old = record.payload;
+    NSMutableDictionary *payload = [old mutableCopy];
+    payload[@"restartAttempt"] = attempt;
+    payload[@"restartProblem"] = problem;
+    record.payload = payload;
+    if ([self write:record]) return YES;
+    record.payload = old;
+    return NO;
+}
+
+- (NSString *)startRestart:(MMUndoRecord *)record command:(NSString *)command options:(NSDictionary *)restart
+                 endpoints:(NSArray<NSDictionary *> *)endpoints deadline:(NSTimeInterval)deadline pid:(pid_t *)pid {
+    NSString *boot = RestartBootSession();
+    if (!boot.length) return @"the current boot session could not be read";
+    int gate[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, gate) != 0) return @"could not prepare the restart command";
+    int input = fcntl(gate[0], F_DUPFD_CLOEXEC, 3);
+    close(gate[0]);
+    if (input < 0 || fcntl(gate[1], F_SETFD, FD_CLOEXEC) != 0 || fcntl(gate[1], F_SETNOSIGPIPE, 1) != 0) {
+        if (input >= 0) close(input);
+        close(gate[1]);
+        return @"could not prepare the restart command";
+    }
+
+    NSString *token = NSUUID.UUID.UUIDString;
+    NSMutableDictionary *options = [restart mutableCopy];
+    NSMutableDictionary *env = [MMRecordDict(restart, @"env") mutableCopy] ?: [NSMutableDictionary new];
+    env[MMRestartTokenEnv] = token;
+    options[@"env"] = env;
+    NSString *problem = [self launchRestart:command options:options gate:input group:pid];
+    close(input);
+    if (!problem) {
+        uint64_t start = MMRestartGroupStart(*pid);
+        if (!start) problem = @"the restart command's identity could not be read";
+        else {
+            NSDictionary *attempt = @{@"boot": boot, @"group": @(*pid), @"start": @(start), @"token": token,
+                                      @"port": @(record.restartPort), @"endpoints": endpoints, @"deadline": @(deadline)};
+            if (![self writeRestartAttempt:attempt problem:nil record:record]) problem = @"could not save the restart attempt";
+            // Until this write the private launcher only waits on the socket. If MinMacs stops before the commit,
+            // closing the socket on exit leaves the launcher with EOF and it runs no recorded command.
+            else if (write(gate[1], "go\n", 3) != 3) problem = @"could not release the restart command";
+        }
+    }
+    close(gate[1]);
+    return problem;
+}
+
+static NSArray<MMUndoRecord *> *RestartRecords(void) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (MMLogEntry *entry in [MMLog.shared latest:kTable holding:@"\"restartAttempt\""]) {
+        MMUndoRecord *record = [MMUndoRecord fromBody:entry.body];
+        if (record.state == MMUndoDone && MMRecordHas(record.payload, @"restartAttempt")) [out addObject:record];
+    }
+    return out;
+}
+
+- (NSString *)restart:(MMUndoRecord *)record resumeOnly:(BOOL)resume pid:(pid_t *)pid {
+    NSDictionary *restart = MMRecordDict(record.payload, @"restart");
+    NSString *command = MMRecordString(restart, @"command");
+    if (!command.length) return @"the record has no restart command";
+    NSInteger port = record.restartPort;
+    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints");
+    id saved = restart[@"endpoints"];
+    if (saved && (![saved isKindOfClass:NSArray.class] || !endpoints.count || endpoints.count != [saved count]))
+        return @"the record's restart endpoints are damaged";
+    NSArray<NSNumber *> *ports = RestartPorts(port, endpoints);
+    if (!ports) return @"the record's restart endpoints are damaged";
+    if (!ports.count) return resume ? @"the record has no listener to verify" : [self launchRestart:command options:restart gate:-1 group:pid];
+
+    NSTimeInterval timeout = RestartTimeout();
+    NSTimeInterval deadline = RestartClock() + timeout;
+    NSDictionary *attempt = MMRecordDict(record.payload, @"restartAttempt");
+    if (MMRecordHas(record.payload, @"restartAttempt") && !attempt) return @"the saved restart attempt is damaged";
+    if (attempt && (![MMRecordNumber(attempt, @"port") isEqual:@(port)] || ![MMRecordList(attempt, @"endpoints") isEqual:endpoints]))
+        return @"the saved restart attempt has different endpoints";
+    if (attempt && !resume) {
+        BOOL running;
+        *pid = ProbeRestart(attempt, &running);
+        if (*pid) return nil;
+        if (!running) attempt = nil; // an explicit retry can start again once the old group has gone
+    }
+
+    while (!attempt && !resume) {
+        NSDictionary *other = nil;
+        NSNumber *sharedPort = nil;
+        @synchronized (self) {
+            // The check, spawn and committed reservation are one step for all records with an overlapping port.
+            for (MMUndoRecord *candidate in RestartRecords()) {
+                if ([candidate.rid isEqualToString:record.rid]) continue;
+                NSDictionary *savedAttempt = MMRecordDict(candidate.payload, @"restartAttempt");
+                NSArray *held = RestartPorts(MMRecordNumber(savedAttempt, @"port").integerValue, MMRecordList(savedAttempt, @"endpoints"));
+                for (NSNumber *required in ports) {
+                    if ([held containsObject:required] || (!held.count && candidate.restartPort == required.integerValue)) {
+                        BOOL running;
+                        ProbeRestart(savedAttempt, &running);
+                        if (!running) continue;
+                        sharedPort = required;
+                        other = savedAttempt ?: @{};
+                        break;
+                    }
+                }
+                if (other) break;
+            }
+            if (!other) {
+                for (NSNumber *required in ports)
+                    if (!MMTCPPortAvailable(required.integerValue, YES)) return [NSString stringWithFormat:@":%@ is already taken", required];
+                if (RestartClock() >= deadline) return @"another restart held the port until this request timed out";
+                deadline = RestartClock() + timeout;
+                pid_t group = 0;
+                NSString *problem = [self startRestart:record command:command options:restart endpoints:endpoints deadline:deadline pid:&group];
+                if (problem) return problem;
+                attempt = MMRecordDict(record.payload, @"restartAttempt");
+            }
+        }
+        if (other) {
+            BOOL running;
+            if (WaitForRestart(other, deadline, &running)) return [NSString stringWithFormat:@":%@ is already taken by another restart", sharedPort];
+            if (running) return [NSString stringWithFormat:@"another restart is still running for :%@", sharedPort];
+        }
+    }
+    if (!attempt) return @"there is no restart attempt to resume";
+
+    BOOL running;
+    *pid = WaitForRestart(attempt, deadline, &running);
+    if (*pid) return nil;
+    if (!running) {
+        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+        @synchronized (self) { [self writeRestartAttempt:nil problem:problem record:record]; }
+        return problem;
+    }
+    // The wait expires once, across retries and app launches. Keep the identity while the group still lives
+    // so it can be adopted if it binds late, and nothing starts a competing command while it is still starting.
     return [NSString stringWithFormat:@"the restart command did not restore its listeners on :%@ within %.0f seconds; see restart.log", ports.firstObject, timeout];
 }
 
@@ -1122,7 +1269,13 @@ static NSMutableSet<NSString *> *Restoring(void) {
     return s;
 }
 
-- (NSString *)restore:(NSString *)rid {
+- (NSString *)restore:(NSString *)rid { return [self restore:rid resumeOnly:NO]; }
+
+- (void)resumeRestartAttempts {
+    for (MMUndoRecord *r in RestartRecords()) [self restore:r.rid resumeOnly:YES];
+}
+
+- (NSString *)restore:(NSString *)rid resumeOnly:(BOOL)resume {
     if (!rid.length) return @"no undo record with that id";
     @synchronized (Restoring()) {
         if ([Restoring() containsObject:rid]) return @"a restore of it is already running";
@@ -1130,7 +1283,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     }
     NSString *problem = nil;
     // Whatever a record makes this raise, the rid is let go, so a later restore is not refused for ever.
-    @try { problem = [self restoreOnce:rid]; }
+    @try { problem = [self restoreOnce:rid resumeOnly:resume]; }
     @finally { @synchronized (Restoring()) { [Restoring() removeObject:rid]; } }
     return problem;
 }
@@ -1169,13 +1322,12 @@ static NSMutableSet<NSString *> *Restoring(void) {
         r.payload = np;
         r.state = MMUndoRestored;
         [self write:r];
-        [_startingRestarts removeObjectForKey:rid];
     }
     [MMGains.shared takeBack:rid];
     return nil;
 }
 
-- (NSString *)restoreOnce:(NSString *)rid {
+- (NSString *)restoreOnce:(NSString *)rid resumeOnly:(BOOL)resume {
     MMUndoRecord *r = [self record:rid];
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
@@ -1183,6 +1335,14 @@ static NSMutableSet<NSString *> *Restoring(void) {
     if ([r.kind isEqualToString:@"tool"]) return @"a tool's own cleanup cannot be undone; its dry-run output is in the record";
     // A record that cannot be read is never acted on.
     if (r.damage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:r.damage];
+    if (resume) {
+        // Startup only continues verification of a server launch the person already requested.
+        if (r.state != MMUndoDone || !MMRecordDict(r.payload, @"restartAttempt") || ![r.kind isEqualToString:@"stop"] ||
+            r.hasParts || r.payload[@"trashed"] || r.payload[@"staged"] || r.payload[@"held"] ||
+            r.payload[@"bundle"] || r.payload[@"worktree"] || r.payload[@"recovery"] || r.payload[@"relaunch"])
+            return @"the rest of this Undo needs an explicit restore";
+        for (NSString *key in RestorerKeys()) if (r.payload[key]) return @"the rest of this Undo needs an explicit restore";
+    }
     // The person wants a Wrap Up back, even when this Undo cannot finish: from now on its leftovers are only put back
     // or listed, never deleted, MMRemovalDeletesBegan.
     if (([r.kind isEqualToString:@"wrapup"] || r.parentRid.length) && !MMRecordFlag(r.payload, @"undoAsked")) [self note:r payload:@{@"undoAsked": @YES}];
@@ -1225,7 +1385,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     BOOL failed = r.state == MMUndoFailed;   // only what it moved aside comes back, never a restart or a relaunch
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;
-        problem = [self restart:r pid:&pid];
+        problem = [self restart:r resumeOnly:resume pid:&pid];
         if (pid) done[@"restartedPid"] = @(pid);
     }
     NSArray<NSDictionary *> *trashed = MMRecordList(p, @"trashed"), *staged = MMRecordList(p, @"staged");
@@ -1258,10 +1418,11 @@ static NSMutableSet<NSString *> *Restoring(void) {
     @synchronized (self) {
         NSMutableDictionary *np = [r.payload mutableCopy];
         np[@"restored"] = done;
+        [np removeObjectForKey:@"restartAttempt"];
+        [np removeObjectForKey:@"restartProblem"];
         r.payload = np;
         r.state = MMUndoRestored;
-        [self write:r];
-        [_startingRestarts removeObjectForKey:rid];
+        if (![self write:r]) return @"could not save the restored record";
     }
     // An undone action takes its gain back, MMGains.h.
     [MMGains.shared takeBack:rid];

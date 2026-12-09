@@ -104,12 +104,15 @@ static NSDictionary *WorkstreamJSON(MMWorkstream *w) {
 }
 
 static NSDictionary *RecordJSON(MMUndoRecord *r) {
-    return @{@"rid": r.rid ?: @"", @"expert": Or(r.expert), @"kind": Or(r.kind), @"subject": Or(r.subject), @"why": Or(r.why),
+    NSMutableDictionary *row = [@{@"rid": r.rid ?: @"", @"expert": Or(r.expert), @"kind": Or(r.kind), @"subject": Or(r.subject), @"why": Or(r.why),
              @"by": Or(r.by), @"state": UndoStateWord(r.state), @"at": Or(r.at), @"canRestore": @(r.canRestore),
              @"freedBytes": @(r.freedBytes), @"error": Or(r.error),
              // Where its thing went, Core/Act/MMRemoval.h, with the choice it ran under: "trash" now, and "smart" or
              // "delete" in a record an older MinMacs wrote. null for a stop, a quit or a record older than that.
-             @"deleted": @(r.deletedNow), @"removal": Or([r.payload[@"removal"] isKindOfClass:NSDictionary.class] ? r.payload[@"removal"] : nil)};
+             @"deleted": @(r.deletedNow), @"removal": Or([r.payload[@"removal"] isKindOfClass:NSDictionary.class] ? r.payload[@"removal"] : nil)} mutableCopy];
+    row[@"restartState"] = r.restartState;
+    row[@"restartProblem"] = MMRecordString(r.payload, @"restartProblem");
+    return row;
 }
 
 #pragma mark - Expert arguments
@@ -604,7 +607,7 @@ static int Restore(MMArgs *a) {
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
         if (!recs.count) { [a print:@"Nothing to restore."]; return 0; }
         for (MMUndoRecord *r in recs)
-            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8), Pad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
+            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8), Pad(r.restartState ?: (r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state)), 11), r.subject ?: @""];
         return 0;
     }
     // One record by id, or every restorable record of the newest minute of actions: the last run.

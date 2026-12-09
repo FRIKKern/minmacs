@@ -403,7 +403,8 @@ static NSArray<NSDictionary *> *ReadStoppedRecords(void) {
         NSDictionary *rs = Dict(rec.payload[@"restart"]);
         if (![rec.kind isEqualToString:@"stop"] || rec.state != MMUndoDone || !rs) continue;
         [stopped addObject:@{@"rid": rec.rid ?: @"", @"port": rs[@"port"] ?: @0, @"framework": rs[@"framework"] ?: @"", @"project": rs[@"project"] ?: @"",
-                             @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual"}];
+                             @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual",
+                             @"restartAttempt": @(MMRecordDict(rec.payload, @"restartAttempt") != nil)}];
     }
     return stopped;
 }
@@ -659,7 +660,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     NSMutableArray *stopped = [NSMutableArray new];
     for (NSDictionary *x in records) {
         NSMutableDictionary *y = [x mutableCopy];
-        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0] && ![MMUndo.shared hasRestartAttempt:x[@"rid"]]);
+        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0] && ![x[@"restartAttempt"] boolValue]);
         [stopped addObject:y];
     }
     v.stopped = stopped;

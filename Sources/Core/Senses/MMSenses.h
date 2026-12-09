@@ -45,7 +45,11 @@ typedef struct {
 NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port);
 /// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
 /// Returns a listener's pid on success. Sets running to NO only when the group has no live members.
-pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary *> *endpoints, BOOL *running);
+pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
+                                NSArray<NSDictionary *> *endpoints, BOOL *running);
+/// The private session leader's exact start time in microseconds, or 0 when it cannot be read.
+uint64_t MMRestartGroupStart(pid_t group);
+extern NSString *const MMRestartTokenEnv;
 
 #ifdef MM_TESTS
 /// Simulate a new process taking pid between the descriptor scan and the identity recheck. 0 clears it.

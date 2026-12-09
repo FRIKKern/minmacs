@@ -751,9 +751,12 @@ static NSDictionary *StopJSON(MMUndoRecord *r) {
     NSDictionary *rs = MMRecordDict(r.payload, @"restart");
     NSString *cmd = MMRecordString(rs, @"command") ?: @"";
     NSString *cwd = MMRecordString(rs, @"cwd");
-    return @{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": @(r.restartPort), @"framework": MMRecordString(rs, @"framework") ?: @"",
+    NSMutableDictionary *row = [@{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": @(r.restartPort), @"framework": MMRecordString(rs, @"framework") ?: @"",
              @"project": MMRecordString(rs, @"project") ?: @"", @"restart": cwd.length ? [NSString stringWithFormat:@"cd %@ && %@", MMLHQuote(cwd), cmd] : cmd,
-             @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)};
+             @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)} mutableCopy];
+    row[@"restartState"] = r.restartState;
+    row[@"restartProblem"] = MMRecordString(r.payload, @"restartProblem");
+    return row;
 }
 
 /// The ports a stop MinMacs can still undo needs back, newest stop first: its Restore fails once another server took it.

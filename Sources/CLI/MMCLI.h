@@ -65,8 +65,10 @@ NSArray<MMVerbSpec *> *MMAddedVerbs(void);
 /// Runs the verb with its output collected and replies {"status", "out", "err"}. A verb it does not know adds
 /// "unknownVerb": true, so a newer CLI knows the app is older: it runs a form that only reads cold, with a note, and
 /// refuses one that changes things, naming both builds. nil for any other request,
-/// so another handler on the socket can answer it. Runs on the socket queue.
+/// so another handler on the socket can answer it.
 NSDictionary *MMCLIReply(NSDictionary *request);
+/// Restore and restart can wait for a listener. Their replies run on their connection's worker.
+BOOL MMCLIRequestRunsConcurrently(NSDictionary *request);
 
 /// The snapshot a verb reads. In the app, the graph's latest: before the first build it waits for one, at most
 /// 4 seconds, and then raises MMCLIBusyException, which MMCLIReply answers as busy. It never builds cold while Core

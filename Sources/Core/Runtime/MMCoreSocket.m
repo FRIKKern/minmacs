@@ -115,7 +115,8 @@ static NSData *Line(NSDictionary *obj) {
     return d;
 }
 
-static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_queue_t socketQueue);
+static void Answer(int c, NSDictionary *(^handler)(NSDictionary *),
+                   BOOL (^concurrentRequest)(NSDictionary *), dispatch_queue_t socketQueue);
 
 NSDictionary *MMCoreSocketBusyReply(NSString *what) {
     NSString *err = [NSString stringWithFormat:@"minmacs: MinMacs is busy with %@ and did not get to this one; try again in a moment.\n", what ?: @"something"];
@@ -129,10 +130,16 @@ static int gLockFd = -1;
     int _listen;
     dispatch_source_t _accept;
     NSDictionary *(^_handler)(NSDictionary *);
+    BOOL (^_concurrentRequest)(NSDictionary *);
     NSString *_path;
 }
 
 + (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler error:(NSString **)error {
+    return [self serve:handler concurrentRequest:nil error:error];
+}
+
++ (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler
+    concurrentRequest:(BOOL (^)(NSDictionary *request))concurrentRequest error:(NSString **)error {
     @synchronized (self) {
         if (gLockFd >= 0) { if (error) *error = @"this process already serves core.sock"; return nil; }
         // 1. The instance lock. A second MinMacs stops here, so it never removes the first one's socket.
@@ -166,6 +173,7 @@ static int gLockFd = -1;
         MMCoreSocket *s = [MMCoreSocket new];
         s->_listen = fd;
         s->_handler = [handler copy];
+        s->_concurrentRequest = [concurrentRequest copy];
         s->_path = path;
         // Connections are taken on a queue of their own, never the handler's line: a handler that sits in a call
         // macOS holds, as the session read once did for a privacy prompt, must not stop the accepts, or the backlog
@@ -186,6 +194,7 @@ static int gLockFd = -1;
 - (void)acceptAll {
     dispatch_queue_t socketQueue = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
     NSDictionary *(^handler)(NSDictionary *) = _handler;
+    BOOL (^concurrentRequest)(NSDictionary *) = _concurrentRequest;
     for (;;) {
         int c = accept(_listen, NULL, NULL);
         if (c < 0) return;   // EAGAIN: nothing more waits
@@ -193,14 +202,15 @@ static int gLockFd = -1;
         fcntl(c, F_SETNOSIGPIPE, 1);
         fcntl(c, F_SETFL, fcntl(c, F_GETFL) & ~O_NONBLOCK);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool { Answer(c, handler, socketQueue); }
+            @autoreleasepool { Answer(c, handler, concurrentRequest, socketQueue); }
             close(c);
         });
     }
 }
 
 /// 3. The same-uid check, then one request and one reply. The handler runs on socketQueue.
-static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_queue_t socketQueue) {
+static void Answer(int c, NSDictionary *(^handler)(NSDictionary *),
+                   BOOL (^concurrentRequest)(NSDictionary *), dispatch_queue_t socketQueue) {
     uid_t uid = (uid_t)-1; gid_t gid;
     if (getpeereid(c, &uid, &gid) != 0 || uid != getuid()) {
         os_log(SocketLog(), "closed a core.sock peer with uid %d", (int)uid);
@@ -215,8 +225,8 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
             @try { reply = handler ? handler(req) : nil; }
             @catch (NSException *e) { reply = @{@"error": e.reason ?: e.name}; }
         };
-        // ping skips the line, so a long verb in the app never makes the CLI think no app runs.
-        if ([req[@"verb"] isEqual:@"ping"]) run();
+        // Ping and independent restores skip the line, so a slow listener leaves the other verbs responsive.
+        if ([req[@"verb"] isEqual:@"ping"] || (concurrentRequest && concurrentRequest(req))) run();
         else {
             // The line waits at most MMCoreSocketLineWait for its turn. A request that has not started by then is told
             // busy and never runs later, so a change it asks for cannot happen after the CLI gave up on it. One that

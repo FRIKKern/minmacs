@@ -7,6 +7,7 @@
 //   _review     saves a review that lets the idle fixture server go
 //   _selftest   prints the router, legacy name and login item checks as name, want and got, split by tabs
 #import <Foundation/Foundation.h>
+#include <sys/socket.h>
 #import "Core/MMCore.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
@@ -255,15 +256,38 @@ static NSDictionary *Row(MMFinding *f) {
             [a print:@"closed %@", [a word:0]];
             return 0;
         }],
+        [MMVerbSpec verb:@"_restart-record" usage:@"_restart-record <port> <command>" mutates:NO run:^int(MMArgs *a) {
+            NSNumber *port = @([a word:0].intValue);
+            NSDictionary *endpoint = @{@"family": @AF_INET, @"address": @"127.0.0.1", @"port": port};
+            NSDictionary *restart = @{@"command": [a word:1], @"env": @{@"PATH": @"/usr/bin:/bin"},
+                                      @"port": port, @"endpoints": @[endpoint]};
+            MMUndoRecord *record = [MMUndo.shared begin:@"locohost" kind:@"stop" finding:@"restart" subject:@"restart"
+                                                   why:@"test" by:@"cli" parent:nil payload:@{@"restart": restart}];
+            if (!record) return MMExitFailed;
+            [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+            [a print:@"%@", record.rid];
+            return 0;
+        }],
         [MMVerbSpec verb:@"_serve" usage:@"_serve" mutates:NO run:^int(MMArgs *a) {
+#ifdef MM_TESTS
+            NSString *timeout = NSProcessInfo.processInfo.environment[@"SHELL_RESTART_TIMEOUT"];
+            if (timeout) MMSetRestartTestTimeout(timeout.doubleValue);
+#endif
             NSString *err = nil;
             MMCoreSocket *s = [MMCoreSocket serve:^NSDictionary *(NSDictionary *req) {
                 if ([req[@"verb"] isEqual:@"ping"]) return @{@"ok": @YES, @"pid": @(getpid())};
                 return [req[@"verb"] isEqual:@"cli"] ? MMCLIReply(req) : @{@"error": @"no such verb"};
-            } error:&err];
+            } concurrentRequest:^BOOL(NSDictionary *req) { return MMCLIRequestRunsConcurrently(req); } error:&err];
             if (!s) { [a error:@"%@", err]; return MMExitFailed; }
             [a print:@"serving %@", MMCoreSocketPath()];
             fflush(stdout);
+            if ([[a word:0] isEqualToString:@"recover"]) {
+                dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{
+                    [MMUndo.shared resumeRestartAttempts];
+                    puts("restart recovery complete");
+                    fflush(stdout);
+                });
+            }
             dispatch_main();
         }],
         [MMVerbSpec verb:@"_review" usage:@"_review" mutates:NO run:^int(MMArgs *a) {

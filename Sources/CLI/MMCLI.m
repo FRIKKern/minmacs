@@ -380,6 +380,15 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     return status;
 }
 
+BOOL MMCLIRequestRunsConcurrently(NSDictionary *request) {
+    if (![request[@"verb"] isEqual:@"cli"] || ![request[@"cli"] isKindOfClass:NSArray.class]) return NO;
+    NSArray *words = request[@"cli"];
+    for (id word in words) if (![word isKindOfClass:NSString.class]) return NO;
+    NSString *verb = words.firstObject;
+    return ([verb isEqual:@"restore"] || [verb isEqual:@"restart"]) &&
+           ![words containsObject:@"--list"] && ![words containsObject:@"--dry-run"];
+}
+
 NSDictionary *MMCLIReply(NSDictionary *request) {
     NSArray *words = request[@"cli"];
     if (![words isKindOfClass:NSArray.class] || !words.count) return nil;

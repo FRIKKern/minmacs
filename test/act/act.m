@@ -703,7 +703,7 @@ static void UndoSlowRestart(BOOL handoff) {
     BOOL expectedLauncherState = launcher > 1 && MMProcAlive(KeyOf(launcher)) == !handoff;
     T([name stringByAppendingString:@": times out with its original launcher in the expected state"], @"yes", YN(TimedOut(problem) && expectedLauncherState));
     T([name stringByAppendingString:@": timeout keeps a live attempt and an undoable record"], @"yes",
-      YN([MMUndo.shared hasRestartAttempt:record.rid] && [MMUndo.shared record:record.rid].state == MMUndoDone));
+      YN([[MMUndo.shared record:record.rid].restartState isEqual:@"expired"] && [MMUndo.shared record:record.rid].state == MMUndoDone));
     if (handoff) {
         T(@"restart-handoff: a retry before bind waits for the earlier attempt", @"yes", YN(TimedOut([MMUndo.shared restore:record.rid])));
     }
@@ -717,7 +717,7 @@ static void UndoSlowRestart(BOOL handoff) {
     T([name stringByAppendingString:@": only one command launched and its listener restored the record"], @"yes",
       YN(log.length && [log isEqualToString:[NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil]] &&
          restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid &&
-         ![MMUndo.shared hasRestartAttempt:record.rid]));
+         !restored.restartState));
     Write(ListenPath(name, @"finish"), @"");
 }
 

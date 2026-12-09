@@ -12,7 +12,7 @@ export MINMACS_HOME="$sh_dir/home"
 sh_tag="mmshell$$"
 sh_fx="$sh_dir/bin/$sh_tag"
 sh_tab=$(printf '\t')
-sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_VERSION=\"2.0.0\""
+sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION=\"2.0.0\""
 sh_fw="-framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3"
 # shellcheck disable=SC2086
 $sh_cc $sh_fw $(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' | LC_ALL=C sort) test/shell/fixture.m -o "$sh_fx" >"$sh_dir/build.log" 2>&1
@@ -182,7 +182,15 @@ check "the app marks a verb it does not know apart from a usage error" "2 True" 
 check "a usage error carries no unknown verb mark" "2 False" \
   "$(sh_askj '{"verb":"cli","cli":["mode","locohost","loud"]}' | jq_ 'j["status"], j.get("unknownVerb", False)' | tr '\n' ' ' | sed 's/ $//')"
 kill "$sh_srv" 2>/dev/null; wait "$sh_srv" 2>/dev/null
+procs=$(printf ' %s ' "$procs" | sed "s/ $sh_srv / /")
 check "with the app gone the CLI runs cold again" False "$(fx status --json | jq_ 'j["app"]')"
+
+python3 -I test/shell/undo_restart.py "$sh_fx" "$sh_top" >"$sh_dir/undo-restart.out"
+check "undo restart: the handshakes ran to completion" 0 "$?"
+while IFS="$sh_tab" read -r sh_name sh_want sh_got; do
+    check "$sh_name" "$sh_want" "$sh_got"
+done <"$sh_dir/undo-restart.out"
+
 
 echo "  -- a newer CLI against an older app"
 # A fake app of an older build answers ping and says every verb is unknown, as an app from before unknownVerb did.

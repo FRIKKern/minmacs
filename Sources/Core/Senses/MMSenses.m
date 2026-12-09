@@ -91,24 +91,36 @@ NSString *MMProcKeyString(MMProcKey key) { return [NSString stringWithFormat:@"%
 
 #pragma mark - P6 and P8 MMSample
 
-static NSArray<NSString *> *ProcessArgs(pid_t pid) {
+static NSData *ProcessArguments(pid_t pid) {
     int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
     size_t size = 0;
-    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size < sizeof(int)) return @[];
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size < sizeof(int)) return nil;
     char *buf = malloc(size);
-    if (!buf || sysctl(mib, 3, buf, &size, NULL, 0) != 0) { free(buf); return @[]; }
-    int argc = 0; memcpy(&argc, buf, sizeof(int));
-    char *p = buf + sizeof(int), *end = buf + size;
+    if (!buf || sysctl(mib, 3, buf, &size, NULL, 0) != 0 || size < sizeof(int)) { free(buf); return nil; }
+    return [NSData dataWithBytesNoCopy:buf length:size freeWhenDone:YES];
+}
+
+static const char *ArgsStart(NSData *data, int *argc) {
+    const char *bytes = data.bytes, *end = bytes + data.length;
+    memcpy(argc, bytes, sizeof *argc);
+    const char *p = bytes + sizeof *argc;
     while (p < end && *p) p++;            // the exec path
     while (p < end && !*p) p++;           // its padding
+    return p;
+}
+
+static NSArray<NSString *> *ProcessArgs(pid_t pid) {
+    NSData *data = ProcessArguments(pid);
+    if (!data) return @[];
+    int argc;
+    const char *p = ArgsStart(data, &argc), *end = (const char *)data.bytes + data.length;
     NSMutableArray *args = [NSMutableArray new];
     for (int i = 0; i < argc && p < end; i++) {
         size_t n = strnlen(p, (size_t)(end - p));
         NSString *a = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
         if (a) [args addObject:a];
-        p += n + 1;
+        p += MIN(n + 1, (size_t)(end - p));
     }
-    free(buf);
     return args;
 }
 
@@ -634,7 +646,41 @@ NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, u
     return endpoints.array;
 }
 
-pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary *> *endpoints, BOOL *running) {
+static uint64_t ProcessStartMicros(const struct kinfo_proc *proc) {
+    struct timeval start = proc->kp_proc.p_starttime;
+    return (uint64_t)start.tv_sec * 1000000 + (uint64_t)start.tv_usec;
+}
+
+uint64_t MMRestartGroupStart(pid_t group) {
+    struct kinfo_proc leader;
+    if (group <= 1 || !KInfo(group, &leader) || leader.kp_proc.p_stat == SZOMB ||
+        leader.kp_eproc.e_pgid != group || getsid(group) != group) return 0;
+    return ProcessStartMicros(&leader);
+}
+
+// A launcher can hand off to a child and exit. The inherited token identifies each listener in a leaderless
+// group even if the kernel has since recycled the group number. Read only this one environment entry.
+static BOOL HasRestartToken(pid_t pid, NSString *token) {
+    NSData *data = ProcessArguments(pid);
+    if (!data) return NO;
+    __attribute__((objc_precise_lifetime)) NSString *entry = [MMRestartTokenEnv stringByAppendingFormat:@"=%@", token];
+    const char *value = entry.UTF8String;
+    size_t length = strlen(value);
+    int argc;
+    const char *p = ArgsStart(data, &argc), *end = (const char *)data.bytes + data.length;
+    while (argc-- > 0 && p < end) p += MIN(strnlen(p, (size_t)(end - p)) + 1, (size_t)(end - p));
+    while (p < end && *p) {
+        size_t n = strnlen(p, (size_t)(end - p));
+        if (n == length && p + n < end && memcmp(p, value, n) == 0) return YES;
+        p += MIN(n + 1, (size_t)(end - p));
+    }
+    return NO;
+}
+
+NSString *const MMRestartTokenEnv = @"MINMACS_RESTART_TOKEN";
+
+pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
+                                NSArray<NSDictionary *> *endpoints, BOOL *running) {
     // One snapshot carries both membership and start time, even after the launcher exits and its children are reparented.
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
     size_t size = 0;
@@ -644,12 +690,23 @@ pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary
     if (size && sysctl(mib, 4, data.mutableBytes, &size, NULL, 0) != 0) return 0;
     *running = NO;
 
-    NSMutableSet<NSDictionary *> *missing = [NSMutableSet setWithArray:endpoints ?: @[]];
     const struct kinfo_proc *processes = data.bytes;
+    BOOL leaderMatches = NO;
+    for (size_t i = 0; i < size / sizeof *processes; i++) {
+        if (processes[i].kp_proc.p_pid != group) continue;
+        if (ProcessStartMicros(&processes[i]) != start) return 0; // recycled group
+        leaderMatches = YES;
+        break;
+    }
+
+    NSMutableSet<NSDictionary *> *missing = [NSMutableSet setWithArray:endpoints ?: @[]];
     for (size_t i = 0; i < size / sizeof *processes; i++) {
         const struct kinfo_proc *proc = &processes[i];
-        if (proc->kp_proc.p_pid <= 1 || proc->kp_proc.p_stat == SZOMB || proc->kp_eproc.e_pgid != group) continue;
+        pid_t pid = proc->kp_proc.p_pid;
+        if (pid <= 1 || proc->kp_proc.p_stat == SZOMB || proc->kp_eproc.e_pgid != group ||
+            ProcessStartMicros(proc) < start || getsid(pid) != group) continue;
         *running = YES;
+        if (!leaderMatches && !HasRestartToken(pid, token)) continue;
         for (NSDictionary *endpoint in ProcessTCPListeners(proc)) {
             if (endpoints.count) {
                 [missing removeObject:endpoint];
