@@ -41,8 +41,16 @@ typedef struct {
     uint8_t localAddr[16], remoteAddr[16];
 } MMSocket;
 
-/// The pid listening on port in a process tree now, or 0. Reads only that tree, without using the periodic sample.
-pid_t MMProcessTreeTCPListener(pid_t root, uint16_t port);
+/// The current TCP listeners of the given MMProcKeys, as {family, address, port} dictionaries.
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes);
+/// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
+/// Returns a listener's pid on success. Sets running to NO only when the group has no live members.
+pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary *> *endpoints, BOOL *running);
+
+#ifdef MM_TESTS
+/// Simulate a new process taking pid between the descriptor scan and the identity recheck. 0 clears it.
+void MMEmulateListenerPIDReuse(pid_t pid);
+#endif
 
 /// P6 and P8. One immutable pass over every process. A zombie, a process that exited and waits to be reaped,
 /// is left out. Every array a sample hands out is immutable. A new sample replaces the old one every 5 seconds.

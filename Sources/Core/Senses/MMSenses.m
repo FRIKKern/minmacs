@@ -21,6 +21,7 @@
 #include <sys/proc_info.h>
 #include <sys/event.h>
 #include <sys/mount.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp_fsm.h>
 #include <net/route.h>
@@ -553,44 +554,87 @@ static BOOL ReadTCPSocket(pid_t pid, int fd, struct socket_fdinfo *info) {
            info->psi.soi_kind == SOCKINFO_TCP;
 }
 
-static BOOL ProcessListens(pid_t pid, uint16_t port) {
+#ifdef MM_TESTS
+static _Atomic(pid_t) gReusedListenerPID;
+void MMEmulateListenerPIDReuse(pid_t pid) { atomic_store(&gReusedListenerPID, pid); }
+#endif
+
+static void AddListenerEndpoint(NSMutableArray<NSDictionary *> *out, int family, const void *address, uint16_t port) {
+    char text[INET6_ADDRSTRLEN];
+    if (inet_ntop(family, address, text, sizeof text)) [out addObject:@{@"family": @(family), @"address": @(text), @"port": @(port)}];
+}
+
+static NSArray<NSDictionary *> *ProcessTCPListeners(const struct kinfo_proc *before) {
+    pid_t pid = before->kp_proc.p_pid;
     int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
-    if (size <= 0) return NO;
+    if (size <= 0) return nil;
     NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)size];
     struct proc_fdinfo *fds = data.mutableBytes;
     int count = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size) / (int)sizeof *fds;
+    NSMutableArray<NSDictionary *> *endpoints = [NSMutableArray new];
     for (int i = 0; i < count; i++) {
         struct socket_fdinfo info;
         if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET || !ReadTCPSocket(pid, fds[i].proc_fd, &info)) continue;
         const struct tcp_sockinfo *tcp = &info.psi.soi_proto.pri_tcp;
-        if (tcp->tcpsi_state == TCPS_LISTEN && ntohs((uint16_t)tcp->tcpsi_ini.insi_lport) == port) return YES;
+        if (tcp->tcpsi_state != TCPS_LISTEN) continue;
+        const struct in_sockinfo *in = &tcp->tcpsi_ini;
+        uint16_t port = ntohs((uint16_t)in->insi_lport);
+        if (in->insi_vflag & INI_IPV4) AddListenerEndpoint(endpoints, AF_INET, &in->insi_laddr.ina_46.i46a_addr4, port);
+        if (in->insi_vflag & INI_IPV6) AddListenerEndpoint(endpoints, AF_INET6, &in->insi_laddr.ina_6, port);
     }
-    return NO;
+    if (!endpoints.count) return nil;
+
+    // The descriptors are read by pid. Confirm that the same process still owns them and is still in the group.
+    struct kinfo_proc after;
+    if (!KInfo(pid, &after)) return nil;
+#ifdef MM_TESTS
+    if (pid == atomic_load(&gReusedListenerPID)) after.kp_proc.p_starttime.tv_usec ^= 1;
+#endif
+    if (after.kp_proc.p_pid != pid || after.kp_proc.p_stat == SZOMB || after.kp_eproc.e_pgid != before->kp_eproc.e_pgid ||
+        timercmp(&after.kp_proc.p_starttime, &before->kp_proc.p_starttime, !=)) return nil;
+    return endpoints;
 }
 
-static pid_t ProcessTreeListener(pid_t pid, pid_t parent, uint16_t port) {
-    struct kinfo_proc k;
-    if (pid <= 1 || !KInfo(pid, &k) || k.kp_proc.p_stat == SZOMB || (parent && k.kp_eproc.e_ppid != parent)) return 0;
-    if (ProcessListens(pid, port)) return pid;
-
-    pid_t small[16];
-    pid_t *children = small;
-    int count = proc_listchildpids(pid, children, sizeof small);
-    if (count == (int)(sizeof small / sizeof *small)) {
-        int capacity = proc_listchildpids(pid, NULL, 0);
-        if (capacity <= 0) return 0;
-        children = calloc((size_t)capacity, sizeof *children);
-        if (!children) return 0;
-        count = proc_listchildpids(pid, children, (int)((size_t)capacity * sizeof *children));
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes) {
+    NSMutableOrderedSet<NSDictionary *> *endpoints = [NSMutableOrderedSet new];
+    for (NSValue *value in processes) {
+        MMProcKey key;
+        [value getValue:&key size:sizeof key];
+        struct kinfo_proc proc;
+        if (key.pid <= 1 || !KInfo(key.pid, &proc) || proc.kp_proc.p_stat == SZOMB ||
+            (uint64_t)proc.kp_proc.p_starttime.tv_sec != key.startSec) continue;
+        NSArray *found = ProcessTCPListeners(&proc);
+        if (found.count) [endpoints addObjectsFromArray:found];
     }
-    pid_t listener = 0;
-    for (int i = 0; i < count && !listener; i++) listener = ProcessTreeListener(children[i], pid, port);
-    if (children != small) free(children);
-    return listener;
+    return endpoints.array;
 }
 
-pid_t MMProcessTreeTCPListener(pid_t root, uint16_t port) {
-    return ProcessTreeListener(root, 0, port);
+pid_t MMProcessGroupTCPListener(pid_t group, uint16_t port, NSArray<NSDictionary *> *endpoints, BOOL *running) {
+    // One snapshot carries both membership and start time, even after the launcher exits and its children are reparented.
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+    size_t size = 0;
+    *running = YES;
+    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return 0;
+    NSMutableData *data = [NSMutableData dataWithLength:size];
+    if (size && sysctl(mib, 4, data.mutableBytes, &size, NULL, 0) != 0) return 0;
+    *running = NO;
+
+    NSMutableSet<NSDictionary *> *missing = [NSMutableSet setWithArray:endpoints ?: @[]];
+    const struct kinfo_proc *processes = data.bytes;
+    for (size_t i = 0; i < size / sizeof *processes; i++) {
+        const struct kinfo_proc *proc = &processes[i];
+        if (proc->kp_proc.p_pid <= 1 || proc->kp_proc.p_stat == SZOMB || proc->kp_eproc.e_pgid != group) continue;
+        *running = YES;
+        for (NSDictionary *endpoint in ProcessTCPListeners(proc)) {
+            if (endpoints.count) {
+                [missing removeObject:endpoint];
+                if (!missing.count) return proc->kp_proc.p_pid;
+            } else if ([endpoint[@"port"] unsignedShortValue] == port) {
+                return proc->kp_proc.p_pid;
+            }
+        }
+    }
+    return 0;
 }
 
 /// The socket fds of one pid, listed into a buffer reused for every pid. One call while the buffer is big enough.

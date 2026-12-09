@@ -91,6 +91,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// A Wrap Up record restores each of its parts, newest first. A tool command's record cannot be restored.
 /// Returns nil on success, else the problem in words.
 - (NSString *)restore:(NSString *)rid;
+/// Whether a restart was launched for this record and may still be completing. Memory only.
+- (BOOL)hasRestartAttempt:(NSString *)rid;
 /// Only what the record moved aside goes back: its "staged", "trashed" and "held" items, each as restore moves them. Unlike
 /// restore it also runs for a record with a damaged field, as long as -[MMUndoRecord moveDamage] is nil, and it never
 /// deletes, restarts, recreates or copies anything. A record whose every item is back is marked restored.
@@ -108,6 +110,10 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (NSArray<MMUndoRecord *> *)recent:(NSString *)expert limit:(NSUInteger)limit;   // newest first, expert nil means all
 - (MMUndoRecord *)record:(NSString *)rid;
 @end
+
+#ifdef MM_TESTS
+void MMSetRestartTestTimeout(NSTimeInterval seconds);
+#endif
 
 #pragma mark The one checked reader
 
