@@ -47,7 +47,7 @@ NSString *MMPermPaneURL(NSString *permID, NSString *bundleID) {
 }
 
 NSArray<NSString *> *MMAutoBrowsers(void) {
-    return @[@"com.google.Chrome", @"com.apple.Safari", @"com.brave.Browser", @"com.microsoft.edgemac", @"com.vivaldi.Vivaldi",
+    return @[@"com.google.Chrome", @"com.brave.Browser", @"com.microsoft.edgemac", @"com.vivaldi.Vivaldi",
              @"com.operasoftware.Opera", @"com.google.Chrome.canary", @"org.chromium.Chromium"];
 }
 

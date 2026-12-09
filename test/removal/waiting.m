@@ -17,7 +17,29 @@ static NSString *WhyName(MMRemovalWaitingItem *i) {
 }
 static NSString *StagedTo(MMUndoRecord *part) { return MMRecordString(MMRecordList(part.payload, @"staged").firstObject, @"to"); }
 
+static void SweepOldParent(void) {
+    NSString *file = Path(@"old-sweep-parent/wt/.env");
+    Write(file, @"KEEP=1");
+    MMUndoRecord *parent = Unfinished(@"old sweep parent", file.stringByDeletingLastPathComponent, MMRemovalOwner());
+    MMUndoRecord *part = StageOne(parent, @"recent staged part", file);
+    NSString *at = StagedTo(part);
+
+    setenv("MINMACS_TEST_SHORT_SWEEP", "1", 1);
+    (void)MMRemovalSweepStaged(NULL);
+    T(@"sweep: a live Wrap Up outside the recent records keeps its staged item", @"(none) KEEP=1 done",
+      [NSString stringWithFormat:@"%@ %@ %@", Read(file), Read(at), StateWord(part)]);
+
+    (void)DoneWrapUp(parent);
+    [MMUndo.shared note:[MMUndo.shared record:part.rid] payload:@{@"sweepFixture": @YES}];
+    (void)MMRemovalSweepStaged(NULL);
+    unsetenv("MINMACS_TEST_SHORT_SWEEP");
+    part = [MMUndo.shared record:part.rid];
+    T(@"sweep: a completed Wrap Up outside the recent records gets its delete retried", @"no no yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", YN(Exists(file)), YN(Exists(at)), YN(part.deletedNow), YN(MMRecordFlag(part.payload, @"sweepTried"))]);
+}
+
 static void Leftovers(void) {
+    SweepOldParent();
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"leftovers/wt"), *mods = [tree stringByAppendingPathComponent:@"node_modules"], *plain = [tree stringByAppendingPathComponent:@".env"];
 

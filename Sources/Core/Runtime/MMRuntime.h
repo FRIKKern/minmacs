@@ -71,6 +71,8 @@ NSData *MMReadPlainWhy(NSString *path, NSUInteger max, MMPlainPart part, int *wh
 /// at that name is never followed, *why ELOOP, not even one that takes the name between the check and the open, and
 /// a file of another user's is not read, *why EPERM.
 NSData *MMReadOwnPlain(NSString *path, NSUInteger max, int *why);
+/// MMReadOwnPlain relative to an already open directory.
+NSData *MMReadOwnPlainAt(int dir, NSString *name, NSUInteger max, int *why);
 /// Opens or creates one of MinMacs's own plain files for append, without following a symlink or waiting on a pipe.
 /// The caller closes the descriptor. Returns -1 and sets errno on failure.
 int MMOpenOwnPlainForAppend(NSString *path);

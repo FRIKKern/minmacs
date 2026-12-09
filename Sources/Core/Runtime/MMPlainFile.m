@@ -25,7 +25,7 @@ static int NotPlain(const struct stat *st) { return S_ISDIR(st->st_mode) ? EISDI
 /// The one read. own: one of MinMacs's own files, issue #113, so a link at its name is never followed, ELOOP, and a
 /// file of another user's is not read, EPERM. The open itself carries O_NOFOLLOW, so a link that takes the name after
 /// the lstat is not followed either.
-static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL own, int *why) {
+static NSData *ReadPlain(int dir, NSString *path, NSUInteger max, MMPlainPart part, BOOL own, int *why) {
     int none = 0;
     if (!why) why = &none;
     *why = ENOENT;
@@ -33,10 +33,10 @@ static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL 
     const char *p = path.fileSystemRepresentation;
     struct stat st;
     if (!p) { *why = EINVAL; return nil; }
-    if ((own ? lstat(p, &st) : stat(p, &st)) != 0) { *why = errno; return nil; }
+    if (fstatat(dir, p, &st, own ? AT_SYMLINK_NOFOLLOW : 0) != 0) { *why = errno; return nil; }
     if (own && S_ISLNK(st.st_mode)) { *why = ELOOP; return nil; }
     if (!S_ISREG(st.st_mode)) { *why = NotPlain(&st); return nil; }
-    int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (own ? O_NOFOLLOW : 0));
+    int fd = openat(dir, p, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (own ? O_NOFOLLOW : 0));
     if (fd < 0) { *why = errno; return nil; }
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) { *why = EFTYPE; close(fd); return nil; }
     if (own && st.st_uid != getuid()) { *why = EPERM; close(fd); return nil; }
@@ -58,8 +58,9 @@ static NSData *ReadPlain(NSString *path, NSUInteger max, MMPlainPart part, BOOL 
     return d;
 }
 
-NSData *MMReadPlainWhy(NSString *path, NSUInteger max, MMPlainPart part, int *why) { return ReadPlain(path, max, part, NO, why); }
-NSData *MMReadOwnPlain(NSString *path, NSUInteger max, int *why) { return ReadPlain(path, max, MMPlainWhole, YES, why); }
+NSData *MMReadPlainWhy(NSString *path, NSUInteger max, MMPlainPart part, int *why) { return ReadPlain(AT_FDCWD, path, max, part, NO, why); }
+NSData *MMReadOwnPlain(NSString *path, NSUInteger max, int *why) { return MMReadOwnPlainAt(AT_FDCWD, path, max, why); }
+NSData *MMReadOwnPlainAt(int dir, NSString *name, NSUInteger max, int *why) { return ReadPlain(dir, name, max, MMPlainWhole, YES, why); }
 
 int MMOpenOwnPlainForAppend(NSString *path) {
     const char *p = path.length ? path.fileSystemRepresentation : NULL;

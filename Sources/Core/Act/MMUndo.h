@@ -61,6 +61,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;
 /// Adds to the payload of a pending record, such as the trashed URL once it is known.
 - (void)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
+/// Writes the complete payload, including removal of keys from a previous note.
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record;
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
 /// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.

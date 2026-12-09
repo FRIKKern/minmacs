@@ -61,7 +61,7 @@ The support folder, the prefs domain, rules files, state files, the SQLite log a
 | Noo-Noo `config.toml` | `noonoo/legacy-config.json`, the whole file. `auto_clean.enabled` off makes `noonoo.mode` idle, on with the risk acknowledged makes it proactive. The scan and worktree roots join `core/rules.json` |
 | Noo-Noo `store.db` | the last 500 `actions` and `auto_clean_events` as `legacy` rows. Noo-Noo deleted for good, so they are history and never undo rows. The import reads it in its `MMLogWhenOpen` work, off main in the app |
 | MinMacs 1.2 `rules.json` | `minmacs/rules.json`, wildcards kept |
-| `minmacs.closedBundleIDs` and `minmacs.closedTabs` | one `undo` row per app to relaunch, with its tabs |
+| `minmacs.closedBundleIDs` and `minmacs.closedTabs` | one `undo` row per app to relaunch, with its tabs outside Safari |
 
 An imported `undo` row's body has the shape `MMUndoRecord` in Act reads: `rid`, `state`, `kind`, `by`, `at` and `payload`. A stop keeps its command in `payload.restart.command`, an app keeps its bundle id and tabs in `payload.relaunch`, and a removed worktree keeps `payload.worktree` and `payload.recovery`. The old record stays in `payload.legacy`.
 
