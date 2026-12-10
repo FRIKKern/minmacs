@@ -154,6 +154,10 @@ id<MMMinMacsTabBridge> MMMinMacsTabBridgeForTestApp(id app);
 /// Registers the "reopen" restore with MMUndoRestoreKey. The expert's init calls it, so a restore in any process
 /// that links the expert opens the tabs again.
 void MMMinMacsRegisterTabRestore(void);
+#ifdef MM_TESTS
+/// Runs one probe using Wrap Up's tab restore readiness check.
+BOOL MMMinMacsPortListeningForTest(uint16_t port);
+#endif
 /// A helper's name: for node, python, python3, ruby, bun, deno and perl the base name of its script, the first argument
 /// that is no flag, without its extension (the package folder after node_modules for index, cli or main), else its process name.
 NSString *MMMinMacsHelperName(NSString *process, NSArray<NSString *> *args);
