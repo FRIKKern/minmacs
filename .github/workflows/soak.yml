@@ -26,16 +26,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Each step runs as a process group of its own, which a cancel and the cleanup below stop as one. Issue #342.
       - name: Test core, soak
-        run: ./test.sh soak
+        run: exec tools/ci-group.sh run "$RUNNER_TEMP/test.pgid" ./test.sh soak
       - name: Soak for ${{ env.SOAK_SECONDS }} seconds
-        run: BUILD_DIR=build/soak-build tools/soak/run.sh "$SOAK_SECONDS" 600 20 build/soak/ci
-      # Fixture apps the tests start with open(1) belong to launchd, not this job, so a cancelled job leaves them
-      # running, and the Studio's runner is not thrown away like GitHub's. Every fixture lives in MINMACS_HOME, under
-      # this job's temp folder, so this stops whatever still runs from there: SIGTERM, then SIGKILL.
+        run: BUILD_DIR=build/soak-build exec tools/ci-group.sh run "$RUNNER_TEMP/soak.pgid" tools/soak/run.sh "$SOAK_SECONDS" 600 20 build/soak/ci
+      # A cancelled job's steps can outlive them, and the Studio's runner is not thrown away like GitHub's. First each
+      # step's own process group, by the id it wrote down. Then fixture apps the tests start with open(1), which belong
+      # to launchd, not this job: every fixture lives in MINMACS_HOME, under this job's temp folder, so this stops
+      # whatever still runs from there. SIGTERM, then SIGKILL.
       - name: Stop what the tests left running
         if: always()
-        run: pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
+        run: |
+          tools/ci-group.sh stop "$RUNNER_TEMP/test.pgid" || true
+          tools/ci-group.sh stop "$RUNNER_TEMP/soak.pgid" || true
+          pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
       - name: Keep the soak's report
         if: always()
         uses: actions/upload-artifact@v7
