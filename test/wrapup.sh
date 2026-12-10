@@ -114,6 +114,8 @@ if WU_READY=$(python3 -I "$ROOT/test/wrapup/readiness.py" "$T"); then
   check "wrapup: a listener that accepts and stays open counts" True "$(echo "$WU_READY" | json "j['silent']")"
   check "wrapup: a listener that closes cleanly counts" True "$(echo "$WU_READY" | json "j['clean_close']")"
   check "wrapup: a listener that sends data immediately counts" True "$(echo "$WU_READY" | json "j['data']")"
+  check "wrapup: quiet IPv6 is ready within 75 ms with a late IPv4 reset ($(echo "$WU_READY" | json "j['dual_ms']") ms)" True \
+    "$(echo "$WU_READY" | json "j['dual_ready'] and j['dual_ms'] < 75")"
 else
   check "wrapup: the port readiness fixture runs" 0 "$?"
 fi

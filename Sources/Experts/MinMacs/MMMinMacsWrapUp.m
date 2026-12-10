@@ -9,13 +9,7 @@
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "Core/Runtime/MMTCPPort.h"
 #import "UI/MMFormat.h"
-#include <arpa/inet.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 static NSString *const kExpert = @"minmacs";
@@ -370,39 +364,9 @@ static id<MMExpertPolicy> TabsPolicy(void) {
 
 static NSTimeInterval PortTimeLeft(NSTimeInterval deadline) { return deadline - NSProcessInfo.processInfo.systemUptime; }
 
-/// YES once something listens on 127.0.0.1 or ::1 at port.
-static BOOL Listening(uint16_t port, NSTimeInterval deadline) {
-    for (int family = 0; family < 2; family++) {
-        if (PortTimeLeft(deadline) <= 0) return NO;
-        int fd = socket(family ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) continue;
-        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) { close(fd); continue; }
-        struct sockaddr_storage ss; memset(&ss, 0, sizeof ss);
-        socklen_t len;
-        if (family) {
-            struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
-            a->sin6_len = sizeof *a; a->sin6_family = AF_INET6; a->sin6_port = htons(port); a->sin6_addr = in6addr_loopback; len = sizeof *a;
-        } else {
-            struct sockaddr_in *a = (struct sockaddr_in *)&ss;
-            a->sin_len = sizeof *a; a->sin_family = AF_INET; a->sin_port = htons(port); a->sin_addr.s_addr = htonl(INADDR_LOOPBACK); len = sizeof *a;
-        }
-        BOOL ok = connect(fd, (struct sockaddr *)&ss, len) == 0;
-        if (!ok && errno == EINPROGRESS) {
-            struct pollfd p = { fd, POLLOUT, 0 };
-            int err = 0; socklen_t el = sizeof err;
-            int wait = (int)(MAX(0, MIN(0.2, PortTimeLeft(deadline))) * 1000);
-            ok = poll(&p, 1, wait) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0;
-        }
-        if (ok) ok = MMTCPStillConnected(fd, deadline);
-        close(fd);
-        if (ok) return YES;
-    }
-    return NO;
-}
-
 #ifdef MM_TESTS
 BOOL MMMinMacsPortListeningForTest(uint16_t port) {
-    return Listening(port, NSProcessInfo.processInfo.systemUptime + 1);
+    return MMTCPLoopbackListening(port, NSProcessInfo.processInfo.systemUptime + 1);
 }
 #endif
 
@@ -428,7 +392,7 @@ void MMMinMacsRegisterTabRestore(void) {
             NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + kPortWait;
             for (NSNumber *port in valid) {
                 if (PortTimeLeft(deadline) <= 0) break;
-                while (!Listening(port.unsignedShortValue, deadline)) {
+                while (!MMTCPLoopbackListening(port.unsignedShortValue, deadline)) {
                     NSTimeInterval left = PortTimeLeft(deadline);
                     if (left <= 0) break;
                     [NSThread sleepForTimeInterval:MIN(0.2, left)];
