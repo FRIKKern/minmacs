@@ -152,6 +152,7 @@ static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
 static MMPaceFit gFit;
 static MMPaceDecision gDecision = {MMPaceCalm, 0, -1, 0, NO, 0};
 static NSTimeInterval gLastRun, gLastPurge, gLastPrune;
+static BOOL gSeeded;
 static BOOL gTicked;
 static dispatch_source_t gTimer;
 
@@ -162,6 +163,18 @@ MMPaceDecision MMPaceCurrent(MMPaceFit *fit) {
     os_unfair_lock_unlock(&gLock);
     if (!d.trashWindow) d.trashWindow = MMPaceTrashWindowDefault;
     return d;
+}
+
+NSTimeInterval MMPaceLastRunAt(MMLog *log) {
+    MMLogEntry *last = log ? [log rows:@[MMPaceTable] before:0 limit:1].firstObject : nil;
+    NSTimeInterval at = last.at.timeIntervalSince1970;
+    return at > 0 && isfinite(at) ? at : 0;
+}
+
+BOOL MMPaceRunDue(MMPaceDecision d, NSTimeInterval lastRun, NSTimeInterval now) {
+    if (d.interval <= 0) return NO;
+    if (lastRun > now) return NO;   // it ran just now as far as this clock can tell
+    return now - lastRun >= MAX(d.interval, MMPaceMinInterval);
 }
 
 static void DiskNow(uint64_t *freeBytes, uint64_t *totalBytes);
@@ -265,7 +278,10 @@ static void Tick(void) {
     os_unfair_lock_lock(&gLock);
     gFit = fit; gDecision = d; gTicked = YES;
     os_unfair_lock_unlock(&gLock);
-    if (d.interval > 0 && now - gLastRun >= MAX(d.interval, MMPaceMinInterval)) {
+    // The last run before a restart counts too, so a restart never runs sooner than the interval allows.
+    // A row from a clock that ran ahead counts as now, so it holds the next run for the interval and no longer.
+    if (!gSeeded) { gSeeded = YES; gLastRun = MIN(MAX(gLastRun, MMPaceLastRunAt(log)), now); }
+    if (MMPaceRunDue(d, gLastRun, now)) {
         gLastRun = now;
         Run(fit, d, f, now, log);
     }

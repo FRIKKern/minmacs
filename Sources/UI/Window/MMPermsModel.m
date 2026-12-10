@@ -27,9 +27,10 @@ NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, BOO
     MMWindowSwitch *purge = [MMWindowSwitch new];
     purge.switchID = MMSettingsPurgeOwnTrash; purge.card = MMSettingsElevatedCard;
     purge.title = @"Empty my own Trash items too"; purge.on = own;
-    purge.note = !own ? @"Off · only what MinMacs put there" : disk == MMPermsLookGranted ? @"On · deletes your items after 24 h" : @"On · waiting for Full Disk Access";
-    purge.help = @"MinMacs deletes what it put in the Trash once 24 hours have passed, sooner while the disk fills fast. "
-                 @"With this on it also deletes what you put in the Trash, once it has been there as long. They cannot come back.";
+    purge.note = !own ? @"Off · only what MinMacs put there" : disk == MMPermsLookGranted ? @"On · after the undo window, 24 h or less" : @"On · waiting for Full Disk Access";
+    purge.help = @"MinMacs deletes what it put in the Trash once its undo window has passed: 24 hours, shorter while the disk is "
+                 @"filling toward full, never under 1 hour. With this on it also deletes what you put in the Trash, once it has been "
+                 @"there as long. They cannot come back.";
     return @[measure, cleanup, purge];
 }
 

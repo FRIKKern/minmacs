@@ -394,9 +394,12 @@ NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemo
 /// directly in the person's Trash, or a check's own, and be the very file identity names, {ino, vol}, MMFileIsEntry.
 /// Held open, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in the same folder, checked
 /// once more by the held descriptor, and deleted. Something else at the new name goes back and nothing is deleted.
+/// movedAt, when above 0, is when MinMacs recorded the move: the date added APFS keeps for the held item must not lie
+/// more than 2 minutes past it, or the person put it back and trashed it again, same inode and all, and it is theirs:
+/// "it was put in the Trash again after MinMacs moved it there". A date added that cannot be read keeps it this time.
 /// dryRun checks and sizes only. nil when it went, or would; else why not. *gone YES when nothing is at to any more.
 /// *freed is what MMSizer's quick walk said deleting frees, read right before the delete.
-NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, BOOL dryRun, uint64_t *freed, BOOL *gone);
+NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone);
 
 /// "Deleted 3, moved 2 to the Trash and removed 1 that Restore brings back." from finished records, each counted
 /// once by where its thing went. nil when none of them removed anything.

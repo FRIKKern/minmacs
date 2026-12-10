@@ -7,6 +7,7 @@
 #import "Core/Know/MMSizer.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -150,7 +151,35 @@ NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSDictionary<NSString *
 
 static BOOL Spelled(NSString *path);
 
-NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, BOOL dryRun, uint64_t *freed, BOOL *gone) {
+/// How far the date added may lie past the recorded move: the list's time is written a moment after the rename.
+static const NSTimeInterval kAddedSlack = 120;
+
+/// When the held item came into the folder it is in, the date added that APFS keeps, read from the descriptor, so no
+/// name can be swapped between the check and the read. A move into another folder sets it; a rename within the same
+/// folder, as the aside below, keeps it. -1 when it cannot be read.
+static NSTimeInterval AddedTime(int held) {
+#ifdef MM_TESTS
+    if (getenv("MINMACS_TEST_NO_ADDED_TIME")) return -1;
+#endif
+    struct attrlist al = {0};
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_ADDEDTIME;
+    struct { uint32_t length; struct timespec added; } __attribute__((packed)) buf;
+    if (fgetattrlist(held, &al, &buf, sizeof buf, 0) != 0 || buf.length < sizeof buf) return -1;
+    return (NSTimeInterval)buf.added.tv_sec + buf.added.tv_nsec / 1e9;
+}
+
+/// Why the item MinMacs moved at movedAt is not the one that lies in the Trash now by its date added, or nil. An item
+/// the person put back and trashed again has the same inode, but came into the Trash later: it is theirs now.
+static NSString *AddedWhyNot(int held, NSTimeInterval movedAt) {
+    if (movedAt <= 0) return nil;
+    NSTimeInterval added = AddedTime(held);
+    if (added < 0) return @"cannot read when it was added to the Trash";
+    if (added > movedAt + kAddedSlack) return @"it was put in the Trash again after MinMacs moved it there";
+    return nil;
+}
+
+NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone) {
     if (freed) *freed = 0;
     if (gone) *gone = NO;
     if (!to.length || ![to hasPrefix:@"/"] || !Spelled(to) || !MMRecordNumber(identity, @"ino")) return @"cannot verify which file it is";
@@ -175,9 +204,10 @@ NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *
         return @"another file is at its place in the Trash: its inode changed";
     }
     if (dryRun) {
-        if (freed) *freed = [MMSizer quick:real].freedIfDeleted;
+        NSString *later = AddedWhyNot(held, movedAt);
+        if (!later && freed) *freed = [MMSizer quick:real].freedIfDeleted;
         close(held);
-        return nil;
+        return later;
     }
     NSString *safeTag = [[tag componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
     NSString *aside = [real.stringByDeletingLastPathComponent stringByAppendingPathComponent:
@@ -193,6 +223,13 @@ NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *
         (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
         close(held);
         return @"another file took its place in the Trash";
+    }
+    // The very file, held across the rename: was it in the Trash since MinMacs moved it, or put there again later?
+    NSString *later = AddedWhyNot(held, movedAt);
+    if (later) {
+        (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
+        close(held);
+        return later;
     }
     close(held);
     uint64_t size = [MMSizer quick:aside].freedIfDeleted;

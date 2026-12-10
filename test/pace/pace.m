@@ -129,6 +129,20 @@ static void Series(void) {
     for (NSInteger m = 120; m >= 0; m--) MMPaceNote(log, 200 * GiB - (120 - m) * (5 * GiB / 60), now - m * 60);
     NSData *pts = [log points:MMPaceSeries since:[NSDate dateWithTimeIntervalSince1970:now - 3 * 3600]];
     T(@"pace: two hours noted each minute keep one point per 5 minutes", @"25", @(pts.length / sizeof(MMTrendPoint)));
+    // The last run survives a restart: it is read back from the log's pace table, and the 10 minutes hold across it.
+    T(@"pace: with no run in the log there is no last run", @"0", @(MMPaceLastRunAt(log)));
+    [log append:MMPaceTable rid:nil expert:@"core" subject:@"disk" state:@"run" body:@{@"why": @"a fixture run"}];
+    NSTimeInterval seeded = MMPaceLastRunAt(log);
+    T(@"pace: the newest pace row gives the last run", @"yes", YN(fabs(seeded - NSDate.date.timeIntervalSince1970) < 60));
+    MMPaceDecision urgent = MMPaceDecide(Measured(27), 118ull << 30, 460ull << 30);
+    MMPaceDecision fullNow = MMPaceDecide(Measured(27), 5ull << 30, 460ull << 30);
+    T(@"pace: after a restart, a run 5 min ago keeps the next one waiting, even at the limit", @"no no",
+      [NSString stringWithFormat:@"%@ %@", YN(MMPaceRunDue(fullNow, seeded, seeded + 300)), YN(MMPaceRunDue(urgent, seeded, seeded + 300))]);
+    T(@"pace: 10 min after it the full disk runs, and 18 min after it the urgent one", @"yes no yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(MMPaceRunDue(fullNow, seeded, seeded + 600)), YN(MMPaceRunDue(urgent, seeded, seeded + 600)), YN(MMPaceRunDue(urgent, seeded, seeded + 1060))]);
+    T(@"pace: a calm decision is never due, and a last run after now is not due", @"no no no",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(MMPaceRunDue(MMPaceDecide(Measured(0.1), 118ull << 30, 460ull << 30), 0, seeded)),
+       YN(MMPaceRunDue(fullNow, seeded + 3600, seeded + 300)), YN(MMPaceRunDue(fullNow, seeded + 3600, seeded + 600))]);
     NSDictionary *j = MMPaceNowJSON(log, now + 1);
     T(@"pace: the JSON has the rate, the time to the limit, the limit and the level", @"yes",
       YN([j[@"measured"] boolValue] && fabs([j[@"fillBytesPerHour"] doubleValue] / GiB - 5) < 0.2 && j[@"limitBytes"] && j[@"level"] && j[@"intervalSeconds"] && j[@"trashWindowHours"]));
@@ -258,7 +272,7 @@ static void Trash(void) {
 
     // A record MinMacs wrote but whose list names a file elsewhere: no file outside a Trash is ever deleted.
     NSString *outside = Make(@"outside");
-    NSString *why = MMRemovalPurgeTrashed(outside, MMFileIdentity(outside), @"x", NO, NULL, NULL);
+    NSString *why = MMRemovalPurgeTrashed(outside, MMFileIdentity(outside), @"x", 0, NO, NULL, NULL);
     T(@"purge: the one delete refuses a file that is not directly in the Trash", @"it does not lie directly in the Trash yes",
       [NSString stringWithFormat:@"%@ %@", why, YN(Exists(outside))]);
 
@@ -279,6 +293,44 @@ static void Trash(void) {
     T(@"purge: the log's purge table holds the pass with what went and what was skipped", @"yes", YN(row && row.body[@"gone"] && row.body[@"skipped"]));
 }
 
+/// Writes the time rid's list says its one item moved, as if the move had been earlier. Only a check's own list.
+static void Backdate(MMUndoRecord *r, NSTimeInterval at) {
+    NSMutableArray *items = [NSMutableArray new];
+    for (NSDictionary *e in MMRemovalTrashListItems(r.rid, NULL)) { NSMutableDictionary *x = [e mutableCopy]; x[@"at"] = @(at); [items addObject:x]; }
+    NSString *path = [[MMExpertDir(@"core") stringByAppendingPathComponent:@"trashed"] stringByAppendingPathComponent:[r.rid stringByAppendingPathExtension:@"json"]];
+    [[NSJSONSerialization dataWithJSONObject:@{@"items": items} options:NSJSONWritingWithoutEscapingSlashes error:nil] writeToFile:path atomically:YES];
+}
+
+/// Put back by hand, then trashed again: the same name and, on APFS, the same inode. Only the date added the Trash
+/// keeps for it says it came back in after MinMacs moved it, so it is the person's now and never MinMacs's to delete.
+static void TrashedAgain(void) {
+    NSTimeInterval t1 = NSDate.date.timeIntervalSince1970;
+    MMUndoRecord *rr = TrashIt(Make(@"node-modules-r")), *rn = TrashIt(Make(@"cache-n")), *ru = TrashIt(Make(@"cache-u"));
+    NSString *tr = To(rr), *tn = To(rn), *tu = To(ru), *home = [MMRecordTrashed(rr.payload) firstObject][@"from"];
+    struct stat before, after;
+    lstat(tr.fileSystemRepresentation, &before);
+    // MinMacs moved it ten minutes ago, as its list says; the person put it back and moved it to the Trash again now.
+    Backdate(rr, floor(t1) - 600);
+    rename(tr.fileSystemRepresentation, home.fileSystemRepresentation);
+    rename(home.fileSystemRepresentation, tr.fileSystemRepresentation);
+    lstat(tr.fileSystemRepresentation, &after);
+    T(@"purge, trashed again: the same name and the same inode wait in the Trash", @"yes", YN(Exists(tr) && before.st_ino == after.st_ino));
+    // The date added cannot be read for U this pass: it stays, unmarked, and goes on the next pass.
+    setenv("MINMACS_TEST_NO_ADDED_TIME", "1", 1);
+    MMTrashPurgeResult *blind = Purge(t1 + 25 * 3600, MMPaceTrashWindowDefault, NO, NO);
+    unsetenv("MINMACS_TEST_NO_ADDED_TIME");
+    T(@"purge: a date added that cannot be read keeps the item this pass, and its entry is not marked", @"cannot read when it was added to the Trash yes no",
+      [NSString stringWithFormat:@"%@ %@ %@", SkipWhy(blind, tu), YN(Exists(tu)), YN(ListEntry(ru)[@"purgeSkipped"] != nil)]);
+    MMTrashPurgeResult *pass = Purge(t1 + 25 * 3600, MMPaceTrashWindowDefault, NO, NO);
+    T(@"purge: an item trashed again after MinMacs moved it is skipped and stays", @"it was put in the Trash again after MinMacs moved it there yes",
+      [NSString stringWithFormat:@"%@ %@", SkipWhy(pass, tr), YN(Exists(tr))]);
+    T(@"purge: its entry is marked, so it is never tried again", @"yes", YN(ListEntry(rr)[@"purgeSkipped"] != nil));
+    T(@"purge: the normal item and the one whose date added is readable again are deleted", @"no no", [NSString stringWithFormat:@"%@ %@", YN(Exists(tn)), YN(Exists(tu))]);
+    MMTrashPurgeResult *later = Purge(t1 + 50 * 3600, MMPaceTrashWindowDefault, NO, NO);
+    T(@"purge: a later pass leaves the trashed-again item alone and says nothing of it", @"0 not skipped yes",
+      [NSString stringWithFormat:@"%ld %@ %@", (long)later.deleted, SkipWhy(later, tr), YN(Exists(tr))]);
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: pacetest <dir>\n"); return 2; }
@@ -291,6 +343,7 @@ int main(int argc, char **argv) {
         if (argc > 2 && !strcmp(argv[2], "math")) { printf("END\n"); return 0; }
         Series();
         Trash();
+        TrashedAgain();
         printf("END\n");
     }
     return 0;

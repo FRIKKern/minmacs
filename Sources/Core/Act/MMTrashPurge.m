@@ -65,7 +65,8 @@ static NSDictionary *NamedIn(MMUndoRecord *r, NSDictionary *e) {
 /// Whys that hold for good: the file at that place is no longer the one MinMacs put there, so it is never tried again.
 static BOOL ForGood(NSString *why) {
     return [why hasPrefix:@"another file"] || [why hasPrefix:@"it was put back"] || [why hasPrefix:@"it is no longer in the Trash"] ||
-           [why hasPrefix:@"its undo record does not name it"] || [why hasPrefix:@"it does not lie directly in the Trash"];
+           [why hasPrefix:@"its undo record does not name it"] || [why hasPrefix:@"it does not lie directly in the Trash"] ||
+           [why hasPrefix:@"it was put in the Trash again"];
 }
 
 /// A skip is said once per process for a why that may pass, such as a Trash that refused a look.
@@ -126,7 +127,7 @@ static void Ours(MMTrashPurgeResult *res, NSTimeInterval now, NSMutableSet<NSStr
             if (!named || MMRemovalTrashListWhyNot(rid, named)) { Skip(res, rid, e, @"its undo record does not name it", YES); continue; }
             BOOL gone = NO;
             uint64_t bytes = 0;
-            NSString *why = MMRemovalPurgeTrashed(MMRecordString(e, @"to"), e, rid, res.dryRun, &bytes, &gone);
+            NSString *why = MMRemovalPurgeTrashed(MMRecordString(e, @"to"), e, rid, moved, res.dryRun, &bytes, &gone);
             if (gone) why = MMFileIsEntry(MMRecordString(e, @"from"), e) == 1 ? @"it was put back at its old path"
                                                                              : @"it is no longer in the Trash: moved, or the Trash was emptied";
             if (why) { Skip(res, rid, e, why, YES); continue; }
@@ -162,7 +163,7 @@ static void Theirs(MMTrashPurgeResult *res, NSTimeInterval now, NSSet<NSString *
         if (!identity) continue;
         BOOL gone = NO;
         uint64_t bytes = 0;
-        NSString *why = MMRemovalPurgeTrashed(path, identity, @"own", res.dryRun, &bytes, &gone);
+        NSString *why = MMRemovalPurgeTrashed(path, identity, @"own", 0, res.dryRun, &bytes, &gone);
         if (gone) continue;
         if (why) { Skip(res, nil, e, why, NO); continue; }
         res.ownDeleted++;

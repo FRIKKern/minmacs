@@ -100,6 +100,12 @@ MMPaceDecision MMPaceNow(MMPaceFit *_Nullable fit);
 BOOL MMPaceDeeper(void);
 /// The mode a pass runs in under the pace: Proactive as Eager while MMPaceDeeper, never from Idle.
 NSInteger MMPaceModeFor(NSInteger mode);
+/// When the newest row of the log's pace table was written, seconds since 1970, or 0 for none. The running pace seeds its
+/// last run from it at its first tick, so the bounds hold across a restart.
+NSTimeInterval MMPaceLastRunAt(MMLog *_Nullable log);
+/// YES when a run is due: the decision asks for one, and the interval, never under MMPaceMinInterval, has passed since
+/// lastRun. A lastRun after now is not due: as far as this clock can tell it ran just now.
+BOOL MMPaceRunDue(MMPaceDecision d, NSTimeInterval lastRun, NSTimeInterval now);
 /// Notes one free-space value in the log's series, one point per 5 minutes, and prunes points past 12 hours.
 void MMPaceNote(MMLog *log, double freeBytes, NSTimeInterval at);
 /// Starts the minute timer on no.guerrilla.minmacs.core.pace: it keeps the newest free space MMHistory holds, fits,

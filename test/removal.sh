@@ -36,7 +36,7 @@ check "removal: the staging folder's list names an item before the rename moves 
 check "removal: after the rename the list gets the id read at the new place, only for the file held open across it, issue #79" "yes 1" \
   "$(rm_again=$(grep -n '(void)MMRemovalStagingNoteIdentity(dir, name, after);' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
      [ -n "$rm_again" ] && [ -n "$rm_mv" ] && [ "$rm_again" -gt "$rm_mv" ] && echo yes || echo no) $(grep -c 'NSDictionary \*after = HeldAt(held, to);' Sources/Core/Act/MMRemovalApply.m)"
-check "removal: the checks' rename seams are compiled only with MM_TESTS" "5 0" \
+check "removal: the checks' rename and date-added seams are compiled only with MM_TESTS" "6 0" \
   "$(grep -c 'getenv("MINMACS_TEST_' Sources/Core/Act/MMRemovalApply.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /MINMACS_TEST_/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemovalApply.m)"
 check "removal: staging metadata only renames its own temporary list file" "0 1" \
   "$(grep -E 'rename(at(x_np)?)?\(|copyItemAt|moveItemAt|clonefile|copyfile|fileExistsAtPath' Sources/Core/Act/MMRemovalStaging.m | grep -vcF 'renameatx_np(dir, temp.fileSystemRepresentation, dir, kItems.fileSystemRepresentation,') $(grep -cF 'renameatx_np(dir, temp.fileSystemRepresentation, dir, kItems.fileSystemRepresentation,' Sources/Core/Act/MMRemovalStaging.m)"
