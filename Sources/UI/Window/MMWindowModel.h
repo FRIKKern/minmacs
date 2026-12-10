@@ -135,7 +135,7 @@ NSString *MMWindowSumText(NSString *size, NSInteger count, NSInteger unmeasured,
 /// What a fix gives back on disk: "456 MB", "456 MB or more" when a part is not measured yet, and "not measured yet"
 /// when nothing of it is. `size` is the measured sum as its words, and `nothing` says that sum is 0.
 NSString *MMWindowBackText(NSString *size, BOOL nothing, BOOL partial);
-/// A tabs row's name, "1 localhost tab in Safari", "14 localhost tabs in Google Chrome".
+/// A tabs row's name, "1 localhost tab in Chrome", "14 localhost tabs in Chrome".
 NSString *MMWindowTabsName(NSInteger tabs, NSString *_Nullable browser);
 
 NSString *_Nullable MMWindowSpan(NSTimeInterval seconds);
@@ -323,7 +323,7 @@ extern const NSInteger MMWindowCollapseLeast;
 @property (readonly) NSArray<MMWindowFact *> *storyFacts;
 /// The first fact with this label, or nil.
 - (nullable MMWindowFact *)factLabelled:(NSString *)label;
-/// The name as every view draws it: a tabs row's is its count and its browser, "3 localhost tabs in Safari".
+/// The name as every view draws it: a tabs row's is its count and its browser, "3 localhost tabs in Chrome".
 @property (readonly) NSString *shownName;
 /// A worktree's project, its repo's folder name, "minmacs". nil for any other row, and for a worktree with no repo.
 @property (copy, nullable) NSString *project;
@@ -490,7 +490,24 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property uint64_t memoryUsed, memoryTotal;
 @property uint64_t diskFree, diskTotal;
 @property (copy) NSArray<MMWindowSlice *> *memory, *disk;
+/// The disk's pace, Core/MMPace.h: how fast it fills now and how long until it is nearly full. paceMeasured NO before
+/// the fit has its points, and then the rest says nothing.
+@property BOOL paceMeasured;
+@property double diskFillPerHour;                       // bytes an hour, above zero while it fills
+@property double diskHoursToFull;                       // hours until the limit, -1 when it does not fill, 0 at it
+@property (copy, nullable) NSString *paceLevel;         // calm, busy, urgent or full
+/// Gains, Store/MMGains.h, split: freed today is back on disk; in the Trash still waits there and can come back.
+@property uint64_t diskFreedToday, diskInTrash;
+@property double trashWindowHours;                      // how long MinMacs's own Trash items wait before they go
+@property BOOL purgeOwnTrash;                           // the opt-in that empties the person's own Trash items too
 @end
+
+/// The disk's closing lines past Free and In use, each a label and its value: "Filling", "4.2 GB an hour"; "Full in",
+/// "about 3.5 h"; "Freed today"; "In the Trash", "1.2 GB, goes after 24 h"; and "Your Trash", "emptied after 24 h"
+/// while the opt-in is on. A line with nothing to say is left out.
+NSArray<NSArray<NSString *> *> *MMWindowPaceLines(MMWindowRing *ring);
+/// "Full in 3.5 h", "Full now", or nil when the disk does not fill soon: the disk strip says it in place of its span.
+NSString *_Nullable MMWindowPaceShort(MMWindowRing *_Nullable ring);
 
 #pragma mark - Fix Everything
 
@@ -561,8 +578,8 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property (copy, nullable) NSString *startsIn;
 /// The Permissions row of "This Mac": a press that opens the permissions panel beside System Settings. NO leaves it out.
 @property BOOL permissions;
-/// Its state line, only when a missing permission holds something back: MMPermsSettingsNote.
-@property (copy, nullable) NSString *permissionsNote;
+/// The status line on the Full Disk Access row in Elevated Settings.
+@property (copy, nullable) NSString *fullDiskNote;
 @end
 
 /// The words of Settings, written once: the feed in Shell/MMWindowRules.m and the render's fixtures both build their
@@ -586,7 +603,7 @@ NSString *_Nullable MMWindowReadyNote(NSInteger ready);
 /// time is left. MMWindowStartsHelp says what it means, for its tooltip and VoiceOver.
 NSString *_Nullable MMWindowStartsNote(NSTimeInterval left);
 extern NSString *const MMWindowStartsHelp;
-/// The one line at the foot of This Mac in Settings: everything MinMacs removes goes to the Trash.
+/// The one line at the foot of This Mac in Settings: everything MinMacs removes waits in the Trash for its undo window.
 extern NSString *const MMWindowTrashLine;
 /// The cards of switches. "Keep this Mac awake" stands first in Settings, so keeping the Mac awake is never hunted for.
 extern NSString *const MMWindowAwakeCard, *const MMWindowMacCard, *const MMWindowCleanupCard;
@@ -824,6 +841,9 @@ void MMWindowAddSelf(MMWindowModel *m, NSDictionary *_Nullable report, NSArray *
 @property (strong, nullable) MMWindowLog *log;
 /// The answer to the last ask in the window, shown in the middle in place of the log. nil when none.
 @property (strong, nullable) MMWindowAnswer *answer;
+/// A question a link brought, minmacs://ask?q=, on one model only: the window puts it in Ask's field and asks nothing.
+/// A link can come from any web page, so only the person's Return asks it. nil on every other model.
+@property (copy, nullable) NSString *askFill;
 - (nullable MMWindowRow *)row:(NSString *)key;
 /// What Fix Everything gives back in memory with each process once, MMPerformance's memoryBackOnce, as the feed sets
 /// it: a stop of a server and a quit of the app it rolls up into end that server once. nil sums the fixes, as a

@@ -8,10 +8,11 @@ if ! command -v check >/dev/null 2>&1; then
   # Run alone: the few harness pieces this section uses.
   cd "$(dirname "$0")/../.." || exit 1
   ROOT=$(pwd -P)
-  MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-ui.XXXXXX")
+  . ./test/lib/fixtures.sh
+  MINMACS_HOME=$(test_fixture_root "${TMPDIR:-/tmp}") || exit 1
   pass=0; fail=0; ui_alone=1
   check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); printf '  ok    %-56s %s\n' "$1" "$3"; else fail=$((fail+1)); printf '  FAIL  %-56s got %s, want %s\n' "$1" "$3" "$2"; fi; }
-  trap 'rm -rf "$MINMACS_HOME"' EXIT
+  trap 'test_fixture_cleanup "$MINMACS_HOME"' EXIT
   CC_TMP="$MINMACS_HOME/clang-tmp"; mkdir -p "$CC_TMP"
   clang() { TMPDIR="$CC_TMP" command clang "$@"; }   # as test.sh: clang leaves empty folders in TMPDIR
   echo "== ui"
@@ -89,7 +90,8 @@ for ui_name in busy-main busy-server busy-worktree busy-settings removal-setting
                strip-3-main strip-46-main strip-60-main strip-gap-main strip-sleep-main \
                ask-empty-main ask-typing-typing ask-why-main ask-keep-main ask-undo-main ask-undone-main ask-plan-main ask-fallback-main \
                ask-asking-main ask-claude-main ask-unreachable-main \
-               self-main self-self-within self-cpu-self-over-cpu self-memory-self-over-memory; do
+               self-main self-self-within self-cpu-self-over-cpu self-memory-self-over-memory \
+               pace-main pace-urgent-main pace-urgent-settings; do
   for ui_mode in dark contrast-dark; do [ -s "$ui_win/$ui_name-$ui_mode.png" ] || { ui_ok=no; echo "        missing $ui_name-$ui_mode.png"; }; done
 done
 check "each window state in dark and Increase Contrast" yes "$ui_ok"
@@ -98,7 +100,7 @@ check "every window PNG is 1020 by 728 points, two pixels each" "2040x1456 " "$u
 ui_md() { md5 -q "$ui_win/$1.png" 2>/dev/null; }
 check "the window differs under Increase Contrast, with a pointed row and in Settings" "yes yes yes" \
   "$([ "$(ui_md busy-main-dark)" != "$(ui_md busy-main-contrast-dark)" ] && echo yes || echo no) $([ "$(ui_md busy-main-dark)" != "$(ui_md busy-server-dark)" ] && echo yes || echo no) $([ "$(ui_md busy-main-dark)" != "$(ui_md busy-settings-dark)" ] && echo yes || echo no)"
-check "no window fixture shows a banned phrase or an old app name" 29 \
+check "no window fixture shows a banned phrase or an old app name, the two pace days among them" 31 \
   "$(grep -c '^ok    window .*: no shown string holds a banned phrase or an old app name' "$ui_out/checks.txt" 2>/dev/null)"
 
 ui_look() { grep -c "^ok    window$1" "$ui_out/checks.txt" 2>/dev/null; }
@@ -124,8 +126,8 @@ check "one side alone changes the picture" "yes yes" \
 # whole rows, a side with room closing with its whole number, a story's first line, the pointed row in the dock, Stop,
 # and the slim dock with its filled running button.
 # 44: the counted phrases at 0, 1 and 2 came with the plurals fix. 49: Settings at a glance checks its rows, cards and
-# badge, the busy day's state lines and a rule turned on, and the slim dock has its own check.
-check "the second look's checks are there and pass" "52 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
+# badge, the busy day's state lines and a rule turned on, and the slim dock has its own check. 53: Elevated Settings VoiceOver check.
+check "the second look's checks are there and pass" "53 0" "$(grep -cE '^ok    window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null) $(grep -cE '^FAIL  window (sizes|dock|lists|story|settings|motion|words|facts)' "$ui_out/checks.txt" 2>/dev/null)"
 # No drawn string holds an ellipsis or is cut, on every made-up day, the real-shaped one and the day of extremes among them.
 check "no drawn string holds an ellipsis or leaves its box, and the made-up rows speak the feed's words" "1 1" \
   "$(ui_look ' words: on every day and in every state no drawn string holds an ellipsis') $(ui_look ' words: every made-up row has a state word, fact labels and a fix title the feed can make')"

@@ -45,6 +45,10 @@ status [--json]
 
 Flags: `--json`.
 
+WorkForest lists each unreadable root below its summary. The summary counts worktrees from the readable scan. Where a previous scan found checkouts under an unreadable root, the line gives the last known count, including main checkouts. Those checkouts stay out of reviews and actions until the scan can read them again.
+
+`status --json` lists these roots in `unreadableWorktreeRoots`. Each entry gives `path`, `state` set to `"not readable"`, `reason`, and `lastKnownCheckouts`, which is null when no previous count is available.
+
 #### `net`
 
 The whole Mac's network: the route out, bytes and rates, and the home volume's size.
@@ -236,7 +240,7 @@ Flags: `--json`.
 | `agents.list` | Each agent: `pid`, `name`, `harness`, `state` (`working`, `waiting`, `idle` or `unknown`), `working`, and the TCP `ports` its process tree listens on |
 | `quiet.active`, `quiet.holders` | Whether a quiet hold is active, and each one as `quiet --json` gives it |
 | `minmacs` | What the app costs, since its launch: `pid`, `runningSeconds`, `sinceLaunch.cpuPercent` and `sinceLaunch.idleWakeupsPerSecond`, `memory.footprintBytes` and `memory.peakBytes`, the `budgets` and the budgets it is `over`. In the app it reads itself; from the CLI it reads the pid the app gives on core.sock. Null with no app |
-| `provision` | D3: what this Mac still needs a person for once, read without asking anything. `unattended`; `lidRuleInstalled`, whether the sudoers rule lid mode needs is in place; `notificationsAuthorized`, null outside the app, which alone can read it; `loginItem`, `enabled`, `requiresApproval`, `notRegistered` or `notFound`, and `loginItemApproved`, null where it cannot be read; `needsPerson`, the names of what is missing: `lidRule`, `notifications`, `loginItem` |
+| `provision` | D3: what this Mac still needs a person for once, read without asking anything. `unattended`; `lidRuleInstalled`, whether the sudoers rule lid mode needs is in place; `notificationsAuthorized`, null outside the app, which alone can read it; `loginItem`, `enabled`, `requiresApproval`, `notRegistered` or `notFound`, and `loginItemApproved`, null where it cannot be read. `needsPerson` lists missing grants or setup as `lidRule`, `fullDisk`, `notifications` or `loginItem`. `fullDisk` appears when the Full Disk Access probe was refused. A cold read probes the CLI process, while a running app reports its own access. |
 
 An example of the shape, for a Mac with the lid shut, Insomnia's lid mode live, the screen left on and a quiet hold for a screen recording. `test/device.sh` checks these cases on fixture power facts and displays:
 
@@ -365,13 +369,40 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 
 #### `permissions`
 
-What macOS lets MinMacs do: Full Disk Access, Notifications and Automation, each granted or what is still off. open shows the panel beside System Settings.
+Show macOS permissions and Elevated Settings status. open shows the panel beside System Settings.
 
 ```
-permissions [open] [--json]
+permissions [open [full-disk]] [--json]
 ```
 
 Flags: `--json`.
+
+#### `settings`
+
+Show Elevated Settings opt-ins and verified Full Disk Access.
+
+```
+settings [--json]
+```
+
+Flags: `--json`.
+
+The three Elevated Settings scopes start off. Change them in the MinMacs Settings pane. Run
+`minmacs permissions open full-disk` to open the Full Disk Access pane in macOS and verify the grant.
+Temp cleanup operates on request and moves eligible folders to the Trash with Undo.
+"Empty my own Trash items too" lets MinMacs delete the items you put in the Trash once they have been there for the undo
+window, 24 hours or less while the disk fills fast. What MinMacs put there itself is emptied after that window either way.
+
+The `elevated` object from `settings --json` and `permissions --json` has these fields.
+
+| Field | Meaning |
+|---|---|
+| `fullDiskAccess` | The running app's macOS permission state. A cold CLI reports `unknown`. |
+| `measureTrash.optedIn` | Whether you enabled measurement of the home Trash. |
+| `measureTrash.active` | Whether the opt-in and verified Full Disk Access are both present. |
+| `tempCleanup.optedIn` | Whether you enabled the startup-volume temp cleanup scope. |
+| `tempCleanup.onRequest` | The scope is available only on request when enabled. |
+| `purgeOwnTrash.optedIn` | Whether you enabled emptying your own Trash items after the undo window. |
 
 ### LocoHost
 

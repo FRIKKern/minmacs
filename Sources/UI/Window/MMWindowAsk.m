@@ -9,10 +9,48 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 
 #pragma mark - The field
 
+@interface MMWindowAskEditor : NSTextView
+@property (nonatomic, readonly) BOOL repeatKey;
+@end
+@implementation MMWindowAskEditor
+- (void)keyDown:(NSEvent *)e {
+    BOOL prev = _repeatKey;
+    _repeatKey = e.type == NSEventTypeKeyDown && e.isARepeat;
+    @try { [super keyDown:e]; }
+    @finally { _repeatKey = prev; }
+}
+@end
+
+@interface MMWindowAskCell : NSTextFieldCell
+@end
+@implementation MMWindowAskCell {
+    MMWindowAskEditor *_editor;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    MMWindowAskCell *c = [super copyWithZone:zone];
+    c->_editor = nil;
+    return c;
+}
+- (NSTextView *)fieldEditorForView:(NSView *)controlView {
+    if (!_editor) {
+        _editor = [MMWindowAskEditor new];
+        _editor.fieldEditor = YES;
+    }
+    return _editor;
+}
+@end
+
 @interface MMWindowAskText : NSTextField
 @end
 @implementation MMWindowAskText
-- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; self.superview.needsDisplay = YES; return ok; }
++ (Class)cellClass { return MMWindowAskCell.class; }
+- (BOOL)acceptsFirstResponder { return MMWindowTakesPresses(self) && [super acceptsFirstResponder]; }
+- (BOOL)becomeFirstResponder {
+    if (!MMWindowTakesPresses(self)) return NO;
+    BOOL ok = [super becomeFirstResponder];
+    self.superview.needsDisplay = YES;
+    return ok;
+}
 - (void)textDidEndEditing:(NSNotification *)n { [super textDidEndEditing:n]; self.superview.needsDisplay = YES; }
 /// Tab reaches it while the window takes presses, as it reaches the window's buttons.
 - (BOOL)canBecomeKeyView { return self.isEditable && MMWindowTakesPresses(self); }
@@ -21,7 +59,10 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 @interface MMWindowAskBar () <NSTextFieldDelegate>
 @end
 
-@implementation MMWindowAskBar
+@implementation MMWindowAskBar {
+    BOOL _fromLink;
+    NSString *_linkText;
+}
 
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -62,9 +103,48 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 
 - (void)typeKey:(NSEvent *)key {
     if (![self.window makeFirstResponder:_field]) return;
+    _fromLink = NO; _linkText = nil;
     NSText *editor = _field.currentEditor;
     editor.selectedRange = NSMakeRange(editor.string.length, 0);
     [editor keyDown:key];
+}
+
+- (void)controlTextDidChange:(NSNotification *)n {
+    _fromLink = NO; _linkText = nil;
+}
+
+- (BOOL)hasDraft {
+    NSString *s = _field.currentEditor ? _field.currentEditor.string : _field.stringValue;
+    if (s.length == 0) return NO;
+    if (_fromLink && _linkText && [s isEqualToString:_linkText]) return NO;
+    return YES;
+}
+
+- (BOOL)focus {
+    if (!MMWindowTakesPresses(_field)) return NO;
+    if (![self.window makeFirstResponder:_field]) return NO;
+    NSText *editor = _field.currentEditor;
+    editor.selectedRange = NSMakeRange(editor.string.length, 0);
+    self.needsDisplay = YES;
+    return YES;
+}
+
+- (BOOL)fill:(NSString *)question {
+    // What the person wrote stays: a link never replaces a typed or edited draft, even after focus moved.
+    if ([self hasDraft]) return NO;
+    // A hidden field (Settings or Welcome showing) never takes a link's question or steals focus.
+    if (self.isHiddenOrHasHiddenAncestor) return NO;
+    _field.stringValue = question;
+    NSText *editor = _field.currentEditor;
+    if (editor) {
+        editor.string = question;
+        editor.selectedRange = NSMakeRange(question.length, 0);
+    }
+    _fromLink = YES;
+    _linkText = [question copy];
+    [self focus];
+    self.needsDisplay = YES;
+    return YES;
 }
 
 - (void)rest {
@@ -74,20 +154,34 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
         [self.window makeFirstResponder:top];
     }
     _field.stringValue = @"";
+    if (_field.currentEditor) _field.currentEditor.string = @"";
+    _fromLink = NO; _linkText = nil;
     self.needsDisplay = YES;
 }
 
 /// Return asks and Escape clears: the field editor's commands, so an input method that is composing keeps its own
 /// Return and Escape, and the question goes only once it is written.
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)command {
+    if (!MMWindowTakesPresses(_field)) return NO;
     if (command == @selector(insertNewline:)) {
-        NSString *q = [_field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (q.length && self.onAsk) { _field.stringValue = @""; self.onAsk(q); }
+        if ([tv isKindOfClass:MMWindowAskEditor.class] && ((MMWindowAskEditor *)tv).repeatKey) return YES;
+        NSString *raw = _field.currentEditor ? _field.currentEditor.string : _field.stringValue;
+        NSString *q = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (q.length && self.onAsk) {
+            _field.stringValue = @"";
+            if (_field.currentEditor) _field.currentEditor.string = @"";
+            _fromLink = NO; _linkText = nil;
+            self.onAsk(q);
+        }
         return YES;
     }
     if (command == @selector(cancelOperation:)) {
-        if (_field.stringValue.length) _field.stringValue = @"";
-        else if (self.onEscape) self.onEscape();
+        NSString *raw = _field.currentEditor ? _field.currentEditor.string : _field.stringValue;
+        if (raw.length) {
+            _field.stringValue = @"";
+            if (_field.currentEditor) _field.currentEditor.string = @"";
+            _fromLink = NO; _linkText = nil;
+        } else if (self.onEscape) self.onEscape();
         return YES;
     }
     return NO;

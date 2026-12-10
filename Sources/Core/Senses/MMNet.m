@@ -55,8 +55,10 @@ MMNetKind MMNetKindFrom(NSString *bsdName, NSString *scType, NSString *displayNa
     if ([scType isEqualToString:(__bridge NSString *)kSCNetworkInterfaceTypeEthernet]) {
         // An iPhone or iPad shares its connection over USB as an Ethernet interface with its own name,
         // as an Android phone does over RNDIS.
-        for (NSString *w in @[@"iPhone", @"iPad", @"RNDIS", @"Android"])
-            if ([displayName rangeOfString:w options:NSCaseInsensitiveSearch].location != NSNotFound) return MMNetKindPhone;
+        if (displayName.length) {
+            for (NSString *w in @[@"iPhone", @"iPad", @"RNDIS", @"Android"])
+                if ([displayName rangeOfString:w options:NSCaseInsensitiveSearch].location != NSNotFound) return MMNetKindPhone;
+        }
         return MMNetKindEthernet;
     }
     return MMNetKindOther;
@@ -132,7 +134,7 @@ MMNet *MMNetNext(MMNet *prev, NSArray<NSDictionary *> *counters, NSDictionary *r
     n.at = NSDate.date;
     n.clock = clock;
     double dt = prev ? clock - prev.clock : 0;
-    BOOL rated = prev && dt > 0;
+    BOOL rated = prev && isfinite(dt) && dt > 0;
     n.rateSeconds = rated ? dt : 0;
     double rin = 0, rout = 0, tin = 0, tout = 0;
     NSMutableArray<MMNetInterface *> *list = [NSMutableArray arrayWithCapacity:counters.count];
@@ -151,7 +153,7 @@ MMNet *MMNetNext(MMNet *prev, NSArray<NSDictionary *> *counters, NSDictionary *r
         MMNetInterface *was = rated ? prev.byName[name] : nil;
         if (rated) {
             i.inPerSecond = i.outPerSecond = 0;
-            if (was) {
+            if (was && was.bits == i.bits) {
                 // A link that says its speed bounds its step at one and a half times that. The rest at 100 Gbit/s.
                 double max = i.baud > 0 ? MIN(MMNetMaxBytesPerSecond, i.baud / 8 * 1.5) : MMNetMaxBytesPerSecond;
                 BOOL reset = NO;
@@ -160,7 +162,7 @@ MMNet *MMNetNext(MMNet *prev, NSArray<NSDictionary *> *counters, NSDictionary *r
                 // One counter reset means the interface was, so neither direction's step is trusted.
                 if (reset) a = b = 0;
                 i.inPerSecond = a; i.outPerSecond = b; i.reset = reset;
-            }
+            } else if (was) i.reset = YES;
         }
         if (i.group == MMNetGroupPhysical) {
             n.bytesIn += i.bytesIn; n.bytesOut += i.bytesOut;
@@ -180,14 +182,28 @@ MMNet *MMNetNext(MMNet *prev, NSArray<NSDictionary *> *counters, NSDictionary *r
     NSString *primary = route[@"interface"];
     if ([primary isKindOfClass:NSString.class] && primary.length) {
         n.primaryInterface = primary;
-        n.kind = (MMNetKind)[route[@"kind"] unsignedCharValue];
-        if (n.kind == MMNetKindNone) n.kind = MMNetKindOther;
+        id kind = route[@"kind"];
+        NSInteger value = [kind isKindOfClass:NSNumber.class] ? [kind integerValue] : MMNetKindNone;
+        n.kind = value > MMNetKindNone && value <= MMNetKindOther ? (MMNetKind)value : MMNetKindFrom(primary, nil, nil);
         n.online = YES;
     }
     return n;
 }
 
 #pragma mark - The system reader
+
+#ifndef MM_TESTS
+static
+#endif
+NSDictionary *MMNetCounterFromInterfaceData(const struct ifmibdata *d, size_t length) {
+    if (length < sizeof *d) return nil;
+    size_t nl = strnlen(d->ifmd_name, sizeof d->ifmd_name);
+    if (!nl || nl == sizeof d->ifmd_name) return nil;
+    NSString *name = [[NSString alloc] initWithBytes:d->ifmd_name length:nl encoding:NSASCIIStringEncoding];
+    if (!name) return nil;
+    return @{@"name": name, @"in": @(d->ifmd_data.ifi_ibytes), @"out": @(d->ifmd_data.ifi_obytes),
+             @"baud": @(d->ifmd_data.ifi_baudrate), @"bits": @64, @"loopback": @((d->ifmd_flags & IFF_LOOPBACK) != 0)};
+}
 
 /// Every interface's counters, one IFMIB_IFDATA sysctl per interface index, about 3 us each.
 /// IFMIB_IFCOUNT is at least the highest index, not the number of interfaces: 27 beside 23 names and a top index
@@ -198,17 +214,15 @@ MMNet *MMNetNext(MMNet *prev, NSArray<NSDictionary *> *counters, NSDictionary *r
 static NSArray<NSDictionary *> *ReadCounters(void) {
     int count = 0; size_t len = sizeof count;
     int cmib[5] = { CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_SYSTEM, IFMIB_IFCOUNT };
-    if (sysctl(cmib, 5, &count, &len, NULL, 0) != 0 || count <= 0) return @[];
+    if (sysctl(cmib, 5, &count, &len, NULL, 0) != 0 || len != sizeof count || count <= 0) return @[];
+    count = MIN(count, 4095);
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
-    for (int index = 1; index <= count && index < 4096; index++) {
+    for (int index = 1; index <= count; index++) {
         int mib[6] = { CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, index, IFDATA_GENERAL };
         struct ifmibdata d; size_t dl = sizeof d;
         if (sysctl(mib, 6, &d, &dl, NULL, 0) != 0) continue;   // a gap in the index, or an interface just gone
-        size_t nl = strnlen(d.ifmd_name, IFNAMSIZ);
-        NSString *name = nl ? [[NSString alloc] initWithBytes:d.ifmd_name length:nl encoding:NSASCIIStringEncoding] : nil;
-        if (!name) continue;
-        [out addObject:@{@"name": name, @"in": @(d.ifmd_data.ifi_ibytes), @"out": @(d.ifmd_data.ifi_obytes),
-                         @"baud": @(d.ifmd_data.ifi_baudrate), @"bits": @64, @"loopback": @((d.ifmd_flags & IFF_LOOPBACK) != 0)}];
+        NSDictionary *counter = MMNetCounterFromInterfaceData(&d, dl);
+        if (counter) [out addObject:counter];
     }
     return out;
 }

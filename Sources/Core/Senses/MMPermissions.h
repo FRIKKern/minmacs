@@ -5,8 +5,8 @@
 //                  Downloads) refuse a look without it: the gains check what went to the Trash, MMGains.m, the
 //                  recovery looks there, MMRemovalTrashStranded.m, and the Sizer measures worktrees and caches there.
 //   notifications  The one notifier, P55 in MMAct.h, with Undo in the notification.
-//   automation     Apple events to Chrome and Safari, optional: Wrap Up closes a finished worktree's localhost tabs,
-//                  MMMinMacsBrowser.m.
+//   automation     Optional Apple events to supported Chromium browsers. Wrap Up closes a finished worktree's
+//                  localhost tabs, MMMinMacsBrowser.m.
 // Accessibility and Screen Recording are not asked for: nothing in MinMacs reads another app's interface or pixels.
 // The window bounds that dock the companion panel come from CGWindowListCopyWindowInfo, which needs neither.
 //
@@ -37,6 +37,19 @@ typedef NS_ENUM(NSInteger, MMPermState) {
 /// "unknown", "notAdded", "addedOff", "granted".
 NSString *MMPermStateWord(MMPermState state);
 
+typedef NS_ENUM(NSInteger, MMElevatedScope) {
+    MMElevatedTrashMeasurement,
+    MMElevatedTempCleanup,
+    MMElevatedPurgeOwnTrash,    // empty the person's own Trash items too once their window passed; off by default
+};
+
+/// MinMacs opt-ins, independent of macOS grants. Only a stored Boolean true enables a scope.
+NSString *MMElevatedPrefKey(MMElevatedScope scope);
+BOOL MMElevatedEnabled(MMElevatedScope scope);
+
+/// Whether a fresh app permission read is enough to enable an opted-in Trash measurement.
+BOOL MMElevatedMayMeasureTrash(MMPermState fullDisk);
+
 /// The ids in the order the panel lists them: required first, then the optional one.
 NSArray<NSString *> *MMPermIDs(void);
 BOOL MMPermOptional(NSString *permID);
@@ -65,14 +78,14 @@ extern NSString *const MMNoteSpotAllow, *const MMNoteSpotStyle, *const MMNoteSpo
 
 #pragma mark Automation
 
-typedef NS_ENUM(NSInteger, MMAutoAnswer) { MMAutoNotRunning = 0, MMAutoGranted, MMAutoDenied, MMAutoWouldAsk };
+typedef NS_ENUM(NSInteger, MMAutoAnswer) { MMAutoNotRunning = 0, MMAutoGranted, MMAutoDenied, MMAutoWouldAsk, MMAutoUnknown };
 /// One running browser and what macOS says about Apple events to it.
 @interface MMAutoTarget : NSObject
 @property (copy) NSString *bundleID, *name;
 @property MMAutoAnswer answer;
 + (instancetype)target:(NSString *)bundleID name:(NSString *)name answer:(MMAutoAnswer)answer;
 @end
-/// The browsers whose tabs MinMacs reads, the ones MMMinMacsBrowser.m speaks to.
+/// The supported Chromium browsers for both the Automation probe and the Grant request.
 NSArray<NSString *> *MMAutoBrowsers(void);
 
 #pragma mark One permission's state
@@ -132,6 +145,10 @@ void MMUsePermProbe(id<MMPermProbe> _Nullable probe);
 /// Full Disk Access alone, as the probe's fullDiskAccess answers, kept for a minute: the menu window's Settings says
 /// what its absence holds back while the window is open, and never pays more than one open() a minute for it.
 NSInteger MMPermFullDiskQuick(void);
+/// Read the current app probe again and apply loss of access before returning.
+NSInteger MMPermFullDiskFresh(void);
+extern NSNotificationName const MMPermFullDiskDidChange;
+extern NSString *const MMPermFullDiskGrantedKey;
 
 /// One full read through the probe, off main: the block gets the three states in MMPermIDs' order, once, on any queue.
 /// dropped is what the panel saw.
@@ -155,7 +172,8 @@ CGRect MMDockFromCG(CGRect cg, CGFloat primaryHeight);
 /// Settings when that is at least minHeight, flush to its right with gap between, or to its left when the right has
 /// no room, or over Settings' right edge when neither has. Never past the screen's visible frame. Without it:
 /// centered on the first screen. frames are each screen's frame and visible frames, count of them. Pure.
-MMDock MMDockPlace(CGSize panel, CGFloat minHeight, BOOL found, CGRect settings, const CGRect *frames, const CGRect *visible, NSInteger count, CGFloat gap);
+MMDock MMDockPlace(CGSize panel, CGFloat minHeight, BOOL found, CGRect settings, const CGRect *_Nullable frames,
+                   const CGRect *_Nullable visible, NSInteger count, CGFloat gap);
 
 /// The corner radius System Settings' window has on this macOS, so the two read as a pair.
 CGFloat MMDockCornerRadius(NSInteger macOSMajor);

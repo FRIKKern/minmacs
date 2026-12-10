@@ -8,6 +8,7 @@
 @property (readonly, copy) NSString *sessionID, *title, *cwd, *branch, *transcript;
 @property (readonly) NSDate *started, *lastActive;
 @property (readonly) pid_t pid;                         // 0 when no process runs it now
+@property (readonly) uint64_t pidStart;                  // start time in seconds of that process, or 0
 /// P20. Claude Code's live status from ~/.claude/sessions/<pid>.json: "busy", "waiting", "idle" or "shell", nil when
 /// there is no file or its pid no longer runs with the start time the file names. TESTS.md question 9: "shell" is no
 /// turn while a background shell runs, so it counts as idle. The file is undocumented.

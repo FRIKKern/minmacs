@@ -8,7 +8,7 @@
 # tool wrote there. The one press it makes is Keep in the controller check, which keeps a fixture worktree in that
 # home's own files. No process is signaled.
 
-ak_dir="$(cd "$MINMACS_HOME" && pwd -P)/ask.$$"
+ak_dir="$MINMACS_HOME_P/ask.$$"
 mkdir -p "$ak_dir"
 # Tier 1 asks Claude through the reviews' path. The real claude never runs here: MINMACS_CLAUDE names the fake.
 export MINMACS_CLAUDE="$ROOT/test/ask/fakeclaude.py" MINMACS_CODEX="$ak_dir/no-codex" ASK_FAKE_SENT="$ak_dir/sent.txt"
@@ -198,7 +198,7 @@ ak_out="$ak_dir/render"
 BUILD_DIR="$ak_dir/render-build" tools/render.sh "$ak_out" >"$ak_dir/render.log" 2>&1
 check "ask: the render tool draws the window" 0 "$?"
 check "ask: the field empty and typing, eight answers and the three of tier 1, in dark and Increase Contrast" 22 "$(ls "$ak_out"/window/ask-*.png 2>/dev/null | wc -l | tr -d ' ')"
-# 23: e269cf8 added the window ask check for an Option key and a dead key typed from anywhere.
-check "ask: the window's ask checks pass" "23 0" "$(grep -c 'window ask' "$ak_out/checks.txt" 2>/dev/null) $(grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | grep -c 'window ask')"
+# 33: 31 before the focused-link replacement and user-edit protection checks.
+check "ask: the window's ask checks pass" "33 0" "$(grep -c 'window ask' "$ak_out/checks.txt" 2>/dev/null) $(grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | grep -c 'window ask')"
 grep '^FAIL' "$ak_out/checks.txt" 2>/dev/null | sed 's/^/        /'
 check "ask: no window check fails, the log's and the words' among them" 0 "$([ -f "$ak_out/checks.txt" ] && { grep -c '^FAIL' "$ak_out/checks.txt"; true; } || echo missing)"

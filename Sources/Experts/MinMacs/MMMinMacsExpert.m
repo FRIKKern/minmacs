@@ -25,12 +25,6 @@ static NSString *const kExpert = @"minmacs";
 static NSString *Pct(double v) { return [NSString stringWithFormat:@"%.0f%%", MAX(0, v)]; }
 static NSString *Uses(uint64_t mem, double cpu) { return [NSString stringWithFormat:@"%@ · %@ CPU", MMBytes(mem), Pct(cpu)]; }
 static NSString *KeyString(pid_t pid, uint64_t start) { return [NSString stringWithFormat:@"%d:%llu", pid, start]; }
-static MMProcKey KeyFrom(NSString *s) {
-    NSArray *p = [s componentsSeparatedByString:@":"];
-    MMProcKey k = { 0, 0 };
-    if (p.count == 2) { k.pid = [p[0] intValue]; k.startSec = (uint64_t)[p[1] longLongValue]; }
-    return k;
-}
 static NSValue *KeyValue(MMProcKey k) { return [NSValue valueWithBytes:&k objCType:@encode(MMProcKey)]; }
 static NSString *Joined(NSArray<NSString *> *names) {
     if (names.count <= 1) return names.firstObject ?: @"";
@@ -83,11 +77,11 @@ static BOOL Loopback(const MMSocket *s) {
 /// 1.2's ServingReason, on the sample's arguments and sockets. nil when nothing serves an agent.
 static NSString *DebuggingIn(NSArray<NSString *> *args) {
     for (NSString *a in args) {
-        if ([a hasPrefix:@"--remote-debugging-port"]) {
+        if ([a isEqualToString:@"--remote-debugging-port"] || [a hasPrefix:@"--remote-debugging-port="]) {
             NSRange eq = [a rangeOfString:@"="];
             return eq.location == NSNotFound ? @"remote debugging is on" : [@"remote debugging on port " stringByAppendingString:[a substringFromIndex:eq.location + 1]];
         }
-        if ([a hasPrefix:@"--remote-debugging-pipe"]) return @"an automation tool drives it";
+        if ([a isEqualToString:@"--remote-debugging-pipe"]) return @"an automation tool drives it";
     }
     return nil;
 }
@@ -159,7 +153,16 @@ typedef struct { uint64_t start; pid_t ppid; pid_t owner; } MMMinMacsOwnerMemo;
 - (NSString *)legacyName { return @"minmacs"; }
 - (MMVerdictWords *)words { return _words; }
 - (id<MMExpertPolicy>)policy { return self.policyObject; }
-- (NSTimeInterval)grace { return MMPrefDouble(@"minmacs.grace", 8); }
+- (NSTimeInterval)grace {
+    id pref = MMPref(@"minmacs.grace");
+    double seconds = 8;
+    if ([pref isKindOfClass:NSNumber.class]) seconds = [pref doubleValue];
+    if ([pref isKindOfClass:NSString.class]) {
+        NSScanner *scan = [NSScanner scannerWithString:pref];
+        if (![scan scanDouble:&seconds] || !scan.isAtEnd) return 8;
+    }
+    return isfinite(seconds) && seconds >= 0 ? MIN(seconds, 60) : 8;
+}
 
 #pragma mark Input
 
@@ -179,7 +182,8 @@ typedef struct { uint64_t start; pid_t ppid; pid_t owner; } MMMinMacsOwnerMemo;
     NSMutableDictionary<NSNumber *, NSMutableArray *> *pidsOf = [NSMutableDictionary new];
     pid_t me = getpid();
     // The app list is Core's, read once per app launch or quit, so a rebuild asks LaunchServices nothing.
-    for (MMApp *ra in MMRunningApps()) {
+    NSArray *appList = MMRunningApps();
+    for (MMApp *ra in appList) {
         pid_t pid = ra.pid;
         if (pid <= 1 || pid == me || !IsBucket(ra)) continue;
         MMProc *p = [s proc:pid];
@@ -194,7 +198,6 @@ typedef struct { uint64_t start; pid_t ppid; pid_t owner; } MMMinMacsOwnerMemo;
     double total = 0;
     // Which app each process rolls up into, kept per process while the app list holds, issue #52.
     // A process's responsible app does not change, and its parents change only when one exits.
-    NSArray *appList = MMRunningApps();
     NSDictionary<NSNumber *, NSValue *> *ownerOf;
     @synchronized (self) {
         if (_ownerApps != appList) { _ownerApps = appList; _ownerOf = @{}; }
@@ -465,9 +468,12 @@ static uint64_t MMPorts(NSArray<NSNumber *> *ports, uint64_t salt) {
     return out;
 }
 
-/// The finding with this id in facts read now, or nil when it is gone.
-- (MMFinding *)finding:(NSString *)findingID in:(MMFacts *)facts {
-    for (MMFinding *f in [self findingsFrom:facts]) if ([f.findingID isEqualToString:findingID]) return f;
+- (MMFinding *)appMatching:(NSString *)findingID instance:(NSString *)instance in:(MMFacts *)facts otherInstance:(BOOL *)other {
+    for (MMFinding *f in [self findingsFrom:facts]) {
+        if (![f.findingID isEqualToString:findingID]) continue;
+        if ([f.instanceKey isEqualToString:instance]) return f;
+        if (other) *other = YES;
+    }
     return nil;
 }
 
@@ -917,12 +923,23 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
             continue;
         }
         NSString *problem = nil;
-        if ([r.kind isEqualToString:@"trim"] && tabs.count) {
-            NSMutableArray *urls = [NSMutableArray new];
-            for (NSDictionary *t in tabs) if ([t[@"url"] isKindOfClass:NSString.class]) [urls addObject:t[@"url"]];
-            problem = [MMMinMacsTabBridgeNow() open:urls bundleID:rl[@"bundleID"] appPath:rl[@"url"]];
+        if ([r.kind isEqualToString:@"trim"] && !r.payload[@"reopen"]) {
+            // Older trim records used relaunch and kept the URLs separately.
+            @synchronized (MMMinMacsTrim.class) {
+                MMUndoRecord *live = [MMUndo.shared record:r.rid];
+                if (live.state == MMUndoDone && live.canRestore && !live.damage) {
+                    if (!tabs.count) problem = @"its tabs cannot be read";
+                    else {
+                        NSMutableArray *urls = [NSMutableArray new];
+                        for (id t in tabs) [urls addObject:[t isKindOfClass:NSDictionary.class] ? (t[@"url"] ?: NSNull.null) : NSNull.null];
+                        problem = MMMinMacsReopenTabs(rl[@"bundleID"], rl[@"url"], urls);
+                    }
+                }
+                if (!problem) problem = [MMUndo.shared restore:r.rid];
+            }
+        } else {
+            problem = [MMUndo.shared restore:r.rid];
         }
-        if (!problem) problem = [MMUndo.shared restore:r.rid];
         res[@"ok"] = @(problem == nil);
         if (problem) res[@"problem"] = problem;
         [out addObject:res];
@@ -949,25 +966,24 @@ static int WithArgs(MMArgs *a, int (^run)(void)) {
     NSMutableDictionary *td = NSThread.currentThread.threadDictionary;
     id before = td[kArgsKey];
     if (a) td[kArgsKey] = a;
-    int rc = run();
-    if (before) td[kArgsKey] = before; else [td removeObjectForKey:kArgsKey];
-    return rc;
+    @try { return run(); }
+    @finally { if (before) td[kArgsKey] = before; else [td removeObjectForKey:kArgsKey]; }
 }
 static void PrintJSON(id j) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:j options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
     Print([[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"{}");
 }
-static NSString *Opt(NSArray *w, NSString *name) {
-    NSUInteger i = [w indexOfObject:name];
-    return i != NSNotFound && i + 1 < w.count ? w[i + 1] : nil;
-}
-static NSArray<NSString *> *Plain(NSArray<NSString *> *w) {
-    NSMutableArray *out = [NSMutableArray new];
-    for (NSUInteger i = 0; i < w.count; i++) {
-        if ([w[i] isEqualToString:@"--only-host"]) { i++; continue; }
-        if (![w[i] hasPrefix:@"--"]) [out addObject:w[i]];
+static BOOL BadHostOption(MMArgs *args) {
+    if (![args has:@"--only-host"]) return NO;
+    NSArray<NSString *> *words = args.all;
+    for (NSUInteger i = 0; i < words.count; i++) {
+        NSString *word = words[i], *value = nil;
+        if ([word isEqualToString:@"--"]) break;
+        if ([word isEqualToString:@"--only-host"]) value = i + 1 < words.count ? words[++i] : @"";
+        if ([word hasPrefix:@"--only-host="]) value = [word substringFromIndex:@"--only-host=".length];
+        if (value && (!value.length || [value hasPrefix:@"--"])) return YES;
     }
-    return out;
+    return NO;
 }
 
 static NSDictionary *AppJSON(MMFinding *f) {
@@ -998,10 +1014,15 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     return out;
 }
 
-- (int)apps:(NSArray<NSString *> *)w {
-    BOOL json = [w containsObject:@"--json"], dry = [w containsObject:@"--dry-run"], force = [w containsObject:@"--force"],
-         all = [w containsObject:@"--all"];
-    NSArray *plain = Plain(w);
+- (int)apps:(MMArgs *)args {
+    if (BadHostOption(args)) {
+        Err(@"usage: minmacs apps trim [<bundle-id>] [--only-host <host>]: --only-host takes a host");
+        return 2;
+    }
+    BOOL json = args.json, dry = args.dryRun;
+    BOOL force = [args has:@"--force"] && ![args option:@"--force"];
+    BOOL all = [args has:@"--all"] && ![args option:@"--all"];
+    NSArray *plain = args.words;
     NSString *sub = plain.firstObject ?: @"list", *arg = plain.count > 1 ? plain[1] : nil, *arg2 = plain.count > 2 ? plain[2] : nil;
     MMMinMacsRules *rules = MMMinMacsRules.shared;
 
@@ -1038,12 +1059,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
              "                     keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]");
         return 2;
     }
-    // A trailing --only-host has no value, and one followed by a flag takes that flag: the trim would then close every noise host.
-    NSString *only = Opt(w, @"--only-host");
-    if ([w containsObject:@"--only-host"] && (!only.length || [only hasPrefix:@"--"])) {
-        Err(@"usage: minmacs apps trim [<bundle-id>] [--only-host <host>]: --only-host takes a host");
-        return 2;
-    }
+    if ([sub isEqualToString:@"quit"] && force && !dry && args.noPerson && (![args has:@"--yes"] || [args option:@"--yes"])) return 2;
     MMSnapshot *s = [self snapshotNow];
     if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
 
@@ -1071,6 +1087,8 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     }
 
     BOOL trim = [sub isEqualToString:@"trim"];
+    NSString *only = [args option:@"--only-host"].lowercaseString;
+    if ([only hasSuffix:@"."] && only.length > 1) only = [only substringToIndex:only.length - 1];
     if (!arg && !all && !trim) { Err(@"minmacs: name an app by bundle id or pid, or pass --all"); return 2; }
     NSArray<MMFinding *> *targets = Targets(s, arg, all || (trim && !arg), trim);
     if (!targets.count) {
@@ -1081,7 +1099,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     int status = 0;
     for (MMFinding *f in targets) {
         id<MMAction> a = [self actionFor:f step:force && !trim ? MMStopKill : MMStopTerm];
-        if (trim && [a isKindOfClass:MMMinMacsTrim.class]) ((MMMinMacsTrim *)a).onlyHost = Opt(w, @"--only-host").lowercaseString;
+        if ([a isKindOfClass:MMMinMacsTrim.class]) ((MMMinMacsTrim *)a).onlyHost = only;
         if (!a || (trim && ![a isKindOfClass:MMMinMacsTrim.class])) {
             [results addObject:@{@"id": f.findingID, @"ok": @NO, @"problem": @"it is not a browser MinMacs can trim"}];
             status = MAX(status, 1);
@@ -1120,16 +1138,16 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     return status;
 }
 
-- (int)status:(NSArray<NSString *> *)w {
+- (int)status:(MMArgs *)args {
     MMSnapshot *s = [self snapshotNow];
     if (!s) { Err(@"minmacs: Core is not running, so there are no facts to read"); return 1; }
-    if ([w containsObject:@"--json"]) PrintJSON([self statusJSON:s]); else Print([self statusLine:s]);
+    if (args.json) PrintJSON([self statusJSON:s]); else Print([self statusLine:s]);
     return 0;
 }
 
-- (int)restoreVerb:(NSArray<NSString *> *)w {
-    BOOL json = [w containsObject:@"--json"], dry = [w containsObject:@"--dry-run"];
-    NSString *rid = Plain(w).firstObject;
+- (int)restoreVerb:(MMArgs *)args {
+    BOOL json = args.json, dry = args.dryRun;
+    NSString *rid = args.words.firstObject;
     __block NSArray *results = nil;
     RunOffMain(^{ results = [self restore:rid dryRun:dry]; });
     NSInteger bad = 0;
@@ -1151,9 +1169,9 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
         MMMinMacsVerb(@"apps", @"apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] | "
                                             "keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]"
                                             "   the apps MinMacs would quit or trim, and quits, trims or sorts them",
-                      YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:MMMinMacsWords(a, @"apps")]; }); }),
-        MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me status:MMMinMacsWords(a, @"status")]; }); }),
-        MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me restoreVerb:MMMinMacsWords(a, @"restore")]; }); }),
+                      YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:a]; }); }),
+        MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me status:a]; }); }),
+        MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me restoreVerb:a]; }); }),
     ];
 }
 
@@ -1166,10 +1184,11 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 /// On facts read now: the app must run as the same instance, and its group must still let it go.
 - (NSString *)workKeeps:(MMFinding *)f facts:(MMFacts *)facts {
     if ([f.kind isEqualToString:@"agent"]) return @"MinMacs never quits an agent";
-    MMFinding *now = [self.expert finding:f.findingID in:facts];
-    if (!now) return @"it is no longer running";
-    if (f.instanceKey.length && ![now.instanceKey isEqualToString:f.instanceKey]) return @"it quit and opened again since";
+    BOOL other = NO;
+    MMFinding *now = [self.expert appMatching:f.findingID instance:f.instanceKey in:facts otherInstance:&other];
+    if (!now) return other ? @"it quit and opened again since" : @"it is no longer running";
     if (now.keepReasons.count) return now.keepReasons.firstObject;
+    if (GroupOf(now) == MMGroupUnsorted) return @"on no list";
     return nil;
 }
 
@@ -1193,7 +1212,7 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 @implementation MMMinMacsQuit
 
 - (NSString *)kind { return @"quit"; }
-- (MMProcKey)key { return KeyFrom(self.finding.instanceKey); }
+- (MMProcKey)key { return MMMinMacsProcKey(self.finding.instanceKey); }
 
 - (NSString *)recheck {
     MMProcKey k = self.key;
@@ -1233,15 +1252,18 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 /// The noise tabs the bridge reads now, or nil with *why.
 - (NSArray<MMMinMacsTab *> *)targets:(NSArray<MMMinMacsTab *> **)all why:(NSString **)why {
     MMFinding *f = self.finding;
+    MMProcKey key = MMMinMacsProcKey(f.instanceKey);
+    if (!MMProcAlive(key)) { if (why) *why = @"it has already quit"; return nil; }
+    NSString *bid = f.facts[@"bundleID"];
+    if (!MMMinMacsCanTrim(bid)) { if (why) *why = @"MinMacs cannot read this browser's tabs"; return nil; }
     NSString *err = nil;
-    NSArray<MMMinMacsTab *> *tabs = [MMMinMacsTabBridgeNow() tabsOf:KeyFrom(f.instanceKey).pid bundleID:f.facts[@"bundleID"] error:&err];
+    NSArray<MMMinMacsTab *> *tabs = [MMMinMacsTabBridgeNow() tabsOf:key.pid bundleID:bid error:&err];
     if (!tabs) { if (why) *why = err ?: @"its tabs cannot be read"; return nil; }
     if (all) *all = tabs;
     MMMinMacsRules *rules = MMMinMacsRules.shared;
     NSMutableArray *noise = [NSMutableArray new];
     for (MMMinMacsTab *t in tabs) {
-        t.verdict = [rules tabVerdictForHost:t.host];
-        if (![t.verdict isEqualToString:@"noise"]) continue;
+        if (t.privateWindow || !MMMinMacsPortOf(t.url) || ![[rules tabVerdictForHost:t.host] isEqualToString:@"noise"]) continue;
         if (self.onlyHost.length && !([t.host isEqualToString:self.onlyHost] || [t.host hasSuffix:[@"." stringByAppendingString:self.onlyHost]])) continue;
         [noise addObject:t];
     }
@@ -1249,10 +1271,8 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 }
 
 - (NSString *)recheck {
-    MMProcKey k = KeyFrom(self.finding.instanceKey);
+    MMProcKey k = MMMinMacsProcKey(self.finding.instanceKey);
     if (k.pid <= 1) return @"cannot verify which process it is";
-    if (!MMProcAlive(k)) return @"it has already quit";
-    if (!MMMinMacsCanTrim(self.finding.facts[@"bundleID"])) return @"MinMacs cannot read this browser's tabs";
     NSString *why = nil;
     NSArray *noise = [self targets:NULL why:&why];
     if (!noise) return why;
@@ -1273,15 +1293,22 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     NSString *why = nil;
     NSArray<MMMinMacsTab *> *noise = [self targets:NULL why:&why];
     if (!noise.count) { if (error) *error = why ?: @"no noise tabs are open"; return NO; }
-    NSMutableDictionary *rl = [@{@"bundleID": f.facts[@"bundleID"] ?: @""} mutableCopy];
-    if ([f.facts[@"bundlePath"] length]) rl[@"url"] = f.facts[@"bundlePath"];
-    [MMUndo.shared note:record payload:@{@"relaunch": rl, @"pid": f.instanceKey ?: @""}];
-    NSArray<MMMinMacsTab *> *closed = [MMMinMacsTabBridgeNow() close:noise pid:KeyFrom(f.instanceKey).pid bundleID:f.facts[@"bundleID"]];
+    MMProcKey key = MMMinMacsProcKey(f.instanceKey);
+    if (!MMProcAlive(key)) { if (error) *error = @"it has already quit"; return NO; }
+    NSString *bid = f.facts[@"bundleID"];
+    NSArray<MMMinMacsTab *> *closed = [MMMinMacsTabBridgeNow() close:noise pid:key.pid bundleID:bid];
     // Only the tabs that closed go in the record, so Restore never opens a tab twice.
-    NSMutableArray *tabs = [NSMutableArray new], *hosts = [NSMutableArray new];
-    for (MMMinMacsTab *t in closed) { [tabs addObject:@{@"url": t.url ?: @"", @"host": t.host ?: @"", @"title": t.title ?: @""}]; [hosts addObject:t.host ?: @""]; }
-    [MMUndo.shared note:record payload:@{@"tabs": tabs, @"closed": hosts}];
-    if (closed.count) return YES;
+    NSMutableArray *tabs = [NSMutableArray new], *hosts = [NSMutableArray new], *urls = [NSMutableArray new];
+    for (MMMinMacsTab *t in closed) {
+        [tabs addObject:@{@"url": t.url, @"host": t.host ?: @"", @"title": t.title ?: @""}];
+        [hosts addObject:t.host ?: @""];
+        [urls addObject:t.url];
+    }
+    if (closed.count) {
+        [MMUndo.shared note:record payload:@{@"tabs": tabs, @"closed": hosts, @"pid": f.instanceKey,
+                                           @"reopen": @{@"bundleID": bid, @"appPath": f.facts[@"bundlePath"] ?: @"", @"urls": urls}}];
+        return YES;
+    }
     if (error) *error = @"no tab closed. Each one had moved on since it was read";
     return NO;
 }

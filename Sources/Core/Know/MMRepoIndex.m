@@ -8,6 +8,7 @@
 // reads the facts from memory. The caches persist with each stream's saved event id, so a restart replays the
 // changes it missed and runs git only for the worktrees they touched.
 #import "Core/Know/MMGit.h"
+#import "Core/Act/MMNotice.h"
 #import "Core/Know/MMFactCache.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
@@ -49,6 +50,23 @@ static BOOL PathIn(NSString *path, NSString *folder) {
     NSUInteger n = folder.length;
     if (!path.length || !n || ![path hasPrefix:folder]) return NO;
     return path.length == n || [folder characterAtIndex:n - 1] == '/' || [path characterAtIndex:n] == '/';
+}
+
+/// Match macOS's /private aliases as text. Foundation can keep /private when a folder below it is unreadable.
+static NSString *ScanPath(NSString *path) {
+    if (PathIn(path, @"/private/var") || PathIn(path, @"/private/tmp") || PathIn(path, @"/private/etc"))
+        return [path substringFromIndex:@"/private".length];
+    return path;
+}
+
+/// The deepest failed directory containing path. An alias can map a resolved directory back to the configured root.
+static NSString *UnreadableScope(NSString *path, NSDictionary<NSString *, NSString *> *scopes) {
+    if (!scopes.count || ![path isKindOfClass:NSString.class]) return nil;
+    for (NSString *p = ScanPath(path); p.length; p = p.stringByDeletingLastPathComponent) {
+        if (scopes[p]) return scopes[p];
+        if ([p isEqualToString:@"/"]) break;
+    }
+    return nil;
 }
 
 /// With MINMACS_HOME set, as in a test or the bench, git and size walks run only inside MINMACS_HOME or one of
@@ -214,7 +232,7 @@ static NSString *Resolved(NSString *path, NSDictionary<NSString *, NSString *> *
     if (!pairs.count) return path;
     for (NSString *p = path; p.length; p = Up(p)) {
         NSString *real = pairs[p];
-        if (real) return [real stringByAppendingString:[path substringFromIndex:p.length]];
+        if (real && [real isKindOfClass:NSString.class]) return [real stringByAppendingString:[path substringFromIndex:p.length]];
     }
     return path;
 }
@@ -227,8 +245,7 @@ static NSString *ResolvedForm(NSString *raw, NSDictionary<NSString *, NSString *
     return [raw hasPrefix:@"/private/"] && ![s hasPrefix:@"/private/"] ? [@"/private" stringByAppendingString:s] : s;
 }
 
-NSString *MMReadLine(NSString *path);   // MMGitFacts.m: a small file's text, trimmed, read with open and read
-static NSString *ReadLine(NSString *path) { return MMReadLine(path); }
+static NSString *ReadLine(NSString *path) { return MMReadLine(path, NULL); }
 
 static NSString *BranchIn(NSString *gitDir) {
     NSString *head = ReadLine([gitDir stringByAppendingPathComponent:@"HEAD"]);
@@ -308,6 +325,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSArray<NSString *> *_roots;
     NSArray<NSString *> *_realRoots;   // each root resolved by the last walk, in the same order
     NSArray<MMWorktree *> *_trees;     // deepest path first
+    NSArray<NSDictionary *> *_unreadableRoots;
     NSDictionary<NSString *, NSString *> *_pairs;              // kept to resolved, of each root and checkout
     NSArray<NSString *> *_pairRoots;                           // the resolved roots of the walk that made _pairs
     NSDictionary<NSString *, NSDictionary *> *_realDirs;       // path: {gitDir, common}, resolved as text
@@ -388,8 +406,13 @@ static NSArray<NSString *> *DefaultRoots(void) {
     for (id r in listed) {
         if (![r isKindOfClass:NSString.class]) continue;
         NSString *p = [r stringByExpandingTildeInPath].stringByStandardizingPath;
-        BOOL dir = NO;
-        if ([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&dir] && dir && ![out containsObject:p]) [out addObject:p];
+        if ([out containsObject:p]) continue;
+        // A guarded root stays in the list without opening it. A failed stat is evidence of absence only for ENOENT
+        // or ENOTDIR. The worker records other errors, including those below an otherwise readable root.
+        if (MMPathGuardedWhy(p)) { [out addObject:p]; continue; }
+        struct stat st;
+        if (stat(p.fileSystemRepresentation, &st) == 0 ? S_ISDIR(st.st_mode) : errno != ENOENT && errno != ENOTDIR)
+            [out addObject:p];
     }
     return out;
 }
@@ -406,6 +429,7 @@ static NSArray<NSString *> *DefaultRoots(void) {
 }
 
 - (NSArray<MMWorktree *> *)worktrees { @synchronized (self) { return _trees ?: @[]; } }
+- (NSArray<NSDictionary *> *)unreadableRoots { @synchronized (self) { return _unreadableRoots ?: @[]; } }
 
 /// The roots and each one resolved, for ReadableAt: a checkout found through .git/worktrees under a root that is a
 /// link is named by the resolved path git wrote.
@@ -451,11 +475,22 @@ static NSArray<NSString *> *DefaultRoots(void) {
 }
 
 - (void)refresh:(NSSet<NSString *> *)changedDirs {
+    [self refresh:changedDirs coldCLI:NO];
+}
+
+- (void)refreshForColdCLI {
+    [self refresh:nil coldCLI:YES];
+}
+
+- (void)refresh:(NSSet<NSString *> *)changedDirs coldCLI:(BOOL)coldCLI {
     if (changedDirs) {
         BOOL any = NO;
         for (NSString *d in changedDirs) if ([self matters:d]) { any = YES; break; }
         if (!any) return;
     }
+#ifdef MM_TESTS
+    if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"walk-request", @"");
+#endif
     @synchronized (self) {
         if (_walking) { _again = YES; return; }
         NSTimeInterval since = _lastWalk ? -_lastWalk.timeIntervalSinceNow : INFINITY;
@@ -463,31 +498,36 @@ static NSArray<NSString *> *DefaultRoots(void) {
             // Folders still change. One walk runs when the gap has passed.
             _walking = YES;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kWalkGap - since) * NSEC_PER_SEC)),
-                           ReposQueue(), ^{ [self walk]; });
+                           ReposQueue(), ^{ [self walkForColdCLI:coldCLI]; });
             return;
         }
         _walking = YES;
     }
-    dispatch_async(ReposQueue(), ^{ [self walk]; });
+    dispatch_async(ReposQueue(), ^{ [self walkForColdCLI:coldCLI]; });
 }
 
 /// One walk in the worker. _walking is YES while it runs.
-- (void)walk {
+- (void)walkForColdCLI:(BOOL)coldCLI {
     [self count:@"walks" by:1];
     NSArray *roots = self.roots;
     // Each root resolved once per walk, off main, so a change under a root that is a link maps to its checkouts.
     // A root on a removable or network volume, or in Documents and the like, is neither resolved nor walked without
     // Full Disk Access, D3: it keeps its own path, so the pairs by index still line up.
     NSMutableArray *realRoots = [NSMutableArray new], *walkRoots = [NSMutableArray new];
+    NSMutableDictionary *unreadable = [NSMutableDictionary new];
     for (NSString *r in roots) {
-        if (MMBackgroundReadWhyNot(r)) { [realRoots addObject:r]; continue; }
+        if (MMBackgroundReadWhyNot(r)) { unreadable[r] = @(EACCES); [realRoots addObject:r]; continue; }
         char real[PATH_MAX];
         [realRoots addObject:realpath(r.fileSystemRepresentation, real) ? @(real) : r];
         [walkRoots addObject:r];
     }
     @synchronized (self) { _realRoots = realRoots; }
-    if (!walkRoots.count) { [self finish:@[]]; return; }
-    [MMSharedWorker() findWorktrees:walkRoots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSError *error) {
+    if (!walkRoots.count) {
+        [self finish:@[] dirs:@{} roots:roots realRoots:realRoots unreadable:unreadable discoveryErrors:@{} coldCLI:coldCLI];
+        return;
+    }
+    [MMSharedWorker() findWorktrees:walkRoots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSDictionary *failed,
+                                                                    NSDictionary *discoveryErrors, NSError *error) {
         if (!found) {   // the worker failed: keep what was known
             @synchronized (self) { self->_walking = NO; self->_lastWalk = NSDate.date; }
             [self count:@"walksDone" by:1];
@@ -500,28 +540,212 @@ static NSArray<NSString *> *DefaultRoots(void) {
             [trees addObject:[MMWorktree path:e[@"path"] repo:e[@"repo"] ?: e[@"path"]
                                        branch:[e[@"branch"] isKindOfClass:NSString.class] ? e[@"branch"] : nil
                                        locked:[e[@"locked"] boolValue]]];
-            if ([e[@"gitDir"] isKindOfClass:NSString.class] && [e[@"common"] isKindOfClass:NSString.class])
-                dirs[e[@"path"]] = @{@"gitDir": e[@"gitDir"], @"common": e[@"common"]};
+            if ([e[@"gitDir"] isKindOfClass:NSString.class] && [e[@"common"] isKindOfClass:NSString.class]) {
+                NSMutableDictionary *d = [@{@"gitDir": e[@"gitDir"], @"common": e[@"common"]} mutableCopy];
+                if ([e[@"discoveredBy"] isKindOfClass:NSString.class]) d[@"discoveredBy"] = e[@"discoveredBy"];
+                dirs[e[@"path"]] = d;
+            }
         }
-        [self finish:trees dirs:dirs];
+        [unreadable addEntriesFromDictionary:failed];
+        [self finish:trees dirs:dirs roots:roots realRoots:realRoots unreadable:unreadable discoveryErrors:discoveryErrors coldCLI:coldCLI];
     }];
 }
 
-- (void)finish:(NSArray<MMWorktree *> *)trees { [self finish:trees dirs:@{}]; }
+static NSString *ScanScope(NSString *path, NSDictionary *names, NSDictionary *scopes) {
+    return UnreadableScope(path, scopes) ?: UnreadableScope(names[@"real"], scopes) ?: UnreadableScope(names[@"repo"], scopes);
+}
+
+/// The walk follows symlinks through configured roots, whose physical paths are already known.
+static NSDictionary *InventoryWithResolvedDiscovery(NSDictionary *names, NSDictionary *aliases) {
+    NSString *source = names[@"discoveredBy"];
+    if (![source isKindOfClass:NSString.class] || [names[@"realDiscoveredBy"] isKindOfClass:NSString.class]) return names;
+    NSString *resolved = Resolved(source, aliases);
+    if ([ScanPath(resolved) isEqualToString:ScanPath(source)]) return names;
+    NSMutableDictionary *entry = [names mutableCopy];
+    entry[@"realDiscoveredBy"] = resolved;
+    return entry;
+}
+
+/// A missing linked checkout can be hidden by its source checkout, its catalog or its own backpointer.
+static NSString *DiscoveryScope(NSString *path, NSDictionary *names, NSDictionary *aliases, NSDictionary *scopes,
+                                NSDictionary *discovery, NSDictionary *repos) {
+    NSString *source = [names[@"discoveredBy"] isKindOfClass:NSString.class] ? names[@"discoveredBy"] : nil;
+    NSString *scope = UnreadableScope(source, scopes) ?: UnreadableScope(names[@"realDiscoveredBy"], scopes)
+                      ?: UnreadableScope(Resolved(source, aliases), scopes);
+    if (scope || !discovery.count) return scope;
+    NSString *gitDir = names[@"gitDir"], *repo = source ?: names[@"repo"];
+    if ([gitDir isKindOfClass:NSString.class]) {
+        NSString *admin = ScanPath(Resolved(gitDir, aliases));
+        return discovery[[admin stringByAppendingPathComponent:@"gitdir"]] ?: discovery[admin.stringByDeletingLastPathComponent];
+    }
+    // Older inventories have the repository but no gitDir to identify the exact backpointer.
+    return [repo isKindOfClass:NSString.class] && ![path isEqualToString:repo] ? repos[ScanPath(Resolved(repo, aliases))] : nil;
+}
+
+static NSString *ScanReason(NSNumber *error, NSString *guard) {
+    if (error.intValue == EACCES || error.intValue == EPERM)
+        return guard ? @"Check Full Disk Access for MinMacs and the folder's permissions."
+                     : @"Permission to read this folder was denied.";
+    return [NSString stringWithFormat:@"The scan stopped with %@.", @(strerror(error.intValue))];
+}
+
+NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
+    NSNumber *count = row[@"lastKnownCheckouts"];
+    NSString *last = count == (id)NSNull.null ? @"" : [NSString stringWithFormat:@" %@ checkout%@ last seen.", count, count.intValue == 1 ? @"" : @"s"];
+    return [NSString stringWithFormat:@"%@ is not readable. %@%@", [row[@"path"] stringByAbbreviatingWithTildeInPath], row[@"reason"], last];
+}
+
+/// Store the last observed checkout names for reporting, without taking their old git facts back into the graph.
+/// The same file remembers which failures were already reported in each access context, including across restarts.
+- (NSArray<NSDictionary *> *)recordScan:(NSMutableArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)dirs
+                                  roots:(NSArray<NSString *> *)roots
+                              realRoots:(NSArray<NSString *> *)realRoots unreadable:(NSDictionary<NSString *, NSNumber *> *)unreadable
+                        discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors
+                               coldCLI:(BOOL)coldCLI keeping:(NSMutableSet<NSString *> *)kept canPrune:(BOOL *)canPrune {
+    *canPrune = NO;
+    if (!roots.count) return @[];
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray new], *newlyUnreadable = [NSMutableArray new];
+    NSDictionary *real = [NSDictionary dictionaryWithObjects:realRoots forKeys:roots];
+    MMStateFile *file = [MMStateFile fileNamed:@"repo-scan" expert:@"workforest"];
+    // Keep the existing key for app notices so a cold scan also preserves pre-upgrade app denials.
+    NSString *failureKey = coldCLI ? @"unreadableCLI" : @"unreadable";
+    id (^scan)(id) = ^id(id disk) {
+        NSDictionary *previous = [disk isKindOfClass:NSDictionary.class] ? disk : @{};
+        NSDictionary *oldTrees = [previous[@"trees"] isKindOfClass:NSDictionary.class] ? previous[@"trees"] : nil;
+        NSDictionary *oldReal = [previous[@"resolvedRoots"] isKindOfClass:NSDictionary.class] ? previous[@"resolvedRoots"] : @{};
+        NSArray *oldFailures = [previous[failureKey] isKindOfClass:NSArray.class] ? previous[failureKey] : @[];
+        NSMutableDictionary *scopes = [NSMutableDictionary new], *aliases = [real mutableCopy];
+        for (NSString *p in unreadable) scopes[ScanPath(p)] = p;
+        for (NSString *root in roots) {
+            if (!unreadable[root]) continue;
+            NSString *resolved = real[root];
+            if ([resolved isEqualToString:root] && [oldReal[root] isKindOfClass:NSString.class]) resolved = oldReal[root];
+            aliases[root] = resolved;
+            NSString *standard = ScanPath(resolved);
+            if (!scopes[standard]) scopes[standard] = root;
+        }
+        NSMutableDictionary *reported = [unreadable mutableCopy];
+        NSMutableDictionary *discovery = [NSMutableDictionary new], *deniedRepos = [NSMutableDictionary new];
+        NSMutableDictionary *displayPaths = [NSMutableDictionary new], *reportKeys = [NSMutableDictionary new];
+        for (NSString *path in [discoveryErrors.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSString *catalog = [path.lastPathComponent isEqualToString:@"gitdir"] ? Up(Up(path)) : path;
+            NSString *resolved = [catalog.stringByResolvingSymlinksInPath stringByAppendingString:[path substringFromIndex:catalog.length]];
+            NSString *key = ScanPath(resolved);
+            NSString *display = displayPaths[key];
+            if (!display) {
+                displayPaths[key] = display = path;
+                reported[display] = discoveryErrors[path];
+                reportKeys[display] = key;
+            }
+            discovery[ScanPath(Resolved(path, aliases))] = display;
+            discovery[key] = display;
+            NSString *gitDir = catalog.stringByDeletingLastPathComponent;
+            NSString *main = ScanPath(Resolved(gitDir.stringByDeletingLastPathComponent, aliases));
+            NSString *common = gitDir.stringByResolvingSymlinksInPath;
+            NSString *repo = ScanPath([common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common);
+            if (!deniedRepos[main]) deniedRepos[main] = display;
+            if (!deniedRepos[repo]) deniedRepos[repo] = display;
+        }
+        NSMutableSet *seen = [NSMutableSet new];
+        if (reported.count) for (MMWorktree *w in trees) [seen addObject:ScanPath(w.realPath)];
+        NSMutableDictionary *inventory = [NSMutableDictionary new];
+        NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *counts = [NSMutableDictionary new];
+        NSMutableSet<NSString *> *deniedPaths = [NSMutableSet new];
+        // Before this file existed, only the caches held checkout paths. A partial scan cannot verify every path.
+        NSMutableSet *oldPaths = [NSMutableSet setWithArray:oldTrees.allKeys ?: @[]];
+        if (!oldTrees && reported.count) {
+            [oldPaths addObjectsFromArray:_git.keys];
+            [oldPaths addObjectsFromArray:_sizes.keys];
+        }
+        for (NSString *path in oldPaths) {
+            NSDictionary *names = [oldTrees[path] isKindOfClass:NSDictionary.class] ? oldTrees[path] : @{};
+            // An older inventory can still resolve its source through the roots it last scanned.
+            names = InventoryWithResolvedDiscovery(names, oldReal);
+            NSString *scope = ScanScope(path, names, scopes);
+            NSString *resolved = [names[@"real"] isKindOfClass:NSString.class] ? names[@"real"] : path;
+            if (!scope && reported.count && ![seen containsObject:ScanPath(resolved)])
+                scope = DiscoveryScope(path, names, aliases, scopes, discovery, deniedRepos);
+            // Keep unresolved cache-only paths across partial scans without assigning them to a denial count.
+            if (!scope && !(reported.count && !names.count)) continue;
+            inventory[path] = names;
+            [kept addObject:path];
+            if (!scope) continue;
+            NSMutableSet *namesSeen = counts[scope];
+            if (!namesSeen) counts[scope] = namesSeen = [NSMutableSet new];
+            [namesSeen addObject:ScanPath(resolved)];
+            [deniedPaths addObject:ScanPath(path)];
+            [deniedPaths addObject:ScanPath(resolved)];
+        }
+        // A cache can still use an older path spelling for a checkout in the inventory.
+        if (reported.count) {
+            for (NSArray *keys in @[_git.keys ?: @[], _sizes.keys ?: @[]])
+                for (NSString *path in keys)
+                    if ([deniedPaths containsObject:ScanPath(path)] || UnreadableScope(path, scopes)) [kept addObject:path];
+        }
+        NSMutableIndexSet *blocked = [NSMutableIndexSet new];
+        [trees enumerateObjectsUsingBlock:^(MMWorktree *w, NSUInteger i, BOOL *stop) {
+            NSMutableDictionary *names = [@{@"real": w.realPath, @"repo": w.repo} mutableCopy];
+            if (ScanScope(w.path, names, scopes)) [blocked addIndex:i];
+            else {
+                if (!w.isMain) {
+                    names[@"gitDir"] = dirs[w.path][@"gitDir"];
+                    names[@"discoveredBy"] = dirs[w.path][@"discoveredBy"];
+                }
+                inventory[w.path] = InventoryWithResolvedDiscovery(names, aliases);
+            }
+        }];
+        [trees removeObjectsAtIndexes:blocked];
+        NSMutableArray *failureIDs = [NSMutableArray new];
+        for (NSString *path in [reported.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSSet *last = counts[path];
+            NSString *guard = MMPathGuardedWhy(path);
+            if (!last.count && !guard && ![roots containsObject:path] && !reportKeys[path]) continue;
+            NSDictionary *row = @{@"path": path, @"state": @"not readable", @"reason": ScanReason(reported[path], guard),
+                                  @"lastKnownCheckouts": last.count ? @(last.count) : NSNull.null};
+            [rows addObject:row];
+            NSString *identifier = reportKeys[path] ?: path;
+            [failureIDs addObject:identifier];
+            if (![oldFailures containsObject:identifier] && ![oldFailures containsObject:path]) [newlyUnreadable addObject:row];
+        }
+        NSMutableDictionary *next = [previous mutableCopy];
+        next[@"trees"] = inventory;
+        next[@"resolvedRoots"] = aliases;
+        next[failureKey] = failureIDs;
+        return [next isEqual:previous] ? nil : next;
+    };
+    __block BOOL locked = NO;
+    [file update:^id(id disk) {
+        locked = YES;
+        return scan(disk);
+    }];
+    // An unlocked read can supply counts and filter the live list. Wait for a locked scan to prune or claim notices.
+    if (!locked) scan([file read]);
+    else {
+        for (NSDictionary *row in newlyUnreadable)
+            MMNotice(@"workforest", @"Worktree Root Is Not Readable", MMUnreadableWorktreeRootWords(row));
+    }
+    *canPrune = locked;
+    return rows;
+}
 
 /// known holds the git dirs the worker read on its walk. The others are read here.
-- (void)finish:(NSArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)known {
+- (void)finish:(NSArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)known roots:(NSArray<NSString *> *)roots
+      realRoots:(NSArray<NSString *> *)realRoots unreadable:(NSDictionary<NSString *, NSNumber *> *)unreadable
+discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:(BOOL)coldCLI {
     // Issue #101: a root that is a link gives a linked worktree twice, once from the walk and once from
     // .git/worktrees, where git wrote the resolved path, and a link listed beside its target gives every checkout
     // twice. Both entries stay, as before: the graph names an owner by the entry whose path the process, session or
     // finding names, so dropping either would move ids. The readers that count go by WorkForest's one finding per
     // folder, and a change marks every entry of its folder.
-    NSArray *sorted = [trees sortedArrayUsingComparator:^NSComparisonResult(MMWorktree *a, MMWorktree *b) {
+    NSMutableArray *sorted = [[trees sortedArrayUsingComparator:^NSComparisonResult(MMWorktree *a, MMWorktree *b) {
         if (a.path.length != b.path.length) return a.path.length > b.path.length ? NSOrderedAscending : NSOrderedDescending;
         return [a.path compare:b.path];
-    }];
-    NSArray *roots = self.roots, *realRoots;
-    @synchronized (self) { realRoots = _realRoots ?: @[]; }
+    }] mutableCopy];
+    BOOL caches = roots.count && [self loadCaches];
+    NSMutableSet *kept = [NSMutableSet new];
+    BOOL canPrune;
+    NSArray *unreadableRoots = [self recordScan:sorted dirs:known roots:roots realRoots:realRoots unreadable:unreadable
+                               discoveryErrors:discoveryErrors coldCLI:coldCLI keeping:kept canPrune:&canPrune];
     NSMutableArray<NSArray<NSString *> *> *pairs = [NSMutableArray new];
     for (NSUInteger i = 0; i < roots.count && i < realRoots.count; i++)
         if (![roots[i] isEqualToString:realRoots[i]]) [pairs addObject:@[roots[i], realRoots[i]]];
@@ -544,7 +768,8 @@ static NSArray<NSString *> *DefaultRoots(void) {
         changed = ![[_trees valueForKey:@"path"] isEqual:[sorted valueForKey:@"path"]] ||
                   ![[_trees valueForKey:@"branch"] isEqual:[sorted valueForKey:@"branch"]] ||
                   ![[_trees valueForKey:@"locked"] isEqual:[sorted valueForKey:@"locked"]];
-        _trees = sorted;
+        _trees = [sorted copy];
+        _unreadableRoots = [unreadableRoots copy];
         _walked = YES;
         _lastWalk = NSDate.date;
         _walking = NO;
@@ -555,6 +780,7 @@ static NSArray<NSString *> *DefaultRoots(void) {
         _pairs = pairMap;
         _pairRoots = realRoots;
         for (NSString *p in _facts.allKeys) if (![live containsObject:p]) [_facts removeObjectForKey:p];
+        for (NSString *p in _marked.allKeys) if (![live containsObject:p]) [_marked removeObjectForKey:p];
         // Every fingerprint is read again after a walk. git runs only where one moved.
         for (MMWorktree *w in sorted) _marked[w.path] = w;
     }
@@ -566,16 +792,17 @@ static NSArray<NSString *> *DefaultRoots(void) {
         for (NSString *r in realRoots) if (!watched && PathIn(w.realPath, r)) watched = YES;   // the stream of a linked root
         if (!watched) [self dropStatus:w];
     }
-    if ([self loadCaches] && self.roots.count) {
-        [_git forget:live];
-        [_sizes forget:live];
+    if (caches && canPrune) {
+        [kept unionSet:live];
+        [_git forget:kept];
+        [_sizes forget:kept];
     }
     // A restart's replayed changes may come before the first walk. They apply now that the worktrees are known.
     for (NSArray *e in early) [self invalidate:e[0] == NSNull.null ? nil : e[0] subtrees:[e[1] boolValue]];
     [self count:@"walksDone" by:1];
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
     if (sorted.count) [self updateFacts:nil];
-    if (again) [self refresh:nil];
+    if (again) [self refresh:nil coldCLI:coldCLI];
 }
 
 - (MMWorktree *)worktreeAt:(NSString *)path {
@@ -716,7 +943,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
             *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
             [_dropped removeObject:path];
         }
-        [_git drop:path];
+        if (readable) [_git drop:path];
         return nil;
     }
     [self count:@"fingerprintReads" by:1];
@@ -738,7 +965,12 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = old[@"status"], *history = old[@"history"];
     BOOL statusOK = !force && status && [old[@"sfp"] isEqualToString:sfp];
-    if (!statusOK) { status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
+    if (!statusOK) {
+#ifdef MM_TESTS
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
+#endif
+        status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
+    }
     if (!history || ![old[@"hfp"] isEqualToString:hfp]) {
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
@@ -903,11 +1135,21 @@ static size_t UpdateWidth(void) {
     __weak MMRepoIndex *weak = self;
     for (NSString *root in self.roots) {
         if (MMBackgroundReadWhyNot(root)) continue;   // D3: FSEvents opens the root, and macOS would ask first
+        if (![NSFileManager.defaultManager fileExistsAtPath:root]) continue;
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
                                          changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) {
+                MMRepoIndexTestStep(@"batch-begin", root);
+                for (NSString *dir in dirs) MMRepoIndexTestStep(rescan ? @"rescan" : @"event", dir);
+            }
+#endif
             [me invalidate:dirs subtrees:rescan];
             [me refresh:rescan ? nil : dirs];
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"batch-end", root);
+#endif
         }];
         if (fw) [watches addObject:fw];
     }
@@ -915,6 +1157,18 @@ static size_t UpdateWidth(void) {
     @synchronized (self) { stopped = gen != _watchGen; if (!stopped) _watches = watches; }
     if (stopped) for (MMFolderWatch *fw in watches) [fw stop];   // stopWatching came while the streams started
 }
+
+#ifdef MM_TESTS
+- (BOOL)changeNeedsWalkForTesting:(NSString *)dir {
+    return [self matters:dir];
+}
+
+- (void)flushEventsForTesting {
+    NSArray *watches;
+    @synchronized (self) { watches = _watches; }
+    for (MMFolderWatch *watch in watches) [watch flushEventsForTesting];
+}
+#endif
 
 - (void)stopWatching {
     NSArray *watches;

@@ -1,6 +1,7 @@
 // Made-up days for the render tool and the checks, in the spirit of 195-a's Quiet, Busy and Peak.
 // Nothing here is measured. Every name is invented, and the numbers only have to look like a working Mac.
 #import "UI/Window/MMPermsModel.h"
+#import "UI/MMSettings.h"
 #import "UI/Window/MMWindowFixtureParts.h"
 #import "UI/MMFormat.h"
 
@@ -44,7 +45,6 @@ static MMWindowSettings *SettingsLike(NSArray<NSNumber *> *picked, NSDictionary<
                     MMWindowServerSwitch(YES, MMWindowServerNote(YES, nil, YES, @"Rex Server")),
                     MMWindowLidSwitch(YES, NO, @"Working with the lid shut now."), MMWindowLoginSwitch(YES, nil), MMWindowPullsSwitch(YES), MMWindowAskClaudeSwitch(YES)];
     s.permissions = YES;
-    s.permissionsNote = MMPermsSettingsNote(MMPermsLookNotAdded);
     return s;
 }
 
@@ -96,7 +96,7 @@ static uint64_t LeftoversBack(NSArray<MMWindowRow *> *caches) {
 
 /// Each day with its log. "log-empty", "log-new", "log-busy" and "log-undo" are the young, the young, the busy and the
 /// young day with an empty log, a new Mac's first hour, 300 entries over a month and the Undo presses with two runs. The days of a new Mac show the first hour too.
-MMWindowModel *MMWindowFixture(NSString *name) {
+static MMWindowModel *Fixture(NSString *name) {
     // Ask MinMacs on the busy day: the field alone, or an answer in the log's place, MMWindowFixtureAsk.m.
     if ([name hasPrefix:@"ask-"]) {
         MMWindowModel *m = Day(@"busy");
@@ -125,6 +125,44 @@ MMWindowModel *MMWindowFixture(NSString *name) {
                   : [name isEqualToString:@"log-new"] || [name isEqualToString:@"young"] || [name isEqualToString:@"calm"] || week || [name hasPrefix:@"strip-"] || [name hasPrefix:@"welcome"] ? @"new" : @"day";
     m.log = MMWindowFixtureLog(log);
     if ([name hasPrefix:@"strip-"]) MMWindowFixtureStripHour(m, name);
+    return m;
+}
+
+/// "pace": the calm day while the disk fills at 4.2 GB an hour, a day and more from full, with what came back today
+/// apart from what still waits in the Trash. "pace-urgent": the owner's Studio on the morning it lost 54 GB in two
+/// hours, 118 of 460 GB free and full in about 3.5 h, the Trash window at its 1 hour floor and the opt-in on that
+/// empties the person's own Trash items too.
+static void PaceFixture(MMWindowModel *m, BOOL urgent) {
+    MMWindowRing *ring = m.ring;
+    ring.paceMeasured = YES;
+    ring.trashWindowHours = urgent ? 1 : 24;
+    if (!urgent) {
+        ring.diskFillPerHour = 4.2e9; ring.diskHoursToFull = 31.5; ring.paceLevel = @"busy";
+        ring.diskFreedToday = 3174 * DMB; ring.diskInTrash = 6812 * DMB;
+        return;
+    }
+    double freeNow = 118 * (double)DGB, perHour = 27 * (double)DGB;
+    MMWindowFixtureRing(m, ring.memoryUsed, ring.memoryTotal, (uint64_t)freeNow, 460 * DGB);
+    ring = m.ring;
+    ring.paceMeasured = YES; ring.trashWindowHours = 1;
+    ring.diskFillPerHour = perHour; ring.diskHoursToFull = 3.5; ring.paceLevel = @"urgent";
+    ring.diskFreedToday = 41200 * DMB; ring.diskInTrash = 2140 * DMB; ring.purgeOwnTrash = YES;
+    m.diskBackToday = ring.diskFreedToday;
+    MMWindowHour *h = [MMWindowHour new];
+    h.side = MMWindowDisk; h.title = MMWindowHourTitle(YES); h.explain = MMWindowHourExplain(YES, 460 * DGB);
+    NSMutableArray *values = [NSMutableArray new];
+    for (NSInteger i = 0; i < 60; i++) [values addObject:@((uint64_t)(freeNow + perHour * (59 - i) / 60.0 + ((i * 7919) % 13) * 40e6))];
+    h.values = values;
+    m.diskHour = h;
+}
+
+MMWindowModel *MMWindowFixture(NSString *name) {
+    BOOL enabled = [name isEqualToString:@"elevated-enabled"], pace = [name hasPrefix:@"pace"], urgent = [name isEqualToString:@"pace-urgent"];
+    MMWindowModel *m = Fixture(enabled || pace ? @"calm" : name);
+    MMPermsLook disk = enabled || urgent ? MMPermsLookGranted : MMPermsLookNotAdded;
+    m.settings.fullDiskNote = MMPermsSettingsNote(disk);
+    m.settings.switches = [m.settings.switches arrayByAddingObjectsFromArray:MMSettingsElevatedSwitches(enabled, enabled, urgent, disk)];
+    if (pace) PaceFixture(m, urgent);
     return m;
 }
 

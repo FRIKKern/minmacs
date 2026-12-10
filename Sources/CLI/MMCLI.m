@@ -181,7 +181,7 @@ static void ColdIndex(void) {
     MMRepoIndex *index = MMRepoIndex.shared;
     if (!walked && index.roots.count) {
         NSInteger before = [index.stats[@"walksDone"] integerValue];
-        [index refresh:nil];
+        [index refreshForColdCLI];
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:30];
         while ([index.stats[@"walksDone"] integerValue] <= before && until.timeIntervalSinceNow > 0) usleep(10000);
     }

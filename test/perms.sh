@@ -4,7 +4,7 @@
 # permission, opens System Settings or puts a window on screen. Then it renders the panel's states, in light and dark
 # and both with Increase Contrast, with tools/render.sh into the test home, and reads the render's own checks.
 
-pm_dir="$(cd "$MINMACS_HOME" && pwd -P)/perms.$$"
+pm_dir="$MINMACS_HOME_P/perms.$$"
 mkdir -p "$pm_dir/home"
 pm_files="Sources/Core/Senses/MMPermissions.h Sources/Core/Senses/MMPermissions.m Sources/Core/Senses/MMPermProbe.m Sources/Core/Senses/MMPermDock.m \
   Sources/UI/Window/MMPermsModel.h Sources/UI/Window/MMPermsModel.m Sources/UI/Window/MMPermsUI.h Sources/UI/Window/MMPermsParts.h \
@@ -62,7 +62,7 @@ check "perms: the built app has the Apple events description" yes \
 check "perms: the built app is signed with the Apple events entitlement" 1 \
   "$(codesign -d --entitlements - "$APP" 2>/dev/null | grep -c com.apple.security.automation.apple-events)"
 check "perms: build.sh and sign.sh.example sign with the entitlements file" "1 1" \
-  "$(grep -cF 'codesign --force --sign - --entitlements packaging/MinMacs.entitlements "$APP"' build.sh) $(grep -cF 'codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign' packaging/sign.sh.example)"
+  "$(grep -cF 'codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"' build.sh) $(grep -cF 'codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign' packaging/sign.sh.example)"
 # Planted: the same check on a copy that lacks each piece, so a check that passes on anything fails here.
 pm_pl="$pm_dir/planted"
 mkdir -p "$pm_pl/src"
@@ -91,8 +91,9 @@ check "perms: planted, a camera with no description or entitlement fails" \
 echo "-- the checks"
 pm_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2086
-$pm_cc $(find Sources/Core Sources/UI -name '*.m' | LC_ALL=C sort) Sources/Experts/LocoHost/MMLHHost.m Sources/Experts/WorkForest/MMWFTree.m \
-  Sources/Experts/NooNoo/MMNNMenu.m Sources/Experts/Insomnia/MMINMenu.m Sources/Experts/Insomnia/MMINServing.m Sources/Shell/MMPermsController.m test/perms/perms.m \
+$pm_cc $(find Sources/Core Sources/UI Sources/CLI -name '*.m' | LC_ALL=C sort) Sources/Experts/LocoHost/MMLHHost.m Sources/Experts/WorkForest/MMWFTree.m \
+  Sources/Experts/NooNoo/MMNNMenu.m Sources/Experts/Insomnia/MMINMenu.m Sources/Experts/Insomnia/MMINServing.m \
+  Sources/Shell/MMPermsController.m Sources/Shell/MMPermsCLI.m test/perms/perms.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -framework QuartzCore -lsqlite3 -o "$pm_dir/permstest-$$" >"$pm_dir/build.log" 2>&1
 pm_r=$?
 check "perms: the test binary builds with no warnings" 0 "$pm_r"
@@ -121,6 +122,12 @@ if [ "$pm_r" = 0 ]; then
   pm_run controller
   echo "-- Reduce Motion"
   pm_run motion
+  echo "-- Elevated Settings and the CLI"
+  pm_run elevated
+  for pm_verb in settings permissions; do
+    check "perms: $pm_verb reports the persisted opt-ins without claiming the terminal's access" "False unknown True False True" \
+      "$(MINMACS_HOME="$pm_dir/home" MINMACS_COLD=1 "$BIN" "$pm_verb" --json | json '"{} {} {} {} {}".format(j["app"], j["elevated"]["fullDiskAccess"], j["elevated"]["measureTrash"]["optedIn"], j["elevated"]["measureTrash"]["active"], j["elevated"]["tempCleanup"]["optedIn"])')"
+  done
 fi
 
 echo "-- the render of every state, light and dark"

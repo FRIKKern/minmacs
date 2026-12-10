@@ -17,6 +17,17 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
     MMClutterReport,    // shown with its size and the owner's own command, never acted on, such as the Trash
 };
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
+BOOL MMClutterElevatedTemp(NSString *kindID);
+
+/// The identity and contents accepted by an elevated temp or guarded cache check, carried through the Trash move.
+@interface MMClutterTrashCheck : NSObject
+@property (readonly) NSDictionary *identity;
+- (BOOL)matchesPath:(NSString *)path;
+/// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
+- (int)emptyDirectoryUseErrorAtPath:(NSString *)path;
+/// Recheck the root and the applicable parent or opt-in after the final process-use scan.
+- (BOOL)matchesIdentityAtPath:(NSString *)path;
+@end
 
 /// P28. One row of registry/clutter/*.json.
 /// Starts from NN's knowledge, seeded from the 52 rows of research track D, plus three leak rows of NN's signatures.
@@ -44,9 +55,9 @@ NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, 
 /// "beside" when it has none. Empty for a row with neither, whose folders are then never proven.
 @property (readonly) NSArray<NSString *> *rebuiltFrom;
 @property (readonly) BOOL walk;                         // NO for a mount that must never be walked, such as simulator runtimes
-/// NN's leak signature: "agent-scratch", "open", "aged" or "family". nil for a row with none.
+/// A leak signature: "agent-scratch", "open", "aged", "family", or "aged-cache". Nil for a row with none.
 @property (readonly, copy) NSString *signature;
-@property (readonly) NSTimeInterval minAge;             // the newest file must be this old before a leak goes
+@property (readonly) NSTimeInterval minAge;             // quiet time since the newest write or guarded cache access
 @property (readonly) NSTimeInterval every;              // the shortest time between two scans of this row
 @property (readonly) NSDictionary *json;
 @end
@@ -79,6 +90,8 @@ typedef struct {
 @property (readonly) NSArray<NSString *> *leftovers;
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
+/// Scope checks captured during inspection for the members approved by the age and activity checks.
+@property (readonly, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
 /// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.
@@ -94,7 +107,7 @@ typedef struct {
 /// What the item holds, less any other item that lies inside it, so a sum over the items counts no byte twice.
 /// -inspect: reads the whole folder again, since removing the item takes all of it.
 @property (readonly) MMSize size;
-@property (readonly) NSDate *lastUsed;                  // the newest modification in the tree
+@property (readonly) NSDate *lastUsed;                  // newest modification or guarded cache file access
 @property (readonly) MMClutterState state;
 @property (readonly, copy) NSString *why;               // why it is live or kept, or why it may go
 @property (readonly) MMClutterTrend trend;              // the growth of this item's row
@@ -122,6 +135,9 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 - (NSArray<MMClutterItem *> *)scan;
 /// Scans only the rows whose last scan is older than their "every". Blocks. Returns YES when items changed.
 - (BOOL)scanDue;
+/// The same, with no row's interval longer than most, never under 10 minutes. The pace, Core/MMPace.h, asks this
+/// while the disk fills fast, so new leftovers are found before their row's own "every" comes round.
+- (BOOL)scanDueWithin:(NSTimeInterval)most;
 /// The items of the last scans, kept in Store/core/clutter.json across launches. Any queue, never blocks.
 @property (readonly) NSArray<MMClutterItem *> *items;
 /// When the newest row scan ended, or nil before the first.
@@ -138,14 +154,25 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 /// A Playwright revision also needs fresh evidence that no known install pins it.
 /// kind nil looks the row up with kindFor:.
 - (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind;
+/// Also captures the checked identity of an allowed elevated temp item.
+- (NSString *)whyNot:(NSString *)path kind:(MMClutterKind *)kind trashCheck:(MMClutterTrashCheck **)check;
 /// whyNot:kind: of each path, read now in one pass, so a family's thousands of members resolve the walls' folders
 /// and the checkouts once. Only the refused paths are keys, each with why.
 - (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind;
+- (NSDictionary<NSString *, NSString *> *)whyNotEach:(NSArray<NSString *> *)paths kind:(MMClutterKind *)kind
+                                        trashChecks:(NSMutableDictionary<NSString *, MMClutterTrashCheck *> *)checks;
 /// Starts the scan timer on MMQueue(@"core", @"clutter"): due rows a few minutes after launch, then every 5 minutes.
 - (void)start;
 - (void)stop;
 /// Forgets the times of the last scans, so the next scanDue scans every row.
 - (void)forgetScanTimes;
+/// Refresh the selected scope after a setting or macOS permission changes, on the clutter queue.
+- (void)refreshTrashMeasurement;
+- (void)refreshTempCleanup;
+/// Apply a failed Full Disk Access probe from the running app without waiting for a scan.
+- (void)invalidateTrashMeasurement;
+/// Whether the published Trash rows still match measurements in the verified catalog.
+- (BOOL)hasVerifiedTrashMeasurementIn:(NSArray<MMClutterItem *> *)items;
 @end
 
 /// P30. A tool's cache folder, read from env vars and config files, never by running the tool.

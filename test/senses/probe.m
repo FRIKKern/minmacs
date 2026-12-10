@@ -9,6 +9,7 @@
 #import "Core/Know/MMSizer.h"
 #include <sys/resource.h>
 #include <libproc.h>
+#import "../test-time.h"
 #include <sys/sysctl.h>
 #include <arpa/inet.h>
 #include <signal.h>
@@ -294,45 +295,70 @@ static int Crumbs(NSString *what) {
     return 0;
 }
 
+// A coalesced event can name an enclosing directory and ask the caller to rescan it.
+static BOOL SawFolder(NSString *dir, NSSet<NSString *> *seen, NSSet<NSString *> *rescans) {
+    @synchronized (seen) {
+        if ([seen containsObject:dir]) return YES;
+        for (NSString *root in rescans)
+            if ([dir hasPrefix:[root stringByAppendingString:@"/"]]) return YES;
+        return NO;
+    }
+}
+
 static int Folders(NSString *dir) {
     char real[PATH_MAX];
     if (realpath(dir.fileSystemRepresentation, real)) dir = @(real);   // FSEvents reports real paths, /private included
-    NSMutableArray *batches = [NSMutableArray new];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *skipped = [dir stringByAppendingPathComponent:@"node_modules/pkg"];
+    NSString *src = [dir stringByAppendingPathComponent:@"src"];
+    NSString *later = [dir stringByAppendingPathComponent:@"later"];
+    // Watch edits inside existing folders. A creation can be folded into the event for its parent.
+    for (NSString *path in @[skipped, src])
+        [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableSet<NSString *> *seen = [NSMutableSet new], *watchedRescans = [NSMutableSet new];
     __block NSString *label = nil;
     void (^changed)(NSSet *, BOOL) = ^(NSSet *dirs, BOOL rescan) {
-        label = @(dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL));
-        @synchronized (batches) { [batches addObject:dirs.allObjects]; }
+        @synchronized (seen) {
+            label = @(dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL));
+            [seen unionSet:dirs];
+            if (rescan) [watchedRescans unionSet:dirs];
+        }
     };
     NSArray *skip = @[@"node_modules", @".git/objects"];
     MMFolderWatch *w = [MMFolderWatch watch:@[dir] name:@"fixture" skip:skip changed:changed];
     NSString *idFile = [NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] stringByAppendingPathComponent:@"fixture.eventid"];
-    BOOL savedAtStart = [NSFileManager.defaultManager fileExistsAtPath:idFile];
-    usleep(300000);
-    NSFileManager *fm = NSFileManager.defaultManager;
-    [fm createDirectoryAtPath:[dir stringByAppendingPathComponent:@"node_modules/pkg"] withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"x" writeToFile:[dir stringByAppendingPathComponent:@"node_modules/pkg/index.js"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    [fm createDirectoryAtPath:[dir stringByAppendingPathComponent:@"src"] withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"x" writeToFile:[dir stringByAppendingPathComponent:@"src/a.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    NSString *src = [dir stringByAppendingPathComponent:@"src"];
-    // Polls with long caps: FSEvents can deliver seconds late on a busy Mac, and a fast run pays nothing for them.
-    BOOL live = Spin(30, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:src]) return YES; } return NO; });
-    Spin(1, ^BOOL { return NO; });   // let any node_modules event arrive, so the check below means something
-    BOOL sawSkipped = NO;
-    @synchronized (batches) { for (NSArray *b in batches) for (NSString *p in b) if ([p containsString:@"node_modules"]) sawSkipped = YES; }
+    BOOL savedAtStart = [fm fileExistsAtPath:idFile];
+    [w flushEventsForTesting];
+    @synchronized (seen) {
+        [seen removeAllObjects];
+        [watchedRescans removeAllObjects];
+    }
+    BOOL wroteSkipped = [@"x" writeToFile:[skipped stringByAppendingPathComponent:@"index.js"]
+                                  atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    BOOL wroteLive = [@"x" writeToFile:[src stringByAppendingPathComponent:@"a.txt"]
+                               atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    BOOL live = wroteSkipped && wroteLive && Spin(MMTestTime(30), ^BOOL { return SawFolder(src, seen, watchedRescans); });
+    [w flushEventsForTesting];   // include any still pending events in the skipped-path check
     [w stop];
+    BOOL sawSkipped = NO;
+    for (NSString *path in seen) if ([path containsString:@"node_modules"]) sawSkipped = YES;
     uint64_t saved = strtoull([NSString stringWithContentsOfFile:idFile encoding:NSUTF8StringEncoding error:nil].UTF8String ?: "0", NULL, 10);
 
-    // While no watch runs, a change lands. The next watch replays it from the saved id.
-    NSString *later = [dir stringByAppendingPathComponent:@"later"];
-    [fm createDirectoryAtPath:later withIntermediateDirectories:YES attributes:nil error:nil];
-    [@"y" writeToFile:[later stringByAppendingPathComponent:@"b.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    usleep(500000);
-    @synchronized (batches) { [batches removeAllObjects]; }
+    // Make the change with the test watch stopped. Flush the new stream so the test sees any pending
+    // journal events before it takes a snapshot of what replay delivered.
+    BOOL madeLater = [fm createDirectoryAtPath:later withIntermediateDirectories:YES attributes:nil error:nil];
+    BOOL wroteReplay = [@"y" writeToFile:[later stringByAppendingPathComponent:@"b.txt"]
+                                 atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    [seen removeAllObjects];
+    [watchedRescans removeAllObjects];
     MMFolderWatch *w2 = [MMFolderWatch watch:@[dir] name:@"fixture" skip:skip changed:changed];
-    BOOL replayed = Spin(30, ^BOOL { @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:later]) return YES; } return NO; });
-    BOOL replayedOld = NO;
-    @synchronized (batches) { for (NSArray *b in batches) if ([b containsObject:src]) replayedOld = YES; }
+    [w2 flushEventsForTesting];
+    // Creating later also changes its parent's directory entries. Either notification covers the new folder.
+    BOOL replayed = madeLater && wroteReplay && Spin(MMTestTime(30), ^BOOL {
+        return SawFolder(later, seen, watchedRescans) || SawFolder(dir, seen, watchedRescans);
+    });
     [w2 stop];
+    BOOL replayedOld = [seen containsObject:src];
 
     // Issue #84: now and then FSEvents delivers an event of the replay once more, with the same id, after the replay
     // ended. A watch with no stream gets the batches by hand: the replay brings ids 5 and 7 and ends, then 7 comes
@@ -377,7 +403,7 @@ static int Zombie(pid_t pid) {
 static int Worker(NSString *root, NSString *sizeDir) {
     id<MMWorker> w = MMSharedWorker();
     __block NSArray *trees = nil; __block NSError *err1 = nil; __block BOOL replyOnMain = YES;
-    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSError *e) {
+    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSDictionary *unreadable, NSDictionary *discoveryErrors, NSError *e) {
         trees = t ?: @[]; err1 = e; replyOnMain = NSThread.isMainThread;
     }];
     Spin(10, ^BOOL { return trees != nil; });
@@ -402,7 +428,7 @@ static int Worker(NSString *root, NSString *sizeDir) {
     if (kid > 0) kill(kid, SIGTERM);
     Spin(5, ^BOOL { return inflightDone; });
     __block NSArray *again = nil;
-    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSError *e) { again = t ?: @[]; }];
+    [w findWorktrees:@[root] skip:@[@"node_modules"] reply:^(NSArray *t, NSDictionary *unreadable, NSDictionary *discoveryErrors, NSError *e) { again = t ?: @[]; }];
     Spin(10, ^BOOL { return again != nil; });
     pid_t kid2 = 0;
     x = [MMSenses.shared sampleNow];

@@ -12,7 +12,8 @@
 // the Trash, whatever it holds, and Core's start clears an old value, MMRemovalForgetOldChoice.
 // Every path that removes something asks MMRemovalDecide, and none decides by itself. The fresh check, MustKeep and
 // the record of MMRunAction run first, a git bundle is taken whenever commits are on no remote, git never runs with
-// --force, and MinMacs never empties the Trash and never deletes from it.
+// --force. From the Trash MinMacs deletes only what Act/MMTrashPurge.h lets go: what its own list and its record both
+// say it put there, once the undo window passed, and the person's own items only with the opt-in on.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMClutter.h"
 @class MMUndoRecord, MMRemovalPlaces;
@@ -113,11 +114,14 @@ void MMRemovalDone(MMUndoRecord *record, NSString *key);
 /// or the staging folder would lie where the wall lets nothing be deleted, the item stays where it is and is listed
 /// under "unstaged". Nothing waits in the person's Trash.
 BOOL MMRemovalApply(NSString *path, MMRemovalDecision *decision, MMUndoRecord *record, NSError **error);
+BOOL MMRemovalApplyCheckedTrash(NSString *path, MMClutterTrashCheck *check, MMRemovalDecision *decision,
+                                MMUndoRecord *record, NSError **error);
 /// The same for the members of one temp-folder family, siblings in one folder: to the Trash as one folder named name,
-/// -[MMUndo trashMembers:asFolder:record:refused:error:], so a family of 45,000 is one item in the Trash and one record.
+/// so a family of 45,000 is one item in the Trash and one record.
 /// Only a decision that keeps a way back moves anything, and nothing is deleted here. A path with a "." or ".." name
 /// is refused, as by MMRemovalApply. refused gets "name: why" for each member left where it is. Returns how many went.
-NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSString *name, MMRemovalDecision *decision, MMUndoRecord *record,
+NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSDictionary<NSString *, MMClutterTrashCheck *> *checks,
+                             NSString *name, MMRemovalDecision *decision, MMUndoRecord *record,
                              NSMutableArray<NSString *> *refused, NSError **error);
 /// Every part went through: deletes what these parts staged, each checked to be the same file, in the staging folder
 /// MinMacs made for this Wrap Up, then removes the empty folder and marks each part deleted. An item that cannot be
@@ -312,24 +316,24 @@ void MMRemovalTestStopTrash(const char *point);
 
 /// The folder's own list, .minmacs-items, or nil when it has none that MinMacs wrote: a plain file of this user's.
 NSDictionary *MMRemovalStagingItems(NSString *folder);
-/// Writes into the folder's list that the item to be at to was at from, staged by the part rid, with its identity.
+/// Writes into the open folder's list that the item to be at name was at from, staged by the part rid, with its identity.
 /// NO, and nothing written over, when something else holds that name or the list cannot be read.
-BOOL MMRemovalStagingNoteItem(NSString *folder, NSString *to, NSString *from, NSString *rid, NSDictionary *identity);
+BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString *rid, NSDictionary *identity);
 /// After the rename, issue #79: writes the identity the item has at its new place into the entry the list holds
 /// under name. Its "from" and "part" stay. NO when the list has no such entry or cannot be written.
-BOOL MMRemovalStagingNoteIdentity(NSString *folder, NSString *name, NSDictionary *identity);
+BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identity);
 /// For the waiting list: the old path the folder's list holds under the name of the file at stagedAt, when the list
 /// means another file than the one that is there now, by inode and volume UUID. Then that old path is not this
 /// file's own. nil when the file is the one the list names, or the list does not say.
 NSString *MMRemovalStagingListsAnother(NSString *stagedAt);
 /// Takes name out of the folder's list again, when the rename it was written for did not happen.
-void MMRemovalStagingForgetItem(NSString *folder, NSString *name);
+void MMRemovalStagingForgetItem(int dir, NSString *name);
 /// YES when folder holds the marker MinMacs wrote for this rid: a plain file of ours that says the rid.
 BOOL MMRemovalStagingMarkerSays(NSString *folder, NSString *rid);
 /// YES when the folder's .gitignore and list are each a plain file of ours with MinMacs's own words, or not there.
 BOOL MMRemovalStagingOwnFilesAreOurs(NSString *folder);
-/// Makes the folder, 0700, with its marker for rid and its .gitignore. NO when it cannot be made.
-BOOL MMRemovalStagingMake(NSString *folder, NSString *rid);
+/// Makes or verifies the folder with its marker for rid. Returns its open descriptor, which the caller closes, or -1.
+int MMRemovalStagingMake(NSString *folder, NSString *rid);
 /// A Wrap Up whose state cannot be read, -[MMUndoRecord stateUnread], is left pending by recovery, since it may have
 /// ended. Once the person has moved what it staged by hand, only they can say it is over. Each such Wrap Up, for the
 /// CLI: {rid, subject, waiting: how many of its items still wait where MinMacs staged them, problem: why it cannot be
@@ -385,6 +389,17 @@ int MMRemovalOpenItem(NSString *path, BOOL *never);
 ///   5. with MINMACS_HOME set it lies inside MINMACS_HOME
 /// Returns nil when it may, else the first clause it breaks, in words.
 NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemovalPlaces *places);
+
+/// The one delete of an item in the Trash, Act/MMTrashPurge.h, which decides what may go. The item at to must lie
+/// directly in the person's Trash, or a check's own, and be the very file identity names, {ino, vol}, MMFileIsEntry.
+/// Held open, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in the same folder, checked
+/// once more by the held descriptor, and deleted. Something else at the new name goes back and nothing is deleted.
+/// movedAt, when above 0, is when MinMacs recorded the move: the date added APFS keeps for the held item must not lie
+/// more than 2 minutes past it, or the person put it back and trashed it again, same inode and all, and it is theirs:
+/// "it was put in the Trash again after MinMacs moved it there". A date added that cannot be read keeps it this time.
+/// dryRun checks and sizes only. nil when it went, or would; else why not. *gone YES when nothing is at to any more.
+/// *freed is what MMSizer's quick walk said deleting frees, read right before the delete.
+NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone);
 
 /// "Deleted 3, moved 2 to the Trash and removed 1 that Restore brings back." from finished records, each counted
 /// once by where its thing went. nil when none of them removed anything.

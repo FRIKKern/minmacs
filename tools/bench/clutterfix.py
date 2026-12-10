@@ -100,7 +100,7 @@ for r in repos:
             modules += 1
     with open(os.path.join(repo, ".git/info/exclude"), "a") as f:
         f.write("node_modules/\npackage.json\n")
-os.sync()
+# The free-space snapshot is informational and can include writes from other jobs.
 after = free(root)
 print(json.dumps({"root": root, "cloneBytes": size, "clones": clones, "cloneGB": round(clones * size / 1e9, 2),
                   "sparseFiles": sparse, "smallFiles": small, "nodeModulesFiles": modules, "repos": len(repos),

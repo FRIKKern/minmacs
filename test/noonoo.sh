@@ -1,5 +1,5 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
-# Sourced by test.sh after core. Builds test/noonoo/tool.m with all of Core, the kit, MMArgs and the expert, under -DMM_TESTS.
+# Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions and window CLI under -DMM_TESTS.
 # Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
 # a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
@@ -7,14 +7,17 @@
 # into $nn/Trash, never the person's Trash, and every check that moves one restores it. Cleanup stops only the pid
 # this section started.
 
-nn=$(cd "$MINMACS_HOME" && pwd -P)/nn$$
+nn=$MINMACS_HOME_P/nn$$
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')
 
 nn_cc="clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources"
 # shellcheck disable=SC2046
-$nn_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/NooNoo -name '*.m' | LC_ALL=C sort) test/noonoo/tool.m \
+$nn_cc $(find Sources/Core Sources/UI Sources/CLI Sources/Experts/NooNoo -name '*.m' | LC_ALL=C sort) \
+  Sources/Shell/MMPermsCLI.m Sources/Shell/MMPermsController.m Sources/Shell/MMWindowCLI.m \
+  Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowRules.m \
+  Sources/Shell/MMWindowJSON.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowMenu.m test/noonoo/tool.m \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   -o "$nn/tool" >"$nn/build.log" 2>&1
 nn_r=$?
@@ -167,7 +170,7 @@ printf '{}\n' >"$nn/claude/projects/-code-acme/$nn_dead.jsonl"
 nn_old "$nn_scr/$nn_dead" "$nn/claude/projects/-code-acme/$nn_dead.jsonl"
 
 nn_T="$nnr/private/var/folders/ab/cdef/T"
-for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/mv-test-$s"; printf 'x\n' >"$nn_T/mv-test-$s/f"; done
+for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/mv-test-$s"; done
 for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6 p7Q8r9; do mkdir -p "$nn_T/com.apple.launchd.$s"; done
 for s in a1B2c3 d4E5f6 g7H8i9 j1K2l3 m4N5o6; do mkdir -p "$nn_T/fresh-run-$s"; done
 # Issue #86: five folders named after a port are a family, and five with a 3-digit tail are not.
@@ -179,7 +182,7 @@ mkdir -p "$nn_clone/Contents"; printf 'bin\n' >"$nn_clone/Contents/Chrome"
 mkdir -p "$nnr/System/Library/Caches"; printf 'sys\n' >"$nnr/System/Library/Caches/x"
 mkdir -p "$nnr/Library/Caches/shared"; printf 'lib\n' >"$nnr/Library/Caches/shared/x"
 
-nn_env() { MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT="$nnr" MINMACS_CLUTTER_ROWS="${nn_rowdirs:-$ROOT/registry/clutter}" MINMACS_TOOLS="$nn/tools" \
+nn_env() { MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT="$nnr" MINMACS_CLUTTER_ROWS="${nn_rowdirs:-$ROOT/registry/clutter}" MINMACS_TOOLS="$nn/tools" NN_FULL_DISK="${nn_disk:-1}" \
            CLAUDE_CONFIG_DIR="$nn/claude" CODEX_HOME="$nn/codex" NN_PROJECTS="${nn_projects:-$nn_main:$nn_wt}" NN_MERGED="${nn_merged:-$nn_wt}" "$@"; }
 nnt() { nn_env "$nn/tool" "$@"; }
 # One field of the item at a path in `clutter list --json`, or absent.
@@ -195,6 +198,15 @@ if [ "$nn_r" = 0 ]; then
     "$(MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT= "$nn/tool" scan >/dev/null 2>&1; echo $?)"
   check "noonoo: a clutter root outside MINMACS_HOME is refused" 9 \
     "$(MINMACS_HOME="$nn" MINMACS_CLUTTER_ROOT=/private/tmp "$nn/tool" scan >/dev/null 2>&1; echo $?)"
+
+  echo "-- elevated scopes"
+  nnt scan >/dev/null 2>&1
+  check "noonoo: opted-out scans leave the Trash and temp files unmeasured" "absent absent" \
+    "$(nn_item "$nnh/.Trash" section) $(nn_item "$nn_scr/$nn_dead" section)"
+  nnt opt-in trash on
+  (nn_disk=0; nnt scan >/dev/null 2>&1)
+  check "noonoo: opt-in without Full Disk Access leaves the Trash unmeasured" absent "$(nn_item "$nnh/.Trash" section)"
+  nnt opt-in temp on
 
   echo "-- the scan"
   nn_count=$(nnt scan 2>/dev/null)
@@ -216,7 +228,7 @@ if [ "$nn_r" = 0 ]; then
   check "noonoo: six old mktemp siblings are one family leftover" "leftovers 6" \
     "$(nn_item "$nn_T/mv-test-*" section) $(nn_item "$nn_T/mv-test-*" members)"
   check "noonoo: com.apple. siblings never form a family" absent "$(nn_item "$nn_T/com.apple.launchd.*" section)"
-  check "noonoo: five old folders named after a port are one family leftover" "leftovers 5" \
+  check "noonoo: five old folders named after a port form a family, and their files keep them" "kept 5" \
     "$(nn_item "$nn_T/dev-chrome-*" section) $(nn_item "$nn_T/dev-chrome-*" members)"
   check "noonoo: a 3-digit tail is no suffix, so those five form no family" absent "$(nn_item "$nn_T/build-out-*" section)"
   check "noonoo: a family written just now stays" "kept" "$(nn_item "$nn_T/fresh-run-*" section)"
@@ -254,22 +266,10 @@ print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('fre
   check "noonoo: clean refuses it and leaves every file" "1 16" "$(nnt verb clean "$nn_pg" >/dev/null 2>&1; echo $?) $(cat "$nn_pg/PG_VERSION" 2>/dev/null)"
   check "noonoo: the Trash is reported and never acted on" "kept  yes" \
     "$(nn_item "$nnh/.Trash" section) $(nn_item "$nnh/.Trash" action) $(printf '%s' "$nn_list" | json '"yes" if j["trashBytes"] > 0 else "no"')"
-  # Seed the scan's measured allocation so the fixture needs no multi-GB write.
-  nn_large="$nn/large-trash"
-  mkdir -p "$nn_large/core" "$nn_large/root/home/.Trash"
-  python3 - "$nn_large" <<'PY'
-import json, sys
-home = sys.argv[1]
-root = home + "/root"
-path = root + "/home/.Trash"
-with open(home + "/core/clutter.json", "w") as f:
-    json.dump({"root": root, "items": [{"kind": "trash", "path": path, "state": "kept",
-                                      "allocated": 6 * 1024**3, "freed": 0, "files": 1}]}, f)
-PY
-  nn_large_list=$(MINMACS_HOME="$nn_large" MINMACS_CLUTTER_ROOT="$nn_large/root" MINMACS_ROOTS="$nn_large/root" \
-    MINMACS_COLD=1 "$BIN" clutter 2>/dev/null)
-  check "noonoo: clutter lists a Trash holding more than 5 GB" 1 \
-    "$(printf '%s\n' "$nn_large_list" | grep -Ec '^ +Trash +6[.]0 GB on disk$')"
+  (nn_disk=-1; nnt scan >/dev/null 2>&1)
+  check "noonoo: losing verified Full Disk Access removes the old measurement" absent "$(nn_item "$nnh/.Trash" section)"
+  nnt scan >/dev/null 2>&1
+  . ./test/noonoo/elevated.sh
   check "noonoo: status warns below 10 GB, including a full data volume" "1 1 0" \
     "$(NN_DATA_VOLUME_FREE=0 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=9999999999 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume') $(NN_DATA_VOLUME_FREE=10000000000 nnt verb status 2>/dev/null | grep -c 'Warning:.*free on the data volume')"
   check "noonoo: status JSON exposes the disk space warning" 1 \
@@ -350,9 +350,9 @@ PY
   nnt walls "$nn/code" | LC_ALL=C sort >>"$nn/allowed.txt"
   printf '%s\n' "$nn_main/node_modules" "$nn_wt/.next" "$nn_wt/node_modules" "$nnh/.npm/_cacache" \
     "$nnh/Library/Application Support/Cursor/Cache" "$nnh/Library/Caches/pip" "$nn_dev" "$nn_scr/$nn_dead" "$nn_scr/$nn_live" \
-    "$nn_scr/$nn_dead/scratchpad/run" "$nn_scr/$nn_live/scratchpad/new" "$nn_clone" \
+    "$nn_clone" \
     "$nn_cm" "$nn_cmd" "$nn_sp/aB3xK9old" "$nn_sp/Zq81mNnew" \
-    $(cd "$nn_T" && ls -d dev-chrome-* fresh-run-* mv-test-* | sed "s|^|$nn_T/|") | LC_ALL=C sort >"$nn/expected.txt"
+    $(cd "$nn_T" && ls -d fresh-run-* mv-test-* | sed "s|^|$nn_T/|") | LC_ALL=C sort >"$nn/expected.txt"
   check "noonoo: the walls let through exactly the listed leaves" "" "$(LC_ALL=C sort "$nn/allowed.txt" | diff - "$nn/expected.txt" | tr '\n' ' ')"
   nn_before=$(find "$nnr" "$nn/code" | LC_ALL=C sort | md5 -q)
   for p in "$nnh" "$nnh/Documents" "$nnr/System/Library/Caches/x" "$nnh/Library/Caches/random-app" "$nnh/Library/Caches/pip/docs-link" \
@@ -371,6 +371,15 @@ PY
     "$(nnt verb clean "$nn_wt/node_modules" --dry-run 2>/dev/null | grep -q 'node_modules to the Trash. Undo moves it back' && echo yes || echo no)"
   check "noonoo: a dry run sends a leftover to the Trash" yes \
     "$(nnt verb clean "$nn_scr/$nn_dead" --dry-run 2>/dev/null | grep -q 'to the Trash. Undo moves it back' && echo yes || echo no)"
+  check "noonoo: a picked action rechecks the scope after it is switched off" "Temp cleanup is off in Elevated Settings" \
+    "$(nnt recheck-with-scope-off "$nn_scr/$nn_dead" 2>/dev/null)"
+  check "noonoo: a previously scanned temp item disappears with the scope off" absent "$(nn_item "$nn_scr/$nn_dead" section)"
+  nnt opt-in temp on
+  ln -s "$nnh/Documents" "$nn_scr/$nn_dead/scratchpad/personal"
+  check "noonoo: a picked scratch folder with a link to personal files is refused" "1 notes" \
+    "$(nnt verb clean "$nn_scr/$nn_dead" >/dev/null 2>&1; echo $?) $(cat "$nnh/Documents/notes.txt")"
+  unlink "$nn_scr/$nn_dead/scratchpad/personal"
+  nn_old "$nn_scr/$nn_dead"
   check "noonoo: a dry run of a Trash item of two folders says Undo moves them back" yes \
     "$(nnt dryrun pip-cache "$nnh/Library/Caches/pip" "$nnh/Library/Caches/random-app" 2>/dev/null | grep -q '2 folders of .* to the Trash. Undo moves them back.$' && echo yes || echo no)"
   # A dry run says what would happen and changes nothing.
@@ -442,7 +451,7 @@ PY
   nnt modes >"$nn/modes.txt" 2>/dev/null
   nn_mode() { awk -v k="$1" -v s="$2" '$1==k && $2==s {print $3" "$4; exit}' "$nn/modes.txt"; }
   check "noonoo: Proactive and Eager take finished build output" "go go" "$(nn_mode node-modules finished)"
-  check "noonoo: Proactive and Eager take a leftover" "go go" "$(nn_mode claude-code-scratch leftovers)"
+  check "noonoo: Proactive and Eager leave elevated temp cleanup to an explicit request" "keep keep" "$(nn_mode claude-code-scratch leftovers)"
   check "noonoo: only Eager takes a cache" "keep go" "$(nn_mode pip-cache caches)"
   check "noonoo: no mode runs a tool's own cleanup" "keep keep" "$(nn_mode simulator-devices caches)"
 
@@ -670,6 +679,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
     "$(MINMACS_HOME="$nnc" MINMACS_COLD=1 MINMACS_ROOTS="$nnc/code" MINMACS_CLUTTER_ROOT="$nnc/root" MINMACS_CLUTTER_ROWS="$nnc/badrows" \
        MINMACS_TOOLS="$nn/tools" CLAUDE_CONFIG_DIR="$nnc/claude" CODEX_HOME="$nnc/codex" GIT_CONFIG_NOSYSTEM=1 \
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
+
+  . ./test/noonoo/aged-caches.sh
 
   . ./test/noonoo/trash.sh
 

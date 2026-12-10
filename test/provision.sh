@@ -4,7 +4,7 @@
 # gets, fake fdesetup and socketfilterfw, a fake sudo that only writes that it was called, a SoftwareUpdate prefs file
 # of its own, a fixture app folder and a fake canary release folder, so nothing reaches the network. One case runs the
 # built binary, cold, in a home of its own. Nothing here changes this Mac or its prefs.
-pv="$(cd "$MINMACS_HOME" && pwd -P)/provision.$$"
+pv="$MINMACS_HOME_P/provision.$$"
 mkdir -p "$pv"
 PV_TOOLS="$ROOT/test/provision"
 pv_limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
@@ -109,6 +109,12 @@ check "provision: notifications, the login item and the quarantine flag need a p
   "open 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'|open 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension'|xattr -dr com.apple.quarantine '$pv/allow/app/MinMacs.app'" \
   "$(pv_j allow/out.json "'|'.join(x['command'] for x in j['needsPerson'])")"
 check "provision: the login item is named by its place in System Settings" 1 "$(pv_j allow/out.json "sum('System Settings > General > Login Items' in x['what'] for x in j['needsPerson'])")"
+
+pv_mac disk fullDisk=false
+pv_run disk out.json --json
+check "provision: fullDisk from device points to Full Disk Access settings" \
+  "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'" \
+  "$(pv_j disk/out.json "next((x['command'] for x in j['needsPerson'] if 'Full Disk Access' in x['what']), '')")"
 
 echo "-- the app does not run, and the login item is not registered"
 pv_mac cold inApp=false login=notRegistered notifications=null

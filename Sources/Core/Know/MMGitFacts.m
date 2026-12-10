@@ -188,19 +188,20 @@ static BOOL NameUsable(NSString *s) {
 /// Foundation's file read cost most of a warm walk of 300 worktrees, which reads about 15 such files each. Issues #81
 /// and #96: through MMReadPlain, so only a plain file is opened, and a named pipe under one of those names, as a .git
 /// in a folder that is scanned can be, is not read.
-static NSString *Line(NSString *path, BOOL *unread, BOOL ref) {
-    int why = 0;
-    NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &why);
+static NSString *Line(NSString *path, BOOL *unread, BOOL ref, int *why) {
+    int code = 0;
+    NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &code);
     BOOL lossy = NO;
     NSString *s = d ? Text(d.bytes, d.length, &lossy) : nil;
     if (lossy && !(d.length >= 5 && !memcmp(d.bytes, "ref: ", 5))) s = nil;
-    if (unread) *unread = d ? !s : !Missing(why, ref);
+    if (unread) *unread = d ? !s : !Missing(code, ref);
+    if (why) *why = code;
     return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
-NSString *MMReadLine(NSString *path) { return Line(path, NULL, NO); }
+NSString *MMReadLine(NSString *path, int *why) { return Line(path, NULL, NO, why); }
 
-static NSString *ReadLine(NSString *path) { return Line(path, NULL, NO); }
+static NSString *ReadLine(NSString *path) { return MMReadLine(path, NULL); }
 
 /// mtime, size and inode, or "-" when the file is missing. A rewrite of the file always moves it. *why, when given, is
 /// the errno of a stat that failed.
@@ -262,7 +263,7 @@ static id PackedRefs(NSString *common) {
 static NSString *Resolve(NSString *common, NSString *ref, int depth) {
     if (!ref.length || depth > 3 || [ref containsString:@".."] || !NameUsable(ref)) return kUnread;
     BOOL unread = NO;
-    NSString *line = Line([common stringByAppendingPathComponent:ref], &unread, YES);
+    NSString *line = Line([common stringByAppendingPathComponent:ref], &unread, YES, NULL);
     if (unread) return kUnread;
     if ([line hasPrefix:@"ref: "]) return Resolve(common, [line substringFromIndex:5], depth + 1);
     if (line) return IsSha(line) ? line : kUnread;
@@ -311,7 +312,7 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
     BOOL unread = NO;
-    NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO);
+    NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO, NULL);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
@@ -324,7 +325,7 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
     NSMutableDictionary *f = [NSMutableDictionary new];
     BOOL headUnread = NO;
-    NSString *line = Line([gitDir stringByAppendingPathComponent:@"HEAD"], &headUnread, NO);
+    NSString *line = Line([gitDir stringByAppendingPathComponent:@"HEAD"], &headUnread, NO, NULL);
     if ([line hasPrefix:@"ref: "]) {
         NSString *ref = [line substringFromIndex:5];
         if ([ref hasPrefix:@"refs/heads/"]) f[@"branch"] = [ref substringFromIndex:11];   // shown, U+FFFD and all
@@ -339,7 +340,7 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
     // The default branch: origin/HEAD when the clone set it, else the usual names. One that cannot be known ends the
     // search, so no other name stands in for it.
     BOOL originUnread = NO;
-    NSString *originHead = Line([common stringByAppendingPathComponent:@"refs/remotes/origin/HEAD"], &originUnread, YES);
+    NSString *originHead = Line([common stringByAppendingPathComponent:@"refs/remotes/origin/HEAD"], &originUnread, YES, NULL);
     NSMutableArray *candidates = [NSMutableArray new];
     if ([originHead hasPrefix:@"ref: refs/"]) [candidates addObject:[originHead substringFromIndex:5]];
     if (!originUnread) [candidates addObjectsFromArray:@[@"refs/remotes/origin/main", @"refs/remotes/origin/master", @"refs/heads/main", @"refs/heads/master"]];

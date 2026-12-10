@@ -89,6 +89,10 @@ NSString *MMNNGrowthLine(NSString *title, BOOL ok, double bytesPerDay, NSInteger
 }
 
 MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
+    return MMNNMenuWithTrash(v, h, YES);
+}
+
+MMMenuSpec *MMNNMenuWithTrash(MMNNView *v, MMNNHandlers *h, BOOL includeTrash) {
     MMMenuSpec *m = [MMMenuSpec new];
     NSArray *finished = RowsIn(v, MMNNFinished), *left = RowsIn(v, MMNNLeftovers), *caches = RowsIn(v, MMNNCaches), *kept = RowsIn(v, MMNNKept);
     uint64_t all = FreedOf(v.rows);
@@ -99,7 +103,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
     NSInteger projects = OwnersOf(finished);
     if (projects) [parts addObject:MMPlural(projects, @"finished project")];
     else [parts addObject:MMPlural((NSInteger)v.rows.count, @"item")];
-    if (v.trashBytes && !v.trashPermissionDenied) [parts addObject:[NSString stringWithFormat:@"Trash holds %@", MMBytes(v.trashBytes)]];
+    if (includeTrash && v.trashBytes && !v.trashPermissionDenied) [parts addObject:[NSString stringWithFormat:@"Trash holds %@", MMBytes(v.trashBytes)]];
     if (v.modeName.length) [parts addObject:v.modeName];
     if (projects && IDsOf(left).count) [parts addObject:MMPlural((NSInteger)IDsOf(left).count, @"leftover")];
     NSMutableArray *line = [NSMutableArray new];
@@ -111,7 +115,7 @@ MMMenuSpec *MMNNMenuFor(MMNNView *v, MMNNHandlers *h) {
     m.headerLine = [line componentsJoinedByString:@" · "];
 
     NSMutableArray *summary = [NSMutableArray new];
-    if (v.trashPermissionDenied) [summary addObject:@"Trash needs Full Disk Access."];
+    if (includeTrash && v.trashPermissionDenied) [summary addObject:@"Trash needs Full Disk Access."];
     if (v.growthLine.length) [summary addObject:v.growthLine];
     if (v.watchingLeft > 0)
         [summary addObject:[NSString stringWithFormat:@"Watching %@. First acts in %@.", MMPlural((NSInteger)v.rows.count, @"item"),

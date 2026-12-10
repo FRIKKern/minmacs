@@ -29,7 +29,7 @@
 #import <os/signpost.h>
 #import <time.h>
 
-static const NSUInteger kAncestorHops = 20;
+enum { kAncestorHops = 20 };
 static const uint64_t kHeartbeatNs = 30ull * NSEC_PER_SEC;   // a new sample builds at least this often
 
 #pragma mark - Costs, issue #52
@@ -67,8 +67,25 @@ static NSString *NoSlash(NSString *folder) {
 
 /// The process the sample knows at this key, or nil when that pid now runs something else.
 static MMProc *LiveProc(MMSample *s, MMProcKey k) {
+    if (k.pid <= 0) return nil;
     MMProc *p = [s proc:k.pid];
     return p && (k.startSec == 0 || p.startSec == k.startSec) ? p : nil;
+}
+
+/// Only present parents can own a finding. A cycle has no trustworthy ancestry.
+static NSArray<MMProc *> *Parents(MMSample *s, MMProc *proc) {
+    NSMutableArray<MMProc *> *parents = [NSMutableArray new];
+    pid_t visited[kAncestorHops + 1];
+    visited[0] = proc.pid;
+    while (parents.count < kAncestorHops && proc.ppid > 1) {
+        pid_t pid = proc.ppid;
+        for (NSUInteger i = 0; i <= parents.count; i++) if (visited[i] == pid) return nil;
+        proc = [s proc:pid];
+        if (!proc) break;
+        [parents addObject:proc];
+        visited[parents.count] = pid;
+    }
+    return parents;
 }
 
 #pragma mark - The facts digest, issue #52
@@ -155,23 +172,24 @@ static uint64_t KnowDigest(MMFacts *f, BOOL sessionFields) {
         memcpy(agentSels, as, sizeof as);
     });
     MMPower *pw = f.power;
-    static SEL powerSels[11];
+    static SEL powerSels[12];
     static dispatch_once_t powerOnce;
     dispatch_once(&powerOnce, ^{
-        SEL ws[11] = { @selector(onAC), @selector(lidClosed), @selector(lowPowerMode), @selector(lidOverride), @selector(online),
+        SEL ws[12] = { @selector(onAC), @selector(lidClosed), @selector(lowPowerMode), @selector(lidOverride), @selector(lidOverrideKnown), @selector(online),
                        @selector(batteryPercent), @selector(thermal), @selector(memoryPressure), @selector(diskFree),
                        @selector(assertionsByPid), @selector(at) };
         memcpy(powerSels, ws, sizeof ws);
     });
     MMDigestClass wc = { Nil, NO };
-    if (pw && Answers(pw, powerSels, 11, &wc)) {
+    if (pw && Answers(pw, powerSels, sizeof powerSels / sizeof *powerSels, &wc)) {
         // The free disk space in GB, or for the graph's own digest only on which side of what a snapshot's reader tells
         // apart, WorkForest's 15 GB and the Performance model's 100 GB: other work on the Mac moves it by GBs. A
         // snapshot's power facts may be up to 30 seconds old, and its readers take Senses' own when newer.
         uint64_t disk = sessionFields ? (uint64_t)(pw.diskFree < 15000000000ull) | (uint64_t)(pw.diskFree < 100000000000ull) << 1
                                       : pw.diskFree >> 30;
         h ^= Mix(++i * ((uint64_t)pw.onAC | (uint64_t)pw.lidClosed << 1 | (uint64_t)pw.lowPowerMode << 2 |
-                        (uint64_t)pw.lidOverride << 3 | (uint64_t)pw.online << 4 | (uint64_t)(pw.batteryPercent + 1) << 8 |
+                        (uint64_t)pw.lidOverride << 3 | (uint64_t)pw.online << 4 | (uint64_t)pw.lidOverrideKnown << 5 |
+                        (uint64_t)(pw.batteryPercent + 1) << 8 |
                         (uint64_t)pw.thermal << 16 | (uint64_t)pw.memoryPressure << 24 | disk << 32));
         // The assertions are the registry's, which reads them into the agents above. No snapshot reader reads them.
         uint64_t a = 0;
@@ -248,7 +266,8 @@ static uint64_t CoreDigest(MMFacts *f, NSArray<NSArray<MMFinding *> *> *findings
                 p = Mix(p + ((uint64_t)(uint32_t)k.pid << 32 ^ k.startSec) + (live ? 1 : 2));
                 if (!live) continue;
                 if (first) { p ^= Mix(MixStr([s cwdOf:k.pid]) + 3); first = NO; }
-                for (NSNumber *a in [s ancestorsOf:k.pid limit:kAncestorHops]) p = Mix(p + a.unsignedLongLongValue);
+                p = Mix(p ^ MixStr(live.name));
+                for (MMProc *a in Parents(s, live)) p = Mix(p + (uint64_t)a.pid + MixStr(a.name));
             }
             h += Mix(p ^ MixObj(x));
         }
@@ -584,7 +603,12 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     NSMutableArray<MMLink *> *links = [NSMutableArray new];
     NSMutableSet<NSNumber *> *usedAgents = [NSMutableSet new];
     for (MMSession *x in facts.sessions) {
-        MMAgent *a = (x.sessionID.length ? agentBySession[x.sessionID] : nil) ?: (x.pid > 0 ? agentByPid[@(x.pid)] : nil);
+        MMAgent *a = x.sessionID.length ? agentBySession[x.sessionID] : nil;
+        if (!a && x.pid > 0) {
+            MMAgent *atPid = agentByPid[@(x.pid)];
+            if (x.sessionID.length && atPid.sessionID.length) continue;  // this pid belongs to another session
+            a = atPid;
+        }
         BOOL running = x.pid > 0 && [s proc:x.pid] != nil;
         if (!a && !running && !x.stillWorking) continue;   // an ended session owns nothing
         MMLink *l = [MMLink new];
@@ -672,11 +696,12 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     // 2. The nearest agent above a process.
     for (NSValue *v in f.procs) {
         MMProcKey k; [v getValue:&k size:sizeof k];
-        if (!LiveProc(s, k)) continue;
+        MMProc *live = LiveProc(s, k);
+        if (!live) continue;
         MMOwner *o = b.ownerOfAgentPid[@(k.pid)];
         if (o) return o;
-        for (NSNumber *a in [s ancestorsOf:k.pid limit:kAncestorHops])
-            if ((o = b.ownerOfAgentPid[a])) return o;
+        for (MMProc *a in Parents(s, live))
+            if ((o = b.ownerOfAgentPid[@(a.pid)])) return o;
     }
     // 3. The expert's hint, made canonical so equal owners are one object.
     if (f.owner) return [b owner:f.owner.kind key:f.owner.key name:f.owner.name path:f.owner.path parent:f.owner.parent];
@@ -686,9 +711,8 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
         return [b owner:MMOwnerProject key:folder name:folder.lastPathComponent path:folder parent:nil];
     // 5. The top process below launchd.
     if (first) {
-        pid_t top = first.pid;
-        for (NSNumber *a in [s ancestorsOf:first.pid limit:kAncestorHops]) if (a.intValue > 1) top = a.intValue;
-        NSString *name = [s proc:top].name ?: first.name;
+        MMProc *last = Parents(s, first).lastObject;
+        NSString *name = last.name ?: first.name;
         if (name.length) return [b owner:MMOwnerApp key:name name:name path:nil parent:nil];
     }
     // 6. Nothing to go on.
@@ -719,9 +743,8 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     NSMutableDictionary<NSString *, MMFinding *> *byID = [NSMutableDictionary new];
     NSMutableDictionary<NSString *, NSMutableArray *> *byExpert = [NSMutableDictionary new];
     for (id<MMExpert> e in experts) {
-        NSMutableArray *mine = [NSMutableArray new];
         NSString *eid = e.expertID ?: @"";
-        byExpert[eid] = mine;
+        NSMutableArray *mine = byExpert[eid] ?: (byExpert[eid] = [NSMutableArray new]);
         os_signpost_id_t sp = os_signpost_id_generate(TickLog());
         os_signpost_interval_begin(TickLog(), sp, "findings", "%{public}@", eid);
         uint64_t c0 = ThreadNs();
@@ -730,7 +753,7 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
         os_signpost_interval_end(TickLog(), sp, "findings", "%{public}@ %lu", eid, (unsigned long)raws.count);
         uint64_t o0 = ThreadNs();
         for (MMFinding *raw in raws) {
-            if (byID[raw.findingID]) continue;
+            if (!raw.findingID.length || byID[raw.findingID]) continue;
             MMFinding *f = [memo ownedFor:raw] ?: [raw withOwner:[self ownerOf:raw build:b]];
             [memo keep:f of:raw];
             byID[f.findingID] = f;
@@ -801,7 +824,7 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     return snap;
 }
 
-- (NSArray<MMFinding *> *)findingsFor:(NSString *)expert { return self.byExpert[expert] ?: @[]; }
+- (NSArray<MMFinding *> *)findingsFor:(NSString *)expert { return expert ? self.byExpert[expert] ?: @[] : @[]; }
 - (MMFinding *)finding:(NSString *)findingID { return findingID ? self.byID[findingID] : nil; }
 
 - (MMWorkstream *)workstreamAt:(NSString *)path {
@@ -892,7 +915,10 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
 
 - (void)addExpert:(id<MMExpert>)expert {
     if (!expert) return;
-    @synchronized (self) { _experts = [_experts arrayByAddingObject:expert]; }
+    @synchronized (self) {
+        for (id<MMExpert> e in _experts) if ([e.expertID isEqualToString:expert.expertID]) return;
+        _experts = [_experts arrayByAddingObject:expert];
+    }
 }
 
 - (NSArray<id<MMExpert>> *)experts { @synchronized (self) { return _experts; } }
@@ -962,8 +988,8 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     }
     c1 = ThreadNs();
     if (facts.generation != gen)                        // the generation is the graph's count, never the source's
-        facts = [MMFacts generation:gen sample:facts.sample power:facts.power agents:facts.agents sessions:facts.sessions
-                          worktrees:facts.worktrees clutter:facts.clutter git:[self gitOf:facts]];
+        facts = [[MMFacts generation:gen sample:facts.sample power:facts.power agents:facts.agents sessions:facts.sessions
+                           worktrees:facts.worktrees clutter:facts.clutter git:[self gitOf:facts]] withRemoteHosts:facts.remoteHosts];
     // Each expert whose inputs did not change hands back its last findings. A forced build asks every expert.
     NSMutableArray *experts = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSNumber *> *digests = [NSMutableDictionary new];

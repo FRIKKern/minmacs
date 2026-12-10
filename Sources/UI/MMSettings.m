@@ -1,5 +1,6 @@
 #import "MMSettings.h"
 #import "Core/MMExpert.h"   // the MMPrefSpec data class only; this file draws it and never needs the rest of Core
+#import "UI/Window/MMWindowModel.h"
 
 const CGFloat MMSettingsWidth = 540;
 static const CGFloat kInset = 24;
@@ -94,7 +95,10 @@ static NSBox *Line(void) {
 }
 
 - (instancetype)init {
-    if ((self = [super init])) { _model = @"auto"; _experts = @[]; }
+    if ((self = [super init])) {
+        _model = @"auto"; _experts = @[];
+        _elevatedSwitches = MMSettingsElevatedSwitches(NO, NO, NO, MMPermsLookUnknown);
+    }
     return self;
 }
 
@@ -357,8 +361,24 @@ static NSBox *Line(void) {
     g.rowAlignment = NSGridRowAlignmentFirstBaseline;
     [g rowAtIndex:2].topPadding = 12;
     [g rowAtIndex:4].topPadding = 12;
-    return Pane(@[g]);
+    NSMutableArray<NSView *> *views = [NSMutableArray arrayWithObjects:g, Line(),
+        Label(MMSettingsElevatedCard, [NSFont boldSystemFontOfSize:NSFont.systemFontSize], NSColor.labelColor), nil];
+    NSButton *disk = [NSButton buttonWithTitle:@"Open Full Disk Access" target:self action:@selector(openFullDisk:)];
+    disk.enabled = MMPermsOpener != nil;
+    [views addObjectsFromArray:@[disk, Note(MMPermsSettingsNote(self.fullDisk), MMSettingsWidth - 2 * kInset)]];
+    for (MMWindowSwitch *setting in self.elevatedSwitches) {
+        NSButton *b = [NSButton checkboxWithTitle:setting.title target:self action:@selector(elevatedChanged:)];
+        b.identifier = setting.switchID;
+        b.state = setting.on ? NSControlStateValueOn : NSControlStateValueOff;
+        b.enabled = self.onElevated != nil;
+        b.accessibilityHelp = setting.help;
+        [views addObjectsFromArray:@[b, Note(setting.help, MMSettingsWidth - 2 * kInset)]];
+    }
+    return Pane(views);
 }
+
+- (void)openFullDisk:(id)sender { if (MMPermsOpener) MMPermsOpener(@"fullDisk"); }
+- (void)elevatedChanged:(NSButton *)b { if (self.onElevated) self.onElevated(b.identifier, b.state == NSControlStateValueOn); }
 
 - (void)modelChanged:(NSPopUpButton *)p {
     _model = MMSettingsModels()[(NSUInteger)MAX(0, p.indexOfSelectedItem)];

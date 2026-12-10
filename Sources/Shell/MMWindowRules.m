@@ -8,8 +8,36 @@
 // holds, once for every rule: the day is one for every expert.
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMFormat.h"
+#import "UI/MMSettings.h"
 #import "UI/Window/MMPermsModel.h"
+#import "Core/MMCore.h"
+#import "Core/Know/MMClutter.h"
 #import "Core/Senses/MMPermissions.h"
+
+BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by) {
+    MMElevatedScope scope;
+    if ([switchID isEqualToString:MMSettingsMeasureTrash]) scope = MMElevatedTrashMeasurement;
+    else if ([switchID isEqualToString:MMSettingsTempCleanup]) scope = MMElevatedTempCleanup;
+    else if ([switchID isEqualToString:MMSettingsPurgeOwnTrash]) {
+        // Only the person's press turns it on, and the log keeps who did. The next pace tick reads it.
+        MMSetSetting(MMElevatedPrefKey(MMElevatedPurgeOwnTrash), @(on), by);
+        return YES;
+    }
+    else return NO;
+    // The window and Settings can write on different queues. Finish invalidating before a new opt-in can publish.
+    @synchronized (MMClutterCatalog.class) {
+        MMSetSetting(MMElevatedPrefKey(scope), @(on), by);
+        if (scope == MMElevatedTrashMeasurement && !on) {
+            [MMClutterCatalog.shared invalidateTrashMeasurement];
+            return YES;
+        }
+    }
+    dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
+        if (scope == MMElevatedTrashMeasurement) [MMClutterCatalog.shared refreshTrashMeasurement];
+        else [MMClutterCatalog.shared refreshTempCleanup];
+    });
+    return YES;
+}
 
 NSString *MMWindowRuleExpert(NSString *ruleID) {
     return @{@"servers": @"locohost", @"apps": @"minmacs", @"worktrees": @"workforest", @"caches": @"noonoo"}[ruleID ?: @""];
@@ -75,11 +103,12 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     [switches addObject:MMWindowLoginSwitch(extras.loginOn, extras.loginNote)];
     [switches addObject:MMWindowPullsSwitch(extras.pullsOn)];
     [switches addObject:MMWindowAskClaudeSwitch(extras.askClaudeOn)];
-    st.switches = switches;
-    // Permissions, in This Mac: a press that opens the panel, with a line only when Full Disk Access is off.
     st.permissions = YES;
-    NSInteger disk = MMPermFullDiskQuick();
-    st.permissionsNote = MMPermsSettingsNote(disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown);
+    MMPermsLook look = extras.fullDiskLook;
+    st.fullDiskNote = MMPermsSettingsNote(look);
+    [switches addObjectsFromArray:MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
+                                                           MMElevatedEnabled(MMElevatedTempCleanup), MMElevatedEnabled(MMElevatedPurgeOwnTrash), look)];
+    st.switches = switches;
     return st;
 }
 
@@ -151,9 +180,12 @@ void MMWindowWelcomeDone(void) {
 /// without Sources/Experts, as test/shell.sh builds it. The keys are MMINState's in MMInsomnia.h.
 + (instancetype)readWithLogin:(BOOL)loginOn {
     MMWindowExtras *x = [MMWindowExtras new];
+    NSInteger disk = MMCoreRunning() ? MMPermFullDiskQuick() : -1;
+    x.fullDiskLook = disk > 0 ? MMPermsLookGranted : disk == 0 ? MMPermsLookNotAdded : MMPermsLookUnknown;
     x.loginOn = loginOn;
     x.pullsOn = [MMPulls enabled];
     x.askClaudeOn = MMPrefBool(MMAskClaudeKey, YES);
+    x.purgeOwnTrashOn = MMElevatedEnabled(MMElevatedPurgeOwnTrash);
     MMRepoIndex *index = MMRepoIndex.shared;
     x.worktreesLooked = !index.roots.count ? MMWindowLookedNowhere : index.walked ? MMWindowLookedDone : MMWindowLookedNotYet;
     x.cachesLooked = !MMClutterRoot() ? MMWindowLookedNowhere : MMClutterCatalog.shared.lastScan ? MMWindowLookedDone : MMWindowLookedNotYet;

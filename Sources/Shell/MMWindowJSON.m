@@ -95,7 +95,14 @@ NSString *MMWindowKindName(MMWindowKind kind) {
         return a;
     };
     return @{@"memory": @{@"used": @(self.memoryUsed), @"total": @(self.memoryTotal), @"slices": slices(self.memory)},
-             @"disk": @{@"free": @(self.diskFree), @"total": @(self.diskTotal), @"slices": slices(self.disk)}};
+             @"disk": @{@"free": @(self.diskFree), @"total": @(self.diskTotal), @"slices": slices(self.disk),
+                        @"pace": @{@"measured": @(self.paceMeasured), @"level": self.paceLevel ?: @"calm",
+                                   @"fillBytesPerHour": self.paceMeasured ? @(round(self.diskFillPerHour)) : (id)NSNull.null,
+                                   @"hoursToFull": self.diskHoursToFull >= 0 && (self.paceMeasured || [self.paceLevel isEqualToString:@"full"])
+                                       ? @(round(self.diskHoursToFull * 10) / 10) : (id)NSNull.null},
+                        @"freedToday": @(self.diskFreedToday), @"inTrash": @(self.diskInTrash),
+                        @"trashWindowHours": @(self.trashWindowHours), @"purgeOwnTrash": @(self.purgeOwnTrash),
+                        @"lines": MMWindowPaceLines(self)}};
 }
 @end
 
@@ -126,7 +133,7 @@ NSString *MMWindowKindName(MMWindowKind kind) {
     for (MMWindowSwitch *s in self.switches)
         [switches addObject:@{@"switchID": s.switchID ?: @"", @"title": s.title ?: @"", @"on": @(s.on), @"inert": @(s.inert), @"note": Or(s.note),
                                 @"help": Or(s.help)}];
-    return @{@"rules": rules, @"switches": switches, @"startsIn": Or(self.startsIn)};
+    return @{@"rules": rules, @"switches": switches, @"startsIn": Or(self.startsIn), @"fullDiskNote": Or(self.fullDiskNote)};
 }
 @end
 

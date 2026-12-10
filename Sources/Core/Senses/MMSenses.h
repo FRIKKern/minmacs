@@ -112,6 +112,7 @@ NSArray<MMApp *> *MMRunningApps(void);
 @property (readonly) NSDate *at;
 @property (readonly) BOOL onAC, lidClosed, lowPowerMode;
 @property (readonly) BOOL lidOverride;                  // IOPMrootDomain SleepDisabled, which Insomnia's lid mode sets
+@property (readonly) BOOL lidOverrideKnown;             // SleepDisabled was read and is a boolean
 /// A default route exists, over Wi-Fi, Ethernet or tethering. From the routing table by sysctl, in microseconds.
 /// It stands in for IN main.m:137, which asks SCNetworkReachability for 0.0.0.0. A change fires MMSignalPower.
 @property (readonly) BOOL online;
@@ -191,4 +192,6 @@ typedef NS_OPTIONS(NSUInteger, MMSignal) {
 void MMUsePowerSource(id<MMPowerSource> source);       // nil goes back to IOKit
 /// A power fact sheet built from a dictionary with the property names above as keys.
 MMPower *MMPowerFrom(NSDictionary *facts);
+/// Checks a buffer of NET_RT_FLAGS replies for an up, unscoped default gateway.
+BOOL MMRouteTableHasDefault(const void *bytes, size_t length);
 #endif

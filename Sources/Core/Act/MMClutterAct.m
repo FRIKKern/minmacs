@@ -5,6 +5,7 @@
 #import "Core/Act/MMClutterAct.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
+#import "Core/Senses/MMPermissions.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMGit.h"
 #include <fts.h>
@@ -51,6 +52,7 @@ static NSString *MMPluralFolders(NSUInteger n);
 - (NSString *)toolPath { return MMClutterToolPath(self.item.kind.cleanupArgs.firstObject); }
 
 - (NSString *)recheck {
+    self.fresh = nil;
     MMClutterKind *k = self.item.kind;
     if (!k) return @"cannot verify which row it belongs to";
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
@@ -58,16 +60,14 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMClutterItem *now = [self.catalog inspect:self.item];
     if (!now) return @"it is gone";
     if (now.state != MMClutterFree) return now.why ?: @"it is in use";
-    // A family acts on its leftovers only, each judged again just now, the walls first, by inspect:. The rest stay
-    // and are not asked. trashFamily: puts each through the walls once more right before it goes.
-    if (self.isFamily) {
-        if (!now.actOn.count) return now.why ?: @"nothing of it may go now";
-        self.fresh = now;
-        return nil;
-    }
-    for (NSString *m in now.members) {
-        NSString *w = [self.catalog whyNot:m kind:k];
-        if (w) return w;
+    // A family acts on its leftovers only, each judged again just now, the walls first, by inspect:. The rest stay.
+    // Checked empty folders carry that approval through to the final identity and live-use check at the rename.
+    if (self.isFamily && !now.actOn.count) return now.why ?: @"nothing of it may go now";
+    if (!self.isFamily && !MMClutterElevatedTemp(k.kindID)) {
+        for (NSString *m in now.members) {
+            NSString *w = [self.catalog whyNot:m kind:k];
+            if (w) return w;
+        }
     }
     self.fresh = now;
     return nil;
@@ -92,8 +92,15 @@ static NSString *MMPluralFolders(NSUInteger n);
 }
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
-    MMClutterItem *i = self.fresh ?: [self.catalog inspect:self.item];
+    BOOL scoped = MMClutterElevatedTemp(self.item.kind.kindID);
+    MMClutterItem *i = self.fresh ?: (scoped ? nil : [self.catalog inspect:self.item]);
     if (!i) { if (error) *error = @"it is gone"; return NO; }
+    if (scoped &&
+        (record.parentRid.length || ![@[@"manual", @"cli"] containsObject:record.by ?: @""])) {
+        if (error) *error = @"Temp cleanup runs only when you ask";
+        return NO;
+    }
+    if (scoped) MM_TEST_STOP_TRASH("after-recheck");
     if (self.isFamily && !self.isTool) return [self trashFamily:i record:record error:error];
     NSArray *paths = i.members;
     [MMUndo.shared note:record payload:@{@"kindID": i.kind.kindID, @"paths": paths, @"audit": @{@"before": MMClutterAudit(paths)}}];
@@ -114,11 +121,13 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalAsk(record, i.members);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
+    BOOL checked = MMClutterElevatedTemp(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];
     for (NSString *m in i.members) {
         NSString *w = [self.catalog whyNot:m kind:i.kind];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }
         NSError *e = nil;
-        if (MMRemovalApply(m, d, record, &e)) moved++;
+        BOOL ok = checked ? MMRemovalApplyCheckedTrash(m, i.trashChecks[m], d, record, &e) : MMRemovalApply(m, d, record, &e);
+        if (ok) moved++;
         else [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, e.localizedDescription ?: @"it could not go to the Trash"]];
     }
     if (refused.count) [MMUndo.shared note:record payload:@{@"refused": refused}];
@@ -145,10 +154,15 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
 }
 
 /// A temp-folder family: its leftovers, read a moment ago, go to the Trash as one folder through MMRemovalApplyHeld,
-/// one record for the whole family. Each passes the walls once more right before it goes. Its other members stay.
+/// one record for the whole family. Its other members stay.
 /// The record holds the family's path and counts, not a list of every member's size: the folder's own entry in "held"
 /// names each member, and that is what Undo reads.
 - (BOOL)trashFamily:(MMClutterItem *)i record:(MMUndoRecord *)record error:(NSString **)error {
+    BOOL scoped = MMClutterElevatedTemp(i.kind.kindID);
+    if (scoped && !MMElevatedEnabled(MMElevatedTempCleanup)) {
+        if (error) *error = @"Temp cleanup is off in Elevated Settings";
+        return NO;
+    }
     NSArray<NSString *> *left = i.actOn;
     NSUInteger stays = i.members.count - MIN(left.count, i.members.count);
     NSDictionary *before = @{@"members": @(i.members.count), @"leftovers": @(left.count), @"stay": @(stays),
@@ -157,16 +171,16 @@ static NSString *HolderName(MMClutterItem *i, NSUInteger n) {
     MMRemovalDecision *d = MMRemovalDecide(MMRemovalClutter, [MMRemovalFacts clutter:i], record.by);
     MMRemovalNote(record, d, nil);
     NSMutableArray<NSString *> *refused = [NSMutableArray new], *go = [NSMutableArray arrayWithCapacity:left.count];
-    NSDictionary *walls = [self.catalog whyNotEach:left kind:i.kind];
+    NSDictionary *walls = scoped ? nil : [self.catalog whyNotEach:left kind:i.kind];
     for (NSString *m in left) {
         if (walls[m]) [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, walls[m]]];
-        else [go addObject:m];
+        else if (!scoped || i.trashChecks[m]) [go addObject:m];
     }
     NSString *name = HolderName(i, go.count);
     // The folder the members go into is what this finding asks to remove, by its path beside them.
     MMRemovalAsk(record, @[[i.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name]]);
     NSError *e = nil;
-    NSInteger moved = go.count ? MMRemovalApplyHeld(go, name, d, record, refused, &e) : 0;
+    NSInteger moved = go.count ? MMRemovalApplyHeld(go, i.trashChecks, name, d, record, refused, &e) : 0;
     NSInteger stillThere = 0;
     for (NSString *m in left) { struct stat st; if (lstat(m.fileSystemRepresentation, &st) == 0) stillThere++; }
     NSMutableDictionary *payload = [@{@"audit": @{@"before": before, @"after": @{@"moved": @(moved), @"leftoversStillThere": @(stillThere)}}} mutableCopy];
@@ -263,7 +277,8 @@ int64_t MMClutterFreedFromOutput(NSString *output) {
             NSUInteger power = [@"KMGT" rangeOfString:[u substringToIndex:1].uppercaseString].location + 1;
             scale = pow([u characterAtIndex:1] == 'i' ? 1024.0 : 1000.0, (double)power);
         }
-        found = (int64_t)llround(n * scale);
+        double bytes = n * scale;
+        if (bytes < 0x1p63) found = llround(bytes);
     }
     return found;
 }

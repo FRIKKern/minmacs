@@ -1,6 +1,6 @@
 // The one undo engine: records, the Trash, the recovery folder, git bundles, restore and tool commands.
 // Ported from WorkForest's WFRemove and WFRestore, LocoHost's restart command and Noo-Noo's Grave.
-// Records go to the log of P38 as append-only rows. Nothing here deletes a file, and nothing empties the Trash.
+// Records go to the log of P38 as append-only rows. Nothing here deletes a file. What goes from the Trash goes through MMTrashPurge.h.
 // The one place Act deletes is MMRemovalApply in MMRemovalApply.m, and MMRemovalDecide never asks it to: everything
 // MinMacs removes keeps a way back.
 #import <AppKit/AppKit.h>
@@ -16,6 +16,7 @@
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Runtime/MMTCPPort.h"
 
 static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
@@ -38,8 +39,9 @@ static MMUndoState StateFrom(NSString *s) {
 
 #pragma mark - The log
 
-static void LogAppend(NSDictionary *body) {
-    [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+static BOOL LogAppend(NSDictionary *body) {
+    MMLogEntry *entry = [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+    return [MMRecordString(entry.body, @"rid") isEqualToString:body[@"rid"]];
 }
 /// Issue #52. What the log said for a question, kept until MMLogTableStamp(kTable) moves, so a list asked again with nothing
 /// written since parses nothing: the stranded and waiting lists each read every record, and Noo-Noo's Undo list read
@@ -237,6 +239,14 @@ static NSString *PayloadDamage(NSDictionary *p) {
 @end
 
 @implementation MMUndoRecord
+- (NSInteger)restartPort {
+    NSNumber *port = MMRecordNumber(MMRecordDict(self.payload, @"restart"), @"port");
+    if (!port && [self.expert isEqualToString:@"locohost"])
+        port = MMRecordNumber(MMRecordDict(self.payload, @"legacy"), @"port");
+    NSInteger value = port.integerValue;
+    return value >= 1 && value <= UINT16_MAX && port.doubleValue == value ? value : 0;
+}
+
 + (instancetype)fromBody:(NSDictionary *)b {
     if (![b isKindOfClass:NSDictionary.class] || ![b[@"rid"] isKindOfClass:NSString.class]) return nil;
     MMUndoRecord *r = [MMUndoRecord new];
@@ -362,7 +372,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     return u;
 }
 
-- (void)write:(MMUndoRecord *)r { LogAppend(r.body); }
+- (BOOL)write:(MMUndoRecord *)r { return LogAppend(r.body); }
 
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload {
@@ -370,7 +380,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     r.rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] substringToIndex:12].lowercaseString;
     r.expert = expert; r.kind = kind; r.findingID = findingID; r.subject = subject; r.why = why; r.by = by;
     r.parentRid = parent; r.state = MMUndoPending; r.at = NSDate.date; r.payload = payload ?: @{};
-    @synchronized (self) { [self write:r]; }
+    @synchronized (self) { if (![self write:r]) return nil; }
     return r;
 }
 
@@ -380,6 +390,13 @@ static NSString *Tail(NSString *s, NSUInteger max) {
         NSMutableDictionary *p = [record.payload mutableCopy] ?: [NSMutableDictionary new];
         [p addEntriesFromDictionary:more];
         record.payload = p;
+        [self write:record];
+    }
+}
+
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record {
+    @synchronized (self) {
+        record.payload = payload;
         [self write:record];
     }
 }
@@ -399,8 +416,33 @@ NSString *MMTrashFolder(void) {
     return NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length ? [MMSupportDir() stringByAppendingPathComponent:@"Trash"] : nil;
 }
 
+static NSError *TrashItemChanged(void) {
+    return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: @"it changed since MinMacs looked"}];
+}
+
+static NSError *TrashItemInUse(void) {
+    return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: @"a running process has a file open in it"}];
+}
+
+static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, BOOL emptyDirectory) {
+    if (!check) return nil;
+    if (!emptyDirectory && ![check matchesPath:path]) return TrashItemChanged();
+    MM_TEST_STOP_TRASH("after-match");
+    if (emptyDirectory) {
+        // The family was checked in one census during inspection. Check this empty directory's vnode just before its move.
+        int useError = [check emptyDirectoryUseErrorAtPath:path];
+        if (useError == EBUSY) return TrashItemInUse();
+        if (useError == ESTALE || useError == ENOENT) return TrashItemChanged();
+        if (useError) return [NSError errorWithDomain:@"MMUndo" code:useError
+                                           userInfo:@{NSLocalizedDescriptionKey: @"could not verify that no process has it open"}];
+        return nil;
+    }
+    if (MMOpenUnder(@[path]).count) return TrashItemInUse();
+    return [check matchesIdentityAtPath:path] ? nil : TrashItemChanged();
+}
+
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
-static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
+static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check, NSError **error) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     NSString *name = item.path.lastPathComponent, *base = name.stringByDeletingPathExtension, *ext = name.pathExtension;
@@ -409,12 +451,25 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
         NSString *next = [NSString stringWithFormat:@"%@ %lu", base, (unsigned long)n];
         to = [folder stringByAppendingPathComponent:ext.length ? [next stringByAppendingPathExtension:ext] : next];
     }
-    return [fm moveItemAtPath:item.path toPath:to error:error] ? [NSURL fileURLWithPath:to] : nil;
+    if (!check) return [fm moveItemAtPath:item.path toPath:to error:error] ? [NSURL fileURLWithPath:to] : nil;
+    NSString *from = item.path;
+    NSError *problem = CheckedTrashProblem(check, from, NO);
+    if (problem) { if (error) *error = problem; return nil; }
+    // A checked directory moves in one same-volume rename, without a copy or a fallback lookup.
+    if (renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) != 0) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        return nil;
+    }
+    return [NSURL fileURLWithPath:to];
 }
 
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error {
+    return [self trash:item checked:nil record:record error:error];
+}
+
+- (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error {
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:item record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:item checked:check record:record identity:&identity error:error];
     if (!to) return nil;
     @synchronized (self) {
         NSMutableArray *t = [MMRecordList(record.payload, @"trashed") mutableCopy] ?: [NSMutableArray new];
@@ -430,11 +485,20 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
 
 /// The move to the Trash and MinMacs's own list of it, before and after, for -trash:record:error: and for a family's
 /// folder. *identity is the identity the list holds for it in the Trash. The record is not written here.
-- (NSURL *)moveToTrash:(NSURL *)item record:(MMUndoRecord *)record identity:(NSDictionary **)identityOut error:(NSError **)error {
+- (NSURL *)moveToTrash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record
+             identity:(NSDictionary **)identityOut error:(NSError **)error {
     // Issue #74: MinMacs's own list names the item before it moves, so only what MinMacs sent there ever comes back
     // from the Trash. When that list cannot be written the item stays where it is. With nothing at the path the move
     // below fails and says so in its own words, and should something come there in between, no list names it.
-    NSDictionary *before = MMFileIdentity(item.path);
+    NSDictionary *before = check ? check.identity : MMFileIdentity(item.path);
+    if (check) {
+        NSString *vol = VolumeOf(item.path);
+        if (vol) {
+            NSMutableDictionary *withVolume = [before mutableCopy];
+            withVolume[@"vol"] = vol;
+            before = withVolume;
+        }
+    }
     if (record.rid.length && before && !MMRemovalTrashListNote(record.rid, item.path, nil, before)) {
         if (error) *error = [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: MMRemovalTrashListUnwritten}];
         return nil;
@@ -442,14 +506,18 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, NSError **error) {
     MM_TEST_STOP_TRASH("before-move");   // a check stops here, and at the two below, as a crash would, issue #113
     NSURL *to = nil;
     NSString *folder = MMTrashFolder();
-    if (folder) to = MoveInto(folder, item, error);
-    else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
+    if (folder) to = MoveInto(folder, item, check, error);
+    else {
+        NSError *problem = CheckedTrashProblem(check, item.path, NO);
+        if (problem) { if (error) *error = problem; }
+        else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
+    }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
     MM_TEST_STOP_TRASH("after-move");
     // The identity in the Trash, written into the list after the move. The record's entry takes what the list holds,
     // so the two always agree. When that write fails the item is in the Trash and named in the record, and recovery
     // and an Undo leave it there and say why.
-    NSDictionary *identity = MMFileIdentity(to.path);
+    NSDictionary *identity = check ? before : MMFileIdentity(to.path);
     identity = (record.rid.length ? MMRemovalTrashListNote(record.rid, item.path, to.path, identity) : nil) ?: identity;
     MM_TEST_STOP_TRASH("after-list");
     if (identityOut) *identityOut = identity;
@@ -479,7 +547,8 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     return out;
 }
 
-- (NSInteger)trashMembers:(NSArray<NSString *> *)paths asFolder:(NSString *)name record:(MMUndoRecord *)record
+- (NSInteger)trashMembers:(NSArray<NSString *> *)paths checked:(NSDictionary<NSString *, MMClutterTrashCheck *> *)checks
+                 asFolder:(NSString *)name record:(MMUndoRecord *)record
                   refused:(NSMutableArray<NSString *> *)refused error:(NSError **)error {
     NSError *(^problem)(NSString *) = ^NSError *(NSString *w) { return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: w}]; };
     NSString *root = paths.firstObject.stringByDeletingLastPathComponent;
@@ -497,22 +566,25 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
         holder = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %lu", name, (unsigned long)n]];
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
     if (!to) return 0;
     struct stat ts;
     if (lstat(to.path.fileSystemRepresentation, &ts) != 0 || !S_ISDIR(ts.st_mode)) { if (error) *error = problem(@"the folder in the Trash cannot be read"); return 0; }
-    // The record names the folder and every member before the first one moves, each by its id where it lies now.
+    // The record names the folder and every member before the first one moves, using the scoped check's identity.
     // A rename keeps the id, so the same entry names it in the Trash.
     NSMutableArray<NSDictionary *> *planned = [NSMutableArray arrayWithCapacity:paths.count];
     NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:paths.count];
     for (NSString *p in paths) @autoreleasepool {
         struct stat st;
         NSString *n = p.lastPathComponent;
-        if ([p.pathComponents containsObject:@".."] || [p.pathComponents containsObject:@"."] || lstat(p.fileSystemRepresentation, &st) != 0) {
+        MMClutterTrashCheck *check = checks[p];
+        if ([p.pathComponents containsObject:@".."] || [p.pathComponents containsObject:@"."] ||
+            (checks ? !check : lstat(p.fileSystemRepresentation, &st) != 0)) {
             [refused addObject:[n stringByAppendingString:@": it is gone or its path is not a real path"]]; continue;
         }
-        [planned addObject:@{@"name": n, @"ino": @(st.st_ino)}];
+        NSNumber *ino = check ? check.identity[@"ino"] : @(st.st_ino);
+        [planned addObject:@{@"name": n, @"ino": ino}];
         [names addObject:p];
     }
     NSMutableDictionary *held = [@{@"from": holder, @"to": to.path, @"members": planned, @"memberDev": @(ts.st_dev)} mutableCopy];
@@ -524,16 +596,22 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:planned.count];
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
         NSString *p = names[i], *n = planned[i][@"name"];
+        NSString *dst = [to.path stringByAppendingPathComponent:n];
+        NSError *failure = CheckedTrashProblem(checks[p], p, YES);
+        if (failure) {
+            [refused addObject:[NSString stringWithFormat:@"%@: %@", n, failure.localizedDescription]]; continue;
+        }
         struct stat st;
-        if (lstat(p.fileSystemRepresentation, &st) != 0 || st.st_ino != [planned[i][@"ino"] unsignedLongLongValue]) {
+        if (!checks && (lstat(p.fileSystemRepresentation, &st) != 0 || st.st_ino != [planned[i][@"ino"] unsignedLongLongValue])) {
             [refused addObject:[n stringByAppendingString:@": it changed since MinMacs looked"]]; continue;
         }
-        NSString *dst = [to.path stringByAppendingPathComponent:n];
         // A member on another volume than the Trash fails here with EXDEV and stays where it is: never a copy.
-        if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, RENAME_EXCL) != 0) {
+        unsigned int flags = checks ? RENAME_EXCL | RENAME_NOFOLLOW_ANY : RENAME_EXCL;
+        if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, flags) != 0) {
             [refused addObject:[NSString stringWithFormat:@"%@: %s", n, strerror(errno)]]; continue;
         }
         [moved addObject:planned[i]];
+        MM_TEST_STOP_TRASH("after-member-move");
     }
     // The record names what went, so an Undo looks for no member that never left.
     if (moved.count != planned.count) {
@@ -690,9 +768,10 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)restart:(NSDictionary *)r pid:(pid_t *)pid {
+- (NSString *)restart:(NSDictionary *)r port:(NSInteger)port pid:(pid_t *)pid {
     NSString *cmd = r[@"command"];
     if (![cmd isKindOfClass:NSString.class] || !cmd.length) return @"the record has no restart command";
+    if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
     NSDictionary *env = [r[@"env"] isKindOfClass:NSDictionary.class] ? r[@"env"] : nil;
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
@@ -1035,7 +1114,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     BOOL failed = r.state == MMUndoFailed;   // only what it moved aside comes back, never a restart or a relaunch
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;
-        problem = [self restart:MMRecordDict(p, @"restart") pid:&pid];
+        problem = [self restart:MMRecordDict(p, @"restart") port:r.restartPort pid:&pid];
         if (pid) done[@"restartedPid"] = @(pid);
     }
     NSArray<NSDictionary *> *trashed = MMRecordList(p, @"trashed"), *staged = MMRecordList(p, @"staged");

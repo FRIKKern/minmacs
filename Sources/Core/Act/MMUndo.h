@@ -1,7 +1,8 @@
 // Undo records, the Trash, git bundles, restore and tool commands. Patterns P52 and P53 of SYNTHESIS.md section 1.7.
-// Principle 5: nothing is lost unless the person chose so. The record is written before the action, MinMacs never
-// empties the Trash, and what cannot be verified is kept. Where a removed thing goes is MMRemoval.h's one decision.
+// Principle 5: nothing is lost unless the person chose so. The record is written before the action, an item MinMacs
+// sent to the Trash keeps its way back for its whole undo window, MMTrashPurge.h, and what cannot be verified is kept. Where a removed thing goes is MMRemoval.h's one decision.
 #import <Foundation/Foundation.h>
+@class MMClutterTrashCheck;
 
 /// P52. The states of one undo record. Each change is a new row in the log of P38.
 typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFailed, MMUndoRestored };
@@ -21,6 +22,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// What restore needs: a restart command, cwd and env; a git bundle path and commit; trashed URLs and their old paths;
 /// the tool command's dry-run output.
 @property (readonly) NSDictionary *payload;
+/// The TCP port of a stopped server, or 0 when its record has no port.
+@property (readonly) NSInteger restartPort;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
@@ -52,16 +55,20 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// P52. The one undo engine for every expert.
 @interface MMUndo : NSObject
 + (instancetype)shared;
-/// Writes a pending record and returns it. Always called before the action starts.
+/// Writes a pending record and returns it, or nil if it could not be written. Called before the action starts.
 /// parent is the rid of a Wrap Up record, or nil. A Wrap Up is one record with a part for each action in it.
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;
 /// Adds to the payload of a pending record, such as the trashed URL once it is known.
 - (void)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
+/// Writes the complete payload, including removal of keys from a previous note.
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record;
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
-/// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
+/// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. It deletes nothing: MMTrashPurge.h
+/// deletes it from there once its undo window passed.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error;
+- (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error;
 /// A temp-folder family's members, all in one folder, to the Trash as one folder, so 45,000 empty folders are one
 /// item in the Trash and one entry in MinMacs's list and the record, not 45,000. A new empty folder named name is made
 /// beside them and goes to the Trash as -trash: sends an item, through MinMacs's own list. The record's "held" then
@@ -72,7 +79,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// -restore: and -moveBackOnly: move each member back from that folder to its old name, the very file only and never
 /// over something there, once the folder passes the checks a "trashed" entry passes. The empty folder stays in the
 /// Trash, and nothing is deleted.
-- (NSInteger)trashMembers:(NSArray<NSString *> *)paths asFolder:(NSString *)name record:(MMUndoRecord *)record
+- (NSInteger)trashMembers:(NSArray<NSString *> *)paths checked:(NSDictionary<NSString *, MMClutterTrashCheck *> *)checks
+                 asFolder:(NSString *)name record:(MMUndoRecord *)record
                   refused:(NSMutableArray<NSString *> *)refused error:(NSError **)error;
 /// P52. `git bundle create` of every commit in the worktree that is on no remote, into <expert>/bundles/<rid>.bundle.
 /// Returns the bundle path, or nil with *error. An action that needs a bundle does not run without one.
@@ -181,6 +189,12 @@ void MMNoticeTrashUnwritten(NSString *expert, NSArray<NSString *> *paths, NSStri
 /// *unread YES, when something is there that is not a list MinMacs wrote, or one of its entries is not one MinMacs
 /// writes: an old path or a Trash path that is no real path, or no inode. Then nothing in it is believed.
 NSArray<NSDictionary *> *MMRemovalTrashListItems(NSString *rid, BOOL *unread);
+/// The rid of every list in that folder, sorted, or none when the folder is not one of this user's.
+NSArray<NSString *> *MMRemovalTrashListRids(void);
+/// Adds marks to the entry for from and to, such as {"purged": time} once Act/MMTrashPurge.h deleted it, or
+/// {"purgeSkipped": why} once its identity no longer held, so it is never tried again. Never changes from, to, the
+/// identity or the time it moved. NO when the list has no such entry or cannot be written.
+BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDictionary *marks);
 
 /// P53. A tool's own cleanup command, run first in its dry-run form.
 /// New code. uv says direct edits to its cache are never safe, and Go's module cache is read-only on this Mac.

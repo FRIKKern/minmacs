@@ -21,8 +21,8 @@ void MMHistoryWeekStop(void);
 MMHistoryHourDone MMHistoryWeekKeeper(MMLog *_Nullable log);
 /// One hour's write as the keeper runs it: a point for each side that has a value, then the prune of both series.
 void MMHistoryWeekWrite(MMLog *log, NSTimeInterval hourStart, double memoryUsed, double diskFree, NSTimeInterval now);
-/// One series over the last `days` days: days x 24 values, NSNumber bytes or NSNull, oldest first. The last is the hour
-/// before the one `now` is in, the newest that can have ended. firstAt gets the start of the first hour.
+/// One series over the last `days` days, limited to 1 through MMHistoryWeekKeepDays. Each UTC hour is NSNumber bytes
+/// or NSNull, oldest first. The last is the hour before the one `now` is in. firstAt gets the start of the first hour.
 NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NSInteger days, NSTimeInterval *_Nullable firstAt);
 /// How fast one series moves, measured from its kept hours. hours is how many hours held a value, spanHours the hours
 /// from the first of them to the last. Under MMHistoryWeekTrendHours kept hours, measured is NO and nothing else is set.

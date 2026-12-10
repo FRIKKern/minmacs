@@ -31,7 +31,7 @@ check "Senses names no lsof, nettop, ps or pmset" 0 "$sn_tools"
 
 # P6 to P10. One pass sees the fixture's process, tree, args, cwd and sockets.
 sn_fx="$sn_dir/fixture"; mkdir -p "$sn_fx"
-sn_fx_real=$(cd "$sn_fx" && pwd -P)
+sn_fx_real=$(cd "$sn_fx" && pwd -P); testpath "$sn_fx_real"
 (cd "$sn_fx" && exec python3 "$ROOT/test/senses/server.py" "$sn_fx/port") &
 sn_srv=$!
 procs="$procs $sn_srv"
@@ -150,6 +150,10 @@ sn_fold="$sn_dir/watched"; mkdir -p "$sn_fold"
 sn_out=$(sn folders "$sn_fold")
 check "a new watch saves the current event id at once" True "$(sj 'j["savedAtStart"]')"
 check "a change in the watched folder is pushed" True "$(sj 'j["live"]')"
+# A busy fseventsd can hold back every stream's events for minutes, past any test budget. Say so in the log.
+if [ "$(sj 'j["live"]')" != True ]; then
+  echo "  note  no FSEvents delivery in $(test_time 30) s; fseventsd here: $(ps -Ao pcpu=,time=,comm= | awk '/\/fseventsd$/ {print $1 "% CPU, " $2 " CPU time"}')"
+fi
 check "node_modules is filtered in the callback" False "$(sj 'j["sawSkipped"]')"
 check "stop saves the event id" 1 "$(sj 'j["savedId"]')"
 check "the next watch replays what changed while stopped" True "$(sj 'j["replayed"]')"
@@ -184,5 +188,7 @@ sn_out=$(MM_WORKER_IDLE=0.1 sn workerrace 40)
 check "requests sent at the idle close are all answered" '40 40 0' "$(sj '"%d %d %d" % (j["sent"], j["answered"], j["errors"])')"
 check "the idle close ends the child and the next request starts one" yes "$(sj '"yes" if j["children"] > 10 else j["children"]')"
 sn_req=$(printf '{"id":1,"method":"findWorktrees","args":{"roots":["%s"],"skip":["node_modules"]}}' "$sn_repos")
-check "minmacs _walk answers on stdout" 4 "$(printf '%s\n' "$sn_req" | "$BIN" _walk 2>/dev/null | json 'len(j["result"])')"
+check "minmacs _walk answers on stdout" '4 0' "$(printf '%s\n' "$sn_req" | "$BIN" _walk 2>/dev/null | json '"%s %s" % (len(j["result"]["trees"]), len(j["result"]["unreadable"]))')"
 check "minmacs help does not list _walk" 0 "$("$BIN" help 2>/dev/null | grep -c _walk)"
+
+. "$ROOT/test/senses-resilience/check.sh"

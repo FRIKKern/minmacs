@@ -2,9 +2,37 @@
 // both build their models here, so a fixture cannot show a row the app does not have.
 #import <AppKit/AppKit.h>
 #import "UI/Window/MMPermsModel.h"
+#import "UI/MMSettings.h"
+#import "UI/Window/MMWindowModel.h"
 
 NSString *const MMPermsFullDisk = @"fullDisk", *const MMPermsNotifications = @"notifications", *const MMPermsAutomation = @"automation";
 void (^MMPermsOpener)(NSString *from);
+
+NSString *const MMSettingsElevatedCard = @"Elevated Settings";
+NSString *const MMSettingsMeasureTrash = @"measureTrash";
+NSString *const MMSettingsTempCleanup = @"tempCleanup";
+NSString *const MMSettingsPurgeOwnTrash = @"purgeOwnTrash";
+
+NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, BOOL own, MMPermsLook disk) {
+    MMWindowSwitch *measure = [MMWindowSwitch new];
+    measure.switchID = MMSettingsMeasureTrash; measure.card = MMSettingsElevatedCard;
+    measure.title = @"Measure the home Trash"; measure.on = trash;
+    measure.note = !trash ? @"Off · reports disk usage only" : disk == MMPermsLookGranted ? @"On · read-only" : @"Waiting for Full Disk Access";
+    measure.help = @"Reports space used by the Trash on this Mac. On its own MinMacs empties only what it put in the Trash, a day after.";
+    MMWindowSwitch *cleanup = [MMWindowSwitch new];
+    cleanup.switchID = MMSettingsTempCleanup; cleanup.card = MMSettingsElevatedCard;
+    cleanup.title = @"System and agent temp cleanup"; cleanup.on = temp;
+    cleanup.note = temp ? @"On · cleanup on request" : @"Off · old temp folders and agent scratch";
+    cleanup.help = @"Offers to move old empty temp folders and idle Claude Code scratch to the Trash. Personal folders and external drives stay protected.";
+    MMWindowSwitch *purge = [MMWindowSwitch new];
+    purge.switchID = MMSettingsPurgeOwnTrash; purge.card = MMSettingsElevatedCard;
+    purge.title = @"Empty my own Trash items too"; purge.on = own;
+    purge.note = !own ? @"Off · only what MinMacs put there" : disk == MMPermsLookGranted ? @"On · after the undo window, 24 h or less" : @"On · waiting for Full Disk Access";
+    purge.help = @"MinMacs deletes what it put in the Trash once its undo window has passed: 24 hours, shorter while the disk is "
+                 @"filling toward full, never under 1 hour. With this on it also deletes what you put in the Trash, once it has been "
+                 @"there as long. They cannot come back.";
+    return @[measure, cleanup, purge];
+}
 
 @implementation MMPermsFact
 - (instancetype)init {
@@ -40,9 +68,9 @@ static NSString *Title(NSString *p) {
 
 /// What it unlocks, in at most two lines of the row.
 static NSString *Say(NSString *p) {
-    return @{MMPermsFullDisk: @"Lets MinMacs measure the Trash and read guarded folders and external drives.",
+    return @{MMPermsFullDisk: @"Reads guarded folders and lets Elevated Settings measure the Trash.",
              MMPermsNotifications: @"Tells you what MinMacs did on its own, with Undo right in the notification.",
-             MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chrome or Safari."}[p] ?: @"";
+             MMPermsAutomation: @"Lets Wrap Up close a finished worktree's localhost tabs in Chromium browsers."}[p] ?: @"";
 }
 
 /// What is lost without it, under the instruction.
@@ -52,7 +80,7 @@ static NSString *Without(NSString *p) {
              MMPermsAutomation: @"Without it, Wrap Up leaves those tabs open. Nothing else changes."}[p] ?: @"";
 }
 
-/// "Safari", "Google Chrome and Safari", "A, B and C".
+/// "Google Chrome", "Google Chrome and Brave Browser", "A, B and C".
 static NSString *Joined(NSArray<NSString *> *names) {
     if (names.count <= 1) return names.firstObject ?: @"";
     return [NSString stringWithFormat:@"%@ and %@", [[names subarrayWithRange:NSMakeRange(0, names.count - 1)] componentsJoinedByString:@", "], names.lastObject];
@@ -68,7 +96,7 @@ NSString *MMPermsStatusWords(MMPermsFact *f) {
     switch (f.look) {
         case MMPermsLookGranted: return nil;
         case MMPermsLookUnknown:
-            if ([p isEqualToString:MMPermsAutomation]) return @"Open Chrome or Safari to check";
+            if ([p isEqualToString:MMPermsAutomation]) return @"Open a supported browser to check";
             return @"Could not be read";
         case MMPermsLookNotAdded:
             if ([p isEqualToString:MMPermsFullDisk]) return @"Not on yet";
@@ -110,7 +138,7 @@ static NSString *Step(MMPermsFact *f, NSString *folder) {
         return [NSString stringWithFormat:@"On MinMacs's page in Notifications, %@.", Joined(todo.count ? todo : @[@"switch on Allow notifications"])];
     }
     if (f.look == MMPermsLookAddedOff) return [NSString stringWithFormat:@"In Automation, open MinMacs and switch on %@.", Joined(f.deniedBy)];
-    if (f.look == MMPermsLookUnknown) return @"Open Chrome or Safari, then press Grant and choose Allow when macOS asks.";
+    if (f.look == MMPermsLookUnknown) return @"Open a supported browser like Chrome, then press Grant and choose Allow when macOS asks.";
     return @"Press Grant and choose Allow when macOS asks, once for each browser.";
 }
 
@@ -164,7 +192,9 @@ MMPermsModel *MMPermsModelFrom(NSArray<MMPermsFact *> *facts, NSString *active, 
 }
 
 NSString *MMPermsSettingsNote(MMPermsLook fullDisk) {
-    return fullDisk == MMPermsLookNotAdded || fullDisk == MMPermsLookAddedOff ? @"Full Disk Access is off, so the Trash goes unmeasured." : nil;
+    if (fullDisk == MMPermsLookGranted) return @"Granted by macOS";
+    if (fullDisk == MMPermsLookUnknown) return @"Could not verify access";
+    return @"Off in System Settings";
 }
 
 BOOL MMPermsGhostWanted(MMPermsModel *m, BOOL found, BOOL dragging, BOOL reduce) {
