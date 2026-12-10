@@ -10,6 +10,7 @@
 #   json <expr>                 evaluates a Python expression on JSON from stdin, with the parsed value as j
 #   APP, BIN, MINMACS_HOME, ROOT, PORT    PORT is the port probe of test/port.c, which sections use in place of nc
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
+# Set section_tmp to a fixture directory to remove it when the section ends or the run is cancelled.
 set -u
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
@@ -54,8 +55,20 @@ p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)
 d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}
 d["core.removal"]=sys.argv[2]; plistlib.dump(d, open(p,"wb"))' "$1/Preferences/no.guerrilla.minmacs.plist" "$2"
 }
-cleanup() { for p in $procs; do kill "$p" 2>/dev/null; done; rm -rf "$MINMACS_HOME"; }
+section_tmp=""
+cleanup_section() {
+  [ -z "$section_tmp" ] || rm -rf "$section_tmp" || return
+  section_tmp=""
+}
+cleanup() {
+  for p in $procs; do kill "$p" 2>/dev/null; done
+  cleanup_section
+  rm -rf "$MINMACS_HOME"
+}
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Every clang a section runs, through this
 # function, uses a private folder inside MINMACS_HOME, which cleanup removes. Scripts the sections run do the same.
 CC_TMP="$MINMACS_HOME/clang-tmp"; mkdir -p "$CC_TMP"
@@ -85,6 +98,10 @@ for f in $sections; do
   sec_name=$(basename "$f" .sh)   # a section may use $f itself
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-before.json"
   . "./$f"
+  if [ -n "$section_tmp" ]; then
+    cleanup_section
+    check "$sec_name: fixture cleanup" 0 "$?"
+  fi
   check "$sec_name: no process wrote the person's own prefs" "" "$(tr '\n' ';' <"$MINMACS_PREFS_TRIPWIRE" 2>/dev/null)"
   : >"$MINMACS_PREFS_TRIPWIRE"
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-after.json"

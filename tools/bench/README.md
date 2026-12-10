@@ -34,5 +34,15 @@ Issue #54 added `bench scale`. It runs `MMCoreStart` with every built-in expert 
 - the Performance tab's model, built 25 times over the snapshot after the warm walks, with the Wrap Up plans of the merged worktrees timed apart.
 - `--idle S`: waits for the worker child to close, then a quiet window of S seconds. 0 skips it.
 
+`./test.sh bench` uses 1 MiB of payload per APFS clone and keeps the scale fixture's checkout, file and
+clone counts. It measures the full bench directory with `du -sk`, which counts shared clone blocks for
+each file. The section fails if usage exceeds 2 GiB (2,048 MiB), so a fixture regression shows up in CI.
+The harness removes the run data at the end of the section or on cancellation. The built binary and
+objects are available to the soak section until the harness exits.
+
+For the original 20 GB clutter tree, run locally with
+`MM_BENCH_LARGE_CLUTTER=1 MM_BENCH_DISK_BUDGET_MIB=24576 ./test.sh bench`.
+The same sizing checks run at either scale.
+
 A thread reads this process's footprint and the worker child's footprint and lifetime peak every 20 ms, per phase. The worker child is a child of the bench that runs the bench's own binary as `_walk`.
 
