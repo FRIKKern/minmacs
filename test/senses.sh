@@ -31,7 +31,7 @@ check "Senses names no lsof, nettop, ps or pmset" 0 "$sn_tools"
 
 # P6 to P10. One pass sees the fixture's process, tree, args, cwd and sockets.
 sn_fx="$sn_dir/fixture"; mkdir -p "$sn_fx"
-sn_fx_real=$(cd "$sn_fx" && pwd -P)
+sn_fx_real=$(cd "$sn_fx" && pwd -P); testpath "$sn_fx_real"
 (cd "$sn_fx" && exec python3 "$ROOT/test/senses/server.py" "$sn_fx/port") &
 sn_srv=$!
 procs="$procs $sn_srv"

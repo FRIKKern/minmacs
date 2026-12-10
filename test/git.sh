@@ -5,7 +5,7 @@
 
 G="$MINMACS_HOME/git"
 mkdir -p "$G"
-G=$(cd "$G" && pwd -P)
+G=$(cd "$G" && pwd -P); testpath "$G"
 # HOME is this section's own while it runs, so neither git nor MinMacs finds a file in the real one. Back at the end.
 gt_home=$HOME; export HOME="$G/home"; mkdir -p "$HOME"
 GT="$G/gittool"

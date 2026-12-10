@@ -61,7 +61,7 @@ lh_stop_all() { for f in "$lh"/pids/pid-*; do [ -e "$f" ] && kill -9 "${f##*pid-
 lh_fresh() { [ "$(lh_listening "$P")" = yes ] && "$LH" close "$P" --yes --force >/dev/null 2>&1; lh_stop_all; lh_serve "$P" "${1:-plain}"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null; }
 
 # The project folder: a package.json, a README, a secret .env and an agent session that started just before the server.
-APPDIR=$(cd "$lh/app" && pwd -P)
+APPDIR=$(cd "$lh/app" && pwd -P); testpath "$APPDIR"
 printf '{"name": "fixture-app", "description": "Fixture project for the localhost tests", "scripts": {"dev": "python3 -m http.server"}}' > "$lh/app/package.json"
 printf '# Fixture\n\nA small server that test.sh starts and stops.\n' > "$lh/app/README.md"
 printf 'API_TOKEN=ENVSECRET999\n' > "$lh/app/.env"
