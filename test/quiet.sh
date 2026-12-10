@@ -6,7 +6,7 @@
 # The test holds only its own sleeper's pid. It stops only what it started, by pid. `pmset -g assertions` is read only
 # here, in the test, to see that the assertions come and go.
 . ./test/quiet/build.sh
-qt=$(cd "$MINMACS_HOME" && pwd -P)/quiet$$
+qt=$MINMACS_HOME_P/quiet$$
 mkdir -p "$qt/root/home/Library/Caches/pip/http" "$qt/app" "$qt/claude"
 qt_sleeper="$qt/qsleep$$"
 clang -O1 test/insomnia/sleeper.c -o "$qt_sleeper" >"$qt/sleeper.log" 2>&1

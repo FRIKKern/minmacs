@@ -135,6 +135,9 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 - (NSArray<MMClutterItem *> *)scan;
 /// Scans only the rows whose last scan is older than their "every". Blocks. Returns YES when items changed.
 - (BOOL)scanDue;
+/// The same, with no row's interval longer than most, never under 10 minutes. The pace, Core/MMPace.h, asks this
+/// while the disk fills fast, so new leftovers are found before their row's own "every" comes round.
+- (BOOL)scanDueWithin:(NSTimeInterval)most;
 /// The items of the last scans, kept in Store/core/clutter.json across launches. Any queue, never blocks.
 @property (readonly) NSArray<MMClutterItem *> *items;
 /// When the newest row scan ended, or nil before the first.

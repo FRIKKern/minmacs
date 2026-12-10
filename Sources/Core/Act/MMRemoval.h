@@ -12,7 +12,8 @@
 // the Trash, whatever it holds, and Core's start clears an old value, MMRemovalForgetOldChoice.
 // Every path that removes something asks MMRemovalDecide, and none decides by itself. The fresh check, MustKeep and
 // the record of MMRunAction run first, a git bundle is taken whenever commits are on no remote, git never runs with
-// --force, and MinMacs never empties the Trash and never deletes from it.
+// --force. From the Trash MinMacs deletes only what Act/MMTrashPurge.h lets go: what its own list and its record both
+// say it put there, once the undo window passed, and the person's own items only with the opt-in on.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMClutter.h"
 @class MMUndoRecord, MMRemovalPlaces;
@@ -388,6 +389,17 @@ int MMRemovalOpenItem(NSString *path, BOOL *never);
 ///   5. with MINMACS_HOME set it lies inside MINMACS_HOME
 /// Returns nil when it may, else the first clause it breaks, in words.
 NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemovalPlaces *places);
+
+/// The one delete of an item in the Trash, Act/MMTrashPurge.h, which decides what may go. The item at to must lie
+/// directly in the person's Trash, or a check's own, and be the very file identity names, {ino, vol}, MMFileIsEntry.
+/// Held open, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in the same folder, checked
+/// once more by the held descriptor, and deleted. Something else at the new name goes back and nothing is deleted.
+/// movedAt, when above 0, is when MinMacs recorded the move: the date added APFS keeps for the held item must not lie
+/// more than 2 minutes past it, or the person put it back and trashed it again, same inode and all, and it is theirs:
+/// "it was put in the Trash again after MinMacs moved it there". A date added that cannot be read keeps it this time.
+/// dryRun checks and sizes only. nil when it went, or would; else why not. *gone YES when nothing is at to any more.
+/// *freed is what MMSizer's quick walk said deleting frees, read right before the delete.
+NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone);
 
 /// "Deleted 3, moved 2 to the Trash and removed 1 that Restore brings back." from finished records, each counted
 /// once by where its thing went. nil when none of them removed anything.
