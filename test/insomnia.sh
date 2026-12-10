@@ -9,7 +9,7 @@
 
 in_dir="$MINMACS_HOME/insomnia"
 mkdir -p "$in_dir/home" "$in_dir/cli"
-in_dir=$(cd "$in_dir" && pwd -P)
+in_dir=$(cd "$in_dir" && pwd -P); testpath "$in_dir"
 in_run=$$
 in_sleeper="$in_dir/insleep$in_run"
 # The fixture remote host: its server under a name unique to the run (p_comm keeps 16 characters), a row for it,

@@ -132,6 +132,8 @@ NSInteger MMPerformanceFold(NSString *group);
 /// YES when a removal in that sum was not measured, issue #83: the disk number is then of the others and no total,
 /// shown as "or more". json gives it as diskBackPartial beside each diskBack.
 @property (readonly) BOOL weekDiskPartial, todayDiskPartial;
+/// What still waits in the Trash from this week's actions, its diskInTrash: moved, not freed yet, and can come back.
+@property (readonly) uint64_t weekInTrash;
 /// From the dictionary -[MMGains summary:now:] returns, read with 7 days.
 + (instancetype)fromSummary:(NSDictionary *)summary;
 /// Reads the table's 7-day summary. Blocks on disk, so in the app it runs off main.

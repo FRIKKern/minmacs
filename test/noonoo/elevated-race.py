@@ -12,6 +12,7 @@ import time
 
 tool, test_home, rows = sys.argv[1:]
 old = time.time() - 30 * 86400
+time_scale = int(os.environ.get("MINMACS_TEST_TIME_SCALE", "1"))
 
 
 def age(path):
@@ -29,26 +30,26 @@ def fixture(name):
                MINMACS_CLUTTER_ROWS=rows, CLAUDE_CONFIG_DIR=str(home / "claude"),
                CODEX_HOME=str(home / "codex"), NN_PROJECTS="", NN_MERGED="",
                MINMACS_TEST_HOLD_TRASH="before-move")
-    subprocess.run([tool, "opt-in", "temp", "on"], env=env, check=True, timeout=30)
+    subprocess.run([tool, "opt-in", "temp", "on"], env=env, check=True, timeout=30 * time_scale)
     return home, root, env
 
 
 def clean_during_change(env, path, change, expected_exit):
-    subprocess.run([tool, "scan"], env=env, check=True, stdout=subprocess.DEVNULL, timeout=30)
+    subprocess.run([tool, "scan"], env=env, check=True, stdout=subprocess.DEVNULL, timeout=30 * time_scale)
     with subprocess.Popen([tool, "verb", "clean", str(path)], env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
-            ready, _, _ = select.select([child.stdout], [], [], 20)
+            ready, _, _ = select.select([child.stdout], [], [], 20 * time_scale)
             if not ready or child.stdout.readline().strip() != "held":
                 raise RuntimeError(f"clean did not reach {env['MINMACS_TEST_HOLD_TRASH']} for {path}")
             change()
-            output, errors = child.communicate(timeout=20)
+            output, errors = child.communicate(timeout=20 * time_scale)
             if child.returncode != expected_exit:
                 raise RuntimeError(f"clean exited {child.returncode} for {path}: {output} {errors}")
         finally:
             if child.poll() is None:
                 child.kill()
-    return json.loads(subprocess.check_output([tool, "undo"], env=env, timeout=20))[0]
+    return json.loads(subprocess.check_output([tool, "undo"], env=env, timeout=20 * time_scale))[0]
 
 
 def make_family(root):

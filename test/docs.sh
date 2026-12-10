@@ -5,7 +5,7 @@ dc_dir="$MINMACS_HOME/docs.$$"
 mkdir -p "$dc_dir"
 
 # docs/CLI.md is generated from help --json under each program name, so it cannot drift from the verb registry.
-python3 -I test/docs/clidoc.py "$BIN" "$ROOT" >"$dc_dir/CLI.md" 2>"$dc_dir/clidoc.err"
+TMPDIR="$dc_dir" python3 -I test/docs/clidoc.py "$BIN" "$ROOT" >"$dc_dir/CLI.md" 2>"$dc_dir/clidoc.err"
 check "docs: clidoc.py writes the CLI page" 0 "$?"
 check "docs: docs/CLI.md matches help --json of the built binary" same "$(cmp -s "$dc_dir/CLI.md" docs/CLI.md && echo same || echo differs)"
 cmp -s "$dc_dir/CLI.md" docs/CLI.md || { diff docs/CLI.md "$dc_dir/CLI.md" | head -20; echo "  write it again: python3 -I test/docs/clidoc.py <binary> > docs/CLI.md"; }

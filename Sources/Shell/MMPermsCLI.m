@@ -16,7 +16,9 @@ static NSDictionary *Elevated(MMPermState fullDisk) {
     BOOL active = measure && fullDisk == MMPermGranted;
     return @{@"fullDiskAccess": MMPermStateWord(fullDisk),
              @"measureTrash": @{@"optedIn": @(measure), @"active": active ? @YES : @NO},
-             @"tempCleanup": @{@"optedIn": @(MMElevatedEnabled(MMElevatedTempCleanup)), @"onRequest": @YES}};
+             @"tempCleanup": @{@"optedIn": @(MMElevatedEnabled(MMElevatedTempCleanup)), @"onRequest": @YES},
+             // The person's own Trash items, deleted once they were there for the undo window. Off unless opted in.
+             @"purgeOwnTrash": @{@"optedIn": @(MMElevatedEnabled(MMElevatedPurgeOwnTrash))}};
 }
 
 static void PrintElevated(MMArgs *a, MMPermState fullDisk) {
@@ -27,6 +29,7 @@ static void PrintElevated(MMArgs *a, MMPermState fullDisk) {
     [a print:@"  Measure the home Trash: %@", [e[@"measureTrash"][@"active"] boolValue] ? @"on (read-only)" :
         [e[@"measureTrash"][@"optedIn"] boolValue] ? @"waiting for Full Disk Access" : @"off"];
     [a print:@"  System and agent temp cleanup: %@", [e[@"tempCleanup"][@"optedIn"] boolValue] ? @"on (on request)" : @"off"];
+    [a print:@"  Empty my own Trash items too: %@", [e[@"purgeOwnTrash"][@"optedIn"] boolValue] ? @"on (your items go after the undo window)" : @"off"];
 }
 
 static BOOL ValidArguments(MMArgs *a) {

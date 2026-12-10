@@ -160,6 +160,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     if (_active && ![model row:_active]) _active = nil;
     [self showPointed];
     [self takeAnswer];
+    [self takeAskFill];
     [self followRun:hadRun];
     self.needsDisplay = YES;
 }
@@ -191,7 +192,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
         _settings.hidden = YES; _settings.alphaValue = 1; _main.alphaValue = 1;
     }
     _welcome.hidden = NO; _welcome.alphaValue = 1;
-    _main.hidden = YES; _gear.hidden = YES;
+    _main.hidden = YES; _gear.hidden = YES; if (_middle.askBar.focused) [self.window makeFirstResponder:self];
     self.needsDisplay = YES;
     if (self.window.isVisible) [_welcome arrive];
 }
@@ -238,7 +239,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self performSelector:@selector(arrived) withObject:nil afterDelay:MMWindowStartGuard inModes:@[NSRunLoopCommonModes]];
 }
 
-- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; }
+- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; [self applyPendingAskFill]; [self finishAskFocus]; }
 
 /// The window closed between Start and the end of the guard: the menu is in its place the next time, and still
 /// takes no press. The guard counts from when the person really sees the menu, so -opened starts it over.
@@ -380,9 +381,11 @@ BOOL MMWindowTakesPresses(NSView *view) {
     _gear.accessibilityValue = on ? @"on" : @"off";
     NSView *comes = on ? _settings : _main, *goes = on ? _main : _settings;
     if (on) { _hovered = nil; _active = nil; _overMiddle = NO; _onRow = NO; [self showPointed]; }
+    NSResponder *fr = self.window.firstResponder;
+    if (([fr isKindOfClass:NSView.class] && [(NSView *)fr isDescendantOf:goes]) || (on && _middle.askBar.focused)) [self.window makeFirstResponder:self];
     BOOL fade = self.window.isVisible && self.layer && !MMWindowReduceMotion();
     comes.hidden = NO;
-    if (!fade) { comes.alphaValue = 1; goes.alphaValue = 1; goes.hidden = YES; return; }
+    if (!fade) { comes.alphaValue = 1; goes.alphaValue = 1; goes.hidden = YES; if (!on) [self applyPendingAskFill]; return; }
     // As 197-b: what goes is gone at once, and what comes rises 6 points into its place over 0.3 s, fast at first.
     NSRect home = comes.frame;
     home.origin.y = self.bandTop;
@@ -396,18 +399,19 @@ BOOL MMWindowTakesPresses(NSView *view) {
         if (settled) return;
         settled = YES;
         self->_flips--;
-        if (turn != self->_settingsTurn) return;
-        if (self.showsWelcome) {
-            self->_settings.hidden = YES;
-            self->_settings.alphaValue = 1;
-            self->_main.alphaValue = 1;
-            return;
+        if (turn == self->_settingsTurn) {
+            if (self.showsWelcome) {
+                self->_settings.hidden = YES;
+                self->_settings.alphaValue = 1;
+                self->_main.alphaValue = 1;
+            } else if (self.showsSettings == on) {
+                if (comes.frame.origin.y != self.bandTop) comes.frame = NSMakeRect(0, self.bandTop, home.size.width, home.size.height);
+                comes.alphaValue = 1;
+                goes.hidden = YES;
+                goes.alphaValue = 1;
+            }
         }
-        if (self.showsSettings != on) return;
-        if (comes.frame.origin.y != self.bandTop) comes.frame = NSMakeRect(0, self.bandTop, home.size.width, home.size.height);
-        comes.alphaValue = 1;
-        goes.hidden = YES;
-        goes.alphaValue = 1;
+        if (!self->_flips) { [self applyPendingAskFill]; [self finishAskFocus]; }
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFlip + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {

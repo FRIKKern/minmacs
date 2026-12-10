@@ -1,0 +1,21 @@
+{
+  "id": "clang-module-cache",
+  "title": "Clang module caches",
+  "group": "apple",
+  "class": "leak",
+  "paths": [
+    "~/Library/Developer/Xcode/DerivedData/ModuleCache.noindex/",
+    "~/Library/Developer/Xcode/DerivedData/*/ModuleCache.noindex/",
+    "/private/var/folders/*/*/C/clang/ModuleCache/",
+    "~/.cache/clang/ModuleCache/"
+  ],
+  "signature": "aged-cache",
+  "minAge": 2678400,
+  "keepWhileRunning": ["clang", "clang++", "clang-[0-9]*", "clang++-[0-9]*", "xcodebuild", "XCBBuildService", "XCBuildService", "swift-frontend", "swiftc", "swift-driver"],
+  "every": 21600,
+  "rebuild": "The compiler rebuilds modules as needed",
+  "sources": [
+    "https://github.com/llvm/llvm-project/blob/main/clang/lib/Driver/ToolChains/Clang.cpp",
+    "https://github.com/llvm/llvm-project/blob/main/llvm/lib/Support/Unix/Path.inc"
+  ]
+}

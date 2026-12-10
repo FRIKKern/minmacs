@@ -9,7 +9,7 @@
 // resources is {cpu_percent, memory_bytes, process_count}. An answer with no windows array is an older cmux.
 #import "Core/Know/MMAppInsides.h"
 #import "Core/Know/MMGit.h"
-#import <AppKit/AppKit.h>
+#import <CoreServices/CoreServices.h>
 
 NSString *const MMAppInsidesCmux = @"com.cmuxterm.app";
 
@@ -17,6 +17,13 @@ static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v lengt
 static NSNumber *Num(id v) { return [v isKindOfClass:NSNumber.class] ? v : nil; }
 static NSArray *Arr(id v) { return [v isKindOfClass:NSArray.class] ? v : @[]; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : @{}; }
+
+static pid_t Pid(id value) {
+    NSNumber *n = Num(value);
+    if (!n || CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID()) return 0;
+    double pid = n.doubleValue;
+    return pid > 0 && pid <= INT_MAX && floor(pid) == pid ? (pid_t)pid : 0;
+}
 
 /// cmux puts a status glyph in front of an agent's tab: "◐ repo check" reads "repo check", as MMWhere names it.
 static NSString *Clean(NSString *title) {
@@ -27,19 +34,25 @@ static NSString *Clean(NSString *title) {
     NSString *t = [[title substringFromIndex:i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     // One line, and never more than a row can hold whole.
     t = [[t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
-    return t.length > 120 ? [t substringToIndex:120] : t;
+    if (t.length <= 120) return t;
+    NSRange last = [t rangeOfComposedCharacterSequenceAtIndex:119];
+    return [t substringToIndex:NSMaxRange(last) <= 120 ? 120 : last.location];
 }
 
 /// Only an address on this Mac is kept from a browser tab: it is where a server of the person's own runs.
 static NSString *LocalURL(NSString *url) {
     NSURL *u = url ? [NSURL URLWithString:url] : nil;
     NSString *host = u.host.lowercaseString;
-    return [host isEqualToString:@"localhost"] || [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"::1"] || [host hasSuffix:@".localhost"] ? url : nil;
+    return [host isEqualToString:@"localhost"] || [host isEqualToString:@"127.0.0.1"] ||
+           [host isEqualToString:@"::1"] || [host isEqualToString:@"[::1]"] || [host hasSuffix:@".localhost"] ? url : nil;
 }
 
 static void Use(MMInsidesNode *n, NSDictionary *resources) {
-    n.cpuPercent = MAX([Num(resources[@"cpu_percent"]) doubleValue], 0);
-    n.bytes = (uint64_t)MAX([Num(resources[@"memory_bytes"]) longLongValue], 0);
+    double cpu = Num(resources[@"cpu_percent"]).doubleValue;
+    n.cpuPercent = isfinite(cpu) && cpu > 0 ? cpu : 0;
+    NSNumber *bytes = Num(resources[@"memory_bytes"]);
+    if (bytes && [bytes compare:@0] != NSOrderedAscending &&
+        [bytes compare:@(UINT64_MAX)] != NSOrderedDescending) n.bytes = bytes.unsignedLongLongValue;
 }
 
 static MMInsidesNode *Node(NSString *kind, NSString *ref, NSString *title) {
@@ -50,7 +63,7 @@ static MMInsidesNode *Node(NSString *kind, NSString *ref, NSString *title) {
 
 /// A process and every one under it, at most 400 in all, and its pid and theirs into pids.
 static MMInsidesNode *Process(NSDictionary *p, NSMutableArray<NSNumber *> *pids, NSInteger depth) {
-    pid_t pid = (pid_t)[Num(p[@"pid"]) intValue];
+    pid_t pid = Pid(p[@"pid"]);
     if (pid <= 0 || pids.count >= 400) return nil;
     [pids addObject:@(pid)];
     MMInsidesNode *n = Node(@"process", @(pid).stringValue, Str(p[@"name"]) ?: @"");
@@ -95,7 +108,7 @@ static MMInsidesNode *Process(NSDictionary *p, NSMutableArray<NSNumber *> *pids,
             NSMutableDictionary<NSNumber *, NSString *> *status = [NSMutableDictionary new];
             for (id t in Arr(ws[@"tags"])) {
                 NSDictionary *tag = Dict(t);
-                pid_t pid = (pid_t)[Num(tag[@"pid"]) intValue];
+                pid_t pid = Pid(tag[@"pid"]);
                 if (pid > 0 && Str(tag[@"value"])) status[@(pid)] = Clean(tag[@"value"]);
             }
             NSMutableArray *panes = [NSMutableArray new], *spacePids = [NSMutableArray new];
@@ -116,7 +129,10 @@ static MMInsidesNode *Process(NSDictionary *p, NSMutableArray<NSNumber *> *pids,
                     for (id pr in Arr(s[@"processes"])) { MMInsidesNode *n = [pr isKindOfClass:NSDictionary.class] ? Process(pr, pids, 0) : nil; if (n) [procs addObject:n]; }
                     tab.children = procs; tab.pids = pids;
                     // The foreground process: what the person sees running in the tab.
-                    for (id g in Arr(s[@"foreground_pgids"])) if ([Num(g) intValue] > 0 && [pids containsObject:@([g intValue])]) { tab.pid = [g intValue]; break; }
+                    for (id g in Arr(s[@"foreground_pgids"])) {
+                        pid_t pid = Pid(g);
+                        if (pid && [pids containsObject:@(pid)]) { tab.pid = pid; break; }
+                    }
                     for (NSNumber *pid in pids) if (status[pid]) { tab.status = status[pid]; break; }
                     [tabs addObject:tab]; [panePids addObjectsFromArray:pids];
                 }
@@ -139,7 +155,8 @@ static NSString *CmuxPath(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *fake = Str(env[@"MINMACS_HOME"]) ? Str(env[@"MINMACS_CMUX"]) : nil;
     if (fake) return fake;
-    NSURL *u = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:MMAppInsidesCmux];
+    NSArray<NSURL *> *apps = CFBridgingRelease(LSCopyApplicationURLsForBundleIdentifier((__bridge CFStringRef)MMAppInsidesCmux, NULL));
+    NSURL *u = apps.firstObject;
     NSString *p = [u.path stringByAppendingPathComponent:@"Contents/Resources/bin/cmux"];
     return p && [NSFileManager.defaultManager isExecutableFileAtPath:p] ? p : nil;
 }

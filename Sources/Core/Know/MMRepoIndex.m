@@ -488,6 +488,9 @@ static NSArray<NSString *> *DefaultRoots(void) {
         for (NSString *d in changedDirs) if ([self matters:d]) { any = YES; break; }
         if (!any) return;
     }
+#ifdef MM_TESTS
+    if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"walk-request", @"");
+#endif
     @synchronized (self) {
         if (_walking) { _again = YES; return; }
         NSTimeInterval since = _lastWalk ? -_lastWalk.timeIntervalSinceNow : INFINITY;
@@ -962,7 +965,12 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = old[@"status"], *history = old[@"history"];
     BOOL statusOK = !force && status && [old[@"sfp"] isEqualToString:sfp];
-    if (!statusOK) { status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES; }
+    if (!statusOK) {
+#ifdef MM_TESTS
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
+#endif
+        status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
+    }
     if (!history || ![old[@"hfp"] isEqualToString:hfp]) {
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
         [self count:@"historyRuns" by:1];
@@ -1131,8 +1139,17 @@ static size_t UpdateWidth(void) {
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
                                          changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) {
+                MMRepoIndexTestStep(@"batch-begin", root);
+                for (NSString *dir in dirs) MMRepoIndexTestStep(rescan ? @"rescan" : @"event", dir);
+            }
+#endif
             [me invalidate:dirs subtrees:rescan];
             [me refresh:rescan ? nil : dirs];
+#ifdef MM_TESTS
+            if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"batch-end", root);
+#endif
         }];
         if (fw) [watches addObject:fw];
     }
@@ -1140,6 +1157,18 @@ static size_t UpdateWidth(void) {
     @synchronized (self) { stopped = gen != _watchGen; if (!stopped) _watches = watches; }
     if (stopped) for (MMFolderWatch *fw in watches) [fw stop];   // stopWatching came while the streams started
 }
+
+#ifdef MM_TESTS
+- (BOOL)changeNeedsWalkForTesting:(NSString *)dir {
+    return [self matters:dir];
+}
+
+- (void)flushEventsForTesting {
+    NSArray *watches;
+    @synchronized (self) { watches = _watches; }
+    for (MMFolderWatch *watch in watches) [watch flushEventsForTesting];
+}
+#endif
 
 - (void)stopWatching {
     NSArray *watches;
