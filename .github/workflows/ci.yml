@@ -106,6 +106,7 @@ jobs:
         if: always()
         run: |
           tools/ci-group.sh stop "$RUNNER_TEMP/shard.pgid" || true
+          case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
   # The one check to require: green only when every shard and the renders passed, and every section has a shard.

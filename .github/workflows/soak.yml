@@ -40,6 +40,7 @@ jobs:
         run: |
           tools/ci-group.sh stop "$RUNNER_TEMP/test.pgid" || true
           tools/ci-group.sh stop "$RUNNER_TEMP/soak.pgid" || true
+          case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
       - name: Keep the soak's report
         if: always()
