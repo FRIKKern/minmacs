@@ -160,8 +160,8 @@ for hs_kind in plain deaf; do
   check "harness: and its record is gone ($hs_kind)" 0 "$(ls -A "$hs_fg" | grep -c .)"
 done
 : >"$hs_fl"
-check "harness: a fixture's own exit status comes through fixture_run" "7 ok" \
-  "$( (fixture_groups=$hs_fg fixture_log=$hs_fl; fixture_run 30 /bin/sh -c 'exit 7'); echo "$? $(cut -f1 "$hs_fl")")"
+(fixture_groups=$hs_fg fixture_log=$hs_fl; fixture_run 30 /bin/sh -c 'exit 7')
+check "harness: a fixture's own exit status comes through fixture_run" "7 ok" "$? $(cut -f1 "$hs_fl")"
 (fixture_groups=$hs_fg fixture_log=-; fixture_run 30 /bin/sh -c 'sleep 300 & echo $! >"$1"' sh "$hs_dir/left.pid") 2>/dev/null
 check "harness: what a fixture leaves in its group when it ends is stopped" "0 " "$? $(alive_pids "$(cat "$hs_dir/left.pid")")"
 # A cancel: TERM to fixture_run's wrapper, which is in the shard's group, stops the fixture's group too.
@@ -172,16 +172,36 @@ hs_wait_pids "$hs_pids" 2
 kill -TERM "$hs_w"; wait "$hs_w"; hs_st=$?
 procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_w" | tr '\n' ' ')
 check "harness: TERM to fixture_run stops its fixture's group" "143 2 " "$hs_st $(grep -c . "$hs_pids") $(alive_pids $(cat "$hs_pids"))"
+# A fixture process that no signal ends, as one in state U, keeps its stdout open. Its caller reads that from a file:
+# inside $(...) it would wait for the pipe to close, forever. The stand-in leaves the group with setsid, so
+# fixture_run cannot stop it, and holds the fixture's stdout.
+cat >"$hs_dir/holder.sh" <<'SH'
+perl -MPOSIX=setsid -e 'setsid(); open my $f, ">", $ARGV[0] or die; print $f "$$\n"; close $f; sleep 300' "$1" &
+echo out
+sleep 300
+SH
+hs_t0=$SECONDS
+(fixture_groups=$hs_fg fixture_log=-; fixture_run 1 /bin/sh "$hs_dir/holder.sh" "$hs_dir/holder.pid" >"$hs_dir/holder.out" 2>/dev/null)
+hs_st=$?
+hs_h=$(cat "$hs_dir/holder.pid" 2>/dev/null); procs="$procs $hs_h"
+check "harness: a leftover that holds a fixture's stdout does not hold up its caller" "124 yes out $hs_h" \
+  "$hs_st $([ $((SECONDS - hs_t0)) -le 8 ] && echo yes || echo "no: $((SECONDS - hs_t0)) s") $(cat "$hs_dir/holder.out") $(alive_pids $hs_h)"
+[ -n "$hs_h" ] && kill "$hs_h" 2>/dev/null
+procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_h" | tr '\n' ' ')
+# So no section reads a fixture's output through a pipe or $(...): each writes it to a file first.
+check "harness: no section runs fixture_run inside \$(...) or into a pipe" "" \
+  "$(ls test/*.sh test/*/*.sh | grep -vx test/harness.sh | xargs grep -nE '\$\(.*fixture_run|fixture_run.*[^|]\|[^|]' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' | tr '\n' ';')"
 
 echo "-- teardown: the fixtures are stopped and gone before the test home is removed"
 # test.sh's teardown lines, run on a fake test home. A fixture in a recorded group, whose fixture_run was killed, and a
-# process that only names the home. The fixture writes, when its TERM comes, whether its folder is still there.
+# process that only names the home. The fixture is told its home in the environment, so its command line does not
+# name it: only its group's record leads cleanup to it. It writes, when its TERM comes, whether its folder is there.
 sed -n '/^# ----- teardown: /,/^# ----- end of teardown -----$/p' test.sh >"$hs_dir/teardown.lines"
 check "harness: test.sh's teardown lines are found" yes \
   "$(grep -q '^cleanup() {' "$hs_dir/teardown.lines" && grep -q '^stop_all() {' "$hs_dir/teardown.lines" && echo yes || echo no)"
 cat >"$hs_dir/td-fixture.sh" <<'SH'
-trap 'if [ -d "$1/work" ]; then echo "there at TERM" >>"$2"; else echo "gone at TERM" >>"$2"; fi; exit 0' TERM
-mkdir -p "$1/work"; echo "started $$" >>"$2"
+trap 'if [ -d "$TD_HOME/work" ]; then echo "there at TERM" >>"$1"; else echo "gone at TERM" >>"$1"; fi; exit 0' TERM
+mkdir -p "$TD_HOME/work"; echo "started $$" >>"$1"
 while :; do sleep 0.1; done
 SH
 {
@@ -191,7 +211,7 @@ SH
   cat "$hs_dir/teardown.lines"
   printf '%s\n' '[ "${HS_STUCK:-}" = 1 ] && stop_fixture_groups() { echo "fake: a fixture group outlived SIGKILL" >&2; return 1; }'
   printf '%s\n' 'trap cleanup EXIT'
-  printf '%s\n' 'perl "$ROOT/tools/fixture-group.pl" run 300 "$fixture_groups" - /bin/sh "$4" "$MINMACS_HOME" "$out" &'
+  printf '%s\n' 'TD_HOME=$MINMACS_HOME perl "$ROOT/tools/fixture-group.pl" run 300 "$fixture_groups" - /bin/sh "$4" "$out" &'
   printf '%s\n' 'hs_fw=$!'
   printf '%s\n' 'perl -e "sleep 300" "$MINMACS_HOME/names-the-home" & echo "user $!" >>"$out"'
   printf '%s\n' 'n=0; while ! grep -q started "$out" && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done'

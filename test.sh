@@ -222,6 +222,8 @@ stop_procs() {
 # home_users: "pid stat command" of each process whose command line names the test home, zombies left out. The home's
 # name is made by mktemp for this run alone, so whatever names it was started by this run.
 home_users() {
+  # index($0, "") is 1, so an empty name would match every process: then nothing matches.
+  [ -n "$MINMACS_HOME" ] && [ -n "$MINMACS_HOME_P" ] || return 0
   ps -A -o pid=,stat=,command= | HU_A="$MINMACS_HOME" HU_B="$MINMACS_HOME_P" HU_SELF=$$ \
     awk '$1 != ENVIRON["HU_SELF"] && $2 !~ /^Z/ && (index($0, ENVIRON["HU_A"]) || index($0, ENVIRON["HU_B"]))'
 }
