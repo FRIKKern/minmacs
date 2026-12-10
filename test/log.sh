@@ -9,7 +9,7 @@
 # pass plans one server that is no process, so the fresh check keeps it. No process is signaled, and the login item
 # is a fake.
 
-lg_dir="$(cd "$MINMACS_HOME" && pwd -P)/log.$$"
+lg_dir="$MINMACS_HOME_P/log.$$"
 mkdir -p "$lg_dir"
 lg_shell="Sources/Shell/MMWindowFeed.m Sources/Shell/MMWindowRestFeed.m Sources/Shell/MMWindowInsides.m Sources/Shell/MMWindowControllerInsides.m Sources/Shell/MMWindowRows.m Sources/Shell/MMWindowAgent.m Sources/Shell/MMWindowRules.m Sources/Shell/MMWindowJSON.m Sources/Shell/MMFixRunner.m Sources/Shell/MMWindowLog.m Sources/Shell/MMWindowLogVerb.m Sources/Shell/MMWindowLogRun.m Sources/Shell/MMWindowController.m Sources/Shell/MMWindowControllerPresses.m Sources/Shell/MMWindowLogFold.m Sources/Shell/MMAsk.m Sources/Shell/MMAskGains.m Sources/Shell/MMAskCLI.m Sources/Shell/MMAskClaude.m Sources/Shell/MMKeepCLI.m Sources/Shell/MMWindowMenu.m Sources/Shell/MMWindowActs.m"
 lg_ui="Sources/UI/Window/MMWindowModel.m Sources/UI/Window/MMWindowServing.m Sources/UI/Window/MMWindowAnswer.m Sources/UI/Window/MMWindowFixtureAsk.m Sources/UI/Window/MMWindowCounts.m Sources/UI/Window/MMWindowCollapse.m Sources/UI/Window/MMWindowRest.m Sources/UI/Window/MMWindowFixtureRest.m Sources/UI/Window/MMWindowSelf.m Sources/UI/Window/MMWindowFixture.m Sources/UI/Window/MMWindowFixtureRows.m Sources/UI/Window/MMWindowFixtureMore.m Sources/UI/Window/MMWindowFixtureLog.m Sources/UI/Window/MMWindowFixtureWeek.m Sources/UI/Window/MMPermsModel.m Sources/UI/MMFormat.m"

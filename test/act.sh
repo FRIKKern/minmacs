@@ -7,6 +7,12 @@
 
 act_dir="$MINMACS_HOME/act"
 mkdir -p "$act_dir/fixtures"
+act_headless=$(TMPDIR="$CC_TMP" bash test/headless/core-act.sh 2>&1)
+act_headless_r=$?
+printf '%s\n' "$act_headless"
+check "act: the standalone Core Act checks pass" 0 "$act_headless_r"
+[ "${1:-}" = --headless ] && return
+
 act_cc="clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 $act_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/act/act.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$act_dir/acttest" >"$act_dir/build.log" 2>&1
@@ -16,7 +22,8 @@ check "act: the test binary builds with no warnings" 0 "$act_r"
 clang -Wall -Werror -o "$act_dir/fixture" test/act/fixture.c >>"$act_dir/build.log" 2>&1
 check "act: the fixture process builds" 0 "$?"
 
-# Nothing in Act empties the Trash, and nothing deletes a file but MMRemovalApply in MMRemovalApply.m. It deletes
+# Nothing in Act empties the whole Trash, and nothing deletes a file but MMRemovalApply.m: MMRemovalApply, and the
+# purge's one checked delete of what MinMacs itself put in the Trash, MMRemovalPurgeTrashed, test/pace.sh. It deletes
 # nothing MMRemovalDecide answers for, since that answer always keeps a way back, and acts only behind the wall.
 # test/removal.sh checks that one place.
 check "act: no permanent delete in Sources/Core/Act outside MMRemovalApply.m" 0 \

@@ -40,9 +40,11 @@
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Act/MMClutterAct.h"
 #import "Core/Act/MMNotice.h"
+#import "Core/Act/MMTrashPurge.h"
 #import "Core/MMExpert.h"
 #import "Core/MMCore.h"
 #import "Core/MMPerformance.h"
+#import "Core/MMPace.h"
 #import "Core/Runtime/MMSelfCost.h"
 #import "Core/MMRest.h"
 

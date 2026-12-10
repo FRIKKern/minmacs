@@ -1,6 +1,6 @@
 // Undo records, the Trash, git bundles, restore and tool commands. Patterns P52 and P53 of SYNTHESIS.md section 1.7.
-// Principle 5: nothing is lost unless the person chose so. The record is written before the action, MinMacs never
-// empties the Trash, and what cannot be verified is kept. Where a removed thing goes is MMRemoval.h's one decision.
+// Principle 5: nothing is lost unless the person chose so. The record is written before the action, an item MinMacs
+// sent to the Trash keeps its way back for its whole undo window, MMTrashPurge.h, and what cannot be verified is kept. Where a removed thing goes is MMRemoval.h's one decision.
 #import <Foundation/Foundation.h>
 @class MMClutterTrashCheck;
 
@@ -55,7 +55,7 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// P52. The one undo engine for every expert.
 @interface MMUndo : NSObject
 + (instancetype)shared;
-/// Writes a pending record and returns it. Always called before the action starts.
+/// Writes a pending record and returns it, or nil if it could not be written. Called before the action starts.
 /// parent is the rid of a Wrap Up record, or nil. A Wrap Up is one record with a part for each action in it.
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload;
@@ -64,7 +64,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// Writes the complete payload, including removal of keys from a previous note.
 - (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record;
 - (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
-/// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. Never empties the Trash.
+/// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. It deletes nothing: MMTrashPurge.h
+/// deletes it from there once its undo window passed.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error;
 - (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error;
@@ -194,6 +195,12 @@ void MMNoticeTrashUnwritten(NSString *expert, NSArray<NSString *> *paths, NSStri
 /// *unread YES, when something is there that is not a list MinMacs wrote, or one of its entries is not one MinMacs
 /// writes: an old path or a Trash path that is no real path, or no inode. Then nothing in it is believed.
 NSArray<NSDictionary *> *MMRemovalTrashListItems(NSString *rid, BOOL *unread);
+/// The rid of every list in that folder, sorted, or none when the folder is not one of this user's.
+NSArray<NSString *> *MMRemovalTrashListRids(void);
+/// Adds marks to the entry for from and to, such as {"purged": time} once Act/MMTrashPurge.h deleted it, or
+/// {"purgeSkipped": why} once its identity no longer held, so it is never tried again. Never changes from, to, the
+/// identity or the time it moved. NO when the list has no such entry or cannot be written.
+BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDictionary *marks);
 
 /// P53. A tool's own cleanup command, run first in its dry-run form.
 /// New code. uv says direct edits to its cache are never safe, and Go's module cache is read-only on this Mac.
