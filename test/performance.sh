@@ -6,7 +6,7 @@
 pf_dir="$MINMACS_HOME/performance.$$"
 mkdir -p "$pf_dir/fixtures" "$pf_dir/home"
 # A home of its own, so the gains rows of other sections never reach the look-back checks.
-pf_home=$(cd "$pf_dir/home" && pwd -P)
+pf_home=$(cd "$pf_dir/home" && pwd -P); testpath "$pf_home"
 # -O2 as build.sh builds the app, so the bench line reads what the app pays.
 pf_cc="clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 $pf_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/performance/performance.m \

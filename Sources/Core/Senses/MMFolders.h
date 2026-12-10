@@ -23,6 +23,8 @@
 /// Compiled only with -DMM_TESTS. A watch with no stream, as one is right after a start with a saved id, and the
 /// stream's callback, so a check hands it the batches FSEvents would. Issue #84.
 @interface MMFolderWatch (Checks)
+/// Drain events already pending on a running stream. The test owns the stream's start and stop.
+- (void)flushEventsForTesting;
 + (instancetype)replayingWatchNamed:(NSString *)name changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed;
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags ids:(const FSEventStreamEventId *)ids;
 @end

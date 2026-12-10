@@ -4,7 +4,7 @@
 # permission, opens System Settings or puts a window on screen. Then it renders the panel's states, in light and dark
 # and both with Increase Contrast, with tools/render.sh into the test home, and reads the render's own checks.
 
-pm_dir="$(cd "$MINMACS_HOME" && pwd -P)/perms.$$"
+pm_dir="$MINMACS_HOME_P/perms.$$"
 mkdir -p "$pm_dir/home"
 pm_files="Sources/Core/Senses/MMPermissions.h Sources/Core/Senses/MMPermissions.m Sources/Core/Senses/MMPermProbe.m Sources/Core/Senses/MMPermDock.m \
   Sources/UI/Window/MMPermsModel.h Sources/UI/Window/MMPermsModel.m Sources/UI/Window/MMPermsUI.h Sources/UI/Window/MMPermsParts.h \

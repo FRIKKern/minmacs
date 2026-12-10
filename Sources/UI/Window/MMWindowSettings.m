@@ -31,6 +31,7 @@ static NSString *CardMark(NSString *card) {
 static NSString *RowMark(NSString *ownerID) {
     if ([ownerID isEqualToString:MMSettingsMeasureTrash]) return @"trash";
     if ([ownerID isEqualToString:MMSettingsTempCleanup]) return @"layers";
+    if ([ownerID isEqualToString:MMSettingsPurgeOwnTrash]) return @"trash";
     if ([ownerID isEqualToString:MMPermsFullDisk]) return @"lock";
     return @{@"awake": @"sun", @"agents": @"spark", @"server": @"server", @"lid": @"laptop", @"login": @"power", @"rule:servers": @"server",
              @"rule:apps": @"memory", @"rule:worktrees": @"branch", @"rule:caches": @"layers", @"prs": @"branch", @"askclaude": @"spark", @"permissions": @"lock"}[ownerID ?: @""] ?: @"display";

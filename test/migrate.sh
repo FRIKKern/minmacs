@@ -9,7 +9,7 @@
 # and apps, and the person's Trash, so a read that missed the fixture home fails instead of reading the real one.
 # The only process this section starts is the fixture listener for one imported stop.
 
-mg_dir=$(cd "$MINMACS_HOME" && mkdir -p "migrate$$" && cd "migrate$$" && pwd -P)
+mg_dir=$(cd "$MINMACS_HOME" && mkdir -p "migrate$$" && cd "migrate$$" && pwd -P); testpath "$mg_dir"
 mg_old="$mg_dir/old"
 mg_tool="$mg_dir/tool"
 mg_run_id=$$

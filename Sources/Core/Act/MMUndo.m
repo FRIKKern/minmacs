@@ -1,6 +1,6 @@
 // The one undo engine: records, the Trash, the recovery folder, git bundles, restore and tool commands.
 // Ported from WorkForest's WFRemove and WFRestore, LocoHost's restart command and Noo-Noo's Grave.
-// Records go to the log of P38 as append-only rows. Nothing here deletes a file, and nothing empties the Trash.
+// Records go to the log of P38 as append-only rows. Nothing here deletes a file. What goes from the Trash goes through MMTrashPurge.h.
 // The one place Act deletes is MMRemovalApply in MMRemovalApply.m, and MMRemovalDecide never asks it to: everything
 // MinMacs removes keeps a way back.
 #import <AppKit/AppKit.h>
