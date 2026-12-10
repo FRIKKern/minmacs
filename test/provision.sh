@@ -4,7 +4,7 @@
 # gets, fake fdesetup and socketfilterfw, a fake sudo that only writes that it was called, a SoftwareUpdate prefs file
 # of its own, a fixture app folder and a fake canary release folder, so nothing reaches the network. One case runs the
 # built binary, cold, in a home of its own. Nothing here changes this Mac or its prefs.
-pv="$(cd "$MINMACS_HOME" && pwd -P)/provision.$$"
+pv="$MINMACS_HOME_P/provision.$$"
 mkdir -p "$pv"
 PV_TOOLS="$ROOT/test/provision"
 pv_limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }

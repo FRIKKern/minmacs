@@ -312,7 +312,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)windowSetSwitch:(NSString *)switchID on:(BOOL)on {
-    if ([switchID isEqualToString:MMSettingsMeasureTrash] || [switchID isEqualToString:MMSettingsTempCleanup]) {
+    if ([switchID isEqualToString:MMSettingsMeasureTrash] || [switchID isEqualToString:MMSettingsTempCleanup] || [switchID isEqualToString:MMSettingsPurgeOwnTrash]) {
         dispatch_async(Queue(), ^{ MMWindowSetElevatedSwitch(switchID, on, @"window"); [self send]; });
         return;
     }

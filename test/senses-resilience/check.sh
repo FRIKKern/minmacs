@@ -16,7 +16,7 @@ fi
 # Name the fixture home through the Data volume so Foundation keeps the physical /private/var spelling.
 sr_physical=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$sr_dir")
 CFFIXED_USER_HOME="/System/Volumes/Data$sr_physical/home" \
-  perl -e 'alarm shift; exec @ARGV' 20 "$sr_probe" "$sr_dir" >"$sr_dir/results" 2>"$sr_dir/probe.log"
+  perl -e 'alarm shift; exec @ARGV' "$(test_time 20)" "$sr_probe" "$sr_dir" >"$sr_dir/results" 2>"$sr_dir/probe.log"
 sr_status=$?
 check "senses resilience: probe exits within its time limit" 0 "$sr_status"
 [ "$sr_status" -eq 0 ] || tail -20 "$sr_dir/probe.log"

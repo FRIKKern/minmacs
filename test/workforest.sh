@@ -6,7 +6,7 @@
 # path. The one process this section starts is a sleep inside one fixture worktree, and only that pid is stopped.
 # Git facts come from Core's repo index, which reads the fixture repos through the cold CLI's fact source.
 
-wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P)
+wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P); testpath "$wf"
 mkdir -p "$wf/bin" "$wf/home" "$wf/legacy" "$wf/claude" "$wf/codex"
 # A support folder of its own, so this section's reviews and undo rows never reach another section's counts.
 wf_top="$MINMACS_HOME"
