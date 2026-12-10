@@ -5,7 +5,7 @@
 # The only process it starts is the fake cmux, which runs a sleeper built from test/insomnia/sleeper.c under a name
 # of this run. MinMacs stops it when the events reader stops.
 
-hs=$(cd "$MINMACS_HOME" && mkdir -p history && cd history && pwd -P)
+hs=$(cd "$MINMACS_HOME" && mkdir -p history && cd history && pwd -P); testpath "$hs"
 mkdir -p "$hs/bin" "$hs/home" "$hs/cmux"
 hs_tool="$hs/bin/history-$$"
 hs_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)

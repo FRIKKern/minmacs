@@ -5,7 +5,7 @@
 # The removal paths themselves are checked end to end where their fixtures live: caches and tool rows in
 # test/noonoo.sh, worktrees in test/workforest.sh, Wrap Up in test/wrapup.sh and the window in test/window.sh.
 
-rm_dir=$(cd "$MINMACS_HOME" && pwd -P)/removal$$
+rm_dir=$MINMACS_HOME_P/removal$$
 mkdir -p "$rm_dir/fx" "$rm_dir/inner" "$rm_dir/outer"
 rm_cc="clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2046
