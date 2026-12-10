@@ -2793,8 +2793,12 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     return items;
 }
 
-- (BOOL)scanDue {
+- (BOOL)scanDue { return [self scanDueWithin:INFINITY]; }
+
+- (BOOL)scanDueWithin:(NSTimeInterval)most {
     BOOL changed = [self verifyTrashMeasurement];
+    most = MAX(kMinEvery, most > 0 ? most : INFINITY);
+    [self loadIfNeeded];
     NSArray *items = self.items;
     BOOL scoped;
     NSSet *paths = [self chromeClonePathsScoped:&scoped];
@@ -2814,7 +2818,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
             if (IsTrash(k) && !_trashVerified) continue;
             BOOL chrome = [k.kindID isEqualToString:kChromeClones];
             if (chrome && incomplete) continue;
-            NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : k.every;
+            NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : MIN(k.every, most);
             if ((chrome && (inventory.stale || retryChrome)) || now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
         }
     }

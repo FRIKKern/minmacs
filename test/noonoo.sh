@@ -7,7 +7,7 @@
 # into $nn/Trash, never the person's Trash, and every check that moves one restores it. Cleanup stops only the pid
 # this section started.
 
-nn=$(cd "$MINMACS_HOME" && pwd -P)/nn$$
+nn=$MINMACS_HOME_P/nn$$
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')

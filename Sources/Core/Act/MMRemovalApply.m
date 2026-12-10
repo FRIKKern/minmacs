@@ -4,7 +4,10 @@
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Store/MMStore.h"
+#import "Core/Know/MMSizer.h"
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -136,6 +139,109 @@ NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSDictionary<NSString *
     }
     if (!go.count) { if (error) *error = Problem(@"no member has a real path"); return 0; }
     return [MMUndo.shared trashMembers:go checked:checks asFolder:name record:record refused:refused error:error];
+}
+
+#pragma mark - What MinMacs empties from the Trash, Act/MMTrashPurge.h
+//
+//   checked item in a Trash ──exclusive rename──▶ .minmacs-purge-<tag>-<inode> beside it ──same file?──▶ deleted
+//                                                                                        └─ no ──▶ renamed back
+//
+// The wall here is its own: the item lies directly in the person's Trash, or a check's own Trash, never the Trash
+// itself, and it is the very file the caller's identity names, by inode and volume UUID, held open across the rename.
+
+static BOOL Spelled(NSString *path);
+
+/// How far the date added may lie past the recorded move: the list's time is written a moment after the rename.
+static const NSTimeInterval kAddedSlack = 120;
+
+/// When the held item came into the folder it is in, the date added that APFS keeps, read from the descriptor, so no
+/// name can be swapped between the check and the read. A move into another folder sets it; a rename within the same
+/// folder, as the aside below, keeps it. -1 when it cannot be read.
+static NSTimeInterval AddedTime(int held) {
+#ifdef MM_TESTS
+    if (getenv("MINMACS_TEST_NO_ADDED_TIME")) return -1;
+#endif
+    struct attrlist al = {0};
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_ADDEDTIME;
+    struct { uint32_t length; struct timespec added; } __attribute__((packed)) buf;
+    if (fgetattrlist(held, &al, &buf, sizeof buf, 0) != 0 || buf.length < sizeof buf) return -1;
+    return (NSTimeInterval)buf.added.tv_sec + buf.added.tv_nsec / 1e9;
+}
+
+/// Why the item MinMacs moved at movedAt is not the one that lies in the Trash now by its date added, or nil. An item
+/// the person put back and trashed again has the same inode, but came into the Trash later: it is theirs now.
+static NSString *AddedWhyNot(int held, NSTimeInterval movedAt) {
+    if (movedAt <= 0) return nil;
+    NSTimeInterval added = AddedTime(held);
+    if (added < 0) return @"cannot read when it was added to the Trash";
+    if (added > movedAt + kAddedSlack) return @"it was put in the Trash again after MinMacs moved it there";
+    return nil;
+}
+
+NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone) {
+    if (freed) *freed = 0;
+    if (gone) *gone = NO;
+    if (!to.length || ![to hasPrefix:@"/"] || !Spelled(to) || !MMRecordNumber(identity, @"ino")) return @"cannot verify which file it is";
+    struct stat st;
+    if (lstat(to.fileSystemRepresentation, &st) != 0) {
+        if (errno == ENOENT) { if (gone) *gone = YES; return @"it is no longer in the Trash"; }
+        return @"cannot verify it: the Trash refused a look";
+    }
+    NSString *real = MMRemovalRealPath(to);
+    if (!real) return @"cannot verify where it lies";
+    NSString *testTrash = MMRemovalTestHome() ? (MMRemovalRealPath(MMTrashFolder() ?: @"") ?: @"") : nil;
+    if (!MMPathLiesInTrash(real, MMRemovalRealPath(NSHomeDirectory()), getuid(), testTrash)) return @"it does not lie directly in the Trash";
+    BOOL uuidUnread = NO;
+    if (MMFileIsEntryCheck(real, identity, &uuidUnread) != 1)
+        return uuidUnread ? @"cannot read the id of the volume that holds it" : @"another file is at its place in the Trash: its inode changed";
+    BOOL never = NO;
+    int held = MMRemovalOpenItem(real, &never);
+    if (held < 0) return never ? @"it is a pipe, a socket or a device" : @"cannot hold it to check it";
+    struct stat hs;
+    if (fstat(held, &hs) != 0 || (unsigned long long)hs.st_ino != MMRecordNumber(identity, @"ino").unsignedLongLongValue) {
+        close(held);
+        return @"another file is at its place in the Trash: its inode changed";
+    }
+    if (dryRun) {
+        NSString *later = AddedWhyNot(held, movedAt);
+        if (!later && freed) *freed = [MMSizer quick:real].freedIfDeleted;
+        close(held);
+        return later;
+    }
+    NSString *safeTag = [[tag componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
+    NSString *aside = [real.stringByDeletingLastPathComponent stringByAppendingPathComponent:
+                       [NSString stringWithFormat:@".minmacs-purge-%@-%llu", safeTag.length ? safeTag : @"item", (unsigned long long)hs.st_ino]];
+    if (renameatx_np(AT_FDCWD, real.fileSystemRepresentation, AT_FDCWD, aside.fileSystemRepresentation, RENAME_EXCL) != 0) {
+        int e = errno;
+        close(held);
+        return [NSString stringWithFormat:@"it could not be set aside to delete: %s", strerror(e)];
+    }
+    struct stat as;
+    if (lstat(aside.fileSystemRepresentation, &as) != 0 || as.st_ino != hs.st_ino || as.st_dev != hs.st_dev) {
+        // Something else took the name between the check and the rename. It goes back, and nothing is deleted.
+        (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
+        close(held);
+        return @"another file took its place in the Trash";
+    }
+    // The very file, held across the rename: was it in the Trash since MinMacs moved it, or put there again later?
+    NSString *later = AddedWhyNot(held, movedAt);
+    if (later) {
+        (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
+        close(held);
+        return later;
+    }
+    close(held);
+    uint64_t size = [MMSizer quick:aside].freedIfDeleted;
+    NSError *e = nil;
+    if (!Unlink(aside, &e)) {
+        // What is left goes back to its name in the Trash, where the person sees it, never hidden.
+        if (lstat(aside.fileSystemRepresentation, &as) == 0)
+            (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
+        return [@"it could not be deleted: " stringByAppendingString:e.localizedDescription ?: @"no reason given"];
+    }
+    if (freed) *freed = size;
+    return nil;
 }
 
 #pragma mark - What a Wrap Up stages

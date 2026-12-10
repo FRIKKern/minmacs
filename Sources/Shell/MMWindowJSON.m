@@ -99,7 +99,14 @@ NSString *MMWindowKindName(MMWindowKind kind) {
         return a;
     };
     return @{@"memory": @{@"used": @(self.memoryUsed), @"total": @(self.memoryTotal), @"slices": slices(self.memory)},
-             @"disk": @{@"free": @(self.diskFree), @"total": @(self.diskTotal), @"slices": slices(self.disk)}};
+             @"disk": @{@"free": @(self.diskFree), @"total": @(self.diskTotal), @"slices": slices(self.disk),
+                        @"pace": @{@"measured": @(self.paceMeasured), @"level": self.paceLevel ?: @"calm",
+                                   @"fillBytesPerHour": self.paceMeasured ? @(round(self.diskFillPerHour)) : (id)NSNull.null,
+                                   @"hoursToFull": self.diskHoursToFull >= 0 && (self.paceMeasured || [self.paceLevel isEqualToString:@"full"])
+                                       ? @(round(self.diskHoursToFull * 10) / 10) : (id)NSNull.null},
+                        @"freedToday": @(self.diskFreedToday), @"inTrash": @(self.diskInTrash),
+                        @"trashWindowHours": @(self.trashWindowHours), @"purgeOwnTrash": @(self.purgeOwnTrash),
+                        @"lines": MMWindowPaceLines(self)}};
 }
 @end
 

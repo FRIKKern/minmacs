@@ -5,6 +5,7 @@
 // registry finds in that sample, the session index and the repo index. A rebuild never samples on its own,
 // except right after an exit, when the last sample still lists the process that ended.
 #import "Core/MMCore.h"
+#import "Core/MMPace.h"
 #import <os/log.h>
 #import <stdatomic.h>
 #import <unistd.h>
@@ -429,6 +430,7 @@ void MMCoreStart(void) {
 
     // 5. The review broker: a scheduled wake per expert.
     StartReviews();
+    MMPaceStart();              // the disk's pace: runs cleanup when it fills fast, and empties MinMacs's own Trash items
 
     // 6. The core socket, so a CLI call reaches this app.
     ServeCoreVerbs();
@@ -460,6 +462,7 @@ void MMCoreStop(void) {
     [MMSenses.shared stop];
     [MMHistory.shared stop];
     MMHistoryWeekStop();
+    MMPaceStop();
     [MMAgentEvents.shared stop];
     [MMSessions.shared stopWatching];
     if (gSessionsToken) { [NSNotificationCenter.defaultCenter removeObserver:gSessionsToken]; gSessionsToken = nil; }

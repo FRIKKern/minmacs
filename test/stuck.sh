@@ -28,7 +28,7 @@ st_jsonl "$st_h/claude/projects/held-proj/held-session.jsonl"
 # Its own home, so the socket and the log are this run's alone. The tool stops Core and exits by itself.
 # core.sock's path must fit in sun_path, 104 bytes with its NUL, and under a long TMPDIR "$st_h/home/core.sock" does
 # not. So this home is a short folder of the run's own under /tmp, removed at the end of the section.
-st_hh=$(mktemp -d /tmp/mmst.XXXXXX) || st_hh=""
+st_hh=$(test_fixture_root /tmp) || st_hh=""
 # An empty MINMACS_HOME would be the real support folder, so with no folder the run points at one that is not there.
 [ -n "$st_hh" ] || st_hh="$st_dir/no-short-home"
 MINMACS_HOME="$st_hh" CLAUDE_CONFIG_DIR="$st_h/claude" CODEX_HOME="$st_h/codex" MINMACS_ROOTS="$st_h/none" \
@@ -60,7 +60,7 @@ for st_mode in volumes fda; do
 done
 
 echo "-- unreadable worktree roots keep their last count"
-st_roots="$(cd "$st_dir" && pwd -P)/roots"
+st_roots="$(cd "$st_dir" && pwd -P)/roots"; testpath "$st_roots"
 mkdir -p "$st_roots/guarded/repo" "$st_roots/plain/repo" "$st_roots/open"
 for st_repo in "$st_roots/guarded/repo" "$st_roots/plain/repo"; do
   git -C "$st_repo" -c init.defaultBranch=main init -q
@@ -307,4 +307,4 @@ check "stuck: no handler waits on the socket line with no limit" 0 "$(grep -c 'd
 check "stuck: the session read takes no lock a caller waits on" 0 "$(grep -c '_readLock' Sources/Core/Know/MMSessions.m)"
 check "stuck: the app's verbs never build a snapshot cold while Core runs" 1 "$(grep -c 'if (s || !MMCoreRunning()) return s;' Sources/CLI/MMCLI.m)"
 check "stuck: PRIVACY.md says what is left alone" 1 "$(grep -c '^## What MinMacs reads without asking' docs/PRIVACY.md)"
-case "$st_hh" in /tmp/mmst.??????) rm -rf "$st_hh" ;; esac
+test_fixture_cleanup "$st_hh"

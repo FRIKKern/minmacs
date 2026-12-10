@@ -61,7 +61,7 @@ lh_stop_all() { for f in "$lh"/pids/pid-*; do [ -e "$f" ] && kill -9 "${f##*pid-
 lh_fresh() { [ "$(lh_listening "$P")" = yes ] && "$LH" close "$P" --yes --force >/dev/null 2>&1; lh_stop_all; lh_serve "$P" "${1:-plain}"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null; }
 
 # The project folder: a package.json, a README, a secret .env and an agent session that started just before the server.
-APPDIR=$(cd "$lh/app" && pwd -P)
+APPDIR=$(cd "$lh/app" && pwd -P); testpath "$APPDIR"
 printf '{"name": "fixture-app", "description": "Fixture project for the localhost tests", "scripts": {"dev": "python3 -m http.server"}}' > "$lh/app/package.json"
 printf '# Fixture\n\nA small server that test.sh starts and stops.\n' > "$lh/app/README.md"
 printf 'API_TOKEN=ENVSECRET999\n' > "$lh/app/.env"
@@ -112,6 +112,13 @@ check "ready --http finds IPv6 even when IPv4 is silent on the same port" True "
 check "ready --http respects a short timeout on a silent listener" True "$(printf '%s' "$lh_ready" | json 'j["timeout"]')"
 check "ready finds IPv6 while IPv4 connect stalls" True "$(printf '%s' "$lh_ready" | json 'j["dual_tcp"]')"
 check "free skips an IPv6-only listener with a full backlog" True "$(printf '%s' "$lh_ready" | json 'j["saturated_ipv6"]')"
+check "the IPv4-reset check fails a ready that takes any IPv4 answer for an open port" True \
+  "$(printf '%s' "$lh_ready" | json 'j["dual_tcp_rejects_ipv4_any"]')"
+# macOS 27 answers a connect to a full listen queue with RST where earlier kernels drop the SYN. Without root a
+# loopback connect cannot be made to hang there, so on such a kernel the IPv4 check proves the reset case.
+if [ "$(printf '%s' "$lh_ready" | json 'j["ipv4_full_backlog"]' 2>/dev/null)" = reset ]; then
+  echo "  note  a full IPv4 listen backlog resets a connect on this kernel; the stalled-IPv4 case is not exercised here"
+fi
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"

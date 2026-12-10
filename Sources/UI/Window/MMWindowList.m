@@ -300,6 +300,7 @@ static BOOL HasHour(MMWindowGroup *g) {
     NSMutableArray<NSArray<NSString *> *> *out = [NSMutableArray new];
     [out addObject:@[disk ? @"Free" : @"In use", same ? [NSString stringWithFormat:@"%@ of %@", part[0], whole] : [NSString stringWithFormat:@"%@ %@ of %@", part[0], part[1], whole]]];
     if (disk && ring.diskTotal > ring.diskFree) [out addObject:@[@"In use", MMWindowBytes(ring.diskTotal - ring.diskFree, YES)]];
+    if (disk) [out addObjectsFromArray:MMWindowPaceLines(ring)];
     return out;
 }
 
