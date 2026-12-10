@@ -59,7 +59,7 @@ gn_under() { awk -v h="$1" '$0 == h { on = 1; next } on && /^$/ { exit } on'; }
 # A server under an app, both ended by fixes: its memory came back once. In a home of its own, so the counts above hold.
 if [ -x "$gn_dir/gainstest-$$" ]; then
   echo "-- a process two fixes end counts once"
-  gn_tw="$(cd "$gn_dir" && pwd -P)/twice-home"; mkdir -p "$gn_tw/fixtures"
+  gn_tw="$(cd "$gn_dir" && pwd -P)/twice-home"; testpath "$gn_tw"; mkdir -p "$gn_tw/fixtures"
   MINMACS_HOME="$gn_tw" "$gn_dir/gainstest-$$" "$gn_dir/gainsfixture-$$" "$gn_tw/fixtures" twice >"$gn_dir/twice.txt" 2>"$gn_dir/twice-err.txt"
   gn_r=$?
   check "gains: the twice checks ran to the end" "0 END" "$gn_r $(tail -1 "$gn_dir/twice.txt")"
@@ -73,7 +73,7 @@ fi
 # deletes nothing. The verb then reads the one row not measured that the binary left in that home's log.
 if [ -x "$gn_dir/gainstest-$$" ]; then
   echo "-- a removal whose size was not measured"
-  gn_un="$(cd "$gn_dir" && pwd -P)/unsized-home"; mkdir -p "$gn_un/fixtures"
+  gn_un="$(cd "$gn_dir" && pwd -P)/unsized-home"; testpath "$gn_un"; mkdir -p "$gn_un/fixtures"
   MINMACS_HOME="$gn_un" "$gn_dir/gainstest-$$" "$gn_dir/gainsfixture-$$" "$gn_un/fixtures" unsized >"$gn_dir/unsized.txt" 2>"$gn_dir/unsized-err.txt"
   gn_r=$?
   check "gains: the unsized checks ran to the end" "0 END" "$gn_r $(tail -1 "$gn_dir/unsized.txt")"
@@ -106,3 +106,6 @@ if [ -x "$gn_dir/gainstest-$$" ]; then
       }
       END { printf "%d %d %d", n, p, bad }')"
 fi
+
+# The disk's pace and the Trash purge, whose freed and in-the-Trash split these rows keep.
+. ./test/gains/pace.sh

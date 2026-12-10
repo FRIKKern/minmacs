@@ -18,6 +18,11 @@ BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by) {
     MMElevatedScope scope;
     if ([switchID isEqualToString:MMSettingsMeasureTrash]) scope = MMElevatedTrashMeasurement;
     else if ([switchID isEqualToString:MMSettingsTempCleanup]) scope = MMElevatedTempCleanup;
+    else if ([switchID isEqualToString:MMSettingsPurgeOwnTrash]) {
+        // Only the person's press turns it on, and the log keeps who did. The next pace tick reads it.
+        MMSetSetting(MMElevatedPrefKey(MMElevatedPurgeOwnTrash), @(on), by);
+        return YES;
+    }
     else return NO;
     // The window and Settings can write on different queues. Finish invalidating before a new opt-in can publish.
     @synchronized (MMClutterCatalog.class) {
@@ -102,7 +107,7 @@ MMWindowSettings *MMWindowSettingsFrom(MMPerformance *p, MMWindowExtras *extras)
     MMPermsLook look = extras.fullDiskLook;
     st.fullDiskNote = MMPermsSettingsNote(look);
     [switches addObjectsFromArray:MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
-                                                           MMElevatedEnabled(MMElevatedTempCleanup), look)];
+                                                           MMElevatedEnabled(MMElevatedTempCleanup), MMElevatedEnabled(MMElevatedPurgeOwnTrash), look)];
     st.switches = switches;
     return st;
 }
@@ -180,6 +185,7 @@ void MMWindowWelcomeDone(void) {
     x.loginOn = loginOn;
     x.pullsOn = [MMPulls enabled];
     x.askClaudeOn = MMPrefBool(MMAskClaudeKey, YES);
+    x.purgeOwnTrashOn = MMElevatedEnabled(MMElevatedPurgeOwnTrash);
     MMRepoIndex *index = MMRepoIndex.shared;
     x.worktreesLooked = !index.roots.count ? MMWindowLookedNowhere : index.walked ? MMWindowLookedDone : MMWindowLookedNotYet;
     x.cachesLooked = !MMClutterRoot() ? MMWindowLookedNowhere : MMClutterCatalog.shared.lastScan ? MMWindowLookedDone : MMWindowLookedNotYet;

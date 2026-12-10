@@ -1,6 +1,6 @@
 // The one undo engine: records, the Trash, the recovery folder, git bundles, restore and tool commands.
 // Ported from WorkForest's WFRemove and WFRestore, LocoHost's restart command and Noo-Noo's Grave.
-// Records go to the log of P38 as append-only rows. Nothing here deletes a file, and nothing empties the Trash.
+// Records go to the log of P38 as append-only rows. Nothing here deletes a file. What goes from the Trash goes through MMTrashPurge.h.
 // The one place Act deletes is MMRemovalApply in MMRemovalApply.m, and MMRemovalDecide never asks it to: everything
 // MinMacs removes keeps a way back.
 #import <AppKit/AppKit.h>
@@ -16,6 +16,7 @@
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Runtime/MMTCPPort.h"
 
 static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
@@ -38,8 +39,9 @@ static MMUndoState StateFrom(NSString *s) {
 
 #pragma mark - The log
 
-static void LogAppend(NSDictionary *body) {
-    [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+static BOOL LogAppend(NSDictionary *body) {
+    MMLogEntry *entry = [MMLog.shared append:kTable rid:body[@"rid"] expert:body[@"expert"] subject:body[@"subject"] state:body[@"state"] body:body];
+    return [MMRecordString(entry.body, @"rid") isEqualToString:body[@"rid"]];
 }
 /// Issue #52. What the log said for a question, kept until MMLogTableStamp(kTable) moves, so a list asked again with nothing
 /// written since parses nothing: the stranded and waiting lists each read every record, and Noo-Noo's Undo list read
@@ -237,6 +239,14 @@ static NSString *PayloadDamage(NSDictionary *p) {
 @end
 
 @implementation MMUndoRecord
+- (NSInteger)restartPort {
+    NSNumber *port = MMRecordNumber(MMRecordDict(self.payload, @"restart"), @"port");
+    if (!port && [self.expert isEqualToString:@"locohost"])
+        port = MMRecordNumber(MMRecordDict(self.payload, @"legacy"), @"port");
+    NSInteger value = port.integerValue;
+    return value >= 1 && value <= UINT16_MAX && port.doubleValue == value ? value : 0;
+}
+
 + (instancetype)fromBody:(NSDictionary *)b {
     if (![b isKindOfClass:NSDictionary.class] || ![b[@"rid"] isKindOfClass:NSString.class]) return nil;
     MMUndoRecord *r = [MMUndoRecord new];
@@ -362,7 +372,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     return u;
 }
 
-- (void)write:(MMUndoRecord *)r { LogAppend(r.body); }
+- (BOOL)write:(MMUndoRecord *)r { return LogAppend(r.body); }
 
 - (MMUndoRecord *)begin:(NSString *)expert kind:(NSString *)kind finding:(NSString *)findingID subject:(NSString *)subject
                     why:(NSString *)why by:(NSString *)by parent:(NSString *)parent payload:(NSDictionary *)payload {
@@ -370,7 +380,7 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     r.rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] substringToIndex:12].lowercaseString;
     r.expert = expert; r.kind = kind; r.findingID = findingID; r.subject = subject; r.why = why; r.by = by;
     r.parentRid = parent; r.state = MMUndoPending; r.at = NSDate.date; r.payload = payload ?: @{};
-    @synchronized (self) { [self write:r]; }
+    @synchronized (self) { if (![self write:r]) return nil; }
     return r;
 }
 
@@ -380,6 +390,13 @@ static NSString *Tail(NSString *s, NSUInteger max) {
         NSMutableDictionary *p = [record.payload mutableCopy] ?: [NSMutableDictionary new];
         [p addEntriesFromDictionary:more];
         record.payload = p;
+        [self write:record];
+    }
+}
+
+- (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record {
+    @synchronized (self) {
+        record.payload = payload;
         [self write:record];
     }
 }
@@ -771,9 +788,10 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)restart:(NSDictionary *)r pid:(pid_t *)pid {
+- (NSString *)restart:(NSDictionary *)r port:(NSInteger)port pid:(pid_t *)pid {
     NSString *cmd = r[@"command"];
     if (![cmd isKindOfClass:NSString.class] || !cmd.length) return @"the record has no restart command";
+    if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
     NSDictionary *env = [r[@"env"] isKindOfClass:NSDictionary.class] ? r[@"env"] : nil;
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
@@ -1116,7 +1134,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     BOOL failed = r.state == MMUndoFailed;   // only what it moved aside comes back, never a restart or a relaunch
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;
-        problem = [self restart:MMRecordDict(p, @"restart") pid:&pid];
+        problem = [self restart:MMRecordDict(p, @"restart") port:r.restartPort pid:&pid];
         if (pid) done[@"restartedPid"] = @(pid);
     }
     NSArray<NSDictionary *> *trashed = MMRecordList(p, @"trashed"), *staged = MMRecordList(p, @"staged");

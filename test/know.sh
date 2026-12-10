@@ -5,13 +5,15 @@
 
 K="$MINMACS_HOME/know"
 mkdir -p "$K/bin" "$K/proj/sub" "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/projects/fixture" "$CODEX_HOME"
-K=$(cd "$K" && pwd -P)
+K=$(cd "$K" && pwd -P); testpath "$K"
 KT="$K/knowtool"
 clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources \
   $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/know/*.m -framework Cocoa -framework IOKit -framework UserNotifications \
   -lsqlite3 -o "$KT" >"$K/clang.log" 2>&1
 check "the Know tool builds" 0 "$?"
 check "the Know sources have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$K/clang.log")"
+"$KT" resilience
+check "the Know resilience checks pass" 0 "$?"
 # The fixtures run under names of their own, so nothing else that looks for a fakeagent can reach them.
 # Other runs on this Mac start fake agents too, so the names carry this run's pid and stay under 16 characters.
 KA="mmka$$"; KH="mmkh$$"

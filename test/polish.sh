@@ -6,7 +6,7 @@
 # high port this section picks, and a folder with hard links for Investigate. MINMACS_ROOTS points inside the fixture.
 # The server runs in a session of its own, and cleanup stops only its pid, read from its own pid file.
 
-pl=$(cd "$MINMACS_HOME" && pwd -P)/pl$$
+pl=$MINMACS_HOME_P/pl$$
 pl_procs_before="$procs"
 mkdir -p "$pl/bin" "$pl/pids" "$pl/claude/projects" "$pl/codex" "$pl/render"
 pl_top="$MINMACS_HOME"; pl_saved_claude="$CLAUDE_CONFIG_DIR"; pl_saved_codex="$CODEX_HOME"

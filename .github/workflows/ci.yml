@@ -37,7 +37,7 @@ jobs:
             sections: locohost ask
             render: true
           - shard: 2
-            sections: git graph idle links net performance removal fixes headers log
+            sections: git graph idle links net performance removal fixes headers log harness
           - shard: 3
             sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
           - shard: 4
@@ -48,12 +48,38 @@ jobs:
       # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # Issue #342: a self-hosted runner keeps its workspace between jobs, and one bad run left a chain of folders
+      # whose path was too long for rm -rf, so every later checkout on that runner failed with ENAMETOOLONG. This
+      # removes, from this job's own workspace only, any top-level entry that holds a path near PATH_MAX or a name
+      # with a control character. Python's rmtree deletes relative to each folder's descriptor, so length is no limit.
+      - name: Clear a workspace that checkout cannot
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -I - "$GITHUB_WORKSPACE" <<'PY'
+          import os, shutil, sys
+          ws = sys.argv[1]
+          odd = lambda n: any(ord(c) < 32 for c in n)
+          for name in os.listdir(ws) if os.path.isdir(ws) else []:
+              p = os.path.join(ws, name)
+              tree = os.path.isdir(p) and not os.path.islink(p)
+              bad = odd(name)
+              # fwalk opens each folder relative to its parent's descriptor, so a path past PATH_MAX is no error.
+              for root, dirs, files, fd in os.fwalk(p) if tree and not bad else []:
+                  if any(odd(n) or len(os.fsencode(os.path.join(root, n))) >= 1000 for n in dirs + files):
+                      bad = True
+                      break
+              if bad:
+                  print("removing %r from the workspace: a path in it is too long or has a control character" % name)
+                  shutil.rmtree(p) if tree else os.unlink(p)
+          PY
       # The tests need no token, and the Studio's runner keeps its folder between jobs.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Issue #342: the shard runs as a process group of its own, which a cancel and the cleanup below stop as one.
+      # exec makes tools/ci-group.sh the step's process, so the runner's SIGINT and SIGTERM reach it.
       - name: Test core, ${{ matrix.sections }}
-        run: ./test.sh ${{ matrix.sections }}
+        run: exec tools/ci-group.sh run "$RUNNER_TEMP/shard.pgid" ./test.sh ${{ matrix.sections }}
       # The menu kit's and the window's renders and their DESIGN.md checks, kept as the render artifact.
       - name: Render the menus and check them
         if: always() && matrix.render
@@ -72,12 +98,16 @@ jobs:
         with:
           name: render
           path: build/render/**/*.png
-      # Fixture apps the tests start with open(1) belong to launchd, not this job, so a cancelled job leaves them
-      # running, and the Studio's runner is not thrown away like GitHub's. Every fixture lives in MINMACS_HOME, under
-      # this job's temp folder, so this stops whatever still runs from there: SIGTERM, then SIGKILL.
+      # A cancelled job's shard can outlive its step, and the Studio's runner is not thrown away like GitHub's. First
+      # the shard's own process group, by the id the step wrote down: ./test.sh and all it started that stayed in it.
+      # Then fixture apps the tests start with open(1), which belong to launchd, not this job: every fixture lives in
+      # MINMACS_HOME, under this job's temp folder, so this stops whatever still runs from there. SIGTERM, then SIGKILL.
       - name: Stop what the tests left running
         if: always()
-        run: pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
+        run: |
+          tools/ci-group.sh stop "$RUNNER_TEMP/shard.pgid" || true
+          case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
+          pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
   # The one check to require: green only when every shard and the renders passed, and every section has a shard.
   gate:

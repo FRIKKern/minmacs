@@ -1,0 +1,162 @@
+# ===== The harness and CI's guards, issue #342 =====
+# Sourced by test.sh. A cancelled CI shard's test.sh outlived its step: the runner had started it with SIGPIPE ignored,
+# so each write to the closed log failed and /bin/sh kept the text in its stdout buffer, and the next $(...) captured
+# it again. A path made that way began with test output, and mkdir -p made a chain of folders of it in the workspace,
+# too long for actions/checkout to remove. This checks each guard against that: SIGPIPE back to default, check()
+# stopping on a lost log, testpath, tools/ci-group.sh, and ci.yml's step that clears such a workspace.
+# Every fixture lives in $MINMACS_HOME/harness.$$. Every process it starts is in a process group it made, stopped by
+# that group's id or by its pid, and taken out of procs again.
+
+hs_dir="$MINMACS_HOME_P/harness.$$"
+mkdir -p "$hs_dir"
+# hs_closed <out> <script> [arg ...]: runs a script with /bin/sh as a CI runner did after a cancel: SIGPIPE ignored and
+# stdout a pipe whose reader is gone. Prints its exit status. The script writes what it found to fd 3, here <out>.
+hs_closed() {
+  hs_o=$1; shift
+  perl -e '$SIG{PIPE} = "IGNORE"; pipe(my $r, my $w) or die; close $r; open STDOUT, ">&", $w or die; exec "/bin/sh", @ARGV' \
+    "$@" 3>"$hs_o" 2>/dev/null
+  echo $?
+}
+
+echo "-- a lost log: SIGPIPE ignored, stdout closed"
+# The probe: one line nobody reads, then a path made from $(cd ... && pwd -P), as test/perms.sh made pm_dir.
+cat >"$hs_dir/probe-body.sh" <<'EOF'
+echo "  -- a line nobody reads"
+hs_p="$(cd "$HS_DIR" && pwd -P)/perms.1"
+printf '%s' "$hs_p" >&3
+EOF
+# Without the fix the captured path starts with the line that could not be written. This shows the hazard is real here.
+hs_st=$(HS_DIR="$hs_dir" hs_closed "$hs_dir/before.out" "$hs_dir/probe-body.sh")
+check "harness: unfixed, the shell runs on past the failed write" 0 "$hs_st"
+check "harness: unfixed, \$(...) captures the lost line into a path" yes \
+  "$(case "$(cat "$hs_dir/before.out")" in ("  -- a line nobody reads"*) echo yes ;; (*) echo no ;; esac)"
+# With test.sh's own lines first, the run stops at the failed write and the path is never made.
+sed -n '/^if \[ "${MINMACS_TEST_SIGPIPE:-}" != default \]; then$/,/^unset MINMACS_TEST_SIGPIPE$/p' test.sh >"$hs_dir/probe.sh"
+check "harness: test.sh's SIGPIPE lines are found" 4 "$(grep -c . "$hs_dir/probe.sh")"
+cat "$hs_dir/probe-body.sh" >>"$hs_dir/probe.sh"
+hs_st=$(HS_DIR="$hs_dir" hs_closed "$hs_dir/after.out" "$hs_dir/probe.sh")
+check "harness: with test.sh's lines, the run stops on SIGPIPE" 141 "$hs_st"
+check "harness: and makes no path of the lost line" "" "$(cat "$hs_dir/after.out")"
+# check() itself stops when its line cannot be written, whatever SIGPIPE does.
+{ grep '^check() ' test.sh; printf 'pass=0; fail=0\ncheck a b b\necho reached >&3\n'; } >"$hs_dir/check.sh"
+check "harness: check() is found" 1 "$(grep -c '^check() ' "$hs_dir/check.sh")"
+check "harness: check() stops the run when it cannot write its line" 141 "$(hs_closed "$hs_dir/check.out" "$hs_dir/check.sh")"
+check "harness: and nothing after it runs" "" "$(cat "$hs_dir/check.out")"
+
+echo "-- testpath"
+hs_tp() { (testpath "$1") 2>/dev/null; echo $?; }
+check "harness: testpath takes the test home" 0 "$(hs_tp "$MINMACS_HOME")"
+check "harness: testpath takes a path in it" 0 "$(hs_tp "$MINMACS_HOME/a/b")"
+check "harness: testpath takes a path in its physical path" 0 "$(hs_tp "$MINMACS_HOME_P/a")"
+check "harness: testpath refuses an empty path" 2 "$(hs_tp "")"
+check "harness: testpath refuses a relative path" 2 "$(hs_tp "a/b")"
+check "harness: testpath refuses a path outside the test home" 2 "$(hs_tp "${TMPDIR:-/tmp}/elsewhere")"
+check "harness: testpath refuses a sibling that shares the name's start" 2 "$(hs_tp "${MINMACS_HOME}x/a")"
+check "harness: testpath refuses .. out of the test home" 2 "$(hs_tp "$MINMACS_HOME/../x")"
+check "harness: testpath refuses a newline" 2 "$(hs_tp "$MINMACS_HOME/a
+b")"
+check "harness: testpath refuses the path of #342, test output in front" 2 "$(hs_tp "  -- checks without a model
+  FAIL  rv unit runs   got 127, want 0
+$MINMACS_HOME_P/perms.1")"
+# test.sh makes the home in the physical temp root, test_tmp_root, which is what TMPDIR names with its links resolved
+# and no trailing slash: on a Mac /var/folders/... is /private/var/folders/....
+check "harness: test.sh's home is in the temp root and real" yes \
+  "$(case "$MINMACS_HOME_P" in ("${test_tmp_root%/}"/minmacs-test.*) [ -d "$MINMACS_HOME_P" ] && [ "$MINMACS_HOME_P" = "$(cd -P "$MINMACS_HOME_P" && pwd -P)" ] && echo yes ;; (*) echo no ;; esac)"
+# test.sh's own lines that make the home, run alone with another TMPDIR. They print the home they made to fd 3.
+sed -n '/^test_tmp_root=/,/^export MINMACS_HOME$/p' test.sh >"$hs_dir/home.sh"
+check "harness: test.sh's lines that make the home are found" yes \
+  "$(grep -q '^MINMACS_HOME=\$(mktemp' "$hs_dir/home.sh" && tail -1 "$hs_dir/home.sh" | grep -qx 'export MINMACS_HOME' && echo yes || echo no)"
+printf 'printf %%s "$MINMACS_HOME_P" >&3\n' >>"$hs_dir/home.sh"
+hs_root="$hs_dir/temp root"; mkdir -p "$hs_root"
+hs_got=$(TMPDIR="$hs_root/" /bin/sh "$hs_dir/home.sh" 3>&1 2>/dev/null)
+check "harness: with TMPDIR ending in a slash the home is made in it" yes \
+  "$(case "$hs_got" in ("$hs_root"/minmacs-test.*) [ -d "$hs_got" ] && echo yes ;; (*) echo "no: $hs_got" ;; esac)"
+hs_bad="$hs_dir/bad
+root"
+mkdir -p "$hs_bad"
+check "harness: a temp root with a newline in it is refused, and nothing made there" "2 0" \
+  "$(TMPDIR="$hs_bad" /bin/sh "$hs_dir/home.sh" 3>/dev/null 2>/dev/null; echo $?) $(ls -A "$hs_bad" | grep -c .)"
+
+echo "-- tools/ci-group.sh: a cancel stops the whole shard"
+# A fake shard: a background subshell with a child, and a foreground sh with a background sleep. Each writes its pid.
+cat >"$hs_dir/shard.sh" <<'EOF'
+echo $$ >>"$1"
+( sleep 300 & echo $! >>"$1"; wait ) &
+echo $! >>"$1"
+sh -c 'echo $$ >>"$1"; sleep 300 & echo $! >>"$1"; wait' sh "$1"
+EOF
+# hs_group <pgid>: how many processes of that group run, zombies left out.
+hs_group() { ps -A -o pgid=,stat= | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { n++ } END { print n + 0 }'; }
+# hs_wait_pids <file> <n>: waits up to 10 seconds until the shard wrote n pids.
+hs_wait_pids() { hs_n=0; while [ "$(grep -c . "$1" 2>/dev/null)" -lt "$2" ] && [ $hs_n -lt 100 ]; do sleep 0.1; hs_n=$((hs_n+1)); done; }
+hs_gid() { read -r hs_g _ <"$1" 2>/dev/null; echo "${hs_g:-}"; }
+for hs_sig in TERM INT; do
+  hs_f="$hs_dir/shard-$hs_sig.pgid"; hs_pids="$hs_dir/pids-$hs_sig"; : >"$hs_pids"
+  # Started as a background job, so it begins with SIGINT ignored, as a shell's job does: INT must reach it anyway.
+  tools/ci-group.sh run "$hs_f" /bin/sh "$hs_dir/shard.sh" "$hs_pids" >/dev/null 2>&1 &
+  hs_w=$!; procs="$procs $hs_w"
+  hs_wait_pids "$hs_pids" 5
+  hs_g=$(hs_gid "$hs_f")
+  check "harness: the shard runs as its own group, 5 processes ($hs_sig)" "5 yes" \
+    "$(hs_group "$hs_g") $([ "$hs_g" = "$(head -1 "$hs_pids")" ] && echo yes || echo no)"
+  kill -"$hs_sig" "$hs_w"
+  wait "$hs_w"; hs_st=$?
+  procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_w" | tr '\n' ' ')
+  check "harness: SIG$hs_sig to the step stops it" "$([ $hs_sig = TERM ] && echo 143 || echo 130)" "$hs_st"
+  check "harness: and nothing of its group survives ($hs_sig)" 0 "$(hs_group "$hs_g")"
+done
+check "harness: the command's own exit status comes through" 7 \
+  "$(tools/ci-group.sh run "$hs_dir/exit.pgid" /bin/sh -c 'exit 7' >/dev/null 2>&1; echo $?)"
+
+echo "-- tools/ci-group.sh stop: what a killed step left"
+hs_f="$hs_dir/shard-kill.pgid"; hs_pids="$hs_dir/pids-kill"; : >"$hs_pids"
+tools/ci-group.sh run "$hs_f" /bin/sh "$hs_dir/shard.sh" "$hs_pids" >/dev/null 2>&1 &
+hs_w=$!
+hs_wait_pids "$hs_pids" 5
+hs_g=$(hs_gid "$hs_f")
+# The runner's last word is SIGKILL to the step: the wrapper cannot pass that on, so the group lives on.
+kill -KILL "$hs_w"; wait "$hs_w" 2>/dev/null
+check "harness: a SIGKILLed step leaves its group running" 5 "$(hs_group "$hs_g")"
+tools/ci-group.sh stop "$hs_f" >"$hs_dir/stop.out" 2>&1
+check "harness: stop ends it" "0 0" "$? $(hs_group "$hs_g")"
+tools/ci-group.sh stop "$hs_f" >"$hs_dir/stop2.out" 2>&1
+check "harness: stop again finds it ended" "0 1" "$? $(grep -c 'has ended' "$hs_dir/stop2.out")"
+check "harness: stop with no file stops nothing" 0 "$(tools/ci-group.sh stop "$hs_dir/none.pgid" >/dev/null 2>&1; echo $?)"
+printf 'not-a-pid\n' >"$hs_dir/bad.pgid"
+check "harness: stop refuses a file without a group id" 2 "$(tools/ci-group.sh stop "$hs_dir/bad.pgid" >/dev/null 2>&1; echo $?)"
+# A group whose leader started at another time than the file says is someone else's: nothing is signalled.
+perl -MPOSIX=setsid -e 'setsid(); exec "sleep", "60"' &
+hs_other=$!; procs="$procs $hs_other"
+sleep 0.3
+printf '%s Thu Jan  1 00:00:00 1970\n' "$hs_other" >"$hs_dir/other.pgid"
+tools/ci-group.sh stop "$hs_dir/other.pgid" >"$hs_dir/other.out" 2>&1
+check "harness: stop signals no group whose leader started at another time" "0 1" \
+  "$? $(hs_group "$hs_other")"
+kill "$hs_other" 2>/dev/null; wait "$hs_other" 2>/dev/null
+procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_other" | tr '\n' ' ')
+
+echo "-- ci.yml: the step that clears a workspace checkout cannot"
+sed -n "/python3 -I - \"\$GITHUB_WORKSPACE\" <<'PY'/,/^ *PY\$/p" .github/workflows/ci.yml | sed '1d;$d' | sed 's/^          //' >"$hs_dir/wsguard.py"
+check "harness: ci.yml's workspace step is found" yes "$(grep -q 'shutil.rmtree' "$hs_dir/wsguard.py" && echo yes || echo no)"
+hs_ws="$hs_dir/ws"; mkdir -p "$hs_ws/src/a/b" "$hs_ws/.git/objects"
+printf 'keep\n' >"$hs_ws/src/a/b/file.c"; printf 'keep\n' >"$hs_ws/README"; ln -s /usr/bin "$hs_ws/link"
+# #342's chain: nested folders named after test output, over 1,000 bytes in all, made relative to each folder.
+python3 -I - "$hs_ws" <<'EOF'
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY)
+names = ["  -- checks without a model\n  FAIL  rv unit runs   got 127, want 0\n  FAIL  .",
+         " " * 40 + "got st.sh: line 46: printf: write error: Broken pipe, want \n  FAIL  ."] * 6
+for n in names:
+    os.mkdir(n, dir_fd=fd); sub = os.open(n, os.O_RDONLY, dir_fd=fd); os.close(fd); fd = sub
+os.close(os.open("Info.plist", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)); os.close(fd)
+os.mkdir(os.path.join(sys.argv[1], "line\nbreak"))
+EOF
+python3 -I "$hs_dir/wsguard.py" "$hs_ws" >"$hs_dir/wsguard.out" 2>&1
+check "harness: the workspace step exits 0" 0 "$?"
+check "harness: it removes the chain and the odd name" 0 "$(ls -A "$hs_ws" | grep -c -e FAIL -e line)"
+check "harness: it leaves the rest" "keep keep /usr/bin .git" \
+  "$(cat "$hs_ws/src/a/b/file.c") $(cat "$hs_ws/README") $(readlink "$hs_ws/link") $(ls -A "$hs_ws" | grep -x .git)"
+python3 -I "$hs_dir/wsguard.py" "$hs_ws" >"$hs_dir/wsguard2.out" 2>&1
+check "harness: a clean workspace is left as it is" "0 0" "$? $(grep -c . "$hs_dir/wsguard2.out")"
+python3 -I "$hs_dir/wsguard.py" "$hs_dir/no-workspace" >/dev/null 2>&1
+check "harness: a missing workspace is no error" 0 "$?"

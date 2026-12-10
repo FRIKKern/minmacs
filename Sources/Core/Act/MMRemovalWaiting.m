@@ -32,7 +32,10 @@
     if (self.listedOldPath) return [NSString stringWithFormat:@"The list of its staging folder holds this name for a file with another id, which was at %@. MinMacs cannot tell that this is that file.", self.listedOldPath];
     return [NSString stringWithFormat:@"was at %@.", self.oldPath ?: @"a place its record does not say"];
 }
-- (NSString *)whyWord { return @[@"delete-failed", @"old-path-taken", @"put-back-failed", @"damaged", @"no-wrap-up", @"in-trash"][self.why]; }
+- (NSString *)whyWord {
+    NSArray *words = @[@"delete-failed", @"old-path-taken", @"put-back-failed", @"damaged", @"no-wrap-up", @"in-trash"];
+    return (NSUInteger)self.why < words.count ? words[self.why] : words[MMRemovalWaitDamaged];
+}
 - (NSDictionary *)json {
     id (^or)(id) = ^id(id v) { return v ?: NSNull.null; };
     return @{@"id": self.itemID, @"name": self.name ?: @"", @"oldPath": or(self.oldPath), @"listedOldPath": or(self.listedOldPath), @"stagedAt": self.stagedAt, @"bytes": @(self.bytes),
@@ -47,15 +50,18 @@ static int64_t BytesIn(NSString *path) {
     FTS *fts = fts_open(argv, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) return 0;
     int64_t sum = 0;
-    for (FTSENT *e; (e = fts_read(fts));)
-        if (e->fts_info != FTS_DP && e->fts_statp) sum += (int64_t)e->fts_statp->st_blocks * 512;
+    for (FTSENT *e; (e = fts_read(fts));) {
+        if (e->fts_info == FTS_DP || e->fts_info == FTS_NS || e->fts_info == FTS_ERR || !e->fts_statp) continue;
+        int64_t blocks = e->fts_statp->st_blocks;
+        if (blocks > (INT64_MAX - sum) / 512) { sum = INT64_MAX; break; }
+        if (blocks > 0) sum += blocks * 512;
+    }
     fts_close(fts);
     return sum;
 }
 static BOOL There(NSString *path) { struct stat st; return path.length && lstat(path.fileSystemRepresentation, &st) == 0; }
-/// YES when to lies directly in folder, a staging folder MMRemovalStagingFolderOf accepted.
-static BOOL In(NSString *folder, NSString *to) {
-    NSString *t = MMRemovalRealPath(to);
+/// YES when t, already a real path, lies directly in an accepted staging folder.
+static BOOL In(NSString *folder, NSString *t) {
     return folder && t && [t.stringByDeletingLastPathComponent isEqualToString:folder];
 }
 
@@ -98,9 +104,9 @@ NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void) {
             NSString *folder = MMRemovalStagingFolderOf(r);
             for (NSDictionary *x in staged) {
                 NSString *to = MMRecordString(x, @"to");
-                if (!to) continue;
-                [claimed addObject:to]; if (MMRemovalRealPath(to)) [claimed addObject:MMRemovalRealPath(to)];
-                if (!There(to) || !In(folder, to)) continue;
+                NSString *real = MMRemovalRealPath(to);
+                if (!In(folder, real) || MMRemovalStagingOwnName(real.lastPathComponent) || [claimed containsObject:real]) continue;
+                [claimed addObject:real];
                 MMRemovalWaitingItem *i = Item(r, to, MMRecordString(x, @"from"));
                 i.why = MMRemovalWaitDamaged; i.detail = r.moveDamage;
                 [out addObject:i];
@@ -121,13 +127,15 @@ NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void) {
         for (NSUInteger k = 0; k < both.count; k++) {
             NSDictionary *x = both[k];
             NSString *to = MMRecordString(x, @"to"), *from = MMRecordString(x, @"from");
-            if (!to) continue;
-            [claimed addObject:to]; if (MMRemovalRealPath(to)) [claimed addObject:MMRemovalRealPath(to)];
+            NSString *real = MMRemovalRealPath(to);
+            if (!real || MMRemovalStagingOwnName(real.lastPathComponent)) continue;
             // A Wrap Up that still runs, or that recovery settles at the next start, is not listed. Nor is what does
             // not lie in this Wrap Up's own staging folder: a record names it, but MinMacs never put it there. One
             // its record never named lies in a folder MMRemovalStranded found with MinMacs's marker for this Wrap Up.
-            NSString *in = folder ?: (k >= staged.count ? MMRemovalRealPath(to.stringByDeletingLastPathComponent) : nil);
-            if ((running && !damaged) || !There(to) || !In(in, to)) continue;
+            NSString *in = folder ?: (k >= staged.count ? real.stringByDeletingLastPathComponent : nil);
+            if (!In(in, real)) continue;
+            [claimed addObject:real];
+            if (running && !damaged) continue;
             // Another file than the one the folder's list names under this name, issue #79: the list's old path is
             // that other file's, so it is not given as this one's own, and nothing is said to sit at "its old place".
             NSString *listed = MMRemovalStagingListsAnother(to);

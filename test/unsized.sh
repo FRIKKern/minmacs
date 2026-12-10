@@ -6,7 +6,7 @@
 # neither has a size. That 0 is no reading: `work wrap-up --dry-run` printed it as what the Wrap Up would free, and
 # `work --json` gave it as a finding's diskFreed. Every run here is a dry run or a read, and nothing is removed.
 
-un_dir="$(cd "$MINMACS_HOME" && pwd -P)/unsized.$$"
+un_dir="$MINMACS_HOME_P/unsized.$$"
 un_code="$un_dir/code"; un_tree="$un_code/shop.worktrees/feat"
 mkdir -p "$un_code/shop.worktrees" "$un_dir/claude/projects" "$un_dir/codex" "$un_dir/root"
 un_git() { git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false -c init.defaultBranch=main "$@"; }
