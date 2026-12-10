@@ -4,7 +4,7 @@
 # $MINMACS_HOME/fixes<pid>: files to trash, a git repo with a worktree, a logging git wrapper and a support folder.
 # Nothing here touches the person's Trash, git config or files, and it starts no process that outlives a check.
 
-fx_dir="$(cd "$MINMACS_HOME" && pwd -P)/fixes$$"
+fx_dir="$MINMACS_HOME_P/fixes$$"
 mkdir -p "$fx_dir/bin"
 fx_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086

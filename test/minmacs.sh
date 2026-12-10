@@ -9,7 +9,7 @@
 
 mx="$MINMACS_HOME/mmx"
 mkdir -p "$mx/home" "$mx/rows" "$mx/pi"
-mx=$(cd "$mx" && pwd -P)
+mx=$(cd "$mx" && pwd -P); testpath "$mx"
 mxh="$mx/home"
 mx_run=$$
 mx_headless=${MINMACS_TEST_HEADLESS:-0}

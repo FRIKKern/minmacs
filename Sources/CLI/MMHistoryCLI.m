@@ -51,6 +51,33 @@ static NSString *DiskTrend(MMHistoryWeekTrend t) {
     return [NSString stringWithFormat:@"%@ At that pace the disk is full %@.", line, full];
 }
 
+/// The disk's pace in one line, Core/MMPace.h: how fast it fills, how long until nearly full, and what the pace asks.
+static NSString *PaceLine(NSDictionary *p) {
+    if (![p[@"measured"] boolValue]) return [NSString stringWithFormat:@"Disk pace: not measured yet, %@ of 5-minute points in the last 3 hours. The schedule runs cleanup meanwhile.", p[@"points"]];
+    double per = [p[@"fillBytesPerHour"] doubleValue];
+    NSString *rate = fabs(per) < 50e6 ? @"steady" : [NSString stringWithFormat:@"%@ %@ an hour", per > 0 ? @"filling" : @"freeing", MMWindowSizeText((uint64_t)llround(fabs(per)), YES)];
+    id h = p[@"hoursToLimit"];
+    NSString *full = [h isKindOfClass:NSNumber.class] ? ([h doubleValue] <= 0 ? @", under the limit now" : [NSString stringWithFormat:@", full in about %@ h", h]) : @"";
+    NSString *runs = [p[@"intervalSeconds"] doubleValue] > 0 ? [NSString stringWithFormat:@" Cleanup runs every %.0f min%@.", [p[@"intervalSeconds"] doubleValue] / 60, [p[@"deeper"] boolValue] ? @", one tier deeper" : @""]
+                                                             : @" Cleanup keeps its schedule.";
+    return [NSString stringWithFormat:@"Disk pace: %@%@ (%@, the limit is %@ free).%@", rate, full, p[@"level"], MMWindowSizeText([p[@"limitBytes"] unsignedLongLongValue], YES), runs];
+}
+
+/// What came back on disk today, split: freed, and moved to the Trash where it can still come back.
+static NSDictionary *Split(void) {
+    NSDictionary *s = [MMGains.shared summary:1 now:NSDate.date];
+    NSDictionary *t = [s[@"today"] isKindOfClass:NSDictionary.class] ? s[@"today"] : @{};
+    id week = [MMGains.shared summary:7 now:NSDate.date][@"total"];
+    NSDictionary *w = [week isKindOfClass:NSDictionary.class] ? week : @{};
+    return @{@"freedToday": t[@"diskBack"] ?: @0, @"freedTodayPartial": t[@"diskBackPartial"] ?: @NO,
+             @"inTrash": w[@"diskInTrash"] ?: @0, @"inTrashPartial": w[@"diskInTrashPartial"] ?: @NO};
+}
+
+static NSString *SplitLine(NSDictionary *g) {
+    return [NSString stringWithFormat:@"Disk back today: %@ freed; %@ still in the Trash, where it can come back.",
+            MMWindowSizeText([g[@"freedToday"] unsignedLongLongValue], YES), MMWindowSizeText([g[@"inTrash"] unsignedLongLongValue], YES)];
+}
+
 static int Week(MMArgs *a, NSString *d) {
     NSScanner *sc = [NSScanner scannerWithString:d];
     NSInteger days = 0;
@@ -64,6 +91,8 @@ static int Week(MMArgs *a, NSString *d) {
     if (a.json) {
         NSMutableDictionary *j = [MMHistoryWeekJSON(log, now, days) mutableCopy];
         j[@"app"] = @(a.inApp);
+        j[@"pace"] = MMPaceNowJSON(log, now);
+        j[@"gains"] = Split();
         [a printJSON:j];
         return 0;
     }
@@ -73,6 +102,8 @@ static int Week(MMArgs *a, NSString *d) {
     NSArray *disk = MMHistoryWeekHours(log, MMHistoryWeekDisk, now, days, NULL);
     [a print:@"%@", Held(disk, @"Disk free", YES)];
     [a print:@"%@", DiskTrend(MMHistoryWeekTrendOf(disk))];
+    [a print:@"%@", PaceLine(MMPaceNowJSON(log, now))];
+    [a print:@"%@", SplitLine(Split())];
     return 0;
 }
 
@@ -84,6 +115,8 @@ int MMHistoryVerb(MMArgs *a) {
     if (a.json) {
         NSMutableDictionary *j = [v.json mutableCopy];
         j[@"app"] = @(a.inApp);
+        if (MMLog.shared) j[@"pace"] = MMPaceNowJSON(MMLog.shared, 0);
+        j[@"gains"] = Split();
         [a printJSON:j];
         return 0;
     }
@@ -98,6 +131,8 @@ int MMHistoryVerb(MMArgs *a) {
     NSString *cpu = Last(v.mac, YES), *mem = Last(v.mac, NO), *disk = Last(v.disk, NO);
     if (cpu) [a print:@"Mac: CPU %@, memory used %@.", cpu, mem];
     if (disk) [a print:@"Disk: %@ free.", disk];
+    if (MMLog.shared) [a print:@"%@", PaceLine(MMPaceNowJSON(MMLog.shared, 0))];
+    [a print:@"%@", SplitLine(Split())];
     [a print:@"%@ and %@, %lu of them gone. %@ started.", MMPlural((NSInteger)agents, @"agent"),
              MMPlural((NSInteger)servers, @"server"), (unsigned long)gone, MMPlural((NSInteger)v.subagentStarts.count, @"subagent")];
     return 0;

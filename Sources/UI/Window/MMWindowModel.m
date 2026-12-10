@@ -30,6 +30,40 @@ NSString *MMWindowHourExplain(BOOL disk, uint64_t whole) {
 
 NSString *MMWindowHourTitle(BOOL disk) { return disk ? @"Disk free" : @"Memory in use"; }
 
+static NSString *PaceHours(double h) {
+    if (h < 1) return [NSString stringWithFormat:@"about %ld min", (long)MAX(1, lround(h * 60))];
+    if (h < 10) return [NSString stringWithFormat:@"about %.1f h", h];
+    if (h < 48) return [NSString stringWithFormat:@"about %ld h", lround(h)];
+    return [NSString stringWithFormat:@"about %ld days", lround(h / 24)];
+}
+
+static NSString *WindowHours(double h) { return h >= 1 ? [NSString stringWithFormat:@"%ld h", lround(h)] : @"1 h"; }
+
+NSArray<NSArray<NSString *> *> *MMWindowPaceLines(MMWindowRing *ring) {
+    NSMutableArray *out = [NSMutableArray new];
+    if (!ring) return out;
+    if (ring.paceMeasured) {
+        double per = ring.diskFillPerHour;
+        if (fabs(per) < 50e6) [out addObject:@[@"Pace", @"steady"]];
+        else [out addObject:@[per > 0 ? @"Filling" : @"Freeing", [NSString stringWithFormat:@"%@ an hour", MMWindowSizeText((uint64_t)llround(fabs(per)), YES)]]];
+    }
+    if ([ring.paceLevel isEqualToString:@"full"]) [out addObject:@[@"Full in", @"now, under the limit"]];
+    else if (ring.paceMeasured && ring.diskHoursToFull >= 0) [out addObject:@[@"Full in", PaceHours(ring.diskHoursToFull)]];
+    if (ring.diskFreedToday > 0) [out addObject:@[@"Freed today", MMWindowSizeText(ring.diskFreedToday, YES)]];
+    double w = ring.trashWindowHours > 0 ? ring.trashWindowHours : 24;
+    if (ring.diskInTrash > 0)
+        [out addObject:@[@"In the Trash", [NSString stringWithFormat:@"%@, goes after %@", MMWindowSizeText(ring.diskInTrash, YES), WindowHours(w)]]];
+    if (ring.purgeOwnTrash) [out addObject:@[@"Your Trash", [NSString stringWithFormat:@"emptied after %@", WindowHours(w)]]];
+    return out;
+}
+
+NSString *MMWindowPaceShort(MMWindowRing *ring) {
+    if ([ring.paceLevel isEqualToString:@"full"]) return @"Full now";
+    if (!ring.paceMeasured || ring.diskHoursToFull < 0 || ring.diskHoursToFull > 48) return nil;
+    NSString *h = PaceHours(ring.diskHoursToFull);
+    return [@"Full in " stringByAppendingString:[h hasPrefix:@"about "] ? [h substringFromIndex:6] : h];
+}
+
 @implementation MMWindowHour
 - (instancetype)init { if ((self = [super init])) { _title = @""; _explain = @""; _values = @[]; _side = MMWindowMemory; } return self; }
 @end
@@ -579,7 +613,7 @@ NSString *MMWindowStartsNote(NSTimeInterval left) {
 }
 
 NSString *const MMWindowStartsHelp = @"For its first day MinMacs only watches. Then the rules that are on may act.";
-NSString *const MMWindowTrashLine = @"Removed things go to the Trash.";
+NSString *const MMWindowTrashLine = @"Removed things wait a day in the Trash, then go.";
 
 NSString *const MMWindowNoLidNote = @"This Mac has no lid.";
 

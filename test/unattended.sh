@@ -7,7 +7,7 @@
 # controller under -DMM_TESTS, and runs it in homes of its own inside the test home. Nothing here acts on a real
 # server, worktree, cache or app: the tool's actions fail their own check, and the CLI runs cold in a test home.
 
-un_dir="$(cd "$MINMACS_HOME" && pwd -P)/unattended.$$"
+un_dir="$MINMACS_HOME_P/unattended.$$"
 mkdir -p "$un_dir"
 un_limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # seconds, then the command; exit 142 past the limit
 

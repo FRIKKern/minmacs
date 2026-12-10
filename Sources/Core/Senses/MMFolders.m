@@ -180,6 +180,10 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
 - (void)dealloc { [self stop]; }
 
 #ifdef MM_TESTS
+- (void)flushEventsForTesting {
+    if (_stream) FSEventStreamFlushSync(_stream);
+}
+
 + (instancetype)replayingWatchNamed:(NSString *)name changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed {
     MMFolderWatch *w = [MMFolderWatch new];
     w.roots = @[]; w.name = name; w.skip = @[]; w.changed = changed;

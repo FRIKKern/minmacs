@@ -5,7 +5,7 @@
 # The only process it starts is the fake cmux, which runs a sleeper built from test/insomnia/sleeper.c under a name
 # of this run. MinMacs stops it when the events reader stops.
 
-hs=$(cd "$MINMACS_HOME" && mkdir -p history && cd history && pwd -P)
+hs=$(cd "$MINMACS_HOME" && mkdir -p history && cd history && pwd -P); testpath "$hs"
 mkdir -p "$hs/bin" "$hs/home" "$hs/cmux"
 hs_tool="$hs/bin/history-$$"
 hs_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
@@ -71,7 +71,7 @@ check "history: cold, the plain form says why there is none" yes \
 hs_out=$(env MINMACS_HOME="$hs/home" "$BIN" history --days 7 --json 2>/dev/null)
 check "history: --days 7 --json gives 168 hours a side, the three kept, and null for the gap between them" "168 168 168 3 3 3 None 3600" \
   "$(printf '%s' "$hs_out" | json '"%d %d %d %d %d %d %s %d" % (j["hours"], len(j["memoryUsedMB"]), len(j["diskFreeMB"]), j["held"]["memory"], j["held"]["disk"], len(j["points"]), j["memoryUsedMB"][165], j["stepSeconds"])')"
-check "history: --days 7 --json has its keys, and says no app runs" "app days diskFreeMB diskTrend from held hours keepDays memoryUsedMB points stepSeconds to False" \
+check "history: --days 7 --json has its keys, the disk's pace and the gains split among them, and says no app runs" "app days diskFreeMB diskTrend from gains held hours keepDays memoryUsedMB pace points stepSeconds to False" \
   "$(printf '%s' "$hs_out" | json '" ".join(sorted(j)) + " " + str(j["app"])')"
 check "history: --days 7 says how many hours it kept" yes \
   "$(env MINMACS_HOME="$hs/home" "$BIN" history --days 7 2>/dev/null | grep -q '^Memory used: 3 of 168 hours kept' && echo yes || echo no)"

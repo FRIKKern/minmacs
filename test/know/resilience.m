@@ -4,6 +4,7 @@
 #import "Core/Know/MMRegistry.h"
 #import "Core/Know/MMSessions.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "../test-time.h"
 #include <sqlite3.h>
 #include <err.h>
 #include <sys/stat.h>
@@ -153,7 +154,7 @@ static void Insides(NSString *home) {
         second = [insides readNow:MMAppInsidesCmux];
         dispatch_semaphore_signal(done);
     });
-    BOOL finished = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC)) == 0;
+    BOOL finished = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MMTestTime(12) * NSEC_PER_SEC))) == 0;
     Check(finished && original && first.known == MMInsidesFound && second.known == MMInsidesFound &&
           first.root == second.root && first != second && first.at == original,
           "reusing cmux structure leaves published answers unchanged");
@@ -236,7 +237,7 @@ static void Sessions(NSString *home) {
             dispatch_semaphore_signal(changed);
         }];
     Put(status, file, @"{}");
-    BOOL stopped = dispatch_semaphore_wait(changed, dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC)) == 0;
+    BOOL stopped = dispatch_semaphore_wait(changed, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MMTestTime(6) * NSEC_PER_SEC))) == 0;
     [NSNotificationCenter.defaultCenter removeObserver:observer];
     [sessions stopWatching];
     Check(stopped, "a status-file watch can stop from its own notification");
