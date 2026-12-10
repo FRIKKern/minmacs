@@ -120,6 +120,9 @@ static int Sessions(NSArray<NSString *> *args) {
     NSMutableArray *all = [NSMutableArray new];
     for (MMSession *x in s.all) [all addObject:SessionJSON(x)];
     j[@"all"] = all;
+    // Issue #183: why a harness's sessions went unread, or null.
+    j[@"unread"] = @{@"claude-code": MMSessionsUnreadWhy(@"claude-code") ?: NSNull.null, @"codex": MMSessionsUnreadWhy(@"codex") ?: NSNull.null,
+                     @"pi": MMSessionsUnreadWhy(@"pi") ?: NSNull.null};
     if (Opt(args, @"--pid")) j[@"forPid"] = SessionJSON([s forPid:Opt(args, @"--pid").intValue]);
     if (Opt(args, @"--id")) j[@"withID"] = SessionJSON([s withID:Opt(args, @"--id")]);
     if (Opt(args, @"--latest-in")) j[@"latestIn"] = SessionJSON([s latestIn:Opt(args, @"--latest-in")]);

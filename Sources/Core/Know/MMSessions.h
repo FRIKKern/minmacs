@@ -39,6 +39,15 @@ NSTimeInterval MMSessionsGrownParseEvery(void);
 
 /// How long a refresh waits for its read: 2 seconds once startWatching ran, as in the app, 20 in the CLI.
 NSTimeInterval MMSessionsReadWait(BOOL watching);
+
+/// Why the last read could not read a harness's sessions, in plain words such as "its folder is in Documents", or nil
+/// when it read them or there were none to read. harness: claude-code, codex or pi. Memory only: it opens nothing, so
+/// an agent's story asks it on any queue, issue #183, and tells a session it could not read from one it never had.
+NSString *MMSessionsUnreadWhy(NSString *harness);
+#ifdef MM_TESTS
+/// Compiled only with -DMM_TESTS. Sets what MMSessionsUnreadWhy answers for harness until the next read sets it.
+void MMSessionsSetUnreadWhy(NSString *harness, NSString *why);
+#endif
 #ifdef MM_TESTS
 /// Compiled only with -DMM_TESTS. hook runs on the read queue before each folder or file a read opens, so a check
 /// can hold one there as macOS holds an open() for a prompt. nil removes it.

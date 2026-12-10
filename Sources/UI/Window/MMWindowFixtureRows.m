@@ -117,6 +117,11 @@ void MMWindowFixtureAgentStories(NSArray<MMWindowRow *> *agents) {
                           MMWindowFactProcesses(14, 820 * MB), MMWindowFactState(@"working")]);
     }
     if (agents.count > 2) agents[2].facts = Facts(@[MMWindowFactAgent(@"Codex"), MMWindowFactState(@"idle")]);
+    // "Tune the ranking": MinMacs could not read its session, so the story says why instead of saying nothing of what
+    // it did, issue #183.
+    if (agents.count > 5)
+        agents[5].facts = Facts(@[MMWindowFactAgent(@"Claude Code"), MMWindowFactProject(@"~/code/ranking"),
+                                  MMWindowFactUnread(@"macOS did not let MinMacs open its folder"), MMWindowFactState(@"working")]);
 }
 
 NSArray<MMWindowRow *> *MMWindowFixtureApps(NSInteger count) {

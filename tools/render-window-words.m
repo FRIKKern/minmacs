@@ -50,7 +50,7 @@ static NSDictionary<NSNumber *, NSArray<NSString *> *> *FeedStates(void) {
 }
 static NSDictionary<NSNumber *, NSArray<NSString *> *> *FeedLabels(void) {
     return @{@(MMWindowServer): @[@"Port", @"Agent", @"Session", @"Project", @"Runs in", @"Started by", @"Idle", @"Last used", @"Running", @"Kept", @"Stays"],
-             @(MMWindowAgent): @[@"Agent", @"Project", @"Branch", @"Session", @"Running", @"Last active", @"Recently", @"Runs in", @"Worktree", @"Pull request",
+             @(MMWindowAgent): @[@"Agent", @"Project", @"Branch", @"Session", @"Session log", @"Running", @"Last active", @"Recently", @"Runs in", @"Worktree", @"Pull request",
                                    @"Serves", @"Server", @"Cache", @"Processes", @"State", @"Stays"], @(MMWindowApp): @[@"Used by", @"Serves", @"Stays"],
              @(MMWindowHelper): @[@"Left by", @"Folder", @"Stays", @"Holds", @"Now", @"Why some stay", @"Why they stay"], @(MMWindowTabs): @[@"Open", @"On", @"Left by", @"Stays"],
              @(MMWindowWorktree): @[@"Branch", @"Files", @"Not pushed", @"Untouched", @"Changed", @"Folder", @"Stays"],

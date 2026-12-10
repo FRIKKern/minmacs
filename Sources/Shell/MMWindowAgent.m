@@ -98,6 +98,9 @@ NSArray<MMWindowFact *> *MMWindowAgentFacts(MMFinding *f, MMSession *session, NS
     // What it has been doing: its harness, where, its session's title where the row's name is not it, how long its
     // process runs and what it did in the last hour. The first line says when it was last active.
     Add(out, MMWindowFactAgent(Str(x[@"name"])));
+    // No session: when Know could not read this harness's sessions, the story says why, issue #183, so a story with
+    // no history reads as one MinMacs could not look into, not as an agent that did nothing. Know's memory only.
+    if (!session) Add(out, MMWindowFactUnread(MMSessionsUnreadWhy(Str(x[@"harnessID"]))));
     Add(out, MMWindowFactProject(cwd.stringByAbbreviatingWithTildeInPath));
     // Its branch: its worktree's as git has it now, else the one its session began on in its folder. "HEAD" is git's
     // word for no branch, and says nothing to a person.
