@@ -10,6 +10,9 @@
 #   json <expr>                 evaluates a Python expression on JSON from stdin, with the parsed value as j
 #   APP, BIN, MINMACS_HOME, ROOT, PORT    PORT is the port probe of test/port.c, which sections use in place of nc
 #   fixture_run <seconds> <command> [arg ...]   runs a fixture that works the file system hard with a time limit
+#   test_time <seconds>        multiplies a wall-clock test budget by MINMACS_TEST_TIME_SCALE
+# MINMACS_TEST_TIME_SCALE accepts an integer from 1 to 99. Default: 1 locally and 8 when CI=true, to cover
+# the observed 6-second FSEvents deliveries. Product timers and CPU budgets use their original values.
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
 # Set section_tmp to a fixture directory to remove it when the section ends or the run is cancelled.
 set -u
@@ -25,6 +28,17 @@ fi
 unset MINMACS_TEST_SIGPIPE
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
+if [ "${CI:-}" = true ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+  touch "$ROOT/.metadata_never_index"
+fi
+. ./test/lib/fixtures.sh
+MINMACS_TEST_TIME_SCALE=${MINMACS_TEST_TIME_SCALE:-$([ "${CI:-}" = true ] && echo 8 || echo 1)}
+case "$MINMACS_TEST_TIME_SCALE" in
+  [1-9]|[1-9][0-9]) ;;
+  *) echo "MINMACS_TEST_TIME_SCALE must be an integer from 1 to 99" >&2; exit 2 ;;
+esac
+export MINMACS_TEST_TIME_SCALE
+test_time() { printf '%s\n' "$(($1 * MINMACS_TEST_TIME_SCALE))"; }
 # The temp root is found once, physically, and the test home is made in it. Every fixture path a section makes starts
 # with MINMACS_HOME, and MINMACS_HOME_P is its physical path, found once here: a section uses it rather than another
 # $(cd ... && pwd -P), and cleanup removes only what lies below test_tmp_root. A path with a control character in it is
@@ -36,6 +50,18 @@ if [ -z "$test_tmp_root" ]; then
   exit 2
 fi
 MINMACS_HOME=$(mktemp -d "${test_tmp_root%/}/minmacs-test.XXXXXX") || exit 1
+# Issue #60 and #334: the home is that name with .noindex, made before any fixture, so Spotlight never indexes
+# or holds a fixture open. mkdir fails if the name exists, so the .noindex folder is as much ours as mktemp's.
+# Only a clean name straight from mktemp gets one; any other is left to the refusals below, and nothing is made.
+case "$MINMACS_HOME" in
+  *[[:cntrl:]]*) ;;
+  "${test_tmp_root%/}"/minmacs-test.*)
+    if mkdir "$MINMACS_HOME.noindex" 2>/dev/null; then
+      rmdir "$MINMACS_HOME"; MINMACS_HOME="$MINMACS_HOME.noindex"
+    else
+      rmdir "$MINMACS_HOME"; exit 1
+    fi ;;
+esac
 MINMACS_HOME_P=$(cd -P "$MINMACS_HOME" 2>/dev/null && pwd -P) || MINMACS_HOME_P=""
 case "$MINMACS_HOME$MINMACS_HOME_P" in *[[:cntrl:]]*) MINMACS_HOME_P="" ;; esac
 if [ -z "$MINMACS_HOME_P" ] || [ "${MINMACS_HOME_P##*/}" != "${MINMACS_HOME##*/}" ]; then
@@ -43,7 +69,7 @@ if [ -z "$MINMACS_HOME_P" ] || [ "${MINMACS_HOME_P##*/}" != "${MINMACS_HOME##*/}
   exit 2
 fi
 case "$MINMACS_HOME_P" in
-  "${test_tmp_root%/}"/minmacs-test.*) ;;
+  "${test_tmp_root%/}"/minmacs-test.*.noindex) ;;
   *) printf 'test.sh: test home %s escaped %s\n' "$MINMACS_HOME_P" "$test_tmp_root" >&2; exit 1 ;;
 esac
 export MINMACS_HOME

@@ -262,10 +262,10 @@ check "window: --json rows say whether their size is measured, and one that is n
   "$(printf '%s' "$wn_json" | json "(lambda rows: 'yes' if all((r['bytes'] is None) != r['measured'] for r in rows) else 'no')([r for g in j['memory'] + j['disk'] for r in g['rows']])")"
 check "window: --json rows carry a kind and their own key" yes \
   "$(printf '%s' "$wn_json" | json "(lambda rows: 'yes' if len(set(r['key'] for r in rows)) == len(rows) and all(r['kind'] in ('server','agent','app','helper','tabs','worktree','cache','system') for r in rows) else 'no')([r for g in j['memory'] + j['disk'] for r in g['rows']])")"
-check "window: --json has a rule per expert with modes, three choices each, and the Settings switches" "servers,apps,worktrees,caches 3 awake,agents,server,lid,login,prs,askclaude,measureTrash,tempCleanup" \
+check "window: --json has a rule per expert with modes, three choices each, and the Settings switches" "servers,apps,worktrees,caches 3 awake,agents,server,lid,login,prs,askclaude,measureTrash,tempCleanup,purgeOwnTrash" \
   "$(printf '%s' "$wn_json" | json "','.join(r['ruleID'] for r in j['settings']['rules']) + ' ' + str(max(len(r['choices']) for r in j['settings']['rules'])) + ' ' + ','.join(s['switchID'] for s in j['settings']['switches'])")"
-check "window: a cold CLI shows unverified Full Disk Access and both scopes off" "Could not verify access False False" \
-  "$(printf '%s' "$wn_json" | json '"{} {} {}".format(j["settings"]["fullDiskNote"], *[s["on"] for s in j["settings"]["switches"] if s["switchID"] in ("measureTrash", "tempCleanup")])')"
+check "window: a cold CLI shows unverified Full Disk Access and the three scopes off" "Could not verify access False False False" \
+  "$(printf '%s' "$wn_json" | json '"{} {} {} {}".format(j["settings"]["fullDiskNote"], *[s["on"] for s in j["settings"]["switches"] if s["switchID"] in ("measureTrash", "tempCleanup", "purgeOwnTrash")])')"
 wn_text=$(MINMACS_HOME="$wn_home" "$BIN" window 2>/dev/null)
 check "window: the text form runs to its end" 0 "$?"
 check "window: the text prints memory and disk on their own lines" "1 1" \
@@ -276,7 +276,7 @@ wn_fresh="$wn_dir/fresh-home"; mkdir -p "$wn_fresh"
 old_removal "$wn_fresh" delete
 wn_text=$(MINMACS_HOME="$wn_fresh" "$BIN" window 2>/dev/null)
 check "window: with an old delete in the pref the text form still exits 0" 0 "$?"
-check "window: and names no removal rule, then prints the switches" "0 4 9" \
+check "window: and names no removal rule, then prints the switches, the owner-Trash opt-in among them" "0 4 10" \
   "$(printf '%s\n' "$wn_text" | grep -c 'When MinMacs removes things') $(printf '%s\n' "$wn_text" | grep -c '^Rule ') $(printf '%s\n' "$wn_text" | grep -c '^Switch ')"
 wn_json=$(MINMACS_HOME="$wn_fresh" "$BIN" window --json 2>/dev/null)
 check "window: with an old delete in the pref --json exits 0 and has no removal rule" "0 0" "$? $(printf '%s' "$wn_json" | json "len([r for r in j['settings']['rules'] if r['ruleID'] == 'removal'])")"

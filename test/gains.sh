@@ -106,3 +106,6 @@ if [ -x "$gn_dir/gainstest-$$" ]; then
       }
       END { printf "%d %d %d", n, p, bad }')"
 fi
+
+# The disk's pace and the Trash purge, whose freed and in-the-Trash split these rows keep.
+. ./test/gains/pace.sh

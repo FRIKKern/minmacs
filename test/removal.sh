@@ -36,7 +36,7 @@ check "removal: the staging folder's list names an item before the rename moves 
 check "removal: after the rename the list gets the id read at the new place, only for the file held open across it, issue #79" "yes 1" \
   "$(rm_again=$(grep -n '(void)MMRemovalStagingNoteIdentity(dir, name, after);' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1); rm_mv=$(grep -n 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m | cut -d: -f1)
      [ -n "$rm_again" ] && [ -n "$rm_mv" ] && [ "$rm_again" -gt "$rm_mv" ] && echo yes || echo no) $(grep -c 'NSDictionary \*after = HeldAt(held, to);' Sources/Core/Act/MMRemovalApply.m)"
-check "removal: the checks' rename seams are compiled only with MM_TESTS" "5 0" \
+check "removal: the checks' rename and date-added seams are compiled only with MM_TESTS" "6 0" \
   "$(grep -c 'getenv("MINMACS_TEST_' Sources/Core/Act/MMRemovalApply.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /MINMACS_TEST_/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemovalApply.m)"
 check "removal: staging metadata only renames its own temporary list file" "0 1" \
   "$(grep -E 'rename(at(x_np)?)?\(|copyItemAt|moveItemAt|clonefile|copyfile|fileExistsAtPath' Sources/Core/Act/MMRemovalStaging.m | grep -vcF 'renameatx_np(dir, temp.fileSystemRepresentation, dir, kItems.fileSystemRepresentation,') $(grep -cF 'renameatx_np(dir, temp.fileSystemRepresentation, dir, kItems.fileSystemRepresentation,' Sources/Core/Act/MMRemovalStaging.m)"
@@ -134,7 +134,7 @@ if [ "$rm_r" = 0 ]; then
   echo "-- the CLI"
   rm_home="$rm_dir/cli"; mkdir -p "$rm_home"
   rm_cli() { MINMACS_HOME="$rm_home" "$BIN" "$@" 2>&1; }
-  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash."
+  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash is emptied from the Trash once its undo window passed, a day, or less while the disk fills fast."
   check "removal: the verb only reads, and says everything keeps a way back" "$rm_explain" "$(rm_cli removal)"
   check "removal: --json says trash and the same sentence" "trash True" "$(rm_cli removal --json | json "j['removal'] + ' ' + str(j['explain'] == '$rm_explain')")"
   rm_x=""
