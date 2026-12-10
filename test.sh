@@ -20,7 +20,7 @@ ROOT=$(pwd -P)
 if [ "${CI:-}" = true ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
   touch "$ROOT/.metadata_never_index"
 fi
-. ./test/fixtures.sh
+. ./test/lib/fixtures.sh
 MINMACS_TEST_TIME_SCALE=${MINMACS_TEST_TIME_SCALE:-$([ "${CI:-}" = true ] && echo 8 || echo 1)}
 case "$MINMACS_TEST_TIME_SCALE" in
   [1-9]|[1-9][0-9]) ;;

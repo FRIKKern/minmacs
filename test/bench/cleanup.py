@@ -12,9 +12,9 @@ import time
 
 
 def prepare(root):
-    (root / "test").mkdir()
+    (root / "test/lib").mkdir(parents=True)
     (root / "tmp").mkdir()
-    for file in ("test.sh", "test/port.c", "test/realprefs.py"):
+    for file in ("test.sh", "test/lib/fixtures.sh", "test/port.c", "test/realprefs.py"):
         shutil.copy2(file, root / file)
     (root / "test/core.sh").write_text(":\n")
     return dict(os.environ, TMPDIR=str(root / "tmp"))

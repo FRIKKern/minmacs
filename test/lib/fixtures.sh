@@ -1,4 +1,4 @@
-# Shared fixture roots for test.sh and standalone test scripts.
+# Shared fixture roots for test.sh and standalone test scripts. A helper, not a section: it sits outside test/*.sh.
 # RUNNER_TEMP may be indexed. The root is itself a .noindex directory, made before any fixture files, so Spotlight
 # cannot hold them open during a removal check. Its name keeps minmacs-test, which test fixtures such as
 # test/log/pass.m require of a test home. Keep the path short for the fixture Unix sockets.

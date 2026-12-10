@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
-. ./test/fixtures.sh
+. ./test/lib/fixtures.sh
 mm_headless_fixture=$(test_fixture_root "${MINMACS_HOME:-${TMPDIR:-/tmp}}")
 trap 'test_fixture_cleanup "$mm_headless_fixture"' EXIT
 mm_headless="$mm_headless_fixture"
