@@ -18,7 +18,7 @@ it() { "$id_tool" "$@" 2>"$id_dir/err.txt"; }
 # A process with the same pid, start time and name keeps its args, cwd and sockets. A connection makes it run,
 # and its sockets are read again.
 id_fx="$id_dir/fixture"; mkdir -p "$id_fx"
-id_fx_real=$(cd "$id_fx" && pwd -P)
+id_fx_real=$(cd "$id_fx" && pwd -P); testpath "$id_fx_real"
 (cd "$id_fx" && exec python3 "$ROOT/test/idle/server.py" "$id_fx/port") &
 id_srv=$!
 procs="$procs $id_srv"

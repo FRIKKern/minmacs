@@ -5,7 +5,7 @@
 
 K="$MINMACS_HOME/know"
 mkdir -p "$K/bin" "$K/proj/sub" "$CLAUDE_CONFIG_DIR/sessions" "$CLAUDE_CONFIG_DIR/projects/fixture" "$CODEX_HOME"
-K=$(cd "$K" && pwd -P)
+K=$(cd "$K" && pwd -P); testpath "$K"
 KT="$K/knowtool"
 clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -DMM_TESTS -ISources \
   $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/know/*.m -framework Cocoa -framework IOKit -framework UserNotifications \

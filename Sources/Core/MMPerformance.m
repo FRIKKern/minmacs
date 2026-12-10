@@ -157,6 +157,7 @@ static uint64_t AddBytes(uint64_t a, uint64_t b) { return a + MIN(b, UINT64_MAX 
 @interface MMPerformanceLookBack ()
 @property (readwrite) uint64_t weekMemory, weekDisk, todayMemory, todayDisk;
 @property (readwrite) BOOL weekDiskPartial, todayDiskPartial;
+@property (readwrite) uint64_t weekInTrash;
 @end
 
 @implementation MMPerformanceLookBack
@@ -167,11 +168,13 @@ static uint64_t AddBytes(uint64_t a, uint64_t b) { return a + MIN(b, UINT64_MAX 
     b.weekMemory = [w[@"memoryBack"] unsignedLongLongValue]; b.weekDisk = [w[@"diskBack"] unsignedLongLongValue];
     b.todayMemory = [t[@"memoryBack"] unsignedLongLongValue]; b.todayDisk = [t[@"diskBack"] unsignedLongLongValue];
     b.weekDiskPartial = [w[@"diskBackPartial"] boolValue]; b.todayDiskPartial = [t[@"diskBackPartial"] boolValue];
+    b.weekInTrash = [w[@"diskInTrash"] unsignedLongLongValue];
     return b;
 }
 + (instancetype)read:(MMGains *)gains now:(NSDate *)now { return [self fromSummary:[gains summary:7 now:now ?: NSDate.date]]; }
 - (NSDictionary *)json {
-    return @{@"week": @{@"memoryBack": @(self.weekMemory), @"diskBack": @(self.weekDisk), @"diskBackPartial": @(self.weekDiskPartial)},
+    return @{@"week": @{@"memoryBack": @(self.weekMemory), @"diskBack": @(self.weekDisk), @"diskBackPartial": @(self.weekDiskPartial),
+                        @"diskInTrash": @(self.weekInTrash)},
              @"today": @{@"memoryBack": @(self.todayMemory), @"diskBack": @(self.todayDisk), @"diskBackPartial": @(self.todayDiskPartial)}};
 }
 @end

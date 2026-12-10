@@ -8,7 +8,12 @@ NSString *const MMPermNotifications = @"notifications";
 NSString *const MMPermAutomation = @"automation";
 
 NSString *MMElevatedPrefKey(MMElevatedScope scope) {
-    return scope == MMElevatedTrashMeasurement ? @"core.elevated.measureTrash" : @"core.elevated.tempCleanup";
+    switch (scope) {
+        case MMElevatedTrashMeasurement: return @"core.elevated.measureTrash";
+        case MMElevatedTempCleanup: return @"core.elevated.tempCleanup";
+        case MMElevatedPurgeOwnTrash: return @"core.elevated.purgeOwnTrash";
+    }
+    return @"core.elevated.unknown";
 }
 
 BOOL MMElevatedEnabled(MMElevatedScope scope) {
