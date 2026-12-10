@@ -10,10 +10,17 @@
 #   json <expr>                 evaluates a Python expression on JSON from stdin, with the parsed value as j
 #   APP, BIN, MINMACS_HOME, ROOT, PORT    PORT is the port probe of test/port.c, which sections use in place of nc
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
+# Set section_tmp to a fixture directory to remove it when the section ends or the run is cancelled.
 set -u
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
-MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-test.XXXXXX")
+test_tmp_root=$(cd -P "${TMPDIR:-/tmp}" && pwd -P) || exit 1
+MINMACS_HOME=$(mktemp -d "${test_tmp_root%/}/minmacs-test.XXXXXX") || exit 1
+MINMACS_HOME_P=$(cd -P "$MINMACS_HOME" && pwd -P) || exit 1
+case "$MINMACS_HOME_P" in
+  "${test_tmp_root%/}"/minmacs-test.*) ;;
+  *) printf 'test.sh: test home %s escaped %s\n' "$MINMACS_HOME_P" "$test_tmp_root" >&2; exit 1 ;;
+esac
 export MINMACS_HOME
 # Agent session logs move into the temp folder, so the agent running the tests never feeds a fixture.
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/claude" CODEX_HOME="$MINMACS_HOME/codex"
@@ -54,8 +61,105 @@ p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)
 d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}
 d["core.removal"]=sys.argv[2]; plistlib.dump(d, open(p,"wb"))' "$1/Preferences/no.guerrilla.minmacs.plist" "$2"
 }
-cleanup() { for p in $procs; do kill "$p" 2>/dev/null; done; rm -rf "$MINMACS_HOME"; }
+section_tmp=""
+section_pgid=""
+section_launching=0
+section_pending=""
+cancel_test() {
+  if [ "$section_launching" = 1 ]; then
+    [ -n "$section_pending" ] || section_pending=$1
+  else
+    exit "$1"
+  fi
+}
+# With job control on, the shell puts the command in its own process group before
+# returning from the launch. Record its id before acting on signals from this window.
+run_section_child() {
+  section_launching=1
+  case $- in *m*) section_monitor=1 ;; *) section_monitor=0; set -m ;; esac
+  "$@" &
+  section_pgid=$!
+  [ "$section_monitor" = 1 ] || set +m
+  section_launching=0
+  [ -z "$section_pending" ] || exit "$section_pending"
+  wait "$section_pgid"
+  section_status=$?
+  section_pgid=""
+  return "$section_status"
+}
+section_group_alive() {
+  ps -A -o pgid=,stat= | awk -v group="$section_pgid" '$1 == group && $2 !~ /^Z/ { found = 1 } END { exit !found }'
+}
+stop_section_group() {
+  [ -n "$section_pgid" ] || return 0
+  kill -TERM -- "-$section_pgid" 2>/dev/null
+  # Leave time for cleanup before the outer CI supervisor escalates at five seconds.
+  section_deadline=$((SECONDS + 3))
+  while [ "$SECONDS" -lt "$section_deadline" ] && section_group_alive; do sleep 0.1; done
+  if section_group_alive; then
+    kill -KILL -- "-$section_pgid" 2>/dev/null
+    for attempt in 1 2 3 4 5; do
+      section_group_alive || break
+      sleep 0.1
+    done
+  fi
+  if section_group_alive; then
+    printf 'test.sh: process group %s is still active after SIGKILL; leaving its test data\n' "$section_pgid" >&2
+    return 1
+  fi
+  wait "$section_pgid" 2>/dev/null || :
+}
+
+# Remove a tree strictly below a physical root saved before any fixtures ran.
+# If the immediate parent is missing, check its closest existing ancestor too.
+remove_test_tree() (
+  expected=$1
+  target=$2
+  refuse() {
+    printf 'test.sh: refused or failed to clean fixture %s inside %s\n' "$target" "$expected" >&2
+    exit 1
+  }
+  case "$target" in
+    */../*|*/..|*/.|*/) refuse ;;
+    "${expected%/}"/*) ;;
+    *) refuse ;;
+  esac
+  parent=${target%/*}
+  parent=${parent:-/}
+  existing=$parent
+  while [ ! -d "$existing" ]; do
+    [ ! -L "$existing" ] && [ ! -e "$existing" ] || refuse
+    existing=${existing%/*}
+    existing=${existing:-/}
+  done
+  cd -P "$existing" || refuse
+  case "$(pwd -P)" in "$expected"|"${expected%/}"/*) ;; *) refuse ;; esac
+  [ "$existing" = "$parent" ] || exit 0
+  # The working directory is the verified parent. rm never follows a symlink
+  # as its last operand or while traversing the tree.
+  [ ! -L "./${target##*/}" ] || refuse
+  rm -rf "./${target##*/}" || refuse
+)
+cleanup_section() {
+  [ -n "$section_tmp" ] || return 0
+  remove_test_tree "$MINMACS_HOME_P" "$section_tmp"
+  section_cleanup_status=$?
+  section_tmp=""
+  return "$section_cleanup_status"
+}
+cleanup() {
+  test_status=$?
+  trap '' HUP INT TERM
+  stop_section_group || exit 1
+  for p in $procs; do kill "$p" 2>/dev/null; done
+  cleanup_section || test_status=1
+  remove_test_tree "$test_tmp_root" "$MINMACS_HOME" || test_status=1
+  exit "$test_status"
+}
 trap cleanup EXIT
+trap 'cancel_test 129' HUP
+trap 'cancel_test 130' INT
+trap 'cancel_test 143' TERM
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Every clang a section runs, through this
 # function, uses a private folder inside MINMACS_HOME, which cleanup removes. Scripts the sections run do the same.
 CC_TMP="$MINMACS_HOME/clang-tmp"; mkdir -p "$CC_TMP"
@@ -85,6 +189,10 @@ for f in $sections; do
   sec_name=$(basename "$f" .sh)   # a section may use $f itself
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-before.json"
   . "./$f"
+  if [ -n "$section_tmp" ]; then
+    cleanup_section
+    check "$sec_name: fixture cleanup" 0 "$?"
+  fi
   check "$sec_name: no process wrote the person's own prefs" "" "$(tr '\n' ';' <"$MINMACS_PREFS_TRIPWIRE" 2>/dev/null)"
   : >"$MINMACS_PREFS_TRIPWIRE"
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-after.json"
