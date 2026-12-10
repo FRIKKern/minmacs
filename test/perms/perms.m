@@ -275,7 +275,7 @@ static void ElevatedSettings(void) {
     NSDictionary *off = ReadVerb(MMSettingsVerbSpec(), YES)[@"elevated"];
     T(@"opt-in alone cannot authorize a Trash read", @"notAdded yes no", [NSString stringWithFormat:@"%@ %@ %@",
       off[@"fullDiskAccess"], YN([off[@"measureTrash"][@"optedIn"] boolValue]), YN([off[@"measureTrash"][@"active"] boolValue])]);
-    NSArray<MMWindowSwitch *> *switches = MMSettingsElevatedSwitches(YES, YES, MMPermsLookNotAdded);
+    NSArray<MMWindowSwitch *> *switches = MMSettingsElevatedSwitches(YES, YES, NO, MMPermsLookNotAdded);
     T(@"settings shows why the opted-in read is waiting", @"Waiting for Full Disk Access", switches.firstObject.note);
     probe.disk = 1;
     NSDictionary *settings = ReadVerb(MMSettingsVerbSpec(), YES)[@"elevated"];

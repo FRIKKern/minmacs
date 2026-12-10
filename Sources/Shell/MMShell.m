@@ -600,7 +600,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 - (void)fillElevatedSettings:(MMPermsLook)look {
     self.settings.fullDisk = look;
     self.settings.elevatedSwitches = MMSettingsElevatedSwitches(MMElevatedEnabled(MMElevatedTrashMeasurement),
-                                                               MMElevatedEnabled(MMElevatedTempCleanup), look);
+                                                               MMElevatedEnabled(MMElevatedTempCleanup), MMElevatedEnabled(MMElevatedPurgeOwnTrash), look);
 }
 
 - (void)refreshSettingsFullDisk {

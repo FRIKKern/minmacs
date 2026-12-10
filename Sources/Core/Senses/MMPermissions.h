@@ -40,6 +40,7 @@ NSString *MMPermStateWord(MMPermState state);
 typedef NS_ENUM(NSInteger, MMElevatedScope) {
     MMElevatedTrashMeasurement,
     MMElevatedTempCleanup,
+    MMElevatedPurgeOwnTrash,    // empty the person's own Trash items too once their window passed; off by default
 };
 
 /// MinMacs opt-ins, independent of macOS grants. Only a stored Boolean true enables a scope.

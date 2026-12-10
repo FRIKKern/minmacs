@@ -293,7 +293,7 @@ static void WindowPolishChecks(void) {
     NSButton *lid = switches[@"lid"], *login = switches[@"login"], *prs = switches[@"prs"], *askClaude = switches[@"askclaude"];
     NSButton *serving = switches[@"server"];
     NSButton *awake = switches[@"awake"], *agents = switches[@"agents"], *servers = switches[@"rule:servers"], *caches = switches[@"rule:caches"];
-    Check(awake && agents && serving && lid && login && servers && caches && switches.count == 13 && others == 2 && sv.model.settings.rules.count == 4 &&
+    Check(awake && agents && serving && lid && login && servers && caches && switches.count == 14 && others == 2 && sv.model.settings.rules.count == 4 &&
           NSMinX(awake.frame) == NSMinX(agents.frame) && NSMinX(agents.frame) == NSMinX(lid.frame) && NSMaxY(awake.frame) <= NSMinY(agents.frame) &&
           NSMinX(serving.frame) == NSMinX(agents.frame) && NSMaxY(agents.frame) <= NSMinY(serving.frame) && NSMaxY(serving.frame) <= NSMinY(lid.frame) &&
           NSMinY(awake.frame) == NSMinY(servers.frame) && NSMinX(awake.frame) < NSMinX(servers.frame) && NSMinX(servers.frame) == NSMinX(caches.frame) &&
@@ -306,7 +306,7 @@ static void WindowPolishChecks(void) {
           [perms.accessibilityRole isEqualToString:NSAccessibilityButtonRole],
           @"window settings: Keep this Mac awake stands first with Keep awake now, While agents work, Server Mode and the lid, each rule is one switch beside it, This Mac stands under the shorter column with Open at login, Pull requests, Ask uses Claude and the Permissions press, and no removal choice is drawn",
           [NSString stringWithFormat:@"%@, %ld others", [switches.allKeys componentsJoinedByString:@","], (long)others]);
-    Check(tall == 0 && noted == 3 && helped == 13 && [[lid valueForKey:@"note"] isEqualToString:MMWindowNoLidNote],
+    Check(tall == 0 && noted == 4 && helped == 14 && [[lid valueForKey:@"note"] isEqualToString:MMWindowNoLidNote],
           @"window settings: every row is one line high, a second line only says a state, here that the Mac has no lid, and what each switch does is its tooltip and VoiceOver's help",
           [NSString stringWithFormat:@"%ld too tall, %ld with a second line, %ld with help", (long)tall, (long)noted, (long)helped]);
     // VoiceOver hears every switch as a switch, on or off as drawn, and after a press the rebuilt switch says the new state.
@@ -329,7 +329,7 @@ static void WindowPolishChecks(void) {
     BOOL loginWas = [[loginBefore valueForKey:@"picked"] boolValue];
     [loginBefore performClick:nil];
     NSButton *loginAfter = switchIn(@"login");
-    Check(switches.count == 13 && misread.count == 0 && loginBefore && loginAfter && loginAfter != loginBefore && pressHost.switches == 1 &&
+    Check(switches.count == 14 && misread.count == 0 && loginBefore && loginAfter && loginAfter != loginBefore && pressHost.switches == 1 &&
           [[loginAfter valueForKey:@"picked"] boolValue] == !loginWas && [loginAfter.accessibilityValue isEqual:@(loginWas ? 0 : 1)] &&
           [loginAfter.accessibilitySubrole isEqualToString:NSAccessibilitySwitchSubrole],
           @"window settings: every switch reads as a switch with its state",
@@ -365,19 +365,19 @@ static void WindowPolishChecks(void) {
           [[macKids.lastObject accessibilityLabel] isEqualToString:MMWindowTrashLine] && [[login.accessibilityParent accessibilityLabel] isEqualToString:MMWindowMacCard],
           @"window settings: VoiceOver hears the heading, then each card by its title holding its switches, the cleanup card's badge with its title and the badge's help as its help, and This Mac's line that removed things go to the Trash",
           [settingsHeard componentsJoinedByString:@" | "]);
-    NSButton *measure = switches[MMSettingsMeasureTrash], *temp = switches[MMSettingsTempCleanup];
+    NSButton *measure = switches[MMSettingsMeasureTrash], *temp = switches[MMSettingsTempCleanup], *purge = switches[MMSettingsPurgeOwnTrash];
     Check(disk && [disk.accessibilityLabel containsString:@"Off in System Settings"] &&
-          [measure.accessibilityValue isEqual:@0] && [temp.accessibilityValue isEqual:@0] &&
+          [measure.accessibilityValue isEqual:@0] && [temp.accessibilityValue isEqual:@0] && [purge.accessibilityValue isEqual:@0] &&
           [[measure.accessibilityParent accessibilityLabel] isEqualToString:MMSettingsElevatedCard] &&
           [settingsHeard containsObject:MMSettingsElevatedCard],
-          @"window settings: Elevated Settings exposes the permission and both default-off scopes to VoiceOver",
+          @"window settings: Elevated Settings exposes the permission and the three default-off scopes, the person's own Trash among them, to VoiceOver",
           disk.accessibilityLabel);
     MMWindowView *busySettings = PolishView(@"busy");
     busySettings.showsSettings = YES;
     NSInteger busyBadges = 0, busyNoted = 0;
     for (id c in [PolishSettings(busySettings) valueForKey:@"cards"]) if ([[c valueForKey:@"badge"] length]) busyBadges++;
     for (NSView *sub in PolishSettings(busySettings).subviews) if ([sub respondsToSelector:NSSelectorFromString(@"mark")] && [[sub valueForKey:@"note"] length]) busyNoted++;
-    Check(busyBadges == 0 && busyNoted == 7, @"window settings: once the rules may act there is no badge, and the busy day shows the two elevated switches and current access alongside the other states",
+    Check(busyBadges == 0 && busyNoted == 8, @"window settings: once the rules may act there is no badge, and the busy day shows the three elevated switches and current access alongside the other states",
           [NSString stringWithFormat:@"%ld badges, %ld state lines", (long)busyBadges, (long)busyNoted]);
     MMWindowView *asked = PolishView(@"busy");
     asked.showsSettings = YES;

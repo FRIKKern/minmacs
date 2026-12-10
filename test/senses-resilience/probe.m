@@ -3,6 +3,7 @@
 #import "Core/Senses/MMSenses.h"
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Store/MMStore.h"
+#import "../test-time.h"
 #include <errno.h>
 #include <sys/socket.h>
 #include <net/if.h>
@@ -241,7 +242,7 @@ static void Folders(NSString *root) {
     Check("folders: malformed saved cursor starts and reseeds the watch", wrote && live && cursor.longLongValue > 1);
     BOOL touched = [@"fixture" writeToFile:[root stringByAppendingPathComponent:@"file"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     Check("folders: the reseeded watch still delivers live changes",
-          live && touched && dispatch_semaphore_wait(event, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+          live && touched && dispatch_semaphore_wait(event, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MMTestTime(5) * NSEC_PER_SEC))) == 0);
     [live stop];
     [live stop];
     Check("folders: stopping preserves the processed cursor", ReadCursor(name).longLongValue >= cursor.longLongValue);
