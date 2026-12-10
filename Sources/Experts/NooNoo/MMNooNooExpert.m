@@ -6,6 +6,7 @@
 // Core/Act/MMRemoval.h: the Trash, or a recovery copy for a tool's command.
 // Ported from Noo-Noo 0.7: the dev, caches and leaks modules, the trend and cache velocity math, and its CLI verbs.
 #import <AppKit/AppKit.h>
+#import <os/log.h>
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
 #import "UI/MMFormat.h"
@@ -623,6 +624,10 @@ static void RunOffMain(dispatch_block_t block) {
     NSInteger m = MMModeFrom(prepared.modeName.lowercaseString);
     MMMode mode = m < 0 ? MMModeIdle : (MMMode)m;
     if (mode == MMModeIdle || r.error.length) return;
+    // While the disk fills fast, Core/MMPace.h, this pass runs one tier deeper: Careful as Eager, never from Off.
+    MMMode chosen = mode;
+    mode = (MMMode)MMPaceModeFor(mode);
+    if (mode != chosen) os_log(OS_LOG_DEFAULT, "noonoo: the disk fills fast, so this pass runs as %{public}@", MMModeName(mode));
     NSArray *findings = [s findingsFor:kExpert];
     MMFacts *facts = s.facts;
     dispatch_async(ActQueue(), ^{
