@@ -6,6 +6,7 @@
 //   tool plan <path> <n>     the plan built on main n times, a second apart, as a menu builds it: step and title each
 //   tool walks <path>        whether a plan off main on an older snapshot walks the worktree's disk, and a check does
 //   tool helpers <path> <json>  the finding id and title each helper [process, argv...] in the json list would get
+//   tool listening <port> [attempts]  elapsed milliseconds, exit 0 if any Wrap Up tab restore probe sees a ready port
 //   tool _walk               the worker child of P4, which the repo index starts from this same binary
 // Facts are real and fixture-scoped: the Senses sample, Know's sessions under $CLAUDE_CONFIG_DIR, the repo index
 // under $MINMACS_ROOTS with git facts read now, and the clutter catalog scanned under $MINMACS_CLUTTER_ROOT.
@@ -207,6 +208,18 @@ int main(int argc, const char *argv[]) {
             if (!Inside(Env(k), home)) { fprintf(stderr, "tool: %s must sit inside MINMACS_HOME\n", k.UTF8String); return 9; }
         if (argc < 3) { fprintf(stderr, "usage: tool verb <words...> | tool card <path>\n"); return 2; }
         if (!strcmp(argv[1], "helpers") && argc == 4) return Helpers(@(argv[2]), @(argv[3]));
+        if (!strcmp(argv[1], "listening") && argc <= 4) {
+            NSInteger port = [@(argv[2]) integerValue];
+            NSInteger attempts = argc == 4 ? [@(argv[3]) integerValue] : 1;
+            if (port < 1 || port > UINT16_MAX || attempts < 1) return 2;
+            NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+            BOOL ready = NO;
+            for (NSInteger i = 0; i < attempts && !ready; i++) {
+                ready = MMMinMacsPortListeningForTest((uint16_t)port);
+            }
+            printf("%.3f\n", (NSProcessInfo.processInfo.systemUptime - start) * 1000);
+            return ready ? 0 : 1;
+        }
         MMRegisterExpert(MMLocoHost.shared);
         MMRegisterExpert(MMMinMacsExpert.shared);
         MMRegisterExpert(MMNooNooExpert.shared);

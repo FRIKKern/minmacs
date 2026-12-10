@@ -24,27 +24,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def ready(port, *args):
+def ready(port, *args, command=None):
     return subprocess.run(
-        [sys.argv[1], "ready", str(port), "--json", *args],
+        [*(command or [sys.argv[1]]), "ready", str(port), "--json", *args],
         capture_output=True, text=True, timeout=8,
     )
 
 
 def fill_backlog(listener, sockets):
+    """Fills the listen queue and returns how the kernel turns away a further connect.
+
+    "stall": the SYN is dropped, so the connect hangs (earlier macOS, such as GitHub's macos-15 runners).
+    "reset": the SYN is answered with RST at once (macOS 27, Darwin 27.0). An unprivileged fixture cannot make a
+    loopback connect hang there, so a check built on this proves the refused case on such a kernel.
+    Either way at least one connect must have been queued first, so the queue is really full.
+    """
     listener.listen(1)
-    # Keep the successful connects queued and verify a further connect stalls.
+    queued = 0
     for _ in range(4):
         client = sockets.enter_context(socket.socket(listener.family))
         client.settimeout(0.25)
         try:
             client.connect(listener.getsockname())
         except socket.timeout:
-            return
-    raise AssertionError("the full listen backlog did not stall a connect")
+            if queued:
+                return "stall"
+            break
+        except ConnectionResetError:
+            if queued:
+                return "reset"
+            break
+        else:
+            queued += 1
+    raise AssertionError("the full listen backlog neither stalled nor reset a connect")
 
 
-def tcp_dual_stack_ready():
+def tcp_dual_stack_ready(command=None):
+    """IPv4 holds a full listen queue, so its connect stalls or is reset. IPv6 decides.
+
+    While IPv6 is bound but not listening, ready must say no: a reset on IPv4 is no answer. Once IPv6
+    listens, ready must say yes, and the IPv6 listener must hold the connection ready made.
+    """
     with ExitStack() as sockets:
         ipv6 = sockets.enter_context(socket.socket(socket.AF_INET6))
         ipv6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
@@ -52,12 +72,23 @@ def tcp_dual_stack_ready():
         port = ipv6.getsockname()[1]
         ipv4 = sockets.enter_context(socket.socket())
         ipv4.bind(("127.0.0.1", port))
-        fill_backlog(ipv4, sockets)
+        full = fill_backlog(ipv4, sockets)
+
+        silent = ready(port, "--timeout", "0.2", command=command)
+        silent_reply = json.loads(silent.stdout)
+        refused = silent.returncode == 1 and not silent_reply["ready"]
 
         ipv6.listen(1)
-        probe = ready(port, "--timeout", "0.2")
+        probe = ready(port, "--timeout", "0.2", command=command)
         reply = json.loads(probe.stdout)
-        return probe.returncode == 0 and reply["ready"] and reply["http"] == 0
+        ipv6.settimeout(1)
+        try:
+            ipv6.accept()[0].close()
+            reached_ipv6 = True
+        except socket.timeout:
+            reached_ipv6 = False
+        found = probe.returncode == 0 and reply["ready"] and reply["http"] == 0
+        return full, refused and found and reached_ipv6
 
 
 def skips_saturated_ipv6():
@@ -68,13 +99,13 @@ def skips_saturated_ipv6():
         port = ipv6.getsockname()[1]
         with socket.socket() as ipv4:
             ipv4.bind(("0.0.0.0", port))
-        fill_backlog(ipv6, sockets)
+        full = fill_backlog(ipv6, sockets)
 
         probe = subprocess.run(
             [sys.argv[1], "free", str(port), "--json"], capture_output=True, text=True, timeout=8,
         )
         reply = json.loads(probe.stdout)
-        return reply["skipped"] == [] and (
+        return full, reply["skipped"] == [] and (
             (probe.returncode == 0 and reply["port"] > port)
             or (probe.returncode == 1 and reply["port"] is None and reply["from"] == port)
         )
@@ -104,10 +135,16 @@ with socket.socket() as silent, socket.socket(socket.AF_INET6) as blocked_ipv6:
 reply = json.loads(ipv6.stdout)
 dual_reply = json.loads(dual.stdout)
 timed = json.loads(stalled.stdout)
+dual_full, dual_tcp = tcp_dual_stack_ready()
+# The check above must fail a ready that takes IPv4's reset, or its stall, for an open port.
+_, stub_passes = tcp_dual_stack_ready([sys.executable, "-I", __file__.replace("readiness.py", "ready_ipv4_any.py")])
+saturated_full, saturated_ipv6 = skips_saturated_ipv6()
 print(json.dumps({
     "ipv6": ipv6.returncode == 0 and reply["ready"] and reply["http"] == 204,
     "dual": dual.returncode == 0 and dual_reply["ready"] and dual_reply["http"] == 204,
     "timeout": stalled.returncode == 1 and not timed["ready"] and timed["seconds"] < 1.5,
-    "dual_tcp": tcp_dual_stack_ready(),
-    "saturated_ipv6": skips_saturated_ipv6(),
+    "dual_tcp": dual_tcp,
+    "saturated_ipv6": saturated_ipv6,
+    "dual_tcp_rejects_ipv4_any": not stub_passes,
+    "ipv4_full_backlog": dual_full,
 }))
