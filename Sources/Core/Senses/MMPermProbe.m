@@ -13,12 +13,12 @@
 #ifndef MM_TESTS
 static
 #endif
-NSInteger MMProbeDiskPaths(NSArray<NSString *> *paths, int (*openPath)(const char *, int, ...)) {
+NSInteger MMProbeDiskPaths(NSArray<NSString *> *paths, int (*MMOpenPath)(const char *, int, ...)) {
     BOOL refused = NO;
     for (NSString *p in paths) {
         int fd;
         do {
-            fd = openPath(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+            fd = MMOpenPath(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
         } while (fd < 0 && errno == EINTR);
         if (fd < 0) {
             if (errno == EPERM || errno == EACCES) refused = YES;
