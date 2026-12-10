@@ -112,11 +112,13 @@ check "ready --http finds IPv6 even when IPv4 is silent on the same port" True "
 check "ready --http respects a short timeout on a silent listener" True "$(printf '%s' "$lh_ready" | json 'j["timeout"]')"
 check "ready finds IPv6 while IPv4 connect stalls" True "$(printf '%s' "$lh_ready" | json 'j["dual_tcp"]')"
 check "free skips an IPv6-only listener with a full backlog" True "$(printf '%s' "$lh_ready" | json 'j["saturated_ipv6"]')"
+check "the IPv4-reset check fails a ready that takes any IPv4 answer for an open port" True \
+  "$(printf '%s' "$lh_ready" | json 'j["dual_tcp_rejects_ipv4_any"]')"
 # macOS 27 answers a connect to a full listen queue with RST where earlier kernels drop the SYN. Without root a
-# loopback connect cannot be made to hang there, so on such a kernel the two checks above prove the reset case.
-case "$(printf '%s' "$lh_ready" | json '",".join(j["full_backlog"])' 2>/dev/null)" in
-    *reset*) echo "  note  a full listen backlog resets a connect on this kernel; the stalled-IPv4 case is not exercised here" ;;
-esac
+# loopback connect cannot be made to hang there, so on such a kernel the IPv4 check proves the reset case.
+if [ "$(printf '%s' "$lh_ready" | json 'j["ipv4_full_backlog"]' 2>/dev/null)" = reset ]; then
+  echo "  note  a full IPv4 listen backlog resets a connect on this kernel; the stalled-IPv4 case is not exercised here"
+fi
 lh_serve "$P" plain 1
 "$LH" ready "$P" --http --timeout "$LH_READY" >/dev/null;                    check "ready --http waits for the server" 0 "$?"
 perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh/ready-notime.err"; check "ready with --timeout last and no value exits 2 at once with its usage" "2 1" "$? $(grep -c 'usage: locohost ready <port>' "$lh/ready-notime.err")"
