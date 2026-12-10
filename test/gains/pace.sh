@@ -6,7 +6,8 @@
 # identity-checked purge (deleted, inode changed, put back, younger than the window, the window shrunk under pressure,
 # the person's own items with the opt-in off and on) and the gains split of freed from in the Trash.
 
-pc_dir=$(cd "$MINMACS_HOME" && pwd -P)/pace$$
+pc_dir=$MINMACS_HOME_P/pace$$
+testpath "$pc_dir"
 # A home of its own inside the test home, so the gains rows the checks above wrote do not count here.
 mkdir -p "$pc_dir/home/fx"
 pc_cc="clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
