@@ -129,6 +129,8 @@ NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to
             [entry addEntriesFromDictionary:identity];
             if (vol && !MMRecordString(identity, @"vol")) entry[@"vol"] = vol;
             entry[@"to"] = to;
+            // When it moved, as MinMacs saw it: the Trash's undo window counts from here, Act/MMTrashPurge.h.
+            entry[@"at"] = @(floor(NSDate.date.timeIntervalSince1970));
             items[at] = entry;
         } else {
             entry = [@{@"from": from} mutableCopy];
@@ -175,4 +177,35 @@ NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry) {
     for (NSDictionary *e in MMRemovalTrashListItems(rid, NULL))
         if (from.length && to.length && [MMRecordString(e, @"from") isEqualToString:from] && [MMRecordString(e, @"to") isEqualToString:to] && SameFile(e, entry)) return nil;
     return @"MinMacs's own list of what it sent to the Trash does not name it, so MinMacs does not move it";
+}
+
+NSArray<NSString *> *MMRemovalTrashListRids(void) {
+    NSString *dir = [MMExpertDir(@"core") stringByAppendingPathComponent:@"trashed"];
+    if (!FolderIsOurs(dir)) return @[];
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+        if (![name.pathExtension isEqualToString:@"json"]) continue;
+        NSString *rid = name.stringByDeletingPathExtension;
+        if ([ListPath(rid).lastPathComponent isEqualToString:name]) [out addObject:rid];
+    }
+    [out sortUsingSelector:@selector(compare:)];
+    return out;
+}
+
+BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDictionary *marks) {
+    NSString *path = ListPath(rid);
+    if (!path || !from.length || !to.length || !marks.count) return NO;
+    for (NSString *k in marks) if ([@[@"from", @"to", @"ino", @"dev", @"vol", @"at"] containsObject:k]) return NO;
+    @synchronized (Lock()) {
+        NSMutableArray<NSDictionary *> *items = Read(path);
+        if (!items) return NO;
+        for (NSUInteger i = 0; i < items.count; i++) {
+            if (![MMRecordString(items[i], @"from") isEqualToString:from] || ![MMRecordString(items[i], @"to") isEqualToString:to]) continue;
+            NSMutableDictionary *e = [items[i] mutableCopy];
+            [e addEntriesFromDictionary:marks];
+            items[i] = e;
+            return Write(path, items);
+        }
+    }
+    return NO;
 }
