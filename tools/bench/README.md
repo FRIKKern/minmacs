@@ -36,7 +36,8 @@ Issue #54 added `bench scale`. It runs `MMCoreStart` with every built-in expert 
 
 `./test.sh bench` uses 1 MiB of payload per APFS clone and keeps the scale fixture's checkout, file and
 clone counts. It measures the full bench directory with `du -sk`, which counts shared clone blocks for
-each file. The section fails if usage exceeds 2 GiB (2,048 MiB), so a fixture regression shows up in CI.
+each file. The section checks usage after the build, after generating the scale fixture, and at the end
+of the section. It fails above 2 GiB (2,048 MiB), so a fixture regression shows up in CI.
 The harness removes the run data at the end of the section or on cancellation. The built binary and
 objects are available to the soak section until the harness exits.
 

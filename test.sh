@@ -14,7 +14,8 @@
 set -u
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
-MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-test.XXXXXX")
+MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-test.XXXXXX") || exit 1
+MINMACS_HOME_P=$(cd -P "$MINMACS_HOME" && pwd -P) || exit 1
 export MINMACS_HOME
 # Agent session logs move into the temp folder, so the agent running the tests never feeds a fixture.
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/claude" CODEX_HOME="$MINMACS_HOME/codex"
@@ -56,11 +57,41 @@ d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}
 d["core.removal"]=sys.argv[2]; plistlib.dump(d, open(p,"wb"))' "$1/Preferences/no.guerrilla.minmacs.plist" "$2"
 }
 section_tmp=""
+section_child=""
+# Waiting on an asynchronous command lets the shell handle a cancel immediately.
+run_section_child() {
+  "$@" &
+  section_child=$!
+  wait "$section_child"
+  section_status=$?
+  section_child=""
+  return "$section_status"
+}
 cleanup_section() {
-  [ -z "$section_tmp" ] || rm -rf "$section_tmp" || return
+  [ -n "$section_tmp" ] || return 0
+  if ! (
+    case "$section_tmp" in "$MINMACS_HOME"/*|"$MINMACS_HOME_P"/*) ;; *) exit 1 ;; esac
+    leaf=${section_tmp##*/}
+    case "$leaf" in ""|.|..) exit 1 ;; esac
+    [ -e "$section_tmp" ] || [ -L "$section_tmp" ] || exit 0
+    # Work from the resolved parent so rm never traverses a symlink in the supplied path.
+    cd -P "${section_tmp%/*}" || exit 1
+    case "$(pwd -P)" in "$MINMACS_HOME_P"|"$MINMACS_HOME_P"/*) ;; *) exit 1 ;; esac
+    [ ! -L "./$leaf" ] || exit 1
+    rm -rf "./$leaf"
+  ); then
+    printf 'test.sh: refused or failed to clean fixture %s inside %s\n' "$section_tmp" "$MINMACS_HOME_P" >&2
+    section_tmp=""
+    return 1
+  fi
   section_tmp=""
 }
 cleanup() {
+  trap '' HUP INT TERM
+  if [ -n "$section_child" ]; then
+    kill -TERM "$section_child" 2>/dev/null
+    wait "$section_child" 2>/dev/null
+  fi
   for p in $procs; do kill "$p" 2>/dev/null; done
   cleanup_section
   rm -rf "$MINMACS_HOME"

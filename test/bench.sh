@@ -32,7 +32,10 @@ bn_check_size() {
 }
 
 mkdir -p "$bn/home"
-bn_bin=$(BUILD_DIR="$bn_build" tools/bench/build.sh 2>"$bn/build.err"); bn_r=$?
+run_section_child python3 -I test/bench/cleanup.py "$bn"
+check "bench: cancellation and symlink cleanup regressions" 0 "$?"
+run_section_child env BUILD_DIR="$bn_build" tools/bench/build.sh >"$bn/build.out" 2>"$bn/build.err"; bn_r=$?
+bn_bin=$(cat "$bn/build.out")
 check "bench: the bench builds" 0 "$bn_r"
 check "bench: the bench has no warnings" 0 "$(cat "$bn_build/bench/clang.log" "$bn/build.err" 2>/dev/null | grep -c 'warning:')"
 [ "$bn_r" = 0 ] || { tail -20 "$bn/build.err"; return; }
@@ -40,7 +43,7 @@ bn_check_size "build" || return
 # MINMACS_NO_BACKOFF=1 keeps the 5-second pass on battery and while the person is away, so the window holds as many
 # ticks as on a Mac in use, issue #52.
 bn_env() {
-  env MINMACS_HOME="$bn/home" CLAUDE_CONFIG_DIR="$bn/home/claude" CODEX_HOME="$bn/home/codex" \
+  run_section_child env MINMACS_HOME="$bn/home" CLAUDE_CONFIG_DIR="$bn/home/claude" CODEX_HOME="$bn/home/codex" \
     PI_CODING_AGENT_SESSION_DIR="$bn/home/pi" MINMACS_NO_BACKOFF=1 \
     MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false "$@"
 }
@@ -125,7 +128,7 @@ check "bench: card hover under $bn_hover_max ms at p95 for every expert" yes "$(
 # Startup, issue #55: the app's launch headless, twice in one home. The first is a first launch. In the second, an
 # expert whose field was empty in the first starts with no item, and every other one is made at launch.
 mkdir -p "$bn/start"
-bn_start_env() { env MINMACS_HOME="$bn/start" CLAUDE_CONFIG_DIR="$bn/start/claude" CODEX_HOME="$bn/start/codex" \
+bn_start_env() { run_section_child env MINMACS_HOME="$bn/start" CLAUDE_CONFIG_DIR="$bn/start/claude" CODEX_HOME="$bn/start/codex" \
     MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false "$@"; }
 bn_start_env "$bn_bin" startup >"$bn/startup-first.json" 2>"$bn/startup-first.err"
 check "bench: the first headless launch exits 0" 0 "$?"
@@ -183,7 +186,7 @@ bs="$bn/scale"
 mkdir -p "$bs/roots" "$bs/fake" "$bs/claude" "$bs/codex"
 cp test/review/fakeclaude.py test/review/fakeanswer.py test/review/fakecount.py "$bs/fake/"
 bs_t0=$(date +%s)
-env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+run_section_child env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
   python3 test/git/benchfix.py "$bs/roots" 30 300 8 >"$bs/fixture.json" 2>"$bs/fixture.err"
 check "bench scale: the 300-checkout fixture builds" "0 300" "$? $(json 'len(j["worktrees"])' <"$bs/fixture.json" 2>/dev/null)"
@@ -194,7 +197,7 @@ if [ "${MM_BENCH_LARGE_CLUTTER:-}" = 1 ]; then
   bs_clutter_gb=20
   echo "  info  bench scale: using the opt-in 20 GB clutter tree"
 fi
-MINMACS_HOME="$bs" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" "$bs_clutter_gb" >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
+run_section_child env MINMACS_HOME="$bs" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" "$bs_clutter_gb" >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
 bs_clr=$?
 if [ "$bs_clr" = 0 ]; then
   bs_cl=--clutter
@@ -206,7 +209,7 @@ else
 fi
 bn_check_size "scale fixture" || return
 bs_env() {
-  env MINMACS_HOME="$bs" MINMACS_ROOTS="$bs/roots" MINMACS_CLUTTER_ROOT="$bs/clutter" MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" \
+  run_section_child env MINMACS_HOME="$bs" MINMACS_ROOTS="$bs/roots" MINMACS_CLUTTER_ROOT="$bs/clutter" MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" \
     CLAUDE_CONFIG_DIR="$bs/claude" CODEX_HOME="$bs/codex" PI_CODING_AGENT_SESSION_DIR="$bs/pi" GIT_CONFIG_GLOBAL=/dev/null \
     MINMACS_CLAUDE="$bs/fake/fakeclaude.py" MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false \
     RV_TEST_SENT="$bs/sent.json" RV_TEST_COUNT="$bs/count.json" "$@"
