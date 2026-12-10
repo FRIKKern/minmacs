@@ -31,6 +31,7 @@ static MMProcKey SpawnWithChild(int mb, int childMB, MMProcKey *child) {
         if ([s proc:pid].footprint >= ((uint64_t)mb << 20) && kid && [s proc:kid.intValue].footprint >= ((uint64_t)childMB << 20)) break;
     }
     [gStarted addObject:V(k)];
+    if (!MMTestRegisterSpawned(pid) || !MMTestRegisterSpawned(child->pid)) abort();
     return k;
 }
 

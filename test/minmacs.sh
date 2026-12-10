@@ -71,7 +71,7 @@ mxt() { MINMACS_HOME="$mxh" MMM_ONLY="$mx_only" MMM_ROWS="$mx/rows" MMM_TABS="$m
 # The pid of a fixture app, found by the full path of this run's copy, or empty.
 mx_pidof() { pgrep -f "$mx/$1.app/Contents/MacOS/$1" | head -1; }
 mx_running() { [ -n "$(mx_pidof "$1")" ] && echo yes || echo no; }
-mx_launched() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do p=$(mx_pidof "$1"); [ -n "$p" ] && { procs="$procs $p"; echo yes; return; }; sleep 0.5; done; echo no; }
+mx_launched() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do p=$(mx_pidof "$1"); [ -n "$p" ] && { procs="$procs $p"; MINMACS_HOME="$mxh" "$PORT" register-spawned "$p" && echo yes || echo no; return; }; sleep 0.5; done; echo no; }
 mx_gone() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(mx_running "$1")" = no ] && { echo yes; return; }; sleep 0.5; done; echo no; }
 # One field of one app in `apps --json`: the group it sits in, or its reason.
 mx_group() { mxt verb apps --json | python3 -c "

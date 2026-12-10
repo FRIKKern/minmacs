@@ -38,6 +38,8 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRe
 qt_srv=$!; procs="$procs $qt_srv"
 "$PORT" wait "$qt_P" 100
 check "quiet: the fixture server listens" 0 "$?"
+MINMACS_HOME="$qt" "$PORT" register-spawned "$qt_srv"
+check "quiet: the fixture server is registered" 0 "$?"
 "$qt_sleeper" 600 & qt_s1=$!; procs="$procs $qt_s1"
 
 echo "-- before any hold, a mode would act on both fixtures"

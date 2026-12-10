@@ -306,10 +306,11 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         if (!strcmp(argv[1], "leave-waiting") && argc == 3) return LeaveWaiting(@(argv[2]));
-        if (strcmp(argv[1], "verb")) { fprintf(stderr, "tool: unknown command %s\n", argv[1]); return 2; }
+        BOOL locohost = !strcmp(argv[1], "locohost");
+        if (!locohost && strcmp(argv[1], "verb")) { fprintf(stderr, "tool: unknown command %s\n", argv[1]); return 2; }
         NSMutableArray *words = [NSMutableArray new];
         for (int i = 2; i < argc; i++) [words addObject:@(argv[i])];
-        NSDictionary *req = @{@"cli": words, @"program": @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath};
+        NSDictionary *req = @{@"cli": words, @"program": locohost ? @"locohost" : @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath};
         __block NSDictionary *reply;
         BOOL wrapUp = words.count >= 2 && [words[0] isEqual:@"work"] && [words[1] isEqual:@"wrap-up"];
         OffMain(^{
