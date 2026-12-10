@@ -10,7 +10,7 @@
 # the pref on the same worktree, and every part still keeps a way back.
 # Cleanup stops only the pids this section started or restored, read from its own pid files and its own port.
 
-wu=$(cd "$MINMACS_HOME" && pwd -P)/wu$$
+wu=$MINMACS_HOME_P/wu$$
 wu_procs_before="$procs"                     # cleanup puts procs back to this once it stopped its own
 mkdir -p "$wu/bin" "$wu/pids" "$wu/claude/projects" "$wu/codex" "$wu/root/home"
 wu_top="$MINMACS_HOME"; wu_saved_claude="$CLAUDE_CONFIG_DIR"; wu_saved_codex="$CODEX_HOME"
