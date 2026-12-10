@@ -1,6 +1,7 @@
 #!/bin/sh
 # The shared test harness for MinMacs 2.0. Fixtures only.
 # Usage: ./test.sh [section ...]    a section is a file in test/, such as test/locohost.sh. Default is all of them.
+#        ./test.sh --headless act  runs the Act fixtures without building the app.
 #
 # The harness builds its own copy of the app into a temporary MINMACS_HOME and tests that copy.
 # It never uses ~/Applications/MinMacs.app or ~/.local/bin/minmacs, and never launches the app.
@@ -12,6 +13,7 @@
 # MINMACS_TEST_TIME_SCALE accepts an integer from 1 to 99. Default: 1 locally and 8 when CI=true, to cover
 # the observed 6-second FSEvents deliveries. Product timers and CPU budgets use their original values.
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
+# Set section_tmp to a fixture directory to remove it when the section ends or the run is cancelled.
 set -u
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
@@ -26,8 +28,15 @@ case "$MINMACS_TEST_TIME_SCALE" in
 esac
 export MINMACS_TEST_TIME_SCALE
 test_time() { printf '%s\n' "$(($1 * MINMACS_TEST_TIME_SCALE))"; }
-test_home=$(test_fixture_root "${TMPDIR:-/tmp}") || exit 1
-export MINMACS_HOME="$test_home"
+# The test home is a .noindex folder directly inside the physical TMPDIR, and cleanup removes only that folder.
+test_tmp_root=$(cd -P "${TMPDIR:-/tmp}" && pwd -P) || exit 1
+MINMACS_HOME=$(test_fixture_root "$test_tmp_root") || exit 1
+MINMACS_HOME_P=$(cd -P "$MINMACS_HOME" && pwd -P) || exit 1
+case "$MINMACS_HOME_P" in
+  "${test_tmp_root%/}"/minmacs-test.*.noindex) ;;
+  *) printf 'test.sh: test home %s escaped %s\n' "$MINMACS_HOME_P" "$test_tmp_root" >&2; exit 1 ;;
+esac
+export MINMACS_HOME
 # Agent session logs move into the temp folder, so the agent running the tests never feeds a fixture.
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/claude" CODEX_HOME="$MINMACS_HOME/codex"
 # git and MinMacs's reader of the files git reads outside the repo see none of this Mac's: no global or XDG file, no
@@ -67,8 +76,105 @@ p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)
 d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}
 d["core.removal"]=sys.argv[2]; plistlib.dump(d, open(p,"wb"))' "$1/Preferences/no.guerrilla.minmacs.plist" "$2"
 }
-cleanup() { for p in $procs; do kill "$p" 2>/dev/null; done; test_fixture_cleanup "$test_home"; }
+section_tmp=""
+section_pgid=""
+section_launching=0
+section_pending=""
+cancel_test() {
+  if [ "$section_launching" = 1 ]; then
+    [ -n "$section_pending" ] || section_pending=$1
+  else
+    exit "$1"
+  fi
+}
+# With job control on, the shell puts the command in its own process group before
+# returning from the launch. Record its id before acting on signals from this window.
+run_section_child() {
+  section_launching=1
+  case $- in *m*) section_monitor=1 ;; *) section_monitor=0; set -m ;; esac
+  "$@" &
+  section_pgid=$!
+  [ "$section_monitor" = 1 ] || set +m
+  section_launching=0
+  [ -z "$section_pending" ] || exit "$section_pending"
+  wait "$section_pgid"
+  section_status=$?
+  section_pgid=""
+  return "$section_status"
+}
+section_group_alive() {
+  ps -A -o pgid=,stat= | awk -v group="$section_pgid" '$1 == group && $2 !~ /^Z/ { found = 1 } END { exit !found }'
+}
+stop_section_group() {
+  [ -n "$section_pgid" ] || return 0
+  kill -TERM -- "-$section_pgid" 2>/dev/null
+  # Leave time for cleanup before the outer CI supervisor escalates at five seconds.
+  section_deadline=$((SECONDS + 3))
+  while [ "$SECONDS" -lt "$section_deadline" ] && section_group_alive; do sleep 0.1; done
+  if section_group_alive; then
+    kill -KILL -- "-$section_pgid" 2>/dev/null
+    for attempt in 1 2 3 4 5; do
+      section_group_alive || break
+      sleep 0.1
+    done
+  fi
+  if section_group_alive; then
+    printf 'test.sh: process group %s is still active after SIGKILL; leaving its test data\n' "$section_pgid" >&2
+    return 1
+  fi
+  wait "$section_pgid" 2>/dev/null || :
+}
+
+# Remove a tree strictly below a physical root saved before any fixtures ran.
+# If the immediate parent is missing, check its closest existing ancestor too.
+remove_test_tree() (
+  expected=$1
+  target=$2
+  refuse() {
+    printf 'test.sh: refused or failed to clean fixture %s inside %s\n' "$target" "$expected" >&2
+    exit 1
+  }
+  case "$target" in
+    */../*|*/..|*/.|*/) refuse ;;
+    "${expected%/}"/*) ;;
+    *) refuse ;;
+  esac
+  parent=${target%/*}
+  parent=${parent:-/}
+  existing=$parent
+  while [ ! -d "$existing" ]; do
+    [ ! -L "$existing" ] && [ ! -e "$existing" ] || refuse
+    existing=${existing%/*}
+    existing=${existing:-/}
+  done
+  cd -P "$existing" || refuse
+  case "$(pwd -P)" in "$expected"|"${expected%/}"/*) ;; *) refuse ;; esac
+  [ "$existing" = "$parent" ] || exit 0
+  # The working directory is the verified parent. rm never follows a symlink
+  # as its last operand or while traversing the tree.
+  [ ! -L "./${target##*/}" ] || refuse
+  rm -rf "./${target##*/}" || refuse
+)
+cleanup_section() {
+  [ -n "$section_tmp" ] || return 0
+  remove_test_tree "$MINMACS_HOME_P" "$section_tmp"
+  section_cleanup_status=$?
+  section_tmp=""
+  return "$section_cleanup_status"
+}
+cleanup() {
+  test_status=$?
+  trap '' HUP INT TERM
+  stop_section_group || exit 1
+  for p in $procs; do kill "$p" 2>/dev/null; done
+  cleanup_section || test_status=1
+  remove_test_tree "$test_tmp_root" "$MINMACS_HOME" || test_status=1
+  exit "$test_status"
+}
 trap cleanup EXIT
+trap 'cancel_test 129' HUP
+trap 'cancel_test 130' INT
+trap 'cancel_test 143' TERM
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Every clang a section runs, through this
 # function, uses a private folder inside MINMACS_HOME, which cleanup removes. Scripts the sections run do the same.
 CC_TMP="$MINMACS_HOME/clang-tmp"; mkdir -p "$CC_TMP"
@@ -77,12 +183,20 @@ clang() { TMPDIR="$CC_TMP" command clang "$@"; }
 PORT="$MINMACS_HOME/port"
 clang -O1 -Wall -mmacosx-version-min=14.0 test/port.c -o "$PORT" || { echo "test/port.c does not build"; exit 1; }
 
-# core builds the copy every other section tests, so it always runs first.
-sections="test/core.sh"
-if [ $# -gt 0 ]; then
-  for s in "$@"; do [ "$s" = core ] || sections="$sections test/$s.sh"; done
+# core builds the copy the app tests use, so it runs first in any app test run.
+if [ "${1:-}" = --headless ]; then
+  if [ "$#" -ne 2 ] || [ "$2" != act ]; then
+    echo "usage: ./test.sh --headless act" >&2
+    exit 2
+  fi
+  sections="test/act.sh"
 else
-  for f in $(ls test/*.sh | LC_ALL=C sort); do [ "$f" = test/core.sh ] || sections="$sections $f"; done
+  sections="test/core.sh"
+  if [ $# -gt 0 ]; then
+    for s in "$@"; do [ "$s" = core ] || sections="$sections test/$s.sh"; done
+  else
+    for f in $(ls test/*.sh | LC_ALL=C sort); do [ "$f" = test/core.sh ] || sections="$sections $f"; done
+  fi
 fi
 for f in $sections; do
   [ -f "$f" ] || { echo "no section $f"; fail=$((fail+1)); continue; }
@@ -90,6 +204,10 @@ for f in $sections; do
   sec_name=$(basename "$f" .sh)   # a section may use $f itself
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-before.json"
   . "./$f"
+  if [ -n "$section_tmp" ]; then
+    cleanup_section
+    check "$sec_name: fixture cleanup" 0 "$?"
+  fi
   check "$sec_name: no process wrote the person's own prefs" "" "$(tr '\n' ';' <"$MINMACS_PREFS_TRIPWIRE" 2>/dev/null)"
   : >"$MINMACS_PREFS_TRIPWIRE"
   realprefs snap "$REAL_PREFS" "$MINMACS_HOME/realprefs-after.json"

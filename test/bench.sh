@@ -5,20 +5,45 @@
 # CLIs are /usr/bin/false. The old apps are read with proc_pid_rusage and ps, and never signaled.
 # Then the menus build from fixture snapshots, the app launches headless twice, and the watchdog watches main while
 # every expert's menu opens and its cards are hovered. tools/bench/gate.py checks them against tools/bench/budgets.json.
-# Then issue #54's scale run: 300 checkouts, a 20 GB clutter tree and a review of 100 worktrees, about 150 seconds.
+# Then issue #54's scale run: 300 checkouts, a clutter tree and a review of 100 worktrees, about 150 seconds.
 # The idle run and the menu run take about 55 seconds together, the rest about 15. MM_BENCH_STRICT=1 gates on the
 # phase 6 budgets.
 
-bn="$MINMACS_HOME/bench"
+# Soak reuses the binary and objects. The harness removes the run data when this section ends.
+bn_build="$MINMACS_HOME/bench"
+bn="$bn_build/run"
+section_tmp="$bn"
+bn_limit=${MM_BENCH_DISK_BUDGET_MIB:-2048}
+if ! [ "$bn_limit" -gt 0 ] 2>/dev/null; then
+  check "bench: MM_BENCH_DISK_BUDGET_MIB is a positive integer" yes "$bn_limit"
+  return
+fi
+bn_check_size() {
+  bn_du=$(du -sk "$bn_build") || {
+    check "bench: fixture disk usage can be measured" yes no
+    return 1
+  }
+  bn_mib=$(( (${bn_du%%[[:space:]]*} + 1023) / 1024 ))
+  echo "  info  bench disk usage ($1): $bn_mib MiB of $bn_limit MiB (du, including build)"
+  if [ "$bn_mib" -gt "$bn_limit" ]; then
+    check "bench: fixture stays within its disk budget" "<= $bn_limit MiB" "$bn_mib MiB"
+    return 1
+  fi
+}
+
 mkdir -p "$bn/home"
-bn_bin=$(BUILD_DIR="$bn" tools/bench/build.sh 2>"$bn/build.err"); bn_r=$?
+run_section_child python3 -I test/bench/cleanup.py "$bn"
+check "bench: cancellation and symlink cleanup regressions" 0 "$?"
+run_section_child env BUILD_DIR="$bn_build" tools/bench/build.sh >"$bn/build.out" 2>"$bn/build.err"; bn_r=$?
+bn_bin=$(cat "$bn/build.out")
 check "bench: the bench builds" 0 "$bn_r"
-check "bench: the bench has no warnings" 0 "$(cat "$bn/bench/clang.log" "$bn/build.err" 2>/dev/null | grep -c 'warning:')"
-[ "$bn_r" = 0 ] || tail -20 "$bn/build.err"
+check "bench: the bench has no warnings" 0 "$(cat "$bn_build/bench/clang.log" "$bn/build.err" 2>/dev/null | grep -c 'warning:')"
+[ "$bn_r" = 0 ] || { tail -20 "$bn/build.err"; return; }
+bn_check_size "build" || return
 # MINMACS_NO_BACKOFF=1 keeps the 5-second pass on battery and while the person is away, so the window holds as many
 # ticks as on a Mac in use, issue #52.
 bn_env() {
-  env MINMACS_HOME="$bn/home" CLAUDE_CONFIG_DIR="$bn/home/claude" CODEX_HOME="$bn/home/codex" \
+  run_section_child env MINMACS_HOME="$bn/home" CLAUDE_CONFIG_DIR="$bn/home/claude" CODEX_HOME="$bn/home/codex" \
     PI_CODING_AGENT_SESSION_DIR="$bn/home/pi" MINMACS_NO_BACKOFF=1 \
     MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false "$@"
 }
@@ -103,7 +128,7 @@ check "bench: card hover under $bn_hover_max ms at p95 for every expert" yes "$(
 # Startup, issue #55: the app's launch headless, twice in one home. The first is a first launch. In the second, an
 # expert whose field was empty in the first starts with no item, and every other one is made at launch.
 mkdir -p "$bn/start"
-bn_start_env() { env MINMACS_HOME="$bn/start" CLAUDE_CONFIG_DIR="$bn/start/claude" CODEX_HOME="$bn/start/codex" \
+bn_start_env() { run_section_child env MINMACS_HOME="$bn/start" CLAUDE_CONFIG_DIR="$bn/start/claude" CODEX_HOME="$bn/start/codex" \
     MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false "$@"; }
 bn_start_env "$bn_bin" startup >"$bn/startup-first.json" 2>"$bn/startup-first.err"
 check "bench: the first headless launch exits 0" 0 "$?"
@@ -151,9 +176,9 @@ printf '    pass: %s\n' "$(bi '"%.3f ms CPU a pass; " % j["senses"]["passCPUms"]
 check "bench: the pass times the network apart" yes "$(bi '"yes" if 0 < j["senses"]["partsCPUms"]["net"] < 2 else j["senses"]["partsCPUms"]')"
 printf '    menus: %s\n' "$(bm '", ".join("%s open p95 %.1f ms, hover p95 %.1f ms" % (k, e["menuOpenMs"]["p95"], e["cardHoverMs"]["p95"]) for k, e in sorted(j["experts"].items()))')"
 
-# Scale, issue #54: 300 fixture checkouts in 30 repos from test/git/benchfix.py, and a 20 GB clutter tree of APFS
-# clones and sparse files from tools/bench/clutterfix.py, which costs about 300 MB of real disk. clutterfix.py makes
-# nothing when the volume has under 50 GB free, and the clutter checks are then skipped with a line that says so.
+# Scale, issue #54: 300 fixture checkouts and a clutter tree of APFS clones, sparse files and small files.
+# One tree of each is shared by the cold and later launches. Only the clone payload grows in the 20 GB variant.
+# clutterfix.py keeps its 50 GB free-space floor and the clutter checks log a skip when it is hit.
 # Two launches of `bench scale` in one home: the first with no caches, then a later one that reads what it saved.
 # The first also scans the clutter tree and reviews 100 worktrees through test/review/fakeclaude.py, copied into
 # the home, since the bench takes a model CLI only from inside MINMACS_HOME. About two and a half minutes in all.
@@ -161,23 +186,30 @@ bs="$bn/scale"
 mkdir -p "$bs/roots" "$bs/fake" "$bs/claude" "$bs/codex"
 cp test/review/fakeclaude.py test/review/fakeanswer.py test/review/fakecount.py "$bs/fake/"
 bs_t0=$(date +%s)
-env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+run_section_child env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
   python3 test/git/benchfix.py "$bs/roots" 30 300 8 >"$bs/fixture.json" 2>"$bs/fixture.err"
 check "bench scale: the 300-checkout fixture builds" "0 300" "$? $(json 'len(j["worktrees"])' <"$bs/fixture.json" 2>/dev/null)"
 echo "  info  300 checkouts built in $(( $(date +%s) - bs_t0 )) s"
 bs_cl=""
-MINMACS_HOME="$bn/scale" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" 20 >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
+bs_clutter_gb=0.32 # clutterfix.py rounds this up to 1 MiB per clone, its smallest nonempty payload.
+if [ "${MM_BENCH_LARGE_CLUTTER:-}" = 1 ]; then
+  bs_clutter_gb=20
+  echo "  info  bench scale: using the opt-in 20 GB clutter tree"
+fi
+run_section_child env MINMACS_HOME="$bs" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" "$bs_clutter_gb" >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
 bs_clr=$?
 if [ "$bs_clr" = 0 ]; then
   bs_cl=--clutter
+  bs_clone_gb=$(json 'j["cloneGB"]' <"$bs/clutterfix.json")
   echo "  info  clutter tree: $(json '"%s GB in %d clones and %d sparse files, %d small files; free space %s GB before, %s GB after" % (j["cloneGB"], j["clones"], j["sparseFiles"], j["smallFiles"] + j["nodeModulesFiles"], j["freeBeforeGB"], j["freeAfterGB"])' <"$bs/clutterfix.json")"
 else
   check "bench scale: clutterfix.py refuses only for the 50 GB floor" 3 "$bs_clr"
   echo "  info  skip  the clutter tree: $(cat "$bs/clutterfix.err")"
 fi
+bn_check_size "scale fixture" || return
 bs_env() {
-  env MINMACS_HOME="$bs" MINMACS_ROOTS="$bs/roots" MINMACS_CLUTTER_ROOT="$bs/clutter" MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" \
+  run_section_child env MINMACS_HOME="$bs" MINMACS_ROOTS="$bs/roots" MINMACS_CLUTTER_ROOT="$bs/clutter" MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" \
     CLAUDE_CONFIG_DIR="$bs/claude" CODEX_HOME="$bs/codex" PI_CODING_AGENT_SESSION_DIR="$bs/pi" GIT_CONFIG_GLOBAL=/dev/null \
     MINMACS_CLAUDE="$bs/fake/fakeclaude.py" MINMACS_CODEX=/usr/bin/false MINMACS_CMUX=/usr/bin/false MINMACS_TMUX=/usr/bin/false \
     RV_TEST_SENT="$bs/sent.json" RV_TEST_COUNT="$bs/count.json" "$@"
@@ -213,9 +245,10 @@ check "bench scale: git ran only inside MINMACS_HOME" "300 0" \
 if [ -n "$bs_cl" ]; then
   check "bench scale: the clutter scan finds every fixture item" "73 1 30 1 1 40" \
     "$(bsa '"%d %s" % (j["clutter"]["items"], " ".join(str(v) for k, v in sorted(j["clutter"]["rows"].items())))')"
-  # du counts each clone in full. Deleting them frees almost nothing, since they share one base file.
-  check "bench scale: the Sizer sees 20 GB, and that deleting it frees under 1 GB" yes \
-    "$(bsa '"yes" if j["clutter"]["allocatedGB"] >= 19.5 and j["clutter"]["freedIfDeletedGB"] < 1 else j["clutter"]')"
+  # The allocated bytes include every clone, but the base is outside the scanned items. Only the small files and
+  # the populated blocks of sparse files are reclaimable. The JSON sizes are rounded to two decimal places.
+  check "bench scale: the Sizer counts the clone bytes and estimates under 100 MB reclaimable" yes \
+    "$(bsa '"yes" if abs(j["clutter"]["allocatedGB"] - j["clutter"]["freedIfDeletedGB"] - '"$bs_clone_gb"') <= 0.02 and 0 < j["clutter"]["freedIfDeletedGB"] < 0.1 else j["clutter"]')"
 fi
 check "bench scale: the review sends 100 worktrees in batches of 25, 3 at a time" "100 100 25 3" \
   "$(bsa '"%d %d %d %d" % (j["review"]["first"]["sent"], j["review"]["first"]["verdicts"], j["review"]["batchSize"], j["review"]["parallel"])')"
@@ -263,3 +296,5 @@ bn_day() { printf '{"kind": "idle", "loadAverage": %s, "cores": 18, "inWindow": 
 check "bench gate: with --daily-tick a saturated run fails, named as no reading" \
   "FAIL no unsaturated reading today: load average 42.32 on 18 cores, so the window reads what else runs" "$(bn_day 42.32 47.796)"
 check "bench gate: with --daily-tick a run under its cores is gated" "ok 9.5 ms in mean" "$(bn_day 3.1 9.5)"
+
+bn_check_size "end of section"

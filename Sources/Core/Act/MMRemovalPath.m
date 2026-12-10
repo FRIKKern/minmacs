@@ -28,14 +28,18 @@ static BOOL NeverOpened(mode_t mode) { return !S_ISREG(mode) && !S_ISDIR(mode) &
 
 int MMRemovalOpenItem(NSString *path, BOOL *never) {
     if (never) *never = NO;
-    struct stat st;
-    if (lstat(path.fileSystemRepresentation, &st) != 0) return -1;
+    const char *utf8 = path.UTF8String;
+    char name[PATH_MAX];
+    if (!utf8 || strlen(utf8) != [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding]
+        || ![path getFileSystemRepresentation:name maxLength:sizeof name]) return -1;
+    struct stat st, opened;
+    if (lstat(name, &st) != 0) return -1;
     if (NeverOpened(st.st_mode)) { if (never) *never = YES; return -1; }
-    int fd = open(path.fileSystemRepresentation, O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
+    int fd = open(name, O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
     // What was opened is asked once more: another thing may have taken the item's place since the lstat.
-    if (fd >= 0 && (fstat(fd, &st) != 0 || NeverOpened(st.st_mode))) {
+    if (fd >= 0 && (fstat(fd, &opened) != 0 || opened.st_dev != st.st_dev || opened.st_ino != st.st_ino
+                    || (opened.st_mode & S_IFMT) != (st.st_mode & S_IFMT))) {
         close(fd);
-        if (never) *never = YES;
         return -1;
     }
     return fd;
@@ -60,20 +64,27 @@ static NSString *EntryPath(NSString *path) {
     if (!list) { close(dir); return nil; }
     // Every name this folder lists for that very file. Its names in other folders are not among them.
     NSMutableArray<NSString *> *names = [NSMutableArray new];
-    for (struct dirent *e; (e = readdir(list));) {
+    int readError;
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(list);
+        if (!e) { readError = errno; break; }
         NSString *name = e->d_ino == st.st_ino ? @(e->d_name) : nil;
         if (name) [names addObject:name];
     }
     // The asked name as the disk holds it: letter for letter, else the same letters spelled another way, else in
     // another case, as a disk that folds case allows. Two names that fit at one step say nothing.
     NSString *own = nil;
-    for (NSNumber *how in @[@(NSLiteralSearch), @0, @(NSCaseInsensitiveSearch)]) {
+    BOOL fold = fpathconf(dir, _PC_CASE_SENSITIVE) == 0;
+    for (NSNumber *how in fold ? @[@(NSLiteralSearch), @0, @(NSCaseInsensitiveSearch)] : @[@(NSLiteralSearch), @0]) {
         NSUInteger fit = 0;
         for (NSString *name in names) if ([name compare:asked options:how.unsignedIntegerValue] == NSOrderedSame) { own = name; fit++; }
         if (fit > 1) own = nil;
         if (fit) break;
     }
-    BOOL there = own && fstatat(dir, own.fileSystemRepresentation, &now, AT_SYMLINK_NOFOLLOW) == 0 && now.st_ino == st.st_ino;
+    BOOL there = !readError && own && fstatat(dir, own.fileSystemRepresentation, &now, AT_SYMLINK_NOFOLLOW) == 0
+                 && now.st_dev == st.st_dev && now.st_ino == st.st_ino
+                 && fcntl(dir, F_GETPATH, buf) == 0 && [folder isEqualToString:@(buf)];
     closedir(list);   // closes dir as well
     if (!there) return nil;
     NSString *real = [folder isEqualToString:@"/"] ? [@"/" stringByAppendingString:own] : [NSString stringWithFormat:@"%@/%@", folder, own];
@@ -88,15 +99,17 @@ NSString *MMRemovalRealPath(NSString *path) {
     int fd = MMRemovalOpenItem(path, &never);
     if (fd < 0) return never ? EntryPath(path) : nil;
     char buf[PATH_MAX];
-    struct stat st;
+    struct stat st, now;
     NSString *real = fcntl(fd, F_GETPATH, buf) == 0 ? @(buf) : nil;
     // A folder has one name. A file or a link with more than one may be named here by another of them.
-    BOOL names = fstat(fd, &st) != 0 || (!S_ISDIR(st.st_mode) && st.st_nlink != 1);
+    BOOL read = fstat(fd, &st) == 0;
+    BOOL names = read && !S_ISDIR(st.st_mode) && st.st_nlink > 1;
     // Not knowing whether the disk folds case counts as not folding, the reading that accepts fewer answers.
     BOOL fold = fpathconf(fd, _PC_CASE_SENSITIVE) == 0;
     close(fd);
     if (names) return EntryPath(path);
-    if (!real.length) return nil;
+    if (!read || !st.st_nlink || !real.length || lstat(real.fileSystemRepresentation, &now) != 0
+        || now.st_dev != st.st_dev || now.st_ino != st.st_ino) return nil;
     // Issue #98: a rename while the item is open makes the kernel give the new name. The answer counts only when it
     // names the asked entry: its folder is the asked folder's real path, and its last name is the asked one, letter
     // for letter, spelled another way, or in another case on a disk that folds case. "." and ".." name a folder
