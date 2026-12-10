@@ -16,6 +16,17 @@ nf_undo() { nff undo | python3 -c "import json,sys; j=json.load(sys.stdin); prin
 nf_count() { find "$1" -mindepth 1 -maxdepth 1 -name "$2" 2>/dev/null | wc -l | tr -d ' '; }
 nff opt-in temp on
 
+echo "-- a family whose clean stops or whose undo write fails"
+nf_undo_check() {
+  python3 "$ROOT/test/noonoo/family-undo.py" "$nn/tool" "$nf" "$ROOT/registry/clutter" "$1" >"$nf/$1.log" 2>&1
+  nf_undo_result=$?
+  [ "$nf_undo_result" = 0 ] || cat "$nf/$1.log"
+  check "$2" 0 "$nf_undo_result"
+}
+nf_undo_check rejected-plan "noonoo: a rejected family undo write keeps every member"
+nf_undo_check rejected-finish "noonoo: Undo works after a rejected family final write"
+nf_undo_check crash "noonoo: Undo works after clean stops during family moves"
+
 echo "-- a temp-folder family, member by member"
 (cd "$nf_T" && python3 -c "
 import os
