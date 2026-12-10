@@ -16,6 +16,7 @@
 // WU_BROWSER_PID. Its tabs live in the JSON file WU_TABS, read and changed by a fake tab bridge, so no Apple event
 // ever reaches a real browser. With no WU_BROWSER_PID, MinMacs sees no app at all.
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 #import "Core/MMCore.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Know/MMTreeDisk.h"
@@ -200,6 +201,27 @@ static int Helpers(NSString *worktree, NSString *json) {
     return 0;
 }
 
+/// Exercises legacy staging in the real Wrap Up runner, with a move during the config part's undo note.
+static void MoveStagingDuringConfigNote(NSString *tree) {
+    Method decision = class_getInstanceMethod(MMRemovalDecision.class, @selector(deleteNow));
+    method_setImplementation(decision, imp_implementationWithBlock(^BOOL(MMRemovalDecision *d) {
+        return d.thing == MMRemovalClutter || d.thing == MMRemovalConfigFiles;
+    }));
+
+    SEL selector = @selector(note:payload:);
+    Method method = class_getInstanceMethod(MMUndo.class, selector);
+    void (*note)(MMUndo *, SEL, MMUndoRecord *, NSDictionary *) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(MMUndo *undo, MMUndoRecord *r, NSDictionary *payload) {
+        NSString *folder = MMRecordString(payload, @"stagedIn");
+        if (folder && [MMRecordString(r.payload, @"configRoot") isEqualToString:tree]) {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            if ([fm moveItemAtPath:folder toPath:[folder stringByAppendingString:@".moved"] error:nil])
+                [fm createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil];
+        }
+        note(undo, selector, r, payload);
+    }));
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "_walk")) return MMWorkerChildMain();
@@ -312,6 +334,8 @@ int main(int argc, const char *argv[]) {
         NSDictionary *req = @{@"cli": words, @"program": @"minmacs", @"cwd": NSFileManager.defaultManager.currentDirectoryPath};
         __block NSDictionary *reply;
         BOOL wrapUp = words.count >= 2 && [words[0] isEqual:@"work"] && [words[1] isEqual:@"wrap-up"];
+        if (wrapUp && words.count > 2 && Inside(words[2], home) && Env(@"WU_STAGE_NOTE_RACE"))
+            MoveStagingDuringConfigNote(words[2]);
         OffMain(^{
             // Finish the cold snapshot's worktree walks before Wrap Up rechecks the caches. A queued walk can
             // still have node_modules open during the recheck, which correctly keeps an open cache.
