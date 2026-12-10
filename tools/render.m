@@ -722,7 +722,9 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
                                   // DESIGN rule 16: 169 temp-folder families and four sessions' scratch, each kin one row, and its story.
                                   @[@"caches", @"main", @""], @[@"caches", @"families", @"kin:noonoo:tmpdir-families"], @[@"caches", @"scratch", @"kin:noonoo:claude-code-scratch"],
                                   // An agent's story: one with every fact, with Go to and its links, and one with almost none.
-                                  @[@"agents", @"agent-full", @"agent:3"], @[@"agents", @"agent-sparse", @"agent:2"]];
+                                  @[@"agents", @"agent-full", @"agent:3"], @[@"agents", @"agent-sparse", @"agent:2"],
+                                  // The disk's pace: filling, and how long until full, with freed apart from in the Trash.
+                                  @[@"pace", @"main", @""], @[@"pace-urgent", @"main", @""], @[@"pace-urgent", @"settings", @""]];
     shots = [shots arrayByAddingObjectsFromArray:WindowPolishShots()];
     shots = [shots arrayByAddingObjectsFromArray:WindowLogShots()];
     shots = [shots arrayByAddingObjectsFromArray:WindowPressShots()];

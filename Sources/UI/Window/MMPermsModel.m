@@ -11,19 +11,26 @@ void (^MMPermsOpener)(NSString *from);
 NSString *const MMSettingsElevatedCard = @"Elevated Settings";
 NSString *const MMSettingsMeasureTrash = @"measureTrash";
 NSString *const MMSettingsTempCleanup = @"tempCleanup";
+NSString *const MMSettingsPurgeOwnTrash = @"purgeOwnTrash";
 
-NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, MMPermsLook disk) {
+NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, BOOL own, MMPermsLook disk) {
     MMWindowSwitch *measure = [MMWindowSwitch new];
     measure.switchID = MMSettingsMeasureTrash; measure.card = MMSettingsElevatedCard;
     measure.title = @"Measure the home Trash"; measure.on = trash;
     measure.note = !trash ? @"Off · reports disk usage only" : disk == MMPermsLookGranted ? @"On · read-only" : @"Waiting for Full Disk Access";
-    measure.help = @"Reports space used by the Trash on this Mac. MinMacs never empties the Trash.";
+    measure.help = @"Reports space used by the Trash on this Mac. On its own MinMacs empties only what it put in the Trash, a day after.";
     MMWindowSwitch *cleanup = [MMWindowSwitch new];
     cleanup.switchID = MMSettingsTempCleanup; cleanup.card = MMSettingsElevatedCard;
     cleanup.title = @"System and agent temp cleanup"; cleanup.on = temp;
     cleanup.note = temp ? @"On · cleanup on request" : @"Off · old temp folders and agent scratch";
     cleanup.help = @"Offers to move old empty temp folders and idle Claude Code scratch to the Trash. Personal folders and external drives stay protected.";
-    return @[measure, cleanup];
+    MMWindowSwitch *purge = [MMWindowSwitch new];
+    purge.switchID = MMSettingsPurgeOwnTrash; purge.card = MMSettingsElevatedCard;
+    purge.title = @"Empty my own Trash items too"; purge.on = own;
+    purge.note = !own ? @"Off · only what MinMacs put there" : disk == MMPermsLookGranted ? @"On · deletes your items after 24 h" : @"On · waiting for Full Disk Access";
+    purge.help = @"MinMacs deletes what it put in the Trash once 24 hours have passed, sooner while the disk fills fast. "
+                 @"With this on it also deletes what you put in the Trash, once it has been there as long. They cannot come back.";
+    return @[measure, cleanup, purge];
 }
 
 @implementation MMPermsFact

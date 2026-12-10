@@ -490,7 +490,24 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property uint64_t memoryUsed, memoryTotal;
 @property uint64_t diskFree, diskTotal;
 @property (copy) NSArray<MMWindowSlice *> *memory, *disk;
+/// The disk's pace, Core/MMPace.h: how fast it fills now and how long until it is nearly full. paceMeasured NO before
+/// the fit has its points, and then the rest says nothing.
+@property BOOL paceMeasured;
+@property double diskFillPerHour;                       // bytes an hour, above zero while it fills
+@property double diskHoursToFull;                       // hours until the limit, -1 when it does not fill, 0 at it
+@property (copy, nullable) NSString *paceLevel;         // calm, busy, urgent or full
+/// Gains, Store/MMGains.h, split: freed today is back for good; in the Trash still waits there and can come back.
+@property uint64_t diskFreedToday, diskInTrash;
+@property double trashWindowHours;                      // how long MinMacs's own Trash items wait before they go
+@property BOOL purgeOwnTrash;                           // the opt-in that empties the person's own Trash items too
 @end
+
+/// The disk's closing lines past Free and In use, each a label and its value: "Filling", "4.2 GB an hour"; "Full in",
+/// "about 3.5 h"; "Freed today"; "In the Trash", "1.2 GB, goes after 24 h"; and "Your Trash", "emptied after 24 h"
+/// while the opt-in is on. A line with nothing to say is left out.
+NSArray<NSArray<NSString *> *> *MMWindowPaceLines(MMWindowRing *ring);
+/// "Full in 3.5 h", "Full now", or nil when the disk does not fill soon: the disk strip says it in place of its span.
+NSString *_Nullable MMWindowPaceShort(MMWindowRing *_Nullable ring);
 
 #pragma mark - Fix Everything
 
@@ -586,7 +603,7 @@ NSString *_Nullable MMWindowReadyNote(NSInteger ready);
 /// time is left. MMWindowStartsHelp says what it means, for its tooltip and VoiceOver.
 NSString *_Nullable MMWindowStartsNote(NSTimeInterval left);
 extern NSString *const MMWindowStartsHelp;
-/// The one line at the foot of This Mac in Settings: everything MinMacs removes goes to the Trash.
+/// The one line at the foot of This Mac in Settings: everything MinMacs removes waits in the Trash for its undo window.
 extern NSString *const MMWindowTrashLine;
 /// The cards of switches. "Keep this Mac awake" stands first in Settings, so keeping the Mac awake is never hunted for.
 extern NSString *const MMWindowAwakeCard, *const MMWindowMacCard, *const MMWindowCleanupCard;

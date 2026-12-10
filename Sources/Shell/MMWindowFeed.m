@@ -136,6 +136,14 @@ MMWindowModel *MMWindowModelFrom(MMSnapshot *s, MMPerformance *p, MMWindowExtras
     ring.memoryUsed = p.memory.used; ring.memoryTotal = p.memory.total;
     ring.diskTotal = p.disk.total; ring.diskFree = p.disk.total > p.disk.used ? p.disk.total - p.disk.used : 0;
     ring.memory = Slices(p.memory); ring.disk = Slices(p.disk);
+    // The disk's pace and the gains split: what came back for good today, and what still waits in the Trash.
+    MMPaceFit fit;
+    MMPaceDecision pace = MMPaceNow(&fit);
+    ring.paceMeasured = fit.measured; ring.diskFillPerHour = fit.fillBytesPerHour;
+    ring.diskHoursToFull = pace.hoursToLimit; ring.paceLevel = MMPaceLevelName(pace.level);
+    ring.trashWindowHours = pace.trashWindow / 3600;
+    ring.diskFreedToday = p.lookBack.todayDisk; ring.diskInTrash = p.lookBack.weekInTrash;
+    ring.purgeOwnTrash = extras.purgeOwnTrashOn;
     m.ring = ring;
 
     // The last hour of the whole Mac. Before the first fill there is no ring, and the window draws no line.

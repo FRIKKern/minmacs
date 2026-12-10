@@ -12,7 +12,7 @@ MMRemovalChoice MMRemovalChoiceNow(void) { return MMRemovalTrash; }
 NSString *MMRemovalChoiceName(MMRemovalChoice c) { return @"trash"; }
 
 NSString *MMRemovalExplain(void) {
-    return @"Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash.";
+    return @"Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash goes for good once its undo window passed, a day, or less while the disk fills fast.";
 }
 
 BOOL MMRemovalForgetOldChoice(void) {

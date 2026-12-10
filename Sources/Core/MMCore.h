@@ -38,6 +38,8 @@
 #import "Core/Act/MMNotice.h"
 #import "Core/MMExpert.h"
 #import "Core/MMPerformance.h"
+#import "Core/MMPace.h"
+#import "Core/Act/MMTrashPurge.h"
 
 NS_ASSUME_NONNULL_BEGIN
 /// Starts Core in order: Store, Senses, Know, the graph with its fact source, the review broker and the core socket.
