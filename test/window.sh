@@ -276,7 +276,7 @@ wn_fresh="$wn_dir/fresh-home"; mkdir -p "$wn_fresh"
 old_removal "$wn_fresh" delete
 wn_text=$(MINMACS_HOME="$wn_fresh" "$BIN" window 2>/dev/null)
 check "window: with an old delete in the pref the text form still exits 0" 0 "$?"
-check "window: and names no removal rule, then prints the switches" "0 4 9" \
+check "window: and names no removal rule, then prints the switches, the owner-Trash opt-in among them" "0 4 10" \
   "$(printf '%s\n' "$wn_text" | grep -c 'When MinMacs removes things') $(printf '%s\n' "$wn_text" | grep -c '^Rule ') $(printf '%s\n' "$wn_text" | grep -c '^Switch ')"
 wn_json=$(MINMACS_HOME="$wn_fresh" "$BIN" window --json 2>/dev/null)
 check "window: with an old delete in the pref --json exits 0 and has no removal rule" "0 0" "$? $(printf '%s' "$wn_json" | json "len([r for r in j['settings']['rules'] if r['ruleID'] == 'removal'])")"

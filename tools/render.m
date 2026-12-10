@@ -780,7 +780,7 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
     // The words: no old app name, nothing that claims a result, nothing that says a delete cannot be taken back, no asides.
     NSArray<NSString *> *banned = @[@"LocoHost", @"WorkForest", @"Noo-Noo", @"NooNoo", @"Insomnia", @"for good", @"forever", @"permanently",
                                     @"is clean", @"all clean", @"All clear", @"optimized", @"(", @")"];
-    for (NSString *name in @[@"quiet", @"busy", @"peak", @"running", @"done", @"empty", @"young", @"calm", @"long", @"removal", @"welcome", @"welcome-watched", @"measuring", @"caches", @"agents", @"rest", @"rest-calm", @"rest-growing", @"log-empty", @"log-new", @"log-busy", @"log-undo", @"week", @"week-young", @"week-gap", @"self", @"self-cpu", @"self-memory", @"self-wakeups"]) {
+    for (NSString *name in @[@"quiet", @"busy", @"peak", @"running", @"done", @"empty", @"young", @"calm", @"long", @"removal", @"welcome", @"welcome-watched", @"measuring", @"caches", @"agents", @"rest", @"rest-calm", @"rest-growing", @"log-empty", @"log-new", @"log-busy", @"log-undo", @"week", @"week-young", @"week-gap", @"self", @"self-cpu", @"self-memory", @"self-wakeups", @"pace", @"pace-urgent"]) {
         MMWindowModel *m = MMWindowFixture(name);
         NSMutableArray *bad = [NSMutableArray new];
         for (NSString *s in [MMWindowView shownStrings:m])

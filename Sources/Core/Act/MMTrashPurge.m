@@ -62,7 +62,7 @@ static NSDictionary *NamedIn(MMUndoRecord *r, NSDictionary *e) {
     return nil;
 }
 
-/// Whys that hold for good: the file at that place is no longer the one MinMacs put there, so it is never tried again.
+/// Whys that hold from then on: the file at that place is no longer the one MinMacs put there, so it is never tried again.
 static BOOL ForGood(NSString *why) {
     return [why hasPrefix:@"another file"] || [why hasPrefix:@"it was put back"] || [why hasPrefix:@"it is no longer in the Trash"] ||
            [why hasPrefix:@"its undo record does not name it"] || [why hasPrefix:@"it does not lie directly in the Trash"] ||

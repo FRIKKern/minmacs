@@ -136,7 +136,7 @@ MMWindowModel *MMWindowModelFrom(MMSnapshot *s, MMPerformance *p, MMWindowExtras
     ring.memoryUsed = p.memory.used; ring.memoryTotal = p.memory.total;
     ring.diskTotal = p.disk.total; ring.diskFree = p.disk.total > p.disk.used ? p.disk.total - p.disk.used : 0;
     ring.memory = Slices(p.memory); ring.disk = Slices(p.disk);
-    // The disk's pace and the gains split: what came back for good today, and what still waits in the Trash.
+    // The disk's pace and the gains split: what was freed today, and what still waits in the Trash.
     MMPaceFit fit;
     MMPaceDecision pace = MMPaceNow(&fit);
     ring.paceMeasured = fit.measured; ring.diskFillPerHour = fit.fillBytesPerHour;

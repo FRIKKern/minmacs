@@ -496,7 +496,7 @@ NSString *MMWindowRestSpoken(MMWindowRow *row);
 @property double diskFillPerHour;                       // bytes an hour, above zero while it fills
 @property double diskHoursToFull;                       // hours until the limit, -1 when it does not fill, 0 at it
 @property (copy, nullable) NSString *paceLevel;         // calm, busy, urgent or full
-/// Gains, Store/MMGains.h, split: freed today is back for good; in the Trash still waits there and can come back.
+/// Gains, Store/MMGains.h, split: freed today is back on disk; in the Trash still waits there and can come back.
 @property uint64_t diskFreedToday, diskInTrash;
 @property double trashWindowHours;                      // how long MinMacs's own Trash items wait before they go
 @property BOOL purgeOwnTrash;                           // the opt-in that empties the person's own Trash items too

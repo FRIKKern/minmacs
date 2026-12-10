@@ -63,7 +63,7 @@ static NSString *PaceLine(NSDictionary *p) {
     return [NSString stringWithFormat:@"Disk pace: %@%@ (%@, the limit is %@ free).%@", rate, full, p[@"level"], MMWindowSizeText([p[@"limitBytes"] unsignedLongLongValue], YES), runs];
 }
 
-/// What came back on disk today, split: freed for good, and moved to the Trash where it can still come back.
+/// What came back on disk today, split: freed, and moved to the Trash where it can still come back.
 static NSDictionary *Split(void) {
     NSDictionary *s = [MMGains.shared summary:1 now:NSDate.date];
     NSDictionary *t = [s[@"today"] isKindOfClass:NSDictionary.class] ? s[@"today"] : @{};
@@ -74,7 +74,7 @@ static NSDictionary *Split(void) {
 }
 
 static NSString *SplitLine(NSDictionary *g) {
-    return [NSString stringWithFormat:@"Disk back today: %@ freed for good; %@ still in the Trash, where it can come back.",
+    return [NSString stringWithFormat:@"Disk back today: %@ freed; %@ still in the Trash, where it can come back.",
             MMWindowSizeText([g[@"freedToday"] unsignedLongLongValue], YES), MMWindowSizeText([g[@"inTrash"] unsignedLongLongValue], YES)];
 }
 

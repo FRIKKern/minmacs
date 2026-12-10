@@ -134,7 +134,7 @@ if [ "$rm_r" = 0 ]; then
   echo "-- the CLI"
   rm_home="$rm_dir/cli"; mkdir -p "$rm_home"
   rm_cli() { MINMACS_HOME="$rm_home" "$BIN" "$@" 2>&1; }
-  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash goes for good once its undo window passed, a day, or less while the disk fills fast."
+  rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash is emptied from the Trash once its undo window passed, a day, or less while the disk fills fast."
   check "removal: the verb only reads, and says everything keeps a way back" "$rm_explain" "$(rm_cli removal)"
   check "removal: --json says trash and the same sentence" "trash True" "$(rm_cli removal --json | json "j['removal'] + ' ' + str(j['explain'] == '$rm_explain')")"
   rm_x=""

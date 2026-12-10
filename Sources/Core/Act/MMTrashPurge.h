@@ -14,7 +14,7 @@
 // across the rename, and deleted by the one call that deletes in Act, MMRemovalPurgeTrashed in MMRemovalApply.m.
 // Its date added, which APFS sets when an item moves into a folder and keeps on a rename within it, must not lie more
 // than 2 minutes past the recorded move: Finder's Put Back and a second move to the Trash keep the inode, so only that
-// date tells a folder the person trashed again from the one MinMacs moved. Later: skipped for good. Unreadable: kept
+// date tells a folder the person trashed again from the one MinMacs moved. Later: skipped, and never tried again. Unreadable: kept
 // this pass, tried again on the next.
 // An item that was moved, replaced or put back is skipped, and its entry is marked so it is never tried again. The
 // pass writes one row of the log's purge table with what it deleted and what it skipped, and why.

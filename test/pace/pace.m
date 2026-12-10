@@ -252,7 +252,7 @@ static void Trash(void) {
     MMTrashPurgeResult *dry = Purge(t0 + 3 * 3600, MMPaceTrashWindowFor(8), NO, YES);
     T(@"purge: a dry run says A would go and deletes nothing", @"1 yes", [NSString stringWithFormat:@"%ld %@", (long)dry.deleted, YN(Exists(ta))]);
     MMTrashPurgeResult *pressed = Purge(t0 + 3 * 3600, MMPaceTrashWindowFor(8), NO, NO);
-    T(@"purge: with the window shrunk to 2 h, A is deleted for good", @"1 no", [NSString stringWithFormat:@"%ld %@", (long)pressed.deleted, YN(Exists(ta))]);
+    T(@"purge: with the window shrunk to 2 h, A is deleted from the Trash", @"1 no", [NSString stringWithFormat:@"%ld %@", (long)pressed.deleted, YN(Exists(ta))]);
     T(@"purge: the bytes it says it freed are A's", @"yes", YN(pressed.freedBytes > 0 && pressed.freedBytes < (1 << 20)));
     T(@"purge: C, whose inode changed, is skipped and stays", @"another file is at its place in the Trash: its inode changed yes",
       [NSString stringWithFormat:@"%@ %@", SkipWhy(pressed, tc), YN(Exists(tc))]);

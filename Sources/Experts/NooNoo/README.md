@@ -70,5 +70,5 @@ The header is what deleting frees, then finished projects, what the Trash holds 
 - pnpm's `.modules.yaml` `storeDir` is not read yet, so an unused store layout is not marked.
 - Docker, Colima, OrbStack and Homebrew rows only report, since their commands change data in place that a recovery copy cannot bring back. The command action could run their commands once their rows become tool rows, which is a registry change.
 - `registry/clutter-schema.json` accepts `quitFirst` on a tool row, but no shipped row uses it yet, so only fixture rows carry it so far.
-- What MinMacs put in the Trash goes for good once its undo window passed, 24 hours or less while the disk fills fast, `Core/Act/MMTrashPurge.h`. The person's own Trash items stay unless they turn on the opt-in. The header says what the Trash holds.
+- What MinMacs put in the Trash is emptied from the Trash once its undo window passed, 24 hours or less while the disk fills fast, `Core/Act/MMTrashPurge.h`. The person's own Trash items stay unless they turn on the opt-in. The header says what the Trash holds.
 - When a scan is denied access to the Trash, `clutter list --json` reports `trashPermissionDenied: true` and `trashBytes: null`. A readable empty Trash reports zero bytes.
