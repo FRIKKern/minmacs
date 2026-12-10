@@ -58,8 +58,24 @@ b")"
 check "harness: testpath refuses the path of #342, test output in front" 2 "$(hs_tp "  -- checks without a model
   FAIL  rv unit runs   got 127, want 0
 $MINMACS_HOME_P/perms.1")"
+# test.sh makes the home in the physical temp root, test_tmp_root, which is what TMPDIR names with its links resolved
+# and no trailing slash: on a Mac /var/folders/... is /private/var/folders/....
 check "harness: test.sh's home is in the temp root and real" yes \
-  "$(case "$MINMACS_HOME" in ("${TMPDIR:-/tmp}"/minmacs-test.*) [ -d "$MINMACS_HOME_P" ] && echo yes ;; (*) echo no ;; esac)"
+  "$(case "$MINMACS_HOME_P" in ("${test_tmp_root%/}"/minmacs-test.*) [ -d "$MINMACS_HOME_P" ] && [ "$MINMACS_HOME_P" = "$(cd -P "$MINMACS_HOME_P" && pwd -P)" ] && echo yes ;; (*) echo no ;; esac)"
+# test.sh's own lines that make the home, run alone with another TMPDIR. They print the home they made to fd 3.
+sed -n '/^test_tmp_root=/,/^export MINMACS_HOME$/p' test.sh >"$hs_dir/home.sh"
+check "harness: test.sh's lines that make the home are found" yes \
+  "$(grep -q '^MINMACS_HOME=\$(mktemp' "$hs_dir/home.sh" && tail -1 "$hs_dir/home.sh" | grep -qx 'export MINMACS_HOME' && echo yes || echo no)"
+printf 'printf %%s "$MINMACS_HOME_P" >&3\n' >>"$hs_dir/home.sh"
+hs_root="$hs_dir/temp root"; mkdir -p "$hs_root"
+hs_got=$(TMPDIR="$hs_root/" /bin/sh "$hs_dir/home.sh" 3>&1 2>/dev/null)
+check "harness: with TMPDIR ending in a slash the home is made in it" yes \
+  "$(case "$hs_got" in ("$hs_root"/minmacs-test.*) [ -d "$hs_got" ] && echo yes ;; (*) echo "no: $hs_got" ;; esac)"
+hs_bad="$hs_dir/bad
+root"
+mkdir -p "$hs_bad"
+check "harness: a temp root with a newline in it is refused, and nothing made there" "2 0" \
+  "$(TMPDIR="$hs_bad" /bin/sh "$hs_dir/home.sh" 3>/dev/null 2>/dev/null; echo $?) $(ls -A "$hs_bad" | grep -c .)"
 
 echo "-- tools/ci-group.sh: a cancel stops the whole shard"
 # A fake shard: a background subshell with a child, and a foreground sh with a background sleep. Each writes its pid.
