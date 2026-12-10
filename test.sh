@@ -11,9 +11,28 @@
 #   APP, BIN, MINMACS_HOME, ROOT, PORT    PORT is the port probe of test/port.c, which sections use in place of nc
 # A section starts its own fixtures inside $MINMACS_HOME and stops only what it started.
 set -u
+# Issue #342: a CI runner starts its steps with SIGPIPE ignored. A cancelled shard's test.sh then outlived its step,
+# and each write to the log nobody read any more failed with EPIPE instead of stopping it. /bin/sh keeps what a failed
+# echo or printf could not write in its stdout buffer, and the next $(...) writes it again into what it captures: a
+# path made from $(cd ... && pwd -P) began with lines of test output, and mkdir -p made folders of them in the
+# workspace. With SIGPIPE back to default, a run whose reader is gone stops at its next write, as at a terminal, and
+# cleanup runs. A shell cannot undo an ignore it started with, so test.sh starts again once through perl.
+if [ "${MINMACS_TEST_SIGPIPE:-}" != default ]; then
+  MINMACS_TEST_SIGPIPE=default exec perl -e '$SIG{PIPE} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "test.sh: $!\n"' /bin/sh "$0" "$@"
+fi
+unset MINMACS_TEST_SIGPIPE
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
 MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-test.XXXXXX")
+# Every fixture path a section makes starts with MINMACS_HOME, so it must be a real folder in the temp root, and
+# MINMACS_HOME_P is its physical path, found once here. A section uses it rather than another $(cd ... && pwd -P).
+MINMACS_HOME_P=$(cd "$MINMACS_HOME" 2>/dev/null && pwd -P)
+case "$MINMACS_HOME" in "${TMPDIR:-/tmp}"/minmacs-test.*) ;; *) MINMACS_HOME_P="" ;; esac
+case "$MINMACS_HOME_P" in *[[:cntrl:]]*) MINMACS_HOME_P="" ;; /*/minmacs-test.*) ;; *) MINMACS_HOME_P="" ;; esac
+if [ -z "$MINMACS_HOME_P" ] || [ "${MINMACS_HOME_P##*/}" != "${MINMACS_HOME##*/}" ]; then
+  printf 'test.sh: no test home: mktemp gave %s\n' "$(printf '%s' "$MINMACS_HOME" | tr -c '[:print:]' '?')" >&2
+  exit 2
+fi
 export MINMACS_HOME
 # Agent session logs move into the temp folder, so the agent running the tests never feeds a fixture.
 export CLAUDE_CONFIG_DIR="$MINMACS_HOME/claude" CODEX_HOME="$MINMACS_HOME/codex"
@@ -43,12 +62,23 @@ BIN="$APP/Contents/MacOS/MinMacs"
 procs=""                      # pids a section started; cleanup stops these and nothing else
 
 pass=0; fail=0
-check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); printf '  ok    %-56s %s\n' "$1" "$3"; else fail=$((fail+1)); printf '  FAIL  %-56s got %s, want %s\n' "$1" "$3" "$2"; fi; }
+# A result line that cannot be written means nobody reads this run: it stops, whatever SIGPIPE does.
+check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); printf '  ok    %-56s %s\n' "$1" "$3"; else fail=$((fail+1)); printf '  FAIL  %-56s got %s, want %s\n' "$1" "$3" "$2"; fi || exit 141; }
+# testpath <path>: stops the run unless the path is the test home or inside it, written out in full, with no control
+# character and no .. in it. For a path a section built from command output, before anything is made or removed there.
+testpath() {
+  case "$1" in
+    *[[:cntrl:]]*|*/../*|*/..) ;;
+    "$MINMACS_HOME"|"$MINMACS_HOME"/*|"$MINMACS_HOME_P"|"$MINMACS_HOME_P"/*) return 0 ;;
+  esac
+  printf 'test.sh: %s is not a path in the test home %s; stopping\n' "$(printf '%s' "$1" | tr -c '[:print:]' '?')" "$MINMACS_HOME" >&2
+  exit 2
+}
 json() { python3 -c "import json,sys; j=json.load(sys.stdin); print($1)"; }
 # old_removal <home> <value>: writes core.removal into that test home's prefs as an older MinMacs did, smart, trash or
 # delete, so a check can see that nothing reads it any more. Only ever a plist inside a test home.
 old_removal() {
-  case "$1" in "$MINMACS_HOME"|"$MINMACS_HOME"/*|"$(cd "$MINMACS_HOME" && pwd -P)"|"$(cd "$MINMACS_HOME" && pwd -P)"/*) ;; *) echo "old_removal: $1 is outside MINMACS_HOME" >&2; return 2 ;; esac
+  case "$1" in "$MINMACS_HOME"|"$MINMACS_HOME"/*|"$MINMACS_HOME_P"|"$MINMACS_HOME_P"/*) ;; *) echo "old_removal: $1 is outside MINMACS_HOME" >&2; return 2 ;; esac
   python3 -I -c 'import os,plistlib,sys
 p=sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True)
 d=plistlib.load(open(p,"rb")) if os.path.exists(p) else {}

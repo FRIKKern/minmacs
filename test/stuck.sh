@@ -60,7 +60,7 @@ for st_mode in volumes fda; do
 done
 
 echo "-- unreadable worktree roots keep their last count"
-st_roots="$(cd "$st_dir" && pwd -P)/roots"
+st_roots="$(cd "$st_dir" && pwd -P)/roots"; testpath "$st_roots"
 mkdir -p "$st_roots/guarded/repo" "$st_roots/plain/repo" "$st_roots/open"
 for st_repo in "$st_roots/guarded/repo" "$st_roots/plain/repo"; do
   git -C "$st_repo" -c init.defaultBranch=main init -q
