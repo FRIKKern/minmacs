@@ -86,6 +86,9 @@ case "${MINMACS_FIXTURE_GROUPS:-}" in
   *[[:cntrl:]]*) ;;
   /?*) fixture_groups=$MINMACS_FIXTURE_GROUPS ;;
 esac
+# Only this run reads it. A test.sh that a section runs, as test/bench/cleanup.py does, keeps its records in its own
+# home: its cleanup stops every group recorded where it looks, and this run's groups are not its to stop.
+unset MINMACS_FIXTURE_GROUPS
 fixture_log="$MINMACS_HOME_P/fixture-runs"
 : >"$fixture_log"
 # fixture_run <seconds> <command> [arg ...]: the command's status, 124 past its limit, 125 when it could not be stopped.
