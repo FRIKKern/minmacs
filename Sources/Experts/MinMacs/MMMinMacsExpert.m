@@ -1254,8 +1254,10 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     MMFinding *f = self.finding;
     MMProcKey key = MMMinMacsProcKey(f.instanceKey);
     if (!MMProcAlive(key)) { if (why) *why = @"it has already quit"; return nil; }
+    NSString *bid = f.facts[@"bundleID"];
+    if (!MMMinMacsCanTrim(bid)) { if (why) *why = @"MinMacs cannot read this browser's tabs"; return nil; }
     NSString *err = nil;
-    NSArray<MMMinMacsTab *> *tabs = [MMMinMacsTabBridgeNow() tabsOf:key.pid bundleID:f.facts[@"bundleID"] error:&err];
+    NSArray<MMMinMacsTab *> *tabs = [MMMinMacsTabBridgeNow() tabsOf:key.pid bundleID:bid error:&err];
     if (!tabs) { if (why) *why = err ?: @"its tabs cannot be read"; return nil; }
     if (all) *all = tabs;
     MMMinMacsRules *rules = MMMinMacsRules.shared;
@@ -1271,8 +1273,6 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 - (NSString *)recheck {
     MMProcKey k = MMMinMacsProcKey(self.finding.instanceKey);
     if (k.pid <= 1) return @"cannot verify which process it is";
-    if (!MMProcAlive(k)) return @"it has already quit";
-    if (!MMMinMacsCanTrim(self.finding.facts[@"bundleID"])) return @"MinMacs cannot read this browser's tabs";
     NSString *why = nil;
     NSArray *noise = [self targets:NULL why:&why];
     if (!noise) return why;

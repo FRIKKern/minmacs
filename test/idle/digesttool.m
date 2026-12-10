@@ -5,6 +5,7 @@
 // unique to the run, with their cwd in the fixture's folders, and test/idle/server.py, a listener in a session of its
 // own; it stops those pids and no other.
 #import <Cocoa/Cocoa.h>
+#import "CLI/MMArgs.h"
 #import "Core/MMCore.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Experts/NooNoo/MMNooNoo.h"
@@ -31,6 +32,24 @@ static MMWorktree *Tree(NSString *path, NSString *branch) {
     return w;
 }
 static MMGitFacts *Git(NSString *head) { MMGitFacts *g = [MMGitFacts new]; [g setValue:head forKey:@"head"]; return g; }
+
+static NSDictionary *WorktreeExplanation(NSString *repo, NSString *head) {
+    MMWFTree *tree = [MMWFTree new];
+    tree.path = [repo stringByAppendingPathComponent:@"checkout"];
+    tree.repo = repo;
+    tree.branch = @"feat";
+    tree.head = head;
+    tree.gitKnown = head.length > 0;
+    MMFinding *finding = [MMFinding expert:@"workforest" kind:@"worktree" stableKey:tree.path build:^(MMFindingBuilder *b) {
+        b.path = tree.path;
+        b.facts = tree.json;
+    }];
+    MMArgs *args = [MMArgs verb:@"trees" words:@[@"explain", tree.path, @"--json"] usage:@""];
+    args.outBuffer = [NSMutableString new];
+    MMWFExplain(args, finding, nil);
+    return [NSJSONSerialization JSONObjectWithData:[args.outBuffer dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+}
+
 static MMSession *Session(NSString *cwd, pid_t pid) {
     MMSession *x = [MMSession new];
     [x setValue:@"claude-code" forKey:@"agent"]; [x setValue:@"dg-session" forKey:@"sessionID"];
@@ -134,6 +153,30 @@ int main(int argc, const char *argv[]) {
         f.sample = MMSenses.shared.sampleNow;
 
         NSMutableDictionary *out = [NSMutableDictionary new];
+        MMStateFile *pulls = [MMStateFile fileNamed:@"pulls" expert:@"workforest"];
+        NSString *pullKey = [repo stringByAppendingString:@"\nfeat"];
+        [pulls update:^id(id disk) {
+            return @{pullKey: @{@"at": @(NSDate.date.timeIntervalSince1970), @"head": @"aaaa", @"pull": @{@"number": @7}}};
+        }];
+        out[@"wf.pullHead"] = WorktreeExplanation(repo, @"aaaa")[@"pullRequest"][@"pull"][@"number"] ?: NSNull.null;
+        out[@"wf.pullUnknown"] = @((BOOL)(WorktreeExplanation(repo, nil)[@"pullRequest"] != nil));
+
+        // Hold the gh queue so the new request stays pending throughout the CLI read.
+        dispatch_queue_t pullsQueue = MMQueue(@"workforest", @"prs", QOS_CLASS_UTILITY);
+        dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+        dispatch_async(pullsQueue, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+        dispatch_group_t explaining = dispatch_group_create();
+        dispatch_group_async(explaining, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            [MMPulls.shared want:repo repo:repo branch:@"feat" head:@"bbbb"];
+            MMPullAnswer *old = [MMPulls.shared knownFor:repo branch:@"feat" head:@"bbbb"];
+            BOOL refreshPending = old.known == MMPullFound && old.pull.number == 7 && [old.head isEqualToString:@"aaaa"];
+            out[@"wf.pullRefreshPending"] = @(refreshPending);
+            out[@"wf.pullMoved"] = @((BOOL)(WorktreeExplanation(repo, @"bbbb")[@"pullRequest"] != nil));
+        });
+        dispatch_group_wait(explaining, DISPATCH_TIME_FOREVER);
+        dispatch_semaphore_signal(hold);
+        dispatch_sync(pullsQueue, ^{});
+
         out[@"kinds"] = @((BOOL)(cache && tool && build));
         __block uint64_t n0 = [nn inputDigestFrom:[f facts]], w0 = [wf inputDigestFrom:[f facts]];
         out[@"nnSame"] = @((BOOL)([nn inputDigestFrom:[f facts]] == n0));

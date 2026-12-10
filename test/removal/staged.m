@@ -1,6 +1,8 @@
 // Included by wall.m. What a Wrap Up stages, issue #62: a part's delete waits in a folder of MinMacs's own, never in
 // the person's Trash. It is deleted after the last part, put back at its exact old path when a part refuses, and put
 // back after a crash. Every file here is a fixture under <dir>, inside $MINMACS_HOME.
+#import <libproc.h>
+#import <objc/runtime.h>
 
 static MMUndoRecord *Part(NSString *parent, NSString *subject) {
     return [MMUndo.shared begin:@"removaltest" kind:@"trash" finding:[@"removaltest:" stringByAppendingString:subject] subject:subject
@@ -9,6 +11,11 @@ static MMUndoRecord *Part(NSString *parent, NSString *subject) {
 static NSString *Read(NSString *path) { return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"(none)"; }
 static NSString *StagedRoot(void) { return [MMRemovalRealPath(MMSupportDir()) stringByAppendingPathComponent:@"staged"]; }
 static NSUInteger Holds(NSString *folder) { return [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil].count; }
+static int OpenFDBytes(void) {
+    struct proc_fdinfo fds[256];
+    int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds);
+    return bytes > 0 && (size_t)bytes < sizeof fds ? bytes : -1;
+}
 
 /// A part of parent that stages the file at path under Delete, as a config part does. Returns the finished record.
 static MMUndoRecord *StageOne(MMUndoRecord *parent, NSString *subject, NSString *path) {
@@ -21,7 +28,146 @@ static MMUndoRecord *StageOne(MMUndoRecord *parent, NSString *subject, NSString 
     return Done(part);
 }
 
+static void StagingOwnership(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *item = Path(@"staging-ownership/wt/.env"), *redirect = Path(@"staging-ownership/redirect");
+    NSString *root = StagedRoot();
+    MMUndoRecord *parent = Begin(@"wrapup", @"staging ownership");
+    [MMUndo.shared note:parent payload:@{@"path": item.stringByDeletingLastPathComponent}];
+    Write(item, @"KEEP=1");
+    Write([redirect stringByAppendingPathComponent:@"notes"], @"mine");
+    BOOL linked = [fm createSymbolicLinkAtPath:root withDestinationPath:redirect error:nil];
+    MMUndoRecord *part = StageOne(parent, @"redirected staging root", item);
+    T(@"staging ownership: a linked root leaves the item and writes nothing through the link", @"yes KEEP=1 1 1",
+      [NSString stringWithFormat:@"%@ %@ %lu %lu", YN(linked), Read(item), (unsigned long)Holds(redirect),
+       (unsigned long)MMRecordList(part.payload, @"unstaged").count]);
+    [fm removeItemAtPath:root error:nil];
+
+    NSString *folder = [root stringByAppendingPathComponent:parent.rid];
+    NSString *marker = [folder stringByAppendingPathComponent:@".minmacs"];
+    Write(marker, @"somebody else's marker");
+    Write(item, @"KEEP=1");
+    part = StageOne(parent, @"pre-existing staging folder", item);
+    T(@"staging ownership: an existing folder with another marker is left alone", @"KEEP=1|somebody else's marker|1|1",
+      [NSString stringWithFormat:@"%@|%@|%lu|%lu", Read(item), Read(marker), (unsigned long)Holds(folder),
+       (unsigned long)MMRecordList(part.payload, @"unstaged").count]);
+    [fm removeItemAtPath:folder error:nil];
+
+    int fd = MMRemovalStagingMake(folder, parent.rid);
+    if (fd >= 0) close(fd);
+    NSString *list = [folder stringByAppendingPathComponent:@".minmacs-items"];
+    Write(list, @"somebody else's list");
+    MMRemovalDropEmptyStagingFolder(folder, parent.rid);
+    T(@"staging ownership: cleanup keeps an unreadable list and its folder", @"yes|somebody else's list",
+      [NSString stringWithFormat:@"%@|%@", YN(fd >= 0), Read(list)]);
+    [fm removeItemAtPath:folder error:nil];
+
+    NSString *other = [redirect stringByAppendingPathComponent:@"notes"];
+    setenv("MINMACS_TEST_STAGE_COLLISION", other.fileSystemRepresentation, 1);
+    part = StageOne(parent, @"destination already taken", item);
+    unsetenv("MINMACS_TEST_STAGE_COLLISION");
+    NSString *occupied = [folder stringByAppendingPathComponent:@"0..env"];
+    T(@"staging ownership: a file that arrives at the destination is never replaced or listed as staged", @"KEEP=1 mine 1 0",
+      [NSString stringWithFormat:@"%@ %@ %lu %lu", Read(item), Read(occupied), (unsigned long)MMRecordList(part.payload, @"unstaged").count,
+       (unsigned long)MMRemovalStagingItems(folder).count]);
+    [fm removeItemAtPath:folder error:nil];
+
+    setenv("MINMACS_TEST_REPLACE_STAGE_DIR", "1", 1);
+    part = StageOne(parent, @"staging folder replaced", item);
+    unsetenv("MINMACS_TEST_REPLACE_STAGE_DIR");
+    NSString *moved = [folder stringByAppendingString:@".moved"];
+    T(@"staging ownership: replacing the verified folder keeps the item at its old path", @"KEEP=1|0|its staging folder moved",
+      [NSString stringWithFormat:@"%@|%lu|%@", Read(item), (unsigned long)MMRecordList(part.payload, @"staged").count,
+       MMRecordList(part.payload, @"unstaged").firstObject[@"why"]]);
+    T(@"staging ownership: the list was written in the held folder and the replacement stays empty", @"yes|{}|yes|0",
+      [NSString stringWithFormat:@"%@|%@|%@|%lu", YN(MMRemovalStagingMarkerSays(moved, parent.rid)),
+       Read([moved stringByAppendingPathComponent:@".minmacs-items"]), YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
+
+    int before = OpenFDBytes();
+    setenv("MINMACS_TEST_REPLACE_STAGE_DIR", "before-rename", 1);
+    part = StageOne(parent, @"staging folder moved during rename", item);
+    unsetenv("MINMACS_TEST_REPLACE_STAGE_DIR");
+    T(@"staging ownership: a move after the path check puts the item back and records it as unstaged", @"KEEP=1|0|no|its staging folder moved",
+      [NSString stringWithFormat:@"%@|%lu|%@|%@", Read(item), (unsigned long)MMRecordList(part.payload, @"staged").count,
+       YN(MMRecordHas(part.payload, @"stagedIn")), MMRecordList(part.payload, @"unstaged").firstObject[@"why"]]);
+    T(@"staging ownership: rollback clears the held folder's list and leaves the replacement empty", @"yes|{}|no|yes|0",
+      [NSString stringWithFormat:@"%@|%@|%@|%@|%lu", YN(MMRemovalStagingMarkerSays(moved, parent.rid)),
+       Read([moved stringByAppendingPathComponent:@".minmacs-items"]), YN(Exists([moved stringByAppendingPathComponent:@"0..env"])),
+       YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    T(@"staging ownership: rollback closes the held descriptors", @"yes", YN(before >= 0 && OpenFDBytes() == before));
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
+    [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
+}
+
+static void StagingNoteRace(BOOL occupied) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *item = Path(@"staging-note/wt/.env");
+    Write(item, @"KEEP=1");
+    MMUndoRecord *parent = Begin(@"wrapup", @"staging note");
+    [MMUndo.shared note:parent payload:@{@"path": item.stringByDeletingLastPathComponent}];
+    MMUndoRecord *part = Part(parent.rid, @"staging folder moved during note");
+    MMRemovalDecision *del = MMRemovalTestDeleteDecision(MMRemovalConfigFiles);
+    MMRemovalNote(part, del, nil);
+    MMRemovalAsk(part, @[item]);
+    NSDictionary *before = part.payload;
+
+    NSString *folder = [StagedRoot() stringByAppendingPathComponent:parent.rid];
+    NSString *moved = [folder stringByAppendingString:@".moved"];
+    NSString *displaced = [moved stringByAppendingPathComponent:@"0..env"];
+    SEL selector = @selector(note:payload:);
+    Method method = class_getInstanceMethod(MMUndo.class, selector);
+    IMP original = method_getImplementation(method);
+    void (*note)(MMUndo *, SEL, MMUndoRecord *, NSDictionary *) = (void *)original;
+    __block BOOL replaced = NO;
+    IMP hook = imp_implementationWithBlock(^(MMUndo *undo, MMUndoRecord *record, NSDictionary *more) {
+        if (record == part && [more[@"stagedIn"] isEqual:folder]) {
+            replaced = [fm moveItemAtPath:folder toPath:moved error:nil] &&
+                [fm createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil];
+            if (replaced && occupied) Write(item, @"new arrival");
+        }
+        note(undo, selector, record, more);
+    });
+    int fds = OpenFDBytes();
+    BOOL applied;
+    NSError *error = nil;
+    method_setImplementation(method, hook);
+    @try {
+        applied = MMRemovalApply(item, del, part, &error);
+    } @finally {
+        method_setImplementation(method, original);
+        imp_removeBlock(hook);
+    }
+
+    MMUndoRecord *saved = [MMUndo.shared record:part.rid];
+    NSMutableDictionary *expected = [before mutableCopy];
+    if (!occupied) expected[@"unstaged"] = @[@{@"path": MMRemovalRealPath(item) ?: item, @"why": @"its staging folder moved"}];
+    T(@"staging note: rollback removes the stale paths from the live and saved undo records", @"yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(replaced), YN([part.payload isEqual:expected]), YN([saved.payload isEqual:expected])]);
+    if (occupied) {
+        T(@"staging note: a blocked rollback keeps both files and the held folder's list", @"no|new arrival|KEEP=1|yes|yes",
+          [NSString stringWithFormat:@"%@|%@|%@|%@|%@", YN(applied), Read(item), Read(displaced),
+           YN([MMRemovalStagingItems(moved)[@"0..env"][@"part"] isEqual:part.rid]),
+           YN([error.localizedDescription containsString:displaced])]);
+    } else {
+        T(@"staging note: rollback puts the file back and clears the held folder's list", @"yes|KEEP=1|no|{}",
+          [NSString stringWithFormat:@"%@|%@|%@|%@", YN(applied), Read(item), YN(Exists(displaced)),
+           Read([moved stringByAppendingPathComponent:@".minmacs-items"])]);
+    }
+    T(@"staging note: rollback closes the held descriptors and leaves the replacement empty", @"yes yes 0",
+      [NSString stringWithFormat:@"%@ %@ %lu", YN(fds >= 0 && OpenFDBytes() == fds), YN(Exists(folder)), (unsigned long)Holds(folder)]);
+    [fm removeItemAtPath:folder error:nil];
+    [fm removeItemAtPath:moved error:nil];
+    [MMUndo.shared finish:part ok:applied freed:0 error:error.localizedDescription];
+    [MMUndo.shared finish:parent ok:NO freed:0 error:@"test"];
+}
+
 static void Staged(void) {
+    StagingOwnership();
+    StagingNoteRace(NO);
+    StagingNoteRace(YES);
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"staged/wt"), *env = [tree stringByAppendingPathComponent:@".env.local"];
     MMUndoRecord *parent = Begin(@"wrapup", @"staged parent");

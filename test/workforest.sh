@@ -6,7 +6,7 @@
 # path. The one process this section starts is a sleep inside one fixture worktree, and only that pid is stopped.
 # Git facts come from Core's repo index, which reads the fixture repos through the cold CLI's fact source.
 
-wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P)
+wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P); testpath "$wf"
 mkdir -p "$wf/bin" "$wf/home" "$wf/legacy" "$wf/claude" "$wf/codex"
 # A support folder of its own, so this section's reviews and undo rows never reach another section's counts.
 wf_top="$MINMACS_HOME"
@@ -327,12 +327,15 @@ mkdir -p "$WORKFOREST_HOME/removed/0a1b2c3d/files"; cp "$W/legacy/.env" "$WORKFO
 G -C "$A" worktree remove "$W/legacy" 2>/dev/null
 python3 - "$WORKFOREST_HOME/removed.json" "$A" "$W/legacy" "$LH" <<'PY'
 import json, sys, time
-json.dump([{"id": "0a1b2c3d", "at": time.time() - 3600, "repo": sys.argv[2], "path": sys.argv[3], "branch": "legacy", "head": sys.argv[4],
-            "branchDeleted": False, "merged": "ancestor", "subject": "first", "diskBytes": 4096, "cacheBytes": 0, "saved": [".env"],
-            "skipped": [], "by": "Proactive", "why": "merged, quiet 9d"}], open(sys.argv[1], "w"), indent=2)
+valid = {"id": "0a1b2c3d", "at": time.time() - 3600, "repo": sys.argv[2], "path": sys.argv[3], "branch": "legacy", "head": sys.argv[4],
+         "branchDeleted": False, "merged": "ancestor", "subject": "first", "diskBytes": 4096, "cacheBytes": 0, "saved": [".env"],
+         "skipped": [], "by": "Proactive", "why": "merged, quiet 9d"}
+bad_ids = ["../outside", "nested/id", ".", "..", "nul\0id", "", 42]
+json.dump([valid, None, 42, [], *[dict(valid, id=bad_id) for bad_id in bad_ids]], open(sys.argv[1], "w"), indent=2)
 PY
 wf_legacy_sum=$(shasum "$WORKFOREST_HOME/removed.json" | cut -d' ' -f1)
-check "WorkForest 0.1's record is listed" 0a1b2c3d "$("$WF" removed --json | json "[r.get('legacyID') for r in j if r.get('legacyID')][0]")"
+check "WorkForest 0.1 imports only the record with a safe id" 0a1b2c3d \
+  "$("$WF" removed --json | json "' '.join(r['legacyID'] for r in j if 'legacyID' in r)")"
 "$WF" restore 0a1b2c3d >/dev/null;                                        check "and restores by its 0.1 id" 0 "$?"
 check "the worktree is back" yes "$(wf_has "$W/legacy")"
 check "with its saved .env" "LEGACY_TOKEN=keepme" "$(cat "$W/legacy/.env" 2>/dev/null)"
@@ -403,18 +406,20 @@ r=$(MINMACS_HOME="$wf/diskhome" "$wf/bin/treedisk" "$wf/disk-fixture")
 check "a fresh read past 15 minutes walks again" yes "$([ "${r#* }" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
 check "and keeps that walk for the next cached read" yes "$([ "${r%% *}" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
 
-echo "== the menu and cards, rendered"
-wf_r="$wf/render"
-if BUILD_DIR="$wf/render-build" tools/render.sh "$wf_r" >"$wf/render.log" 2>&1; then wf_ok=0; else wf_ok=1; tail -20 "$wf/render.log"; fi
-check "tools/render.sh passes every DESIGN.md check" 0 "$wf_ok"
-check "the WorkForest menu follows DESIGN.md rules 3 and 4" 1 "$(grep -c '^ok    workforest: the menu follows' "$wf_r/checks.txt" 2>/dev/null)"
-check "the WorkForest cards follow the card rules" 0 "$(grep -E '^FAIL  workforest' "$wf_r/checks.txt" 2>/dev/null | grep -c .)"
-check "the render draws WorkForest's own specs" yes "$(grep -q '^ok    workforest: the menu is MMWFMenu' "$wf_r/checks.txt" 2>/dev/null && echo yes || echo no)"
-wf_png=0
-for m in light dark contrast-light contrast-dark; do [ -s "$wf_r/workforest-menu-$m.png" ] && wf_png=$((wf_png+1)); done
-check "the WorkForest menu renders in light, dark and Increase Contrast" 4 "$wf_png"
-check "every WorkForest card renders in four appearances" 0 "$(for c in $(ls "$wf_r" | grep -v contrast | sed -n 's/^workforest-card-\(.*\)-light\.png$/\1/p'); do for m in dark contrast-light contrast-dark; do [ -s "$wf_r/workforest-card-$c-$m.png" ] || echo "$c-$m"; done; done | grep -c .)"
-check "WorkForest renders at least four cards" yes "$([ "$(ls "$wf_r" | grep -c '^workforest-card-.*-light\.png$')" -ge 4 ] && echo yes || echo no)"
+if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
+  echo "== the menu and cards, rendered"
+  wf_r="$wf/render"
+  if BUILD_DIR="$wf/render-build" tools/render.sh "$wf_r" >"$wf/render.log" 2>&1; then wf_ok=0; else wf_ok=1; tail -20 "$wf/render.log"; fi
+  check "tools/render.sh passes every DESIGN.md check" 0 "$wf_ok"
+  check "the WorkForest menu follows DESIGN.md rules 3 and 4" 1 "$(grep -c '^ok    workforest: the menu follows' "$wf_r/checks.txt" 2>/dev/null)"
+  check "the WorkForest cards follow the card rules" 0 "$(grep -E '^FAIL  workforest' "$wf_r/checks.txt" 2>/dev/null | grep -c .)"
+  check "the render draws WorkForest's own specs" yes "$(grep -q '^ok    workforest: the menu is MMWFMenu' "$wf_r/checks.txt" 2>/dev/null && echo yes || echo no)"
+  wf_png=0
+  for m in light dark contrast-light contrast-dark; do [ -s "$wf_r/workforest-menu-$m.png" ] && wf_png=$((wf_png+1)); done
+  check "the WorkForest menu renders in light, dark and Increase Contrast" 4 "$wf_png"
+  check "every WorkForest card renders in four appearances" 0 "$(for c in $(ls "$wf_r" | grep -v contrast | sed -n 's/^workforest-card-\(.*\)-light\.png$/\1/p'); do for m in dark contrast-light contrast-dark; do [ -s "$wf_r/workforest-card-$c-$m.png" ] || echo "$c-$m"; done; done | grep -c .)"
+  check "WorkForest renders at least four cards" yes "$([ "$(ls "$wf_r" | grep -c '^workforest-card-.*-light\.png$')" -ge 4 ] && echo yes || echo no)"
+fi
 
 unset MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT MINMACS_ROOTS WORKFOREST_HOME GIT_CONFIG_NOSYSTEM
 export CLAUDE_CONFIG_DIR="$wf_saved_claude" CODEX_HOME="$wf_saved_codex"

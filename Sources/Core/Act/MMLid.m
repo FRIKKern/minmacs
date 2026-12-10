@@ -6,6 +6,7 @@
 #import "Core/Know/MMGit.h"
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <spawn.h>
 #include <unistd.h>
 
@@ -45,8 +46,12 @@ static BOOL Run(NSArray<NSString *> *cmd, NSTimeInterval limit, NSString **error
     MMRunResult r = MMRun(path, args, nil, env, nil, limit, NULL, &err);
     if (r.didRun && !r.timedOut && r.status == 0) return YES;
     if (error) {
-        NSString *said = [[[NSString alloc] initWithData:err ?: [NSData data] encoding:NSUTF8StringEncoding]
-                          stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        // Keep the error small enough for the log and the notice. A cut can fall inside a UTF-8 character.
+        NSUInteger length = MIN(err.length, 4096u);
+        NSString *said = nil;
+        for (NSUInteger n = 0; n < 4 && length > n && !said; n++)
+            said = [[NSString alloc] initWithBytes:err.bytes length:length - n encoding:NSUTF8StringEncoding];
+        said = [said stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         *error = !r.didRun ? [NSString stringWithFormat:@"%@ did not start", path.lastPathComponent]
                : r.timedOut ? [NSString stringWithFormat:@"%@ did not answer in time", [cmd[0] lastPathComponent]]
                : said.length ? said : [NSString stringWithFormat:@"%@ exited with status %d", [cmd[0] lastPathComponent], r.status];
@@ -73,13 +78,20 @@ static BOOL Run(NSArray<NSString *> *cmd, NSTimeInterval limit, NSString **error
 }
 
 + (BOOL)installRule:(NSString **)error {
+    NSString *user = NSUserName();
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"];
+    if (!user.length || [user isEqualToString:@"ALL"] || [user rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) {
+        if (error) *error = @"the rule did not take effect";
+        return NO;
+    }
     NSString *rule = [NSString stringWithFormat:
-        @"%@ ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0", NSUserName()];
+        @"%@ ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0", user];
     NSString *sh = [NSString stringWithFormat:
         @"printf '%%s\\n' '%@' > %@ && chmod 0440 %@ && visudo -cf %@ || { rm -f %@; exit 1; }",
         rule, kRuleFile, kRuleFile, kRuleFile, kRuleFile];
+    NSString *escaped = [sh stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
     NSString *script = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges",
-        [sh stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
+        [escaped stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
     if (!Run(@[@"/usr/bin/osascript", @"-e", script], kPromptLimit, error)) return NO;
     if ([self ruleInstalled]) return YES;
     if (error) *error = @"the rule did not take effect";
@@ -96,16 +108,22 @@ static BOOL Run(NSArray<NSString *> *cmd, NSTimeInterval limit, NSString **error
     if ([self unavailableReason]) return;
     NSString *fake = Fake();
     NSArray<NSString *> *cmd = @[@"/usr/bin/sudo", @"-n", @"/usr/bin/pmset", @"-a", @"disablesleep", @"0"];
-    NSArray<NSString *> *argv = fake ? [@[fake] arrayByAddingObjectsFromArray:cmd] : cmd;
-    char **cargv = calloc(argv.count + 1, sizeof(char *));
-    for (NSUInteger i = 0; i < argv.count; i++) cargv[i] = (char *)argv[i].fileSystemRepresentation;
+    __attribute__((objc_precise_lifetime)) NSArray<NSString *> *argv = fake ? [@[fake] arrayByAddingObjectsFromArray:cmd] : cmd;
+    char *cargv[8] = {0};
+    for (NSUInteger i = 0; i < argv.count; i++) {
+        cargv[i] = (char *)argv[i].fileSystemRepresentation;
+        if (!cargv[i]) return;
+    }
     posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&fa, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
+    if (posix_spawn_file_actions_init(&fa) != 0) return;
+    int status = 0;
+    for (int fd = 0; fd < 3 && !status; fd++) status = posix_spawn_file_actions_addopen(&fa, fd, "/dev/null", fd ? O_WRONLY : O_RDONLY, 0);
     pid_t pid = 0;
-    posix_spawn(&pid, cargv[0], &fa, NULL, cargv, environ);
+    if (!status) status = posix_spawn(&pid, cargv[0], &fa, NULL, cargv, environ);
     posix_spawn_file_actions_destroy(&fa);
-    free(cargv);
+    if (!status && pid > 1) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    });
 }
 
 @end

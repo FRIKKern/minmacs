@@ -198,6 +198,23 @@ static void TrashReviewed(void) {
     T(@"trash review, an old path with a . or .. name: MinMacs does not send it to the Trash, and lists nothing", @"DOTTED DOT no no 0 0",
       [NSString stringWithFormat:@"%@ %@ %@ %@ %lu %lu", Read(dotted), Read(dot), YN(TrashedTo(up) != nil), YN(TrashedTo(here) != nil), (unsigned long)TrashListed(up.rid).count, (unsigned long)TrashListed(here.rid).count]);
 
+    NSString *listed = [tree stringByAppendingPathComponent:@"listed.env"];
+    Write(listed, @"LISTED=1");
+    MMUndoRecord *record = TrashAlone(@"trash review, damaged list", listed);
+    NSArray<NSDictionary *> *entries = TrashListed(record.rid);
+    NSString *trashed = TrashedTo(record);
+    for (id malformed in @[@{@"from": @"relative/path", @"ino": @1}, @"not an object"]) {
+        ForgeTrashList(record.rid, [entries arrayByAddingObject:malformed]);
+        T(@"trash review: a damaged list refuses to record another move", @"no",
+          YN(MMRemovalTrashListNote(record.rid, dot, nil, MMFileIdentity(dot)) != nil));
+        NSString *refusal = [MMUndo.shared restore:record.rid];
+        T(@"trash review: Undo keeps the item in place when its list has a malformed entry", @"yes (none) LISTED=1",
+          [NSString stringWithFormat:@"%@ %@ %@", Has(refusal, @"own list"), Read(listed), Read(trashed)]);
+    }
+    ForgeTrashList(record.rid, entries);
+    T(@"trash review: Undo can use the list again after it is repaired", @"nil LISTED=1",
+      [NSString stringWithFormat:@"%@ %@", Or([MMUndo.shared restore:record.rid]), Read(listed)]);
+
     // S2. The staging folder's own files are read only as plain files of the person's own: a link in their place,
     // even to a true copy, reads as nothing, so no item is believed from it.
     NSString *staged = [tree stringByAppendingPathComponent:@".env.staged"];

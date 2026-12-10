@@ -4,6 +4,7 @@
 // settling rows whose items left the Trash, as every read of the table does.
 #import "CLI/MMCLI.h"
 #import "Core/Store/MMGains.h"
+#import "Core/MMCore.h"
 #import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 
@@ -83,7 +84,21 @@ int MMGainsVerb(MMArgs *a) {
         }
         days = n;
     }
-    NSDictionary *j = [MMGains.shared summary:days now:NSDate.date];
+    if (a.words.count) return [a usageError];
+    NSMutableDictionary *j = [[MMGains.shared summary:days now:NSDate.date] mutableCopy];
+    // The Trash, Act/MMTrashPurge.h: what MinMacs put there waits out its undo window, then is deleted from the Trash. A dry run
+    // reads MinMacs's own lists and deletes nothing.
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    MMPaceDecision pace = MMPaceNow(NULL);
+    BOOL own = MMTrashPurgeOwnOn();
+    MMTrashPurgeResult *wait = MMTrashPurge(now, pace.trashWindow, own, YES);
+    MMTrashPurgeResult *last = MMTrashPurgeLast();
+    j[@"trash"] = @{@"windowHours": @(round(wait.window / 360) / 10), @"purgeOwnTrash": @(own), @"waiting": @(wait.waiting),
+                    @"nextAt": wait.nextAt > 0 ? @(wait.nextAt) : NSNull.null, @"dueNow": @(wait.deleted), @"dueNowBytes": @(wait.freedBytes),
+                    @"lastPass": last ? [last json] : NSNull.null};
+    NSMutableDictionary *meaning = [j[@"meaning"] mutableCopy];
+    meaning[@"trash"] = @"MinMacs's own items in the Trash: each waits windowHours from when it moved, then is deleted from the Trash, and its row moves from diskInTrash to diskBack";
+    j[@"meaning"] = meaning;
     if (a.json) { [a printJSON:j]; return 0; }
     [a print:@"What came back. Memory and disk are two numbers and are never added together."];
     [a print:@"%@", Line(@"Today", j[@"today"])];
@@ -117,5 +132,10 @@ int MMGainsVerb(MMArgs *a) {
     Most(a, j[@"gains"], YES);
     Most(a, j[@"gains"], NO);
     if (![j[@"total"][@"actions"] integerValue]) [a print:@"Nothing came back in these days."];
+    [a print:@""];
+    NSString *next = wait.nextAt > 0 ? [NSString stringWithFormat:@", the next goes in %.1f h", MAX(0, wait.nextAt - now) / 3600] : @"";
+    [a print:@"Freed is back on disk. In the Trash can still come back, for %.0f h after it moved, then it goes. %@ of MinMacs's wait%@.",
+             wait.window / 3600, MMPlural(wait.waiting, @"item"), next];
+    [a print:@"%@", own ? @"Your own Trash items go too after the same time: the opt-in is on." : @"Your own Trash items stay: the opt-in is off."];
     return 0;
 }

@@ -23,9 +23,11 @@ for i in range(2000): os.mkdir('ccbuild-%06x' % (0x100000 + i))
 os.mkdir('ccbuild-ee0001')")
 find "$nf_T" -mindepth 1 -maxdepth 1 -exec touch -h -t 202601010000 {} +
 for s in ff0001 ff0002 ff0003; do mkdir "$nf_T/ccbuild-$s"; done   # written just now
-(cd "$nf_T/ccbuild-ee0001" && exec sleep 120) &
+(cd "$nf_T/ccbuild-ee0001" && : >"$nf/holder.ready" && exec sleep "$(test_time 120)") &
 nf_holder=$!; procs="$procs $nf_holder"
-sleep 0.3
+nf_deadline=$(( $(date +%s) + $(test_time 5) ))
+while [ ! -f "$nf/holder.ready" ] && [ "$(date +%s)" -lt "$nf_deadline" ]; do sleep 0.05; done
+check "noonoo: the family holder entered the intended directory" yes "$([ -f "$nf/holder.ready" ] && echo yes || echo no)"
 nff scan >/dev/null 2>&1
 nf_fam="$nf_T/ccbuild-*"
 check "noonoo: a family with fresh members is a leftover for its old ones" "leftovers free 2004 2000" \

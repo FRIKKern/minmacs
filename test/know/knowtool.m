@@ -11,6 +11,7 @@
 //   where-prune <pid>                     MMWhereIs caches pid's place, ends pid, and the cache drops it
 //   sizer quick <path> | exact <path>...  MMSizer in process
 //   plain <path> <max> head|tail|whole    MMReadPlain, issue #96
+//   resilience                            fixture-only Core/Know regressions
 //   within <seconds> <command> [args]     any command on a thread of its own: "stuck" and exit 3 past seconds
 #import <Cocoa/Cocoa.h>
 #import "Core/Know/MMRegistry.h"
@@ -26,6 +27,7 @@
 - (void)drain;
 @end
 BOOL MMWhereCached(MMProcKey key);   // MMWhere.m
+int MMKnowResilience(void);          // resilience.m
 
 /// Two passes half a second apart, so the second has CPU over that time, as the app's 5-second pass does.
 static MMSample *LiveSample(void) {
@@ -270,6 +272,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"events"]) return Events(rest.count ? [rest[0] doubleValue] : 2);
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"run"]) return Run();
+        if ([cmd isEqualToString:@"resilience"]) return MMKnowResilience();
         if ([cmd isEqualToString:@"where-prune"] && rest.count) {
             pid_t pid = [rest[0] intValue];
             MMProcKey k = KeyFor(pid);
@@ -290,7 +293,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             return 0;
         }
         if ([cmd isEqualToString:@"plain"] && rest.count > 2) return Plain(rest[0], (NSUInteger)rest[1].longLongValue, rest[2]);
-        fprintf(stderr, "usage: knowtool rows|agents|sessions|where|where-later|goto|events|cache|run|plain|within\n");
+        fprintf(stderr, "usage: knowtool rows|agents|sessions|where|where-later|goto|events|cache|run|plain|resilience|within\n");
         return 2;
     }
 }

@@ -18,7 +18,7 @@ it() { "$id_tool" "$@" 2>"$id_dir/err.txt"; }
 # A process with the same pid, start time and name keeps its args, cwd and sockets. A connection makes it run,
 # and its sockets are read again.
 id_fx="$id_dir/fixture"; mkdir -p "$id_fx"
-id_fx_real=$(cd "$id_fx" && pwd -P)
+id_fx_real=$(cd "$id_fx" && pwd -P); testpath "$id_fx_real"
 (cd "$id_fx" && exec python3 "$ROOT/test/idle/server.py" "$id_fx/port") &
 id_srv=$!
 procs="$procs $id_srv"
@@ -97,8 +97,14 @@ check "idle: the digest tool builds with MM_TESTS and no warnings" 0 "$id_r"
 [ "$id_r" = 0 ] || tail -20 "$id_dg/clang.log"
 id_dgsleep="$id_dg/dg-sleep-$$"
 clang -O1 -o "$id_dgsleep" "$id_dir/sleeper.c" 2>>"$id_dg/clang.log"
-id_out=$(MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" "$id_dg/digesttool" "$id_dg/fx" "$id_dgsleep" "$ROOT/test/idle/server.py" 2>"$id_dg/err.txt")
+cp "$ROOT/test/window/gh" "$id_dg/gh"
+id_out=$(PATH="$id_dg:$PATH" GH_TOKEN=fixture MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" \
+  "$id_dg/digesttool" "$id_dg/fx" "$id_dgsleep" "$ROOT/test/idle/server.py" 2>"$id_dg/err.txt")
 check "idle: the catalog has a cache row and a tool row for the digest checks" True "$(ij 'j["kinds"]')"
+check "idle: WorkForest explain shows a cached pull request for its HEAD" 7 "$(ij 'j["wf.pullHead"]')"
+check "idle: a pending refresh exposes the old pull request in the cache" True "$(ij 'j["wf.pullRefreshPending"]')"
+check "idle: WorkForest explain omits the old pull request while a new HEAD refreshes" False "$(ij 'j["wf.pullMoved"]')"
+check "idle: WorkForest explain omits the cached pull request if its HEAD is unknown" False "$(ij 'j["wf.pullUnknown"]')"
 check "idle: the same inputs give the same digests" "True True True True" "$(ij '"%s %s %s %s" % (j["nnSame"], j["wfSame"], j["nnQuiet"], j["wfQuiet"])')"
 for id_k in scan index scanBuild git upstreamGone sessions sessionBack keep keepAgain mode watched growth dryRun agentAbove agentRuns; do
   check "idle: Noo-Noo's digest moves with $id_k" True "$(ij "j['nn.$id_k']")"
