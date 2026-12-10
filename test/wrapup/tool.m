@@ -245,7 +245,15 @@ int main(int argc, const char *argv[]) {
             NSString *path = @(argv[2]).stringByStandardizingPath;
             __block MMSnapshot *s = nil;
             // As the graph queue does in the app: the snapshot, then what each menu reads from it, off main.
-            OffMain(^{ s = MMCLISnapshot(NO); });
+            // Its worktree walks finish first, as for a verb: this process has no walk of its own yet, so a cached
+            // read queues one in the background, and while it has node_modules open the caches part is correctly
+            // kept as in use and the card offers no Wrap Up. In the app that walk ends and the next build offers it.
+            OffMain(^{
+                BOOL readNow = MMWFReadNow;
+                MMWFReadNow = YES;
+                s = MMCLISnapshot(NO);
+                MMWFReadNow = readNow;
+            });
             MMFinding *f = nil;
             for (MMFinding *x in [s findingsFor:@"workforest"]) {
                 char buf[PATH_MAX];
