@@ -326,6 +326,7 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     }
     MMUndoRecord *record = [MMUndo.shared begin:f.expert kind:action.kind finding:f.findingID subject:f.title
                                             why:why by:by parent:parent payload:parent ? @{@"part": @(index)} : nil];
+    if (!record) { if (error) *error = @"it did not run"; return nil; }
     // What it frees is read before it runs too, since its folder is gone after: a size measured by now, or none.
     NSNumber *diskBefore = MMGainsDiskBefore(action, f);
     uint64_t before = FreeBytes(f.path);
@@ -349,7 +350,7 @@ static MMUndoRecord *RunActionPooled(id<MMAction> action, id<MMExpertPolicy> pol
     MMUndoRecord *record = nil;
     NSString *problem = nil;
     @autoreleasepool { record = RunAction(action, policy, review, by, why, parent, index, &problem); }
-    if (error && problem) *error = problem;
+    if (error) *error = problem;
     return record;
 }
 

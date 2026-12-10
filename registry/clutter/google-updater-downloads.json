@@ -1,0 +1,19 @@
+{
+  "id": "google-updater-downloads",
+  "title": "Google Updater downloads",
+  "group": "system",
+  "class": "leak",
+  "paths": [
+    "~/Library/Application Support/Google/GoogleUpdater/crx_cache/${sha256}",
+    "~/Library/Caches/{Google/GoogleUpdater,com.google.GoogleUpdater}/{Downloads,downloads}/*.{crx,dmg,pkg,zip}"
+  ],
+  "signature": "aged-cache",
+  "minAge": 604800,
+  "every": 21600,
+  "rebuild": "Google Updater can fetch the package again",
+  "sources": [
+    "https://github.com/chromium/chromium/blob/main/chrome/updater/util/mac_path_util.mm",
+    "https://github.com/chromium/chromium/blob/main/chrome/updater/util/util.cc",
+    "https://github.com/chromium/chromium/blob/main/components/update_client/crx_cache.cc"
+  ]
+}

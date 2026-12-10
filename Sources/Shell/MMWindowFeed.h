@@ -31,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (copy, nullable) NSString *loginNote;
 @property BOOL pullsOn;                                 // workforest.pullRequests: the window may ask gh about a pull request
 @property BOOL askClaudeOn;                             // ask.claude: Ask asks Claude what the rules cannot answer
+@property BOOL purgeOwnTrashOn;                         // core.elevated.purgeOwnTrash: the person's own Trash items go too
 @property MMPermsLook fullDiskLook;
 @property (strong, nullable) MMWindowRun *run;
 /// How far the look for worktrees and for caches went, for the line of an empty group. Worktrees: nowhere with no

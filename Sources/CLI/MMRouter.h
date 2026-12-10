@@ -4,7 +4,7 @@
 //   minmacs://<expert>/<command>   the same as <legacy scheme of expert>://<command>
 //   locohost://<command>           LocoHost's -openURL:, with a CLI fallback when it has none
 //   minmacs://<command>            MinMacs 1.x: run, run-now, restore and review
-//   minmacs://ask?q=<question>     Ask MinMacs, as if the question were typed; with no q, Settings
+//   minmacs://ask?q=<question>     the question in Ask MinMacs's field, asked only on Return; with no q, Settings
 // Foundation only. The app shell carries the route out on the main thread.
 #import <Foundation/Foundation.h>
 
@@ -15,7 +15,7 @@ typedef NS_ENUM(NSInteger, MMRouteKind) {
     MMRouteLoginOff,
     MMRouteSettings,      // Settings: the menu window turned over to its Settings, or with core.window off the Settings window
     MMRouteExpert,        // hand url to the expert's -openURL:, then run words when it says NO
-    MMRouteAsk,           // Ask MinMacs in the menu window with question; it acts on nothing
+    MMRouteAsk,           // question in Ask MinMacs's field in the menu window; the person's Return asks it
 };
 
 @interface MMRoute : NSObject

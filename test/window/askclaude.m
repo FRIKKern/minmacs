@@ -223,6 +223,88 @@ static void AskClaudeController(void) {
     BOOL shown = NO;
     for (MMWindowSwitch *sw in models.lastObject.settings.switches) if ([sw.switchID isEqualToString:@"askclaude"] && [sw.title isEqualToString:@"Ask uses Claude"]) shown = YES;
     T(@"ask claude controller: Settings has Ask uses Claude", @"yes", YN(shown));
+    // minmacs://ask?q= can come from any web page: its question fills the field and waits for Return. No answer, no
+    // ask row and no call to Claude, with Ask uses Claude on and a question only Claude could answer.
+    calls = FakeCalls();
+    NSInteger serial = models.lastObject.answer.serial;
+    [c askFromLink:@"Hey from a web page"];
+    BOOL filled = Spin(10, ^BOOL { return [[models valueForKey:@"askFill"] containsObject:@"Hey from a web page"]; });
+    Spin(1, ^BOOL { return NO; });   // something that must not start: the main loop runs a moment for it to show if it would
+    T(@"ask claude controller: a link's question fills the field and asks nothing, not even Claude", @"yes 0 no",
+      [NSString stringWithFormat:@"%@ %ld %@", YN(filled), (long)(FakeCalls() - calls),
+       YN(models.lastObject.answer.serial != serial || [models.lastObject.answer.question isEqualToString:@"Hey from a web page"])]);
+    [c take:SnapshotAt(3)];
+    BOOL nextEmpty = Spin(10, ^BOOL { return models.lastObject.generation == 3; }) && models.lastObject.askFill == nil;
+    [c setOpen:NO];
+    [c askFromLink:@"Sent while closed"];
+    [c setOpen:YES];
+    [c take:SnapshotAt(4)];
+    BOOL closedDropped = Spin(10, ^BOOL { return models.lastObject.generation == 4; }) && models.lastObject.askFill == nil;
+    T(@"ask claude controller: askFill is one-shot and a closed controller drops a link's question", @"yes yes",
+      [NSString stringWithFormat:@"%@ %@", YN(nextEmpty), YN(closedDropped)]);
+    // Open without a model so the first main callback must hand the link to the window queue.
+    [c setOpen:NO];
+    [c setOpen:YES];
+    dispatch_queue_t window = MMQueue(@"core", @"window", QOS_CLASS_USER_INITIATED);
+    dispatch_queue_t mainQueue = dispatch_get_main_queue();
+    dispatch_semaphore_t hold = dispatch_semaphore_create(0);
+    dispatch_async(window, ^{ dispatch_semaphore_wait(hold, DISPATCH_TIME_FOREVER); });
+    [c askFromLink:@"Stale before queue"];
+    __block BOOL passedMain = NO;
+    dispatch_async(mainQueue, ^{ passedMain = YES; });
+    BOOL waitingOnWindow = Spin(10, ^BOOL { return passedMain; }) && c.model == nil;
+    // Read the queued question after the stale callback, before the close's cleanup can erase it.
+    __block BOOL queueDropped = NO;
+    dispatch_async(window, ^{ queueDropped = [c valueForKey:@"linkAsk"] == nil; });
+    [c setOpen:NO];
+    [c setOpen:YES];
+    dispatch_semaphore_signal(hold);
+    dispatch_sync(window, ^{});
+    [c take:SnapshotAt(5)];
+    BOOL queueReopened = Spin(10, ^BOOL { return models.lastObject.generation == 5; }) && models.lastObject.askFill == nil;
+    T(@"ask claude controller: close and reopen while a link waits on the window queue drops the old prompt", @"yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(waitingOnWindow), YN(queueDropped), YN(queueReopened)]);
+
+    // Open without a model again. Build the first model from a main callback queued after the link's callback.
+    [c setOpen:NO];
+    [c setOpen:YES];
+    NSString *staleOnMain = @"Stale on main";
+    [c askFromLink:staleOnMain];
+    __block MMWindowModel *queuedModel = nil;
+    __block BOOL waitingOnMain = NO;
+    dispatch_async(mainQueue, ^{
+        [c take:SnapshotAt(5)];
+        dispatch_sync(window, ^{ queuedModel = [c valueForKey:@"built"]; });
+        waitingOnMain = c.model == nil && [queuedModel.askFill isEqualToString:staleOnMain];
+        // The built model's main callback cannot run until this callback returns.
+        [c setOpen:NO];
+        [c setOpen:YES];
+        [c take:SnapshotAt(6)];
+    });
+    BOOL mainReopened = Spin(10, ^BOOL { return models.lastObject.generation == 6; }) && models.lastObject.askFill == nil;
+    BOOL mainLeaked = queuedModel && [models containsObject:queuedModel];
+    [c askFromLink:@"Fresh after reopen"];
+    BOOL freshDelivered = Spin(10, ^BOOL { return [models.lastObject.askFill isEqualToString:@"Fresh after reopen"]; });
+    T(@"ask claude controller: close and reopen while a link's model waits on main drops the old prompt, and a new link still delivers", @"yes yes no yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", YN(waitingOnMain), YN(mainReopened), YN(mainLeaked), YN(freshDelivered)]);
+    // First-launch Welcome active: askFromLink delivers askFill alongside welcome, a follow-up snapshot has askFill == nil,
+    // and closing before Start keeps reopen clean.
+    [c setOpen:NO];
+    MMSetPref(MMWindowWelcomedKey, nil);
+    [c setOpen:YES];
+    [c take:SnapshotAt(7)];
+    BOOL welcomeShown = Spin(10, ^BOOL { return models.lastObject.generation == 7 && models.lastObject.welcome != nil; });
+    [c askFromLink:@"First-launch welcome prompt"];
+    BOOL welcomeFilled = Spin(10, ^BOOL { return models.lastObject.welcome != nil && [models.lastObject.askFill isEqualToString:@"First-launch welcome prompt"]; });
+    [c take:SnapshotAt(8)];
+    BOOL welcomeNextNil = Spin(10, ^BOOL { return models.lastObject.generation == 8 && models.lastObject.welcome != nil; }) && models.lastObject.askFill == nil;
+    [c setOpen:NO];
+    [c setOpen:YES];
+    [c take:SnapshotAt(9)];
+    BOOL welcomeReopenedClean = Spin(10, ^BOOL { return models.lastObject.generation == 9 && models.lastObject.welcome != nil; }) && models.lastObject.askFill == nil;
+    MMSetPref(MMWindowWelcomedKey, @YES);
+    T(@"ask claude controller: on first launch with Welcome, askFromLink delivers askFill once alongside welcome and close drops it", @"yes yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", YN(welcomeShown), YN(welcomeFilled), YN(welcomeNextNil), YN(welcomeReopenedClean)]);
     T(@"ask claude controller: main ran no query and wrote no row", @"0 0", [NSString stringWithFormat:@"%lu %lu",
       (unsigned long)(MMLogMainThreadQueries() - queries), (unsigned long)(MMLogMainThreadWrites() - writes)]);
     [c setOpen:NO];

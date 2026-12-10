@@ -72,17 +72,18 @@ static void State(void) {
     T(@"full disk: refused after System Settings took the drop: in the list, off", @"addedOff", Word(MMPermFromFullDisk(0, YES)));
     T(@"full disk: a drop never makes it granted", @"granted notAdded", [NSString stringWithFormat:@"%@ %@", Word(MMPermFromFullDisk(1, YES)), Word(MMPermFromFullDisk(0, NO))]);
     T(@"full disk: nothing to probe is unknown", @"unknown", Word(MMPermFromFullDisk(-1, YES)));
+    T(@"automation: the Grant request excludes Safari", @"no", YN([MMAutoBrowsers() containsObject:@"com.apple.Safari"]));
     MMAutoTarget *chrome = [MMAutoTarget target:@"com.google.Chrome" name:@"Google Chrome" answer:MMAutoGranted];
-    MMAutoTarget *safari = [MMAutoTarget target:@"com.apple.Safari" name:@"Safari" answer:MMAutoWouldAsk];
+    MMAutoTarget *brave = [MMAutoTarget target:@"com.brave.Browser" name:@"Brave Browser" answer:MMAutoWouldAsk];
     T(@"automation: no browser runs: unknown", @"unknown", Word(MMPermFromAutomation(@[])));
     T(@"automation: every running browser allows: granted", @"granted", Word(MMPermFromAutomation(@[chrome])));
-    MMPermStatus *wait = MMPermFromAutomation(@[chrome, safari]);
-    T(@"automation: one still to ask: not added, naming it", @"notAdded Safari", [NSString stringWithFormat:@"%@ %@", Word(wait), [wait.waitingOn componentsJoinedByString:@","]]);
-    safari.answer = MMAutoDenied;
-    MMPermStatus *denied = MMPermFromAutomation(@[chrome, safari]);
-    T(@"automation: one said no: in the list, off, naming it", @"addedOff Safari", [NSString stringWithFormat:@"%@ %@", Word(denied), [denied.deniedBy componentsJoinedByString:@","]]);
-    safari.answer = MMAutoNotRunning;
-    T(@"automation: a browser that does not run is not asked about", @"granted", Word(MMPermFromAutomation(@[chrome, safari])));
+    MMPermStatus *wait = MMPermFromAutomation(@[chrome, brave]);
+    T(@"automation: one still to ask: not added, naming it", @"notAdded Brave Browser", [NSString stringWithFormat:@"%@ %@", Word(wait), [wait.waitingOn componentsJoinedByString:@","]]);
+    brave.answer = MMAutoDenied;
+    MMPermStatus *denied = MMPermFromAutomation(@[chrome, brave]);
+    T(@"automation: one said no: in the list, off, naming it", @"addedOff Brave Browser", [NSString stringWithFormat:@"%@ %@", Word(denied), [denied.deniedBy componentsJoinedByString:@","]]);
+    brave.answer = MMAutoNotRunning;
+    T(@"automation: a browser that does not run is not asked about", @"granted", Word(MMPermFromAutomation(@[chrome, brave])));
 
     MMPermStatus *d = MMPermFromFullDisk(0, NO), *n = MMPermFromNotes(N(MMNoteAuthNotDetermined, 0, 0, 0)), *a = MMPermFromAutomation(@[]);
     T(@"active: the first required row not granted", @"fullDisk", MMPermActive(@[d, n, a], nil));
@@ -164,7 +165,7 @@ static void ElevatedSettings(void) {
     NSDictionary *off = ReadVerb(MMSettingsVerbSpec(), YES)[@"elevated"];
     T(@"opt-in alone cannot authorize a Trash read", @"notAdded yes no", [NSString stringWithFormat:@"%@ %@ %@",
       off[@"fullDiskAccess"], YN([off[@"measureTrash"][@"optedIn"] boolValue]), YN([off[@"measureTrash"][@"active"] boolValue])]);
-    NSArray<MMWindowSwitch *> *switches = MMSettingsElevatedSwitches(YES, YES, MMPermsLookNotAdded);
+    NSArray<MMWindowSwitch *> *switches = MMSettingsElevatedSwitches(YES, YES, NO, MMPermsLookNotAdded);
     T(@"settings shows why the opted-in read is waiting", @"Waiting for Full Disk Access", switches.firstObject.note);
     probe.disk = 1;
     NSDictionary *settings = ReadVerb(MMSettingsVerbSpec(), YES)[@"elevated"];

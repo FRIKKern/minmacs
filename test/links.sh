@@ -7,7 +7,7 @@
 # nowhere else. Every listener belongs to a process this section starts and stops.
 
 ln_top="$MINMACS_HOME"
-ln=$(cd "$MINMACS_HOME" && mkdir -p links && cd links && pwd -P)
+ln=$(cd "$MINMACS_HOME" && mkdir -p links && cd links && pwd -P); testpath "$ln"
 mkdir -p "$ln/bin" "$ln/home" "$ln/render" "$ln/code"
 export MINMACS_HOME="$ln/home" MINMACS_ROOTS="$ln/code" GIT_CONFIG_NOSYSTEM=1
 

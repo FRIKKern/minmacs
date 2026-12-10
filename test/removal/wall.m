@@ -34,6 +34,10 @@ static void Wall(void) {
       Named(real.stringByDeletingLastPathComponent, Places(real, @"/", nil, NO))] componentsJoinedByString:@"|"]);
     T(@"wall: MinMacs's own folder and what holds it are refused", @"it holds MinMacs's own folder|it holds MinMacs's own folder|it holds MinMacs's own folder", [@[
       Named(@"/Users/me/Library/Application Support/MinMacs", boot), Named(@"/Users/me/Library/Application Support", boot), Named(@"/Users/me/Library", boot)] componentsJoinedByString:@"|"]);
+    T(@"wall: items anywhere below the home, volume and fixture Trash are refused", @"it is in the Trash|it is in the Trash|it is in the Trash", [@[
+      Named(@"/Users/ME/.TRASH/folder/item", Places(home, @"/", nil, YES)),
+      Named(@"/Volumes/Disk/.Trashes/501/item", Places(home, @"/Volumes/Disk", nil, NO)),
+      Named(@"/private/tmp/minmacs-test.x/Trash/item", Places(home, @"/", @"/private/tmp/minmacs-test.x", NO))] componentsJoinedByString:@"|"]);
     // Clause 3: inside the home folder, at least 2 levels down.
     T(@"wall: a folder at the top of the home folder is refused", @"it is a folder at the top of the home folder|it is a folder at the top of the home folder|it is a folder at the top of the home folder|it is a folder at the top of the home folder",
       [@[Named(@"/Users/me/Documents", boot), Named(@"/Users/me/Desktop", boot), Named(@"/Users/me/.npm", boot), Named(@"/Users/me/Downloads", boot)] componentsJoinedByString:@"|"]);

@@ -9,8 +9,9 @@
 
 @class MMPrefSpec, MMWindowSwitch;
 
-extern NSString *const MMSettingsElevatedCard, *const MMSettingsMeasureTrash, *const MMSettingsTempCleanup;
-NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, MMPermsLook disk);
+extern NSString *const MMSettingsElevatedCard, *const MMSettingsMeasureTrash, *const MMSettingsTempCleanup, *const MMSettingsPurgeOwnTrash;
+/// own is the opt-in core.elevated.purgeOwnTrash, off by default: the person's own Trash items go once their window passed.
+NSArray<MMWindowSwitch *> *MMSettingsElevatedSwitches(BOOL trash, BOOL temp, BOOL own, MMPermsLook disk);
 
 typedef NS_ENUM(NSInteger, MMSettingsPane) { MMSettingsOverview = 0, MMSettingsExperts, MMSettingsGeneral };
 

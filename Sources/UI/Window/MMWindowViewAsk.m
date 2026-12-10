@@ -18,7 +18,7 @@
 }
 
 - (void)ask:(NSString *)question {
-    if (_quiet || _flips > 0) return;
+    if (_quiet || _flips > 0 || self.showsSettings || self.showsWelcome) return;
     id<MMWindowHost> h = self.host;
     // "keep this" means the row whose story shows now, the one under the pointer or the active one.
     if ([h respondsToSelector:@selector(windowAsk:row:)]) [h windowAsk:question row:_hovered ?: _active];
@@ -48,6 +48,35 @@
     MMWindowLogView *log = _middle.logView;
     NSArray<MMWindowLogEntry *> *entries = log.log.entries;
     for (NSInteger i = 0; i < (NSInteger)entries.count; i++) if ([entries[(NSUInteger)i].key isEqualToString:key]) { log.first = i; break; }
+}
+
+- (BOOL)holdsAskFill { return self.showsWelcome || _quiet || _flips > 0; }
+
+- (void)applyPendingAskFill {
+    if (!_pendingAskFill.length || self.holdsAskFill || self.showsSettings) return;
+    NSString *q = _pendingAskFill;
+    _pendingAskFill = nil;
+    [_middle.askBar fill:q];
+}
+
+- (void)takeAskFill {
+    NSString *q = self.model.askFill;
+    if (q.length) {
+        // Consume once so a later pass over the same model or a recreated panel never replays it.
+        self.model.askFill = nil;
+        if (!self.showsWelcome && self.showsSettings) self.showsSettings = NO;
+        if (self.holdsAskFill) { _pendingAskFill = [q copy]; return; }
+        _pendingAskFill = nil;
+        if (!self.showsSettings) [_middle.askBar fill:q];
+        return;
+    }
+    if (!self.holdsAskFill) [self applyPendingAskFill];
+}
+
+- (void)finishAskFocus {
+    if (!_focusAsk || _flips > 0 || _quiet) return;
+    _focusAsk = NO;
+    if (!self.showsSettings && !self.showsWelcome) [_middle.askBar focus];
 }
 
 - (void)takeAnswer {
@@ -95,6 +124,6 @@
     return action && [NSApp sendAction:action to:nil from:self];
 }
 
-- (void)restAsk { [_middle.askBar rest]; _middle.putAway = 0; }
+- (void)restAsk { _focusAsk = NO; _pendingAskFill = nil; [_middle.askBar rest]; _middle.putAway = 0; }
 
 @end

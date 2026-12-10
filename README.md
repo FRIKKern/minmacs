@@ -109,7 +109,7 @@ The command reference comes from `minmacs help --json`. [All commands and flags]
 ## The old names
 
 - **Commands.** Symlinks named `locohost`, `workforest`, `noo-noo` or `insomnia` give that expert's commands priority. MinMacs also translates old commands such as `minmacs plan` and `workforest list`. [Command aliases](docs/CLI.md#the-old-names)
-- **URLs.** The app answers `minmacs://` and `locohost://`. Use `minmacs://<expert>/<command>` to reach any expert. `minmacs://ask?q=<question>` opens the window with a question.
+- **URLs.** The app answers `minmacs://` and `locohost://`. Use `minmacs://<expert>/<command>` to reach any expert. `minmacs://ask?q=<question>` opens the window with the question in Ask MinMacs's field; it is asked only when you press Return.
 - **State.** On first launch, Core imports rules, preferences and records from MinMacs 1.2 and LocoHost. The import reads their files and preferences in place.
 
 ## What it costs at rest
