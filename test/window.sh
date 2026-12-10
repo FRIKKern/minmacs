@@ -7,7 +7,7 @@
 # MinMacs removes keeps a way back. No process starts.
 # Fix Everything has no verb, so nothing here could act on a real server, worktree, cache or app.
 
-wn_dir="$(cd "$MINMACS_HOME" && pwd -P)/window.$$"
+wn_dir="$MINMACS_HOME_P/window.$$"
 mkdir -p "$wn_dir/home"
 # A home of its own inside the test home, so its prefs, log and Trash are this section's only.
 wn_home="$wn_dir/home"

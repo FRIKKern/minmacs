@@ -7,7 +7,7 @@
 # two as text: the worktree finding had no workstream, and `work` found none at the path. The same held for any home
 # under /tmp or /var/folders, which lead to /private. Every run here is a read.
 
-lk_dir="$(cd "$MINMACS_HOME" && pwd -P)/linked.$$"
+lk_dir="$MINMACS_HOME_P/linked.$$"
 lk_procs_before="$procs"
 mkdir -p "$lk_dir/code" "$lk_dir/claude/sessions" "$lk_dir/claude/projects" "$lk_dir/codex" "$lk_dir/clutter" "$lk_dir/pids"
 ln -s "$lk_dir/code" "$lk_dir/root"

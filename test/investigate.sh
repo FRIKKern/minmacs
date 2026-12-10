@@ -6,7 +6,7 @@
 # that point out, a folder outside it with a secret, and a .env file. The only processes started are the fake claude
 # and the tool server it starts, and each run waits for both to exit.
 
-inv=$(cd "$MINMACS_HOME" && mkdir -p "inv-$$" && cd "inv-$$" && pwd -P)
+inv=$(cd "$MINMACS_HOME" && mkdir -p "inv-$$" && cd "inv-$$" && pwd -P); testpath "$inv"
 inv_top="$MINMACS_HOME"
 export MINMACS_HOME="$inv/home"     # a support folder of its own, so the estimate counts only these runs
 mkdir -p "$MINMACS_HOME" "$inv/bin"
