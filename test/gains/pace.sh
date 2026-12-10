@@ -8,7 +8,7 @@
 
 pc_dir=$(cd "$MINMACS_HOME" && pwd -P)/pace$$
 # A home of its own inside the test home, so the gains rows the checks above wrote do not count here.
-mkdir -p "$pc_dir/fx" "$pc_dir/home"
+mkdir -p "$pc_dir/home/fx"
 pc_cc="clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
 # shellcheck disable=SC2046
 $pc_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/pace/pace.m \
@@ -18,7 +18,7 @@ check "pace: the test binary builds with no warnings" 0 "$pc_r"
 [ "$pc_r" = 0 ] || tail -20 "$pc_dir/build.log"
 
 if [ "$pc_r" = 0 ]; then
-  MINMACS_HOME="$pc_dir/home" "$pc_dir/pacetest-$$" "$pc_dir/fx" >"$pc_dir/out.txt" 2>"$pc_dir/err.txt"
+  MINMACS_HOME="$pc_dir/home" "$pc_dir/pacetest-$$" "$pc_dir/home/fx" >"$pc_dir/out.txt" 2>"$pc_dir/err.txt"
   pc_r=$?
   check "pace: the checks ran to the end" "0 END" "$pc_r $(tail -1 "$pc_dir/out.txt")"
   [ "$pc_r" = 0 ] || tail -10 "$pc_dir/err.txt"
