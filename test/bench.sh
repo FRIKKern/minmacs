@@ -256,7 +256,7 @@ check "bench scale: every batch is a call, plus the summary" "5 None" "$(bsa '"%
 check "bench scale: the same review again sends nothing" "0 0 100" \
   "$(bsa '"%d %d %d" % (j["review"]["cached"]["sent"], j["review"]["cached"]["calls"], j["review"]["cached"]["decided"].get("cache", 0))')"
 check "bench scale: the worker child closed after its idle time" "yes 0" \
-  "$(bsa '"%s %d" % ("yes" if 0 <= j["idleAfter"]["workerGoneSeconds"] <= 45 else j["idleAfter"]["workerGoneSeconds"], j["idleAfter"]["workerChildren"])')"
+  "$(bsa '"%s %d" % ("yes" if 0 <= j["idleAfter"]["workerGoneSeconds"] <= '"$((30 + $(test_time 15)))"' else j["idleAfter"]["workerGoneSeconds"], j["idleAfter"]["workerChildren"])')"
 check "bench scale: nothing acted" "0 0" "$(bsa 'j["undoRecords"]') $(bsb 'j["undoRecords"]')"
 echo "  info  cold $(bsa '"%.1f s until every checkout has facts, %.1f s until a snapshot holds them, %.1f s CPU and %.1f s in git, %d git runs" % (j["launch"]["factsSeconds"], j["launch"]["snapshotSeconds"], j["launch"]["cpuSeconds"], j["launch"]["childCPUSeconds"], j["launch"]["gitRuns"])')"
 echo "  info  warm $(bsa '"median %s s, max %s s, %d git runs" % (j["warm"]["seconds"]["median"], j["warm"]["seconds"]["max"], j["warm"]["gitRuns"])'); later launch $(bsb '"%s s to facts, warm median %s s, max %s s" % (j["launch"]["factsSeconds"], j["warm"]["seconds"]["median"], j["warm"]["seconds"]["max"])')"

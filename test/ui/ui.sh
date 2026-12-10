@@ -8,10 +8,11 @@ if ! command -v check >/dev/null 2>&1; then
   # Run alone: the few harness pieces this section uses.
   cd "$(dirname "$0")/../.." || exit 1
   ROOT=$(pwd -P)
-  MINMACS_HOME=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-ui.XXXXXX")
+  . ./test/lib/fixtures.sh
+  MINMACS_HOME=$(test_fixture_root "${TMPDIR:-/tmp}") || exit 1
   pass=0; fail=0; ui_alone=1
   check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); printf '  ok    %-56s %s\n' "$1" "$3"; else fail=$((fail+1)); printf '  FAIL  %-56s got %s, want %s\n' "$1" "$3" "$2"; fi; }
-  trap 'rm -rf "$MINMACS_HOME"' EXIT
+  trap 'test_fixture_cleanup "$MINMACS_HOME"' EXIT
   CC_TMP="$MINMACS_HOME/clang-tmp"; mkdir -p "$CC_TMP"
   clang() { TMPDIR="$CC_TMP" command clang "$@"; }   # as test.sh: clang leaves empty folders in TMPDIR
   echo "== ui"

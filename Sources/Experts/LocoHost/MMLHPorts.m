@@ -9,18 +9,43 @@
 #import <unistd.h>
 
 static const double kProbeInterval = 0.25;
+/// How long a finished connect must stay up before the port counts as ready. A reset ends the wait at once.
+static const double kResetGrace = 0.05;
 
 static double Uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
+
+/// macOS 27 finishes the handshake with a listener whose queue is full, then resets the connection. poll can
+/// report the connect done, with no error, a few microseconds before the reset. So a connect counts only when it is
+/// still up, with its peer, a moment later. A server that sends at once or closes cleanly still counts.
+static BOOL StillConnected(int fd) {
+    struct pollfd watch = { .fd = fd, .events = POLLIN };
+    double until = Uptime() + kResetGrace;
+    for (;;) {
+        double remaining = until - Uptime();
+        if (remaining <= 0) break;
+        if (poll(&watch, 1, (int)ceil(remaining * 1000)) < 0 && errno == EINTR) continue;
+        break;
+    }
+    int error = 0;
+    socklen_t length = sizeof error;
+    struct sockaddr_storage peer;
+    socklen_t peerLength = sizeof peer;
+    return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 &&
+           getpeername(fd, (struct sockaddr *)&peer, &peerLength) == 0;
+}
 
 static int StartConnect(const struct sockaddr *address, socklen_t length, BOOL *connected) {
     int fd = socket(address->sa_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
         if (connect(fd, address, length) == 0) {
-            *connected = YES;
+            if (StillConnected(fd)) {
+                *connected = YES;
+                return fd;
+            }
+        } else if (errno == EINPROGRESS) {
             return fd;
         }
-        if (errno == EINPROGRESS) return fd;
     }
     close(fd);
     return -1;
@@ -54,7 +79,8 @@ static BOOL Connects(NSInteger port, double deadline) {
             int error = 0;
             socklen_t length = sizeof error;
             if ((probe->revents & POLLOUT) &&
-                getsockopt(probe->fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0) {
+                getsockopt(probe->fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 &&
+                StillConnected(probe->fd)) {
                 connected = YES;
                 break;
             }

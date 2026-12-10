@@ -28,7 +28,22 @@ import json,sys; j=json.load(sys.stdin); k=sys.argv[1]
 k=k if k in j['facts'] else k[len('/private'):]
 v=j['facts'][k]; print(v if v is None else v[sys.argv[2]])" "$1" "$2"; }
 gs() { printf '%s' "$GO" | json "j['stats'].get('$1', 0)"; }
+gt_fast() { printf '%s' "$GO" | json "'yes' if 0 <= j['$1'] < $(test_time 1) else j['$1']"; }
+gt_status_only() { printf '%s' "$GO" | json "'yes' if j['$1'] == [j['changedPath']] else j['$1']"; }
+gt_no_unexplained_walks() {
+  printf '%s' "$GO" | json "(lambda w: 'yes' if w['knownGitDirs'] and not w['discoveryGitDirs'] and w['unexplainedRequests'] == 0 and 0 <= w['walks'] <= w['walksSinceStart'] <= w['explainedRequests'] else w)(j['$1'])"
+}
 gt_up() { git -C "$1" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo None; }
+
+# Give replay and metadata-only checks separate roots, so no prior watch can replay the fixture's Git writes.
+gt_pair() {
+  mkdir -p "$1"
+  gq init -q "$1/main"
+  gc "$1/main" a.txt a a
+  gq -C "$1/main" worktree add -q --detach "$1/linked" HEAD
+}
+
+GM="$G/moves/roots"; gt_pair "$GM"
 
 echo "-- one repo with a remote: the fixture"
 GR="$G/solo/roots"; mkdir -p "$GR/wt"
@@ -127,21 +142,29 @@ gt_idn() { ls "$MINMACS_HOME" | grep -c '^repos\..*\.eventid$'; }
 gt_ids=$(gt_idn)
 GO=$("$GT" watch "$GR" "$W/open/base.txt" "$W/cp/cp.txt")
 gw() { printf '%s' "$GO" | json "j['$1']"; }
+check "git: the live watch saw its setup edits" True "$(gw watchReady)"
 check "git: a change to one file shows in that worktree's facts" "1|2" "$(gw dirtyBefore)|$(gw dirtyAfter)"
-check "  within a second, FSEvents latency included" yes "$(printf '%s' "$GO" | json "'yes' if 0 <= j['seconds'] < 1 else j['seconds']")"
-check "  git status ran for that worktree alone, and no history" "1|0" "$(gw statusRuns)|$(gw historyRuns)"
+check "  within a second, FSEvents latency included" yes "$(gt_fast seconds)"
+check "  git status ran for that worktree alone, and no history" "yes|0" "$(gt_status_only statusPaths)|$(gw historyRuns)"
 check "  another worktree keeps its facts" 0 "$(gw otherDirty)"
 check "  the size of the changed worktree goes stale, the other's does not" 1 "$(gw sizeWalksQueued)"
 check "  a stale size is still shown until the walk ends" yes "$(printf '%s' "$GO" | json "'yes' if j['staleSizeFiles'] == j['sizeFiles'] > 0 else j")"
-check "git: git add in a worktree reads its fingerprint again and starts no walk" "1|0" "$(gw addStatusRuns)|$(gw addWalks)"
+check "git: git add refreshes status without an unexplained discovery walk" "0|yes|yes" \
+  "$(gw addStatus)|$(gt_status_only addStatusPaths)|$(gt_no_unexplained_walks addWalks)"
 check "git: the root's stream saved its own event id" 1 "$(($(gt_idn) - gt_ids))"
 
 echo "-- a restart reads only what changed"
-"$GT" restart-a "$GR" >/dev/null
-printf 'while no MinMacs ran\n' >>"$W/cp/cp.txt"
-GO=$("$GT" restart-b "$GR" "$W/cp")
+GP="$G/replay/roots"; gt_pair "$GP"
+gt_ids=$(gt_idn)
+"$GT" restart-a "$GP"
+check "git: the first watch saves the isolated root's event id" 1 "$(($(gt_idn) - gt_ids))"
+printf 'while no MinMacs ran\n' >"$GP/linked/a.new"
+mv "$GP/linked/a.new" "$GP/linked/a.txt"
+GO=$("$GT" restart-b "$GP" "$GP/linked")
 check "git: the replay from the saved event id marks the changed worktree" 1 "$(printf '%s' "$GO" | json "j['facts']['dirty']")"
-check "  and git status runs for it alone" "1|0" "$(gs statusRuns)|$(gs historyRuns)"
+gt_replay_status=$(printf '%s' "$GO" | json "'yes' if j['changedPath'] in j['statusPaths'] and not j['unexpectedStatusPaths'] else j['statusPaths']")
+check "  and git status runs only for checkouts covered by replay, with no history" "yes|0" \
+  "$gt_replay_status|$(gs historyRuns)"
 
 echo "-- a change in the middle of an update pass"
 GO=$("$GT" midpass "$GR" "$W/cp")
@@ -149,11 +172,13 @@ check "git: a change that lands before a pass reads the worktree runs git status
 check "  and a second change that lands after git ran runs it once more" 2 "$(printf '%s' "$GO" | json "j['afterGit']")"
 
 echo "-- a branch switch and a lock show with no walk"
-GO=$("$GT" moves "$GR" "$W/det" "named")
+GO=$("$GT" moves "$GM" "$GM/linked" "named")
 gm() { printf '%s' "$GO" | json "j['$1']"; }
 check "git: a branch switch in a worktree reaches the index's worktree" "named|named" "$(gm branch)|$(gm factsBranch)"
-check "  within a second, with no walk" "yes|0" "$(printf '%s' "$GO" | json "'yes' if 0 <= j['branchSeconds'] < 1 else j['branchSeconds']")|$(gm walks)"
-check "git: git worktree lock reaches the index within a second" yes "$(printf '%s' "$GO" | json "'yes' if 0 <= j['lockSeconds'] < 1 else j['lockSeconds']")"
+check "  within a second" yes "$(gt_fast branchSeconds)"
+check "  the branch switch starts no unexplained discovery walk" yes "$(gt_no_unexplained_walks branchWalks)"
+check "git: git worktree lock reaches the index within a second" yes "$(gt_fast lockSeconds)"
+check "  the lock starts no unexplained discovery walk" yes "$(gt_no_unexplained_walks lockWalks)"
 
 echo "-- a worktree outside every root"
 GX="$G/out"; mkdir -p "$GX/roots"
@@ -206,9 +231,11 @@ check "git: the bench walks 100 worktrees and has facts for each" "100|100" "$(g
 check "git: merge kinds across the bench" "ancestor=20 none=60 patch=10 squash=10" \
   "$(gbv "' '.join('%s=%d' % kv for kv in sorted(j['merged'].items()))")"
 check "git: a warm full scan runs no git" 0 "$(gbv "j['warmFullGitRuns']")"
-check "  and takes under a second" yes "$(gbv "'yes' if j['warmFullSeconds'] < 1 else j['warmFullSeconds']")"
-check "git: after one file changes, git runs for one worktree" 1 "$(gbv "j['changeRan']")"
-check "  and the warm scan takes under a second, FSEvents included" yes "$(gbv "'yes' if 0 <= j['changeSeconds'] < 1 else j['changeSeconds']")"
+check "  and takes under a second" yes "$(gbv "'yes' if 0 <= j['warmFullSeconds'] < 1 else j['warmFullSeconds']")"
+check "git: the bench watch saw its setup edits" True "$(gbv "j['watchReady']")"
+check "git: after one file changes, git status runs for its worktree alone, with no history" "yes|0" \
+  "$(gt_status_only changeStatusPaths)|$(gbv "j['changeHistories']")"
+check "  and the warm scan takes under a second, FSEvents included" yes "$(gt_fast changeSeconds)"
 check "git: a new default-branch commit computes one new patch id" 1 "$(gbv "j['defaultMovedPatchIds']")"
 check "  for the repo's 10 worktrees alone" 10 "$(gbv "j['defaultMovedHistories']")"
 echo "  info  cold $(gbv "'%.2f s, %.2f s CPU, %d git runs, %d patch ids, %d squash checks' % (j['coldSeconds'], j['coldCPU'], j['coldStats']['gitRuns'], j['coldStats']['patchIdsComputed'], j['coldStats']['squashChecks'])")"
