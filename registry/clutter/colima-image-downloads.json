@@ -1,0 +1,21 @@
+{
+  "id": "colima-image-downloads",
+  "title": "Colima and Lima image downloads",
+  "group": "containers",
+  "class": "leak",
+  "paths": [
+    "${cache:colima}/_lima/_cache/download/*.{qcow2,img,iso,raw,qcow2.gz,img.gz}",
+    "${cache:colima}/_lima/_cache/download/by-url-sha256/${sha256}/",
+    "~/.lima/_cache/download/by-url-sha256/${sha256}/",
+    "~/Library/Caches/lima/download/by-url-sha256/${sha256}/",
+    "${cache:colima-downloads}/caches/${sha256}"
+  ],
+  "signature": "aged-cache",
+  "minAge": 604800,
+  "every": 21600,
+  "rebuild": "Colima or Lima downloads the image again when creating a VM",
+  "sources": [
+    "https://github.com/abiosoft/colima/blob/main/util/downloader/download.go",
+    "https://github.com/lima-vm/lima/blob/master/pkg/downloader/downloader.go"
+  ]
+}

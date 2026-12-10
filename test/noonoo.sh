@@ -8,7 +8,7 @@
 # this section started.
 
 # RUNNER_TEMP can be indexed. A Spotlight worker opening a fixture cache makes Noo-Noo keep it as in use.
-nn=$(cd "$MINMACS_HOME" && pwd -P)/nn$$.noindex
+nn=$MINMACS_HOME_P/nn$$.noindex
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')
@@ -680,6 +680,8 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
     "$(MINMACS_HOME="$nnc" MINMACS_COLD=1 MINMACS_ROOTS="$nnc/code" MINMACS_CLUTTER_ROOT="$nnc/root" MINMACS_CLUTTER_ROWS="$nnc/badrows" \
        MINMACS_TOOLS="$nn/tools" CLAUDE_CONFIG_DIR="$nnc/claude" CODEX_HOME="$nnc/codex" GIT_CONFIG_NOSYSTEM=1 \
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
+
+  . ./test/noonoo/aged-caches.sh
 
   . ./test/noonoo/trash.sh
 

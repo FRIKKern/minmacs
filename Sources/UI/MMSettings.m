@@ -97,7 +97,7 @@ static NSBox *Line(void) {
 - (instancetype)init {
     if ((self = [super init])) {
         _model = @"auto"; _experts = @[];
-        _elevatedSwitches = MMSettingsElevatedSwitches(NO, NO, MMPermsLookUnknown);
+        _elevatedSwitches = MMSettingsElevatedSwitches(NO, NO, NO, MMPermsLookUnknown);
     }
     return self;
 }

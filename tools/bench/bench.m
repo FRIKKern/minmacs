@@ -26,6 +26,7 @@
 // It refuses to run unless MINMACS_HOME, MINMACS_CLAUDE, MINMACS_CODEX, MINMACS_CMUX and MINMACS_TMUX are set,
 // so no real model, cmux or tmux is ever asked and nothing lands in the person's support folder.
 #import <Cocoa/Cocoa.h>
+#import "../../test/test-time.h"
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <libproc.h>
@@ -1511,7 +1512,8 @@ static int Scale(NSArray<NSString *> *args) {
     if (idleWait > 0) {
         [mem phase:@"after"];
         uint64_t a0 = NowNs();
-        RunUntil(^BOOL { return WorkerPids().count == 0; }, 60);
+        // The 30-second idle timer belongs to the worker. Allow for a delayed timer or child exit under CI load.
+        RunUntil(^BOOL { return WorkerPids().count == 0; }, MAX(60, 30 + MMTestTime(15)));
         double workerGone = WorkerPids().count ? -1 : (NowNs() - a0) / 1e9;
         MMBenchSelf ia = ReadSelf();
         NSDictionary *ga = MMGraph.shared.costs, *ra = ix.stats;

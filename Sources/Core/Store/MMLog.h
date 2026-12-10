@@ -24,7 +24,11 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 + (instancetype)shared;
 /// The same log at another path, for tests and for the CLI's --home.
 - (instancetype)initWithPath:(NSString *)path;
-/// Appends a row and returns it. rid nil makes a new one.
+#ifdef MM_TESTS
+/// Install or clear SQLite's commit hook on the fixture connection.
+- (void)setTestCommitHook:(int (*)(void *))hook;
+#endif
+/// Appends a row and returns it after SQLite commits. rid nil makes a new one.
 - (MMLogEntry *)append:(NSString *)table rid:(NSString *)rid expert:(NSString *)expert subject:(NSString *)subject
                  state:(NSString *)state body:(NSDictionary *)body;
 /// The newest row of each rid, newest first. expert or subject nil means all; since nil means no limit in time.

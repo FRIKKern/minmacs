@@ -26,6 +26,7 @@ They share one core, which makes all five together cost about what one costs tod
    - Every action is checked fresh right before it runs.
    - An action either goes to the Trash, goes to a recovery folder, or uses the owning tool's own command.
    - What cannot be verified is kept. MinMacs never empties the Trash (C1).
+     - *Superseded 2026-12-10 by the owner's request, [#350](https://github.com/FRIKKern/minmacs/pull/350): MinMacs still never empties the whole Trash, but it deletes what it put there itself once the item's undo window passed (24 h, shorter while the disk fills fast, never under 1 h), only while its own Trash list and its undo record both name that very file. The person's own Trash items go only with an opt-in, off by default. AGENTS.md invariant 1 has the rule.*
 6. **Each expert is optional.** Hiding its icon keeps its expertise feeding the others. The app cannot know whether an icon is visible, so opening MinMacs again opens the Settings window on its overview pane (G2).
 
 ## 2. What each app brings

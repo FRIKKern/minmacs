@@ -24,7 +24,7 @@ const NSTimeInterval MMWindowRestSeconds = 45;
     _made++;
     __weak typeof(self) me = self;
     _panel.onOpenChange = ^(BOOL open) { [me openChanged:open]; };
-    if (_last) [_panel show:_last];
+    if (_last) { _last.askFill = nil; [_panel show:_last]; }
     return _panel;
 }
 
@@ -34,6 +34,8 @@ const NSTimeInterval MMWindowRestSeconds = 45;
 - (void)show:(MMWindowModel *)model {
     _last = model;
     [_panel show:model];
+    // A link's question is one-shot for an open panel and never cached for a panel made later.
+    _last.askFill = nil;
 }
 
 - (void)openChanged:(BOOL)open {
@@ -62,6 +64,7 @@ const NSTimeInterval MMWindowRestSeconds = 45;
     if (_last.welcome && !_panel.view.showsWelcome) {
         if (_last.generation) _last.welcome = nil; else _last = nil;
     }
+    _last.askFill = nil;
     _lastLetGo = _panel;
     [_panel emptyOut];
     _panel = nil;

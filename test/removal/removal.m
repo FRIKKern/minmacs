@@ -13,6 +13,7 @@
 // folder, so the path it is asked to delete is a fixture too, and would only cost a fixture if the wall failed.
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and removal.sh hands each to check.
 #import <sys/stat.h>
+#import <unistd.h>
 #import "Core/MMCore.h"
 
 static void T(NSString *name, id want, id got) {
@@ -70,7 +71,7 @@ static void Pref(void) {
     BOOL cleared = MMRemovalForgetOldChoice();
     T(@"pref: Core's start clears an old value, once, and then finds nothing to clear", @"yes nil no",
       [NSString stringWithFormat:@"%@ %@ %@", YN(cleared), Or(MMPref(MMRemovalKey)), YN(MMRemovalForgetOldChoice())]);
-    T(@"pref: the one name and the one sentence", @"trash|Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once and never empties the Trash.",
+    T(@"pref: the one name and the one sentence", @"trash|Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash is emptied from the Trash once its undo window passed, a day, or less while the disk fills fast.",
       [NSString stringWithFormat:@"%@|%@", MMRemovalChoiceName(MMRemovalTrash), MMRemovalExplain()]);
 }
 
