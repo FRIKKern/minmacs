@@ -2,6 +2,7 @@
 #import <errno.h>
 #import <ifaddrs.h>
 #import <netinet/in.h>
+#import <poll.h>
 #import <sys/socket.h>
 #import <unistd.h>
 
@@ -56,4 +57,22 @@ BOOL MMTCPPortAvailable(NSInteger port, BOOL reuseAddress) {
     };
     return FamilyAvailable((const struct sockaddr *)&ipv4, networkPort, reuseAddress) &&
            FamilyAvailable((const struct sockaddr *)&ipv6, networkPort, reuseAddress);
+}
+
+BOOL MMTCPStillConnected(int fd, NSTimeInterval deadline) {
+    // macOS 27 can report a completed handshake on a full listen queue just before sending a reset.
+    struct pollfd watch = { .fd = fd, .events = POLLIN };
+    NSTimeInterval until = MIN(deadline, NSProcessInfo.processInfo.systemUptime + 0.05);
+    for (;;) {
+        NSTimeInterval remaining = until - NSProcessInfo.processInfo.systemUptime;
+        if (remaining <= 0) break;
+        if (poll(&watch, 1, (int)ceil(remaining * 1000)) < 0 && errno == EINTR) continue;
+        break;
+    }
+    int error = 0;
+    socklen_t length = sizeof error;
+    struct sockaddr_storage peer;
+    socklen_t peerLength = sizeof peer;
+    return getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 &&
+           getpeername(fd, (struct sockaddr *)&peer, &peerLength) == 0;
 }

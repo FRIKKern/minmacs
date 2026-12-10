@@ -7,6 +7,7 @@
 // through the tab bridge only: at once where the caller may wait, else in the background on
 // no.guerrilla.minmacs.minmacs.tabs, and there only when the bridge says no prompt would show.
 #import "Experts/MinMacs/MMMinMacs.h"
+#import "Core/Runtime/MMTCPPort.h"
 #import "UI/MMFormat.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -367,9 +368,9 @@ static id<MMExpertPolicy> TabsPolicy(void) {
 
 #pragma mark - Restore
 
-/// YES once something listens on 127.0.0.1 or ::1 at port.
 static NSTimeInterval PortTimeLeft(NSTimeInterval deadline) { return deadline - NSProcessInfo.processInfo.systemUptime; }
 
+/// YES once something listens on 127.0.0.1 or ::1 at port.
 static BOOL Listening(uint16_t port, NSTimeInterval deadline) {
     for (int family = 0; family < 2; family++) {
         if (PortTimeLeft(deadline) <= 0) return NO;
@@ -392,11 +393,18 @@ static BOOL Listening(uint16_t port, NSTimeInterval deadline) {
             int wait = (int)(MAX(0, MIN(0.2, PortTimeLeft(deadline))) * 1000);
             ok = poll(&p, 1, wait) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0;
         }
+        if (ok) ok = MMTCPStillConnected(fd, deadline);
         close(fd);
         if (ok) return YES;
     }
     return NO;
 }
+
+#ifdef MM_TESTS
+BOOL MMMinMacsPortListeningForTest(uint16_t port) {
+    return Listening(port, NSProcessInfo.processInfo.systemUptime + 1);
+}
+#endif
 
 void MMMinMacsRegisterTabRestore(void) {
     static dispatch_once_t once;
