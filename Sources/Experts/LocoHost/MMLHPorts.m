@@ -1,72 +1,10 @@
 // LocoHost's ports, from MMLHCLI.m. See MMLHPorts.h.
 #import "Experts/LocoHost/MMLHPorts.h"
 #import "Core/Runtime/MMTCPPort.h"
-#import <netinet/in.h>
-#import <sys/socket.h>
-#import <errno.h>
-#import <fcntl.h>
-#import <poll.h>
-#import <unistd.h>
 
 static const double kProbeInterval = 0.25;
 
 static double Uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
-
-static int StartConnect(const struct sockaddr *address, socklen_t length, BOOL *connected) {
-    int fd = socket(address->sa_family, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
-        if (connect(fd, address, length) == 0) {
-            *connected = YES;
-            return fd;
-        }
-        if (errno == EINPROGRESS) return fd;
-    }
-    close(fd);
-    return -1;
-}
-
-static BOOL Connects(NSInteger port, double deadline) {
-    if (Uptime() >= deadline) return NO;
-    struct sockaddr_in ipv4 = {
-        .sin_family = AF_INET, .sin_port = htons((uint16_t)port),
-        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
-    };
-    struct sockaddr_in6 ipv6 = {
-        .sin6_family = AF_INET6, .sin6_port = ipv4.sin_port, .sin6_addr = IN6ADDR_LOOPBACK_INIT,
-    };
-    BOOL connected = NO;
-    struct pollfd probes[] = {
-        { .fd = StartConnect((const struct sockaddr *)&ipv4, sizeof ipv4, &connected), .events = POLLOUT },
-        { .fd = StartConnect((const struct sockaddr *)&ipv6, sizeof ipv6, &connected), .events = POLLOUT },
-    };
-    const nfds_t count = sizeof probes / sizeof *probes;
-    // A pending connect on one family must leave the other free to finish.
-    while (!connected && (probes[0].fd >= 0 || probes[1].fd >= 0)) {
-        double remaining = deadline - Uptime();
-        if (remaining <= 0) break;
-        int events = poll(probes, count, (int)ceil(remaining * 1000));
-        if (events < 0 && errno == EINTR) continue;
-        if (events <= 0) break;
-        for (nfds_t i = 0; i < count; i++) {
-            struct pollfd *probe = &probes[i];
-            if (!probe->revents) continue;
-            int error = 0;
-            socklen_t length = sizeof error;
-            if ((probe->revents & POLLOUT) &&
-                getsockopt(probe->fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0) {
-                connected = YES;
-                break;
-            }
-            close(probe->fd);
-            probe->fd = -1;
-        }
-    }
-    for (nfds_t i = 0; i < count; i++) {
-        if (probes[i].fd >= 0) close(probes[i].fd);
-    }
-    return connected;
-}
 
 NSInteger MMLHFreePort(NSInteger start, NSDictionary<NSNumber *, id> *holds, NSArray **skipped) {
     NSMutableArray *passed = [NSMutableArray new];
@@ -121,7 +59,9 @@ BOOL MMLHWaitReady(NSInteger port, BOOL http, double timeout, NSInteger *status,
             st = HTTPStatus(port, deadline);
             ready = st > 0;
         } else {
-            ready = Connects(port, MIN(Uptime() + kProbeInterval, deadline));
+            // Core's probe, shared with Wrap Up's tab restore: both loopback families in one 50 ms window, and a
+            // connect that a full listen queue resets right after the handshake does not count, issues #334 and #341.
+            ready = MMTCPLoopbackListening((uint16_t)port, deadline);
         }
         double remaining = deadline - Uptime();
         if (!ready && remaining > 0) {

@@ -504,8 +504,8 @@ static void WindowModel(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@", st.startsIn ?: @"(nil)", st.rules[0].note ?: @"(nil)", st.rules[2].note ?: @"(nil)", st.rules[3].note ?: @"(nil)"]);
     T(@"window: a rule maps back to its expert", @"locohost minmacs workforest noonoo (null)", [NSString stringWithFormat:@"%@ %@ %@ %@ %@",
       MMWindowRuleExpert(@"servers"), MMWindowRuleExpert(@"apps"), MMWindowRuleExpert(@"worktrees"), MMWindowRuleExpert(@"caches"), MMWindowRuleExpert(@"icons")]);
-    T(@"window: Settings shows both elevated switches off in a new home",
-      @"awake=Keep awake now:0,agents=While agents work:1,server=Server Mode:0,lid=Keep working with the lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1,measureTrash=Measure the home Trash:0,tempCleanup=System and agent temp cleanup:0", ({
+    T(@"window: Settings shows the three elevated switches off in a new home",
+      @"awake=Keep awake now:0,agents=While agents work:1,server=Server Mode:0,lid=Keep working with the lid closed:1,login=Open at login:1,prs=Pull requests:1,askclaude=Ask uses Claude:1,measureTrash=Measure the home Trash:0,tempCleanup=System and agent temp cleanup:0,purgeOwnTrash=Empty my own Trash items too:0", ({
         NSMutableArray *a = [NSMutableArray new];
         for (MMWindowSwitch *x in st.switches) [a addObject:[NSString stringWithFormat:@"%@=%@:%d", x.switchID, x.title, x.on]];
         [a componentsJoinedByString:@","]; }));

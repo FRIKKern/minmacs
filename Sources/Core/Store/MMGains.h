@@ -8,7 +8,7 @@
 //   removal and a tool's cleanup end no process, so their memory back is 0.
 // - Disk back is what MMSizer said deleting frees, the finding's cost.diskFreed. A tool's cleanup with no size from
 //   the Sizer counts the statfs delta of its record instead. A move to the Trash frees nothing until the Trash is
-//   emptied, so its bytes wait as "in the Trash" and count as back only once every item it moved is gone from the
+//   emptied, by the person or by MinMacs once the item's undo window passed, Act/MMTrashPurge.h, so its bytes wait as "in the Trash" and count as back only once every item it moved is gone from the
 //   Trash and not back at its old path. An item put back by hand never counts.
 //   When the Trash refuses a look, which it may without Full Disk Access, nothing can be verified and the bytes
 //   stay in the Trash.

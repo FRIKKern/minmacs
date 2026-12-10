@@ -221,6 +221,8 @@ static NSString *MoveWords(double first, double last, BOOL disk) {
         [say addObject:MoveWords([hour.values[a] doubleValue], [hour.values[b] doubleValue], disk)];
         [say addObject:week ? MMWindowWeekSpanWords(count - a) : MMWindowHourSpanWords(b - a + 1)];
     } else [say addObject:week ? @"fills in as the days pass" : @"fills in as the hour passes"];
+    NSString *pace = disk ? MMWindowPaceShort(ring) : nil;
+    if (pace) [say addObject:pace.lowercaseString];
     MMWindowStripState *st = self.stripState;
     if (st.side == side && st.reading) [say addObject:[@"pointed at " stringByAppendingString:st.reading]];
     return [say componentsJoinedByString:@", "];
@@ -241,7 +243,9 @@ static NSString *MoveWords(double first, double last, BOOL disk) {
     } else span = MMWindowHourSpanAtLeast(hour.values, MMWindowHourGraphLeast, &a, &b, &filled);
     MMWindowDraw(MMWindowText(hour.title, 11.5, NSFontWeightMedium, NSColor.whiteColor), r.origin.x, r.origin.y + 8, -1);
     NSString *words = !span ? @"now" : week ? MMWindowWeekSpanWords(count - a) : MMWindowHourSpanWords(b - a + 1);
-    MMWindowDraw(MMWindowText(words, 10.5, NSFontWeightRegular, t3), NSMaxX(r), r.origin.y + 8, 1);
+    // While the disk fills toward its limit within two days, the disk side says when, in place of its span.
+    NSString *pace = disk ? MMWindowPaceShort(self.model.ring) : nil;
+    MMWindowDraw(MMWindowText(pace ?: words, 10.5, pace ? NSFontWeightMedium : NSFontWeightRegular, pace ? t2 : t3), NSMaxX(r), r.origin.y + 8, 1);
     MMWindowRing *ring = self.model.ring;
     BOOL known = b >= 0 || ring;
     NSRect g = GraphRect(r);

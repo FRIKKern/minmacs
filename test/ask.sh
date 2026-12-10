@@ -8,7 +8,7 @@
 # tool wrote there. The one press it makes is Keep in the controller check, which keeps a fixture worktree in that
 # home's own files. No process is signaled.
 
-ak_dir="$(cd "$MINMACS_HOME" && pwd -P)/ask.$$"
+ak_dir="$MINMACS_HOME_P/ask.$$"
 mkdir -p "$ak_dir"
 # Tier 1 asks Claude through the reviews' path. The real claude never runs here: MINMACS_CLAUDE names the fake.
 export MINMACS_CLAUDE="$ROOT/test/ask/fakeclaude.py" MINMACS_CODEX="$ak_dir/no-codex" ASK_FAKE_SENT="$ak_dir/sent.txt"
