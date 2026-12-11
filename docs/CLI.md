@@ -377,6 +377,8 @@ permissions [open [full-disk]] [--json]
 
 Flags: `--json`.
 
+It changes things, so it runs only through the running app, unless `--dry-run` is given.
+
 #### `settings`
 
 Show Elevated Settings opt-ins and verified Full Disk Access.
