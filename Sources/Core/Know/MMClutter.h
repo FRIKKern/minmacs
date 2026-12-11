@@ -21,9 +21,10 @@ NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, 
 BOOL MMClutterElevatedTemp(NSString *kindID);
 BOOL MMClutterCheckedTrash(NSString *kindID);
 
-/// The identity and any contents accepted by inspection, carried through the Trash move.
+/// The identity or contents accepted by a Chrome clone, elevated temp or guarded cache check, held through the Trash move.
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
+@property (readonly, getter=isChromeClone) BOOL chromeClone;
 - (BOOL)matchesPath:(NSString *)path;
 /// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
 - (int)emptyDirectoryUseErrorAtPath:(NSString *)path;

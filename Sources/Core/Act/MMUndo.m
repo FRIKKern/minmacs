@@ -455,6 +455,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     NSString *from = item.path;
     NSError *problem = CheckedTrashProblem(check, from, NO);
     if (problem) { if (error) *error = problem; return nil; }
+    if (check.isChromeClone) MM_TEST_STOP_TRASH("after-final-check");
     // A checked directory moves in one same-volume rename, without a copy or a fallback lookup.
     if (renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) != 0) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -513,6 +514,25 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
+    if (check.isChromeClone) {
+        NSDictionary *moved = MMFileIdentity(to.path);
+        if (![moved[@"dev"] isEqual:check.identity[@"dev"]] || ![moved[@"ino"] isEqual:check.identity[@"ino"]]) {
+            // Roll back this move using the live result, without recording the replacement as an approved removal.
+            NSString *problem = @"the item in the Trash could not be verified";
+            if (moved) {
+                NSMutableDictionary *entry = [moved mutableCopy];
+                entry[@"from"] = item.path;
+                entry[@"to"] = to.path;
+                problem = [self moveBack:@[entry] from:@"the Trash"];
+                if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil);
+            }
+            NSError *changed = TrashItemChanged();
+            if (error) *error = problem ? [NSError errorWithDomain:changed.domain code:changed.code userInfo:@{
+                NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@. MinMacs could not put it back: %@", changed.localizedDescription, problem]
+            }] : changed;
+            return nil;
+        }
+    }
     MM_TEST_STOP_TRASH("after-move");
     // The identity in the Trash, written into the list after the move. The record's entry takes what the list holds,
     // so the two always agree. When that write fails the item is in the Trash and named in the record, and recovery
