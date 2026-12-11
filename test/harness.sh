@@ -3,7 +3,9 @@
 # so each write to the closed log failed and /bin/sh kept the text in its stdout buffer, and the next $(...) captured
 # it again. A path made that way began with test output, and mkdir -p made a chain of folders of it in the workspace,
 # too long for actions/checkout to remove. This checks each guard against that: SIGPIPE back to default, check()
-# stopping on a lost log, testpath, tools/ci-group.sh, and ci.yml's step that clears such a workspace.
+# stopping on a lost log, testpath, tools/ci-group.sh, and ci.yml's step that clears such a workspace. Then the guards
+# against fixtures CI left in state U: fixture_run's time limit, test.sh's teardown order, and ci-group's stop of a
+# fixture's own group.
 # Every fixture lives in $MINMACS_HOME/harness.$$. Every process it starts is in a process group it made, stopped by
 # that group's id or by its pid, and taken out of procs again.
 
@@ -134,6 +136,127 @@ check "harness: stop signals no group whose leader started at another time" "0 1
   "$? $(hs_group "$hs_other")"
 kill "$hs_other" 2>/dev/null; wait "$hs_other" 2>/dev/null
 procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_other" | tr '\n' ' ')
+
+echo "-- fixture_run: a fixture past its time limit is stopped, reaped and reported"
+# The fixtures that CI left in state U, settling/clones and clutterfix.py, now run through fixture_run. These run it
+# with records and a log of their own, so the section's own check of fixture_log sees none of them.
+hs_fg="$hs_dir/fixture-groups"; hs_fl="$hs_dir/fixture-runs"; : >"$hs_fl"
+cat >"$hs_dir/slow.sh" <<'SH'
+[ "${2:-}" = deaf ] && trap '' TERM
+echo $$ >>"$1"
+sleep 300 & echo $! >>"$1"
+wait
+SH
+for hs_kind in plain deaf; do
+  hs_pids="$hs_dir/slow-$hs_kind.pids"; : >"$hs_pids"; : >"$hs_fl"
+  hs_t0=$SECONDS
+  (fixture_groups=$hs_fg fixture_log=$hs_fl; fixture_run 1 /bin/sh "$hs_dir/slow.sh" "$hs_pids" "$hs_kind") 2>"$hs_dir/slow-$hs_kind.err"
+  hs_st=$?
+  check "harness: a fixture past its limit exits 124 ($hs_kind)" 124 "$hs_st"
+  check "harness: within its limit and 4 s to stop it ($hs_kind)" yes "$([ $((SECONDS - hs_t0)) -le 8 ] && echo yes || echo "no: $((SECONDS - hs_t0)) s")"
+  check "harness: both its processes ran, and neither is left ($hs_kind)" "2 " "$(grep -c . "$hs_pids") $(alive_pids $(cat "$hs_pids"))"
+  check "harness: it says so on stderr, and in the log ($hs_kind)" "1 timeout" \
+    "$(grep -c 'ran past its 1 s limit; stopping process group' "$hs_dir/slow-$hs_kind.err") $(cut -f1 "$hs_fl")"
+  check "harness: and its record is gone ($hs_kind)" 0 "$(ls -A "$hs_fg" | grep -c .)"
+done
+: >"$hs_fl"
+(fixture_groups=$hs_fg fixture_log=$hs_fl; fixture_run 30 /bin/sh -c 'exit 7')
+check "harness: a fixture's own exit status comes through fixture_run" "7 ok" "$? $(cut -f1 "$hs_fl")"
+(fixture_groups=$hs_fg fixture_log=-; fixture_run 30 /bin/sh -c 'sleep 300 & echo $! >"$1"' sh "$hs_dir/left.pid") 2>/dev/null
+check "harness: what a fixture leaves in its group when it ends is stopped" "0 " "$? $(alive_pids "$(cat "$hs_dir/left.pid")")"
+# A cancel: TERM to fixture_run's wrapper, which is in the shard's group, stops the fixture's group too.
+hs_pids="$hs_dir/slow-cancel.pids"; : >"$hs_pids"
+perl tools/fixture-group.pl run 300 "$hs_fg" - /bin/sh "$hs_dir/slow.sh" "$hs_pids" 2>/dev/null &
+hs_w=$!; procs="$procs $hs_w"
+hs_wait_pids "$hs_pids" 2
+kill -TERM "$hs_w"; wait "$hs_w"; hs_st=$?
+procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_w" | tr '\n' ' ')
+check "harness: TERM to fixture_run stops its fixture's group" "143 2 " "$hs_st $(grep -c . "$hs_pids") $(alive_pids $(cat "$hs_pids"))"
+# A fixture process that no signal ends, as one in state U, keeps its stdout open. Its caller reads that from a file:
+# inside $(...) it would wait for the pipe to close, forever. The stand-in leaves the group with setsid, so
+# fixture_run cannot stop it, and holds the fixture's stdout.
+cat >"$hs_dir/holder.sh" <<'SH'
+perl -MPOSIX=setsid -e 'setsid(); open my $f, ">", $ARGV[0] or die; print $f "$$\n"; close $f; sleep 300' "$1" &
+echo out
+sleep 300
+SH
+hs_t0=$SECONDS
+(fixture_groups=$hs_fg fixture_log=-; fixture_run 1 /bin/sh "$hs_dir/holder.sh" "$hs_dir/holder.pid" >"$hs_dir/holder.out" 2>/dev/null)
+hs_st=$?
+hs_h=$(cat "$hs_dir/holder.pid" 2>/dev/null); procs="$procs $hs_h"
+check "harness: a leftover that holds a fixture's stdout does not hold up its caller" "124 yes out $hs_h" \
+  "$hs_st $([ $((SECONDS - hs_t0)) -le 8 ] && echo yes || echo "no: $((SECONDS - hs_t0)) s") $(cat "$hs_dir/holder.out") $(alive_pids $hs_h)"
+[ -n "$hs_h" ] && kill "$hs_h" 2>/dev/null
+procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_h" | tr '\n' ' ')
+# So no section reads a fixture's output through a pipe or $(...): each writes it to a file first.
+check "harness: no section runs fixture_run inside \$(...) or into a pipe" "" \
+  "$(ls test/*.sh test/*/*.sh | grep -vx test/harness.sh | xargs grep -nE '\$\(.*fixture_run|fixture_run.*[^|]\|[^|]' | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' | tr '\n' ';')"
+
+echo "-- teardown: the fixtures are stopped and gone before the test home is removed"
+# test.sh's teardown lines, run on a fake test home. A fixture in a recorded group, whose fixture_run was killed, and a
+# process that only names the home. The fixture is told its home in the environment, so its command line does not
+# name it: only its group's record leads cleanup to it. It writes, when its TERM comes, whether its folder is there.
+sed -n '/^# ----- teardown: /,/^# ----- end of teardown -----$/p' test.sh >"$hs_dir/teardown.lines"
+check "harness: test.sh's teardown lines are found" yes \
+  "$(grep -q '^cleanup() {' "$hs_dir/teardown.lines" && grep -q '^stop_all() {' "$hs_dir/teardown.lines" && echo yes || echo no)"
+cat >"$hs_dir/td-fixture.sh" <<'SH'
+trap 'if [ -d "$TD_HOME/work" ]; then echo "there at TERM" >>"$1"; else echo "gone at TERM" >>"$1"; fi; exit 0' TERM
+mkdir -p "$TD_HOME/work"; echo "started $$" >>"$1"
+while :; do sleep 0.1; done
+SH
+{
+  printf '%s\n' 'ROOT=$1; test_tmp_root=$2; MINMACS_HOME=$2/minmacs-test.fake; MINMACS_HOME_P=$MINMACS_HOME; out=$3'
+  printf '%s\n' 'procs=""; section_tmp=""; section_pgid=""; fixture_groups="$MINMACS_HOME_P/fixture-groups"'
+  printf '%s\n' 'mkdir -p "$MINMACS_HOME"'
+  cat "$hs_dir/teardown.lines"
+  printf '%s\n' '[ "${HS_STUCK:-}" = 1 ] && stop_fixture_groups() { echo "fake: a fixture group outlived SIGKILL" >&2; return 1; }'
+  printf '%s\n' 'trap cleanup EXIT'
+  printf '%s\n' 'TD_HOME=$MINMACS_HOME perl "$ROOT/tools/fixture-group.pl" run 300 "$fixture_groups" - /bin/sh "$4" "$out" &'
+  printf '%s\n' 'hs_fw=$!'
+  printf '%s\n' 'perl -e "sleep 300" "$MINMACS_HOME/names-the-home" & echo "user $!" >>"$out"'
+  printf '%s\n' 'n=0; while ! grep -q started "$out" && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done'
+  printf '%s\n' 'kill -KILL "$hs_fw"; wait "$hs_fw" 2>/dev/null'
+  printf '%s\n' 'exit 0'
+} >"$hs_dir/td.sh"
+hs_td_pids() { awk '{ print $2 }' "$1" | grep -E '^[0-9]+$'; }
+hs_root="$hs_dir/td-root"; mkdir -p "$hs_root"; : >"$hs_dir/td.out"
+/bin/sh "$hs_dir/td.sh" "$ROOT" "$hs_root" "$hs_dir/td.out" "$hs_dir/td-fixture.sh" 2>"$hs_dir/td.err"
+check "harness: teardown exits 0" 0 "$?"
+check "harness: the fixture got TERM while its folder was still there" "there at TERM" "$(grep 'at TERM' "$hs_dir/td.out")"
+check "harness: nothing of the fixture or the process naming the home is left" "2 " \
+  "$(hs_td_pids "$hs_dir/td.out" | grep -c .) $(alive_pids $(hs_td_pids "$hs_dir/td.out"))"
+check "harness: then the test home is removed" no "$([ -e "$hs_root/minmacs-test.fake" ] && echo yes || echo no)"
+# When something outlives SIGKILL, as a process in state U does, the home stays and the run fails. A fake stands in
+# for that stop: no test can make a process that SIGKILL does not end.
+hs_root="$hs_dir/td-root-stuck"; mkdir -p "$hs_root"; : >"$hs_dir/td-stuck.out"
+HS_STUCK=1 /bin/sh "$hs_dir/td.sh" "$ROOT" "$hs_root" "$hs_dir/td-stuck.out" "$hs_dir/td-fixture.sh" 2>"$hs_dir/td-stuck.err"
+check "harness: a fixture that outlives SIGKILL fails the run and keeps the home" "1 yes 1" \
+  "$? $([ -d "$hs_root/minmacs-test.fake/work" ] && echo yes || echo no) $(grep -c 'stays in place' "$hs_dir/td-stuck.err")"
+perl tools/fixture-group.pl stop "$hs_root/minmacs-test.fake/fixture-groups" 2>/dev/null
+check "harness: and its fixture group is stopped once it can be" "0 " "$? $(alive_pids $(hs_td_pids "$hs_dir/td-stuck.out"))"
+for hs_p in $(alive_pids $(hs_td_pids "$hs_dir/td-stuck.out")); do kill "$hs_p" 2>/dev/null; done
+
+echo "-- tools/ci-group.sh stop: a fixture group of a shard killed outright"
+# The shard runs a fixture through fixture-group.pl, which records its group where ci-group run said. Then the step
+# and the fixture's wrapper are killed with SIGKILL, as a runner's last word does: only the record leads to the group.
+cat >"$hs_dir/fshard.sh" <<'SH'
+perl "$2/tools/fixture-group.pl" run 300 "$MINMACS_FIXTURE_GROUPS" - /bin/sh -c 'echo $$ >>"$1"; exec sleep 300' sh "$1" &
+echo $! >"$1.wrapper"
+wait
+SH
+hs_f="$hs_dir/shard-fixture.pgid"; hs_pids="$hs_dir/pids-fixture"; : >"$hs_pids"
+tools/ci-group.sh run "$hs_f" /bin/sh "$hs_dir/fshard.sh" "$hs_pids" "$ROOT" >/dev/null 2>&1 &
+hs_w=$!; procs="$procs $hs_w"
+hs_wait_pids "$hs_pids" 1
+hs_fx=$(head -1 "$hs_pids")
+check "harness: the shard's fixture has a group of its own, recorded beside the shard's" "1 $hs_fx" \
+  "$(hs_group "$hs_fx") $(ls "$hs_f.fixtures" 2>/dev/null)"
+kill -KILL "$(cat "$hs_pids.wrapper")" "$hs_w" 2>/dev/null; wait "$hs_w" 2>/dev/null
+procs=$(echo "$procs" | tr ' ' '\n' | grep -vx "$hs_w" | tr '\n' ' ')
+check "harness: with its step and wrapper killed, the fixture runs on" 1 "$(hs_group "$hs_fx")"
+tools/ci-group.sh stop "$hs_f" >"$hs_dir/stop-fixture.out" 2>&1
+check "harness: stop ends the fixture's group too, and its record" "0 0 0" \
+  "$? $(hs_group "$hs_fx") $(ls -A "$hs_f.fixtures" | grep -c .)"
 
 echo "-- ci.yml: the step that clears a workspace checkout cannot"
 sed -n "/python3 -I - \"\$GITHUB_WORKSPACE\" <<'PY'/,/^ *PY\$/p" .github/workflows/ci.yml | sed '1d;$d' | sed 's/^          //' >"$hs_dir/wsguard.py"
