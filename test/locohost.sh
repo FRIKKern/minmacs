@@ -3,6 +3,8 @@
 # Fixtures only: Python HTTP servers on high ports this section picks, in a project folder inside $MINMACS_HOME,
 # and test/review's fake claude and codex in place of the real CLIs. Every stop and every auto run names a fixture port,
 # and every review is scoped to it with --port, so no other server on this Mac is judged or touched.
+# Discovery reads only the fixture ports too, issue #259: each port this section picks joins LOCOHOST_TEST_PORTS, so a
+# runner Mac's own servers never fill a list or a check. A listener no fixture owns runs through the section to show it.
 # Where reads a fake tmux and a fake cmux, so no real session is made or asked.
 
 lh="$MINMACS_HOME/lh"
@@ -19,8 +21,9 @@ if [ "${LH_REAL:-}" = 1 ] && "$lh/real/locohost" free 47100 2>/dev/null | grep -
   LH="$lh/real/locohost"; echo "  the minmacs binary runs the locohost verbs"
 else
   lh_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
+  # MM_TESTS, as every test build: LocoHost honours LOCOHOST_TEST_PORTS only in a test build.
   # shellcheck disable=SC2086
-  clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
+  clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_TESTS \
     -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
     $lh_src test/locohost/lhcli.m -o "$lh/bin/MinMacs" >"$lh/clang.log" 2>&1
   check "test/locohost/lhcli.m builds" 0 "$?"
@@ -81,6 +84,23 @@ CLAUDE_HOME_SAVED="$CLAUDE_CONFIG_DIR"
 P=$("$LH" free $((40000 + $$ % 9000)))   # below 49152, where ports are picked by hand
 echo "== ports, fixture port $P"
 check "free returns a port nobody listens on" no "$(lh_listening "$P")"
+# lh_scope <port>: discovery reads this fixture port too. Only the test build honours it, never the minmacs binary.
+lh_scope() { LOCOHOST_TEST_PORTS="${LOCOHOST_TEST_PORTS:+$LOCOHOST_TEST_PORTS,}$1"; export LOCOHOST_TEST_PORTS; }
+unset LOCOHOST_TEST_PORTS; lh_scope "$P"
+# A listener no fixture owns, as a runner Mac's own servers are: a dev server in a project of its own, on a port the OS
+# picks, which no fixture uses. It runs until the section ends, and every check below must pass with it there.
+mkdir -p "$lh/other"
+printf '{"name": "not-a-fixture-%s", "scripts": {"dev": "python3 -m http.server"}}' "$$" >"$lh/other/package.json"
+( cd "$lh/other" && exec python3 -c 'import http.server, os, sys
+os.setsid()
+with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as server:
+    with open(sys.argv[1] + ".tmp", "w") as f: print(server.server_port, file=f)
+    os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+    server.serve_forever()' "$lh/other.port" ) >/dev/null 2>&1 &
+lh_opid=$!; procs="$procs $lh_opid"
+lh_ow=0; until [ -s "$lh/other.port" ] || [ "$lh_ow" -ge 600 ] || ! kill -0 "$lh_opid" 2>/dev/null; do lh_ow=$((lh_ow+1)); sleep 0.1; done
+OP=$(cat "$lh/other.port" 2>/dev/null)
+check "a listener no fixture owns runs beside the fixtures" yes "$([ -n "$OP" ] && "$PORT" wait "$OP" && echo yes || echo no)"
 "$LH" ready "$P" --timeout 1 >/dev/null 2>&1;                      check "ready times out with exit 1" 1 "$?"
 "$LH" ready "$P" --timeout 1 --json 2>/dev/null >"$lh/ready-fail.json"; rc=$?
 check "ready --json that times out exits 1 and prints ready false" "1 False" "$rc $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ready"])' "$lh/ready-fail.json" 2>&1)"
@@ -125,6 +145,13 @@ perl -e 'alarm shift; exec @ARGV' 5 "$LH" ready "$P" --timeout >/dev/null 2>"$lh
 "$LH" who "$P" | grep -q "Python http.server";                       check "who names the framework" 0 "$?"
 r=$("$LH" list --json | json "[h['kind'] for h in j['hosts'] if $P in h['ports']][0]")
                                                                      check "list --json lists it as a dev server" dev "$r"
+# Issue #259: the test build's discovery reads the fixture ports alone, and without the scope it does see the other one.
+if [ "$LH" = "$lh/bin/locohost" ]; then
+  r=$("$LH" list --all --json | json "sorted(set(p for h in j['hosts'] + j['ignored'] for p in h['ports']))")
+  check "scoped discovery lists the fixture port and no other" "[$P]" "$r"
+  r=$(env -u LOCOHOST_TEST_PORTS "$LH" list --all --json | json "sorted(p for p in ($P, ${OP:-0}) if any(p in h['ports'] for h in j['hosts']))")
+  check "unscoped discovery sees the listener no fixture owns" "[$P, ${OP:-0}]" "$r"
+fi
 "$LH" who "$P" | grep -q "SUPERSECRET123";                           check "who shows the full command locally" 0 "$?"
 
 echo "== review and close idle"
@@ -281,7 +308,7 @@ clang -O1 tools/fakeagent.c -o "$lh/bin/$lh_an"
 mkdir -p "$MINMACS_HOME/registry/agents"
 sed "s/\"fakeagent\"/\"$lh_an\"/; s/\"fake-agent\"/\"lh-agent\"/; s/\"Fake Agent\"/\"Fixture Agent\"/" tools/fixtures/fake-agent.json >"$MINMACS_HOME/registry/agents/lh-agent.json"
 check "the fixture agent's row passes the validator" 0 "$(python3 tools/validate_row.py "$MINMACS_HOME/registry/agents/lh-agent.json" >/dev/null 2>&1; echo $?)"
-AP=$("$LH" free $((P + 1)))
+AP=$("$LH" free $((P + 1))); lh_scope "$AP"
 ( (cd "$lh/app" && exec "$lh/bin/$lh_an" --listen "$AP" --pidfile "$lh/agent.pid") >/dev/null 2>&1 & )
 "$LH" ready "$AP" --timeout "$LH_READY" >/dev/null;                            check "the fixture agent listens on a port below 49152" "0 yes" "$? $([ "$AP" -lt 49152 ] && echo yes || echo no)"
 lh_apid=$(cat "$lh/agent.pid" 2>/dev/null); procs="$procs $lh_apid"
@@ -307,7 +334,7 @@ procs=$(printf '%s' "$procs" | sed "s/ $lh_apid\$//; s/ $lh_apid / /")
 rm -f "$MINMACS_HOME/registry/agents/lh-agent.json" "$lh/agent.pid"
 
 echo "== where a server runs"
-W=$("$LH" free $((P + 1)))
+W=$("$LH" free $((P + 1))); lh_scope "$W"
 # A shell that stays above the server, as a tmux pane's shell does. The fake tmux names that shell's pid as a pane.
 ( ( cd "$lh/app" && exec sh -c "python3 -c '$LH_PY' $W plain '$lh/pids' & echo \$\$ > '$lh/pane.pid'; wait" ) >/dev/null 2>&1 & )
 "$LH" ready "$W" --timeout "$LH_READY" >/dev/null
@@ -386,7 +413,7 @@ r=$("$LH" hosts "$P" --json | json "'SUPERSECRET123' in json.dumps(j['reviewFact
 r=$("$LH" hosts --json | json "any($P in h['ports'] for h in j['hosts'])"); check "hosts lists every localhost" True "$r"
 # A second fixture in a folder whose name is too long for the project column, so the row cuts it.
 LH_LONG="$lh/a-project-folder-with-a-name-far-too-long-for-its-column"
-mkdir -p "$LH_LONG"; LP=$("$LH" free $((P + 7)))
+mkdir -p "$LH_LONG"; LP=$("$LH" free $((P + 7))); lh_scope "$LP"
 ( ( cd "$LH_LONG" && exec python3 -c "$LH_PY" "$LP" plain "$lh/pids" ) >/dev/null 2>&1 & )
 "$LH" ready "$LP" --timeout "$LH_READY" >/dev/null
 # Each column of the text table starts where its header does, counted in characters, for every row.
@@ -461,5 +488,9 @@ check "the LocoHost menu renders in light, dark and Increase Contrast" 4 "$lh_pn
 check "every LocoHost card renders in four appearances" 0 "$(for c in $(ls "$lh_r" | grep -v contrast | sed -n 's/^locohost-card-\(.*\)-light\.png$/\1/p'); do for m in dark contrast-light contrast-dark; do [ -s "$lh_r/locohost-card-$c-$m.png" ] || echo "$c-$m"; done; done | grep -c .)"
 procs="$procs $(ls "$lh/pids" 2>/dev/null | sed 's/pid-//' | tr '\n' ' ')"
 lh_stop_all
-unset MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT MINMACS_TMUX MINMACS_CMUX
+check "the listener no fixture owns ran through the whole section" yes "$(kill -0 "$lh_opid" 2>/dev/null && [ -n "$OP" ] && "$PORT" listening "$OP" && echo yes || echo no)"
+# Stop only the listener this section started: its own pid, then take it back out of procs.
+kill "$lh_opid" 2>/dev/null; wait "$lh_opid" 2>/dev/null
+procs=$(printf '%s' "$procs" | sed "s/ $lh_opid\$//; s/ $lh_opid / /")
+unset MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT MINMACS_TMUX MINMACS_CMUX LOCOHOST_TEST_PORTS
 export MINMACS_HOME="$lh_top"
