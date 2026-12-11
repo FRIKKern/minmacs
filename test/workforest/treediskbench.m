@@ -151,7 +151,7 @@ int main(int argc, const char *argv[]) {
         ReadAll(trees);                       // the first look: every tree walks once, before and after
         Settle();
         ReadAll(trees);
-        NSDictionary *s0 = MMTreeDisk.shared.stats; double c0 = CPU();
+        NSDictionary *s0 = MMTreeDisk.shared.stats; double c0 = CPU(); uint64_t g0 = MMTreeDisk.shared.generation;
         for (int r = 0; r < rounds; r++) {
             NSDictionary *a = MMTreeDisk.shared.stats; double c = CPU();
             MMTreeDiskTestSkew += 15 * 60 + 1; ReadAll(trees);
@@ -159,7 +159,7 @@ int main(int argc, const char *argv[]) {
             printf("round %d: walks %llu entries %llu cpu %.3f\n", r + 1, [b[@"walks"] unsignedLongLongValue] - [a[@"walks"] unsignedLongLongValue],
                    [b[@"entries"] unsignedLongLongValue] - [a[@"entries"] unsignedLongLongValue], CPU() - c);
         }
-        NSDictionary *s1 = MMTreeDisk.shared.stats; double c1 = CPU();
+        NSDictionary *s1 = MMTreeDisk.shared.stats; double c1 = CPU(); uint64_t g1 = MMTreeDisk.shared.generation;
         // One change among a tree's sources, and one inside another tree's node_modules.
         uint64_t m = Marks();
         NSString *a = [trees[0] stringByAppendingPathComponent:@"src/m00/s0/f0.ts"];
@@ -172,13 +172,15 @@ int main(int argc, const char *argv[]) {
         SettleChange(m, trees.count > 1 ? 2 : 1);
         double c2 = CPU();
         MMTreeDiskTestSkew += 15 * 60 + 1; ReadAll(trees);
-        NSDictionary *s2 = MMTreeDisk.shared.stats; double c3 = CPU();
+        NSDictionary *s2 = MMTreeDisk.shared.stats; double c3 = CPU(); uint64_t g2 = MMTreeDisk.shared.generation;
         struct rusage u; getrusage(RUSAGE_SELF, &u);
         printf("trees %lu rounds %d\n", (unsigned long)trees.count, rounds);
         printf("idle: walks %llu entries %llu cpu %.3f\n", [s1[@"walks"] unsignedLongLongValue] - [s0[@"walks"] unsignedLongLongValue],
                [s1[@"entries"] unsignedLongLongValue] - [s0[@"entries"] unsignedLongLongValue], c1 - c0);
         printf("change: walks %llu entries %llu cpu %.3f\n", [s2[@"walks"] unsignedLongLongValue] - [s1[@"walks"] unsignedLongLongValue],
                [s2[@"entries"] unsignedLongLongValue] - [s1[@"entries"] unsignedLongLongValue], c3 - c2);
+        // The generation moves once for each walk WorkForest's digest, and so the graph, would build again for.
+        printf("generation: idle %llu change %llu\n", g1 - g0, g2 - g1);
         printf("maxrss_mb %.1f\n", u.ru_maxrss / 1048576.0);
         // Every kept walk against a walk now.
         int bad = 0;
