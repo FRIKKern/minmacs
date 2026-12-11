@@ -13,7 +13,10 @@
 // is the smaller of what the kernel counts for the whole process and what the reads of main's run state saw, and
 // never the CPU main used. Main blocked, such as asleep or on a lock, is not ready, so that time stays in the stall.
 // When the watchdog thread gets no CPU either, the time since its last read counts as ready, up to the process's
-// number.
+// number. A stall says how many reads it rests on and the longest gap between them, so that case shows: few reads
+// or a long gap mean the watchdog thread was starved too, and readyMs is mostly the process's number. Under Rosetta
+// that number comes out about 40 times too small, since the kernel counts it in the chip's own ticks and Rosetta's
+// timebase says a tick is 1 ns. That only makes readyMs smaller and the stall longer: it never hides one.
 //
 // It is on in a debug build, DEBUG=1 ./build.sh, which defines MM_DEBUG, and wherever MINMACS_WATCHDOG=1 is set.
 // Each stall goes to the unified log through NSLog, to <support folder>/stalls.log as one JSON line, and to
@@ -31,9 +34,11 @@ BOOL MMWatchdogRunning(void);
 /// YES in a debug build or with MINMACS_WATCHDOG=1, so MMMain starts it.
 BOOL MMWatchdogWanted(NSDictionary<NSString *, NSString *> *env);
 
-/// The stalls so far, oldest first, as {ms, cpuMs, readyMs, state, at, stack, what}. ms is the pass's wall time,
-/// cpuMs the CPU main used in it, and readyMs the part of it main was ready to run and had no CPU, so ms less readyMs
-/// is how long main held the pass. state is "waits" when main was blocked at the threshold, such as on disk or a
+/// The stalls so far, oldest first, as {ms, cpuMs, readyMs, looks, longestGapMs, state, at, stack, what}. ms is the
+/// pass's wall time, cpuMs the CPU main used in it, and readyMs the part of it main was ready to run and had no CPU, so
+/// ms less readyMs is how long main held the pass. looks is how many times the watchdog thread read main's run state
+/// while the pass ran, and longestGapMs the longest time between two reads, counting from the pass's start and to its
+/// end: a gap well over 1 ms means the watchdog thread had no CPU either. state is "waits" when main was blocked at the threshold, such as on disk or a
 /// lock, and "runs" when it was on the CPU or ready for it. stack is main's frames at the threshold, innermost first, as
 /// "image symbol + offset". what is the innermost frame in MinMacs's own code, or the innermost frame.
 NSArray<NSDictionary *> *MMWatchdogStalls(void);
@@ -48,4 +53,9 @@ typedef NS_ENUM(NSUInteger, MMWatchdogTestPhase) {
 };
 /// Set on main before starting a run. The worker supplies the pass number outside the in-memory lock.
 void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase, uint64_t pass));
+/// A stall on a fake clock: a pass from beginNs to endNs, with the watchdog's looks at lookNs[k] that saw main ready
+/// when ready[k], cpuMs of main's CPU and processNoCPUMs as the kernel's number. Returns the record as stalls.log's
+/// JSON line reads back, and the unified log's line in *logLine.
+NSDictionary *MMWatchdogTestStall(uint64_t beginNs, const uint64_t *lookNs, const BOOL *ready, NSUInteger n, uint64_t endNs,
+                                  double cpuMs, double processNoCPUMs, NSString **logLine);
 #endif
