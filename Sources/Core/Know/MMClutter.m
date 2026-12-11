@@ -1027,6 +1027,13 @@ static int PayloadEntryUse(NSString *path, const struct stat *seen) {
     return error;
 }
 
+/// An attached disk image whose path is the payload or inside it.
+static BOOL ImageAtPath(MMAttachedImages *images, NSString *path) {
+    NSString *real = Real(path);
+    for (NSString *image in images.paths) if (InsideOrSame(image, path) || InsideOrSame(image, real)) return YES;
+    return NO;
+}
+
 /// Issue #319. Nil when nothing uses an installer or VM image payload now. Else why it stays: *inUse is YES for a
 /// use found and NO for one that cannot be ruled out. Every file the walk saw is checked, so a VM that mapped a file
 /// and closed its descriptor, or a process of another user, still counts. A folder as a cwd is the census's to find.
@@ -1039,10 +1046,7 @@ static NSString *PayloadUseWhy(NSString *path, MMClutterTrashManifest *manifest,
         manifest = walked;
     }
     if (!images) return kPayloadImagesUnknown;
-    NSString *real = Real(path);
-    for (NSString *image in images.paths) {
-        if (InsideOrSame(image, path) || InsideOrSame(image, real)) { *inUse = YES; return kPayloadAttached; }
-    }
+    if (ImageAtPath(images, path)) { *inUse = YES; return kPayloadAttached; }
     NSArray<NSString *> *entries = [manifest.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *entry in entries) {
         const struct stat *st = manifest[entry].bytes;
@@ -2361,6 +2365,12 @@ static BOOL IsUUID(NSString *s) {
         for (NSString *name in use.running) for (NSString *pattern in k.keepWhileRunning) {
             if (!Match(pattern, name)) continue;
             i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"%@ is running and may use this cache", name]; return;
+        }
+    }
+    // diskimages-helper holds an attached image open as this user, so the census would find it. Say what it is.
+    if (k.isPayloadCache && use.held.count) for (NSString *m in i.members) {
+        if ([use.held containsObject:m] && use.attachedImages && ImageAtPath(use.attachedImages, m)) {
+            i.state = MMClutterLive; i.why = kPayloadAttached; return;
         }
     }
     for (NSString *m in i.members) if ([use.held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }

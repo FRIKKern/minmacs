@@ -184,6 +184,7 @@ if [ -n "$nac_dev" ]; then
   nac_tool scan >/dev/null 2>&1
   check "noonoo: an installer attached as a disk image stays and says so" "1 yes yes" \
     "$(nac_tool verb clean "$nac_attached" >"$nac/attached.txt" 2>&1; echo $?) $(grep -Fq 'it is attached as a disk image' "$nac/attached.txt" && echo yes || echo no) $([ -f "$nac_attached" ] && echo yes || echo no)"
+  grep -Fq 'it is attached as a disk image' "$nac/attached.txt" || cat "$nac/attached.txt" >&2
   /usr/bin/hdiutil detach "$nac_dev" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$nac_dev" >/dev/null 2>&1
 else
   cat "$nac/attach.err" >&2
