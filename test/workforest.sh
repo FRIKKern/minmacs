@@ -251,7 +251,7 @@ r=$(python3 -c "
 import json
 hit=False
 for line in open('$RV_TEST_SENT.judge'):
-    if line.strip(): hit = hit or any(f['id'].endswith('/judged') for b in json.loads(line).get('blocks',[]) for f in b.get('f',[]))
+    if line.strip(): hit = hit or any(f['id'].endswith('/judged') or (f['id'].startswith('mm-review-item-') and f.get('folder') == 'judged') for b in json.loads(line).get('blocks',[]) for f in b.get('f',[]))
 print(hit)");                                                              check "an unsure worktree goes to the judge" True "$r"
 P=$("$WF" auto --mode eager --dry-run --json)
 check "the judge keeps it with evidence" False "$(rm_ judged)"
