@@ -116,7 +116,8 @@ jobs:
   # bench that runs slow shows red here and never blocks a merge. It is GitHub's sixth macOS job, so it may wait for a
   # shard to end; it comes after the shards, which start first.
   bench:
-    name: bench
+    # The name reads the matrix, so GitHub adds no "(bench, bench)" to it and the check is named bench.
+    name: ${{ matrix.shard }}
     runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
