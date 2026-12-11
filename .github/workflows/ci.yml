@@ -7,19 +7,22 @@ on:
   workflow_dispatch:
 # A newer push to the same pull request stops the run it replaces, so the macOS runners go to the newest commit.
 #
-# Where the macOS jobs run: on the owner's Mac Studio (self-hosted, label studio-mm) only when the repository variable
-# USE_STUDIO_RUNNER is 'true' and the code is this repository's own: a push to main, a run by hand, or a pull request
-# whose head branch lives here. Anything else, a fork's pull request above all, runs on GitHub's macos-15. A fork can
-# edit this file in its own pull request, so this line is not the guard: every fork run waits for the owner's
-# approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
-# before a step runs. Setting the variable to anything but true, or deleting it, is the off switch: back to macos-15.
+# Where the macOS jobs run: on the owner's self-hosted runners labelled mm (air-mm-u1 and air-mm-u2 on the MacBook Air,
+# mini-mm-u1 on the Mac mini) only when the repository variable USE_STUDIO_RUNNER is 'true' and the code is this
+# repository's own: a push to main, a run by hand, or a pull request whose head branch lives here. The variable keeps
+# its old name, so the repository setting and open branches need no change: it means "use the self-hosted runners (Air
+# and Mini)", not the Studio, whose runners no longer take these jobs. Anything else, a fork's pull request above all,
+# runs on GitHub's macos-15. A fork can edit this file in its own pull request, so this line is not the guard: every fork run
+# waits for the owner's approval, and the self-hosted runner's job-started hook fails any job whose pull request head is
+# not this repository before a step runs. Setting the variable to anything but true, or deleting it, is the off switch:
+# back to macos-15.
 # The gate job stays on ubuntu-latest. release.yml stays on GitHub's runners.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # The sections of test/ in five shards, balanced by their time on CI, since GitHub runs five macOS jobs at once on
-  # this plan: a sixth job waits for a whole shard to end. On the Studio the shards take turns on its runner.
+  # this plan: a sixth job waits for a whole shard to end. On the mm runners the shards wait for a free one.
   # Shard 1 also runs the renders.
   # Each shard runs ./test.sh with its sections,
   # and test.sh runs core first, which builds the copy that shard tests. Every section but core and soak is in exactly
@@ -27,7 +30,7 @@ jobs:
   # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
   test:
     name: test ${{ matrix.shard }}
-    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","mm"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -45,7 +48,7 @@ jobs:
           - shard: 5
             sections: act bench device history insomnia minmacs polish unattended
     steps:
-      # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
+      # A Mac's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # Issue #342: a self-hosted runner keeps its workspace between jobs, and one bad run left a chain of folders
@@ -72,7 +75,7 @@ jobs:
                   print("removing %r from the workspace: a path in it is too long or has a control character" % name)
                   shutil.rmtree(p) if tree else os.unlink(p)
           PY
-      # The tests need no token, and the Studio's runner keeps its folder between jobs.
+      # The tests need no token, and a self-hosted runner keeps its folder between jobs.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -98,7 +101,7 @@ jobs:
         with:
           name: render
           path: build/render/**/*.png
-      # A cancelled job's shard can outlive its step, and the Studio's runner is not thrown away like GitHub's. First
+      # A cancelled job's shard can outlive its step, and a self-hosted runner is not thrown away like GitHub's. First
       # the shard's own process group, by the id the step wrote down: ./test.sh and all it started that stayed in it.
       # Then fixture apps the tests start with open(1), which belong to launchd, not this job: every fixture lives in
       # MINMACS_HOME, under this job's temp folder, so this stops whatever still runs from there. SIGTERM, then SIGKILL.
