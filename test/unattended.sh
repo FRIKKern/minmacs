@@ -71,6 +71,7 @@ if [ "$un_r" = 0 ]; then
   un_run notice
   un_run paths
   un_run welcome
+  un_run prompt
   # The lid's commands go to the Insomnia checks' fake, which writes the rule when its osascript runs.
   MINMACS_INSOMNIA_CMD="$ROOT/test/insomnia/fakecmd.sh"; export MINMACS_INSOMNIA_CMD
   un_run lid
