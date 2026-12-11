@@ -444,7 +444,10 @@ static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, 
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
 static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check, NSError **error) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    if (!MMMakeFolders(folder)) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno ?: EACCES userInfo:nil];
+        return nil;
+    }
     NSString *name = item.path.lastPathComponent, *base = name.stringByDeletingPathExtension, *ext = name.pathExtension;
     NSString *to = [folder stringByAppendingPathComponent:name];
     for (NSUInteger n = 2; [fm fileExistsAtPath:to] || [fm destinationOfSymbolicLinkAtPath:to error:nil]; n++) {
@@ -565,6 +568,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     for (NSUInteger n = 2; [fm fileExistsAtPath:holder] || [fm destinationOfSymbolicLinkAtPath:holder error:nil]; n++)
         holder = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %lu", name, (unsigned long)n]];
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
+    MMOwnerOpensMadeFolder(AT_FDCWD, holder.fileSystemRepresentation);   // issue #179: an inherited umask took its x bit
     NSDictionary *identity = nil;
     NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
@@ -693,7 +697,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
-    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+    if (!MMMakeFolders(dir)) {
         if (error) *error = @"the recovery folder could not be made";
         return nil;
     }
@@ -747,7 +751,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     NSString *dir = [MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"bundles"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     NSString *path = [dir stringByAppendingPathComponent:[record.rid stringByAppendingPathExtension:@"bundle"]];
     if (Git(worktree, @[@"bundle", @"create", path, @"HEAD", @"--not", @"--remotes"], &out) != 0) {
         if (error) *error = [@"git bundle create failed: " stringByAppendingString:Tail(out, 300)];

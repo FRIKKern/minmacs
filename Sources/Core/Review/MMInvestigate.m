@@ -360,7 +360,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
     [self load];
     Rebuild(@"investigate started");
     NSString *dir = [MMExpertDir(@"review") stringByAppendingPathComponent:@"investigate"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     NSString *audit = [dir stringByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".jsonl"]];
     NSMutableArray *shown = [NSMutableArray new];
     for (NSString *f in subject.folders) [shown addObject:Tilde(f)];

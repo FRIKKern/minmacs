@@ -157,13 +157,15 @@ int MMRemovalStagingMake(NSString *folder, NSString *rid) {
     BOOL ok = NO;
     if (!DirectoryIsAt(baseFD, base)) goto done;
     if (inSupport) {
-        if (mkdirat(baseFD, "staged", 0700) != 0 && errno != EEXIST) goto done;
+        if (mkdirat(baseFD, "staged", 0700) == 0) MMOwnerOpensMadeFolder(baseFD, "staged");   // issue #179
+        else if (errno != EEXIST) goto done;
         root = openat(baseFD, "staged", flags);
         if (!DirectoryIsAt(root, parent)) goto done;
     }
     int holder = inSupport ? root : baseFD;
     BOOL made = mkdirat(holder, name.fileSystemRepresentation, 0700) == 0;
     if (!made && errno != EEXIST) goto done;
+    if (made && !MMOwnerOpensMadeFolder(holder, name.fileSystemRepresentation)) goto done;
     dir = openat(holder, name.fileSystemRepresentation, flags);
     struct stat st;
     if (!DirectoryIsAt(dir, folder) || fstat(dir, &st) != 0 || st.st_uid != getuid()) goto done;

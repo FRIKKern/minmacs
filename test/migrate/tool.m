@@ -16,6 +16,10 @@
 //                                          meanwhile; then serves once more and prints the socket's mode and a ping
 //   tool repair                            the repair of Core's start twice, as two starts would run it, with a folder
 //                                          named "others" seen as another user's; prints what each set and the notices
+//   tool trash-start <umask> <file> [repair]  issue #179: a process that inherited umask <umask> (octal) asks whether
+//                                          the Trash list can be written and moves <file> to the test home's Trash;
+//                                          with repair it first tries the move, then runs the repair of Core's start
+//                                          and tries again. Then serves core.sock once. Prints all of it as JSON
 // The follow-up's power facts come from a fake power source that reads $MINMACS_HOME/migrate-fake/lid, which
 // test/migrate/fakecmd.sh writes in place of pmset. Noo-Noo's agent status is MIGRATE_AGENT_STATUS, and the running
 // apps are the bundle ids in MIGRATE_RUNNING, so the person's own running apps never count.
@@ -108,6 +112,41 @@ int main(int argc, const char *argv[]) {
             for (MMLogEntry *e in [MMLog.shared rows:@[MMLogNoticeTable] before:0 limit:50])
                 [notices addObject:[NSString stringWithFormat:@"%@ %@", e.body[@"title"], e.body[@"text"]]];
             PrintJSON(@{@"first": first, @"second": second, @"notices": notices});
+            return 0;
+        }
+        if ([verb isEqualToString:@"trash-start"] && argc > 3) {
+            // The umask is the whole process's: set here once, before any queue runs, as a parent would pass it on.
+            umask((mode_t)strtol(argv[2], NULL, 8));
+            NSString *item = @(argv[3]);
+            BOOL repair = argc > 4 && !strcmp(argv[4], "repair");
+            NSDictionary *r = OffMain(^id{
+                NSMutableDictionary *o = [NSMutableDictionary new];
+                NSString *(^move)(void) = ^NSString *{
+                    MMUndoRecord *rec = [MMUndo.shared begin:@"core" kind:@"trash" finding:@"core:umask" subject:@"umask"
+                                                         why:@"test" by:@"manual" parent:nil payload:nil];
+                    if (!rec) return @"no record";
+                    NSError *e = nil;
+                    NSURL *to = [MMUndo.shared trash:[NSURL fileURLWithPath:item] record:rec error:&e];
+                    [MMUndo.shared finish:rec ok:to != nil freed:0 error:e.localizedDescription];
+                    BOOL unread = NO;
+                    NSUInteger listed = [MMRemovalTrashListItems(rec.rid, &unread) count];
+                    return to ? [NSString stringWithFormat:@"moved %@ listed %lu", to.path.lastPathComponent, (unsigned long)listed]
+                              : (e.localizedDescription ?: @"refused");
+                };
+                o[@"before"] = MMRemovalTrashListCannot() ?: @"";
+                if (repair) {
+                    o[@"first"] = move();
+                    o[@"fixed"] = MMRepairOwnFolders();
+                    o[@"after"] = MMRemovalTrashListCannot() ?: @"";
+                }
+                o[@"move"] = move();
+                NSString *why = nil;
+                MMCoreSocket *s = [MMCoreSocket serve:^NSDictionary *(NSDictionary *q) { return @{@"ok": @YES}; } error:&why];
+                o[@"socket"] = [[MMCoreSocket ask:@{@"verb": @"ping"} timeout:3][@"ok"] boolValue] ? @"answers" : [@"silent: " stringByAppendingString:why ?: @"?"];
+                [s stop];
+                return o;
+            });
+            PrintJSON(r);
             return 0;
         }
         if ([verb isEqualToString:@"import-serve"] && argc > 3) {

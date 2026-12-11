@@ -350,6 +350,40 @@ check "migrate: repair: folders that open are left as they are, and say nothing"
 check "migrate: Core's start runs the repair first, on the store queue" 1 \
   "$(grep -A3 'dispatch_async(MMQueue(@"core", @"store"' Sources/Core/MMCore.m | grep -c 'MMRepairedOwnFolders(MMRepairOwnFolders());')"
 
+# ----- A umask the process inherited, issue #179 -----
+# The app or the CLI may start under a umask that takes the owner's bits, such as 0177 from a shell. Every folder of
+# MinMacs's own is still made with the owner's rwx, so the Trash list is written, a move to the Trash goes through, and
+# core.sock answers. Nothing here sets the umask in Core: the tool takes it as a parent would pass it on.
+mg_home="$mg_dir/u"; mkdir -p "$mg_dir/u-items"; echo one >"$mg_dir/u-items/a.txt"
+mg trash-start 0177 "$mg_dir/u-items/a.txt" >"$mg_dir/u.json" 2>"$mg_dir/u.err"
+check "migrate: umask 0177: the Trash list can be written" "" "$(json 'j["before"]' <"$mg_dir/u.json")"
+check "migrate: umask 0177: a move to the Trash goes through and is listed" "moved a.txt listed 1 gone" \
+  "$(json 'j["move"]' <"$mg_dir/u.json") $([ -e "$mg_dir/u-items/a.txt" ] && echo left || echo gone)"
+check "migrate: umask 0177: core.sock answers" answers "$(json 'j["socket"]' <"$mg_dir/u.json")"
+check "migrate: umask 0177: every folder it made has the owner's rwx" "" \
+  "$(find "$mg_home" -type d -exec stat -f '%Lp %N' {} + | grep -vE '^7[0-7][0-7] ' | head -3)"
+check "migrate: umask 0177: and is 0700, so the umask still holds the rest" "" \
+  "$(find "$mg_home" -type d -exec stat -f '%Lp %N' {} + | grep -vE '^700 ' | head -3)"
+check "migrate: umask 0177: it made the folders to check" yes \
+  "$([ -d "$mg_home/core/trashed" ] && [ -d "$mg_home/Trash" ] && echo yes || echo no)"
+mg_home="$mg_dir/u022"; mkdir -p "$mg_dir/u022-items"; echo one >"$mg_dir/u022-items/a.txt"
+mg trash-start 022 "$mg_dir/u022-items/a.txt" >"$mg_dir/u022.json" 2>/dev/null
+check "migrate: umask 022: folders are 0755 as before, core/trashed 0700" "755 755 700" \
+  "$(stat -f '%Lp' "$mg_home") $(stat -f '%Lp' "$mg_home/core") $(stat -f '%Lp' "$mg_home/core/trashed")"
+check "migrate: nothing in Core makes a support folder past MMMakeFolders" "" \
+  "$(grep -rn 'createDirectoryAtPath' Sources/Core/Store Sources/Core/Runtime Sources/Core/Review | head -3)"
+
+# A folder a build before #180 left at 0600: Core's start sets it back, and the Trash move that was refused goes through.
+mg_home="$mg_dir/u-old"; mkdir -p "$mg_home/core" "$mg_dir/u-old-items"; chmod 600 "$mg_home/core"; echo one >"$mg_dir/u-old-items/a.txt"
+mg trash-start 022 "$mg_dir/u-old-items/a.txt" repair >"$mg_dir/u-old.json" 2>"$mg_dir/u-old.err"
+check "migrate: a 0600 core: before the repair the Trash list is named as unwritable" \
+  "MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is" "$(json 'j["before"]' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: and the move is refused, so the item stays where it is" \
+  "MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is" "$(json 'j["first"]' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: the repair sets core" core "$(json '",".join(j["fixed"])' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: after it the list can be written and the move goes through" "| moved a.txt listed 1 gone 700" \
+  "$(json 'j["after"]' <"$mg_dir/u-old.json")| $(json 'j["move"]' <"$mg_dir/u-old.json") $([ -e "$mg_dir/u-old-items/a.txt" ] && echo left || echo gone) $(stat -f '%Lp' "$mg_home/core")"
+
 # ----- The app -----
 mg_home="$mg_dir/probe-home"
 check "migrate: only the real app migrates, never a test home" "yes no no" "$(mg wanted)"
