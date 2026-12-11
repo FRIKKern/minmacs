@@ -640,7 +640,15 @@ NSString *MMClutterSeries(NSString *kindID) { return [@"noonoo.disk." stringByAp
 NSString *const MMClutterVolumeKind = @"-volume";
 
 uint64_t MMClutterVolumeUsed(void) {
-    if (Env(@"MINMACS_HOME")) return strtoull((Env(@"MINMACS_TEST_VOLUME_USED") ?: @"0").UTF8String, NULL, 10);
+    // A test home never records the person's disk. Only a check's own build takes a reading from the environment,
+    // so the shipped app's trend never shows a number that is not a reading, issue #132.
+    if (Env(@"MINMACS_HOME")) {
+#ifdef MM_TESTS
+        return strtoull((Env(@"MINMACS_TEST_VOLUME_USED") ?: @"0").UTF8String, NULL, 10);
+#else
+        return 0;
+#endif
+    }
     struct statfs fs;
     if (statfs(NSHomeDirectory().fileSystemRepresentation, &fs) != 0 || fs.f_blocks < fs.f_bfree) return 0;
     return (uint64_t)(fs.f_blocks - fs.f_bfree) * (uint64_t)fs.f_bsize;
