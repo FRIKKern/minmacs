@@ -406,6 +406,38 @@ r=$(MINMACS_HOME="$wf/diskhome" "$wf/bin/treedisk" "$wf/disk-fixture")
 check "a fresh read past 15 minutes walks again" yes "$([ "${r#* }" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
 check "and keeps that walk for the next cached read" yes "$([ "${r%% *}" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
 
+echo "== the disk walk skips a checkout the folder watch saw no change in, issue #352"
+# test/workforest/treediskbench.m with -DMM_TESTS, which lets 15 minutes pass through MMTreeDiskTestSkew. The watch is
+# one FSEvents stream over the fixture trees alone, and its event id lives in its own MINMACS_HOME.
+# shellcheck disable=SC2086
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' -DMM_TESTS \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $wf_src test/workforest/treediskbench.m -o "$wf/bin/treediskbench" >"$wf/treediskbench-clang.log" 2>&1
+check "test/workforest/treediskbench.m builds with no warnings" 0 "$(grep -c 'warning:' "$wf/treediskbench-clang.log"; [ -x "$wf/bin/treediskbench" ] || echo 1)"
+mkdir -p "$wf/disktrees" "$wf/diskwatch-home" "$wf/diskbench-home"
+python3 test/workforest/treediskfix.py "$wf/disktrees" 4 60 120 >/dev/null
+r=$(MINMACS_HOME="$wf/diskwatch-home" perl -e 'alarm shift; exec @ARGV' 300 "$wf/bin/treediskbench" --checks "$wf/disktrees/wt000" 2>&1)
+rk() { printf '%s\n' "$r" | sed -n "s/^$1=//p"; }
+check "a walk from before the watch covered the checkout is not vouched for" "0 walked" "$(rk uncovered)"
+check "a walk the watch covered is kept past 15 minutes" "1 kept" "$(rk covered)"
+check "a walk that finds what the last one found moves no generation" still "$(rk same_walk_generation)"
+check "a change deep among the sources walks again" "0 walked" "$(rk deep_change)"
+check "  and that walk moves the generation" moved "$(rk changed_walk_generation)"
+check "  and once quiet, the next walk is kept again" "1 kept" "$(rk quiet_again)"
+check "a change inside node_modules walks again" "0 walked" "$(rk cache_change)"
+check "a change inside .git walks again" "0 walked" "$(rk git_change)"
+check "a file dated an hour ahead keeps the walk while the clock is short of it" kept "$(rk ahead_short)"
+check "  and walks once the clock reaches it" walked "$(rk ahead_reached)"
+check "other cache names end the vouching" "1|0 walked" "$(rk before_names)|$(rk names_changed)"
+check "a clone inside the checkout is never vouched for" "0 walked rc=0" "$(rk clone_inside)"
+check "stopping the watch ends the vouching" "1|0 walked" "$(rk before_stop)|$(rk stopped)"
+check "the kept walk matches a walk now" 1 "$(rk kept_matches_now)"
+r=$(MINMACS_HOME="$wf/diskbench-home" BENCH_ROUNDS=2 perl -e 'alarm shift; exec @ARGV' 300 "$wf/bin/treediskbench" "$wf/disktrees"/wt* 2>&1)
+check "two quiet 15-minute rounds walk no checkout again" "walks 0" "$(printf '%s\n' "$r" | sed -n 's/^idle: \(walks [0-9]*\).*/\1/p')"
+check "a change in one checkout's sources and one in another's node_modules walk those two" "walks 2" \
+  "$(printf '%s\n' "$r" | sed -n 's/^change: \(walks [0-9]*\).*/\1/p')"
+check "every checkout's kept walk matches a walk now" "mismatches 0" "$(printf '%s\n' "$r" | grep '^mismatches')"
+
 if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
   echo "== the menu and cards, rendered"
   wf_r="$wf/render"

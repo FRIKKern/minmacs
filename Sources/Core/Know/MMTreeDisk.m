@@ -5,6 +5,9 @@
 #import "Core/Know/MMSizer.h"
 #import "Core/Know/MMFactCache.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Senses/MMFolders.h"
+#import "Core/Senses/MMVolumes.h"
+#import <CoreServices/CoreServices.h>
 #include <fts.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -12,17 +15,27 @@
 NSNotificationName const MMTreeDiskDidChangeNotification = @"MMTreeDiskDidChangeNotification";
 
 static const NSTimeInterval kFresh = 15 * 60;
+// Issue #352. A walk the watch vouches for, as nothing changed inside its folder since, is used this long. Past it the
+// folder walks again all the same: a clone or hard link made from outside moves what deleting frees, and no event
+// inside the folder says so.
+static const NSTimeInterval kTrusted = 6 * 3600;
+static const NSTimeInterval kWatchGap = 2;          // seconds from a new folder to the watch that covers it
 #ifdef MM_TESTS
 NSTimeInterval MMTreeDiskTestSkew;
-static NSTimeInterval Age(NSDate *at) { return -at.timeIntervalSinceNow + MMTreeDiskTestSkew; }
+static NSTimeInterval Now(void) { return NSDate.date.timeIntervalSince1970 + MMTreeDiskTestSkew; }
 #else
-static NSTimeInterval Age(NSDate *at) { return -at.timeIntervalSinceNow; }
+static NSTimeInterval Now(void) { return NSDate.date.timeIntervalSince1970; }
 #endif
+static NSTimeInterval Age(NSDate *at) { return Now() - at.timeIntervalSince1970; }
 
 @interface MMTreeDiskFacts ()
 @property (readwrite) uint64_t allocated, freed, cacheBytes;
 @property (readwrite) NSInteger files;
 @property (readwrite) NSDate *touched, *created, *at;
+// Kept by the walk alone, never in the JSON: the files whose freed share a file outside can move, and the earliest
+// change time the walk left out as more than a minute ahead, 0 for none.
+@property NSInteger sharedFiles;
+@property double future;
 @end
 
 @implementation MMTreeDiskFacts
@@ -44,14 +57,14 @@ static NSDate *Date(id n) { return [n isKindOfClass:NSNumber.class] && [n double
 
 /// One walk: allocated size, the part in cache folders, the file count and the newest change outside .git and caches.
 /// Nested worktrees and repos are skipped, so a main checkout does not count the worktrees inside it.
-static _Atomic uint64_t gStatWalks, gStatEntries;
+static _Atomic uint64_t gStatEntries;   // the files and folders every walk read, both passes
 static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     BOOL dir = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:root isDirectory:&dir] || !dir) return nil;
     char *paths[] = {(char *)root.fileSystemRepresentation, NULL};
     FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) return nil;
-    uint64_t disk = 0, cache = 0; NSInteger files = 0; double newest = 0;
+    uint64_t disk = 0, cache = 0; NSInteger files = 0; double newest = 0, future = 0;
     double limit = NSDate.date.timeIntervalSince1970 + 60;
     short cacheLevel = -1;
     FTSENT *e;
@@ -61,6 +74,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
             if (cacheLevel < 0 && e->fts_statp) {
                 double m = e->fts_statp->st_mtimespec.tv_sec;
                 if (m > newest && m <= limit) newest = m;
+                if (m > limit && (!future || m < future)) future = m;
             }
             if (e->fts_level > 0) {
                 // .git, and MinMacs's own staging folder beside a worktree, Act/MMRemoval.h, are no part of a checkout's size.
@@ -80,6 +94,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
         else if (e->fts_info == FTS_F || e->fts_info == FTS_SL) {
             double m = e->fts_statp->st_mtimespec.tv_sec;
             if (m > newest && m <= limit) newest = m;
+            if (m > limit && (!future || m < future)) future = m;
         }
     }
     fts_close(fts);
@@ -88,8 +103,8 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     f.touched = newest > 0 ? [NSDate dateWithTimeIntervalSince1970:newest] : nil;
     f.created = [NSFileManager.defaultManager attributesOfItemAtPath:[root stringByAppendingPathComponent:@".git"] error:nil].fileCreationDate;
     MMSize q = [MMSizer quick:root];
-    f.freed = q.freedIfDeleted;
-    atomic_fetch_add(&gStatEntries, (uint64_t)q.files); atomic_fetch_add(&gStatWalks, 1);
+    f.freed = q.freedIfDeleted; f.sharedFiles = q.sharedFiles; f.future = future;
+    atomic_fetch_add(&gStatEntries, (uint64_t)q.files);
     f.at = NSDate.date;
     return f;
 }
@@ -100,6 +115,17 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     NSMutableSet<NSString *> *_pending;
     NSArray<NSString *> *_caches;
     _Atomic uint64_t _generation;
+    _Atomic uint64_t _walks, _skips;
+    // Issue #352: the watch. Under @synchronized (self) but for _watch itself, which only the watch queue touches.
+    dispatch_queue_t _watchQueue;
+    MMFolderWatch *_watch;
+    BOOL _wantWatch, _watchSoon;
+    NSMutableSet<NSString *> *_known;                              // every folder read, until forget: drops it
+    NSSet<NSString *> *_watched;                                   // the folders the running watch covers
+    NSDictionary<NSString *, NSArray<NSString *> *> *_byResolved;  // a covered folder as FSEvents names it: the folders read
+    NSMutableDictionary<NSString *, NSNumber *> *_coveredFrom;     // folder: the event id from which the watch covers it
+    NSMutableDictionary<NSString *, NSNumber *> *_marks;           // folder: how many changes the watch saw inside it
+    NSMutableDictionary<NSString *, NSNumber *> *_trusted;         // folder: the earliest left-out change time, or 0
 }
 
 + (instancetype)shared {
@@ -110,9 +136,16 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
 
 - (instancetype)init {
     if ((self = [super init])) {
-        _cache = [[MMFactCache alloc] initWithName:@"treedisk" maxAge:kFresh persist:YES];   // a walk older than this is stored again, so at moves on
+        _cache = [[MMFactCache alloc] initWithName:@"treedisk" maxAge:kFresh persist:YES];
         _queue = MMQueue(@"core", @"disk", QOS_CLASS_UTILITY);
+        _watchQueue = MMQueue(@"core", @"treedisk", QOS_CLASS_UTILITY);   // MMFolderWatch's own queue for the name treedisk
         _pending = [NSMutableSet new];
+        _known = [NSMutableSet new];
+        _watched = [NSSet set];
+        _byResolved = @{};
+        _coveredFrom = [NSMutableDictionary new];
+        _marks = [NSMutableDictionary new];
+        _trusted = [NSMutableDictionary new];
         _caches = @[@"node_modules", @".next", @".nuxt", @".svelte-kit", @".turbo", @".parcel-cache", @".vite", @".cache", @"dist",
                     @"build", @"out", @"coverage", @".output", @"target", @"_build", @"deps", @".venv", @"venv", @"__pycache__",
                     @".pytest_cache", @".mypy_cache", @".gradle", @"Pods", @"DerivedData", @".expo", @".angular", @".elixir_ls",
@@ -122,7 +155,13 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
 }
 
 - (NSArray<NSString *> *)cacheNames { @synchronized (self) { return _caches; } }
-- (void)setCacheNames:(NSArray<NSString *> *)names { @synchronized (self) { _caches = [names copy] ?: @[]; } }
+- (void)setCacheNames:(NSArray<NSString *> *)names {
+    @synchronized (self) {
+        NSArray *now = [names copy] ?: @[];
+        if (![now isEqualToArray:_caches]) [_trusted removeAllObjects];   // the walks split cache bytes by the old names
+        _caches = now;
+    }
+}
 
 /// The checkout folder's own change time. Adding, removing or renaming a file at its top moves it, so a walk older
 /// than that change is stale at once, before the 15 minutes pass.
@@ -132,21 +171,68 @@ static NSString *Stamp(NSString *path) {
     return [NSString stringWithFormat:@"%ld.%ld", (long)st.st_mtimespec.tv_sec, (long)st.st_mtimespec.tv_nsec];
 }
 
-/// Walks now and keeps the answer. Any queue but main.
-- (MMTreeDiskFacts *)walk:(NSString *)path {
+static NSDictionary *Plain(NSDictionary *json) {
+    if (![json isKindOfClass:NSDictionary.class]) return nil;
+    NSMutableDictionary *j = [json mutableCopy];
+    [j removeObjectForKey:@"at"];
+    return j;
+}
+
+/// Walks now and keeps the answer, and says in changed whether any fact but the time of the walk moved. Any queue
+/// but main. Issue #352: the generation moves only when one did, so an expert's digest stays put and the graph
+/// builds nothing new for a walk that found what the last one found.
+- (MMTreeDiskFacts *)walk:(NSString *)path changed:(BOOL *)changed {
+    // What the watch saw so far, before the walk, so a change it reports during the walk leaves the walk untrusted.
+    FSEventStreamEventId eid = FSEventsGetCurrentEventId();
+    NSNumber *marks;
+    @synchronized (self) { marks = _marks[path] ?: @0; }
     NSString *stamp = Stamp(path);
+    NSArray<NSString *> *names = self.cacheNames;
     MMTreeDiskFacts *f;
-    @autoreleasepool { f = Walk(path, [NSSet setWithArray:self.cacheNames]); }
-    [_cache valueFor:path fingerprint:stamp orCompute:^id { return f.json; } wait:YES];
-    atomic_fetch_add(&_generation, 1);
+    @autoreleasepool { f = Walk(path, [NSSet setWithArray:names]); }
+    atomic_fetch_add(&_walks, 1);
+    NSDictionary *old = [_cache peek:path], *now = f.json;
+    // Kept whatever the cache's age, so a fresh walk always replaces the last one.
+    [_cache setValue:now for:path fingerprint:stamp];
+    BOOL moved = !now || !old || ![Plain(old) isEqualToDictionary:Plain(now)];
+    if (moved) atomic_fetch_add(&_generation, 1);
+    if (changed) *changed = moved;
+    @synchronized (self) {
+        NSNumber *from = _coveredFrom[path];
+        // Trusted when the watch covered the folder from before the walk began and saw no change in it since, and no
+        // file in it shares blocks or links with a file outside it.
+        if (f && from && eid >= from.unsignedLongLongValue && [(_marks[path] ?: @0) isEqualToNumber:marks] && !f.sharedFiles &&
+            names == _caches)
+            _trusted[path] = @(f.future);
+        else [_trusted removeObjectForKey:path];
+    }
     return f;
+}
+
+- (MMTreeDiskFacts *)walk:(NSString *)path { return [self walk:path changed:NULL]; }
+
+/// YES when the watch vouches for the last walk of path at this age.
+- (BOOL)trusts:(NSString *)path age:(NSTimeInterval)age {
+    if (age >= kTrusted) return NO;
+    @synchronized (self) {
+        NSNumber *future = _trusted[path];
+        if (!future) return NO;
+        // A change time the walk left out as ahead of the clock counts once the clock is a minute from it.
+        return !future.doubleValue || Now() + 60 < future.doubleValue;
+    }
 }
 
 - (MMTreeDiskFacts *)factsFor:(NSString *)path read:(MMTreeDiskRead)read {
     if (!path.length) return nil;
+    [self note:path];
     if (read == MMTreeDiskNow) return [self walk:path];
     MMTreeDiskFacts *old = [MMTreeDiskFacts fromJSON:[_cache peek:path]];
-    BOOL fresh = old.at && Age(old.at) < kFresh && ![_cache changed:path fingerprint:Stamp(path)];
+    BOOL fresh = NO;
+    if (old.at && ![_cache changed:path fingerprint:Stamp(path)]) {
+        NSTimeInterval age = Age(old.at);
+        fresh = age < kFresh || [self trusts:path age:age];
+        if (fresh && age >= kFresh) atomic_fetch_add(&_skips, 1);
+    }
     if (fresh) return old;
     if (read == MMTreeDiskFresh) return [self walk:path];
     @synchronized (_pending) {
@@ -154,9 +240,11 @@ static NSString *Stamp(NSString *path) {
         [_pending addObject:path];
     }
     dispatch_async(_queue, ^{
-        [self walk:path];
+        BOOL changed = NO;
+        [self walk:path changed:&changed];
         @synchronized (self->_pending) { [self->_pending removeObject:path]; }
-        [NSNotificationCenter.defaultCenter postNotificationName:MMTreeDiskDidChangeNotification object:self userInfo:@{@"path": path}];
+        if (changed)
+            [NSNotificationCenter.defaultCenter postNotificationName:MMTreeDiskDidChangeNotification object:self userInfo:@{@"path": path}];
     });
     return old;
 }
@@ -165,14 +253,125 @@ static NSString *Stamp(NSString *path) {
     return path.length ? [MMTreeDiskFacts fromJSON:[_cache peek:path]] : nil;
 }
 
-- (void)forget:(NSSet<NSString *> *)livePaths { [_cache forget:livePaths ?: [NSSet set]]; }
+- (void)forget:(NSSet<NSString *> *)livePaths {
+    livePaths = livePaths ?: [NSSet set];
+    [_cache forget:livePaths];
+    @synchronized (self) {
+        // The watch keeps a dropped folder until it starts again for a new one, so a folder read again costs no start.
+        [_known intersectSet:livePaths];
+        for (NSString *p in _trusted.allKeys) if (![livePaths containsObject:p]) [_trusted removeObjectForKey:p];
+    }
+}
 
 - (uint64_t)generation { return atomic_load(&_generation); }
 
-- (NSDictionary *)stats { return @{@"walks": @(atomic_load(&gStatWalks)), @"entries": @(atomic_load(&gStatEntries))}; }
+- (NSDictionary *)stats {
+    NSUInteger trusted, watched;
+    @synchronized (self) { trusted = _trusted.count; watched = _watched.count; }
+    return @{@"walks": @(atomic_load(&_walks)), @"entries": @(atomic_load(&gStatEntries)), @"skips": @(atomic_load(&_skips)),
+             @"trusted": @(trusted), @"watched": @(watched)};
+}
+
+#pragma mark The watch, issue #352
+
+/// One FSEvents stream over every folder read, with no folder skipped: a change in node_modules moves the cache
+/// bytes, and one in .git what deleting a main checkout frees. A change marks every folder read that holds it.
+- (void)startWatching {
+    @synchronized (self) { _wantWatch = YES; [self watchSoonLocked]; }
+}
+
+- (void)stopWatching {
+    @synchronized (self) { _wantWatch = NO; }
+    dispatch_sync(_watchQueue, ^{ [self rewatch]; });
+}
+
+/// A folder read: the watch covers it from its next start, at most kWatchGap later.
+- (void)note:(NSString *)path {
+    @synchronized (self) {
+        if ([_known containsObject:path]) return;
+        [_known addObject:path];
+        [self watchSoonLocked];
+    }
+}
+
+- (void)watchSoonLocked {
+    if (!_wantWatch || _watchSoon) return;
+    _watchSoon = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kWatchGap * NSEC_PER_SEC)), _watchQueue, ^{ [self rewatch]; });
+}
+
+static NSString *Resolved(NSString *path) {
+    char buf[PATH_MAX];
+    return realpath(path.fileSystemRepresentation, buf) ? @(buf) : nil;
+}
+
+/// On the watch queue. Starts the stream again over the folders read now, when they changed, or stops it.
+- (void)rewatch {
+    NSSet<NSString *> *want; NSSet<NSString *> *had;
+    @synchronized (self) { _watchSoon = NO; want = _wantWatch ? [_known copy] : [NSSet set]; had = _watched; }
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byResolved = [NSMutableDictionary new];
+    for (NSString *p in want) {
+        BOOL dir = NO;
+        if (![NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&dir] || !dir) continue;
+        if (MMBackgroundReadWhyNot(p)) continue;   // D3: FSEvents opens the folder, and macOS would ask first
+        NSString *r = Resolved(p);
+        if (!r) continue;
+        if (!byResolved[r]) byResolved[r] = [NSMutableArray new];
+        [byResolved[r] addObject:p];
+    }
+    NSMutableSet<NSString *> *covered = [NSMutableSet new];
+    for (NSArray *ps in byResolved.allValues) [covered addObjectsFromArray:ps];
+    if (_watch && [covered isEqualToSet:had]) return;
+    [_watch stop]; _watch = nil;   // saves its event id, so the next stream replays from there
+    __weak MMTreeDisk *weak = self;
+    if (byResolved.count)
+        _watch = [MMFolderWatch watch:[byResolved.allKeys sortedArrayUsingSelector:@selector(compare:)] name:@"treedisk" skip:@[]
+                              changed:^(NSSet<NSString *> *dirs, BOOL rescan) { [weak changedIn:dirs rescan:rescan]; }];
+    // From now on the stream reports every change in what it covers. A folder it covered already stays covered
+    // from its old id: the stream replays from the id the last one saved.
+    FSEventStreamEventId now = FSEventsGetCurrentEventId();
+    @synchronized (self) {
+        if (!_watch) { [covered removeAllObjects]; [byResolved removeAllObjects]; }
+        for (NSString *p in _coveredFrom.allKeys) if (![covered containsObject:p]) [_coveredFrom removeObjectForKey:p];
+        for (NSString *p in _trusted.allKeys) if (![covered containsObject:p]) [_trusted removeObjectForKey:p];
+        for (NSString *p in covered) if (!_coveredFrom[p]) _coveredFrom[p] = @(now);
+        _watched = covered;
+        _byResolved = byResolved;
+    }
+}
+
+/// On the watch queue. Marks every folder read that holds a changed folder, and with rescan every one inside it.
+- (void)changedIn:(NSSet<NSString *> *)dirs rescan:(BOOL)rescan {
+    @synchronized (self) {
+        NSMutableSet<NSString *> *hit = [NSMutableSet new];
+        for (NSString *d in dirs) {
+            for (NSString *p = d; p.length > 1; p = p.stringByDeletingLastPathComponent) {
+                NSArray *ps = _byResolved[p];
+                if (ps) [hit addObjectsFromArray:ps];
+            }
+            if (rescan) {
+                NSString *under = [d hasSuffix:@"/"] ? d : [d stringByAppendingString:@"/"];
+                for (NSString *r in _byResolved) if ([r hasPrefix:under]) [hit addObjectsFromArray:_byResolved[r]];
+            }
+        }
+        for (NSString *p in hit) {
+            _marks[p] = @(_marks[p].unsignedLongLongValue + 1);
+            [_trusted removeObjectForKey:p];
+        }
+    }
+}
 
 #ifdef MM_TESTS
 - (void)waitForWalksForTesting { dispatch_sync(_queue, ^{}); }
+- (void)flushWatchForTesting {
+    __block MMFolderWatch *w;
+    dispatch_sync(_watchQueue, ^{
+        if (self->_watchSoon) [self rewatch];
+        w = self->_watch;
+    });
+    [w flushEventsForTesting];   // off the watch queue, where its callbacks run
+    dispatch_sync(_watchQueue, ^{});
+}
 #endif
 
 @end

@@ -6,6 +6,7 @@
 // and reads again. It prints the walks, the entries they read and the CPU time of those rounds, and then checks
 // every tree's kept walk against a walk now: "mismatches" must be 0.
 // --one walks the first tree once, now, so /usr/bin/time -l gives one walk's peak memory.
+// --checks <tree> prints key=value lines for test/workforest.sh: when the watch vouches for a walk and when not.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMTreeDisk.h"
 #include <sys/resource.h>
@@ -20,10 +21,10 @@ static void ReadAll(NSArray<NSString *> *trees) {
     [MMTreeDisk.shared waitForWalksForTesting];
 }
 
+static void Call(NSString *name);
 static void Settle(void) {
-    SEL flush = NSSelectorFromString(@"flushWatchForTesting");
     [NSThread sleepForTimeInterval:1.5];   // the watch's latency is 0.5 s
-    if ([MMTreeDisk.shared respondsToSelector:flush]) ((void (*)(id, SEL))[MMTreeDisk.shared methodForSelector:flush])(MMTreeDisk.shared, flush);
+    Call(@"flushWatchForTesting");
 }
 
 static NSDictionary *Plain(MMTreeDiskFacts *f) {
@@ -32,8 +33,87 @@ static NSDictionary *Plain(MMTreeDiskFacts *f) {
     return j;
 }
 
+
+static void Call(NSString *name) {
+    SEL s = NSSelectorFromString(name);
+    if ([MMTreeDisk.shared respondsToSelector:s]) ((void (*)(id, SEL))[MMTreeDisk.shared methodForSelector:s])(MMTreeDisk.shared, s);
+}
+
+static NSUInteger Walks(void) { return [MMTreeDisk.shared.stats[@"walks"] unsignedIntegerValue]; }
+static BOOL Trusted(void) { return [MMTreeDisk.shared.stats[@"trusted"] unsignedIntegerValue] > 0; }
+/// Lets 15 minutes pass, reads t cached and says whether that read walked.
+static const char *Later(NSString *t) {
+    NSUInteger w = Walks();
+    MMTreeDiskTestSkew += 15 * 60 + 1;
+    [MMTreeDisk.shared factsFor:t read:MMTreeDiskCached];
+    [MMTreeDisk.shared waitForWalksForTesting];
+    return Walks() > w ? "walked" : "kept";
+}
+
+static int Checks(NSString *t) {
+    MMTreeDisk *d = MMTreeDisk.shared;
+    Call(@"startWatching");
+    [d factsFor:t read:MMTreeDiskNow];   // read before the watch covered it
+    Settle();
+    printf("uncovered=%d %s\n", Trusted(), Later(t));
+    Settle();
+    printf("covered=%d %s\n", Trusted(), Later(t));
+    // A walk that finds what the last one found moves no generation; one that finds a change does.
+    uint64_t g = d.generation;
+    [d factsFor:t read:MMTreeDiskNow];
+    printf("same_walk_generation=%s\n", d.generation == g ? "still" : "moved");
+    NSString *deep = [t stringByAppendingPathComponent:@"src/m01/s1/f1.ts"];
+    [@"export const deep = 2;\n" writeToFile:deep atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    Settle();
+    printf("deep_change=%d %s\n", Trusted(), Later(t));
+    printf("changed_walk_generation=%s\n", d.generation == g ? "still" : "moved");
+    Settle();
+    printf("quiet_again=%d %s\n", Trusted(), Later(t));
+    // A change inside node_modules and one inside .git count as much.
+    [@"x" writeToFile:[t stringByAppendingPathComponent:@"node_modules/pkg001/lib/more.js"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    Settle();
+    printf("cache_change=%d %s\n", Trusted(), Later(t));
+    Settle(); Later(t);
+    [@"x" writeToFile:[t stringByAppendingPathComponent:@".git/objects/o-new"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    Settle();
+    printf("git_change=%d %s\n", Trusted(), Later(t));
+    Settle(); Later(t);
+    // A file dated an hour ahead: kept while the clock is short of it, walked once it is within a minute.
+    NSString *ahead = [t stringByAppendingPathComponent:@"src/m02/s2/ahead.ts"];
+    [@"x" writeToFile:ahead atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    NSDate *when = [NSDate dateWithTimeIntervalSinceNow:3600 + MMTreeDiskTestSkew];
+    [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: when} ofItemAtPath:ahead error:nil];
+    Settle(); Later(t); Settle();
+    printf("ahead_short=%s\n", Later(t));
+    MMTreeDiskTestSkew += 3600;
+    printf("ahead_reached=%s\n", Later(t));
+    [NSFileManager.defaultManager removeItemAtPath:ahead error:nil];
+    Settle(); Later(t); Settle(); Later(t);
+    // Other cache names split the bytes another way.
+    printf("before_names=%d\n", Trusted());
+    d.cacheNames = [d.cacheNames arrayByAddingObject:@"src"];
+    printf("names_changed=%d %s\n", Trusted(), Later(t));
+    Settle(); Later(t);
+    // A clone inside shares blocks, so what deleting frees can move with no event inside: never vouched for.
+    NSString *a = [t stringByAppendingPathComponent:@"src/clone-a.md"], *b = [t stringByAppendingPathComponent:@"src/clone-b.md"];
+    [[@"" stringByPaddingToLength:40000 withString:@"y" startingAtIndex:0] writeToFile:a atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    int rc = system([NSString stringWithFormat:@"cp -c '%@' '%@'", a, b].UTF8String);
+    Settle(); Later(t); Settle();
+    printf("clone_inside=%d %s rc=%d\n", Trusted(), Later(t), rc);
+    [NSFileManager.defaultManager removeItemAtPath:a error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:b error:nil];
+    Settle(); Later(t); Settle(); Later(t);
+    printf("before_stop=%d\n", Trusted());
+    Call(@"stopWatching");
+    printf("stopped=%d %s\n", Trusted(), Later(t));
+    NSDictionary *kept = Plain([d lastWalkOf:t]), *now = Plain([d factsFor:t read:MMTreeDiskNow]);
+    printf("kept_matches_now=%d\n", [kept isEqualToDictionary:now]);
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc > 2 && !strcmp(argv[1], "--checks")) return Checks(@(argv[2]));
         BOOL one = argc > 1 && !strcmp(argv[1], "--one");
         NSMutableArray<NSString *> *trees = [NSMutableArray new];
         for (int i = one ? 2 : 1; i < argc; i++) [trees addObject:@(argv[i])];
@@ -45,13 +125,18 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         int rounds = getenv("BENCH_ROUNDS") ? atoi(getenv("BENCH_ROUNDS")) : 4;
-        SEL start = NSSelectorFromString(@"startWatching");
-        if ([MMTreeDisk.shared respondsToSelector:start]) ((void (*)(id, SEL))[MMTreeDisk.shared methodForSelector:start])(MMTreeDisk.shared, start);
+        Call(@"startWatching");
         ReadAll(trees);                       // the first look: every tree walks once, before and after
         Settle();
         ReadAll(trees);
         NSDictionary *s0 = MMTreeDisk.shared.stats; double c0 = CPU();
-        for (int r = 0; r < rounds; r++) { MMTreeDiskTestSkew += 15 * 60 + 1; ReadAll(trees); }
+        for (int r = 0; r < rounds; r++) {
+            NSDictionary *a = MMTreeDisk.shared.stats; double c = CPU();
+            MMTreeDiskTestSkew += 15 * 60 + 1; ReadAll(trees);
+            NSDictionary *b = MMTreeDisk.shared.stats;
+            printf("round %d: walks %llu entries %llu cpu %.3f\n", r + 1, [b[@"walks"] unsignedLongLongValue] - [a[@"walks"] unsignedLongLongValue],
+                   [b[@"entries"] unsignedLongLongValue] - [a[@"entries"] unsignedLongLongValue], CPU() - c);
+        }
         NSDictionary *s1 = MMTreeDisk.shared.stats; double c1 = CPU();
         // One change among a tree's sources, and one inside another tree's node_modules.
         NSString *a = [trees[0] stringByAppendingPathComponent:@"src/m00/s0/f0.ts"];

@@ -20,7 +20,8 @@
 /// How fresh an answer must be.
 typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
     MMTreeDiskCached,      // never blocks: the last walk, possibly stale, or nil; a stale one walks again in the background
-    MMTreeDiskFresh,       // blocks when the last walk is older than 15 minutes, or the folder itself changed since
+    MMTreeDiskFresh,       // blocks when the last walk is stale: older than 15 minutes, or the folder itself changed since.
+                           // A walk the watch vouches for stays fresh up to 6 hours, see startWatching.
     MMTreeDiskNow,         // always walks now, as right before an action
 };
 
@@ -38,8 +39,16 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 /// Issue #52. Moves each time a walk stores its answer, so an expert's input digest knows the disk facts changed.
 /// forget: does not move it, since it drops only checkouts no finding names.
 @property (readonly) uint64_t generation;
-/// Counters since launch, for the checks and the bench: walks, the walks that ran, and entries, the files and
-/// folders those walks read.
+/// Issue #352. One FSEvents stream over every folder read, started again at most 2 seconds after a new one is read,
+/// with its event id saved as treedisk.eventid. A walk is vouched for when the stream covered its folder before the
+/// walk began, reported no change anywhere inside it since, node_modules and .git included, and no file in it shares
+/// blocks or links with a file outside, by +[MMSizer quick:]'s sharedFiles. Such a walk stays fresh up to 6 hours, and
+/// a file it left out as dated ahead of the clock ends that once the clock reaches it. A change of the folder's own
+/// change time still makes any walk stale at once. Not in the CLI: with no watch, a walk is fresh for 15 minutes.
+- (void)startWatching;
+- (void)stopWatching;
+/// Counters since launch, for the checks and the bench: walks, the walks that ran; entries, the files and folders
+/// those walks read; skips, the reads past 15 minutes the watch vouched for; trusted and watched, folders now.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
 
@@ -49,7 +58,9 @@ extern NSTimeInterval MMTreeDiskTestSkew;
 @interface MMTreeDisk (Checks)
 /// Returns once every background walk queued so far has ended.
 - (void)waitForWalksForTesting;
+/// Starts a watch that is due now, then drains the events FSEvents holds for it.
+- (void)flushWatchForTesting;
 @end
 #endif
-/// Posted on the disk queue when a background walk finished with new facts.
+/// Posted on the disk queue when a background walk finished with new facts: any fact but the time of the walk moved.
 extern NSNotificationName const MMTreeDiskDidChangeNotification;
