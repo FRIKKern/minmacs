@@ -12,6 +12,12 @@
 NSNotificationName const MMTreeDiskDidChangeNotification = @"MMTreeDiskDidChangeNotification";
 
 static const NSTimeInterval kFresh = 15 * 60;
+#ifdef MM_TESTS
+NSTimeInterval MMTreeDiskTestSkew;
+static NSTimeInterval Age(NSDate *at) { return -at.timeIntervalSinceNow + MMTreeDiskTestSkew; }
+#else
+static NSTimeInterval Age(NSDate *at) { return -at.timeIntervalSinceNow; }
+#endif
 
 @interface MMTreeDiskFacts ()
 @property (readwrite) uint64_t allocated, freed, cacheBytes;
@@ -38,6 +44,7 @@ static NSDate *Date(id n) { return [n isKindOfClass:NSNumber.class] && [n double
 
 /// One walk: allocated size, the part in cache folders, the file count and the newest change outside .git and caches.
 /// Nested worktrees and repos are skipped, so a main checkout does not count the worktrees inside it.
+static _Atomic uint64_t gStatWalks, gStatEntries;
 static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     BOOL dir = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:root isDirectory:&dir] || !dir) return nil;
@@ -49,6 +56,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     short cacheLevel = -1;
     FTSENT *e;
     while ((e = fts_read(fts))) {
+        atomic_fetch_add(&gStatEntries, 1);
         if (e->fts_info == FTS_D) {
             if (cacheLevel < 0 && e->fts_statp) {
                 double m = e->fts_statp->st_mtimespec.tv_sec;
@@ -79,7 +87,9 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     f.allocated = disk; f.cacheBytes = cache; f.files = files;
     f.touched = newest > 0 ? [NSDate dateWithTimeIntervalSince1970:newest] : nil;
     f.created = [NSFileManager.defaultManager attributesOfItemAtPath:[root stringByAppendingPathComponent:@".git"] error:nil].fileCreationDate;
-    f.freed = [MMSizer quick:root].freedIfDeleted;
+    MMSize q = [MMSizer quick:root];
+    f.freed = q.freedIfDeleted;
+    atomic_fetch_add(&gStatEntries, (uint64_t)q.files); atomic_fetch_add(&gStatWalks, 1);
     f.at = NSDate.date;
     return f;
 }
@@ -136,7 +146,7 @@ static NSString *Stamp(NSString *path) {
     if (!path.length) return nil;
     if (read == MMTreeDiskNow) return [self walk:path];
     MMTreeDiskFacts *old = [MMTreeDiskFacts fromJSON:[_cache peek:path]];
-    BOOL fresh = old.at && -old.at.timeIntervalSinceNow < kFresh && ![_cache changed:path fingerprint:Stamp(path)];
+    BOOL fresh = old.at && Age(old.at) < kFresh && ![_cache changed:path fingerprint:Stamp(path)];
     if (fresh) return old;
     if (read == MMTreeDiskFresh) return [self walk:path];
     @synchronized (_pending) {
@@ -158,5 +168,11 @@ static NSString *Stamp(NSString *path) {
 - (void)forget:(NSSet<NSString *> *)livePaths { [_cache forget:livePaths ?: [NSSet set]]; }
 
 - (uint64_t)generation { return atomic_load(&_generation); }
+
+- (NSDictionary *)stats { return @{@"walks": @(atomic_load(&gStatWalks)), @"entries": @(atomic_load(&gStatEntries))}; }
+
+#ifdef MM_TESTS
+- (void)waitForWalksForTesting { dispatch_sync(_queue, ^{}); }
+#endif
 
 @end

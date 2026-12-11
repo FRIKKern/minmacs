@@ -38,6 +38,18 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 /// Issue #52. Moves each time a walk stores its answer, so an expert's input digest knows the disk facts changed.
 /// forget: does not move it, since it drops only checkouts no finding names.
 @property (readonly) uint64_t generation;
+/// Counters since launch, for the checks and the bench: walks, the walks that ran, and entries, the files and
+/// folders those walks read.
+- (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
+
+#ifdef MM_TESTS
+/// Compiled only with -DMM_TESTS. Seconds added to every walk's age, so a check can let 15 minutes pass at once.
+extern NSTimeInterval MMTreeDiskTestSkew;
+@interface MMTreeDisk (Checks)
+/// Returns once every background walk queued so far has ended.
+- (void)waitForWalksForTesting;
+@end
+#endif
 /// Posted on the disk queue when a background walk finished with new facts.
 extern NSNotificationName const MMTreeDiskDidChangeNotification;
