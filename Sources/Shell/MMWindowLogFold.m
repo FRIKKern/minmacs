@@ -5,9 +5,12 @@
 #import "Core/MMCore.h"
 
 @interface MMWindowLogFold : NSObject
-@property (copy) NSString *key, *kind, *error;
+@property (copy) NSArray<NSString *> *key;
+@property (copy) NSString *kind, *error;
 @property MMWindowLogEntry *entry;
 @property NSMutableArray<NSString *> *subjects;
+@property NSInteger count;
+@property BOOL groups;
 @property NSDate *newest, *oldest;
 @end
 @implementation MMWindowLogFold
@@ -22,7 +25,10 @@ static NSString *Clock(NSDate *d) {
 /// A sentence from words that may end on a period of their own.
 static NSString *Sentence(NSString *s) {
     s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (s.length) s = [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]];
+    if (s.length) {
+        NSUInteger first = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:0]);
+        s = [[s substringToIndex:first].uppercaseString stringByAppendingString:[s substringFromIndex:first]];
+    }
     return [s hasSuffix:@"."] ? s : [s stringByAppendingString:@"."];
 }
 
@@ -49,28 +55,28 @@ static NSString *PluralWhy(NSString *why) {
 /// The fold's entry once a record more is in it: one sentence for all, the times from the oldest to the newest, and
 /// in more the things it names. The key is the oldest row's, which stays while newer failures join.
 static void Refold(MMWindowLogFold *f, MMLogEntry *row) {
-    NSInteger n = (NSInteger)f.subjects.count;
-    BOOL groups = YES;
-    for (NSString *s in f.subjects) if ([s rangeOfString:@"*"].location == NSNotFound) { groups = NO; break; }
+    NSInteger n = f.count;
     NSString *err = f.error.length ? [@" " stringByAppendingString:Sentence(PluralWhy(f.error))] : @"";
     MMWindowLogEntry *e = f.entry;
-    e.sentence = [NSString stringWithFormat:@"Could not %@.%@", FoldedTodo(f.kind, n, groups), err];
+    e.sentence = [NSString stringWithFormat:@"Could not %@.%@", FoldedTodo(f.kind, n, f.groups), err];
     e.key = [NSString stringWithFormat:@"failed:%lld", row.row];
     NSString *from = Clock(f.oldest), *to = Clock(f.newest);
     e.time = [from isEqualToString:to] ? to : [NSString stringWithFormat:@"%@ to %@", from, to];
-    NSArray<NSString *> *named = [f.subjects subarrayWithRange:NSMakeRange(0, MIN(f.subjects.count, (NSUInteger)12))];
-    NSString *list = n > 12 ? [NSString stringWithFormat:@"%@ and %ld more", [named componentsJoinedByString:@", "], (long)(n - 12)]
+    NSArray<NSString *> *named = f.subjects;
+    NSString *list = n > (NSInteger)named.count ? [NSString stringWithFormat:@"%@ and %ld more", [named componentsJoinedByString:@", "], (long)(n - (NSInteger)named.count)]
                             : [[[named subarrayWithRange:NSMakeRange(0, named.count - 1)] componentsJoinedByString:@", "] stringByAppendingFormat:@" and %@", named.lastObject];
     e.more = [list stringByAppendingString:@"."];
 }
 
 BOOL MMWindowLogFoldFailed(MMWindowLogFold **fold, MMWindowLogEntry *e, MMLogEntry *row, NSString *day, MMWindowLogEntry *last) {
     MMUndoRecord *r = [MMUndoRecord fromBody:row.body hasParts:NO];
-    NSString *key = [NSString stringWithFormat:@"%@\n%@\n%@\n%@", r.kind ?: @"", r.error ?: @"", e.who ?: @"", day ?: @""];
+    NSArray<NSString *> *key = @[r.kind ?: @"", r.error ?: @"", e.who ?: @"", day ?: @""];
     NSString *subject = r.subject.length ? r.subject : @"something";
     MMWindowLogFold *f = *fold;
-    if (f && last && f.entry == last && [f.key isEqualToString:key]) {
-        [f.subjects addObject:subject];
+    if (f && last && f.entry == last && [f.key isEqualToArray:key]) {
+        if (f.subjects.count < 12) [f.subjects addObject:subject];
+        f.count++;
+        f.groups = f.groups && [subject containsString:@"*"];
         f.oldest = row.at;
         Refold(f, row);
         return YES;
@@ -78,6 +84,7 @@ BOOL MMWindowLogFoldFailed(MMWindowLogFold **fold, MMWindowLogEntry *e, MMLogEnt
     f = [MMWindowLogFold new];
     f.key = key; f.kind = r.kind; f.error = r.error; f.entry = e;
     f.subjects = [NSMutableArray arrayWithObject:subject];
+    f.count = 1; f.groups = [subject containsString:@"*"];
     f.newest = f.oldest = row.at;
     *fold = f;
     return NO;

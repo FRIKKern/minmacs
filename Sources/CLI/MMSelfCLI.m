@@ -8,28 +8,40 @@
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
 #import "UI/MMFormat.h"
+#include <limits.h>
 
 static NSString *Pct(double v) { return [NSString stringWithFormat:v < 10 ? @"%.2f %%" : @"%.1f %%", v]; }
 static NSString *Mark(double v, double budget) { return v > budget ? @"over the budget" : @"within the budget"; }
 
 int MMSelfVerb(MMArgs *a) {
+    if (a.words.count) return [a usageError];
+    for (NSUInteger i = 0; i < a.all.count; i++) {
+        NSString *arg = a.all[i];
+        if ([arg isEqualToString:@"--"]) break;
+        if ([arg isEqualToString:@"--window"] && i + 1 < a.all.count && [a.all[i + 1] hasPrefix:@"--"]) return [a usageError];
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--window"] containsObject:arg] && ![arg hasPrefix:@"--window="])
+            return [a usageError];
+    }
     double window = 5;
     NSString *w = [a option:@"--window"];
-    if (w) {
-        NSScanner *sc = [NSScanner scannerWithString:w];
+    if ([a has:@"--window"]) {
+        NSScanner *sc = [NSScanner scannerWithString:w ?: @""];
+        sc.charactersToBeSkipped = nil;
         double n = 0;
-        if (![sc scanDouble:&n] || !sc.isAtEnd || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return [a usageError]; }
+        if (![sc scanDouble:&n] || !sc.isAtEnd || !isfinite(n) || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return [a usageError]; }
         window = n;
     }
-    if (a.words.count) return [a usageError];
     // The app's pid, from its own answer on core.sock. With no answer there is no app to read.
     NSDictionary *ping = [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.5];
-    pid_t pid = (pid_t)[ping[@"pid"] intValue];
-    MMSelfRead first = MMSelfReadPid(pid);
+    id value = ping[@"pid"];
+    double number = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
+    pid_t pid = 0;
+    if ([ping[@"ok"] isEqual:@YES] && number > 1 && number <= INT_MAX && floor(number) == number) pid = (pid_t)number;
+    MMSelfRead first = pid ? MMSelfReadPid(pid) : (MMSelfRead){0};
     if (!first.ok) { [a error:@"No MinMacs app is running, so there is nothing of its own to measure."]; return MMExitFailed; }
     [NSThread sleepForTimeInterval:window];
     MMSelfRead second = MMSelfReadPid(pid);
-    if (!second.ok) { [a error:@"MinMacs quit while it was measured."]; return MMExitFailed; }
+    if (!second.ok || second.running < first.running) { [a error:@"MinMacs quit while it was measured."]; return MMExitFailed; }
     NSString *version = [ping[@"version"] isKindOfClass:NSString.class] ? ping[@"version"] : @MM_VERSION;
     NSString *build = [ping[@"build"] isKindOfClass:NSString.class] ? ping[@"build"] : nil;
     NSDictionary *j = MMSelfReportWith(pid, first, second, window, version, build);
