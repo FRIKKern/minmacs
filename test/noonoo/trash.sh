@@ -33,9 +33,12 @@ check "noonoo: a refused Trash walk records no zero in its trend" 0 \
 check "noonoo: the Trash card explains the denial and omits the size" "1 0" \
   "$(nn_trash_tool verb clutter show trash >"$nn_trash_home/show.txt" 2>/dev/null
      printf '%s %s' "$(grep -c 'Permission denied[.] Full Disk Access' "$nn_trash_home/show.txt")" "$(grep -c '^ *Size ' "$nn_trash_home/show.txt")")"
-nn_trash_tool render "$nn_trash_home/render" >/dev/null 2>&1
-check "noonoo: the menu says the Trash needs Full Disk Access" 1 \
-  "$(grep -c '^TEXT summary Trash needs Full Disk Access[.]' "$nn_trash_home/render/checks.txt")"
+# MINMACS_TEST_HEADLESS=1 skips the image rendering, as in test/minmacs.sh.
+if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
+  nn_trash_tool render "$nn_trash_home/render" >/dev/null 2>&1
+  check "noonoo: the menu says the Trash needs Full Disk Access" 1 \
+    "$(grep -c '^TEXT summary Trash needs Full Disk Access[.]' "$nn_trash_home/render/checks.txt")"
+fi
 check "noonoo: the window leaves the denied Trash size unmeasured and explains why" "None permission denied True" \
   "$(nn_trash_tool verb window --json 2>/dev/null | python3 -c '
 import json, sys
