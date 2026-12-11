@@ -13,11 +13,15 @@ import time
 
 def prepare(root):
     (root / "test/lib").mkdir(parents=True)
+    (root / "tools").mkdir()
     (root / "tmp").mkdir()
-    for file in ("test.sh", "test/lib/fixtures.sh", "test/port.c", "test/realprefs.py"):
+    for file in ("test.sh", "test/lib/fixtures.sh", "test/port.c", "test/realprefs.py", "tools/fixture-group.pl"):
         shutil.copy2(file, root / file)
     (root / "test/core.sh").write_text(":\n")
-    return dict(os.environ, TMPDIR=str(root / "tmp"))
+    env = dict(os.environ, TMPDIR=str(root / "tmp"))
+    # The copy's cleanup stops every fixture group recorded where it looks: never the outer run's records.
+    env.pop("MINMACS_FIXTURE_GROUPS", None)
+    return env
 
 
 def process_details(pid, field):
