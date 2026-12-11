@@ -62,6 +62,12 @@ nac_env() {
     HOMEBREW_CACHE= CODEX_HOME="$nac_home/.codex" NN_PROJECTS= NN_MERGED= "$@"
 }
 nac_tool() { nac_env "$nn/tool" "$@"; }
+# A test runs hdiutil only from $MINMACS_TOOLS: the real one for its list of attached images, or one that cannot read it.
+nac_hdiutil() {
+  if [ "$1" = real ]; then printf '#!/bin/sh\nexec /usr/bin/hdiutil "$@"\n'; else printf '#!/bin/sh\nexit 1\n'; fi >"$nac/tools/hdiutil"
+  chmod +x "$nac/tools/hdiutil"
+}
+nac_hdiutil real
 nac_tool opt-in temp on
 nac_tool scan >/dev/null 2>&1
 nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
@@ -88,9 +94,9 @@ for target in sys.argv[2:]:
         print(f"  atime={stat.st_atime} mtime={stat.st_mtime}")' "$nac/list.json" "$@" >&2
   fi
 }
-nac_check_items "noonoo: Google Updater finds its stale packages and keeps recent CRXs, config and installed apps" "google-updater-downloads kept|google-updater-downloads kept|google-updater-downloads live|absent|absent|absent" \
+nac_check_items "noonoo: Google Updater finds its stale packages and keeps recent CRXs, config and installed apps" "google-updater-downloads free|google-updater-downloads free|google-updater-downloads live|absent|absent|absent" \
   "$nac_pkg" "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_crx/$nac_link_hash" "$nac_google/Current/GoogleUpdater.app"
-nac_check_items "noonoo: the Codex DMG, Sparkle update and stranded CLI archive have a guarded row" "codex-installer-downloads kept|codex-installer-downloads kept|codex-installer-downloads kept|absent" \
+nac_check_items "noonoo: the Codex DMG, Sparkle update and stranded CLI archive have a guarded row" "codex-installer-downloads free|codex-installer-downloads free|codex-installer-downloads free|absent" \
   "$nac_dmg" "$nac_sparkle" "$nac_installer" "$nac_home/.codex/packages/standalone/Codex.dmg"
 check "noonoo: download globs list each payload once with its on-disk spelling" "1 1 1" \
   "$(python3 -c 'import json,sys
@@ -102,7 +108,7 @@ for path in sys.argv[2:]:
 print(*matches)' "$nac/list.json" "$nac_pkg" "$nac_dmg" "$nac_held")"
 check "noonoo: broader Codex and temp cleanup cannot pick up guarded installers" "codex-app-cache kept|5" \
   "$(nac_item "$nac_codex")|$(python3 -c 'import json,sys; print(next(i["leftovers"] for i in json.load(open(sys.argv[1]))["items"] if i["path"]==sys.argv[2]))' "$nac/list.json" "$nac_tmp/tmp.*")"
-nac_check_items "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads kept|colima-image-downloads kept|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
+nac_check_items "noonoo: Colima and Lima guard download entries and leave live VM paths out" "colima-image-downloads free|colima-image-downloads free|colima-image-downloads kept|colima-image-downloads live|absent|absent" \
   "$nac_old_image" "$nac_native_image" "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "$nac_colima/default/diffdisk"
 nac_check_items "noonoo: Clang keeps recently read or written modules and protects their broader Xcode row" "clang-module-cache free|clang-module-cache live|clang-module-cache live|xcode-derived-data kept|absent" \
   "$nac_modules" "$nac_clang" "$nac_project_modules" "$nac_xcode/Project-a" "$nac_xcode/Project-b/ModuleCache.noindex"
@@ -131,13 +137,13 @@ done
   NAC_COLIMA_CACHE="$nac/cache[a]" nac_tool scan >/dev/null 2>&1
   NAC_COLIMA_CACHE="$nac/cache[a]" nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
 )
-nac_check_items "noonoo: COLIMA_CACHE_HOME brackets name only the literal cache root" "colima-image-downloads kept|absent" \
+nac_check_items "noonoo: COLIMA_CACHE_HOME brackets name only the literal cache root" "colima-image-downloads free|absent" \
   "$nac/$nac_payload/$nac_hash" "$nac/cachea/caches/$nac_hash"
 (
   NAC_XDG_CACHE="$nac/xdg[b]" nac_tool scan >/dev/null 2>&1
   NAC_XDG_CACHE="$nac/xdg[b]" nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
 )
-nac_check_items "noonoo: XDG_CACHE_HOME brackets resolve only the literal Colima cache root" "colima-image-downloads kept|absent" \
+nac_check_items "noonoo: XDG_CACHE_HOME brackets resolve only the literal Colima cache root" "colima-image-downloads free|absent" \
   "$nac/xdg[b]/colima/caches/$nac_hash" "$nac/xdgb/colima/caches/$nac_hash"
 nac_tool scan >/dev/null 2>&1
 
@@ -149,10 +155,39 @@ done
 nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
 nac_check_items "noonoo: discovery keeps a cache when enumeration ends partway through" "clang-module-cache live" "$nac_modules"
 nac_tool scan >/dev/null 2>&1
-for nac_download in "$nac_pkg" "$nac_dmg" "$nac_old_image"; do
-  check "noonoo: ${nac_download##*/} stays when active use cannot be verified" "1 yes yes" \
-    "$(nac_tool verb clean "$nac_download" >"$nac/use.txt" 2>&1; echo $?) $(grep -Fq 'installer or image use could not be verified' "$nac/use.txt" && echo yes || echo no) $([ -f "$nac_download" ] && echo yes || echo no)"
+
+# Issue #319: an installer or VM image moves only when MinMacs establishes that nothing uses it. Unknown use keeps it.
+nac_hdiutil broken
+nac_tool scan >/dev/null 2>&1
+nac_tool verb clutter list --json >"$nac/list.json" 2>/dev/null
+check "noonoo: the list keeps a payload and says why when the attached disk images cannot be listed" \
+  "kept: the attached disk images could not be listed, so whether it is in use is unknown" \
+  "$(python3 -c 'import json,sys
+item=next((i for i in json.load(open(sys.argv[1]))["items"] if i["path"]==sys.argv[2]), {})
+print("{}: {}".format(item.get("state"), item.get("why")))' "$nac/list.json" "$nac_pkg")"
+for nac_download in "$nac_pkg" "$nac_old_image"; do
+  check "noonoo: ${nac_download##*/} stays when the attached disk images cannot be listed" "1 yes yes" \
+    "$(nac_tool verb clean "$nac_download" >"$nac/use.txt" 2>&1; echo $?) $(grep -Fq 'the attached disk images could not be listed' "$nac/use.txt" && echo yes || echo no) $([ -f "$nac_download" ] && echo yes || echo no)"
 done
+nac_hdiutil real
+nac_tool scan >/dev/null 2>&1
+check "noonoo: a Codex download stays when the kernel cannot say whether anything uses it" "1 yes yes" \
+  "$(MINMACS_TEST_PAYLOAD_USE=1 nac_tool verb clean "$nac_dmg" >"$nac/use.txt" 2>&1; echo $?) $(grep -Fq 'whether another process or a VM is using it could not be checked' "$nac/use.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
+
+# A raw image attached with no mount: hdiutil lists it, and diskimages keeps its file open.
+nac_attached="$nac_codex/Downloads/Codex-attached.dmg"
+head -c 524288 /dev/zero >"$nac_attached"
+nac_dev=$(/usr/bin/hdiutil attach -nomount -noverify -noautofsck -imagekey diskimage-class=CRawDiskImage "$nac_attached" 2>"$nac/attach.err" | awk '/^\/dev\//{print $1; exit}')
+check "noonoo: the raw disk image fixture attaches without a mount" yes "$([ -n "$nac_dev" ] && echo yes || echo no)"
+if [ -n "$nac_dev" ]; then
+  nac_old "$nac_attached"
+  nac_tool scan >/dev/null 2>&1
+  check "noonoo: an installer attached as a disk image stays and says so" "1 yes yes" \
+    "$(nac_tool verb clean "$nac_attached" >"$nac/attached.txt" 2>&1; echo $?) $(grep -Fq 'it is attached as a disk image' "$nac/attached.txt" && echo yes || echo no) $([ -f "$nac_attached" ] && echo yes || echo no)"
+  /usr/bin/hdiutil detach "$nac_dev" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$nac_dev" >/dev/null 2>&1
+else
+  cat "$nac/attach.err" >&2
+fi
 
 nac_ready() {
   python3 -c 'import pathlib,sys,time
@@ -176,6 +211,19 @@ if [ "$nac_compiled" = 0 ]; then
     "$(nac_tool verb clean "$nac_held" >"$nac/held.txt" 2>&1; echo $?) $(grep -q 'has a file open in it' "$nac/held.txt" && echo yes || echo no)"
   kill "$nac_pid" 2>/dev/null; wait "$nac_pid" 2>/dev/null
   procs=$(printf '%s' "$procs" | sed "s/ $nac_pid//")
+
+  # A running VM's backing file, mapped with no descriptor left: the process census cannot see it, the kernel can.
+  nac_vm="$nac_colima/_cache/download/running.qcow2"
+  printf 'fixture\n' >"$nac_vm"
+  "$nac/$nac_compiler" "$nac/vm-ready" "$nac_vm" &
+  nac_pid=$!; procs="$procs $nac_pid"
+  check "noonoo: the VM image holder signaled readiness" 0 "$(nac_ready "$nac/vm-ready"; echo $?)"
+  nac_old "$nac_vm"
+  nac_tool scan >/dev/null 2>&1
+  check "noonoo: a VM image mapped by a running process stays, though no open file shows it" "1 yes yes" \
+    "$(nac_tool verb clean "$nac_vm" >"$nac/vm.txt" 2>&1; echo $?) $(grep -Fq 'a running VM or an attached disk image is using it' "$nac/vm.txt" && echo yes || echo no) $([ -f "$nac_vm" ] && echo yes || echo no)"
+  kill "$nac_pid" 2>/dev/null; wait "$nac_pid" 2>/dev/null
+  procs=$(printf '%s' "$procs" | sed "s/ $nac_pid//")
 fi
 
 for nac_swap in item parent descendant; do
@@ -195,6 +243,14 @@ nac_old "$nac_dmg"
 touch -m "$nac_dmg"
 check "noonoo: a write after the scan keeps a Codex download" "1 yes yes" \
   "$(nac_tool verb clean "$nac_dmg" >"$nac/recent.txt" 2>&1; echo $?) $(grep -Fq 'it was used' "$nac/recent.txt" && echo yes || echo no) $([ -f "$nac_dmg" ] && echo yes || echo no)"
+nac_tool scan >/dev/null 2>&1
+for nac_download in "$nac_pkg" "$nac_old_image"; do
+  nac_clean_status=0
+  nac_tool verb clean "$nac_download" --json >"$nac/free.json" 2>"$nac/free.err" || nac_clean_status=$?
+  check "noonoo: a stale ${nac_download##*/} that nothing uses moves to the fixture Trash with Undo" "0 True yes" \
+    "$nac_clean_status $(json 'j[0]["ok"] and j[0]["canRestore"]' <"$nac/free.json") $([ ! -e "$nac_download" ] && [ -f "$nac/Trash/${nac_download##*/}" ] && echo yes || echo no)"
+  if [ "$nac_clean_status" != 0 ]; then cat "$nac/free.err" >&2; fi
+done
 nac_clean_status=0
 nac_tool verb clean "$nac_modules" --json >"$nac/clean.json" 2>"$nac/clean.err" || nac_clean_status=$?
 check "noonoo: the checked Clang cache moves to the fixture Trash with Undo" "0 True yes" \

@@ -438,6 +438,10 @@ static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, 
         return nil;
     }
     if (MMOpenUnder(@[path]).count) return TrashItemInUse();
+    BOOL inUse = NO;
+    NSString *payload = [check payloadUseProblemAtPath:path inUse:&inUse];
+    if (payload) return [NSError errorWithDomain:@"MMUndo" code:inUse ? EBUSY : EPERM
+                                        userInfo:@{NSLocalizedDescriptionKey: payload}];
     return [check matchesIdentityAtPath:path] ? nil : TrashItemChanged();
 }
 
