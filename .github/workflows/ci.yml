@@ -14,6 +14,10 @@ on:
 # approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
 # before a step runs. Setting the variable to anything but true, or deleting it, is the off switch: back to macos-15.
 # The gate job stays on ubuntu-latest. release.yml stays on GitHub's runners.
+#
+# Shards marked gui (1: render-bin's off-screen windows and PNGs; 4: the window tests, which open the real panel and
+# take keyboard focus) also ask for the label gui, which only the Air's runners (air-mm-*) carry: screenshot and window
+# tests never run on the Studio. With the variable off they run on macos-15 like every other shard.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,13 +31,14 @@ jobs:
   # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
   test:
     name: test ${{ matrix.shard }}
-    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && (matrix.gui && fromJSON('["self-hosted","studio-mm","gui"]') || fromJSON('["self-hosted","studio-mm"]')) || 'macos-15' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 1
+            gui: true
             sections: locohost ask
             render: true
           - shard: 2
@@ -41,6 +46,7 @@ jobs:
           - shard: 3
             sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
           - shard: 4
+            gui: true
             sections: docs gains know noonoo senses window wrapup store ui unsized
           - shard: 5
             sections: act bench device history insomnia minmacs polish unattended
