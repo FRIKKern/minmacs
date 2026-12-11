@@ -342,13 +342,28 @@ static int Folders(NSString *dir) {
     [w stop];
     BOOL sawSkipped = NO;
     for (NSString *path in seen) if ([path containsString:@"node_modules"]) sawSkipped = YES;
-    uint64_t saved = strtoull([NSString stringWithContentsOfFile:idFile encoding:NSUTF8StringEncoding error:nil].UTF8String ?: "0", NULL, 10);
+    FSEventStreamEventId saved = strtoull([NSString stringWithContentsOfFile:idFile encoding:NSUTF8StringEncoding error:nil].UTF8String ?: "0", NULL, 10);
+    BOOL savedOk = saved != 0 && saved != kFSEventStreamEventIdSinceNow;   // as MMFolderWatch reads it back
 
     // Make the change with the test watch stopped. Flush the new stream so the test sees any pending
     // journal events before it takes a snapshot of what replay delivered.
     BOOL madeLater = [fm createDirectoryAtPath:later withIntermediateDirectories:YES attributes:nil error:nil];
     BOOL wroteReplay = [@"y" writeToFile:[later stringByAppendingPathComponent:@"b.txt"]
                                  atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    // A replay from before the saved id is an event whose id is at or below it. FSEvents replays only ids above it.
+    // A folder alone does not tell: fseventsd can number a late event for src after the first watch stopped, and the
+    // replay passes that on as new, rightly. So each event the next watch passes on is judged by its id. Id 0 is a
+    // root change, which has no place in the journal, and the "since now" sentinel is never an event's id. After a
+    // wrap the ids start again, so they say nothing about the saved one.
+    NSMutableArray<NSString *> *passedOld = [NSMutableArray new], *srcLater = [NSMutableArray new];
+    [MMFolderWatch setPassedOnForTesting:^(NSString *d, FSEventStreamEventId eid, FSEventStreamEventFlags f) {
+        if (!eid || eid == kFSEventStreamEventIdSinceNow || (f & kFSEventStreamEventFlagEventIdsWrapped)) return;
+        NSString *at = [NSString stringWithFormat:@"%@@%llu", d.lastPathComponent, eid];
+        @synchronized (passedOld) {
+            if (eid <= saved) [passedOld addObject:at];
+            else if ([d isEqualToString:src]) [srcLater addObject:at];
+        }
+    }];
     [seen removeAllObjects];
     [watchedRescans removeAllObjects];
     MMFolderWatch *w2 = [MMFolderWatch watch:@[dir] name:@"fixture" skip:skip changed:changed];
@@ -358,7 +373,7 @@ static int Folders(NSString *dir) {
         return SawFolder(later, seen, watchedRescans) || SawFolder(dir, seen, watchedRescans);
     });
     [w2 stop];
-    BOOL replayedOld = [seen containsObject:src];
+    [MMFolderWatch setPassedOnForTesting:nil];
 
     // Issue #84: now and then FSEvents delivers an event of the replay once more, with the same id, after the replay
     // ended. A watch with no stream gets the batches by hand: the replay brings ids 5 and 7 and ends, then 7 comes
@@ -379,8 +394,13 @@ static int Folders(NSString *dir) {
     hand(base + 7, "/w/seven", kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped);
     hand(base + 6, "/w/six", 0);
     hand(base + 8, "/w/eight", 0);
-    Out(@{@"savedAtStart": @(savedAtStart), @"live": @(live), @"sawSkipped": @(sawSkipped), @"savedId": @(saved > 0),
-          @"replayed": @(replayed), @"replayedBeforeSavedId": @(replayedOld), @"label": label ?: @"",
+    NSArray *atOrBefore, *srcAfter;
+    @synchronized (passedOld) { atOrBefore = [passedOld copy]; srcAfter = [srcLater copy]; }
+    Out(@{@"savedAtStart": @(savedAtStart), @"live": @(live), @"sawSkipped": @(sawSkipped), @"savedId": @(savedOk),
+          @"replayed": @(replayed), @"replayedBeforeSavedId": @(savedOk && atOrBefore.count > 0), @"label": label ?: @"",
+          @"savedEventId": [NSString stringWithFormat:@"%llu", saved],
+          @"passedOnAtOrBeforeSavedId": [atOrBefore componentsJoinedByString:@" "],
+          @"srcAfterSavedId": [srcAfter componentsJoinedByString:@" "],
           @"passedOn": [passedOn componentsJoinedByString:@" "], @"rescans": [rescans componentsJoinedByString:@" "]});
     return 0;
 }
