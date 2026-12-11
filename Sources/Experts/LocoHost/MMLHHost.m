@@ -274,7 +274,7 @@ static MMRowMark MarkFor(MMLHHost *h, MMLHView *v) {
 
 /// The third fact of a row: who has it open, when it goes, when it was used, else how long it has run.
 static NSString *ThirdFact(MMLHHost *h, MMLHView *v) {
-    if (h.clients.count) return [@"in " stringByAppendingString:MMCut(h.clients.firstObject, 28)];
+    if (h.clients.count) return [@"in " stringByAppendingString:MMCut(MMAppName(h.clients.firstObject), 28)];
     if (h.isDev && [v.plan[h.findingID][@"stop"] boolValue]) return @"goes at the next review";
     if (h.isDev && h.state == MMLHActive) return @"in use now";
     if (h.isDev && h.lastActive) return [@"used " stringByAppendingString:MMAgo(h.lastActive)];
@@ -284,7 +284,7 @@ static NSString *ThirdFact(MMLHHost *h, MMLHView *v) {
 /// Who runs a service, for its row: the app or manager that started it. Empty when only launchd is known.
 static NSString *Owner(MMLHHost *h) {
     NSString *first = [h.launcher componentsSeparatedByString:@" · "].lastObject ?: @"";
-    return [first isEqualToString:@"launchd"] || [first isEqualToString:@"parent exited"] ? @"" : first;
+    return [first isEqualToString:@"launchd"] || [first isEqualToString:@"parent exited"] ? @"" : MMAppName(first);
 }
 
 /// YES when launchd or Homebrew keeps the service running, so a stop from here would only make it start again.
@@ -377,6 +377,13 @@ MMMenuSpec *MMLHMenu(MMLHView *v) {
 
 #pragma mark - Card
 
+/// The apps a card names, each as MMAppName shows it.
+static NSArray<NSString *> *AppNames(NSArray<NSString *> *names) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *n in names) [out addObject:MMAppName(n)];
+    return out;
+}
+
 /// "pnpm dev --port 3300 · cmux" reads "pnpm dev · cmux": the full command is in the CLI.
 static NSString *ShortLauncher(NSString *launcher) {
     NSMutableArray *by = [[launcher componentsSeparatedByString:@" · "] mutableCopy];
@@ -384,6 +391,7 @@ static NSString *ShortLauncher(NSString *launcher) {
     NSArray *w = [by[0] componentsSeparatedByString:@" "];
     NSUInteger keep = w.count > 2 && [w[1] isEqualToString:@"run"] ? 3 : 2;   // "npm run dev", "pnpm dev"
     by[0] = [[w subarrayWithRange:NSMakeRange(0, MIN(keep, w.count))] componentsJoinedByString:@" "];
+    for (NSUInteger i = 0; i < by.count; i++) by[i] = MMAppName(by[i]);   // "T3 Code (Beta)" reads "T3 Code Beta"
     return [by componentsJoinedByString:@" · "];
 }
 
@@ -454,7 +462,7 @@ MMCardSpec *MMLHCard(MMLHHost *h, MMLHView *v) {
     [facts addObject:[MMCardFact label:@"Where" value:h.placeLabel ?: @""]];
     [facts addObject:[MMCardFact label:@"Up" value:[NSString stringWithFormat:@"%@, started by %@", MMDuration(-h.started.timeIntervalSinceNow), ShortLauncher(h.launcher)]]];
     [facts addObject:[MMCardFact label:@"Uses" value:[NSString stringWithFormat:@"%@ · %.0f%% CPU%@", MMBytes(h.memory), h.cpuPercent,
-                                                       h.clients.count ? [@" · open in " stringByAppendingString:[h.clients componentsJoinedByString:@", "]] : @""]]];
+                                                       h.clients.count ? [@" · open in " stringByAppendingString:[AppNames(h.clients) componentsJoinedByString:@", "]] : @""]]];
     NSDictionary *link = v.links[h.findingID];
     if (link) {
         MMCardFact *f = [MMCardFact label:Str(link[@"label"]) ?: @"Worktree" value:Str(link[@"value"]) ?: @""];
