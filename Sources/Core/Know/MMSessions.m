@@ -443,9 +443,9 @@ static NSString *URIPath(NSString *path) {
     return [path stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
-/// Issue #114: SQLite opens a database, and its -wal, -shm and -journal files, by path, so a pipe, a link or a file
-/// of someone else's put there after PlainOrMissing looked would still be opened, and a pipe would hold the open for
-/// ever. Reading through /dev/fd/N, as MMMigrate does, would break mode=ro, since SQLite looks for -wal and -shm
+/// Issue #114: SQLite opens a database, Codex's or Hermes's state.db, and its -wal, -shm and -journal files by path,
+/// so a pipe, a link or a file of someone else's put there after PlainOrMissing looked would still be opened, and a
+/// pipe would hold the open for ever. Reading through /dev/fd/N, as MMMigrate does, would break mode=ro, since SQLite looks for -wal and -shm
 /// beside the name it was given. So while gGuardOpens is set on this thread, every open() of the unix VFS goes
 /// through GuardedOpen: it opens with O_NONBLOCK and O_NOFOLLOW_ANY, and hands SQLite the descriptor only when fstat
 /// says it is a regular file this user owns. SQLite then reads only through the descriptor that was checked.
@@ -492,7 +492,8 @@ static NSString *ResolvedDir(NSString *dir) {
 /// TESTS.md question 10. mode=ro needs the -shm file, which exists while Codex has the database open.
 /// Without it a read-only connection cannot create one, so immutable=1 is used, which is safe while nothing writes.
 /// Call it, use the connection and close it with gGuardOpens set: SQLite opens -wal, -shm and -journal at its reads.
-static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut) {
+/// onReadQueue: the caller is the session read, so Opening names the file for the stall and the check's hook.
+static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut, BOOL onReadQueue) {
     BOOL there = NO, shm = NO;
     sqlite3_vfs *vfs = GuardedVFS();
     if (!vfs || !gGuardOpens) return NULL;
@@ -503,7 +504,7 @@ static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut) {
     if (!PlainOrMissing([path stringByAppendingString:@"-shm"], &shm)) return NULL;
     NSString *mode = shm ? @"mode=ro" : @"immutable=1";
     if (modeOut) *modeOut = mode;
-    Opening(path);
+    if (onReadQueue) Opening(path);
     NSString *uri = [NSString stringWithFormat:@"file:%@?%@", URIPath(path), mode];
     sqlite3 *db = NULL;
     // SQLITE_OPEN_NOFOLLOW: SQLite refuses a link anywhere in the name rather than open what it points to.
@@ -524,7 +525,7 @@ static NSString *Col(sqlite3_stmt *st, int i) {
 
 /// Every thread updated in the window, with its newest turn's status. Read-only, and it never walks rollout folders.
 static NSArray<MMSession *> *CodexSessionsGuarded(NSString *home, NSString **modeOut) {
-    sqlite3 *db = OpenCodexDB([home stringByAppendingPathComponent:@"state_5.sqlite"], modeOut);
+    sqlite3 *db = OpenCodexDB([home stringByAppendingPathComponent:@"state_5.sqlite"], modeOut, YES);
     if (!db) return @[];
     NSMutableArray<MMSession *> *out = [NSMutableArray new];
     NSMutableDictionary<NSString *, MMSession *> *byID = [NSMutableDictionary new];
@@ -552,7 +553,7 @@ static NSArray<MMSession *> *CodexSessionsGuarded(NSString *home, NSString **mod
     sqlite3_finalize(st);
     sqlite3_close(db);
 
-    db = OpenCodexDB([home stringByAppendingPathComponent:@"thread_history_1.sqlite"], NULL);
+    db = OpenCodexDB([home stringByAppendingPathComponent:@"thread_history_1.sqlite"], NULL, YES);
     if (db && byID.count) {
         // The newest turn of each thread. A live turn is written as inProgress and updated in place.
         const char *tq = "SELECT t.thread_id, t.status, t.started_at, t.completed_at FROM thread_turns t "
@@ -605,13 +606,17 @@ NSSet<NSNumber *> *MMHermesTurnPids(void) {
     @synchronized (MMSessions.class) { if (last && now - lastAt < 2) return last; }
     NSMutableSet<NSNumber *> *out = [NSMutableSet new];
     NSString *home = HermesDir();
-    if (!MMBackgroundReadWhyNot(home)) {
+    if (!MMBackgroundReadWhyNot(home) && (home = ResolvedDir(home))) {
+        // Each folder with its links resolved, as for Codex, since the guarded opens follow none, issue #114.
         NSMutableArray<NSString *> *dbs = [NSMutableArray arrayWithObject:[home stringByAppendingPathComponent:@"state.db"]];
         NSString *profiles = [home stringByAppendingPathComponent:@"profiles"];
-        for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:profiles error:NULL] ?: @[])
-            [dbs addObject:[[profiles stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"state.db"]];
+        for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:profiles error:NULL] ?: @[]) {
+            NSString *profile = ResolvedDir([profiles stringByAppendingPathComponent:n]);
+            if (profile) [dbs addObject:[profile stringByAppendingPathComponent:@"state.db"]];
+        }
+        gGuardOpens = YES;
         for (NSString *path in dbs) {
-            sqlite3 *db = OpenCodexDB(path, NULL);
+            sqlite3 *db = OpenCodexDB(path, NULL, NO);
             if (!db) continue;
             // Only the lease's holder and expiry. The sessions and messages tables hold the conversation and are never read.
             sqlite3_stmt *st = NULL;
@@ -623,6 +628,7 @@ NSSet<NSNumber *> *MMHermesTurnPids(void) {
             sqlite3_finalize(st);
             sqlite3_close(db);
         }
+        gGuardOpens = NO;
     }
     @synchronized (MMSessions.class) { last = out; lastAt = now; }
     return out;
