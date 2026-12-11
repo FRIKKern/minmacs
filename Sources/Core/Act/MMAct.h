@@ -242,7 +242,8 @@ NSString *MMWrapUpStepName(MMWrapUpStep step);         // servers, helpers, tabs
 @property (readonly) BOOL freedPartial;
 @property (readonly) NSUInteger servers;                // server parts
 /// {path, ready, whyNot, freedBytes, freedBytesPartial, parts: [{step, expert, title, findingID, whyNot, dryRun}]},
-/// for --json. freedBytes is null when nothing of it is measured, and never a 0 nobody read.
+/// for --json. freedBytes is a sum, so it is a number with freedBytesPartial, as every sum in --json, issue #100:
+/// with freedBytesPartial YES it is of the measured parts alone, 0 when none is measured, and no total.
 - (NSDictionary *)json:(BOOL)dryRuns;
 @end
 
