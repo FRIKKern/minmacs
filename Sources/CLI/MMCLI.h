@@ -86,5 +86,5 @@ void MMSetCLIFactSource(id<MMFactSource> source);
 /// Menu and card specs are main thread only, and a verb in the app runs on the socket queue.
 void MMOnMain(dispatch_block_t block);
 
-/// A JSON-safe copy: dates become seconds since 1970, and values JSON cannot hold become strings.
+/// A JSON-safe copy: dates become seconds since 1970, non-finite numbers become null, and other objects become strings.
 id MMJSONSafe(id value);

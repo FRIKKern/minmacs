@@ -324,24 +324,6 @@ void MMOnMain(dispatch_block_t block) {
     if (NSThread.isMainThread) block(); else dispatch_sync(dispatch_get_main_queue(), block);
 }
 
-id MMJSONSafe(id v) {
-    if (!v || v == NSNull.null) return NSNull.null;
-    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) return v;
-    if ([v isKindOfClass:NSDate.class]) return @(round([v timeIntervalSince1970]));
-    if ([v isKindOfClass:NSURL.class]) return [v absoluteString];
-    if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSSet.class]) {
-        NSMutableArray *a = [NSMutableArray new];
-        for (id x in v) [a addObject:MMJSONSafe(x)];
-        return a;
-    }
-    if ([v isKindOfClass:NSDictionary.class]) {
-        NSMutableDictionary *d = [NSMutableDictionary new];
-        [v enumerateKeysAndObjectsUsingBlock:^(id k, id x, BOOL *stop) { d[[k description]] = MMJSONSafe(x); }];
-        return d;
-    }
-    return [v description];
-}
-
 #pragma mark - Running a verb
 
 /// The words with the legacy alias applied when the verb is not a registered one.
