@@ -6,6 +6,7 @@
 //   tool lid        lid mode turned on with no sudoers rule: refused at once while unattended, with its notice, and
 //                   macOS's prompt only for a person. The commands go to $MINMACS_INSOMNIA_CMD, test/insomnia/fakecmd.sh
 //   tool prompt     MMPromptWhyNot: macOS's own prompt only for a person at this Mac, issue #164
+//   tool goto       Go-to a Terminal or iTerm2 tab runs no script that would wait on macOS's Automation prompt with nobody here
 // Each prints one line per check, CHECK<TAB>name<TAB>want<TAB>got, and END last.
 // Nothing here acts on anything outside the test home: the actions are fakes that fail their own check, the record
 // ids name nothing, the lid override meets MMLidOverride's refusal in a test home, and the login item is a fake.
@@ -19,6 +20,8 @@
 #import "Experts/LocoHost/MMLocoHost.h"
 #import "Experts/Insomnia/MMInsomnia.h"
 #import "Experts/MinMacs/MMMinMacs.h"
+#import "Core/Know/MMWhere.h"
+#import <CoreServices/CoreServices.h>
 
 static void T(NSString *name, NSString *want, NSString *got) { printf("CHECK\t%s\t%s\t%s\n", name.UTF8String, want.UTF8String, (got ?: @"(nil)").UTF8String); fflush(stdout); }
 static NSString *YN(BOOL b) { return b ? @"yes" : @"no"; }
@@ -169,6 +172,41 @@ static void Prompt(void) {
     setenv("MINMACS_AWAY_SECONDS", "0", 1);
 }
 
+@interface MMPlace (UTest)
+- (void)setKind:(MMPlaceKind)kind;
+- (void)setTty:(NSString *)tty;
+- (void)setApp:(NSString *)app;
+@end
+
+/// MMGoToTabWhyNot, and MMGoTo to a Terminal tab whose Automation macOS has not asked about yet. No windows: the place
+/// has no app pid, so nothing comes forward, and macOS's answer is $MINMACS_AUTOMATION_ANSWER.
+static void GoTo(void) {
+    NSString *away = MMPromptWhyNot(NO, NO, 600);
+    T(@"goto: not asked yet and nobody here, no script", @"yes", YN(MMGoToTabWhyNot(errAEEventWouldRequireUserConsent, away) != nil));
+    T(@"goto: and the reason says why", @"yes",
+      YN([MMGoToTabWhyNot(errAEEventWouldRequireUserConsent, away) hasSuffix:@"nobody would answer macOS's prompt"]));
+    T(@"goto: not asked yet with a person here, the script runs", @"yes", YN(MMGoToTabWhyNot(errAEEventWouldRequireUserConsent, nil) == nil));
+    T(@"goto: granted or denied asks nothing, so the script runs as before", @"yes yes",
+      [NSString stringWithFormat:@"%@ %@", YN(MMGoToTabWhyNot(noErr, away) == nil), YN(MMGoToTabWhyNot(errAEEventNotPermitted, away) == nil)]);
+    MMPlace *p = [MMPlace new];
+    p.kind = MMPlaceTerminal; p.tty = @"ttys999"; p.app = @"Terminal";
+    setenv("MINMACS_AUTOMATION_ANSWER", [NSString stringWithFormat:@"%d", errAEEventWouldRequireUserConsent].UTF8String, 1);
+    setenv("MINMACS_AWAY_SECONDS", "600", 1);
+    __block BOOL went = YES; __block NSString *err = nil;
+    NSDate *t0 = NSDate.date;
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ NSString *e = nil; went = MMGoTo(p, &e); err = e; });
+    T(@"goto: nobody here, Go-to a Terminal tab ends at once without the script", @"no yes",
+      [NSString stringWithFormat:@"%@ %@", YN(went), YN(-t0.timeIntervalSinceNow < 5)]);
+    T(@"goto: and says why", @"yes", YN([err hasPrefix:@"macOS has not yet asked whether MinMacs may select its tabs"]));
+    setenv("MINMACS_UNATTENDED", "1", 1);
+    setenv("MINMACS_AWAY_SECONDS", "0", 1);
+    err = nil;
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ NSString *e = nil; went = MMGoTo(p, &e); err = e; });
+    T(@"goto: unattended, the same, even right after a key press", @"no yes", [NSString stringWithFormat:@"%@ %@", YN(went), YN([err containsString:@"runs unattended"])]);
+    unsetenv("MINMACS_UNATTENDED");
+    unsetenv("MINMACS_AUTOMATION_ANSWER");
+}
+
 static void Notice(void) {
     UNotifier *n = [UNotifier new];
     MMUseNotifier(n);
@@ -264,7 +302,7 @@ static void Welcome(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
-        if (!home.length || argc < 2) { fprintf(stderr, "usage: MINMACS_HOME=<test home> tool notice|paths|welcome|lid|prompt\n"); return 2; }
+        if (!home.length || argc < 2) { fprintf(stderr, "usage: MINMACS_HOME=<test home> tool notice|paths|welcome|lid|prompt|goto\n"); return 2; }
         unsetenv("MINMACS_UNATTENDED");
         // A person touched this Mac just now, unless a check says otherwise: MMPromptWhyNot reads it.
         setenv("MINMACS_AWAY_SECONDS", "0", 1);
@@ -274,6 +312,7 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"welcome"]) Welcome();
         else if ([mode isEqualToString:@"lid"]) Lid();
         else if ([mode isEqualToString:@"prompt"]) Prompt();
+        else if ([mode isEqualToString:@"goto"]) GoTo();
         else { fprintf(stderr, "unknown mode %s\n", argv[1]); return 2; }
         printf("END\n");
     }
