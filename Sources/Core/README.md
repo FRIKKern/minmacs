@@ -31,6 +31,7 @@ The shared core of MinMacs 2.0. Issue #11 wrote it as headers. Each type's doc c
 | P16 | `Know/MMTreeDisk.h` | `MMTreeDisk`: one walk per checkout for its size, freed bytes, caches and newest change, from WorkForest's WalkDisk |
 | P17, P18 | `Know/MMRegistry.h` | `MMAgentRow`, `MMAgent`, `MMRegistry` and the ranked working signal |
 | P19 to P22, P64 | `Know/MMSessions.h` | `MMSession`, `MMSessions`, `MMAgentEvents`, `MMHookIngest` |
+| New, #121 | `Know/MMRealPath.h` | `MMRealPathKnown`: a path's resolved form, kept while stat of the path and of its answer give the same device and inode, at most 10 minutes; `MMRealPathFresh` for the check before an action; `MMRealPathCalls` counts realpath calls |
 | none | `Know/MMWhere.h` | `MMPlace`, `MMWhereIs`, `MMGoTo`, from LocoHost's Where |
 | none | `Know/MMAppInsides.h` | `MMAppInsides`, `MMInsidesNode` and the reader seam of an app that knows its insides; `MMCmuxInsides` reads cmux |
 | New | `Know/MMPulls.h` | `MMPull`, `MMPulls`: a worktree's pull request from the person's own `gh`, asked only while the window shows its story, kept five minutes per repo and branch |
