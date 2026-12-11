@@ -39,6 +39,24 @@ wu_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && echo yes || echo no; }
 # Only our fixture port: its listener is the server this section started or restored.
 wu_listener() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1; }
 wu_wait() { i=0; while [ $i -lt 100 ] && ! eval "$1"; do sleep 0.1; i=$((i+1)); done; }
+# wu_run <path>: a Wrap Up that runs, its JSON in J and its exit in r. On hosted CI runners a process sometimes has a
+# file open in the node_modules a fixture just wrote, and the fresh check refuses, kept: or cannot run now: "a running
+# process has a file open in it", before anything runs: no record, nothing moved. Only that refusal is tried again, up
+# to 5 times a second apart, each logged with the processes that hold files in the worktree. A refusal that never
+# clears still fails the case's own checks.
+wu_run() {
+  wu_try=0
+  while :; do
+    J=$("$T" verb work wrap-up "$1" --json); r=$?
+    [ "$r" = 1 ] && [ "$wu_try" -lt 5 ] || return 0
+    wu_why=$(echo "$J" | json "'' if 'rid' in j else j.get('error') or ''" 2>/dev/null)
+    case "$wu_why" in *": kept: a running process has a file open in it"|*": cannot run now: a running process has a file open in it") ;; *) return 0 ;; esac
+    wu_try=$((wu_try + 1))
+    printf '  info  wrapup: try %d was refused before it ran: %s; holding files in it: %s\n' "$wu_try" "$wu_why" \
+      "$(lsof -nP +D "$1" 2>/dev/null | awk 'NR > 1 { print $1 "/" $2 }' | sort -u | tr '\n' ' ')"
+    sleep 1
+  done
+}
 
 echo "-- fixtures in $wu"
 G() { git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false -c init.defaultBranch=main -c advice.detachedHead=false "$@"; }
@@ -294,7 +312,7 @@ wu_removal_old smart
 echo "-- a part that fails stops the rest, and the record says which"
 for f in "$F" "$F/node_modules" "$F/.env.local"; do touch -h -t 202601010000 "$f"; done
 wu_helper 2 stubborn; WU_STUB=$(cat "$wu/pids/helper-2"); procs="$procs $WU_STUB"
-J=$("$T" verb work wrap-up "$F" --json); r=$?
+wu_run "$F"
 check "wrapup: a stubborn helper fails the run, exit 1" "1 failed" "$r $(echo "$J" | json "j['state']")"
 check "wrapup: the record names the helper part" "helpers yes" \
   "$(echo "$J" | json "j['failedPart']['step'] + (' yes' if '$WH' in j['failedPart']['title'] else ' ' + j['failedPart']['title'])")"
