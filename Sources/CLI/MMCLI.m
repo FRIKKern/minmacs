@@ -459,11 +459,15 @@ int MMRunCLI(int argc, const char *argv[]) {
     NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
     // Ask the running app first unless the command runs here or the caller sets MINMACS_COLD=1.
     BOOL cold = [NSProcessInfo.processInfo.environment[@"MINMACS_COLD"] isEqualToString:@"1"];
-    if (spec.validate) {
+    // Issue #326: the words are checked here, before any ping, so a bad one never reaches the app. An app older than
+    // this CLI ignores a flag it does not know, and would run the verb as if it were not there. A value flag given
+    // last, such as "gains --days", is refused for every verb, as Run refuses it; a verb with validate checks the rest.
+    {
         NSArray *rest = [resolved subarrayWithRange:NSMakeRange(1, resolved.count - 1)];
         MMArgs *args = [MMArgs verb:spec.verb words:rest usage:spec.usage];
         args.program = program;
-        if (!spec.validate(args)) return [args usageError];
+        if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
+        if (spec.validate && !spec.validate(args)) return [args usageError];
         // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
         if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;
     }

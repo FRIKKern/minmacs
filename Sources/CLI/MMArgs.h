@@ -45,6 +45,12 @@ enum {
 - (BOOL)has:(NSString *)flag;
 /// The value of a flag given as "--port 3000" or "--port=3000", or nil.
 - (NSString *)option:(NSString *)flag;
+/// YES when every word before a lone "--" that starts with "--" is one of allowed, as it is written. A flag the usage
+/// gives a value, such as "--days <n>", may also come as "--days=<n>", and as "--days <n>" its value may not start
+/// with "--", so "--days --json" is refused rather than read as days "--json". "--json=no" and a misspelled flag are
+/// refused. The words after "--" are words, whatever they look like. One check for every verb with a closed flag list,
+/// in its validate before the CLI asks the app and again in its run.
+- (BOOL)onlyFlags:(NSArray<NSString *> *)allowed;
 
 /// The snapshot the verb reads. In the app, the current one. In the CLI, one built cold, once per run.
 @property (readonly) MMSnapshot *snapshot;

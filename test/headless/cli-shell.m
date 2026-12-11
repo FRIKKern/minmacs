@@ -107,6 +107,44 @@ static void CLIVerbs(void) {
     Check([read[@"status"] intValue] == 0 && [JSON(read[@"out"])[@"permissions"] count] == 3 && probe.reads == 1, @"permissions fake probe");
 }
 
+/// What a verb's validate says of words, as MMRunCLI asks it before any ping. NO for a verb without one.
+static BOOL Valid(NSString *verb, NSArray<NSString *> *words) {
+    MMVerbSpec *v = MMFindVerb(@"minmacs", verb);
+    MMArgs *a = [MMArgs verb:verb words:words usage:v.usage];
+    a.errBuffer = [NSMutableString new];
+    return v.validate && v.validate(a);
+}
+
+/// Issue #326: every verb with a closed flag list refuses a bad form in its validate, before the CLI asks the app, and
+/// passes a good one. test/shell.sh runs the same forms against an older app's socket and checks that none reaches it.
+static void Validate(void) {
+    NSDictionary<NSString *, NSArray<NSArray<NSString *> *> *> *bad = @{
+        @"ask": @[@[@"--no-modle", @"what would you fix"], @[@"--no-model=false", @"what"], @[@"--no-model", @" \n\t"], @[]],
+        @"gains": @[@[@"--dayz=2"], @[@"--days=0"], @[@"--days=31"], @[@"--days", @"--json"], @[@"--json=no"], @[@"week"]],
+        @"history": @[@[@"--days=9"], @[@"--days", @"2x"], @[@"--days", @"--", @"--days=2"], @[@"week"]],
+        @"performance": @[@[@"--json=no"], @[@"extra"], @[@"--", @"--json"]],
+        @"window": @[@[@"--open"], @[@"extra"], @[@"--", @"--json"]],
+        @"permissions": @[@[@"close"], @[@"open", @"extra"], @[@"open", @"--dry-rnu"], @[@"--dry-run=1"]],
+        @"self": @[@[@"--windw=1"], @[@"--window=0.1"], @[@"--window=nan"], @[@"--window", @"--json"], @[@"now"]],
+    };
+    NSDictionary<NSString *, NSArray<NSArray<NSString *> *> *> *good = @{
+        @"ask": @[@[@"what", @"would", @"you", @"fix"], @[@"--json", @"--no-model", @"--", @"what --today"], @[@"-n", @"why"]],
+        @"gains": @[@[], @[@"--days=2", @"--json"], @[@"--days", @"30"], @[@"--dry-run", @"--"]],
+        @"history": @[@[], @[@"--days", @"8", @"--json"], @[@"--days=1"]],
+        @"performance": @[@[], @[@"--json", @"--dry-run", @"--"]],
+        @"window": @[@[], @[@"--json"]],
+        @"permissions": @[@[], @[@"--json"], @[@"open"], @[@"open", @"full-disk", @"--dry-run", @"--json"]],
+        @"self": @[@[], @[@"--window=0.5", @"--json"], @[@"--window", @"60"]],
+    };
+    for (NSString *verb in bad) {
+        Check(MMFindVerb(@"minmacs", verb).validate != nil, [verb stringByAppendingString:@" has a validate"]);
+        for (NSArray *words in bad[verb])
+            Check(!Valid(verb, words), [NSString stringWithFormat:@"validate refuses %@ %@", verb, [words componentsJoinedByString:@" "]]);
+        for (NSArray *words in good[verb])
+            Check(Valid(verb, words), [NSString stringWithFormat:@"validate passes %@ %@", verb, [words componentsJoinedByString:@" "]]);
+    }
+}
+
 static void SelfSocket(void) {
     NSObject *lock = [NSObject new];
     __block NSDictionary *ping;
@@ -284,6 +322,7 @@ int main(int argc, const char *argv[]) {
         if (argc > 1) return MMRunCLI(argc, argv);
         MMSetPref(MMAskClaudeKey, @NO);
         CLIVerbs();
+        Validate();
         SelfSocket();
         WindowJSON();
         Logs();

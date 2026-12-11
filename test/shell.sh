@@ -54,6 +54,64 @@ sh_headless_cli() (
   python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is True and j["opened"] is True, j' <"$sh_cli_dir/open.json"
   grep -Fq '"cli": ["permissions", "open", "--json"]' "$sh_cli_dir/oldapp.log"
   printf '%s\n' 'permissions open --json against older app: exit 0, app=true, opened=true'
+
+  # Issue #326: every verb with a closed flag list checks its words before it pings. A bad form exits 2 with a usage
+  # line and leaves the older app's log empty: not even a ping. A good one of each still reaches the app.
+  sh_cli_bad() {
+    : >"$sh_cli_dir/oldapp.log"
+    sh_cli_status=0
+    perl -e 'alarm 30; exec @ARGV' "$sh_cli_bin" "$@" >"$sh_cli_dir/bad.out" 2>"$sh_cli_dir/bad.err" || sh_cli_status=$?
+    if [ "$sh_cli_status" -ne 2 ] || [ -s "$sh_cli_dir/bad.out" ] || [ -s "$sh_cli_dir/oldapp.log" ] ||
+       ! grep -q "^usage: minmacs $1 " "$sh_cli_dir/bad.err"; then
+      printf 'Expected "%s" to exit 2 before core.sock, got exit %s\n' "$*" "$sh_cli_status" >&2
+      cat "$sh_cli_dir/bad.out" "$sh_cli_dir/bad.err" "$sh_cli_dir/oldapp.log" >&2
+      exit 1
+    fi
+    printf '%s\n' "$* against older app: exit 2, no socket requests"
+  }
+  # $1 is the line the older app's log must hold, the rest the command. The older app says it lacks the verb, so the
+  # CLI reads cold after it, with its one line on stderr.
+  sh_cli_good() {
+    sh_cli_want=$1; shift
+    : >"$sh_cli_dir/oldapp.log"
+    sh_cli_status=0
+    perl -e 'alarm 60; exec @ARGV' "$sh_cli_bin" "$@" >"$sh_cli_dir/good.out" 2>"$sh_cli_dir/good.err" || sh_cli_status=$?
+    if [ "$sh_cli_status" -ne 0 ] || ! grep -Fq "$sh_cli_want" "$sh_cli_dir/oldapp.log"; then
+      printf 'Expected "%s" to reach the app and exit 0, got exit %s\n' "$*" "$sh_cli_status" >&2
+      cat "$sh_cli_dir/good.err" "$sh_cli_dir/oldapp.log" >&2
+      exit 1
+    fi
+    printf '%s\n' "$* against older app: exit 0, reached core.sock"
+  }
+  sh_cli_bad ask --no-modle what would you fix
+  sh_cli_bad ask --no-model=false what would you fix
+  sh_cli_bad ask --json --no-model ' '
+  sh_cli_good '"cli": ["ask", "--no-model", "--json", "what would you fix"]' ask --no-model --json 'what would you fix'
+  sh_cli_bad gains --dayz=2
+  sh_cli_bad gains --days=0
+  sh_cli_bad gains --days
+  sh_cli_bad gains --days --json
+  sh_cli_good '"cli": ["gains", "--days=2", "--json"]' gains --days=2 --json
+  sh_cli_bad history --days=9
+  sh_cli_bad history --days 2x
+  sh_cli_bad history week
+  sh_cli_good '"cli": ["history", "--days", "2", "--json"]' history --days 2 --json
+  sh_cli_bad performance --json=no
+  sh_cli_bad performance extra
+  sh_cli_good '"cli": ["performance", "--json"]' performance --json
+  sh_cli_bad window --open
+  sh_cli_bad window -- --json
+  sh_cli_good '"cli": ["window", "--json"]' window --json
+  sh_cli_bad permissions close
+  sh_cli_bad permissions open --dry-rnu
+  sh_cli_good '"cli": ["permissions", "--json"]' permissions --json
+  # self runs in the CLI and asks the app only for its pid, after its own check.
+  sh_cli_bad self --windw=1
+  sh_cli_bad self --window=0.1
+  sh_cli_good '"verb": "ping"' self --window=0.5 --json
+  # A value flag given last is refused before the socket for a verb without a validate of its own too.
+  sh_cli_bad restore --limit
+  grep -q '^--limit takes a value$' "$sh_cli_dir/bad.err"
   [ ! -s "$MINMACS_PREFS_TRIPWIRE" ]
 )
 

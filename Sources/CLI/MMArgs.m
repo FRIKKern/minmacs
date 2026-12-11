@@ -7,6 +7,7 @@
 @property (readwrite, copy) NSArray<NSString *> *all, *words;
 @property (strong) NSMutableDictionary<NSString *, NSString *> *values;
 @property (strong) NSMutableSet<NSString *> *flags;
+@property (copy) NSSet<NSString *> *takes;
 @property (strong) MMSnapshot *cachedSnapshot, *cachedSettled;
 @end
 
@@ -28,6 +29,7 @@ static NSSet<NSString *> *ValueFlags(NSString *usage) {
     a.program = @"minmacs";
     a.cwd = NSFileManager.defaultManager.currentDirectoryPath;
     NSSet *takes = ValueFlags(usage);
+    a.takes = takes;
     NSMutableArray *plain = [NSMutableArray new];
     BOOL rest = NO;
     for (NSUInteger i = 0; i < a.all.count; i++) {
@@ -59,6 +61,22 @@ static NSSet<NSString *> *ValueFlags(NSString *usage) {
 - (BOOL)has:(NSString *)flag { return [self.flags containsObject:flag]; }
 - (BOOL)yesKeepingAWayBack { return [self has:@"--yes"] || self.noPerson; }
 - (NSString *)option:(NSString *)flag { return self.values[flag]; }
+
+- (BOOL)onlyFlags:(NSArray<NSString *> *)allowed {
+    NSArray<NSString *> *all = self.all;
+    for (NSUInteger i = 0; i < all.count; i++) {
+        NSString *w = all[i];
+        if ([w isEqualToString:@"--"]) break;
+        if (![w hasPrefix:@"--"]) continue;
+        NSRange eq = [w rangeOfString:@"="];
+        NSString *flag = eq.location == NSNotFound ? w : [w substringToIndex:eq.location];
+        if (![allowed containsObject:flag]) return NO;
+        BOOL value = [self.takes containsObject:flag];
+        if (eq.location != NSNotFound && !value) return NO;
+        if (eq.location == NSNotFound && value && i + 1 < all.count && [all[i + 1] hasPrefix:@"--"]) return NO;
+    }
+    return YES;
+}
 
 - (MMSnapshot *)snapshot {
     @synchronized (self) {

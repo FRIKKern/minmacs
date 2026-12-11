@@ -13,24 +13,23 @@
 static NSString *Pct(double v) { return [NSString stringWithFormat:v < 10 ? @"%.2f %%" : @"%.1f %%", v]; }
 static NSString *Mark(double v, double budget) { return v > budget ? @"over the budget" : @"within the budget"; }
 
+/// The seconds self measures over: --window, or 5 without it. 0 for a word, a flag self does not take or a bad
+/// --window, which says why on standard error. Both self's validate and its run read it, before any ping.
+static double Window(MMArgs *a) {
+    if (a.words.count || ![a onlyFlags:@[@"--json", @"--dry-run", @"--window"]]) return 0;
+    if (![a has:@"--window"]) return 5;
+    NSScanner *sc = [NSScanner scannerWithString:[a option:@"--window"] ?: @""];
+    sc.charactersToBeSkipped = nil;
+    double n = 0;
+    if (![sc scanDouble:&n] || !sc.isAtEnd || !isfinite(n) || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return 0; }
+    return n;
+}
+
+BOOL MMSelfValid(MMArgs *a) { return Window(a) > 0; }
+
 int MMSelfVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
-    for (NSUInteger i = 0; i < a.all.count; i++) {
-        NSString *arg = a.all[i];
-        if ([arg isEqualToString:@"--"]) break;
-        if ([arg isEqualToString:@"--window"] && i + 1 < a.all.count && [a.all[i + 1] hasPrefix:@"--"]) return [a usageError];
-        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--window"] containsObject:arg] && ![arg hasPrefix:@"--window="])
-            return [a usageError];
-    }
-    double window = 5;
-    NSString *w = [a option:@"--window"];
-    if ([a has:@"--window"]) {
-        NSScanner *sc = [NSScanner scannerWithString:w ?: @""];
-        sc.charactersToBeSkipped = nil;
-        double n = 0;
-        if (![sc scanDouble:&n] || !sc.isAtEnd || !isfinite(n) || n < 0.5 || n > 60) { [a error:@"--window takes seconds from 0.5 to 60"]; return [a usageError]; }
-        window = n;
-    }
+    double window = Window(a);
+    if (!(window > 0)) return [a usageError];
     // The app's pid, from its own answer on core.sock. With no answer there is no app to read.
     NSDictionary *ping = [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.5];
     id value = ping[@"pid"];

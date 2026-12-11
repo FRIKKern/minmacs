@@ -36,11 +36,7 @@ static BOOL ValidArguments(MMArgs *a) {
     NSString *what = a.words.firstObject;
     BOOL fullDiskPane = a.words.count == 2 && [a.words[1] isEqualToString:@"full-disk"];
     if ((a.words.count > 1 && !fullDiskPane) || (what && ![what isEqualToString:@"open"])) return NO;
-    for (NSString *arg in a.all) {
-        if ([arg isEqualToString:@"--"]) break;
-        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run"] containsObject:arg]) return NO;
-    }
-    return YES;
+    return [a onlyFlags:@[@"--json", @"--dry-run"]];
 }
 
 static int Permissions(MMArgs *a) {

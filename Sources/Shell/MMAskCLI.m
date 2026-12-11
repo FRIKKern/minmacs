@@ -73,12 +73,16 @@ NSDictionary *MMAskJSON(MMWindowAnswer *a) {
 
 #pragma mark - The verb
 
+/// The question, or nil for an empty one or a flag ask does not take, such as --no-modle. ask's validate reads it
+/// before the CLI asks the app: an older app ignores a flag it does not know and may send the question to Claude,
+/// a model call with no way back, issue #326. Its run reads it again.
+static NSString *Question(MMArgs *a) {
+    if (![a onlyFlags:@[@"--json", @"--dry-run", @"--no-model"]]) return nil;
+    return MMAskQuestion([a.words componentsJoinedByString:@" "]);
+}
+
 static int AskVerb(MMArgs *a) {
-    for (NSString *arg in a.all) {
-        if ([arg isEqualToString:@"--"]) break;
-        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--no-model"] containsObject:arg]) return [a usageError];
-    }
-    NSString *q = MMAskQuestion([a.words componentsJoinedByString:@" "]);
+    NSString *q = Question(a);
     if (!q) return [a usageError];
     MMSnapshot *s = a.snapshot;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:NO];
@@ -115,5 +119,6 @@ MMVerbSpec *MMAskVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"ask" usage:@"ask <question> [--json] [--no-model]   ask MinMacs about what it did, would do or knows, answered from the log and the window; what no rule answers goes to Claude unless --no-model; it never acts"
                              mutates:NO run:^int(MMArgs *a) { return AskVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
+    v.validate = ^BOOL(MMArgs *a) { return Question(a) != nil; };
     return v;
 }

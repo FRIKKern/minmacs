@@ -63,28 +63,26 @@ static void Most(MMArgs *a, NSArray<NSDictionary *> *gains, BOOL memory) {
     }
 }
 
+/// The days gains sums: --days, or 7 without it. 0 for a word, a flag gains does not take or a bad --days, which
+/// says why on standard error. Both gains's validate, before the CLI asks the app, and its run read it.
+static NSInteger Days(MMArgs *a) {
+    if (a.words.count || ![a onlyFlags:@[@"--json", @"--dry-run", @"--days"]]) return 0;
+    if (![a has:@"--days"]) return 7;
+    NSScanner *sc = [NSScanner scannerWithString:[a option:@"--days"] ?: @""];
+    sc.charactersToBeSkipped = nil;
+    NSInteger n = 0;
+    if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > MMGainsKeepDays) {
+        [a error:@"--days takes a whole number from 1 to %ld", (long)MMGainsKeepDays];
+        return 0;
+    }
+    return n;
+}
+
+BOOL MMGainsValid(MMArgs *a) { return Days(a) > 0; }
+
 int MMGainsVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
-    for (NSUInteger i = 0; i < a.all.count; i++) {
-        NSString *arg = a.all[i];
-        if ([arg isEqualToString:@"--"]) break;
-        if ([arg isEqualToString:@"--days"] && i + 1 < a.all.count && [a.all[i + 1] hasPrefix:@"--"]) return [a usageError];
-        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run", @"--days"] containsObject:arg] && ![arg hasPrefix:@"--days="])
-            return [a usageError];
-    }
-    NSInteger days = 7;
-    NSString *d = [a option:@"--days"];
-    if ([a has:@"--days"]) {
-        NSScanner *sc = [NSScanner scannerWithString:d ?: @""];
-        sc.charactersToBeSkipped = nil;
-        NSInteger n = 0;
-        if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1 || n > MMGainsKeepDays) {
-            [a error:@"--days takes a whole number from 1 to %ld", (long)MMGainsKeepDays];
-            return [a usageError];
-        }
-        days = n;
-    }
-    if (a.words.count) return [a usageError];
+    NSInteger days = Days(a);
+    if (!days) return [a usageError];
     NSMutableDictionary *j = [[MMGains.shared summary:days now:NSDate.date] mutableCopy];
     // The Trash, Act/MMTrashPurge.h: what MinMacs put there waits out its undo window, then is deleted from the Trash. A dry run
     // reads MinMacs's own lists and deletes nothing.

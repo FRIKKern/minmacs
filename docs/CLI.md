@@ -379,6 +379,9 @@ Flags: `--json`.
 
 It changes things, so it runs only through the running app, unless `--dry-run` is given.
 
+In `--json` output, `app` says whether the running MinMacs app answered the command. `permissions open --dry-run` never
+asks the app, because an older app would ignore `--dry-run` and open the panel, so its `app` is always `false`.
+
 #### `settings`
 
 Show Elevated Settings opt-ins and verified Full Disk Access.
