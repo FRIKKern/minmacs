@@ -76,6 +76,7 @@ static const NSUInteger kStatusFileMax = 1024 * 1024;
 
 /// YES when path is a plain file, or a link to one. SQLite opens its files with no O_NONBLOCK, so a database, or its
 /// -wal, -shm or -journal file, that is a named pipe would hold the open for ever: such a database is not opened at all.
+/// For the Codex databases this is the early answer only: GuardedOpen checks what SQLite really opens, issue #114.
 static BOOL PlainOrMissing(NSString *path, BOOL *exists) {
     struct stat st;
     if (stat(path.fileSystemRepresentation, &st) != 0) { if (exists) *exists = NO; return errno == ENOENT; }
@@ -442,10 +443,59 @@ static NSString *URIPath(NSString *path) {
     return [path stringByAddingPercentEncodingWithAllowedCharacters:allowed];
 }
 
+/// Issue #114: SQLite opens a database, and its -wal, -shm and -journal files, by path, so a pipe, a link or a file
+/// of someone else's put there after PlainOrMissing looked would still be opened, and a pipe would hold the open for
+/// ever. Reading through /dev/fd/N, as MMMigrate does, would break mode=ro, since SQLite looks for -wal and -shm
+/// beside the name it was given. So while gGuardOpens is set on this thread, every open() of the unix VFS goes
+/// through GuardedOpen: it opens with O_NONBLOCK and O_NOFOLLOW_ANY, and hands SQLite the descriptor only when fstat
+/// says it is a regular file this user owns. SQLite then reads only through the descriptor that was checked.
+static _Thread_local BOOL gGuardOpens;
+static int (*gVFSOpen)(const char *, int, int);
+static int (*gVFSClose)(int);
+
+static int GuardedOpen(const char *path, int flags, int mode) {
+    if (!gGuardOpens) return gVFSOpen(path, flags, mode);
+    // Darwin refuses O_NOFOLLOW together with O_NOFOLLOW_ANY with EINVAL; the second holds the first.
+    int fd = gVFSOpen(path, (flags & ~O_NOFOLLOW) | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC, mode);
+    if (fd < 0) return fd;
+    struct stat st;
+    int error = fstat(fd, &st) ? errno : !S_ISREG(st.st_mode) ? EFTYPE : st.st_uid != geteuid() ? EPERM : 0;
+    if (!error) return fd;
+    // Apple's SQLite opens guarded descriptors: a plain close() of one ends the process. Its own close is paired.
+    gVFSClose(fd);
+    errno = error;
+    return -1;
+}
+
+/// The unix VFS with GuardedOpen in place, or NULL when it cannot be put there; then no Codex database is opened.
+static sqlite3_vfs *GuardedVFS(void) {
+    static sqlite3_vfs *vfs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sqlite3_vfs *posix = sqlite3_vfs_find("unix");
+        if (!posix || posix->iVersion < 3 || !posix->xSetSystemCall || !posix->xGetSystemCall) return;
+        gVFSOpen = (int (*)(const char *, int, int))posix->xGetSystemCall(posix, "open");
+        gVFSClose = (int (*)(int))posix->xGetSystemCall(posix, "close");
+        if (!gVFSOpen || !gVFSClose || posix->xSetSystemCall(posix, "open", (sqlite3_syscall_ptr)GuardedOpen) != SQLITE_OK) return;
+        vfs = posix;
+    });
+    return vfs;
+}
+
+/// The Codex home with its links resolved, so the opens' O_NOFOLLOW_ANY still lets a linked ~/.codex be read.
+static NSString *ResolvedDir(NSString *dir) {
+    char resolved[PATH_MAX];
+    if (!realpath(dir.fileSystemRepresentation, resolved)) return nil;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+}
+
 /// TESTS.md question 10. mode=ro needs the -shm file, which exists while Codex has the database open.
 /// Without it a read-only connection cannot create one, so immutable=1 is used, which is safe while nothing writes.
+/// Call it, use the connection and close it with gGuardOpens set: SQLite opens -wal, -shm and -journal at its reads.
 static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut) {
     BOOL there = NO, shm = NO;
+    sqlite3_vfs *vfs = GuardedVFS();
+    if (!vfs || !gGuardOpens) return NULL;
     if (!PlainOrMissing(path, &there) || !there) return NULL;
     // With -shm there, the read is mode=ro, and SQLite's first read looks for a hot journal at -journal.
     for (NSString *x in @[@"-wal", @"-journal"])
@@ -453,9 +503,12 @@ static sqlite3 *OpenCodexDB(NSString *path, NSString **modeOut) {
     if (!PlainOrMissing([path stringByAppendingString:@"-shm"], &shm)) return NULL;
     NSString *mode = shm ? @"mode=ro" : @"immutable=1";
     if (modeOut) *modeOut = mode;
+    Opening(path);
     NSString *uri = [NSString stringWithFormat:@"file:%@?%@", URIPath(path), mode];
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK) {
+    // SQLITE_OPEN_NOFOLLOW: SQLite refuses a link anywhere in the name rather than open what it points to.
+    if (sqlite3_open_v2(uri.UTF8String, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW,
+                        vfs->zName) != SQLITE_OK) {
         if (db) sqlite3_close(db);
         return NULL;
     }
@@ -470,8 +523,7 @@ static NSString *Col(sqlite3_stmt *st, int i) {
 }
 
 /// Every thread updated in the window, with its newest turn's status. Read-only, and it never walks rollout folders.
-static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
-    NSString *home = CodexDir();
+static NSArray<MMSession *> *CodexSessionsGuarded(NSString *home, NSString **modeOut) {
     sqlite3 *db = OpenCodexDB([home stringByAppendingPathComponent:@"state_5.sqlite"], modeOut);
     if (!db) return @[];
     NSMutableArray<MMSession *> *out = [NSMutableArray new];
@@ -518,6 +570,16 @@ static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
         sqlite3_finalize(st);
     }
     if (db) sqlite3_close(db);
+    return out;
+}
+
+/// Every Codex database open, read and close runs with gGuardOpens set, issue #114.
+static NSArray<MMSession *> *CodexSessions(NSString **modeOut) {
+    NSString *home = ResolvedDir(CodexDir());
+    if (!home) return @[];
+    gGuardOpens = YES;
+    NSArray<MMSession *> *out = CodexSessionsGuarded(home, modeOut);
+    gGuardOpens = NO;
     return out;
 }
 
