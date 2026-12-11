@@ -48,7 +48,8 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 - (void)startWatching;
 - (void)stopWatching;
 /// Counters since launch, for the checks and the bench: walks, the walks that ran; entries, the files and folders
-/// those walks read; skips, the reads past 15 minutes the watch vouched for; trusted and watched, folders now.
+/// those walks read; skips, the reads past 15 minutes the watch vouched for; marks, the changes the watch reported
+/// in a checkout; trusted and watched, folders now.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
 

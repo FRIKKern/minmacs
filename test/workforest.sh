@@ -416,7 +416,7 @@ clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.
 check "test/workforest/treediskbench.m builds with no warnings" 0 "$(grep -c 'warning:' "$wf/treediskbench-clang.log"; [ -x "$wf/bin/treediskbench" ] || echo 1)"
 mkdir -p "$wf/disktrees" "$wf/diskwatch-home" "$wf/diskbench-home"
 python3 test/workforest/treediskfix.py "$wf/disktrees" 4 60 120 >/dev/null
-r=$(MINMACS_HOME="$wf/diskwatch-home" perl -e 'alarm shift; exec @ARGV' 300 "$wf/bin/treediskbench" --checks "$wf/disktrees/wt000" 2>&1)
+r=$(MINMACS_HOME="$wf/diskwatch-home" BENCH_WAIT="$(test_time 10)" perl -e 'alarm shift; exec @ARGV' "$(test_time 300)" "$wf/bin/treediskbench" --checks "$wf/disktrees/wt000" 2>&1)
 rk() { printf '%s\n' "$r" | sed -n "s/^$1=//p"; }
 check "a walk from before the watch covered the checkout is not vouched for" "0 walked" "$(rk uncovered)"
 check "a walk the watch covered is kept past 15 minutes" "1 kept" "$(rk covered)"
@@ -432,7 +432,7 @@ check "other cache names end the vouching" "1|0 walked" "$(rk before_names)|$(rk
 check "a clone inside the checkout is never vouched for" "0 walked rc=0" "$(rk clone_inside)"
 check "stopping the watch ends the vouching" "1|0 walked" "$(rk before_stop)|$(rk stopped)"
 check "the kept walk matches a walk now" 1 "$(rk kept_matches_now)"
-r=$(MINMACS_HOME="$wf/diskbench-home" BENCH_ROUNDS=2 perl -e 'alarm shift; exec @ARGV' 300 "$wf/bin/treediskbench" "$wf/disktrees"/wt* 2>&1)
+r=$(MINMACS_HOME="$wf/diskbench-home" BENCH_ROUNDS=2 BENCH_WAIT="$(test_time 10)" perl -e 'alarm shift; exec @ARGV' "$(test_time 300)" "$wf/bin/treediskbench" "$wf/disktrees"/wt* 2>&1)
 check "two quiet 15-minute rounds walk no checkout again" "walks 0" "$(printf '%s\n' "$r" | sed -n 's/^idle: \(walks [0-9]*\).*/\1/p')"
 check "a change in one checkout's sources and one in another's node_modules walk those two" "walks 2" \
   "$(printf '%s\n' "$r" | sed -n 's/^change: \(walks [0-9]*\).*/\1/p')"

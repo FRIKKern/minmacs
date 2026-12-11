@@ -115,7 +115,7 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     NSMutableSet<NSString *> *_pending;
     NSArray<NSString *> *_caches;
     _Atomic uint64_t _generation;
-    _Atomic uint64_t _walks, _skips;
+    _Atomic uint64_t _walks, _skips, _marked;
     // Issue #352: the watch. Under @synchronized (self) but for _watch itself, which only the watch queue touches.
     dispatch_queue_t _watchQueue;
     MMFolderWatch *_watch;
@@ -269,7 +269,7 @@ static NSDictionary *Plain(NSDictionary *json) {
     NSUInteger trusted, watched;
     @synchronized (self) { trusted = _trusted.count; watched = _watched.count; }
     return @{@"walks": @(atomic_load(&_walks)), @"entries": @(atomic_load(&gStatEntries)), @"skips": @(atomic_load(&_skips)),
-             @"trusted": @(trusted), @"watched": @(watched)};
+             @"marks": @(atomic_load(&_marked)), @"trusted": @(trusted), @"watched": @(watched)};
 }
 
 #pragma mark The watch, issue #352
@@ -354,6 +354,7 @@ static NSString *Resolved(NSString *path) {
                 for (NSString *r in _byResolved) if ([r hasPrefix:under]) [hit addObjectsFromArray:_byResolved[r]];
             }
         }
+        atomic_fetch_add(&_marked, hit.count);
         for (NSString *p in hit) {
             _marks[p] = @(_marks[p].unsignedLongLongValue + 1);
             [_trusted removeObjectForKey:p];

@@ -22,10 +22,25 @@ static void ReadAll(NSArray<NSString *> *trees) {
 }
 
 static void Call(NSString *name);
+/// Lets events in flight land: the watch's latency is 0.5 s.
 static void Settle(void) {
-    [NSThread sleepForTimeInterval:1.5];   // the watch's latency is 0.5 s
+    [NSThread sleepForTimeInterval:1.5];
     Call(@"flushWatchForTesting");
 }
+
+/// After a change: waits until the watch reported it in at least n more checkouts, at most BENCH_WAIT seconds, 10 by
+/// default, as CI has delivered FSEvents 6 seconds late. Then lets the rest land.
+static void SettleChange(uint64_t marksBefore, uint64_t n) {
+    double limit = getenv("BENCH_WAIT") ? atof(getenv("BENCH_WAIT")) : 10;
+    NSDate *start = NSDate.date;
+    while (-start.timeIntervalSinceNow < limit) {
+        Call(@"flushWatchForTesting");
+        if ([MMTreeDisk.shared.stats[@"marks"] unsignedLongLongValue] >= marksBefore + n) break;
+        [NSThread sleepForTimeInterval:0.2];
+    }
+    Settle();
+}
+static uint64_t Marks(void) { return [MMTreeDisk.shared.stats[@"marks"] unsignedLongLongValue]; }
 
 static NSDictionary *Plain(MMTreeDiskFacts *f) {
     NSMutableDictionary *j = [f.json mutableCopy];
@@ -63,32 +78,37 @@ static int Checks(NSString *t) {
     [d factsFor:t read:MMTreeDiskNow];
     printf("same_walk_generation=%s\n", d.generation == g ? "still" : "moved");
     NSString *deep = [t stringByAppendingPathComponent:@"src/m01/s1/f1.ts"];
+    uint64_t m = Marks();
     [@"export const deep = 2;\n" writeToFile:deep atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    Settle();
+    SettleChange(m, 1);
     printf("deep_change=%d %s\n", Trusted(), Later(t));
     printf("changed_walk_generation=%s\n", d.generation == g ? "still" : "moved");
     Settle();
     printf("quiet_again=%d %s\n", Trusted(), Later(t));
     // A change inside node_modules and one inside .git count as much.
+    m = Marks();
     [@"x" writeToFile:[t stringByAppendingPathComponent:@"node_modules/pkg001/lib/more.js"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    Settle();
+    SettleChange(m, 1);
     printf("cache_change=%d %s\n", Trusted(), Later(t));
     Settle(); Later(t);
+    m = Marks();
     [@"x" writeToFile:[t stringByAppendingPathComponent:@".git/objects/o-new"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-    Settle();
+    SettleChange(m, 1);
     printf("git_change=%d %s\n", Trusted(), Later(t));
     Settle(); Later(t);
     // A file dated an hour ahead: kept while the clock is short of it, walked once it is within a minute.
     NSString *ahead = [t stringByAppendingPathComponent:@"src/m02/s2/ahead.ts"];
+    m = Marks();
     [@"x" writeToFile:ahead atomically:NO encoding:NSUTF8StringEncoding error:nil];
     NSDate *when = [NSDate dateWithTimeIntervalSinceNow:3600 + MMTreeDiskTestSkew];
     [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate: when} ofItemAtPath:ahead error:nil];
-    Settle(); Later(t); Settle();
+    SettleChange(m, 1); Later(t); Settle();
     printf("ahead_short=%s\n", Later(t));
     MMTreeDiskTestSkew += 3600;
     printf("ahead_reached=%s\n", Later(t));
+    m = Marks();
     [NSFileManager.defaultManager removeItemAtPath:ahead error:nil];
-    Settle(); Later(t); Settle(); Later(t);
+    SettleChange(m, 1); Later(t); Settle(); Later(t);
     // Other cache names split the bytes another way.
     printf("before_names=%d\n", Trusted());
     d.cacheNames = [d.cacheNames arrayByAddingObject:@"src"];
@@ -96,13 +116,15 @@ static int Checks(NSString *t) {
     Settle(); Later(t);
     // A clone inside shares blocks, so what deleting frees can move with no event inside: never vouched for.
     NSString *a = [t stringByAppendingPathComponent:@"src/clone-a.md"], *b = [t stringByAppendingPathComponent:@"src/clone-b.md"];
+    m = Marks();
     [[@"" stringByPaddingToLength:40000 withString:@"y" startingAtIndex:0] writeToFile:a atomically:NO encoding:NSUTF8StringEncoding error:nil];
     int rc = system([NSString stringWithFormat:@"cp -c '%@' '%@'", a, b].UTF8String);
-    Settle(); Later(t); Settle();
+    SettleChange(m, 1); Later(t); Settle();
     printf("clone_inside=%d %s rc=%d\n", Trusted(), Later(t), rc);
+    m = Marks();
     [NSFileManager.defaultManager removeItemAtPath:a error:nil];
     [NSFileManager.defaultManager removeItemAtPath:b error:nil];
-    Settle(); Later(t); Settle(); Later(t);
+    SettleChange(m, 1); Later(t); Settle(); Later(t);
     printf("before_stop=%d\n", Trusted());
     Call(@"stopWatching");
     printf("stopped=%d %s\n", Trusted(), Later(t));
@@ -139,13 +161,15 @@ int main(int argc, const char *argv[]) {
         }
         NSDictionary *s1 = MMTreeDisk.shared.stats; double c1 = CPU();
         // One change among a tree's sources, and one inside another tree's node_modules.
+        uint64_t m = Marks();
         NSString *a = [trees[0] stringByAppendingPathComponent:@"src/m00/s0/f0.ts"];
         NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:a];
         [h seekToEndOfFile]; [h writeData:[@"export const changed = 1;\n" dataUsingEncoding:NSUTF8StringEncoding]]; [h closeFile];
         NSString *b = trees.count > 1 ? trees[1] : trees[0];
         [[@"module.exports = 'new';\n" stringByPaddingToLength:20000 withString:@"x" startingAtIndex:0]
             writeToFile:[b stringByAppendingPathComponent:@"node_modules/pkg000/lib/new.js"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
-        Settle();
+        // The code before #352 has no watch and counts no marks, so it waits the whole limit once.
+        SettleChange(m, trees.count > 1 ? 2 : 1);
         double c2 = CPU();
         MMTreeDiskTestSkew += 15 * 60 + 1; ReadAll(trees);
         NSDictionary *s2 = MMTreeDisk.shared.stats; double c3 = CPU();
