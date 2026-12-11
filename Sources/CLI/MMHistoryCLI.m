@@ -18,6 +18,7 @@ static NSString *Last(MMHistoryRing *r, BOOL cpu) {
 }
 
 static NSUInteger Filled(MMHistoryRing *r) {
+    if (!r) return 0;
     NSUInteger n = 0;
     for (NSUInteger i = 0; i < MMHistoryMinutes; i++) if ([r minuteAt:i].passes) n++;
     return n;
@@ -78,13 +79,24 @@ static NSString *SplitLine(NSDictionary *g) {
             MMWindowSizeText([g[@"freedToday"] unsignedLongLongValue], YES), MMWindowSizeText([g[@"inTrash"] unsignedLongLongValue], YES)];
 }
 
-static int Week(MMArgs *a, NSString *d) {
-    NSScanner *sc = [NSScanner scannerWithString:d];
+/// The days of --days: 0 without it, -1 for a word, a flag history does not take or a bad --days, which says why on
+/// standard error. Both history's validate, before the CLI asks the app, and its run read it.
+static NSInteger Days(MMArgs *a) {
+    if (a.words.count || ![a onlyFlags:@[@"--json", @"--dry-run", @"--days"]]) return -1;
+    if (![a has:@"--days"]) return 0;
+    NSScanner *sc = [NSScanner scannerWithString:[a option:@"--days"] ?: @""];
+    sc.charactersToBeSkipped = nil;
     NSInteger days = 0;
     if (![sc scanInteger:&days] || !sc.isAtEnd || days < 1 || days > MMHistoryWeekKeepDays) {
         [a error:@"--days takes a whole number from 1 to %d", MMHistoryWeekKeepDays];
-        return [a usageError];
+        return -1;
     }
+    return days;
+}
+
+BOOL MMHistoryValid(MMArgs *a) { return Days(a) >= 0; }
+
+static int Week(MMArgs *a, NSInteger days) {
     MMLog *log = MMLog.shared;
     if (!log) { [a error:@"the log is not open yet"]; return 1; }
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -108,8 +120,8 @@ static int Week(MMArgs *a, NSString *d) {
 }
 
 int MMHistoryVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
-    NSString *days = [a option:@"--days"];
+    NSInteger days = Days(a);
+    if (days < 0) return [a usageError];
     if (days) return Week(a, days);
     MMHistoryView *v = a.inApp ? (a.snapshot.history ?: MMHistory.shared.latest) : MMHistory.shared.latest;
     if (a.json) {

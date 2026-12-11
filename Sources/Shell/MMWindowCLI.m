@@ -42,8 +42,11 @@ static void PrintGroup(MMArgs *a, MMWindowGroup *g) {
     }
 }
 
+/// No words, and no flag but --json and --dry-run. window's validate, before the CLI asks the app, and its run.
+static BOOL ValidArguments(MMArgs *a) { return !a.words.count && [a onlyFlags:@[@"--json", @"--dry-run"]]; }
+
 static int Window(MMArgs *a) {
-    if (a.words.count) return [a usageError];
+    if (!ValidArguments(a)) return [a usageError];
     MMSnapshot *s = a.snapshot;
     // Open at login as the system holds it for this app bundle. A read only: nothing is registered here.
     BOOL login = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
@@ -88,5 +91,6 @@ MMVerbSpec *MMWindowVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"window" usage:@"window [--json]   what the menu window shows: asks, the two sides, the ring, the fixes and Settings"
                              mutates:NO run:^int(MMArgs *a) { return Window(a); }];
     v.reads = MMVerbReadsCachedGit;
+    v.validate = ^BOOL(MMArgs *a) { return ValidArguments(a); };
     return v;
 }

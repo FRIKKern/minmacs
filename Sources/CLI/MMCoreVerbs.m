@@ -13,11 +13,16 @@ int MMInvestigateVerb(MMArgs *a);
 int MMInvestigateToolsVerb(MMArgs *a);
 // From MMHistoryCLI.m.
 int MMHistoryVerb(MMArgs *a);
+BOOL MMHistoryValid(MMArgs *a);
 // From MMGainsCLI.m.
 int MMGainsVerb(MMArgs *a);
+BOOL MMGainsValid(MMArgs *a);
+// From MMSelfCLI.m.
 int MMSelfVerb(MMArgs *a);
+BOOL MMSelfValid(MMArgs *a);
 // From MMPerformanceCLI.m.
 int MMPerformanceVerb(MMArgs *a);
+BOOL MMPerformanceValid(MMArgs *a);
 // From MMDeviceCLI.m: device and quiet.
 NSArray<MMVerbSpec *> *MMDeviceVerbs(void);
 
@@ -808,6 +813,9 @@ static int Unattended(MMArgs *a) {
 
 /// The spec with what a cold run reads and the forms that change things.
 static MMVerbSpec *Reads(MMVerbSpec *v, MMVerbReads reads, NSArray<NSString *> *forms) { v.reads = reads; v.mutatingForms = forms; return v; }
+/// A verb with a closed list of flags, checked before the CLI asks the app, issue #326. An older app ignores a flag
+/// it does not know, so a misspelled one must stop here. The verb's run checks the same again.
+static MMVerbSpec *Checked(MMVerbSpec *v, BOOL (*valid)(MMArgs *)) { v.validate = ^BOOL(MMArgs *a) { return valid(a); }; return v; }
 
 NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
     static NSArray *verbs;
@@ -830,17 +838,17 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],
                   MMVerbReadsNoWorktrees, @[@"!--list"]),
-            Reads([MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log" mutates:NO run:^(MMArgs *a) { return MMHistoryVerb(a); }],
-                  MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it" mutates:NO run:^(MMArgs *a) { return MMGainsVerb(a); }],
-                  MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
-                  MMVerbReadsCachedGit, nil),
+            Checked(Reads([MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log" mutates:NO run:^(MMArgs *a) { return MMHistoryVerb(a); }],
+                  MMVerbReadsNoWorktrees, nil), MMHistoryValid),
+            Checked(Reads([MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it" mutates:NO run:^(MMArgs *a) { return MMGainsVerb(a); }],
+                  MMVerbReadsNoWorktrees, nil), MMGainsValid),
+            Checked(Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
+                  MMVerbReadsCachedGit, nil), MMPerformanceValid),
             Reads([MMVerbSpec verb:@"mode" usage:@"mode <expert> [idle|proactive|eager] [--dry-run] [--json]   show or set an expert's mode" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],
                   MMVerbReadsNoWorktrees, @[@"--delete", @"--put-back", @"--close"]),
-            Reads([MMVerbSpec verb:@"self" usage:@"self [--window <seconds>] [--json]   what the running MinMacs app costs this Mac: its CPU now and since launch, the tools it ran, memory, disk writes and wakeups, against its budgets" mutates:NO run:^(MMArgs *a) { return MMSelfVerb(a); }], MMVerbReadsNoWorktrees, nil),
+            Checked(Reads([MMVerbSpec verb:@"self" usage:@"self [--window <seconds>] [--json]   what the running MinMacs app costs this Mac: its CPU now and since launch, the tools it ran, memory, disk writes and wakeups, against its budgets" mutates:NO run:^(MMArgs *a) { return MMSelfVerb(a); }], MMVerbReadsNoWorktrees, nil), MMSelfValid),
             device[0], device[1],
             Reads([MMVerbSpec verb:@"unattended" usage:@"unattended [on|off] [--dry-run] [--json]   show or set whether this Mac runs with nobody at it: then nothing waits for a person, no confirm is shown and the welcome is skipped; MINMACS_UNATTENDED=1 or 0 decides over it for one process" mutates:NO run:^(MMArgs *a) { return Unattended(a); }],
                   MMVerbReadsNoWorktrees, nil),

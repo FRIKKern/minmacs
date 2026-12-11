@@ -4,6 +4,125 @@
 # Every verb runs against those experts, cold and through core.sock. The fixture binary and the listener carry
 # this run's pid in their names, so no other run can match them. Nothing here opens the app or a status item.
 
+# Run just the standalone CLI fixture with sh test/shell.sh.
+sh_headless_cli() (
+  set -eu
+  sh_cli_dir=$(mktemp -d "$1/mm-cli.XXXXXX")
+  sh_cli_old=
+  trap 'if [ -n "$sh_cli_old" ]; then kill "$sh_cli_old" 2>/dev/null || :; wait "$sh_cli_old" 2>/dev/null || :; fi; rm -rf "$sh_cli_dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  export MINMACS_HOME="$sh_cli_dir" MINMACS_PREFS_TRIPWIRE="$sh_cli_dir/prefs-tripwire"
+  export CLAUDE_CONFIG_DIR="$sh_cli_dir/claude" CODEX_HOME="$sh_cli_dir/codex"
+  export GIT_CONFIG_GLOBAL="$sh_cli_dir/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  export MINMACS_COLD=0 TMPDIR="$sh_cli_dir/clang-tmp"
+  unset GIT_CONFIG_SYSTEM XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+  mkdir -p "$TMPDIR"
+  sh_cli_bin="$sh_cli_dir/cli-shell"
+  # shellcheck disable=SC2046
+  clang -fobjc-arc -O0 -Wall -Werror -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION='"2.0.0"' \
+    -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+    $(find Sources -name '*.m' ! -path Sources/main.m | LC_ALL=C sort) test/headless/cli-shell.m -o "$sh_cli_bin"
+  "$sh_cli_bin"
+
+  python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_cli_dir/oldapp.log" --permissions-open &
+  sh_cli_old=$!
+  sh_cli_i=0
+  while [ ! -S "$MINMACS_HOME/core.sock" ] && [ "$sh_cli_i" -lt 50 ]; do sleep 0.1; sh_cli_i=$((sh_cli_i+1)); done
+  [ -S "$MINMACS_HOME/core.sock" ] || { echo 'The older-app fixture did not create core.sock' >&2; exit 1; }
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --dry-run --json >"$sh_cli_dir/preview.json" 2>"$sh_cli_dir/preview.err" || {
+    cat "$sh_cli_dir/preview.err" >&2
+    exit 1
+  }
+  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is False and j["opened"] is False, j' <"$sh_cli_dir/preview.json"
+  [ ! -s "$sh_cli_dir/oldapp.log" ] || { echo 'The permissions preview reached the older app socket' >&2; exit 1; }
+  printf '%s\n' 'permissions open --dry-run --json against older app: exit 0, app=false, opened=false'
+
+  sh_cli_status=0
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --dry-rnu --json >"$sh_cli_dir/typo.out" 2>"$sh_cli_dir/typo.err" || sh_cli_status=$?
+  [ ! -s "$sh_cli_dir/oldapp.log" ] || { echo 'The invalid permissions command reached the older app socket' >&2; exit 1; }
+  [ "$sh_cli_status" -eq 2 ] && [ ! -s "$sh_cli_dir/typo.out" ] && grep -q '^usage: minmacs permissions ' "$sh_cli_dir/typo.err" || {
+    printf 'Expected a permissions usage error, got exit %s\n' "$sh_cli_status" >&2
+    cat "$sh_cli_dir/typo.out" "$sh_cli_dir/typo.err" >&2
+    exit 1
+  }
+  printf '%s\n' 'permissions open --dry-rnu --json against older app: exit 2, no socket requests'
+
+  perl -e 'alarm 10; exec @ARGV' "$sh_cli_bin" permissions open --json >"$sh_cli_dir/open.json" 2>"$sh_cli_dir/open.err" || {
+    cat "$sh_cli_dir/open.err" >&2
+    exit 1
+  }
+  python3 -I -c 'import json, sys; j = json.load(sys.stdin); assert j["app"] is True and j["opened"] is True, j' <"$sh_cli_dir/open.json"
+  grep -Fq '"cli": ["permissions", "open", "--json"]' "$sh_cli_dir/oldapp.log"
+  printf '%s\n' 'permissions open --json against older app: exit 0, app=true, opened=true'
+
+  # Issue #326: every verb with a closed flag list checks its words before it pings. A bad form exits 2 with a usage
+  # line and leaves the older app's log empty: not even a ping. A good one of each still reaches the app.
+  sh_cli_bad() {
+    : >"$sh_cli_dir/oldapp.log"
+    sh_cli_status=0
+    perl -e 'alarm 30; exec @ARGV' "$sh_cli_bin" "$@" >"$sh_cli_dir/bad.out" 2>"$sh_cli_dir/bad.err" || sh_cli_status=$?
+    if [ "$sh_cli_status" -ne 2 ] || [ -s "$sh_cli_dir/bad.out" ] || [ -s "$sh_cli_dir/oldapp.log" ] ||
+       ! grep -q "^usage: minmacs $1 " "$sh_cli_dir/bad.err"; then
+      printf 'Expected "%s" to exit 2 before core.sock, got exit %s\n' "$*" "$sh_cli_status" >&2
+      cat "$sh_cli_dir/bad.out" "$sh_cli_dir/bad.err" "$sh_cli_dir/oldapp.log" >&2
+      exit 1
+    fi
+    printf '%s\n' "$* against older app: exit 2, no socket requests"
+  }
+  # $1 is the line the older app's log must hold, the rest the command. The older app says it lacks the verb, so the
+  # CLI reads cold after it, with its one line on stderr.
+  sh_cli_good() {
+    sh_cli_want=$1; shift
+    : >"$sh_cli_dir/oldapp.log"
+    sh_cli_status=0
+    perl -e 'alarm 60; exec @ARGV' "$sh_cli_bin" "$@" >"$sh_cli_dir/good.out" 2>"$sh_cli_dir/good.err" || sh_cli_status=$?
+    if [ "$sh_cli_status" -ne 0 ] || ! grep -Fq "$sh_cli_want" "$sh_cli_dir/oldapp.log"; then
+      printf 'Expected "%s" to reach the app and exit 0, got exit %s\n' "$*" "$sh_cli_status" >&2
+      cat "$sh_cli_dir/good.err" "$sh_cli_dir/oldapp.log" >&2
+      exit 1
+    fi
+    printf '%s\n' "$* against older app: exit 0, reached core.sock"
+  }
+  sh_cli_bad ask --no-modle what would you fix
+  sh_cli_bad ask --no-model=false what would you fix
+  sh_cli_bad ask --json --no-model ' '
+  sh_cli_good '"cli": ["ask", "--no-model", "--json", "what would you fix"]' ask --no-model --json 'what would you fix'
+  sh_cli_bad gains --dayz=2
+  sh_cli_bad gains --days=0
+  sh_cli_bad gains --days
+  sh_cli_bad gains --days --json
+  sh_cli_good '"cli": ["gains", "--days=2", "--json"]' gains --days=2 --json
+  sh_cli_bad history --days=9
+  sh_cli_bad history --days 2x
+  sh_cli_bad history week
+  sh_cli_good '"cli": ["history", "--days", "2", "--json"]' history --days 2 --json
+  sh_cli_bad performance --json=no
+  sh_cli_bad performance extra
+  sh_cli_good '"cli": ["performance", "--json"]' performance --json
+  sh_cli_bad window --open
+  sh_cli_bad window -- --json
+  sh_cli_good '"cli": ["window", "--json"]' window --json
+  sh_cli_bad permissions close
+  sh_cli_bad permissions open --dry-rnu
+  sh_cli_good '"cli": ["permissions", "--json"]' permissions --json
+  # self runs in the CLI and asks the app only for its pid, after its own check.
+  sh_cli_bad self --windw=1
+  sh_cli_bad self --window=0.1
+  sh_cli_good '"verb": "ping"' self --window=0.5 --json
+  # A value flag given last is refused before the socket for a verb without a validate of its own too.
+  sh_cli_bad restore --limit
+  grep -q '^--limit takes a value$' "$sh_cli_dir/bad.err"
+  [ ! -s "$MINMACS_PREFS_TRIPWIRE" ]
+)
+
+if ! command -v check >/dev/null 2>&1; then
+  cd "$(dirname "$0")/.." || exit 1
+  sh_headless_cli "${TMPDIR:-/tmp}"
+  exit "$?"
+fi
+sh_headless_cli "$MINMACS_HOME"
+check "shell: the headless CLI fixture passes" 0 "$?"
+
 # A support folder of its own, so undo rows other sections wrote never reach these counts.
 sh_top="$MINMACS_HOME"
 sh_dir="$MINMACS_HOME/shell"
@@ -192,6 +311,9 @@ python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_dir/oldapp.log" >
 sh_old=$!; procs="$procs $sh_old"
 sh_i=0; while [ ! -S "$MINMACS_HOME/core.sock" ] && [ $sh_i -lt 50 ]; do sleep 0.1; sh_i=$((sh_i+1)); done
 check "the fake older app serves core.sock" yes "$([ -S "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
+perl -e 'alarm 10; exec @ARGV' "$BIN" permissions open --json >"$sh_dir/old-perms.json" 2>"$sh_dir/old-perms.err"
+check "permissions open needs an app that knows the verb" "3 1 empty" \
+  "$? $(grep -c 'does not know permissions; update it' "$sh_dir/old-perms.err") $([ -s "$sh_dir/old-perms.json" ] || echo empty)"
 fx hosts --json >"$sh_dir/old-hosts.json" 2>"$sh_dir/old-hosts.err"
 check "a verb that reads runs cold when the app does not know it" "0 False" "$? $(jq_ 'j["inApp"]' <"$sh_dir/old-hosts.json")"
 check "it reads what a cold run reads" "$(MINMACS_COLD=1 fx hosts --json | jq_ 'j["hosts"]')" "$(jq_ 'j["hosts"]' <"$sh_dir/old-hosts.json")"
