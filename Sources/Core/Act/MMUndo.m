@@ -678,7 +678,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
 static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:rel]; return; }
+    if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
     for (NSString *sub in e) @autoreleasepool {
         NSString *from = [src stringByAppendingPathComponent:sub], *to = [dst stringByAppendingPathComponent:sub];
@@ -686,7 +686,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         struct stat st;
         if (lstat(from.fileSystemRepresentation, &st) != 0) { [skipped addObject:name]; continue; }
         if (S_ISDIR(st.st_mode)) {
-            if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:name]; [e skipDescendants]; }
+            if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
         if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
@@ -719,7 +719,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         } else size = [fm attributesOfItemAtPath:src error:nil].fileSize;
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
         BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
         if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
@@ -916,7 +916,9 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
             continue;
         }
         if (taken) { [problems addObject:[NSString stringWithFormat:@"something already exists at %@", from]]; continue; }
-        [fm createDirectoryAtPath:from.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        // Issue #179: a folder above from that is gone is made again with its owner's rwx, whatever the umask. One
+        // that is there is left as it is.
+        MMMakeFolders(from.stringByDeletingLastPathComponent);
         NSError *e = nil;
         if (![fm moveItemAtPath:to toPath:from error:&e])
             [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, e.localizedDescription]];
@@ -954,7 +956,7 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
         NSString *to = [root stringByAppendingPathComponent:rel];
         if ([fm fileExistsAtPath:to]) continue;   // never write over what is there now
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);   // issue #179, as -moveBack:from: does
         if (![fm copyItemAtPath:[dir stringByAppendingPathComponent:rel] toPath:to error:nil]) [missed addObject:rel];
     }
     return missed.count ? [@"these files could not be put back: " stringByAppendingString:[missed componentsJoinedByString:@", "]] : nil;

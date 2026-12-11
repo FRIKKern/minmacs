@@ -20,6 +20,9 @@
 //                                          the Trash list can be written and moves <file> to the test home's Trash;
 //                                          with repair it first tries the move, then runs the repair of Core's start
 //                                          and tries again. Then serves core.sock once. Prints all of it as JSON
+//   tool put-back <umask> <dir> <file>     issue #179: under umask <umask> moves <dir>/<file> to the test home's Trash,
+//                                          removes the fixture folders <dir> and <file> sat in, now empty, up to <dir>,
+//                                          and restores the record; prints what restore said and the text read back
 // The follow-up's power facts come from a fake power source that reads $MINMACS_HOME/migrate-fake/lid, which
 // test/migrate/fakecmd.sh writes in place of pmset. Noo-Noo's agent status is MIGRATE_AGENT_STATUS, and the running
 // apps are the bundle ids in MIGRATE_RUNNING, so the person's own running apps never count.
@@ -145,6 +148,25 @@ int main(int argc, const char *argv[]) {
                 o[@"socket"] = [[MMCoreSocket ask:@{@"verb": @"ping"} timeout:3][@"ok"] boolValue] ? @"answers" : [@"silent: " stringByAppendingString:why ?: @"?"];
                 [s stop];
                 return o;
+            });
+            PrintJSON(r);
+            return 0;
+        }
+        if ([verb isEqualToString:@"put-back"] && argc > 4) {
+            umask((mode_t)strtol(argv[2], NULL, 8));
+            NSString *top = @(argv[3]), *item = [top stringByAppendingPathComponent:@(argv[4])];
+            NSDictionary *r = OffMain(^id{
+                MMUndoRecord *rec = [MMUndo.shared begin:@"core" kind:@"trash" finding:@"core:put-back" subject:@"put-back"
+                                                     why:@"test" by:@"manual" parent:nil payload:nil];
+                NSError *e = nil;
+                NSURL *to = rec ? [MMUndo.shared trash:[NSURL fileURLWithPath:item] record:rec error:&e] : nil;
+                [MMUndo.shared finish:rec ok:to != nil freed:0 error:e.localizedDescription];
+                if (!to) return @{@"trash": e.localizedDescription ?: @"no record"};
+                // The folders the item sat in are gone when it comes back: only the fixture's own, empty now.
+                for (NSString *d = item.stringByDeletingLastPathComponent; d.length > top.length; d = d.stringByDeletingLastPathComponent)
+                    rmdir(d.fileSystemRepresentation);
+                NSString *why = [MMUndo.shared restore:rec.rid];
+                return @{@"trash": @"moved", @"restore": why ?: @"", @"text": [NSString stringWithContentsOfFile:item encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"};
             });
             PrintJSON(r);
             return 0;

@@ -373,6 +373,16 @@ check "migrate: umask 022: folders are 0755 as before, core/trashed 0700" "755 7
 check "migrate: nothing in Core makes a support folder past MMMakeFolders" "" \
   "$(grep -rn 'createDirectoryAtPath' Sources/Core/Store Sources/Core/Runtime Sources/Core/Review | head -3)"
 
+# A put-back under umask 0177 into folders of the person's that are gone: each is made again 0700, not 0600, so the
+# file it puts back can be read.
+mg_home="$mg_dir/pb"; mkdir -p "$mg_dir/pb-items/p/q"; echo one >"$mg_dir/pb-items/p/q/a.txt"; mg_pb_mode=$(stat -f '%Lp' "$mg_dir/pb-items")
+mg put-back 0177 "$mg_dir/pb-items" p/q/a.txt >"$mg_dir/pb.json" 2>"$mg_dir/pb.err"
+check "migrate: umask 0177: a put-back into gone folders goes through and the file reads back" "moved|one" \
+  "$(json '"%s|%s%s" % (j["trash"], j.get("restore", ""), j.get("text", ""))' <"$mg_dir/pb.json")"
+check "migrate: umask 0177: the folders it made again are 0700" "700 700" \
+  "$(stat -f '%Lp' "$mg_dir/pb-items/p") $(stat -f '%Lp' "$mg_dir/pb-items/p/q")"
+check "migrate: the folder above, which was there, is left as it was" "$mg_pb_mode" "$(stat -f '%Lp' "$mg_dir/pb-items")"
+
 # A folder a build before #180 left at 0600: Core's start sets it back, and the Trash move that was refused goes through.
 mg_home="$mg_dir/u-old"; mkdir -p "$mg_home/core" "$mg_dir/u-old-items"; chmod 600 "$mg_home/core"; echo one >"$mg_dir/u-old-items/a.txt"
 mg trash-start 022 "$mg_dir/u-old-items/a.txt" repair >"$mg_dir/u-old.json" 2>"$mg_dir/u-old.err"
