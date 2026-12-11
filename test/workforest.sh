@@ -433,7 +433,11 @@ check "a clone inside the checkout is never vouched for" "0 walked rc=0" "$(rk c
 check "stopping the watch ends the vouching" "1|0 walked" "$(rk before_stop)|$(rk stopped)"
 check "the kept walk matches a walk now" 1 "$(rk kept_matches_now)"
 r=$(MINMACS_HOME="$wf/diskbench-home" BENCH_ROUNDS=2 BENCH_WAIT="$(test_time 10)" perl -e 'alarm shift; exec @ARGV' "$(test_time 300)" "$wf/bin/treediskbench" "$wf/disktrees"/wt* 2>&1)
-check "two quiet 15-minute rounds walk no checkout again" "walks 0" "$(printf '%s\n' "$r" | sed -n 's/^idle: \(walks [0-9]*\).*/\1/p')"
+# The first look walks before the watch covers the trees, so the first round walks each once more, and no round after.
+check "the first quiet 15-minute round walks each checkout the watch did not cover yet once more" "walks 4" \
+  "$(printf '%s\n' "$r" | sed -n 's/^round 1: \(walks [0-9]*\).*/\1/p')"
+check "the second walks no checkout again" "walks 0" "$(printf '%s\n' "$r" | sed -n 's/^round 2: \(walks [0-9]*\).*/\1/p')"
+check "and neither moves the generation" "idle 0" "$(printf '%s\n' "$r" | sed -n 's/^generation: \(idle [0-9]*\).*/\1/p')"
 check "a change in one checkout's sources and one in another's node_modules walk those two" "walks 2" \
   "$(printf '%s\n' "$r" | sed -n 's/^change: \(walks [0-9]*\).*/\1/p')"
 check "every checkout's kept walk matches a walk now" "mismatches 0" "$(printf '%s\n' "$r" | grep '^mismatches')"
