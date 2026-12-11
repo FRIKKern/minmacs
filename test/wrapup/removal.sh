@@ -37,7 +37,7 @@ wu_removal_old() {   # the old value
   check "wrapup old $1: the worktree part's dry run saves the ignored files and says Restore brings it back" yes \
     "$(echo "$J" | json "'yes' if 'save its ignored files except caches' in j['parts'][-1]['dryRun'] and 'Restore recreates it at' in j['parts'][-1]['dryRun'] else j['parts'][-1]['dryRun']")"
   check "wrapup old $1: no dry run says delete" 0 "$(echo "$J" | json "sum(('would delete' in p['dryRun'] or 'cannot be brought back' in p['dryRun']) for p in j['parts'])")"
-  J=$("$T" verb work wrap-up "$F" --json); r=$?
+  wu_run "$F"
   check "wrapup old $1: it exits 0 and the record is done" "0 done" "$r $(echo "$J" | json "j['state']")"
   RID3=$(echo "$J" | json "j['rid']")
   U=$(wu_rec "$RID3")
@@ -94,7 +94,7 @@ wu_removal_refused() {   # an old value of the pref
     "$(echo "$J" | json "str(j['ready']) + ' ' + ' '.join(p['step'] for p in j['parts']) + ('' if j['ready'] else ' (' + str(j['whyNot']) + ')')")"
   wu_t0=$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')
   wu_ino0="$(stat -f %i "$SW/.env.local") $(stat -f %i "$SW/node_modules/pkg/index.js")"
-  J=$("$T" verb work wrap-up "$SW" --json); r=$?
+  wu_run "$SW"
   check "wrapup refused $1: git refuses the worktree part, and the run fails there" "1 failed worktree yes" \
     "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'git worktree remove refused' in j['error'] else ' ' + j['error'])")"
   check "wrapup refused $1: the worktree is still there" yes "$(wu_has "$SW/lib/lib.txt")"
