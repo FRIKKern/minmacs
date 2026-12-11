@@ -403,6 +403,16 @@ check "hosts: every column starts under its header, a cut name too" "1 0 cut" "$
 if [ "$LH" = "$lh/bin/locohost" ]; then
   # The menu, cards, badge and label on the main thread read what the snapshot holds: no undo log, no keeps file.
   check "the menu on main reads no undo log and no keeps file" "0 0" "$("$lh/bin/MinMacs" _menureads 2>/dev/null | cut -d' ' -f1,2)"
+  # DESIGN.md: no parentheses in shown words. An app named "T3 Code (Beta)" that started a server reads "T3 Code Beta"
+  # in its row and card, the rest of the row as before, and the host still stores the app's own name.
+  "$lh/bin/MinMacs" _parens >"$lh/parens.json" 2>/dev/null
+  pq() { json "$1" <"$lh/parens.json"; }
+  check "a launcher with parentheses gives rows and cards with none" "[]" "$(pq "j['parens']")"
+  check "the service row names the app without them, the rest unchanged" "['T3 Code Beta', '100 MB', 'up 1m']" "$(pq "j['rows']['locohost:server:svc']")"
+  check "the dev row's client reads the same way" "['Python', '20 MB', 'in Firefox Beta']" "$(pq "j['rows']['locohost:server:dev']")"
+  check "the card says who started it without them" "1m, started by python3 -c · T3 Code Beta" "$(pq "j['cards']['locohost:server:dev']['Up']")"
+  check "and where it is open" "20 MB · 0% CPU · open in Firefox Beta" "$(pq "j['cards']['locohost:server:dev']['Uses']")"
+  check "the host still stores the app's own name" "postgres · T3 Code (Beta) ['Firefox (Beta)']" "$(pq "j['stored']['launcher'] + ' ' + str(j['stored']['clients'])")"
 fi
 "$LH" close 1 --yes --dry-run >/dev/null 2>"$lh/nohost.err"; rc=$?
 check "close with no localhost there exits 1 and names the list command" "1 1" "$rc $(grep -c '^no localhost on 1\. See locohost list\.$' "$lh/nohost.err")"
