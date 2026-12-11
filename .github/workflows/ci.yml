@@ -23,7 +23,8 @@ jobs:
   # Shard 1 also runs the renders.
   # Each shard runs ./test.sh with its sections,
   # and test.sh runs core first, which builds the copy that shard tests. Every section but core and soak is in exactly
-  # one shard: the gate fails when a section in test/ is in none. soak runs in soak.yml, nightly and by hand.
+  # one shard or in the bench job below: the gate fails when a section in test/ is in none, or in two. soak runs in
+  # soak.yml, nightly and by hand.
   # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
   test:
     name: test ${{ matrix.shard }}
@@ -43,8 +44,8 @@ jobs:
           - shard: 4
             sections: docs gains know noonoo senses window wrapup store ui unsized
           - shard: 5
-            sections: act bench device history insomnia minmacs polish unattended
-    steps:
+            sections: act device history insomnia minmacs polish unattended
+    steps: &shard-steps
       # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -109,7 +110,24 @@ jobs:
           case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
-  # The one check to require: green only when every shard and the renders passed, and every section has a shard.
+  # The bench section, a timing gate, in a job of its own: on every pull request and push, on the same runners, with
+  # the same steps as a shard (the YAML alias), as the check named bench. Its budgets are times on a runner that can be
+  # loaded or shared, so it fails now and then where a rerun of the same commit passes. The gate does not need it, so a
+  # bench that runs slow shows red here and never blocks a merge. It is GitHub's sixth macOS job, so it may wait for a
+  # shard to end; it comes after the shards, which start first.
+  bench:
+    name: bench
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
+    timeout-minutes: 50
+    strategy:
+      matrix:
+        include:
+          - shard: bench
+            sections: bench
+    steps: *shard-steps
+
+  # The one check to require: green only when every shard and the renders passed, and every section has a shard or is
+  # bench, which the bench job runs. The gate does not need the bench job and does not read its result.
   gate:
     needs: [test]
     if: always()
@@ -117,14 +135,16 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: Every section in test/ is in a shard
+      # Every sections: line in ci.yml counts: the five shards' and the bench job's, whose one section is bench. So
+      # bench is covered by the bench job, and bench in a shard as well is in two.
+      - name: Every section in test/ is in a shard or the bench job
         run: |
           want=$(ls test/*.sh | sed 's#^test/##; s#\.sh$##' | grep -vxE 'core|soak' | LC_ALL=C sort)
           have=$(sed -n 's/^ *sections: //p' .github/workflows/ci.yml | tr ' ' '\n' | grep . | LC_ALL=C sort)
           missing=$(printf '%s\n' "$want" | grep -vxF "$have" || true)
           twice=$(printf '%s\n' "$have" | uniq -d)
-          [ -z "$missing" ] || echo "::error::sections in no shard of ci.yml: $(echo $missing)"
-          [ -z "$twice" ] || echo "::error::sections in more than one shard: $(echo $twice)"
+          [ -z "$missing" ] || echo "::error::sections in no shard and not in the bench job of ci.yml: $(echo $missing)"
+          [ -z "$twice" ] || echo "::error::sections in more than one shard or job: $(echo $twice)"
           [ -z "$missing$twice" ]
       - name: Every shard and the renders passed
         run: |
