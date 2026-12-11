@@ -1001,13 +1001,15 @@ static MMTreeFacts GuardedTreeFacts(NSString *path, const struct stat *root, str
 
 // Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
 // The kernel accounts for the caller's descriptor and returns EBUSY for any other vnode reference: an open file, a cwd
-// or a mapping, of any process and any user. That covers a disk image's helper and a VM's backing file.
+// or a mapping, of any process and any user. That covers a disk image's helper and a VM's backing file. A folder with
+// entries always answers EBUSY, since its children's vnodes reference it, so only files and empty folders can ask.
 static const unsigned long kOnlyOpenOnce = _IOWR('A', 21, uint32_t);
 
-/// Issue #319. 0 when this check is the only user of the entry it saw in the walk, EBUSY when something else uses it,
-/// ESTALE when another entry now has the name, or the errno that stopped the check.
+/// Issue #319. 0 when this check is the only user of the file it saw in the walk, EBUSY when something else uses it,
+/// ESTALE when another entry now has the name, or the errno that stopped the check. O_NOFOLLOW_ANY refuses a link in
+/// any component, the last one too; with O_NOFOLLOW as well, open fails with EINVAL.
 static int PayloadEntryUse(NSString *path, const struct stat *seen) {
-    int flags = O_RDONLY | O_NOFOLLOW | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC | (S_ISDIR(seen->st_mode) ? O_DIRECTORY : 0);
+    int flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC;
     int fd = open(path.fileSystemRepresentation, flags);
     if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
     struct stat st;
@@ -1026,8 +1028,8 @@ static int PayloadEntryUse(NSString *path, const struct stat *seen) {
 }
 
 /// Issue #319. Nil when nothing uses an installer or VM image payload now. Else why it stays: *inUse is YES for a
-/// use found and NO for one that cannot be ruled out. Every file and folder the walk saw is checked, so a VM that
-/// mapped a file and closed its descriptor, or a process of another user, still counts.
+/// use found and NO for one that cannot be ruled out. Every file the walk saw is checked, so a VM that mapped a file
+/// and closed its descriptor, or a process of another user, still counts. A folder as a cwd is the census's to find.
 static NSString *PayloadUseWhy(NSString *path, MMClutterTrashManifest *manifest, MMAttachedImages *images, BOOL *inUse) {
     *inUse = NO;
     if (!manifest) {
@@ -1047,7 +1049,9 @@ static NSString *PayloadUseWhy(NSString *path, MMClutterTrashManifest *manifest,
         if ([images.files containsObject:FileKey(st->st_dev, st->st_ino)]) { *inUse = YES; return kPayloadAttached; }
     }
     for (NSString *entry in entries) {
-        int error = PayloadEntryUse(entry, manifest[entry].bytes);
+        const struct stat *st = manifest[entry].bytes;
+        if (!S_ISREG(st->st_mode)) continue;
+        int error = PayloadEntryUse(entry, st);
         if (error == EBUSY) { *inUse = YES; return kPayloadInUse; }
         if (error == ESTALE) return kPayloadChanged;
         if (error) return kPayloadUseUnknown;
