@@ -397,8 +397,8 @@ check "test/workforest/treedisk.m builds with no warnings" 0 "$(grep -c 'warning
 mkdir -p "$wf/diskhome" "$wf/disk-fixture"; echo x > "$wf/disk-fixture/a.txt"
 python3 - "$wf/diskhome/treedisk.json" "$wf/disk-fixture" <<'PY2'
 import json, os, sys, time
-st = os.stat(sys.argv[2]); old = time.time() - 3600
-fp = "%d.%d" % (st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9)
+st = os.lstat(sys.argv[2]); old = time.time() - 3600
+fp = "%d:%d:%d.%d" % (st.st_dev, st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9)
 json.dump({sys.argv[2]: {"fp": fp, "at": old, "value": {"allocated": 4096, "freed": 4096, "cache": 0, "files": 1, "touched": old, "created": 0, "at": old}}},
           open(sys.argv[1], "w"))
 PY2
