@@ -413,8 +413,33 @@ static void TreeDisk(NSString *home) {
     Check(fresh.files == 1 && Walks(disk) == walks + 1,
           "disk: a folder put in the checkout's place with the same change time is walked again on a fresh read");
 
-    MoveFixture(root, [home stringByAppendingPathComponent:@"old-replacement"]);
-    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root], "disk: a vanished checkout drops its walk, as before");
+    generation = disk.generation;
+    NSString *moved = [home stringByAppendingPathComponent:@"old-replacement"];
+    MoveFixture(root, moved);
+    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root] && disk.generation == generation + 1,
+          "disk: a vanished checkout drops its walk, as before, and moves the generation once");
+    // A link in the dropped checkout's place, to where it went: no folder, and with no walk left to drop, no change.
+    if (symlink(moved.fileSystemRepresentation, root.fileSystemRepresentation)) err(2, "linking fixture checkout to where it went");
+    generation = disk.generation;
+    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root] &&
+          disk.generation == generation, "disk: a link in a dropped checkout's place moves no generation, walk after walk");
+
+    // A folder inside a checkout unreadable for good: the cached read walks it once in the background, and the next
+    // cached read queues no walk, as the short walk holds the path for 15 minutes.
+    NSString *locked = Dir(home, @"locked"), *deny = Dir(locked, @"deny");
+    Put(deny, @"file", @"file");
+    if (chmod(deny.fileSystemRepresentation, 0000)) err(2, "making fixture folder unreadable");
+    unreadable = ![Files() contentsOfDirectoryAtPath:deny error:nil];
+    walks = Walks(disk);
+    MMTreeDiskFacts *first = [disk factsFor:locked read:MMTreeDiskCached];
+    [disk waitForWalksForTesting];
+    uint64_t once = Walks(disk);
+    MMTreeDiskFacts *again = [disk factsFor:locked read:MMTreeDiskCached];
+    [disk waitForWalksForTesting];
+    BOOL held = Walks(disk) == once;
+    if (chmod(deny.fileSystemRepresentation, 0700)) err(2, "restoring fixture folder permissions");
+    Check(unreadable && !first && !again && once == walks + 1 && held && ![disk lastWalkOf:locked],
+          "disk: a short background walk is not queued again by the next cached read");
 }
 
 int MMKnowResilience(void) {

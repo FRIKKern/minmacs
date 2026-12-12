@@ -205,9 +205,10 @@ static NSDictionary *Plain(NSDictionary *json) {
     atomic_fetch_add(&_walks, 1);
     NSDictionary *old = [_cache peek:path], *now = f.json;
     // Kept whatever the cache's age, so a fresh walk always replaces the last one, and a folder that is gone drops it.
-    // Issue #57: a short walk is no size. It keeps the last walk as it was, stamp too, and moves no generation.
-    if (!partial) [_cache setValue:now for:path fingerprint:stamp];
-    BOOL moved = !partial && (!now || !old || ![Plain(old) isEqualToDictionary:Plain(now)]);
+    // Issue #57: a short walk is no size. It keeps the last walk as it was, stamp too, and moves no generation. No
+    // folder, a link in a checkout's place too, is a change once, when it drops a kept walk, and not again after.
+    if (!partial && (now || old)) [_cache setValue:now for:path fingerprint:stamp];
+    BOOL moved = !partial && (now ? (!old || ![Plain(old) isEqualToDictionary:Plain(now)]) : old != nil);
     if (moved) atomic_fetch_add(&_generation, 1);
     if (changed) *changed = moved;
     @synchronized (self) {
@@ -254,8 +255,12 @@ static NSDictionary *Plain(NSDictionary *json) {
     }
     dispatch_async(_queue, ^{
         BOOL changed = NO;
-        [self walk:path changed:&changed];
-        @synchronized (self->_pending) { [self->_pending removeObject:path]; }
+        MMTreeDiskFacts *f = [self walk:path changed:&changed];
+        // Issue #57: a walk that gave no size and nothing new, a folder inside it unreadable for good, keeps the path
+        // pending for 15 minutes, so a cached read queues it no sooner than the short walk main kept was used.
+        void (^done)(void) = ^{ @synchronized (self->_pending) { [self->_pending removeObject:path]; } };
+        if (!f && !changed) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kFresh * NSEC_PER_SEC)), self->_queue, done);
+        else done();
         if (changed)
             [NSNotificationCenter.defaultCenter postNotificationName:MMTreeDiskDidChangeNotification object:self userInfo:@{@"path": path}];
     });
