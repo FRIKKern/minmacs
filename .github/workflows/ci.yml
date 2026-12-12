@@ -30,6 +30,38 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Pull request runs take turns, so they cannot crowd out main, the merge trains and the hosted macOS slots: this
+  # holds a pull request's run until fewer than PR_RUN_CAP (repository variable, default 1; 0 or off: no cap) older
+  # pull request runs are running (tools/ci-admit.sh). Not a concurrency group: a group keeps one pending run and
+  # cancels the one before it, so a pull request's newest commit could go unrun. This only waits, and PR_RUN_WAIT_MAX
+  # minutes (default 180) after the run started it lets the run go.
+  # It runs on the one self-hosted runner labelled mm-admit, never a hosted runner: a hosted job that waits would hold
+  # one of the slots every repository on the account shares. The runs behind it wait in GitHub's queue for that
+  # runner, which holds no slot. A job waiting for a self-hosted runner has not started, so no timeout-minutes ends it
+  # (GitHub fails it after 24 hours), and the shards would wait with it: the repository variable PR_ADMIT_RUNNER='true'
+  # turns this job on, and anything else, or deleting it, skips it, so the shards run at once, uncapped, as before.
+  # Never held: a push to main, a run by hand, this repository's train/* branches, and a fork's pull request, whose
+  # code must not run on that runner. The shards run when this job succeeds, fails or is skipped.
+  queue:
+    if: ${{ vars.PR_ADMIT_RUNNER == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'train/') }}
+    runs-on: [self-hosted, mm-admit]
+    timeout-minutes: 200
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci-admit.sh
+          sparse-checkout-cone-mode: false
+      - name: Wait for a pull request CI slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_RUN_CAP: ${{ vars.PR_RUN_CAP }}
+          PR_RUN_WAIT_MAX: ${{ vars.PR_RUN_WAIT_MAX }}
+        run: tools/ci-admit.sh
+
   # The sections of test/ in five shards, balanced by their time on CI, since GitHub runs five macOS jobs at once on
   # this plan: a sixth job waits for a whole shard to end. On the Studio the shards take turns on its runner.
   # Shard 1 also runs the renders.
@@ -41,7 +73,8 @@ jobs:
   test:
     name: test ${{ matrix.shard }}
     # The gui shards: every run. Never the Studio: only the Air's runners carry gui. A fork's pull request: macos-15, ready only.
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
+    needs: queue
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready'))) }}
     runs-on: ${{ ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.GUI_SHARDS_HOSTED != 'true') && fromJSON('["self-hosted","mm","gui"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
@@ -123,7 +156,8 @@ jobs:
   # The other shards: a push to main, a run by hand, or a pull request labelled ready. Same steps (the YAML alias).
   test-hosted:
     name: test ${{ matrix.shard }}
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
+    needs: queue
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
     runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","mm"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
@@ -146,7 +180,9 @@ jobs:
   bench:
     # The name reads the matrix, so GitHub adds no "(bench, bench)" to it and the check is named bench.
     name: ${{ matrix.shard }}
-    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
+    # Takes its turn behind the queue job like the shards, so a pull request's bench never runs past PR_RUN_CAP.
+    needs: queue
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
     runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","mm"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:

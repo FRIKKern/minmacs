@@ -7,6 +7,9 @@
 # It exits 1 when a DESIGN.md check in checks.txt fails.
 set -eu
 cd "$(dirname "$0")/.."
+# The renders put windows on the window server and write pictures of them: never on a Mac marked no-browser.
+. ./test/lib/no-browser.sh
+assert_browser_allowed || exit 1
 OUT="${1:-build/render}"
 BIN="${BUILD_DIR:-build}/render-bin"
 mkdir -p "$BIN" "$OUT"

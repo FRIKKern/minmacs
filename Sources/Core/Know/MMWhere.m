@@ -7,7 +7,9 @@
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Act/MMNotice.h"
 #import <AppKit/AppKit.h>
+#import <CoreServices/CoreServices.h>
 #import <libproc.h>
 #import <dlfcn.h>
 #import <sys/stat.h>
@@ -356,6 +358,27 @@ static BOOL Activate(MMPlace *w, NSString **error) {
     return YES;
 }
 
+NSString *MMGoToTabWhyNot(int automation, NSString *promptWhyNot) {
+    if (automation != errAEEventWouldRequireUserConsent || !promptWhyNot.length) return nil;
+    return [NSString stringWithFormat:@"macOS has not yet asked whether MinMacs may select its tabs, and %@", promptWhyNot];
+}
+
+/// macOS's Automation answer for the terminal app at w, asked with askUserIfNeeded off, so it never prompts. Under
+/// MM_TESTS, $MINMACS_AUTOMATION_ANSWER stands in for it.
+static OSStatus AutomationAnswer(MMPlace *w) {
+#ifdef MM_TESTS
+    const char *fake = getenv("MINMACS_AUTOMATION_ANSWER");
+    if (fake && *fake) return (OSStatus)atoi(fake);
+#endif
+    pid_t pid = w.appPid;
+    if (pid <= 0) return procNotFound;
+    AEAddressDesc target = { typeNull, NULL };
+    if (AECreateDesc(typeKernelProcessID, &pid, sizeof pid, &target) != noErr) return procNotFound;
+    OSStatus st = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, false);
+    AEDisposeDesc(&target);
+    return st;
+}
+
 BOOL MMPlaceGoable(MMPlace *w) {
     switch (w.kind) {
         case MMPlaceCmux: return w.surface.length > 0 || w.workspace.length > 0;
@@ -391,7 +414,15 @@ BOOL MMGoTo(MMPlace *w, NSString **error) {
     }
     if ((w.kind == MMPlaceTerminal || w.kind == MMPlaceITerm) && w.tty.length) {
         // osascript, not NSAppleScript, so this runs on any queue. The first time, macOS asks the person for permission
-        // and the script waits on the answer, so it gets far longer than a cmux or tmux call.
+        // and the script waits on the answer, so it gets far longer than a cmux or tmux call. D3, issue #164: that
+        // first time it runs only with a person at this Mac to answer; else the app comes forward without its tab.
+        OSStatus answer = AutomationAnswer(w);
+        NSString *whyNot = MMGoToTabWhyNot(answer, answer == errAEEventWouldRequireUserConsent ? MMPromptWhyNotNow(NO) : nil);
+        if (whyNot) {
+            Activate(w, nil);
+            if (error) *error = whyNot;
+            return NO;
+        }
         NSData *out = nil, *errOut = nil;
         MMRunResult r = MMRun(@"/usr/bin/osascript", @[@"-e", TabScript(w.kind, w.tty)], nil, nil, nil, 60, &out, &errOut);
         NSString *said = [[[NSString alloc] initWithData:out ?: NSData.data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
