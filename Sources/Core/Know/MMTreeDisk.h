@@ -25,8 +25,11 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
     MMTreeDiskNow,         // always walks now, as right before an action
 };
 // Issue #320: a walk counts only when it read the whole checkout and the checkout's own stamp, its device, inode and
-// change time, held still while it ran. A walk that falls short returns nil, and the last whole walk of the same
-// folder stays as it was; a cached read tries such a folder again after 15 minutes, not at every read.
+// change time, held still while it ran. A walk that falls short returns nil. The last whole walk of the same folder
+// stays for lastWalkOf:, but factsFor:read: gives nil for the folder, as not sized, until a whole walk; a cached read
+// tries such a folder again after 15 minutes on a clock the wall clock does not move, not at every read. A whole walk
+// during which the watch saw a change inside the folder is kept, but no read takes it as fresh. A walk that a walk
+// begun later overtook leaves the folder's entry as that one decided it.
 
 /// P16. The walks, kept in Store/treedisk.json across launches.
 @interface MMTreeDisk : NSObject
@@ -39,7 +42,8 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 - (MMTreeDiskFacts *)lastWalkOf:(NSString *)path;
 /// Drops the walks of checkouts that are gone.
 - (void)forget:(NSSet<NSString *> *)livePaths;
-/// Issue #52. Moves each time a walk stores its answer, so an expert's input digest knows the disk facts changed.
+/// Issue #52. Moves each time a walk stores its answer, so an expert's input digest knows the disk facts changed,
+/// and when a walk that ended short leaves a sized folder not sized, issue #320.
 /// forget: does not move it, since it drops only checkouts no finding names.
 @property (readonly) uint64_t generation;
 /// Issue #352. One FSEvents stream over every folder read, started again at most 2 seconds after a new one is read,
@@ -57,8 +61,12 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 @end
 
 #ifdef MM_TESTS
+#import "Core/Know/MMSizer.h"
 /// Compiled only with -DMM_TESTS. Seconds added to every walk's age, so a check can let 15 minutes pass at once.
 extern NSTimeInterval MMTreeDiskTestSkew;
+/// Compiled only with -DMM_TESTS. When set, a walk's Sizer pass calls it in place of +[MMSizer quick:], so a check
+/// can tell what the fts pass finds short from what the Sizer pass does.
+extern MMSize (*MMTreeDiskTestQuick)(NSString *root);
 @interface MMTreeDisk (Checks)
 /// Returns once every background walk queued so far has ended.
 - (void)waitForWalksForTesting;

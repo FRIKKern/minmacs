@@ -372,6 +372,14 @@ static int DenySizerOpen(const char *path, int flags) {
     return -1;
 }
 
+/// The Sizer pass as it is, but with no error, so only the fts pass can find a walk short.
+static MMSize QuickWithNoErrors(NSString *root) {
+    MMSize q = [MMSizer quick:root];
+    q.errors = 0;
+    q.permissionDenied = NO;
+    return q;
+}
+
 static uint64_t Walks(MMTreeDisk *disk) { return [disk.stats[@"walks"] unsignedLongLongValue]; }
 
 static void MoveAway(NSString *path, NSString *to) {
@@ -379,8 +387,8 @@ static void MoveAway(NSString *path, NSString *to) {
     if (![Files() moveItemAtPath:path toPath:to error:&error]) errx(2, "moving fixture checkout: %s", error.description.UTF8String);
 }
 
-/// Issue #320, in the model of #352: a disk walk counts only when it read the whole checkout, and a short walk keeps
-/// the last whole one of the same folder.
+/// Issue #320, in the model of #352: a disk walk counts only when it read the whole checkout. A short walk keeps the
+/// last whole one of the same folder for lastWalkOf:, and reads give no size for it until a whole walk.
 static void TreeDisk(NSString *home) {
     NSString *root = Dir(home, @"tree"), *cache = Dir(root, @"node_modules");
     Put(root, @"first", @"first");
@@ -392,24 +400,34 @@ static void TreeDisk(NSString *home) {
     MMTreeDiskFacts *first = [disk factsFor:root read:MMTreeDiskFresh];
     Check(first.files == 2 && first.cacheBytes > 0, "disk: a whole walk counts the checkout");
 
-    Put(root, @"second", @"second");
+    // The checkout's own stamp stays that of the whole walk, so only the short walk can make its size unknown.
     uint64_t generation = disk.generation;
     MMUseSizerOpen(DenySizerOpen);
     MMTreeDiskFacts *partial = [disk factsFor:root read:MMTreeDiskNow];
+    uint64_t walks = Walks(disk);
+    MMTreeDiskFacts *fresh = [disk factsFor:root read:MMTreeDiskFresh];
     MMUseSizerOpen(NULL);
-    Check(!partial && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:first.json],
-          "disk: a Sizer pass with errors keeps the last whole walk and moves no generation");
+    Check(!partial && disk.generation == generation + 1 && [[disk lastWalkOf:root].json isEqualToDictionary:first.json],
+          "disk: a Sizer pass with errors keeps the last whole walk, and moves the generation once as the size is no longer known");
+    Check(!fresh && Walks(disk) == walks + 1 && disk.generation == generation + 1,
+          "disk: after a short walk a fresh read of the unchanged checkout walks again and gives no size, not the kept walk");
+
+    Put(root, @"second", @"second");
+    generation = disk.generation;
     if (chmod(cache.fileSystemRepresentation, 0000)) err(2, "making fixture cache unreadable");
     BOOL unreadable = ![Files() contentsOfDirectoryAtPath:cache error:nil];
+    // A Sizer pass with no errors, so the walk is short only when fts's own check finds the folder it could not read.
+    MMTreeDiskTestQuick = QuickWithNoErrors;
     partial = [disk factsFor:root read:MMTreeDiskNow];
-    uint64_t walks = Walks(disk);
+    MMTreeDiskTestQuick = NULL;
+    walks = Walks(disk);
     MMTreeDiskFacts *cached = [disk factsFor:root read:MMTreeDiskCached];
     [disk waitForWalksForTesting];
     if (chmod(cache.fileSystemRepresentation, 0700)) err(2, "restoring fixture cache permissions");
     Check(unreadable && !partial && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:first.json],
-          "disk: a folder the walk may not read keeps the last whole walk and moves no generation");
-    Check([cached.json isEqualToDictionary:first.json] && Walks(disk) == walks,
-          "disk: after a short walk a cached read gives the last whole walk and walks no more for 15 minutes");
+          "disk: a folder fts may not read keeps the last whole walk and moves no generation again");
+    Check(!cached && Walks(disk) == walks,
+          "disk: after a short walk a cached read gives no size and walks no more for 15 minutes");
     MMTreeDiskTestSkew = 16 * 60;
     [disk factsFor:root read:MMTreeDiskCached];
     [disk waitForWalksForTesting];
@@ -450,6 +468,26 @@ static void TreeDisk(NSString *home) {
     Check(unreadable && !partial && disk.generation == generation + 1 && ![disk lastWalkOf:root],
           "disk: a short walk of a folder put in the checkout's place drops the old walk");
     Check([disk factsFor:root read:MMTreeDiskNow].files == 1, "disk: that folder is kept once its walk reads it all");
+
+    // A walk begun on one folder, with another put in its place while it runs and walked whole by a later read: the
+    // older walk, which ends torn, neither drops nor replaces what the later one kept.
+    NSString *other = Dir(home, @"tree-other");
+    Put(other, @"one", @"one");
+    Put(other, @"two", @"two");
+    __block MMTreeDiskFacts *later = nil;
+    __block BOOL swapped = NO;
+    __weak MMKnowTreeDisk *weakDisk = disk;
+    disk.beforeWalk = ^{
+        if (swapped) return;
+        swapped = YES;
+        MoveAway(root, [home stringByAppendingPathComponent:@"old-overtaken"]);
+        MoveAway(other, root);
+        later = [weakDisk factsFor:root read:MMTreeDiskNow];
+    };
+    MMTreeDiskFacts *overtaken = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    Check(swapped && !overtaken && later.files == 2 && [[disk lastWalkOf:root].json isEqualToDictionary:later.json],
+          "disk: a walk a later one overtook leaves the later walk of the folder now in its place");
 
     MoveAway(root, [home stringByAppendingPathComponent:@"old-blocked"]);
     generation = disk.generation;

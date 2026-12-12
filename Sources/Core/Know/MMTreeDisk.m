@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fts.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 NSNotificationName const MMTreeDiskDidChangeNotification = @"MMTreeDiskDidChangeNotification";
@@ -21,11 +22,15 @@ static const NSTimeInterval kFresh = 15 * 60;
 // inside the folder says so.
 static const NSTimeInterval kTrusted = 6 * 3600;
 static const NSTimeInterval kWatchGap = 2;          // seconds from a new folder to the watch that covers it
+// Issue #320: the wait after a short walk runs on a clock no change of the wall clock moves, and that counts sleep.
 #ifdef MM_TESTS
 NSTimeInterval MMTreeDiskTestSkew;
+MMSize (*MMTreeDiskTestQuick)(NSString *root);
 static NSTimeInterval Now(void) { return NSDate.date.timeIntervalSince1970 + MMTreeDiskTestSkew; }
+static NSTimeInterval Clock(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9 + MMTreeDiskTestSkew; }
 #else
 static NSTimeInterval Now(void) { return NSDate.date.timeIntervalSince1970; }
+static NSTimeInterval Clock(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9; }
 #endif
 static NSTimeInterval Age(NSDate *at) { return Now() - at.timeIntervalSince1970; }
 
@@ -107,7 +112,11 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     }
     fts_close(fts);
     if (!finished) return nil;
+#ifdef MM_TESTS
+    MMSize q = MMTreeDiskTestQuick ? MMTreeDiskTestQuick(root) : [MMSizer quick:root];
+#else
     MMSize q = [MMSizer quick:root];
+#endif
     atomic_fetch_add(&gStatEntries, (uint64_t)q.files);
     if (q.errors) return nil;
     MMTreeDiskFacts *f = [MMTreeDiskFacts new];
@@ -136,7 +145,11 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     NSMutableDictionary<NSString *, NSNumber *> *_coveredFrom;     // folder: the event id from which the watch covers it
     NSMutableDictionary<NSString *, NSNumber *> *_marks;           // folder: how many changes the watch saw inside it
     NSMutableDictionary<NSString *, NSNumber *> *_trusted;         // folder: the earliest left-out change time, or 0
-    NSMutableDictionary<NSString *, NSArray *> *_short;            // folder: the stamp and time its last walk ended short, #320
+    // Issue #320, under @synchronized (self) too.
+    uint64_t _tickets;                                             // the walks begun, each walk's ticket
+    NSMutableDictionary<NSString *, NSNumber *> *_decided;         // folder: the ticket of the walk that last decided its entry
+    NSMutableSet<NSString *> *_short;                              // folders whose last walk ended short: no size known
+    NSMutableDictionary<NSString *, NSArray *> *_held;             // folder: the stamp and Clock() a cached read waits from
 }
 
 + (instancetype)shared {
@@ -157,7 +170,9 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
         _coveredFrom = [NSMutableDictionary new];
         _marks = [NSMutableDictionary new];
         _trusted = [NSMutableDictionary new];
-        _short = [NSMutableDictionary new];
+        _decided = [NSMutableDictionary new];
+        _short = [NSMutableSet new];
+        _held = [NSMutableDictionary new];
         _caches = @[@"node_modules", @".next", @".nuxt", @".svelte-kit", @".turbo", @".parcel-cache", @".vite", @".cache", @"dist",
                     @"build", @"out", @"coverage", @".output", @"target", @"_build", @"deps", @".venv", @"venv", @"__pycache__",
                     @".pytest_cache", @".mypy_cache", @".gradle", @"Pods", @"DerivedData", @".expo", @".angular", @".elixir_ls",
@@ -202,12 +217,15 @@ static NSDictionary *Plain(NSDictionary *json) {
 /// but main. Issue #352: the generation moves only when one did, so an expert's digest stays put and the graph
 /// builds nothing new for a walk that found what the last one found. Issue #320: a walk that ended short, or during
 /// which the folder's own stamp moved, returns nil and keeps nothing. While the folder is the one the kept walk
-/// measured, that walk stays as it was, so a short walk moves no fact; a folder gone or put in its place drops it.
+/// measured, that walk stays for lastWalkOf:, but a walk that ended short leaves the folder with no size known, see
+/// factsFor:read:; a folder gone or put in its place drops it. A walk during which the watch saw a change inside the
+/// folder is kept, but never as fresh. Only the newest walk begun decides an entry: one that a later walk overtook
+/// writes, drops and marks nothing.
 - (MMTreeDiskFacts *)walk:(NSString *)path changed:(BOOL *)changed {
     // What the watch saw so far, before the walk, so a change it reports during the walk leaves the walk untrusted.
     FSEventStreamEventId eid = FSEventsGetCurrentEventId();
-    NSNumber *marks;
-    @synchronized (self) { marks = _marks[path] ?: @0; }
+    NSNumber *marks; uint64_t ticket;
+    @synchronized (self) { marks = _marks[path] ?: @0; ticket = ++_tickets; }
     NSString *stamp = Stamp(path);
     NSArray<NSString *> *names = self.cacheNames;
     MMTreeDiskFacts *f;
@@ -216,29 +234,50 @@ static NSDictionary *Plain(NSDictionary *json) {
     NSString *end = Stamp(path), *identity = Identity(end);
     BOOL torn = ![end isEqualToString:stamp], ended = f != nil;
     if (torn) f = nil;
-    NSDictionary *old = [_cache peek:path], *now = f.json;
-    // Short, of the folder the kept walk measured: the kept walk stays, with its own stamp and time.
-    BOOL keep = !f && old && identity && [Identity(stamp) isEqualToString:identity] && [[_cache fingerprintFor:path] hasPrefix:identity];
     BOOL moved = NO;
-    if (!keep && (now || old)) {
-        // Kept whatever the cache's age, so a fresh walk always replaces the last one.
-        [_cache setValue:now for:path fingerprint:stamp];
-        moved = !now || !old || ![Plain(old) isEqualToDictionary:Plain(now)];
+    @synchronized (self) {
+        // Compare and swap: a walk begun before the one that last decided this folder's entry leaves it as it is.
+        if (ticket > _decided[path].unsignedLongLongValue) {
+            _decided[path] = @(ticket);
+            NSDictionary *old = [_cache peek:path], *now = f.json;
+            BOOL wasShort = [_short containsObject:path];
+            // A change the watch reported inside the folder while the walk ran: its totals may mix before and after.
+            BOOL unsettled = ![(_marks[path] ?: @0) isEqualToNumber:marks];
+            // Short, of the folder the kept walk measured: the kept walk stays, with its own stamp and time.
+            BOOL keep = !f && old && identity && [Identity(stamp) isEqualToString:identity] && [[_cache fingerprintFor:path] hasPrefix:identity];
+            BOOL shortWalk = !ended && !torn && identity;
+            if (f) {
+                // Kept whatever the cache's age, so a fresh walk always replaces the last one. An unsettled walk is
+                // kept under a stamp no folder has, so no read takes it as fresh, and a cached read waits as below.
+                [_cache setValue:now for:path fingerprint:unsettled ? [stamp stringByAppendingString:@"~"] : stamp];
+                moved = !old || wasShort || ![Plain(old) isEqualToDictionary:Plain(now)];
+                [_short removeObject:path];
+                if (unsettled) _held[path] = @[end, @(Clock())];
+                else [_held removeObjectForKey:path];
+            } else if (shortWalk) {
+                // A walk that ended short of a folder still there, not one the folder moved under: no size is known
+                // for it, and a cached read waits before the next walk.
+                if (!keep && old) [_cache setValue:nil for:path fingerprint:stamp];
+                moved = keep ? !wasShort : old != nil;
+                [_short addObject:path];
+                _held[path] = @[end, @(Clock())];
+            } else if (!keep) {
+                // Gone, or another folder in its place.
+                if (old) [_cache setValue:nil for:path fingerprint:stamp];
+                moved = old != nil;
+                [_short removeObject:path];
+                [_held removeObjectForKey:path];
+            }
+            NSNumber *from = _coveredFrom[path];
+            // Trusted when the watch covered the folder from before the walk began and saw no change in it since, and
+            // no file in it shares blocks or links with a file outside it.
+            if (f && from && eid >= from.unsignedLongLongValue && !unsettled && !f.sharedFiles && names == _caches)
+                _trusted[path] = @(f.future);
+            else [_trusted removeObjectForKey:path];
+        }
     }
     if (moved) atomic_fetch_add(&_generation, 1);
     if (changed) *changed = moved;
-    @synchronized (self) {
-        // A walk that ended short of a folder still there, not one the folder moved under, waits before the next.
-        if (!ended && !torn && identity) _short[path] = @[end, @(Now())];
-        else [_short removeObjectForKey:path];
-        NSNumber *from = _coveredFrom[path];
-        // Trusted when the watch covered the folder from before the walk began and saw no change in it since, and no
-        // file in it shares blocks or links with a file outside it.
-        if (f && from && eid >= from.unsignedLongLongValue && [(_marks[path] ?: @0) isEqualToNumber:marks] && !f.sharedFiles &&
-            names == _caches)
-            _trusted[path] = @(f.future);
-        else [_trusted removeObjectForKey:path];
-    }
     return f;
 }
 
@@ -259,20 +298,27 @@ static NSDictionary *Plain(NSDictionary *json) {
     if (!path.length) return nil;
     [self note:path];
     if (read == MMTreeDiskNow) return [self walk:path];
-    MMTreeDiskFacts *old = [MMTreeDiskFacts fromJSON:[_cache peek:path]];
+    NSString *stamp = Stamp(path);
+    BOOL isShort, held;
+    @synchronized (self) {
+        isShort = [_short containsObject:path];
+        NSArray *h = _held[path];
+        held = h && Clock() - [h[1] doubleValue] < kFresh && [stamp isEqualToString:h[0]];
+    }
+    // Issue #320: after a walk that ended short the kept walk is no answer, since the folder holds what it could not
+    // count. It reads as not sized, as before any walk, until a whole walk.
+    MMTreeDiskFacts *old = isShort ? nil : [MMTreeDiskFacts fromJSON:[_cache peek:path]];
     BOOL fresh = NO;
-    if (old.at && ![_cache changed:path fingerprint:Stamp(path)]) {
+    if (old.at && ![_cache changed:path fingerprint:stamp]) {
         NSTimeInterval age = Age(old.at);
         fresh = age < kFresh || [self trusts:path age:age];
         if (fresh && age >= kFresh) atomic_fetch_add(&_skips, 1);
     }
     if (fresh) return old;
     if (read == MMTreeDiskFresh) return [self walk:path];
-    // Issue #320: a folder whose last walk ended short, as one with a folder it may not read, tries again at the
-    // old 15 minutes, not at every read, unless its own stamp moved since.
-    NSArray *shortAt;
-    @synchronized (self) { shortAt = _short[path]; }
-    if (shortAt && Now() - [shortAt[1] doubleValue] < kFresh && [Stamp(path) isEqualToString:shortAt[0]]) return old;
+    // Issue #320: a folder whose last walk ended short, as one with a folder it may not read, or saw a change while
+    // it ran, walks again at the old 15 minutes, not at every cached read, unless its own stamp moved since.
+    if (held) return old;
     @synchronized (_pending) {
         if ([_pending containsObject:path]) return old;
         [_pending addObject:path];
@@ -298,7 +344,9 @@ static NSDictionary *Plain(NSDictionary *json) {
         // The watch keeps a dropped folder until it starts again for a new one, so a folder read again costs no start.
         [_known intersectSet:livePaths];
         for (NSString *p in _trusted.allKeys) if (![livePaths containsObject:p]) [_trusted removeObjectForKey:p];
-        for (NSString *p in _short.allKeys) if (![livePaths containsObject:p]) [_short removeObjectForKey:p];
+        for (NSString *p in _held.allKeys) if (![livePaths containsObject:p]) [_held removeObjectForKey:p];
+        for (NSString *p in _decided.allKeys) if (![livePaths containsObject:p]) [_decided removeObjectForKey:p];
+        [_short intersectSet:livePaths];
     }
 }
 
