@@ -201,6 +201,65 @@ static void WalkRoot(NSString *root, MMSize *size, BOOL (^stop)(void), MMFileVis
 }
 @end
 
+/// Issue #352. The same estimate as MMSizeTally, kept as the walk goes. A file with one link is met once, so it
+/// counts at once and is not kept. Only a hard-linked inode, until the walk ends, and one entry per clone family
+/// are kept, so a tree of a million plain files costs a few counters, where MMSizeTally kept three objects a file.
+typedef struct { NSUInteger members; uint32_t refcnt; uint64_t shared; } MMFamily;
+@interface MMQuickTally : NSObject {
+@public
+    MMSize size;
+    uint64_t freed;
+    NSMutableDictionary<NSNumber *, NSNumber *> *linksSeen;     // fileID: links walked, for an inode with links > 1
+    NSMutableDictionary<NSNumber *, NSValue *> *linked;         // fileID: MMFileFacts, for an inode with links > 1
+    NSMutableDictionary<NSNumber *, NSValue *> *families;       // cloneID: MMFamily
+}
+@end
+@implementation MMQuickTally
+- (instancetype)init {
+    if ((self = [super init])) { linksSeen = [NSMutableDictionary new]; linked = [NSMutableDictionary new]; families = [NSMutableDictionary new]; }
+    return self;
+}
+
+/// What MMSizeTally's estimate does for one inode whose links were all walked.
+- (void)count:(const MMFileFacts *)f {
+    freed += f->hasPriv ? MIN(f->priv, f->alloc) : f->alloc;
+    if (f->hasClone && f->hasRefcnt && f->refcnt > 1 && (f->flags & EF_MAY_SHARE_BLOCKS)) {
+        NSNumber *k = @(f->cloneID);
+        MMFamily fam = {0};
+        NSValue *v = families[k];
+        if (v) [v getValue:&fam size:sizeof fam]; else fam.refcnt = f->refcnt;
+        fam.members++;
+        fam.shared = MAX(fam.shared, f->alloc - MIN(f->priv, f->alloc));
+        families[k] = [NSValue valueWithBytes:&fam objCType:@encode(MMFamily)];
+    }
+}
+
+- (void)add:(const MMFileFacts *)f {
+    size.files++;
+    if (f->links > 1 || (f->flags & EF_MAY_SHARE_BLOCKS)) size.sharedFiles++;
+    if (f->links <= 1) { size.allocated += f->alloc; [self count:f]; return; }
+    NSNumber *key = @(f->fileID);
+    NSUInteger seen = linksSeen[key].unsignedIntegerValue + 1;
+    linksSeen[key] = @(seen);
+    if (seen > 1) return;   // du counts a hard-linked inode once
+    size.allocated += f->alloc;
+    linked[key] = [NSValue valueWithBytes:f objCType:@encode(MMFileFacts)];
+}
+
+- (uint64_t)estimate {
+    for (NSNumber *k in linked) {
+        MMFileFacts f; [linked[k] getValue:&f size:sizeof f];
+        if (linksSeen[k].unsignedIntegerValue >= f.links) [self count:&f];
+    }
+    uint64_t total = freed;
+    for (NSNumber *c in families) {
+        MMFamily fam; [families[c] getValue:&fam size:sizeof fam];
+        if (fam.members >= fam.refcnt) total += fam.shared;   // else a holder is outside the walk
+    }
+    return MIN(total, size.allocated);
+}
+@end
+
 #pragma mark - The extent union, tier 2
 
 typedef struct { uint64_t at; uint32_t inode; int8_t delta; } MMEdge;
@@ -229,12 +288,22 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
 @implementation MMSizer
 
 + (MMSize)quick:(NSString *)root {
+    MMQuickTally *t = [MMQuickTally new];
+    if (root.length) WalkRoot(root.stringByStandardizingPath, &t->size, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [t add:f]; });
+    MMSize s = t->size;
+    s.freedIfDeleted = [t estimate];
+    return s;
+}
+
+#ifdef MM_TESTS
+MMSize MMSizerQuickAllInodes(NSString *root) {
     MMSizeTally *t = [MMSizeTally new];
     if (root.length) WalkRoot(root.stringByStandardizingPath, &t->size, nil, ^(const MMFileFacts *f, int dirfd, const char *name) { [t add:f]; });
     MMSize s = t->size;
     s.freedIfDeleted = [t estimate];
     return s;
 }
+#endif
 
 + (uint64_t)exact:(NSArray<NSString *> *)roots {
     NSDate *start = NSDate.date;

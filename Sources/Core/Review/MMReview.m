@@ -6,6 +6,9 @@
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Runtime/MMRuntime.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 const double MMMinConfidence = 0.6;
 const double MMSureConfidence = 0.8;
@@ -724,6 +727,24 @@ static NSString *TTLFor(MMReview *prev) {
     return prev.at && -prev.at.timeIntervalSinceNow < 3600 ? @"1h" : @"5m";
 }
 
+/// libc keeps one process-wide list of powers of five for printing and reading doubles, and grows it on first need.
+/// That growth is not safe across threads: __pow5mult_D2A links a new entry into the list before it clears the entry's
+/// own next, with no barrier, so a second thread can walk into a stale or freed Bigint and crash in __mult_D2A. Issue
+/// #394: three batches of one wrote their usage rows at once, and each row's time was the process's first double with
+/// an exponent of 9. Grown here once, before the first parallel call, to its top: the largest and smallest doubles, and
+/// a decimal longer than strtod reads directly. After that the list only is read.
+static void GrowNumberTables(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static char text[1200];
+        snprintf(text, sizeof text, "%.17g %.17g %.17g", 1.7976931348623157e308, 2.2250738585072014e-308, 4.9406564584124654e-324);
+        (void)strtod("2.2250738585072011e-308", NULL);
+        memset(text, '7', 1000);
+        strlcpy(text + 1000, "e-1330", sizeof text - 1000);
+        (void)strtod(text, NULL);
+    });
+}
+
 /// WF Batches, Review.m:410. One call per batch of q.batchSize, q.parallel at a time. Every call's usage goes to
 /// r.calls and the budget. Each answer goes through parse. Returns the indexes of the batches that failed.
 - (NSIndexSet *)batches:(NSArray<MMFinding *> *)findings request:(MMReviewRequest *)q review:(MMReview *)r
@@ -757,6 +778,7 @@ static NSString *TTLFor(MMReview *prev) {
     NSMutableIndexSet *failed = [NSMutableIndexSet new];
     NSMutableArray *calls = [r.calls mutableCopy] ?: [NSMutableArray new];
     dispatch_semaphore_t gate = dispatch_semaphore_create((long)MAX(1, q.parallel ?: 3));
+    GrowNumberTables();
     dispatch_apply(batches.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
         dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
         MMAnswer *a = [MMModel ask:q.model system:system schema:schema input:input(batches[i]) effort:@"medium" ttl:ttl];
@@ -978,6 +1000,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     __block NSInteger looked = 0;
     NSMutableArray *calls = [r.calls mutableCopy] ?: [NSMutableArray new];
     dispatch_semaphore_t gate = dispatch_semaphore_create(3);
+    GrowNumberTables();
     dispatch_apply(picked.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
         MMFinding *f = picked[i];
         NSString *tier = dispatches[f.findingID][@"to"];
