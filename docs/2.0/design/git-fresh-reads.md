@@ -1,0 +1,99 @@
+# Git fresh reads: which checkout the answer is about
+
+Issue #318, split out of #297 by its [R5-cap verdict](https://github.com/FRIKKern/minmacs/pull/297#issuecomment-7547612404). Design first, then small PRs. It builds on #323, which is still open.
+
+**The rule.** A fresh Git read never returns or keeps another repository's HEAD and status. When MinMacs cannot confirm which checkout and which git dir it read, the answer is unknown, and nothing is removed.
+
+## 1. The problem
+
+The fresh read is `factsFor:wait:YES` on `core.git.fresh`. WorkForest's removal check (`RemovalFactsNow` in `MMWorkForest.m`), `freshFactsFor:` in `MMCore.m` and the CLI call it right before an action. Today it knows a checkout only by its path, as text:
+
+- `updateOne:` takes the git dirs from the last walk (`_dirs[path]`) and reads HEAD and refs from there. Then `git status` runs in `path`, and git finds `.git` again on its own. Facts are kept under `path` in `_facts` and in the `git` fact cache.
+- `MMWorktree.realPath` is `realpath(3)` once at walk time. `withFreshGit:of:` hands the answer to the other names of a folder only when their `realPath` text is equal.
+
+This goes wrong in these cases:
+
+1. **`.git` replaced at the same path.** A linked worktree's `.git` file is rewritten or renamed over (`mv`, a tool that re-creates the worktree, `git worktree repair`) so that it points at another repo's admin dir. The walk's `_dirs` still name the old admin dir, so HEAD comes from the old repo while `git status` reads the new one. The mixed answer is published and cached as current. #323 re-reads the dirs at the start of a fresh read, which closes the case where the change came before the read. A change after that start and before publishing is still open: #297's review P2 #1, the `write` hook window.
+2. **The admin dir replaced.** `git worktree prune` and then `git worktree add` at the same path makes a new `.git/worktrees/<name>` with the same path. Text compares say nothing changed.
+3. **Swapped and swapped back.** The `.git` points elsewhere only while `git status` runs. A check before and after git sees the same file, but git read another repo.
+4. **A copied checkout.** `cp -R wt wt-copy` gives two folders whose `.git` files name one admin dir. `git status` in the copy uses the original's index, so it reports wrong counts for both.
+5. **One folder, two names.** A root that is a symlink, `/tmp` and `/private/tmp`, or a firmlink. On this Mac `realpath("/System/Volumes/Data/Users/x")` stays `/System/Volumes/Data/Users/x` while `realpath("/Users/x")` stays `/Users/x`. Both have one dev and inode, and `F_GETPATH` gives `/Users/x` for both. So with the firmlink form as a root, the index holds two entries whose `realPath` text differs. The fresh read updates one entry, and the other keeps the plan's facts. When the finding names the other form, WorkForest's `Real(w.path) == Real(path)` test fails and the removal check reads nothing. That case fails closed, but only by luck.
+6. **A root symlink retargeted** between the walk and the fresh read. The same name now leads to another checkout.
+
+#297 tried to fix 5 and 6 by letting the fresh read re-index the checkout and reconcile both names against a delayed walk reply. That added about 270 lines, ten commits chasing new races, a flaky "both names hand over the fresh read, each once", and a block-variable hook that failed the prefix check. That PR shows the cause: **a fresh read that changes the index races every walk.**
+
+## 2. Identity
+
+A checkout's **identity** is read with `stat` and `open`, never as text:
+
+| part | how | catches |
+|---|---|---|
+| folder | `dev:ino` of the checkout folder | retargeted roots (6), and aliases (5) |
+| `.git` entry | `dev:ino` and type of `<folder>/.git` | a renamed-over `.git` file (1) |
+| git dir | `dev:ino` of the admin dir the `.git` file names | an admin dir replaced at the same path (2) |
+| common dir | `dev:ino` of `commondir`'s target | a commondir rewritten to another repo |
+| back-pointer | `<gitdir>/gitdir` names a `.git` with the same `dev:ino` as the folder's `.git` | a copied checkout (4) |
+
+For a main checkout the git dir and the common dir are the same `.git` folder, and there is no back-pointer. The **key** is `F_GETPATH` of the opened folder. That is the kernel's one name for it: firmlinks, `/tmp` and symlinked roots all fold into it. `dev` is valid for one launch only. What is saved to disk holds the volume UUID and the inodes, as `MMTrashPurge.h` already does.
+
+**When it is read.** A fresh read reads the identity three times. Normal update passes keep doing what they do now, plus one check:
+
+1. **At start.** The identity comes from the same `stat` calls #323 added to `MMGitDirsOf`. It must equal the identity the walk recorded for that name. If it does not, the answer is *cannot verify: its git dir changed since it was listed*, and the name is marked for the next walk.
+2. **git is pinned to it.** On the fresh read only, git runs with `GIT_DIR` set to the git dir as read and `GIT_WORK_TREE` set to the folder, so it cannot find another `.git` mid-run (case 3). The path is given exactly as git would find it itself, so `includeIf "gitdir:"` matches as before. A fixture holds this.
+3. **Before publishing,** at the `write` hook point, the identity is read again. It must equal step 1, or the answer is unknown and nothing is cached.
+
+An update pass, which is not fresh, reads the identity with the fingerprints (a few `stat` calls) and drops a cached value whose identity differs.
+
+## 3. Aliases
+
+- **Names stay as the walk gives them.** #101 needs one entry per name, because the graph names owners by the path a process or session gives. That is unchanged.
+- **Facts are kept per folder, not per name.** `_facts` and the `git` fact cache are keyed by the folder key. Every name maps to its key. One folder has one cached answer, so one fresh read updates every name at once. "Both names hand over the fresh read, each once" then follows from the data layout, with no extra code.
+- **Each saved value carries the identity it was read for.** A value whose identity no longer matches is dropped on load or on first use. That covers a folder replaced while MinMacs was not running.
+- **Only a walk adds or evicts a name.** A name goes when a walk no longer finds it, or finds its key now belongs to another identity. A facts entry goes when a walk leaves no live name for its key (`forget`). A fresh read never adds, moves or evicts a name. It only answers, or says unknown and marks the name for a walk. This removes #297's race class.
+- **Comparisons use identity, not text.** `withFreshGit:of:`, `MMWorktreeHolding` callers that pick the facts, and WorkForest's `Real(...)` equality test use the key. Text forms stay for display and for lookups that read no file.
+- **Actions take the identity along.** The removal path compares the identity in the fresh facts with the live one right before `git worktree remove`, the same "checked fresh right before it runs" rule as everything else.
+
+## 4. Failure behaviour: fail closed
+
+Each case below gives **unknown**: `factsFor:wait:YES` returns nil, `withFreshGit:` drops the git facts for every name of the folder (it does that today for nil), the removal check says *cannot verify*, and the card shows unknown. Nothing is retried in a loop. The name is marked for the next walk, and the log gets a row. A notification or an alert never comes from this.
+
+- Any `stat` or `open` above fails (gone, `EACCES`, not a folder), or `F_GETPATH` fails.
+- The back-pointer is missing, unreadable or names another `.git`.
+- The identity differs from the walk's, or changes between start and publish.
+- Two names thought to be one folder have different identities. Each name then stands alone, and nothing is shared between them.
+
+Unknown already keeps: with no facts `RemovalFactsNow` gives a worktree that is not known, so `MMRemovalDecide` keeps it. No new keep rule is needed.
+
+## 5. Test plan
+
+The fixtures sit in `test/git/` and `test/workforest/fresh.sh`. They are made with real `git worktree add` in `$TMPDIR`, as `test/git/resilience.sh` does. Changes land through the existing `MMRepoIndexTestStep` steps (`read`, `status`, `write`). No sleeps or timing, so each fixture is deterministic.
+
+| # | fixture | wants |
+|---|---|---|
+| F1 | `.git` file renamed over to another repo's worktree at `write` | fresh read nil, nothing cached under any name, removal *cannot verify* |
+| F2 | the same at `read` | the same |
+| F3 | `.git` replaced after the walk, before the fresh read | *changed since it was listed*. The next walk lists the new identity, and an update then caches the new repo's HEAD |
+| F4 | `.git` swapped at `status` and swapped back at `write` | facts are the original repo's (pinning works) |
+| F5 | `cp -R wt wt-copy` | `wt-copy` unknown, `wt` unchanged |
+| F6 | `git worktree prune` and `add` at the same path between walk and fresh read | unknown at start, known after the next walk |
+| F7 | one folder as a root symlink, as `/tmp` against `/private/tmp`, and as `/System/Volumes/Data` + its real path | one facts entry. The fresh read is seen under every name, each once |
+| F8 | a root symlink retargeted between walk and fresh read | that name unknown, the other checkout's facts untouched in memory and on disk |
+| F9 | saved cache with an inode that no longer matches (folder replaced while the app was off) | value dropped, not shown |
+| F10 | `includeIf "gitdir:"` that sets a status-relevant key | the same counts pinned and unpinned |
+| F11 | `.git` replaced between the fresh read and `git worktree remove` | the remove refuses and keeps |
+
+The existing `fresh.sh` checks stay as they are. `./test.sh headers git know workforest` is green, and F7 passes 20 runs in a row locally before merge. No new test hook: the `MMRepoIndexTestStep` steps are enough. If one is ever needed, it is an `MM`-prefixed function or a typedef'd block with an `MM` name, never a bare `extern void (^...)`, which `test/headers/prefix.py` reads as a function named `void`.
+
+## 6. Implementation outline
+
+Each step is one PR of roughly 100 to 200 lines, with its fixtures.
+
+| step | what | needs |
+|---|---|---|
+| 1 | `MMGitIdentity`: read from the stats #323 adds to `MMGitDirsOf`, plus the back-pointer. The fresh read compares it at start and at `write`. On a mismatch it returns nil and marks for a walk. F1, F2, F5, F6 | **#323 merged**: it changes `MMGitDirsOf` and the `force` path of `updateOne:` |
+| 2 | Pin git on the fresh read (`GIT_DIR`, `GIT_WORK_TREE`) in `MMGitStatusOf` and `MMGitHistoryOf`. F4, F10 | step 1. Touches `MMGitFacts.m` after #323 |
+| 3 | The walk records each name's identity. The worker reply gains the inodes (`MMWorker.m`, no hook). The fresh read compares against it. F3, F8 | step 1 |
+| 4 | Facts and the `git` cache keyed by folder key. Saved values carry identity. `withFreshGit:` and WorkForest compare by key. F7, F9, plus the existing `fresh.sh` | step 3. **#323 merged**: it changes `MMFactCache` `drop`, `forget` and pending writes |
+| 5 | The removal compares identity right before `git worktree remove`. F11 | step 4 |
+
+Only this doc PR can land before #323. Steps 1, 2 and 4 edit code #323 changes, so they start from `main` after it merges. Nothing here changes what #323 does. Its `indexedDirs != dirs` history re-run becomes an identity compare in step 1.
