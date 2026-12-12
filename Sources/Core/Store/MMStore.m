@@ -271,32 +271,52 @@ static NSData *MMStateFileJSON(id value) {
     return f;
 }
 
-- (id)read {
-    NSData *d = [NSData dataWithContentsOfFile:_path];
-    return d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
+- (id)read { return [self readWithError:nil]; }
+
+- (id)readWithError:(NSError **)error {
+    NSError *failure = nil;
+    NSData *d = [NSData dataWithContentsOfFile:_path options:0 error:&failure];
+    if (!d && [failure.domain isEqualToString:NSCocoaErrorDomain] &&
+        (failure.code == NSFileReadNoSuchFileError || failure.code == NSFileNoSuchFileError)) failure = nil;
+    id value = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:&failure] : nil;
+    if (error) *error = failure;
+    return value;
+}
+
+- (BOOL)createDataIfMissing:(NSData *)data {
+    NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    if (![data writeToFile:temp atomically:YES]) return NO;
+    if (renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) == 0) return YES;
+    unlink(temp.fileSystemRepresentation);
+    return NO;
 }
 
 - (void)createIfMissing:(id)value {
     MakeDir(_path.stringByDeletingLastPathComponent);
-    NSData *d = MMStateFileJSON(value);
-    NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
-    if ([d writeToFile:temp atomically:YES] && renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) != 0)
-        unlink(temp.fileSystemRepresentation);
+    [self createDataIfMissing:MMStateFileJSON(value)];
 }
 
 /// flock on a lock file beside the state file, so the app and the CLI take turns. The write goes to a
 /// temp file in the same folder and is renamed over the old one, so a reader never sees half a file.
-- (void)update:(id (^)(id disk))change {
+- (BOOL)update:(id (^)(id disk))change requireReadable:(BOOL)requireReadable {
     MakeDir(_path.stringByDeletingLastPathComponent);
     int fd = MMLockStoreFile([_path stringByAppendingString:@".lock"], YES);
-    if (fd < 0) return;
+    if (fd < 0) return NO;
     @try {
-        NSData *d = MMStateFileJSON(change([self read]));
-        [d writeToFile:_path atomically:YES];
+        NSError *error = nil;
+        id disk = requireReadable ? [self readWithError:&error] : [self read];
+        if (error) return NO;
+        NSData *data = MMStateFileJSON(change(disk));
+        if (!data) return NO;
+        if (requireReadable && !disk) return [self createDataIfMissing:data];
+        return [data writeToFile:_path atomically:YES];
     } @finally {
         close(fd);
     }
 }
+
+- (void)update:(id (^)(id disk))change { [self update:change requireReadable:NO]; }
+- (BOOL)updateIfReadable:(id (^)(id disk))change { return [self update:change requireReadable:YES]; }
 
 @end
 

@@ -84,10 +84,14 @@ void MMRulesCheckNow(void);
 + (instancetype)fileNamed:(NSString *)name expert:(NSString *)expert;
 @property (readonly, copy) NSString *path;
 - (id)read;                                             // nil when the file is missing or broken
+/// A missing file returns nil with no error. I/O and JSON errors return nil and set error.
+- (id)readWithError:(NSError **)error;
 /// Publishes a complete file only if the path is still absent.
 - (void)createIfMissing:(id)value;
 /// change runs only under the lock, gets what is on disk now, and returns what to write. nil leaves the file as it is.
 - (void)update:(id (^)(id disk))change;
+/// As above, but skips change if reading the file failed. YES only when the new value was written.
+- (BOOL)updateIfReadable:(id (^)(id disk))change;
 @end
 
 /// PLAN.md section 8. The migration from the old apps, MMLegacyPlan and MMImportLegacy, is in MMMigrate.h.

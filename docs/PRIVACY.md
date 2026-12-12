@@ -274,7 +274,7 @@ To tell a running Hermes Agent turn, MinMacs opens each Hermes `state.db` read-o
 
 ## Browser tabs
 
-Trim Tabs and Wrap Up read tabs only from normal windows in supported Chromium browsers. The URLs of tabs they close stay in the local undo record so Restore can reopen them. Safari scripting cannot tell which windows use Private Browsing, so both actions leave Safari tabs alone. Import from 1.2 skips saved Safari URLs. Undo records from older versions can still contain Safari URLs.
+Trim Tabs and Wrap Up read tabs only from normal windows in supported Chromium browsers. The URLs of tabs they close stay in the local undo record so Restore can reopen them. Safari scripting cannot tell which windows use Private Browsing, so both actions leave Safari tabs alone. Import from 1.2 skips saved Safari URLs. Undo records from older versions can still contain Safari URLs, titles and hosts. Restore can reopen those tabs in a normal Safari window. It leaves the saved tab details in the original local record and omits them from new log entries and command output.
 
 ## Where it goes
 

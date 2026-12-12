@@ -25,12 +25,12 @@ NSInteger MMMinMacsVerdictFrom(NSString *name);       // -1 when unknown
 @property (readonly) NSArray<NSString *> *keep, *close, *unsorted, *noiseHosts, *workHosts, *ignoreServing;
 - (MMMinMacsVerdict)verdictFor:(NSString *)bundleID;
 /// Changes only this app's exact entries. A pattern such as com.adobe.* stays for every other app.
-- (void)setVerdict:(MMMinMacsVerdict)v forBundleID:(NSString *)bundleID;
+- (BOOL)setVerdict:(MMMinMacsVerdict)v forBundleID:(NSString *)bundleID;
 - (NSString *)tabVerdictForHost:(NSString *)host;     // noise, work or other. Work wins, and a host matches its subdomains
 - (void)addWorkHost:(NSString *)host;
 - (void)addNoiseHost:(NSString *)host;
 - (BOOL)ignoresServing:(NSString *)bundleID;
-- (void)setIgnoresServing:(BOOL)ignore forBundleID:(NSString *)bundleID;
+- (BOOL)setIgnoresServing:(BOOL)ignore forBundleID:(NSString *)bundleID;
 /// Reads the file again and merges defaults in memory. Creates a default file if it is missing.
 - (void)reload;
 /// The lists as they stand, as one object that is replaced whenever they change, on disk or through this class.
