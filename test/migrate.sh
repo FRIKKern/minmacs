@@ -372,6 +372,18 @@ check "migrate: umask 022: folders are 0755 as before, core/trashed 0700" "755 7
   "$(stat -f '%Lp' "$mg_home") $(stat -f '%Lp' "$mg_home/core") $(stat -f '%Lp' "$mg_home/core/trashed")"
 check "migrate: nothing in Core makes a support folder past MMMakeFolders" "" \
   "$(grep -rn 'createDirectoryAtPath' Sources/Core/Store Sources/Core/Runtime Sources/Core/Review | head -3)"
+# Act makes folders with mkdir, mkdirat and Foundation too: each is MMMakeFolders, or is followed within two lines by
+# MMOwnerOpensMadeFolder, or asks for 0700 itself, as the Trash list does. Code only a test build has is left out.
+check "migrate: nothing in Act makes a folder past MMMakeFolders or MMOwnerOpensMadeFolder" "" \
+  "$(awk '
+    FNR == 1 { if (n) print at; n = 0; t = 0 }
+    /^#(ifdef[ \t]+MM_TESTS|if[ \t]+defined\(MM_TESTS\))/ { t = 1 }
+    /^#(else|endif)/ { t = 0 }
+    n && /MMOwnerOpensMadeFolder/ { n = 0 }
+    n { if (--n == 0) print at }
+    !t && /createDirectoryAt(Path|URL)|mkdtemp\(|(^|[^A-Za-z_])mkdir(at)?\(/ && !/MMOwnerOpensMadeFolder|NSFilePosixPermissions: @0700/ {
+      if (n) print at; at = FILENAME ":" FNR; n = 2 }
+    END { if (n) print at }' Sources/Core/Act/*.m | head -3)"
 
 # A put-back under umask 0177 into folders of the person's that are gone: each is made again 0700, not 0600, so the
 # file it puts back can be read.
