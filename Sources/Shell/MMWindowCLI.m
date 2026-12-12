@@ -44,6 +44,10 @@ static void PrintGroup(MMArgs *a, MMWindowGroup *g) {
 
 static int Window(MMArgs *a) {
     if (a.words.count) return [a usageError];
+    for (NSString *arg in a.all) {
+        if ([arg isEqualToString:@"--"]) break;
+        if (![@[@"--json", @"--dry-run"] containsObject:arg]) return [a usageError];
+    }
     MMSnapshot *s = a.snapshot;
     // Open at login as the system holds it for this app bundle. A read only: nothing is registered here.
     BOOL login = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
