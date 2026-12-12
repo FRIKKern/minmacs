@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <copyfile.h>
 #include <arpa/inet.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
@@ -857,7 +858,16 @@ static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int
     error = posix_spawn_file_actions_init(&files);
     if (error) { posix_spawnattr_destroy(&attr); return error; }
     // Starting a private session creates a process group with the launcher's pid and keeps outsiders from joining it.
-    error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT);
+    // The server starts with no signal blocked and every signal at its default action, as NSTask started it before.
+    // Restore runs on a dispatch worker thread, which blocks SIGTERM, SIGCHLD and the other asynchronous signals. A
+    // mask passes through posix_spawn and exec, so a server started with it never ended on the SIGTERM of a later Stop.
+    sigset_t none, all;
+    sigemptyset(&none);
+    sigfillset(&all);
+    error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                               POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    if (!error) error = posix_spawnattr_setsigmask(&attr, &none);
+    if (!error) error = posix_spawnattr_setsigdefault(&attr, &all);
     // addchdir without the suffix was introduced in macOS 26. MinMacs also runs on 14 and 15.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
