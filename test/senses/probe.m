@@ -396,8 +396,11 @@ static int Folders(NSString *dir) {
     hand(base + 8, "/w/eight", 0);
     NSArray *atOrBefore, *srcAfter;
     @synchronized (passedOld) { atOrBefore = [passedOld copy]; srcAfter = [srcLater copy]; }
-    Out(@{@"savedAtStart": @(savedAtStart), @"live": @(live), @"sawSkipped": @(sawSkipped), @"savedId": @(savedOk),
-          @"replayed": @(replayed), @"replayedBeforeSavedId": @(savedOk && atOrBefore.count > 0), @"label": label ?: @"",
+    // senses.sh compares savedId with 1 and replayedBeforeSavedId with False, so box an int and a BOOL, as before.
+    int savedIdSaved = savedOk ? 1 : 0;
+    BOOL replayedOld = savedOk && atOrBefore.count > 0;
+    Out(@{@"savedAtStart": @(savedAtStart), @"live": @(live), @"sawSkipped": @(sawSkipped), @"savedId": @(savedIdSaved),
+          @"replayed": @(replayed), @"replayedBeforeSavedId": @(replayedOld), @"label": label ?: @"",
           @"savedEventId": [NSString stringWithFormat:@"%llu", saved],
           @"passedOnAtOrBeforeSavedId": [atOrBefore componentsJoinedByString:@" "],
           @"srcAfterSavedId": [srcAfter componentsJoinedByString:@" "],
