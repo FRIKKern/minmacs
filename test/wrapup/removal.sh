@@ -112,6 +112,19 @@ wu_removal_refused() {   # an old value of the pref
   check "wrapup refused $1: the worktree part failed, and the parts before it were put back" "failed" "$(echo "$U" | json "j['parts']['worktree']['state']")"
 }
 
+# A config undo note races a move of the shared staging folder after the caches part used it.
+wu_removal_moved_stage() {
+  wu_refused_fresh
+  WU_STAGE_NOTE_RACE=1 wu_run "$SW"
+  check "wrapup moved staging: the config part detects the move and fails the run" "1 failed config yes" \
+    "$r $(echo "$J" | json "j['state'] + ' ' + j['failedPart']['step'] + (' yes' if 'its staging folder moved' in j['error'] else ' ' + j['error'])")"
+  U=$(wu_rec "$(echo "$J" | json "j['rid']")")
+  check "wrapup moved staging: the worktree part never ran and git still lists the worktree" "yes yes" \
+    "$(echo "$U" | json "'yes' if 'worktree' not in j['parts'] else 'no'") $(G -C "$A" worktree list --porcelain | grep -Fxq "worktree $SW" && echo yes || echo no)"
+  check "wrapup moved staging: the cache record names its restored location and the contents are back" "yes module.exports = 2" \
+    "$(echo "$U" | json "(lambda p: 'yes' if not p.get('staged') and any(e['to'] == '$SW/node_modules' for e in p.get('movedBack', [])) else 'no')(j['parts']['caches']['payload'])") $(cat "$SW/node_modules/pkg/index.js" 2>/dev/null)"
+}
+
 # The act forms of `removal --waiting`, issue #67, run as the app runs a verb. The tool leaves one item a done Wrap Up
 # could not delete and one whose old path is taken, under $wu.
 wu_removal_waiting() {

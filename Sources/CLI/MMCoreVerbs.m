@@ -580,6 +580,10 @@ static int Where(MMArgs *a) {
     return 0;
 }
 
+static BOOL RestorableAction(MMUndoRecord *r) {
+    return (r.state == MMUndoDone || r.state == MMUndoPending) && r.canRestore;
+}
+
 static int Restore(MMArgs *a) {
     MMUndo *u = MMUndo.shared;
     NSString *expert = [a option:@"--expert"];
@@ -609,7 +613,7 @@ static int Restore(MMArgs *a) {
         if (!recs.count) { [a print:@"Nothing to restore."]; return 0; }
         for (MMUndoRecord *r in recs) {
             NSString *state = r.restartState;
-            if (!state) state = r.canRestore && r.state == MMUndoDone ? @"restorable"
+            if (!state) state = RestorableAction(r) ? @"restorable"
                               : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state);
             NSNumber *group = r.restartGroup;
             NSString *groupText = group ? [NSString stringWithFormat:@" (process group %@)", group] : @"";
@@ -629,7 +633,7 @@ static int Restore(MMArgs *a) {
         NSArray<MMUndoRecord *> *recent = [u recent:expert limit:200];
         NSDate *newest = nil;
         for (MMUndoRecord *r in recent) {
-            if (r.state != MMUndoDone || !r.canRestore || r.parentRid) continue;
+            if (!RestorableAction(r) || r.parentRid) continue;
             if (!newest) newest = r.at;
             if ([newest timeIntervalSinceDate:r.at] <= 60) [targets addObject:r];
         }
@@ -643,7 +647,7 @@ static int Restore(MMArgs *a) {
     int status = 0;
     for (MMUndoRecord *r in targets) {
         NSMutableDictionary *x = [RecordJSON(r) mutableCopy];
-        if (a.dryRun && !(r.canRestore && r.state == MMUndoDone)) {
+        if (a.dryRun && !RestorableAction(r)) {
             // A record already restored, failed or keeping no way back would not be restored, as trees restore says.
             x[@"canRestore"] = @NO;
             x[@"problem"] = [NSString stringWithFormat:@"its record is %@%@", UndoStateWord(r.state), r.state == MMUndoDone ? @" and keeps no way back" : @""];
