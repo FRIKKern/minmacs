@@ -73,12 +73,6 @@
     if (!self.holdsAskFill) [self applyPendingAskFill];
 }
 
-- (void)finishAskFocus {
-    if (!_focusAsk || _flips > 0 || _quiet) return;
-    _focusAsk = NO;
-    if (!self.showsSettings && !self.showsWelcome) [_middle.askBar focus];
-}
-
 - (void)takeAnswer {
     MMWindowAnswer *a = self.model.answer;
     if (!a || a.serial <= _answerSeen) return;
@@ -124,6 +118,6 @@
     return action && [NSApp sendAction:action to:nil from:self];
 }
 
-- (void)restAsk { _focusAsk = NO; _pendingAskFill = nil; [_middle.askBar rest]; _middle.putAway = 0; }
+- (void)restAsk { _pendingAskFill = nil; [_middle.askBar rest]; _middle.putAway = 0; }
 
 @end
