@@ -2,7 +2,8 @@
 // The catalog is data in registry/clutter/*.json beside registry/agents/, checked against registry/clutter-schema.json.
 // Ported from Noo-Noo 0.7: the leak signatures of internal/leaks, the safety walls of internal/core/safety.go,
 // the build targets of internal/modules/dev and the trend math of internal/trend.
-// Scans run on MMQueue(@"core", @"clutter"), at most as often as each row's "every" says, and never on the 5-second tick.
+// Scans run on MMQueue(@"core", @"clutter"), on each row's schedule or when the Chrome clone paths change.
+// The five-second tick reads the catalog's last published items.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMSizer.h"
 
@@ -18,8 +19,9 @@ typedef NS_ENUM(NSInteger, MMClutterClass) {
 };
 NSString *MMClutterClassName(MMClutterClass c);          // cache, tool, build, data, leak, report
 BOOL MMClutterElevatedTemp(NSString *kindID);
+BOOL MMClutterCheckedTrash(NSString *kindID);
 
-/// The identity and contents accepted by an elevated temp or guarded cache check, carried through the Trash move.
+/// The identity and any contents accepted by inspection, carried through the Trash move.
 @interface MMClutterTrashCheck : NSObject
 @property (readonly) NSDictionary *identity;
 - (BOOL)matchesPath:(NSString *)path;
@@ -90,8 +92,10 @@ typedef struct {
 @property (readonly) NSArray<NSString *> *leftovers;
 /// What an action on this item removes: a family's leftovers, or the members of any other row.
 - (NSArray<NSString *> *)actOn;
-/// Scope checks captured during inspection for the members approved by the age and activity checks.
+/// Checks captured during inspection for the members approved by the age and activity checks.
 @property (readonly, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
+/// The scanned directory identity for a Chrome clone, also used as its finding's instance key.
+@property (readonly, copy) NSString *chromeCloneIdentity;
 /// P29. The project or install this item belongs to, from a back-link in the tool's own files:
 /// DerivedData info.plist WorkspacePath, Playwright browsers.json, pnpm .modules.yaml storeDir, simulator device.plist.
 /// For build output the checkout that holds it. nil when the tool keeps no back-link.
@@ -116,7 +120,16 @@ typedef struct {
 - (NSDictionary *)json;
 @end
 
-/// Posted on the catalog's queue after a scan changed the items.
+/// One comparison of Chrome clone paths on disk with the catalog's entries at the time of the check.
+@interface MMChromeCloneInventory : NSObject
+@property (readonly) NSUInteger diskCount, cachedCount;
+@property (readonly, getter=isStale) BOOL stale;
+/// A short line when the set of paths changed, including a replacement that kept the same count.
+@property (readonly) NSString *line;
+@property (readonly) NSDictionary *json;
+@end
+
+/// Posted on the catalog's queue after the items or the last clone comparison changed.
 extern NSNotificationName const MMClutterDidChangeNotification;
 
 /// P28 and P30. The loaded rows, and the paths they resolve to on this Mac.
@@ -133,13 +146,17 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 @property BOOL sizeWithWorker;
 /// Scans every row now and returns the items. Blocks. Sizes come from MMSizer quick through the worker.
 - (NSArray<MMClutterItem *> *)scan;
-/// Scans only the rows whose last scan is older than their "every". Blocks. Returns YES when items changed.
+/// Scans rows past their "every" and the Chrome row when its paths changed. Blocks. Returns YES when items changed.
 - (BOOL)scanDue;
 /// The same, with no row's interval longer than most, never under 10 minutes. The pace, Core/MMPace.h, asks this
 /// while the disk fills fast, so new leftovers are found before their row's own "every" comes round.
 - (BOOL)scanDueWithin:(NSTimeInterval)most;
 /// The items of the last scans, kept in Store/core/clutter.json across launches. Any queue, never blocks.
 @property (readonly) NSArray<MMClutterItem *> *items;
+/// The latest background comparison. Nil until the paths have been checked successfully. Any queue.
+@property (readonly) MMChromeCloneInventory *chromeCloneInventory;
+/// Compare with the exact items a CLI command displays. Reads only directory entries and never writes the catalog.
+- (MMChromeCloneInventory *)readChromeCloneInventoryAgainst:(NSArray<MMClutterItem *> *)items;
 /// When the newest row scan ended, or nil before the first.
 @property (readonly) NSDate *lastScan;
 /// The item at this path read again from disk, with its state and size, or nil when it is gone. Blocks.

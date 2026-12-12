@@ -83,8 +83,12 @@ NSString *MMWindowKindName(MMWindowKind kind) {
 @end
 
 @implementation MMWindowGroup (MMJSON)
-- (NSDictionary *)json { return @{@"key": self.key, @"title": self.title, @"side": SideName(self.side), @"rows": All(self.rows),
-                                 @"emptyNote": Or(self.emptyNote), @"byProject": @(self.byProject)}; }
+- (NSDictionary *)json {
+    NSMutableDictionary *j = [@{@"key": self.key, @"title": self.title, @"side": SideName(self.side), @"rows": All(self.rows),
+                                @"emptyNote": Or(self.emptyNote), @"byProject": @(self.byProject)} mutableCopy];
+    if (self.note) j[@"note"] = self.note;
+    return j;
+}
 @end
 
 @implementation MMWindowRing (MMJSON)
