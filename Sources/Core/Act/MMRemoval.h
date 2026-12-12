@@ -400,6 +400,14 @@ NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemo
 /// dryRun checks and sizes only. nil when it went, or would; else why not. *gone YES when nothing is at to any more.
 /// *freed is what MMSizer's quick walk said deleting frees, read right before the delete.
 NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone);
+/// The empty folder a temp-folder family's clean made and sent to the Trash, when the clean stops before its record
+/// names that folder, issue #340: removed with rmdir, so only while it is empty, only directly in a Trash,
+/// MMPathLiesInTrash, and only while it is the folder identity names, MMFileIsEntry. YES when it went.
+BOOL MMRemovalDropEmptyTrashHolder(NSString *to, NSDictionary *identity);
+/// A family record's own lock file, <support>/family-undo/<rid>.lock, removed by the process that holds it with fd,
+/// so a finished clean or Undo leaves none, issue #340. Only that folder's .lock files, only while lock still names
+/// the very file fd holds. MinMacs's own file, like a staging folder's metadata: it never asks the wall.
+void MMRemovalDropUndoLock(NSString *lock, int fd);
 
 /// "Deleted 3, moved 2 to the Trash and removed 1 that Restore brings back." from finished records, each counted
 /// once by where its thing went. nil when none of them removed anything.

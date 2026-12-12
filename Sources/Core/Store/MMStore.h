@@ -27,6 +27,13 @@ void MMUseFolderOwner(MMFolderOwner owner);
 
 /// Opens and locks a regular sidecar file. Returns -1 on failure. Closing the descriptor releases the lock.
 int MMLockStoreFile(NSString *path, BOOL exclusive);
+/// The same no-follow, non-blocking open, with flock's own operation, LOCK_NB included, and whether a missing file
+/// is made. With owned it also refuses a file another user owns. Returns -1 on failure, with errno EWOULDBLOCK when
+/// LOCK_NB found the lock held by another.
+int MMLockStoreFileWith(NSString *path, int operation, BOOL create, BOOL owned);
+/// Whether path still names the very file fd has open, by device and inode: a live look, so a lock file removed or
+/// replaced while it was held counts as no lock.
+BOOL MMStoreFileStillAt(NSString *path, int fd);
 
 /// P35. The one prefs domain. The old apps' domains are read once by the migration in PLAN.md section 8.
 extern NSString *const MMPrefsDomain;                   // @"no.guerrilla.minmacs"

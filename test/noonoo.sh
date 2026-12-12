@@ -487,23 +487,26 @@ PY
   check "noonoo: in words, the whole disk has its own line" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^  The whole disk  *+[0-9.]* GB a day over 6 days, now 145.3 GB used$')"
   check "noonoo: and the growth no row names is said" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^The rows explain .* a day of that. [0-9.]* GB a day grows in folders no row names.$')"
 
-  echo "-- the menu and cards"
-  nn_out="$ROOT/build/render/noonoo"
-  rm -rf "$nn_out"; mkdir -p "$nn_out"
-  nnt render "$nn_out" >/dev/null 2>&1
-  check "noonoo: the render runs" 0 "$?"
-  check "noonoo: the render's DESIGN.md checks pass" 0 "$([ -f "$nn_out/checks.txt" ] && { grep -c '^FAIL' "$nn_out/checks.txt"; true; } || echo missing)"
-  grep '^FAIL' "$nn_out/checks.txt" 2>/dev/null | head -5
-  check "noonoo: the summary leads with the growth line" yes \
-    "$(grep -q '^TEXT summary The pip cache grew 7 MB in 14 days.' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: finished projects come first" "Finished projects" "$(grep -m1 '^TEXT section' "$nn_out/checks.txt" | sed 's/^TEXT section //')"
-  check "noonoo: the first action cleans finished projects" yes "$(grep -q '^TEXT action Clean Finished Projects' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: the header counts the finished project and the Trash" yes \
-    "$(grep '^TEXT header' "$nn_out/checks.txt" | grep -q '1 finished project · .*Trash holds' && echo yes || echo no)"
-  check "noonoo: a finished card links its owner to WorkForest" yes \
-    "$(grep -q '^TEXT fact finished | Owner | feat$' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: four appearances of the menu and of a card per section" yes \
-    "$([ "$(ls "$nn_out"/noonoo-menu-*.png 2>/dev/null | wc -l | tr -d ' ')" = 4 ] && [ "$(ls "$nn_out"/noonoo-card-*.png 2>/dev/null | wc -l | tr -d ' ')" -ge 12 ] && echo yes || echo no)"
+  # MINMACS_TEST_HEADLESS=1 skips the image rendering, which runs only on a machine that may draw, as in test/minmacs.sh.
+  if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
+    echo "-- the menu and cards"
+    nn_out="$ROOT/build/render/noonoo"
+    rm -rf "$nn_out"; mkdir -p "$nn_out"
+    nnt render "$nn_out" >/dev/null 2>&1
+    check "noonoo: the render runs" 0 "$?"
+    check "noonoo: the render's DESIGN.md checks pass" 0 "$([ -f "$nn_out/checks.txt" ] && { grep -c '^FAIL' "$nn_out/checks.txt"; true; } || echo missing)"
+    grep '^FAIL' "$nn_out/checks.txt" 2>/dev/null | head -5
+    check "noonoo: the summary leads with the growth line" yes \
+      "$(grep -q '^TEXT summary The pip cache grew 7 MB in 14 days.' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: finished projects come first" "Finished projects" "$(grep -m1 '^TEXT section' "$nn_out/checks.txt" | sed 's/^TEXT section //')"
+    check "noonoo: the first action cleans finished projects" yes "$(grep -q '^TEXT action Clean Finished Projects' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: the header counts the finished project and the Trash" yes \
+      "$(grep '^TEXT header' "$nn_out/checks.txt" | grep -q '1 finished project · .*Trash holds' && echo yes || echo no)"
+    check "noonoo: a finished card links its owner to WorkForest" yes \
+      "$(grep -q '^TEXT fact finished | Owner | feat$' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: four appearances of the menu and of a card per section" yes \
+      "$([ "$(ls "$nn_out"/noonoo-menu-*.png 2>/dev/null | wc -l | tr -d ' ')" = 4 ] && [ "$(ls "$nn_out"/noonoo-card-*.png 2>/dev/null | wc -l | tr -d ' ')" -ge 12 ] && echo yes || echo no)"
+  fi
 
   echo "-- Postgres growth with a larger stale database"
   dd if=/dev/zero of="$nn_pg/base/16384/1259" bs=1048576 count=12 2>/dev/null

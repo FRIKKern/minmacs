@@ -28,6 +28,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
 /// and for every removal an older MinMacs ran under the Delete choice.
+/// A pending family record can restore its members once its own move lock is free, when its body and "held" read:
+/// the same question its Undo asks, so a record listed as restorable is one Undo acts on.
 @property (readonly) BOOL canRestore;
 /// YES when the payload's "removal" says the thing was deleted, MMRemoval.h. It says so only once the thing is gone:
 /// a record that failed, or a Wrap Up part whose item still waits in the staging folder, says NO. MinMacs no longer deletes at once,
@@ -63,7 +65,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (void)note:(MMUndoRecord *)record payload:(NSDictionary *)more;
 /// Writes the complete payload, including removal of keys from a previous note.
 - (void)replacePayload:(NSDictionary *)payload forRecord:(MMUndoRecord *)record;
-- (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
+/// Returns whether the final record was committed.
+- (BOOL)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error;
 /// Moves item to the Trash with NSFileManager trashItemAtURL and notes where it went. It deletes nothing: MMTrashPurge.h
 /// deletes it from there once its undo window passed.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.
@@ -72,7 +75,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// A temp-folder family's members, all in one folder, to the Trash as one folder, so 45,000 empty folders are one
 /// item in the Trash and one entry in MinMacs's list and the record, not 45,000. A new empty folder named name is made
 /// beside them and goes to the Trash as -trash: sends an item, through MinMacs's own list. The record's "held" then
-/// names that folder, {from, to, ino, dev, vol}, and every member by name and inode, before the first one moves. Each
+/// names that folder, {from, to, ino, dev, vol}, and every member by name and inode, in a committed row before the
+/// first one moves. The plan can be used for Undo if the clean stops before it can write its final record. Each
 /// member then moves into the folder in the Trash with one rename that never replaces anything, only when it is still
 /// the file the record names; one on another volume than the Trash fails the rename and is never copied. One that cannot is left where it is and named in refused.
 /// The record's list is written again with only what went. Returns how many went.
@@ -94,6 +98,11 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
                 error:(NSString **)error;
 /// Undoes a done record: restarts, moves back from the Trash, recreates a worktree from its bundle,
 /// and copies back what the recovery folder holds.
+/// An interrupted family clean uses its committed member list to move back what reached the Trash.
+/// A family's member that can never come back, as one that is neither in the folder in the Trash nor at its old
+/// path, does not hold the record open: once the rest is back the record is restored and the answer names each such
+/// member and why. A family record is restored only under its own lock, refused while its clean or another Undo of
+/// it runs.
 /// A Wrap Up record restores each of its parts, newest first. A tool command's record cannot be restored.
 /// Returns nil on success, else the problem in words.
 - (NSString *)restore:(NSString *)rid;
