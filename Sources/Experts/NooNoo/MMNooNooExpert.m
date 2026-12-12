@@ -240,11 +240,15 @@ static NSString *WildPart(MMClutterItem *i) {
 
 - (void)forgetUndo { @synchronized (self) { _undoRead = nil; } }
 
+static BOOL CleanCanUndo(MMUndoRecord *r) {
+    return (r.state == MMUndoDone || r.state == MMUndoPending) && r.canRestore;
+}
+
 /// The records Undo can take back, newest first. Read on the graph queue, at most once a minute.
 - (NSArray<MMUndoRecord *> *)undoNow {
     @synchronized (self) { if (_undoRead && -_undoRead.timeIntervalSinceNow < 60) return _undo ?: @[]; }
     NSMutableArray *out = [NSMutableArray new];
-    for (MMUndoRecord *r in [MMUndo.shared recent:kExpert limit:50]) if (r.state == MMUndoDone && r.canRestore) [out addObject:r];
+    for (MMUndoRecord *r in [MMUndo.shared recent:kExpert limit:50]) if (CleanCanUndo(r)) [out addObject:r];
     @synchronized (self) { _undo = out; _undoRead = NSDate.date; }
     return out;
 }
@@ -1007,11 +1011,11 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSString *rid = [a word:0];
         NSArray *recs = [MMUndo.shared recent:kExpert limit:50];
         MMUndoRecord *r = nil;
-        for (MMUndoRecord *x in recs) if ((rid && [x.rid isEqualToString:rid]) || (!rid && x.state == MMUndoDone && x.canRestore)) { r = x; break; }
+        for (MMUndoRecord *x in recs) if (rid ? [x.rid isEqualToString:rid] : CleanCanUndo(x)) { r = x; break; }
         if (!r && rid) { [a error:@"minmacs: no clean record %@. See minmacs restore --list --expert noonoo.", rid]; return MMExitFailed; }
         if (!r) { [a error:@"minmacs: no clean to undo"]; return MMExitFailed; }
         // A dry run says what a real undo would refuse: a record restored already, failed, or keeping no way back.
-        if (a.dryRun && !(r.state == MMUndoDone && r.canRestore)) {
+        if (a.dryRun && !CleanCanUndo(r)) {
             NSString *word = r.state == MMUndoRestored ? @"restored" : r.state == MMUndoFailed ? @"failed" : r.state == MMUndoPending ? @"pending" : @"done";
             NSString *problem = [NSString stringWithFormat:@"its record is %@%@", word, r.state == MMUndoDone ? @" and keeps no way back" : @""];
             if (a.json) [a printJSON:@{@"rid": r.rid ?: @"", @"subject": r.subject ?: @"", @"dryRun": @YES, @"canUndo": @NO, @"problem": problem}];

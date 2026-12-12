@@ -23,7 +23,7 @@ fi
 
 mkdir "$mm_headless/migrate"
 mm_compile Sources/Core/Store/MMMigrate.m Sources/Core/Store/MMStore.m Sources/Core/Store/MMLog.m \
-    Sources/Core/Runtime/MMRuntime.m Sources/Core/Graph/MMFinding.m Sources/Experts/WorkForest/MMWFLegacy.m \
+    Sources/Core/Runtime/MMRuntime.m Sources/Core/Runtime/MMPlainFile.m Sources/Core/Graph/MMFinding.m Sources/Experts/WorkForest/MMWFLegacy.m \
     test/headless/migrate.m \
     -framework Foundation -lsqlite3 -o "$mm_headless/migrate-test"
 
