@@ -4,6 +4,7 @@
 // No subprocess runs here. AppKit is used for NSWorkspace and NSRunningApplication only.
 #import "Core/Senses/MMSenses.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Act/MMNotice.h"
 #import <AppKit/AppKit.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/ps/IOPowerSources.h>
@@ -832,7 +833,6 @@ static void RootDomainMessage(void *ctx, io_service_t service, natural_t type, v
     NSTimeInterval _base, _interval;       // _interval and _reason under _lock
     NSString *_reason;
     BOOL _noBackoff;
-    io_registry_entry_t _hid;
     MMSensesCounts _counts;                // under _lock
     uint64_t _timedPassAt;                 // under _lock: when the timer last started a pass, in NowNs
 }
@@ -878,20 +878,8 @@ static void *kSensesQueueKey = &kSensesQueueKey;
     return MAX(0, every - since);
 }
 
-/// Seconds since the last key press or pointer move, from IOHIDSystem's HIDIdleTime. 0 when it cannot be read.
-- (double)awaySeconds {
-#ifdef MM_TESTS
-    const char *fake = getenv("MINMACS_AWAY_SECONDS");   // tests set how long the person has been away
-    if (fake && *fake) return atof(fake);
-#endif
-    if (!_hid) _hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"));
-    if (!_hid) return 0;
-    CFTypeRef v = IORegistryEntryCreateCFProperty(_hid, CFSTR("HIDIdleTime"), kCFAllocatorDefault, 0);
-    uint64_t ns = 0;
-    if (v && CFGetTypeID(v) == CFNumberGetTypeID()) CFNumberGetValue(v, kCFNumberSInt64Type, &ns);
-    if (v) CFRelease(v);
-    return ns / 1e9;
-}
+/// Seconds since the last key press or pointer move, MMAwaySeconds. 0 when it cannot be read.
+- (double)awaySeconds { return MAX(0, MMAwaySeconds()); }
 
 /// The interval for the power facts p, and the timer moved to it when it changed. Runs on _q.
 - (void)pace:(MMPower *)p {

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdatomic.h>
 
 @interface MMAgentEvents (MMKnowChecks)
 - (void)take:(NSData *)bytes;
@@ -243,6 +244,96 @@ static void Sessions(NSString *home) {
     Check(stopped, "a status-file watch can stop from its own notification");
 }
 
+/// A Codex database at path holding one thread with this id.
+static void CodexDB(NSString *path, NSString *threadID) {
+    sqlite3 *db = NULL;
+    NSString *sql = [NSString stringWithFormat:@"CREATE TABLE threads(id,cwd,title,git_branch,rollout_path,created_at,updated_at,archived);"
+                     "INSERT INTO threads VALUES ('%@','/fixture',NULL,NULL,NULL,unixepoch(),unixepoch(),0);", threadID];
+    unlink(path.fileSystemRepresentation);
+    if (sqlite3_open(path.fileSystemRepresentation, &db) != SQLITE_OK || sqlite3_exec(db, sql.UTF8String, NULL, NULL, NULL) != SQLITE_OK)
+        errx(2, "creating fixture database: %s", sqlite3_errmsg(db));
+    if (sqlite3_close(db) != SQLITE_OK) errx(2, "closing fixture database");
+}
+
+/// The Codex threads one refreshAll reads, and whether it came back within a few seconds.
+static NSString *CodexRead(BOOL *quick) {
+    MMSessions *sessions = [MMSessions new];
+    NSDate *start = NSDate.date;
+    [sessions refreshAll];
+    if (quick) *quick = -start.timeIntervalSinceNow < MMTestTime(5);
+    NSMutableArray *ids = [NSMutableArray new];
+    for (MMSession *s in sessions.all) if ([s.agent isEqual:@"codex"]) [ids addObject:s.sessionID];
+    [ids sortUsingSelector:@selector(compare:)];
+    return [ids componentsJoinedByString:@","];
+}
+
+/// Issue #114: the Codex database is opened first, with O_NONBLOCK and no links followed, and read only through a
+/// descriptor fstat found to be a regular file of this user's. What sits at the path after the check is never read.
+static void CodexGuard(NSString *home) {
+    NSString *codex = Dir(home, @"codex-guard"), *other = [Dir(home, @"codex-other") stringByAppendingPathComponent:@"other.sqlite"];
+    NSString *db = [codex stringByAppendingPathComponent:@"state_5.sqlite"];
+    NSString *pristine = [codex stringByAppendingPathComponent:@"pristine.sqlite"];
+    NSString *before = @(getenv("CODEX_HOME") ?: "");
+    Env("CODEX_HOME", codex);
+    CodexDB(pristine, @"guard-codex");
+    CodexDB(other, @"other-codex");
+    void (^restore)(void) = ^{
+        unlink(db.fileSystemRepresentation);
+        if (![Files() copyItemAtPath:pristine toPath:db error:NULL]) errx(2, "restoring fixture database");
+    };
+    BOOL quick = NO;
+    restore();
+    Check([CodexRead(&quick) isEqual:@"guard-codex"] && quick, "codex guard: a plain database is read as before");
+
+    unlink(db.fileSystemRepresentation);
+    if (symlink(other.fileSystemRepresentation, db.fileSystemRepresentation)) err(2, "linking fixture database");
+    Check([CodexRead(&quick) isEqual:@""] && quick, "codex guard: a link to another database is refused");
+
+    unlink(db.fileSystemRepresentation);
+    if (mkfifo(db.fileSystemRepresentation, 0600)) err(2, "creating fixture fifo");
+    Check([CodexRead(&quick) isEqual:@""] && quick, "codex guard: a named pipe is refused, at once");
+
+    // The swaps happen in the open hook, after the plain-file checks and right before SQLite's open.
+    NSString *swap = [codex stringByAppendingPathComponent:@"swap"];
+    __block NSString *kind = nil;
+    __block _Atomic int swapped = 0;
+    MMSessionsUseOpenHook(^(NSString *path) {
+        if (![path.lastPathComponent isEqual:@"state_5.sqlite"] || !kind) return;
+        unlink(swap.fileSystemRepresentation);
+        int r = [kind isEqual:@"fifo"] ? mkfifo(swap.fileSystemRepresentation, 0600) : symlink(other.fileSystemRepresentation, swap.fileSystemRepresentation);
+        if (!r && !rename(swap.fileSystemRepresentation, db.fileSystemRepresentation)) atomic_fetch_add(&swapped, 1);
+    });
+    restore();
+    kind = @"fifo";
+    NSString *read = CodexRead(&quick);
+    Check(atomic_load(&swapped) == 1 && [read isEqual:@""] && quick, "codex guard: a named pipe swapped in after the check is refused, at once");
+    restore();
+    kind = @"link";
+    read = CodexRead(&quick);
+    Check(atomic_load(&swapped) == 2 && [read isEqual:@""] && quick, "codex guard: a link swapped in after the check is refused");
+    kind = nil;
+    MMSessionsUseOpenHook(nil);
+
+    restore();
+    NSString *linked = [home stringByAppendingPathComponent:@"codex-linked"];
+    if (symlink(codex.fileSystemRepresentation, linked.fileSystemRepresentation)) err(2, "linking fixture Codex home");
+    Env("CODEX_HOME", linked);
+    Check([CodexRead(&quick) isEqual:@"guard-codex"] && quick, "codex guard: a Codex home that is a link to a folder is still read");
+
+    // The guard is per thread and per read: SQLite elsewhere in the process still follows a link to its database.
+    sqlite3 *plain = NULL;
+    NSString *link = [home stringByAppendingPathComponent:@"plain-link.sqlite"];
+    if (symlink(other.fileSystemRepresentation, link.fileSystemRepresentation)) err(2, "linking fixture database");
+    sqlite3_stmt *st = NULL;
+    BOOL outside = sqlite3_open_v2(link.fileSystemRepresentation, &plain, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+                   sqlite3_prepare_v2(plain, "SELECT id FROM threads", -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW &&
+                   !strcmp((const char *)sqlite3_column_text(st, 0), "other-codex");
+    sqlite3_finalize(st);
+    sqlite3_close(plain);
+    Check(outside, "codex guard: other SQLite opens in the process are left as they were");
+    if (before.length) Env("CODEX_HOME", before); else unsetenv("CODEX_HOME");
+}
+
 static void Events(void) {
     NSData *valid = JSON(@{@"name": @"agent.hook.Stop", @"payload": @{@"_ppid": @"42"}});
     NSData *bad = JSON(@{@"name": @"agent.hook.Stop", @"occurred_at": @"broken", @"payload": @{@"_ppid": @42}});
@@ -266,6 +357,7 @@ int MMKnowResilience(void) {
     NSString *home = Dir(@(getenv("MINMACS_HOME")), NSUUID.UUID.UUIDString);
     Env("MINMACS_HOME", home);
     Sessions(home);
+    CodexGuard(home);
     Registry(home);
     Insides(home);
     Events();

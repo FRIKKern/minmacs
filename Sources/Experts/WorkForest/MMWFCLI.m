@@ -120,7 +120,12 @@ static int List(MMArgs *a) {
             [projects addObject:@{@"name": top.repoName, @"repo": top.repo ?: NSNull.null, @"count": @(g.count),
                                   @"lastWork": top.lastWork ? @(top.lastWork.timeIntervalSince1970) : NSNull.null}];
         }
+        // What removing every shown tree frees, a sum: a number with freedBytesPartial, issue #100.
+        NSMutableArray<MMWFTree *> *trees = [NSMutableArray new];
+        for (MMFinding *f in shown) [trees addObject:MMWFTreeOf(f)];
+        NSDictionary *sum = MMWFSumJSON(MMWFSumOf(trees, nil));
         [a printJSON:@{@"trees": o, @"projects": projects, @"mode": MMModeName((MMMode)m),
+                       @"freedBytes": sum[@"freedBytes"], @"freedBytesPartial": sum[@"freedBytesPartial"],
                        @"plan": PlanJSON(MMPlan(MMWFReviewable(Findings(s)), s.facts, r, (MMMode)m, MMWFModePolicy())),
                        @"candidates": [MMWFCandidates(Findings(s), s.facts, r) valueForKey:@"path"],
                        @"watchedLongEnough": @(MMWatchedLongEnough(kExpert)), @"inApp": @(a.inApp)}];
@@ -138,37 +143,29 @@ static int List(MMArgs *a) {
         return 0;
     }
     [a print:@"  %@%@%@%@%@", Pad(@"worktree", 44), Pad(@"branch", 30), Pad(@"quiet", 7), Pad(@"frees", 9), @"state"];
-    uint64_t freed = 0;
-    BOOL anySized = NO, unsized = NO;
-    NSMutableSet *repos = [NSMutableSet new];
+    NSMutableArray<MMWFTree *> *listed = [NSMutableArray new];
     NSArray<NSArray<MMFinding *> *> *projects = ByProject(shown);
     for (NSArray<MMFinding *> *g in projects) {
+        NSMutableArray<MMWFTree *> *trees = [NSMutableArray new];
+        for (MMFinding *f in g) [trees addObject:MMWFTreeOf(f)];
+        [listed addObjectsFromArray:trees];
         // With two or more projects, each has a header: its name, how many and what removing them frees, by the same
-        // "or more" rule as the total below.
+        // rule as the total below.
         if (projects.count > 1) {
-            uint64_t pFreed = 0;
-            BOOL pSized = NO, pUnsized = NO;
-            for (MMFinding *f in g) { MMWFTree *t = MMWFTreeOf(f); pFreed += t.freedBytes; if (t.sized) pSized = YES; else pUnsized = YES; }
             if (g != projects.firstObject) [a print:@""];
-            [a print:pSized ? @"%@ · %@, frees %@" : @"%@ · %@, what removing them frees is %@", MMWFTreeOf(g.firstObject).repoName,
-                     MMPlural(g.count, @"worktree"), MMWindowBackText(MMBytes(pFreed), !pSized, pUnsized)];
+            [a print:@"%@", MMWFProjectLine(trees)];
         }
-        for (MMFinding *f in g) {
-            MMWFTree *t = MMWFTreeOf(f);
-            freed += t.freedBytes;
-            if (t.sized) anySized = YES; else unsized = YES;
-            if (t.repo) [repos addObject:t.repo];
-            NSString *cat = MMWFCategory(t, r.verdicts[f.findingID].word);
+        for (NSUInteger i = 0; i < g.count; i++) {
+            MMWFTree *t = trees[i];
+            NSString *cat = MMWFCategory(t, r.verdicts[g[i].findingID].word);
             NSString *mark = [cat isEqualToString:@"active"] ? @"●" : [cat isEqualToString:@"merged"] ? @"◆" : [cat isEqualToString:@"stale"] ? @"◇" : @"○";
             [a print:@"%@ %@%@%@%@%@", mark, Pad([NSString stringWithFormat:@"%@/%@", t.repoName, t.isMain ? @"" : t.name], 44), Pad(t.branch ?: @"detached", 30),
                      Pad(MMShortDuration(t.quiet), 7), Pad(t.sized ? MMBytes(t.freedBytes) : @"?", 9), MMWFStateWords(t)];
         }
     }
     [a print:@""];
-    // A tree not measured yet adds 0, so the sum is then no total: the window's words, "or more" or "not measured yet".
-    NSString *back = MMWindowBackText(MMBytes(freed), !anySized, unsized);
-    [a print:anySized ? @"%@ in %@, %@ freed if all were removed." : @"%@ in %@, what removing all frees is %@.",
-             MMPlural(shown.count, @"worktree"), MMPlural(repos.count, @"repo"), back];
+    // A tree not measured yet adds nothing, so the sum is then no total: the window's words, "or more" or "not measured yet".
+    [a print:@"%@", MMWFTotalLine(listed)];
     if (r) [a print:@"Last review %@ by %@%@.", MMAgo(r.at), ModelOf(r) ?: @"the model", r.error ? [@", failed: " stringByAppendingString:r.error] : @""];
     return 0;
 }

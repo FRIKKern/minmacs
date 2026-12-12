@@ -162,9 +162,9 @@ check "bench: the watchdog opens every expert's menu" "$bn_linked" "$(bh 'sum(1 
 check "bench: the watchdog hovers every expert's cards" "$bn_linked" "$(bh 'sum(1 for v in j["hoversBy"].values() if v >= 4)')"
 check "bench: the menus opened on Core's live snapshots too" yes "$(bh '"yes" if j["liveOpens"] >= 4 * len(j["opensBy"]) else j["liveOpens"]')"
 check "bench: no pass where main held for over 50 ms in menu opens and card hovers" 0 "$(bh 'len(j["stalls"])')"
-[ "$(bh 'len(j["stalls"])')" = 0 ] || bh '"\n".join("    stall %s ms, %s ms CPU, %s ms ready with no CPU, %s, in %s" % (s["ms"], s["cpuMs"], s["readyMs"], s["state"], s["what"]) for s in j["stalls"])'
+[ "$(bh 'len(j["stalls"])')" = 0 ] || bh '"\n".join("    stall %s ms, %s ms CPU, %s ms ready with no CPU, %s, in %s, %s looks at most %s ms apart" % (s["ms"], s["cpuMs"], s["readyMs"], s["state"], s["what"], s.get("looks"), s.get("longestGapMs")) for s in j["stalls"])'
 # A pass over 50 ms that main held for less: the rest of it main was ready to run and the Mac gave it no CPU.
-echo "  info  $(bh 'len(j["waited"])') passes over 50 ms that main held for less$(bh '"".join(", %s ms with %s ms ready and no CPU in %s" % (s["ms"], s["readyMs"], s["what"]) for s in j["waited"])')"
+echo "  info  $(bh 'len(j["waited"])') passes over 50 ms that main held for less$(bh '"".join(", %s ms with %s ms ready and no CPU in %s from %s looks at most %s ms apart" % (s["ms"], s["readyMs"], s["what"], s.get("looks"), s.get("longestGapMs")) for s in j["waited"])')"
 # Core's start and first snapshot are counted apart and only reported: menu opens and hovers are what the gate reads.
 echo "  info  $(bh 'len(j.get("startStalls", []))') stalls over 50 ms in Core's start$(bh '"".join(", %s ms in %s" % (s["ms"], s["what"]) for s in j.get("startStalls", []))')"
 check "bench: the watchdog run ran no log query on main" 0 "$(bh 'j["logQueriesOnMain"]')"
@@ -186,23 +186,31 @@ bs="$bn/scale"
 mkdir -p "$bs/roots" "$bs/fake" "$bs/claude" "$bs/codex"
 cp test/review/fakeclaude.py test/review/fakeanswer.py test/review/fakecount.py "$bs/fake/"
 bs_t0=$(date +%s)
-run_section_child env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
+# The two fixture builders run through fixture_run, with a time limit, in a process group of their own. CI shards left
+# clutterfix.py in state U, a wait inside the kernel, after their shard and its temp folder were gone. On CI the
+# checkouts take about 11 seconds and the small clutter tree a few.
+fixture_run 600 env GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \
   GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
   python3 test/git/benchfix.py "$bs/roots" 30 300 8 >"$bs/fixture.json" 2>"$bs/fixture.err"
 check "bench scale: the 300-checkout fixture builds" "0 300" "$? $(json 'len(j["worktrees"])' <"$bs/fixture.json" 2>/dev/null)"
 echo "  info  300 checkouts built in $(( $(date +%s) - bs_t0 )) s"
 bs_cl=""
 bs_clutter_gb=0.32 # clutterfix.py rounds this up to 1 MiB per clone, its smallest nonempty payload.
+bs_clutter_limit=300
 if [ "${MM_BENCH_LARGE_CLUTTER:-}" = 1 ]; then
   bs_clutter_gb=20
+  bs_clutter_limit=1200
   echo "  info  bench scale: using the opt-in 20 GB clutter tree"
 fi
-run_section_child env MINMACS_HOME="$bs" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" "$bs_clutter_gb" >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
+fixture_run "$bs_clutter_limit" env MINMACS_HOME="$bs" python3 tools/bench/clutterfix.py "$bs/clutter" "$bs/roots" "$bs_clutter_gb" >"$bs/clutterfix.json" 2>"$bs/clutterfix.err"
 bs_clr=$?
 if [ "$bs_clr" = 0 ]; then
   bs_cl=--clutter
   bs_clone_gb=$(json 'j["cloneGB"]' <"$bs/clutterfix.json")
   echo "  info  clutter tree: $(json '"%s GB in %d clones and %d sparse files, %d small files; free space %s GB before, %s GB after" % (j["cloneGB"], j["clones"], j["sparseFiles"], j["smallFiles"] + j["nodeModulesFiles"], j["freeBeforeGB"], j["freeAfterGB"])' <"$bs/clutterfix.json")"
+elif [ "$bs_clr" = 124 ] || [ "$bs_clr" = 125 ]; then
+  # Stopped at its limit, or stuck in the kernel: the scan below leaves the clutter tree out.
+  check "bench scale: clutterfix.py ends within ${bs_clutter_limit} s" 0 "$bs_clr"
 else
   check "bench scale: clutterfix.py refuses only for the 50 GB floor" 3 "$bs_clr"
   echo "  info  skip  the clutter tree: $(cat "$bs/clutterfix.err")"
