@@ -4,6 +4,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main, dev-integration]
+    # labeled: adding the ready label starts the run that runs every shard (see "Which shards run" below).
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 # A newer push to the same pull request stops the run it replaces, so the macOS runners go to the newest commit.
 #
@@ -14,10 +16,52 @@ on:
 # approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
 # before a step runs. Setting the variable to anything but true, or deleting it, is the off switch: back to macos-15.
 # The gate job stays on ubuntu-latest. release.yml stays on GitHub's runners.
+#
+# Which shards run (the account has five hosted macOS slots, shared by every repository):
+# - test 1 and test 4 (gui: render-bin's windows and PNGs, the window tests) run on every run, on the Air's runners
+#   (labels mm and gui; no Studio runner carries either). A fork's pull request never reaches them: its gui shards run
+#   on macos-15, and only once it is labelled ready. The repository variable GUI_SHARDS_HOSTED='true' is their off
+#   switch, back to macos-15, for when the Air's runners are down.
+# - test 2, 3 and 5 and bench run on a push to main, a run by hand, and a pull request labelled ready; where, as above
+#   (USE_STUDIO_RUNNER). A pull request without the label runs only the gui shards, and gate fails with "add the ready
+#   label to run the macOS shards", so an unlabelled pull request can never pass as if the shards had run.
+#   Adding any label starts a new run (the labeled event), which replaces the running one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Pull request runs take turns, so they cannot crowd out main, the merge trains and the hosted macOS slots: this
+  # holds a pull request's run until fewer than PR_RUN_CAP (repository variable, default 1; 0 or off: no cap) older
+  # pull request runs are running (tools/ci-admit.sh). Not a concurrency group: a group keeps one pending run and
+  # cancels the one before it, so a pull request's newest commit could go unrun. This only waits, and PR_RUN_WAIT_MAX
+  # minutes (default 180) after the run started it lets the run go.
+  # It runs on the one self-hosted runner labelled mm-admit, never a hosted runner: a hosted job that waits would hold
+  # one of the slots every repository on the account shares. The runs behind it wait in GitHub's queue for that
+  # runner, which holds no slot. A job waiting for a self-hosted runner has not started, so no timeout-minutes ends it
+  # (GitHub fails it after 24 hours), and the shards would wait with it: the repository variable PR_ADMIT_RUNNER='true'
+  # turns this job on, and anything else, or deleting it, skips it, so the shards run at once, uncapped, as before.
+  # Never held: a push to main, a run by hand, this repository's train/* branches, and a fork's pull request, whose
+  # code must not run on that runner. The shards run when this job succeeds, fails or is skipped.
+  queue:
+    if: ${{ vars.PR_ADMIT_RUNNER == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'train/') }}
+    runs-on: [self-hosted, mm-admit]
+    timeout-minutes: 200
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ci-admit.sh
+          sparse-checkout-cone-mode: false
+      - name: Wait for a pull request CI slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_RUN_CAP: ${{ vars.PR_RUN_CAP }}
+          PR_RUN_WAIT_MAX: ${{ vars.PR_RUN_WAIT_MAX }}
+        run: tools/ci-admit.sh
+
   # The sections of test/ in five shards, balanced by their time on CI, since GitHub runs five macOS jobs at once on
   # this plan: a sixth job waits for a whole shard to end. On the Studio the shards take turns on its runner.
   # Shard 1 also runs the renders.
@@ -27,24 +71,23 @@ jobs:
   # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
   test:
     name: test ${{ matrix.shard }}
-    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","studio-mm"]') || 'macos-15' }}
+    # The gui shards: every run. Never the Studio: only the Air's runners carry gui. A fork's pull request: macos-15, ready only.
+    needs: queue
+    if: ${{ !cancelled() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready'))) }}
+    runs-on: ${{ ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.GUI_SHARDS_HOSTED != 'true') && fromJSON('["self-hosted","mm","gui"]') || 'macos-15' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: 1
+            gui: true
             sections: locohost ask
             render: true
-          - shard: 2
-            sections: git graph idle links net performance removal fixes headers log harness
-          - shard: 3
-            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
           - shard: 4
+            gui: true
             sections: docs gains know noonoo senses window wrapup store ui unsized
-          - shard: 5
-            sections: act bench device history insomnia minmacs polish unattended
-    steps:
+    steps: &shard-steps
       # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -109,9 +152,28 @@ jobs:
           case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
+  # The other shards: a push to main, a run by hand, or a pull request labelled ready. Same steps (the YAML alias).
+  test-hosted:
+    name: test ${{ matrix.shard }}
+    needs: queue
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
+    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","mm"]') || 'macos-15' }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 2
+            sections: git graph idle links net performance removal fixes headers log harness
+          - shard: 3
+            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
+          - shard: 5
+            sections: act bench device history insomnia minmacs polish unattended
+    steps: *shard-steps
+
   # The one check to require: green only when every shard and the renders passed, and every section has a shard.
   gate:
-    needs: [test]
+    needs: [test, test-hosted]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -126,7 +188,17 @@ jobs:
           [ -z "$missing" ] || echo "::error::sections in no shard of ci.yml: $(echo $missing)"
           [ -z "$twice" ] || echo "::error::sections in more than one shard: $(echo $twice)"
           [ -z "$missing$twice" ]
+      # A pull request without the ready label ran only the gui shards: red, with the reason, never skipped (a skipped
+      # required check would count as passing).
       - name: Every shard and the renders passed
+        env:
+          GUI: ${{ needs.test.result }}
+          HOSTED: ${{ needs.test-hosted.result }}
+          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready') }}
         run: |
-          echo "test: ${{ needs.test.result }}"
-          [ "${{ needs.test.result }}" = success ]
+          echo "test 1 and 4 (gui): $GUI; test 2, 3 and 5: $HOSTED"
+          if [ "$FULL" != true ]; then
+            echo "::error::add the ready label to run the macOS shards (test 2, 3 and 5 run only on main, by hand, or on a pull request labelled ready)"
+            exit 1
+          fi
+          [ "$GUI" = success ] && [ "$HOSTED" = success ]

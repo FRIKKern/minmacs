@@ -336,7 +336,11 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     @catch (NSException *e) { ok = NO; err = e.reason ?: e.name; }
     uint64_t after = FreeBytes(f.path);
     int64_t freed = after > before ? (int64_t)(after - before) : 0;
-    [MMUndo.shared finish:record ok:ok freed:freed error:ok ? nil : (err ?: @"the action failed")];
+    BOOL finished = [MMUndo.shared finish:record ok:ok freed:freed error:ok ? nil : (err ?: @"the action failed")];
+    if (!finished && MMRecordFlag(record.payload, @"heldCheckpoint")) {
+        if (error) *error = [NSString stringWithFormat:@"MinMacs could not finish the family undo record. Put back any moved members with minmacs clean --undo %@", record.rid];
+        return [MMUndo.shared record:record.rid];
+    }
     if (!ok && error) *error = err ?: @"the action failed";
     // A finished action writes what came back. A failed one records nothing there.
     if (ok) MMGainsRecordAction(action, record, f, memoryBefore, counted, diskBefore);

@@ -269,6 +269,7 @@ static void StartRepos(void) {
     MMRepoIndex *index = MMRepoIndex.shared;
     [index refresh:nil];
     [index startWatching];   // on the repos queue, since each stream reads its saved event id
+    [MMTreeDisk.shared startWatching];   // issue #352: a disk walk the stream vouches for is not walked again
     gReposTimer = MMTimer(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), kReposEvery, 30, ^{ [index refresh:nil]; });
     gReposToken = [NSNotificationCenter.defaultCenter addObserverForName:MMRepoIndexDidChangeNotification object:index queue:nil
                                                               usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"worktrees"]; }];
@@ -454,6 +455,7 @@ void MMCoreStop(void) {
     if (gReviewTimer) { dispatch_source_cancel(gReviewTimer); gReviewTimer = nil; }
     if (gReposTimer) { dispatch_source_cancel(gReposTimer); gReposTimer = nil; }
     [MMRepoIndex.shared stopWatching];
+    [MMTreeDisk.shared stopWatching];
     if (gReposToken) { [NSNotificationCenter.defaultCenter removeObserver:gReposToken]; gReposToken = nil; }
     if (gGitToken) { [NSNotificationCenter.defaultCenter removeObserver:gGitToken]; gGitToken = nil; }
     [MMClutterCatalog.shared stop];

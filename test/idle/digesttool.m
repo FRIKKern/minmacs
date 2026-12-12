@@ -240,7 +240,14 @@ int main(int argc, const char *argv[]) {
         wfStep(@"sessionAway", ^{ f.sessions = @[Session(other, 0)]; });
         wfStep(@"sessions", ^{ f.sessions = @[Session(repo, 0)]; });
         wfStep(@"sessionWrote", ^{ MMSession *x = Session(repo, 0); [x setValue:NSDate.date forKey:@"lastActive"]; f.sessions = @[x]; });
-        wfStep(@"disk", ^{ (void)[MMTreeDisk.shared factsFor:repo read:MMTreeDiskNow]; });
+        // Issue #352: a walk moves the digest only when it found new facts, here a file added below the checkout's top.
+        (void)[MMTreeDisk.shared factsFor:repo read:MMTreeDiskNow];
+        w0 = [wf inputDigestFrom:[f facts]];
+        wfStep(@"diskSame", ^{ (void)[MMTreeDisk.shared factsFor:repo read:MMTreeDiskNow]; });
+        wfStep(@"disk", ^{
+            [@"disk" writeToFile:[repo stringByAppendingPathComponent:@"src/disk.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+            (void)[MMTreeDisk.shared factsFor:repo read:MMTreeDiskNow];
+        });
         wfStep(@"folder", ^{ [@"y" writeToFile:[repo stringByAppendingPathComponent:@"b.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil]; });
         wfStep(@"protect", ^{ [MMWFRules() set:YES value:@"feat" inList:@"protect.branches" key:nil]; });
         Stop(kid); kid = 0;

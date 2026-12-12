@@ -128,4 +128,5 @@ check "  after MMCoreStop Senses takes no sample" 0 "$(wj 'int(j["stillSamplingA
 check "  after MMCoreStop asking for fresh facts cannot sample" "0 0" "$(wj '"%d %d" % (j["freshAfterStop"], j["sampledForFreshAfterStop"])')"
 printf '    exit to rebuild: %s ms, first snapshot: %s ms\n' "$(wj 'j["exitMs"]')" "$(wj 'j["firstMs"]')"
 check "  no fixture sleep is left running" 0 "$(pgrep -f "$wi_sleep" | grep -c .)"
+. ./test/wire/runtime.sh
 # ===== end of Core wiring =====

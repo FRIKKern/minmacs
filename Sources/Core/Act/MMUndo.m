@@ -7,6 +7,7 @@
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <copyfile.h>
@@ -227,6 +228,13 @@ static NSString *PayloadDamage(NSDictionary *p) {
 
 #pragma mark - Records
 
+/// A family keeps this lock from its committed move plan through finalization. Closing it on exit also lets an
+/// explicit Undo recover a pending plan after a crash. The log and lock are shared by the app and CLI processes.
+static int HeldUndoLock(int operation, BOOL create) {
+    // Through Store's one no-follow lock open, so Undo itself opens only the file it saves entry by entry, issue #97.
+    return MMLockStoreFileWith([MMSupportDir() stringByAppendingPathComponent:@"family-undo.lock"], operation, create, YES);
+}
+
 @interface MMUndoRecord ()
 @property (readwrite, copy) NSString *rid, *expert, *kind, *findingID, *subject, *why, *by, *parentRid, *error;
 @property (readwrite) MMUndoState state;
@@ -236,9 +244,28 @@ static NSString *PayloadDamage(NSDictionary *p) {
 @property BOOL hasParts;
 @property (copy) NSString *bodyDamage;
 @property (readwrite) BOOL stateUnread;
+- (BOOL)lockHeldUndo;
+- (void)unlockHeldUndo;
 @end
 
-@implementation MMUndoRecord
+@implementation MMUndoRecord {
+    int _heldUndoLock;
+}
+- (instancetype)init {
+    if ((self = [super init])) _heldUndoLock = -1;
+    return self;
+}
+- (void)dealloc { [self unlockHeldUndo]; }
+- (BOOL)lockHeldUndo {
+    _heldUndoLock = HeldUndoLock(LOCK_EX, YES);
+    return _heldUndoLock >= 0;
+}
+- (void)unlockHeldUndo {
+    if (_heldUndoLock < 0) return;
+    close(_heldUndoLock);
+    _heldUndoLock = -1;
+}
+
 - (NSInteger)restartPort {
     NSNumber *port = MMRecordNumber(MMRecordDict(self.payload, @"restart"), @"port");
     if (!port && [self.expert isEqualToString:@"locohost"])
@@ -285,6 +312,13 @@ static NSString *PayloadDamage(NSDictionary *p) {
 - (NSString *)moveDamage { return self.bodyDamage ?: ListDamage(self.payload, @"staged") ?: ListDamage(self.payload, @"trashed") ?: HeldDamage(self.payload); }
 - (BOOL)deletedNow { return MMRecordFlag(MMRecordDict(self.payload, @"removal"), @"deleted"); }
 - (BOOL)canRestore {
+    if (self.state == MMUndoPending && !self.bodyDamage && MMRecordFlag(self.payload, @"heldCheckpoint") &&
+        MMRecordList(MMRecordDict(self.payload, @"held"), @"members").count) {
+        int lock = HeldUndoLock(LOCK_SH | LOCK_NB, NO);
+        if (lock < 0) return NO;
+        close(lock);
+        return YES;
+    }
     if (self.state != MMUndoDone && self.state != MMUndoFailed) return NO;
     if ([self.kind isEqualToString:@"tool"]) return NO;
     NSDictionary *p = self.payload;
@@ -425,13 +459,15 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     }
 }
 
-- (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error {
-    if (!record) return;
+- (BOOL)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error {
+    if (!record) return NO;
     @synchronized (self) {
-        record.state = ok ? MMUndoDone : MMUndoFailed;
-        record.freedBytes = bytes;
-        record.error = error;
-        [self write:record];
+        @try {
+            record.state = ok ? MMUndoDone : MMUndoFailed;
+            record.freedBytes = bytes;
+            record.error = error;
+            return [self write:record];
+        } @finally { [record unlockHeldUndo]; }
     }
 }
 
@@ -550,6 +586,8 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
 
 #pragma mark A family's members, in one folder in the Trash
 
+static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h);
+
 /// The members' entries of a "held" folder, each {from, to, ino, vol | dev} as -moveBack:from: takes them: from is
 /// the folder's old place's own folder plus the member's name, to the folder in the Trash plus that name. A name that
 /// is not one plain name, or an entry with no inode, gives none, so a record can only ever move a file out of that
@@ -615,7 +653,23 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     [held addEntriesFromDictionary:identity ?: @{}];
     NSString *vol = VolumeOf([to.path stringByAppendingPathComponent:@"x"]);
     if (vol) held[@"memberVol"] = vol;
-    [self note:record payload:@{@"held": held}];
+    if (!planned.count) return 0;
+    NSString *why = HeldWhyNot(record, held);
+    if (why) { if (error) *error = problem(why); return 0; }
+    if (![record lockHeldUndo]) { if (error) *error = problem(@"MinMacs could not lock the family undo record"); return 0; }
+    MM_TEST_STOP_TRASH("before-held-record");
+    @synchronized (self) {
+        NSDictionary *before = record.payload;
+        NSMutableDictionary *payload = [before mutableCopy];
+        payload[@"held"] = [held copy];
+        payload[@"heldCheckpoint"] = @YES;
+        record.payload = payload;
+        if (![self write:record]) {
+            record.payload = before;
+            if (error) *error = problem(@"MinMacs could not write the family undo record, so its members stay where they are");
+            return 0;
+        }
+    }
     // One rename each, never over a name the folder holds, and only for the very file the record names.
     NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:planned.count];
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
@@ -652,6 +706,7 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
     NSString *to = MMRecordString(h, @"to");
     struct stat st;
     if (!to.length || lstat(to.fileSystemRepresentation, &st) != 0) return @"the Trash no longer holds the folder they went to";
+    if (MMFileIsEntry(to, h) != 1) return @"the folder in the Trash is not the one the record names";
     return TrashedWhyNot(r, h);
 }
 
@@ -1150,9 +1205,15 @@ static NSMutableSet<NSString *> *Restoring(void) {
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
     if (r.state == MMUndoPending) return @"the action has not finished";
+    return [self moveBackRecord:r];
+}
+
+- (NSString *)moveBackRecord:(MMUndoRecord *)r {
     // Only the body and the two lists are read here, so another damaged field does not hold these items.
     if (r.moveDamage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:r.moveDamage];
-    NSArray<NSDictionary *> *trashed = MMRecordList(r.payload, @"trashed"), *staged = MMRecordList(r.payload, @"staged");
+    // A pending family checkpoint only authorizes moving the named members back.
+    NSArray<NSDictionary *> *trashed = r.state == MMUndoPending ? nil : MMRecordList(r.payload, @"trashed");
+    NSArray<NSDictionary *> *staged = r.state == MMUndoPending ? nil : MMRecordList(r.payload, @"staged");
     NSDictionary *held = MMRecordDict(r.payload, @"held");
     if (!trashed.count && !staged.count && !held) return @"the record holds nothing to move back";
     NSString *a = trashed.count ? [self untrash:trashed of:r] : nil;
@@ -1168,12 +1229,25 @@ static NSMutableSet<NSString *> *Restoring(void) {
         r.state = MMUndoRestored;
         [self write:r];
     }
-    [MMGains.shared takeBack:rid];
+    [MMGains.shared takeBack:r.rid];
     return nil;
 }
 
 - (NSString *)restoreOnce:(NSString *)rid {
     MMUndoRecord *r = [self record:rid];
+    if (!MMRecordFlag(r.payload, @"heldCheckpoint")) return [self restoreRecord:r];
+    int lock = HeldUndoLock(LOCK_EX | LOCK_NB, YES);
+    if (lock < 0) return @"the family clean or its Undo is still running, or its lock could not be opened";
+    @try {
+        // The last row may have changed since the first read. Do not undo a live or already restored action.
+        r = [self record:rid];
+        if (r.state == MMUndoPending && !r.damage && MMRecordFlag(r.payload, @"heldCheckpoint") && MMRecordDict(r.payload, @"held"))
+            return [self moveBackRecord:r];
+        return [self restoreRecord:r];
+    } @finally { close(lock); }
+}
+
+- (NSString *)restoreRecord:(MMUndoRecord *)r {
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
     if (r.state == MMUndoPending) return @"the action has not finished";
@@ -1204,7 +1278,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     NSMutableArray *problems = [NSMutableArray new];
     // A Wrap Up comes back in reverse order, and a part that cannot come back stops the rest, since each earlier part
     // may need it, as a server needs its worktree. Parts already restored are skipped, so a second restore goes on.
-    NSArray<MMUndoRecord *> *parts = [self partsOf:rid];
+    NSArray<MMUndoRecord *> *parts = [self partsOf:r.rid];
     for (NSUInteger i = 0; i < parts.count; i++) {
         MMUndoRecord *part = parts[i];
         if (part.state == MMUndoRestored || !part.canRestore) continue;
@@ -1260,7 +1334,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
         [self write:r];
     }
     // An undone action takes its gain back, MMGains.h.
-    [MMGains.shared takeBack:rid];
+    [MMGains.shared takeBack:r.rid];
     return nil;
 }
 

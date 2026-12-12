@@ -37,7 +37,7 @@ wu_removal_old() {   # the old value
   check "wrapup old $1: the worktree part's dry run saves the ignored files and says Restore brings it back" yes \
     "$(echo "$J" | json "'yes' if 'save its ignored files except caches' in j['parts'][-1]['dryRun'] and 'Restore recreates it at' in j['parts'][-1]['dryRun'] else j['parts'][-1]['dryRun']")"
   check "wrapup old $1: no dry run says delete" 0 "$(echo "$J" | json "sum(('would delete' in p['dryRun'] or 'cannot be brought back' in p['dryRun']) for p in j['parts'])")"
-  J=$("$T" verb work wrap-up "$F" --json); r=$?
+  wu_run "$F"
   check "wrapup old $1: it exits 0 and the record is done" "0 done" "$r $(echo "$J" | json "j['state']")"
   RID3=$(echo "$J" | json "j['rid']")
   U=$(wu_rec "$RID3")
@@ -109,7 +109,11 @@ wu_removal_refused() {   # an old value of the pref
   wu_t0=$(ls -A "$wu/Trash" 2>/dev/null | wc -l | tr -d ' ')
   wu_ino0="$(stat -f %i "$SW/.env.local") $(stat -f %i "$SW/node_modules/pkg/index.js")"
   : >"$wu/refused-git-path"
-  J=$(MINMACS_GIT="$wu/bin/refuse-worktree-git" "$T" verb work wrap-up "$SW" --json); r=$?
+  # wu_run retries a run the fresh check refuses for a held file. MINMACS_GIT is exported around it, not put before
+  # it, since sh may keep an assignment put before a function call after the call returns.
+  MINMACS_GIT="$wu/bin/refuse-worktree-git"; export MINMACS_GIT
+  wu_run "$SW"
+  unset MINMACS_GIT
   check "wrapup refused $1: the wrapper saw Git remove the staged checkout after the earlier parts ran" yes \
     "$(case "$(cat "$wu/refused-git-path")" in ("$W/.refused.minmacs-deleting-"*) echo yes;; (*) echo no;; esac)"
   check "wrapup refused $1: git refuses the worktree part, and the run fails there" "1 failed worktree yes" \
