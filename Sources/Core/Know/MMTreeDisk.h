@@ -24,6 +24,9 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
                            // A walk the watch vouches for stays fresh up to 6 hours, see startWatching.
     MMTreeDiskNow,         // always walks now, as right before an action
 };
+// Issue #320: a walk counts only when it read the whole checkout and the checkout's own stamp, its device, inode and
+// change time, held still while it ran. A walk that falls short returns nil, and the last whole walk of the same
+// folder stays as it was; a cached read tries such a folder again after 15 minutes, not at every read.
 
 /// P16. The walks, kept in Store/treedisk.json across launches.
 @interface MMTreeDisk : NSObject
