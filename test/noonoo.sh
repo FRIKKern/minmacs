@@ -681,6 +681,7 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
 
   . ./test/noonoo/aged-caches.sh
+  . ./test/noonoo/aged-cache-coverage.sh
 
   . ./test/noonoo/trash.sh
 
