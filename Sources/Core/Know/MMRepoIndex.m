@@ -714,17 +714,17 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
         return [next isEqual:previous] ? nil : next;
     };
     __block BOOL locked = NO;
-    [file update:^id(id disk) {
+    BOOL saved = [file update:^id(id disk) {
         locked = YES;
         return scan(disk);
     }];
-    // An unlocked read can supply counts and filter the live list. Wait for a locked scan to prune or claim notices.
+    // An unlocked read can supply counts and filter the live list. A saved inventory allows pruning and notices.
     if (!locked) scan([file read]);
-    else {
+    if (saved) {
         for (NSDictionary *row in newlyUnreadable)
             MMNotice(@"workforest", @"Worktree Root Is Not Readable", MMUnreadableWorktreeRootWords(row));
     }
-    *canPrune = locked;
+    *canPrune = saved;
     return rows;
 }
 

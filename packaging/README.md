@@ -17,7 +17,13 @@ The tap holds a formula named `minmacs` for 1.x, which builds from source. A cas
 
 ## Signing and notarizing, issue #40
 
-`build.sh` signs ad-hoc. A Developer ID signature and notarization need an Apple Developer account, decision 13. `release.sh` calls a hook for both when `MINMACS_SIGN_HOOK` names an executable:
+`build.sh` chooses its signing identity in this order.
+
+1. A set `MINMACS_SIGN_IDENTITY` takes precedence. It accepts a certificate name or hash, with an empty value or `-` selecting ad hoc signing.
+2. With a terminal on standard input, and `MINMACS_UNATTENDED` unset or different from `1`, it looks for a Keychain signing identity and falls back to ad hoc signing.
+3. With no terminal on standard input or with `MINMACS_UNATTENDED=1`, it signs ad hoc without looking up Keychain identities.
+
+A Developer ID signature and notarization need an Apple Developer account, decision 13. When `MINMACS_SIGN_HOOK` names an executable, `release.sh` calls it to sign and notarize the app.
 
 ```sh
 MINMACS_SIGN_HOOK=packaging/sign.sh ./release.sh
@@ -30,4 +36,4 @@ The hook is called twice:
 
 After each call `release.sh` checks the app with `codesign --verify --deep --strict`. After `notarize` it zips the stapled app again. The Gatekeeper check, `spctl --assess`, is the hook's, since an ad-hoc build always fails it. A hook that exits non-zero stops the release. Without a hook the notes and the cask say the build is ad-hoc signed and not notarized. `packaging/sign.sh.example` shows the commands #40 is expected to use. It is not run by anything.
 
-The hardened runtime blocks Apple events unless the signature carries `com.apple.security.automation.apple-events`, so MinMacs could not ask for Automation or read and close browser tabs. `packaging/MinMacs.entitlements` holds that one entitlement and nothing more. `build.sh` signs ad-hoc with it, `sign.sh.example` signs with it, and `release.sh` stops when the hook's signature holds any other entitlements than that file's. `./test.sh perms` checks that every permission the code asks for has its usage description in Info.plist and, where the hardened runtime needs one, its entitlement, and that the file holds no other.
+The hardened runtime blocks Apple events unless the signature carries `com.apple.security.automation.apple-events`, so MinMacs could not ask for Automation or read and close browser tabs. `packaging/MinMacs.entitlements` holds that one entitlement and nothing more. `build.sh` signs with it, `sign.sh.example` signs with it, and `release.sh` stops when the hook's signature holds any other entitlements than that file's. `./test.sh perms` checks that every permission the code asks for has its usage description in Info.plist and, where the hardened runtime needs one, its entitlement, and that the file holds no other.

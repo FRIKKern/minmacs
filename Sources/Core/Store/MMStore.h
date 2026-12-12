@@ -87,7 +87,8 @@ void MMRulesCheckNow(void);
 /// Publishes a complete file only if the path is still absent.
 - (void)createIfMissing:(id)value;
 /// change runs only under the lock, gets what is on disk now, and returns what to write. nil leaves the file as it is.
-- (void)update:(id (^)(id disk))change;
+/// YES when the change was written or the block decided no write was needed. NO on lock or write failure.
+- (BOOL)update:(id (^)(id disk))change;
 @end
 
 /// PLAN.md section 8. The migration from the old apps, MMLegacyPlan and MMImportLegacy, is in MMMigrate.h.
