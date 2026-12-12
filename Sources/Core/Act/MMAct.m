@@ -334,6 +334,9 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     BOOL ok = NO;
     @try { ok = [action perform:record error:&err]; }
     @catch (NSException *e) { ok = NO; err = e.reason ?: e.name; }
+    // A removal action can report partial success. A moved staging folder must fail the whole Wrap Up.
+    NSString *stagingFailure = parent ? MMRecordString(record.payload, @"stagingFailure") : nil;
+    if (stagingFailure) { ok = NO; err = stagingFailure; }
     uint64_t after = FreeBytes(f.path);
     int64_t freed = after > before ? (int64_t)(after - before) : 0;
     BOOL finished = [MMUndo.shared finish:record ok:ok freed:freed error:ok ? nil : (err ?: @"the action failed")];
