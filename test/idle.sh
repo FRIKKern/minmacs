@@ -72,8 +72,11 @@ id_out=$(MINMACS_TICK=0.5 it cadence)
 # runner cannot change those, and a pass scheduled at twice the base reads "1 0.2 yes" here.
 check "idle: the timer fires at the base interval" "0.5 0.1 yes" \
   "$(ij '"%g %g %s" % (j["baseTimer"]["every"], j["baseTimer"]["leeway"], "yes" if j["baseTimer"]["turns"] >= 1 else j["baseTimer"])')"
+# On battery the timer needs two turns, not one. A turn of the base timer that was already due when the battery pass
+# re-armed it can still land in the window, so one turn does not show that the re-armed timer fires, nor that it
+# fires again. The window is 3.6 s at a 1 s interval, so two turns leave room for a loaded runner.
 check "idle: on battery the timer slows to twice the base" "battery 1 0.2 yes" \
-  "$(ij '"%s %g %g %s" % (j["reason"], j["batteryTimer"]["every"], j["batteryTimer"]["leeway"], "yes" if j["batteryTimer"]["turns"] >= 1 else j["batteryTimer"])')"
+  "$(ij '"%s %g %g %s" % (j["reason"], j["batteryTimer"]["every"], j["batteryTimer"]["leeway"], "yes" if j["batteryTimer"]["turns"] >= 2 else j["batteryTimer"])')"
 # The gaps between the samples that reached main, by the wall clock, are only reported. They stretch with the load: a
 # pass waits for CPU on the Senses queue, its signal waits for main, and a pass over its budget makes MMJob skip the
 # next turn. The first gap on battery spans the switch.
