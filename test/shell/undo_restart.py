@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import select
 import shlex
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -31,6 +32,8 @@ def recv(fd, timeout=8):
 def listen(folder, port):
     with (folder / "launches").open("a") as launches:
         print(os.getpid(), file=launches)
+    # The signals this command was started with blocked, which exec carries over from its launcher.
+    (folder / "sigmask").write_text(" ".join(sorted(str(int(s)) for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))))
     with (folder / "commands").open("rb", buffering=0) as commands:
         with (folder / "events").open("wb", buffering=0) as events:
             events.write(b"started\n")
@@ -309,6 +312,21 @@ def crash_before_release(home):
                 finish_listener(events, commands)
 
 
+def signal_mask(home):
+    # Core restores on a dispatch worker thread, which blocks SIGTERM and the other asynchronous signals.
+    # The restarted command must start with none blocked, so a later Stop's SIGTERM ends it.
+    with setup(home, timeout=2) as (folder, env, port, command, events, commands):
+        rid = seed(env, port, command)
+        with server(env), process(env, "restore", rid, "--json"):
+            assert recv(events) == b"started\n"
+            check("a restarted command starts with no signal blocked", (folder / "sigmask").read_text() == "")
+            pid = int((folder / "launches").read_text().split()[0])
+            # It waits up to 40 seconds for bind, so only SIGTERM can end it within this wait.
+            with watch_exit(pid) as exit_watch:
+                os.kill(pid, signal.SIGTERM)
+                check("a restarted command ends on SIGTERM", bool(exit_watch.control(None, 1, 8)))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--listen":
         listen(Path(sys.argv[2]), int(sys.argv[3]))
@@ -321,3 +339,4 @@ if __name__ == "__main__":
         for cause in ("ceiling", "unreadable", "dead"):
             release_reservation(sys.argv[2], cause)
         crash_before_release(sys.argv[2])
+        signal_mask(sys.argv[2])

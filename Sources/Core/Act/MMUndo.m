@@ -1445,19 +1445,22 @@ static NSMutableSet<NSString *> *Restoring(void) {
 
 - (NSString *)restoreOnce:(NSString *)rid resumeOnly:(BOOL)resume {
     MMUndoRecord *r = [self record:rid];
-    if (!MMRecordFlag(r.payload, @"heldCheckpoint")) return [self restoreRecord:r];
+    if (!MMRecordFlag(r.payload, @"heldCheckpoint")) return [self restoreRecord:r resumeOnly:resume];
     int lock = HeldUndoLock(LOCK_EX | LOCK_NB, YES);
     if (lock < 0) return @"the family clean or its Undo is still running, or its lock could not be opened";
     @try {
         // The last row may have changed since the first read. Do not undo a live or already restored action.
         r = [self record:rid];
-        if (r.state == MMUndoPending && !r.damage && MMRecordFlag(r.payload, @"heldCheckpoint") && MMRecordDict(r.payload, @"held"))
+        if (r.state == MMUndoPending && !r.damage && MMRecordFlag(r.payload, @"heldCheckpoint") && MMRecordDict(r.payload, @"held")) {
+            // Startup resume only continues a restart; it never moves a family's members back.
+            if (resume) return @"the rest of this Undo needs an explicit restore";
             return [self moveBackRecord:r];
-        return [self restoreRecord:r];
+        }
+        return [self restoreRecord:r resumeOnly:resume];
     } @finally { close(lock); }
 }
 
-- (NSString *)restoreRecord:(MMUndoRecord *)r {
+- (NSString *)restoreRecord:(MMUndoRecord *)r resumeOnly:(BOOL)resume {
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
     if (r.state == MMUndoPending) return @"the action has not finished";
