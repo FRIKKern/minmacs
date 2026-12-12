@@ -1,0 +1,4 @@
+# actionlint: the labels of this repository's self-hosted runners (Air: mm, gui; Studio: studio-mm; the one
+# runner for ci.yml's queue job: mm-admit).
+self-hosted-runner:
+  labels: [mm, gui, studio-mm, mm-admit]
