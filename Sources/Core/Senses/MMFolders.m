@@ -1,6 +1,6 @@
 // One FSEvents stream over a set of roots, with a saved event id. Pattern P15.
-// The id lives in <support folder>/<name>.eventid. A watch with no saved id starts from now and saves
-// the current id at once, so the next watch replays from there. It never passes 0.
+// The id lives in <support folder>/<name>.eventid. A watch with no usable id starts from now and saves
+// the current id, after asking for a rescan if the saved id was ahead. The next watch replays from there.
 #import "Core/Senses/MMFolders.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMStall.h"
@@ -76,8 +76,11 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     _q = MMQueue(@"core", self.name, QOS_CLASS_UTILITY);
     dispatch_queue_set_specific(_q, &kQueueKey, (__bridge void *)_q, NULL);
     FSEventStreamEventId since = [self savedId];
+    FSEventStreamEventId current = FSEventsGetCurrentEventId();
+    BOOL cursorAhead = since > current;
+    if (cursorAhead) since = 0;
     _replaying = since != 0;
-    _lastId = since ?: FSEventsGetCurrentEventId();
+    _lastId = since ?: current;
     FSEventStreamContext ctx = { .info = (__bridge void *)self };
     // FSEvents opens each root here. A root macOS guards with a prompt holds the open() until someone answers, so
     // the start is marked, and a long one is named in a notice, D3. Callers leave such roots out, MMVolumes.h.
@@ -91,9 +94,17 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     FSEventStreamSetDispatchQueue(_stream, _q);
     __block BOOL started;
     dispatch_block_t start = ^{
+        if (cursorAhead) {
+            // Queue this before the stream can deliver events and save a cursor of its own.
+            dispatch_async(self->_q, ^{
+                if (!self->_stream) return;
+                if (self.changed) self.changed([NSSet setWithArray:self.roots], YES);
+                if (self->_stream) [self saveId:self->_lastId];
+            });
+        }
         started = FSEventStreamStart(self->_stream);
         if (started) {
-            if (!since) [self saveId:self->_lastId];
+            if (!since && !cursorAhead) [self saveId:self->_lastId];
         } else {
             FSEventStreamInvalidate(self->_stream);
             FSEventStreamRelease(self->_stream);
