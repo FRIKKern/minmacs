@@ -469,12 +469,11 @@ static void MMRemovalReturnEarlierItems(int dir, NSString *folder, NSString *cur
         NSString *problem = MMRemovalReturnDisplacedItem(dir, name, -1, original, from);
         if (problem) { [problems addObject:problem]; continue; }
         [staged removeObjectAtIndex:index];
-        NSMutableDictionary *payload = [part.payload mutableCopy];
-        payload[@"staged"] = staged;
-        if (!staged.count) [payload removeObjectForKey:@"stagedIn"];
-        NSMutableArray *back = [MMRecordList(payload, @"movedBack") mutableCopy] ?: [NSMutableArray new];
+        NSMutableArray *back = [MMRecordList(part.payload, @"movedBack") mutableCopy] ?: [NSMutableArray new];
         [back addObject:@{@"from": from, @"to": from}];
-        payload[@"movedBack"] = back;
+        NSMutableDictionary *payload = [part.payload mutableCopy];
+        [payload addEntriesFromDictionary:@{@"staged": staged, @"movedBack": back}];
+        if (!staged.count) [payload removeObjectForKey:@"stagedIn"];
         [MMUndo.shared replacePayload:payload forRecord:part];
         MMRemovalStagingForgetItem(dir, name);
     }
