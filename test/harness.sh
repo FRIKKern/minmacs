@@ -293,7 +293,13 @@ assert_browser_allowed "$hs_nb/marker" >"$hs_nb/present.out" 2>"$hs_nb/present.e
 check "harness: a marker, the guard refuses" "1 0" "$? $(grep -c . "$hs_nb/present.out")"
 check "harness: and says so on stderr, verbatim, with the way to the Mac mini" yes \
   "$([ "$(cat "$hs_nb/present.err")" = "$NO_BROWSER_MESSAGE" ] && grep -q 'mac-run.sh mac-mini' "$hs_nb/present.err" && echo yes || echo no)"
-check "harness: the default marker is ~/.config/fleet/no-browser" "0 1" \
+check "harness: several markers, the guard refuses when any one exists" "0 1" \
+  "$(assert_browser_allowed "$hs_nb/none1" "$hs_nb/none2" 2>/dev/null; echo $?) $(assert_browser_allowed "$hs_nb/none1" "$hs_nb/marker" 2>/dev/null; echo $?)"
+check "harness: the defaults are the machine-wide marker first, then ~/.config/fleet/no-browser" 1 \
+  "$(grep -c 'set -- /Users/Shared/fleet/no-browser "$HOME/.config/fleet/no-browser"' test/lib/no-browser.sh)"
+# A machine that carries the machine-wide marker (the Studio) refuses whatever HOME says.
+hs_nb_home0=0; [ -e /Users/Shared/fleet/no-browser ] && hs_nb_home0=1
+check "harness: the default marker is ~/.config/fleet/no-browser" "$hs_nb_home0 1" \
   "$(HOME="$hs_nb/home" sh -c '. ./test/lib/no-browser.sh; assert_browser_allowed' 2>/dev/null; echo $?) $(: >"$hs_nb/home/.config/fleet/no-browser"; HOME="$hs_nb/home" sh -c '. ./test/lib/no-browser.sh; assert_browser_allowed' 2>/dev/null; echo $?)"
 # tools/render.sh with that home's marker stops before it makes a folder, builds or draws anything.
 HOME="$hs_nb/home" BUILD_DIR="$hs_nb/render-build" tools/render.sh "$hs_nb/render" >/dev/null 2>"$hs_nb/render.err"
