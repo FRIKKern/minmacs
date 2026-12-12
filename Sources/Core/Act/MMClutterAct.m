@@ -216,7 +216,6 @@ static NSArray<NSString *> *Vanished(NSString *dir, NSString *copy) {
 }
 
 - (BOOL)clean:(MMClutterItem *)i record:(MMUndoRecord *)record error:(NSString **)error {
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(@"noonoo") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
     // The recovery copy keeps every block the tool removes, so the disk does not come back until the copy goes.
     // One is always kept, MMRemoval.h: MinMacs never lets a tool remove anything it cannot copy back.
@@ -224,7 +223,7 @@ static NSArray<NSString *> *Vanished(NSString *dir, NSString *copy) {
     MMRemovalNote(record, d, nil);
     for (NSString *m in i.members) {
         NSString *to = [dir stringByAppendingString:m];
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);
         // An APFS clone shares every block, so the copy costs almost nothing until the tool removes the original.
         if (clonefile(m.fileSystemRepresentation, to.fileSystemRepresentation, CLONE_NOFOLLOW) != 0) {
             if (error) *error = [NSString stringWithFormat:@"no recovery copy of %@ could be made: %s. MinMacs leaves it.", m.lastPathComponent, strerror(errno)];

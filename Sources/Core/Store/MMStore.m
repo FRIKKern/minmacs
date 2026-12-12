@@ -23,11 +23,53 @@ static NSString *HomeEnv(void) {
     return h && *h ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:h length:strlen(h)] : nil;
 }
 
+BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name) {
+    struct stat st;
+    if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return NO;
+    if ((st.st_mode & S_IRWXU) == S_IRWXU) return YES;
+    // The umask is the whole process's and inherited, so it is never changed here: the bits it took go back on the
+    // folder alone. AT_SYMLINK_NOFOLLOW: should a link take the name after the stat, the link's own mode is what changes.
+    return fchmodat(dirfd, name, (st.st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+BOOL MMMakeFolders(NSString *dir) {
+    if (!dir.length) return NO;
+    struct stat st;
+    if (stat(dir.fileSystemRepresentation, &st) == 0) return S_ISDIR(st.st_mode);
+    NSString *parent = dir.stringByDeletingLastPathComponent;
+    if (parent.length && ![parent isEqualToString:dir] && !MMMakeFolders(parent)) return NO;
+    // 0777 less the umask, as NSFileManager and mkdir -p make it, so a usual umask gives the usual 0755.
+    if (mkdir(dir.fileSystemRepresentation, 0777) != 0)
+        return errno == EEXIST && stat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+    return MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
+}
+
+BOOL MMWriteOwnFile(NSString *path, NSData *data) {
+    if (!path.length || !data) return NO;
+    NSString *tmp = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@".%@.%d.%@.tmp", path.lastPathComponent, (int)getpid(), NSUUID.UUID.UUIDString]];
+    int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    const char *at = data.bytes;
+    size_t left = data.length;
+    BOOL ok = YES;
+    while (ok && left) {
+        ssize_t n = write(fd, at, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) ok = NO;
+        else { at += n; left -= (size_t)n; }
+    }
+    if (close(fd) != 0) ok = NO;
+    if (ok && rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return YES;
+    unlink(tmp.fileSystemRepresentation);
+    return NO;
+}
+
 static NSString *MakeDir(NSString *dir) {
     // One stat when the folder is there, issue #52: the tick asks for these paths many times a rebuild.
     struct stat st;
     if (stat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode)) return dir;
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     return dir;
 }
 
