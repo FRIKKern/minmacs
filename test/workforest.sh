@@ -10,7 +10,7 @@ wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P); testpath "$wf"
 mkdir -p "$wf/bin" "$wf/home" "$wf/legacy" "$wf/claude" "$wf/codex"
 # A support folder of its own, so this section's reviews and undo rows never reach another section's counts.
 wf_top="$MINMACS_HOME"
-export MINMACS_HOME="$wf/home"
+export MINMACS_HOME="$wf"
 wf_saved_claude="$CLAUDE_CONFIG_DIR"; wf_saved_codex="$CODEX_HOME"
 export CLAUDE_CONFIG_DIR="$wf/claude" CODEX_HOME="$wf/codex" GIT_CONFIG_NOSYSTEM=1
 export MINMACS_ROOTS="$wf/code" WORKFOREST_HOME="$wf/legacy"
@@ -104,7 +104,7 @@ r=$("$MM" trees list 2>&1 | grep ' app/loose ')
 r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
 check "trees remove --dry-run --json says dryRun true" True "$("$WF" remove "$W/loose" --dry-run --json | json "j['dryRun']")"
 check "a detached worktree says detached without parentheses" "yes no yes" \
-  "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"its HEAD is detached, so no branch is touched"*) echo yes;; (*) echo no;; esac)"
+  "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"keep HEAD detached"*) echo yes;; (*) echo no;; esac)"
 check "trees prune --dry-run --json names the repo" "True True" \
   "$("$MM" trees prune "$A" --dry-run --json | json "'%s %s' % (bool(j['repo']), j['dryRun'])")"
 r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
@@ -206,12 +206,16 @@ check "but not unmerged work" False "$(rm_ judged)"
 r=$(WORKFOREST_PROACTIVE_HOURS=100000 "$WF" auto --mode proactive --dry-run --json | json "[p['remove'] for p in j['plan'] if p['path'].endswith('/merged')][0]")
                                                                           check "proactive waits for the quiet time" False "$r"
 "$WF" mode proactive >/dev/null
+wf_merged_head=$(G -C "$W/merged" rev-parse HEAD)
+wf_merged_inode=$(stat -f %i "$W/merged/merged-1.txt")
 "$WF" auto --mode proactive --path "$W/merged" >/dev/null
 check "auto removes the folder" no "$(wf_has "$W/merged")"
-G -C "$A" rev-parse --verify -q merged >/dev/null;                         check "and deletes the merged branch with -d" 1 "$?"
+check "and keeps the merged branch at its commit" "$wf_merged_head" "$(G -C "$A" rev-parse refs/heads/merged)"
 check "the removal records the mode" proactive "$("$WF" removed --json | json "j[0]['by']")"
 "$WF" restore "$W/merged" >/dev/null;                                     check "restore recreates it" 0 "$?"
 check "at the same commit" "merged work" "$(G -C "$W/merged" log -1 --format=%s 2>/dev/null)"
+check "Undo restores the original tracked inode at the recorded commit, detached" "$wf_merged_inode $wf_merged_head 1" \
+  "$(stat -f %i "$W/merged/merged-1.txt") $(G -C "$W/merged" rev-parse HEAD) $(G -C "$W/merged" symbolic-ref --quiet HEAD >/dev/null; echo $?)"
 find "$W/merged" -exec touch -h -t 202501011200 {} +
 WF_RULES=$("$WF" rules | head -1)
 python3 - "$WF_RULES" "$W/merged" <<'PY'
@@ -387,6 +391,23 @@ kill "$wf_busy" 2>/dev/null
 . ./test/workforest/fresh.sh
 # trees list by project, DESIGN.md rule 15, on repos of its own.
 . ./test/workforest/projects.sh
+
+echo "== recoverable removal checks Git's ident attribute"
+# Git's stat check can report a length change before the clean conversion runs. Stage one expansion, then
+# replace it with another of the same length so status must compare the normalized blob.
+wt ident
+printf 'id.txt ident\n' >"$W/ident/.gitattributes"
+printf '$Id: %040d $\n' 41 >"$W/ident/id.txt"
+G -C "$W/ident" add .gitattributes id.txt
+GIT_AUTHOR_DATE=2025-01-01T12:00:00 GIT_COMMITTER_DATE=2025-01-01T12:00:00 G -C "$W/ident" commit -qm ident
+G -C "$W/ident" push -q -u origin ident 2>/dev/null
+printf '$Id: %040d $\n' 42 >"$W/ident/id.txt"
+find "$W/ident" -exec touch -h -t 202501011200 {} +
+check "ident: Git reports no change after the same-length rewrite" "" \
+  "$(G -C "$W/ident" -c core.fsmonitor=false -c core.untrackedCache=false -c core.checkStat=default -c core.trustctime=true status --porcelain)"
+r=$("$WF" remove "$W/ident" --yes 2>&1); wf_ident_exit=$?
+check "ident: Remove refuses because of ident and keeps the expanded bytes" '1 yes $Id: 0000000000000000000000000000000000000042 $' \
+  "$wf_ident_exit $(case "$r" in (*"uses ident"*) echo yes;; (*) printf '%s' "$r";; esac) $(cat "$W/ident/id.txt")"
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086

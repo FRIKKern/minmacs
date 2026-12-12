@@ -43,6 +43,22 @@ static void LogUndoWords(void) {
                        FakeRow(31, @"undo", @"r-n", @"done", Today(-10), UndoBody(@"r-n", @"trash", @"leftovers in atlas", @"done", @"cli", nil, @{@"trashed": @[@{@"from": @"/a", @"to": @"/b"}]}, nil, nil))];
     T(@"log undo: a restore on the next day says which day", @"Moved leftovers in atlas to the Trash. [23:50, moved back today at 00:10] restored",
       Said(MMWindowLogFrom(night, now, 300, MMWindowLogDays, 0).entries));
+    // Older failed worktree removals can have Git output and the staging path in their saved error.
+    NSDictionary *removal = @{@"removal": @{@"choice": @"trash", @"deleted": @NO}};
+    NSDictionary *failed = UndoBody(@"r-stage", @"remove", @"atlas/fix-auth", @"failed", @"manual", nil, removal, nil,
+                                   @"it changed right before the delete, so it stays: git worktree move refused. It waits at /fixture/staged");
+    MMLogEntry *staged = FakeRow(33, @"undo", @"r-stage", @"failed", Today(12 * 60), failed);
+    T(@"log undo: a failed worktree removal uses the existing failure sentence", @"Could not remove the worktree atlas/fix-auth. [12:00] failed",
+      Said(MMWindowLogFrom(@[staged], now, 300, MMWindowLogDays, 0).entries));
+    NSDictionary *another = UndoBody(@"r-stage2", @"remove", @"atlas/fix-cache", @"failed", @"manual", nil, removal, nil, failed[@"error"]);
+    MMLogEntry *second = FakeRow(34, @"undo", @"r-stage2", @"failed", Today(12 * 60), another);
+    T(@"log undo: folded worktree rollback failures omit saved diagnostics too", @"Could not remove 2 worktrees. [12:00] failed",
+      Said(MMWindowLogFrom(@[second, staged], now, 300, MMWindowLogDays, 0).entries));
+    NSDictionary *recoverable = UndoBody(@"r-recoverable", @"remove", @"atlas/cache", @"failed", @"manual", nil,
+                                        @{@"removal": @{@"choice": @"trash"}}, nil, @"its ignored files could not be saved");
+    MMLogEntry *kept = FakeRow(34, @"undo", @"r-recoverable", @"failed", Today(12 * 60), recoverable);
+    T(@"log undo: a failed recoverable removal still gives its reason", @"Could not remove the worktree atlas/cache. Its ignored files could not be saved. [12:00] failed",
+      Said(MMWindowLogFrom(@[kept], now, 300, MMWindowLogDays, 0).entries));
     // A keep-awake guard names itself and its numbers; Unplugged at 0 is never.
     NSMutableArray *guards = [NSMutableArray new];
     for (NSArray *g in @[@[@"insomnia.lid.minBattery", @30, @20], @[@"insomnia.lid.graceMinutes", @120, @0], @[@"insomnia.lid.thermalGuard", @YES, @NO],
@@ -108,6 +124,27 @@ static void LogUndoWords(void) {
        YN(e0.canUndo), YN(MMWindowLogWithUndo(one, [NSSet set], @{}) == one)]);
     T(@"log undo: an Undo that did not go through says why and keeps the press", @"yes Stopped :3000 Next.js atlas. Undo starts it again. Undo did not go through: a restore of it is already running.",
       [NSString stringWithFormat:@"%@ %@", YN(refused.entries.firstObject.canUndo), refused.entries.firstObject.sentence]);
+}
+
+static void LogRollbackNotice(void) {
+    MMLog *log = [[MMLog alloc] initWithPath:[Dir(@"rollback-notice") stringByAppendingPathComponent:@"log.sqlite"]];
+    NSString *expert = @"workforest", *subject = @"atlas/fix-auth", *title = @"1 worktree Kept";
+    NSString *diagnostic = @"git worktree move refused.\nIt waits at /fixture/.fix-auth.minmacs-deleting-42, since it could not go back";
+    NSString *legacy = [@"it changed right before the delete, so it stays: " stringByAppendingString:diagnostic];
+    NSDictionary *removal = @{@"removal": @{@"choice": @"trash", @"deleted": @NO}};
+    NSMutableDictionary *failed = [UndoBody(@"rollback", @"remove", subject, @"failed", @"manual", nil, removal, nil, legacy) mutableCopy];
+    failed[@"expert"] = expert;
+    [log append:@"undo" rid:@"rollback" expert:expert subject:subject state:@"failed" body:failed];
+    for (NSString *reason in @[legacy, diagnostic, @"no git bundle, so it stays: the bundle failed"]) {
+        NSString *text = [NSString stringWithFormat:@"%@: %@", subject, reason];
+        [log append:MMLogNoticeTable rid:nil expert:expert subject:title state:@"notice" body:@{@"expert": expert, @"title": title, @"text": text}];
+    }
+    NSArray<MMWindowLogEntry *> *entries = MMWindowLogRead(log, NSDate.date, 10, 0).entries;
+    NSString *safe = @"1 worktree kept. Atlas/fix-auth: it was not removed.";
+    T(@"log notice: saved rollback warnings and the failed undo use the existing failure sentences",
+      [@[@"1 worktree kept. Atlas/fix-auth: no git bundle, so it stays: the bundle failed.", safe, safe,
+         @"Could not remove the worktree atlas/fix-auth."] componentsJoinedByString:@" | "],
+      [[entries valueForKey:@"sentence"] componentsJoinedByString:@" | "]);
 }
 
 /// Real records in the fixture home: one that can come back, one an older MinMacs deleted at once, a tool's own
@@ -235,6 +272,7 @@ static void LogUndoRun(void) {
 
 static void LogUndo(void) {
     LogUndoWords();
+    LogRollbackNotice();
     LogUndoPress();
     LogUndoRun();
 }
