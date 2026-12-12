@@ -81,14 +81,9 @@ PY
 python3 -c "import time; print(int(time.time()) - 2 * 86400)" > "$MINMACS_HOME/watching-since"
 CLAUDE_HOME_SAVED="$CLAUDE_CONFIG_DIR"
 
-P=$("$LH" free $((40000 + $$ % 9000)))   # below 49152, where ports are picked by hand
-echo "== ports, fixture port $P"
-check "free returns a port nobody listens on" no "$(lh_listening "$P")"
-# lh_scope <port>: discovery reads this fixture port too. Only the test build honours it, never the minmacs binary.
-lh_scope() { LOCOHOST_TEST_PORTS="${LOCOHOST_TEST_PORTS:+$LOCOHOST_TEST_PORTS,}$1"; export LOCOHOST_TEST_PORTS; }
-unset LOCOHOST_TEST_PORTS; lh_scope "$P"
 # A listener no fixture owns, as a runner Mac's own servers are: a dev server in a project of its own, on a port the OS
 # picks, which no fixture uses. It runs until the section ends, and every check below must pass with it there.
+# It binds before the fixture port is picked, so free skips its port even where the OS picks ports below 49152.
 mkdir -p "$lh/other"
 printf '{"name": "not-a-fixture-%s", "scripts": {"dev": "python3 -m http.server"}}' "$$" >"$lh/other/package.json"
 ( cd "$lh/other" && exec python3 -c 'import http.server, os, sys
@@ -101,6 +96,13 @@ lh_opid=$!; procs="$procs $lh_opid"
 lh_ow=0; until [ -s "$lh/other.port" ] || [ "$lh_ow" -ge 600 ] || ! kill -0 "$lh_opid" 2>/dev/null; do lh_ow=$((lh_ow+1)); sleep 0.1; done
 OP=$(cat "$lh/other.port" 2>/dev/null)
 check "a listener no fixture owns runs beside the fixtures" yes "$([ -n "$OP" ] && "$PORT" wait "$OP" && echo yes || echo no)"
+P=$("$LH" free $((40000 + $$ % 9000)))   # below 49152, where ports are picked by hand
+echo "== ports, fixture port $P"
+check "free returns a port nobody listens on" no "$(lh_listening "$P")"
+# lh_scope <port>: discovery reads this fixture port too. Only the test build honours it, never the minmacs binary.
+lh_scope() { LOCOHOST_TEST_PORTS="${LOCOHOST_TEST_PORTS:+$LOCOHOST_TEST_PORTS,}$1"; export LOCOHOST_TEST_PORTS; }
+unset LOCOHOST_TEST_PORTS; lh_scope "$P"
+check "the fixture port is not the port of the listener no fixture owns" yes "$([ -n "$OP" ] && [ "$OP" != "$P" ] && echo yes || echo no)"
 "$LH" ready "$P" --timeout 1 >/dev/null 2>&1;                      check "ready times out with exit 1" 1 "$?"
 "$LH" ready "$P" --timeout 1 --json 2>/dev/null >"$lh/ready-fail.json"; rc=$?
 check "ready --json that times out exits 1 and prints ready false" "1 False" "$rc $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ready"])' "$lh/ready-fail.json" 2>&1)"
@@ -149,7 +151,7 @@ r=$("$LH" list --json | json "[h['kind'] for h in j['hosts'] if $P in h['ports']
 if [ "$LH" = "$lh/bin/locohost" ]; then
   r=$("$LH" list --all --json | json "sorted(set(p for h in j['hosts'] + j['ignored'] for p in h['ports']))")
   check "scoped discovery lists the fixture port and no other" "[$P]" "$r"
-  r=$(env -u LOCOHOST_TEST_PORTS "$LH" list --all --json | json "sorted(p for p in ($P, ${OP:-0}) if any(p in h['ports'] for h in j['hosts']))")
+  r=$(env -u LOCOHOST_TEST_PORTS "$LH" list --all --json | json "[p for p in ($P, ${OP:-0}) if any(p in h['ports'] for h in j['hosts'])]")
   check "unscoped discovery sees the listener no fixture owns" "[$P, ${OP:-0}]" "$r"
 fi
 "$LH" who "$P" | grep -q "SUPERSECRET123";                           check "who shows the full command locally" 0 "$?"
