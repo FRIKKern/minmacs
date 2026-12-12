@@ -23,6 +23,8 @@
 #include <glob.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <membership.h>
+#include <sys/acl.h>
 #include <sys/ioccom.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
@@ -43,7 +45,13 @@ static NSString *const kWholeSession = @"its session ended, so the whole session
 static const NSUInteger kToolFileMax = 4 * 1024 * 1024;
 static NSString *const kPlaywrightKind = @"playwright-browsers";
 static NSString *const kUnverifiedCache = @"it contains a link, a mount, or an entry that cannot be verified as your cache";
-static NSString *const kUnverifiedDownloadUse = @"its installer or image use could not be verified";
+// Issue #319. Why an installer or VM image payload stays when its use is found or cannot be ruled out.
+static NSString *const kPayloadInUse = @"another process, a running VM or an attached disk image is using it";
+static NSString *const kPayloadAttached = @"it is attached as a disk image";
+static NSString *const kPayloadImagesUnknown = @"the attached disk images could not be listed, so whether it is in use is unknown";
+static NSString *const kPayloadUseUnknown = @"whether another process or a VM is using it could not be checked";
+static NSString *const kPayloadChanged = @"it changed while MinMacs checked whether it is in use";
+static NSString *const kPayloadOtherAccount = @"another account can open its folder, and whether that account works in it cannot be checked";
 static NSString *const kPlaywrightUnknown = @"local Playwright browser revisions could not be verified";
 
 BOOL MMClutterElevatedTemp(NSString *kindID) {
@@ -479,6 +487,7 @@ NSString *MMClutterToolPath(NSString *name) {
 @property NSArray<NSString *> *keepWhileRunning;
 @property NSDictionary<NSString *, NSNumber *> *guardedPatterns;   // bare pattern -> requires a directory
 - (BOOL)isAgedCache;
+- (BOOL)isPayloadCache;
 @end
 
 static NSArray<NSString *> *Strings(id v) {
@@ -533,6 +542,8 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 - (BOOL)isFamily { return [self.signature isEqualToString:@"family"]; }
 - (BOOL)isScratch { return [self.signature isEqualToString:@"agent-scratch"]; }
 - (BOOL)isAgedCache { return [self.signature isEqualToString:@"aged-cache"]; }
+/// The aged-cache rows of installer and VM image downloads. Clang's module cache is the one compiler cache among them.
+- (BOOL)isPayloadCache { return self.isAgedCache && ![self.kindID isEqualToString:@"clang-module-cache"]; }
 /// The leaf patterns this row may act on, expanded for this Mac. A session row adds its scratch entries.
 - (NSArray<NSString *> *)leafPatterns {
     @synchronized (self) { if (self.leafCache) return self.leafCache; }
@@ -717,11 +728,61 @@ static void OpenRootsHit(const MMOpenRoot *rs, size_t n, BOOL slashRoot, const c
     }
 }
 
+/// Issue #319. The disk images attached now, by hdiutil info: their real paths and their files' device and inode.
+@interface MMAttachedImages : NSObject
+@property (strong) NSSet<NSString *> *paths;
+@property (strong) NSSet<NSData *> *files;
+@end
+@implementation MMAttachedImages
+@end
+
+static NSData *FileKey(dev_t dev, ino_t ino) {
+    uint64_t key[2] = {(uint64_t)(uint32_t)dev, (uint64_t)ino};
+    return [NSData dataWithBytes:key length:sizeof key];
+}
+
+/// Nil when the list cannot be read, so a caller keeps what it cannot clear. In a test only a fake in $MINMACS_TOOLS runs.
+static MMAttachedImages *AttachedImages(void) {
+    NSString *hdiutil = MMClutterToolPath(@"hdiutil");
+    if (!hdiutil) return nil;
+    NSData *out = nil;
+    MMRunResult run = MMRun(hdiutil, @[@"info", @"-plist"], nil, nil, nil, 15, &out, NULL);
+    if (run.status != 0 || run.timedOut || !out.length) return nil;
+    id info = [NSPropertyListSerialization propertyListWithData:out options:NSPropertyListImmutable format:NULL error:nil];
+    NSArray *images = [info isKindOfClass:NSDictionary.class] ? info[@"images"] : nil;
+    if (![images isKindOfClass:NSArray.class]) return nil;
+    NSMutableSet *paths = [NSMutableSet new], *files = [NSMutableSet new];
+    for (NSDictionary *image in images) {
+        NSString *path = [image isKindOfClass:NSDictionary.class] ? Str(image[@"image-path"]) : nil;
+        if (!path.isAbsolutePath) return nil;
+        [paths addObject:Clean(path)];
+        [paths addObject:Real(path)];
+        struct stat st;
+        if (stat(path.fileSystemRepresentation, &st) == 0) [files addObject:FileKey(st.st_dev, st.st_ino)];
+    }
+    MMAttachedImages *attached = [MMAttachedImages new];
+    attached.paths = paths;
+    attached.files = files;
+    return attached;
+}
+
 @interface MMClutterUsage : NSObject
 @property (strong) NSSet<NSString *> *held, *running;
 @property BOOL complete;
+/// Issue #319. The accounts other than this one and root with a process running: their folders, files and working
+/// folders cannot be read here, so a payload folder one of them can open is not shown to be free.
+@property (strong) NSSet<NSNumber *> *otherAccounts;
+/// Read once for each census, on first use: nil when the list cannot be read.
+@property (readonly) MMAttachedImages *attachedImages;
 @end
-@implementation MMClutterUsage
+@implementation MMClutterUsage {
+    MMAttachedImages *_images;
+    BOOL _imagesRead;
+}
+- (MMAttachedImages *)attachedImages {
+    if (!_imagesRead) { _images = AttachedImages(); _imagesRead = YES; }
+    return _images;
+}
 @end
 
 /// A process may exit or close a descriptor between the two reads. Retry the whole descriptor list
@@ -755,6 +816,8 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
     NSMutableSet *hit = [NSMutableSet new];
     use.held = hit;
     use.complete = YES;
+    NSMutableSet<NSNumber *> *others = [NSMutableSet new];
+    use.otherAccounts = others;
     if (!roots.count) return use;
     NSMutableSet *running = names ? [NSMutableSet new] : nil;
     use.running = running;
@@ -784,6 +847,9 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
     uid_t me = getuid();
 #ifdef MM_TESTS
     NSString *fixture = names ? Real(Env(@"MINMACS_HOME")) : nil;
+    // A fixture names an account it runs a process under, as another user's would, since a test cannot start one.
+    NSString *otherAccount = MMClutterRoot().length ? Env(@"MINMACS_TEST_OTHER_ACCOUNT") : nil;
+    if (otherAccount) [others addObject:@((uid_t)otherAccount.longLongValue)];
 #endif
     for (int i = 0; i < count; i++) {
         pid_t pid = pids[i];
@@ -794,7 +860,13 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
             if (errno != ESRCH) use.complete = NO;
             continue;
         }
-        if (bi.pbsi_uid != me || bi.pbsi_status == SZOMB) continue;
+        if (bi.pbsi_status == SZOMB) continue;
+        if (bi.pbsi_uid != me) {
+            // Another account's process: its working folder and files cannot be read without root. Root is not counted;
+            // see AccountCanEnter.
+            if (bi.pbsi_uid != 0) [others addObject:@(bi.pbsi_uid)];
+            continue;
+        }
         if (names) {
             NSString *comm = [[NSString alloc] initWithBytes:bi.pbsi_comm
                 length:strnlen(bi.pbsi_comm, sizeof bi.pbsi_comm) encoding:NSUTF8StringEncoding];
@@ -944,6 +1016,129 @@ static MMTreeFacts GuardedTreeFacts(NSString *path, const struct stat *root, str
     return tree;
 }
 
+// Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
+// The kernel accounts for the caller's descriptor and returns EBUSY for any other vnode reference: an open file, a cwd
+// or a mapping, of any process and any user. That covers a disk image's helper and a VM's backing file. A folder with
+// entries always answers EBUSY, since its children's vnodes reference it, so only files and empty folders can ask.
+static const unsigned long kOnlyOpenOnce = _IOWR('A', 21, uint32_t);
+
+/// Issue #319. 0 when this check is the only user of the file it saw in the walk, EBUSY when something else uses it,
+/// ESTALE when another entry now has the name or the file changed since the walk, or the errno that stopped the check.
+/// O_NOFOLLOW_ANY refuses a link in any component, the last one too; with O_NOFOLLOW as well, open fails with EINVAL.
+static int PayloadEntryUse(NSString *path, const struct stat *seen) {
+    int flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC;
+    int fd = open(path.fileSystemRepresentation, flags);
+    if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
+    struct stat st;
+    int error = 0;
+    if (fstat(fd, &st) != 0) error = errno;
+    // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
+    else if (!SameCacheStat(&st, seen)) error = ESTALE;
+    else {
+        uint32_t unused = 0;
+        error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+#ifdef MM_TESTS
+        if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
+#endif
+    }
+    close(fd);
+    return error;
+}
+
+/// An attached disk image whose path is the payload or inside it.
+static BOOL ImageAtPath(MMAttachedImages *images, NSString *path) {
+    NSString *real = Real(path);
+    for (NSString *image in images.paths) if (InsideOrSame(image, path) || InsideOrSame(image, real)) return YES;
+    return NO;
+}
+
+/// Whether uid may search a folder with this stat by its mode: the owner's bit, the group's when uid is in the group or
+/// that cannot be told, else the others' bit. An ACL is ACLAllowsSearch's.
+static BOOL ModeLetsSearch(uid_t uid, const struct stat *st) {
+    if (st->st_uid == uid) return (st->st_mode & S_IXUSR) != 0;
+    if (st->st_mode & S_IXOTH) return YES;
+    if (!(st->st_mode & S_IXGRP)) return NO;
+    uuid_t user, group;
+    int member = 1;
+    if (mbr_uid_to_uuid(uid, user) != 0 || mbr_gid_to_uuid(st->st_gid, group) != 0 ||
+        mbr_check_membership(user, group, &member) != 0) return YES;
+    return member != 0;
+}
+
+/// YES when the folder's ACL has an allow entry that grants search, or the ACL cannot be read. Deny entries are not
+/// counted, so this may say yes where the kernel says no, never the other way.
+static BOOL ACLAllowsSearch(const char *path) {
+    errno = 0;
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+    if (!acl) return errno != ENOENT && errno != ENOATTR;
+    BOOL allows = NO;
+    acl_entry_t entry;
+    for (int which = ACL_FIRST_ENTRY; !allows && acl_get_entry(acl, which, &entry) == 0; which = ACL_NEXT_ENTRY) {
+        acl_tag_t tag;
+        acl_permset_t perms;
+        if (acl_get_tag_type(entry, &tag) != 0 || acl_get_permset(entry, &perms) != 0) allows = YES;
+        else if (tag == ACL_EXTENDED_ALLOW && acl_get_perm_np(perms, ACL_SEARCH) != 0) allows = YES;
+    }
+    acl_free(acl);
+    return allows;
+}
+
+/// Issue #319. YES when a process of account uid may have path, or a folder in it, as its working folder: no folder
+/// from path up to / is closed to it by its mode and ACL. Neither the census nor the kernel check can see that: the
+/// census reads only this account's processes, and a folder with entries always answers the kernel's check as busy.
+/// ~/Library is closed to other accounts, so its caches pass. Root can open any folder and its processes cannot be read
+/// here; a root process is not counted, as that would keep every payload folder for good.
+static BOOL AccountCanEnter(uid_t uid, NSString *path) {
+    NSString *stop = @"/";
+#ifdef MM_TESTS
+    // A fixture's root stands in for /: the folders above it are the test host's.
+    NSString *fixtureRoot = MMClutterRoot();
+    if (fixtureRoot.length && InsideOrSame(Real(path), fixtureRoot)) stop = fixtureRoot;
+#endif
+    for (NSString *p = Real(path);; p = p.stringByDeletingLastPathComponent) {
+        struct stat st;
+        if (lstat(p.fileSystemRepresentation, &st) != 0) return YES;
+        if (S_ISDIR(st.st_mode) && !ModeLetsSearch(uid, &st) && !ACLAllowsSearch(p.fileSystemRepresentation)) return NO;
+        if ([p isEqualToString:stop] || p.length <= 1) return YES;
+    }
+}
+
+/// Issue #319. Nil when nothing uses an installer or VM image payload now. Else why it stays: *inUse is YES for a
+/// use found and NO for one that cannot be ruled out. Every file the walk saw is checked, so a VM that mapped a file
+/// and closed its descriptor, or a process of another user, still counts. A folder as this account's cwd is the
+/// census's to find; a folder another account in others can open is kept, as its cwd cannot be read.
+static NSString *PayloadUseWhy(NSString *path, MMClutterTrashManifest *manifest, MMAttachedImages *images,
+                               NSSet<NSNumber *> *others, BOOL *inUse) {
+    *inUse = NO;
+    if (!manifest) {
+        NSMutableDictionary *walked = [NSMutableDictionary new];
+        MMTreeFacts tree = GuardedTreeFacts(path, NULL, NULL, walked, nil);
+        if (tree.failed || tree.unsafe || tree.tooBig || !walked.count) return kPayloadUseUnknown;
+        manifest = walked;
+    }
+    if (!images) return kPayloadImagesUnknown;
+    if (ImageAtPath(images, path)) { *inUse = YES; return kPayloadAttached; }
+    NSArray<NSString *> *entries = [manifest.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *entry in entries) {
+        const struct stat *st = manifest[entry].bytes;
+        if ([images.files containsObject:FileKey(st->st_dev, st->st_ino)]) { *inUse = YES; return kPayloadAttached; }
+    }
+    const struct stat *top = manifest[path].bytes;
+    if (!top || S_ISDIR(top->st_mode)) {
+        if (!others) return kPayloadUseUnknown;
+        for (NSNumber *uid in others) if (AccountCanEnter((uid_t)uid.unsignedIntValue, path)) return kPayloadOtherAccount;
+    }
+    for (NSString *entry in entries) {
+        const struct stat *st = manifest[entry].bytes;
+        if (!S_ISREG(st->st_mode)) continue;
+        int error = PayloadEntryUse(entry, st);
+        if (error == EBUSY) { *inUse = YES; return kPayloadInUse; }
+        if (error == ESTALE) return kPayloadChanged;
+        if (error) return kPayloadUseUnknown;
+    }
+    return nil;
+}
+
 /// Read the same scratch structure for scope validation and at the point of mutation. Include change times so
 /// writes, link changes and replaced descendants are caught even when the top-level directory is unchanged.
 static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutableDictionary *capture,
@@ -968,6 +1163,9 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 
 @interface MMClutterTrashCheck ()
 @property (readonly) NSTimeInterval newest;
+@property (readonly) MMClutterTrashManifest *manifest;
+/// Set for an installer or VM image payload, whose use is checked again at the move. Issue #319.
+@property BOOL payload;
 - (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
                      manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest;
 - (instancetype)initWithCachePath:(NSString *)path root:(const struct stat *)root parent:(const struct stat *)parent
@@ -1019,17 +1217,39 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     const char *name = path.fileSystemRepresentation;
     DIR *dir = OpenEmptyScopedDirectory(name, &_root);
     if (!dir) return ESTALE;
-    // Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
-    // The kernel accounts for this descriptor and returns EBUSY for another vnode reference, including a cwd.
-    static const unsigned long onlyOpenOnce = _IOWR('A', 21, uint32_t);
+    // kOnlyOpenOnce: the kernel returns EBUSY for another vnode reference, including a cwd.
     uint32_t unused = 0;
-    int error = ffsctl(dirfd(dir), onlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    int error = ffsctl(dirfd(dir), kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
     closedir(dir);
     if (error) return error;
     struct stat st;
     if (!MMElevatedEnabled(MMElevatedTempCleanup) ||
         fstatat(AT_FDCWD, name, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) != 0 || !SameTrashStat(&st, &_root)) return ESTALE;
     return 0;
+}
+
+- (MMClutterTrashManifest *)manifest { return _manifest; }
+
+- (NSString *)payloadUseProblemAtPath:(NSString *)path inUse:(BOOL *)inUse {
+    BOOL found = NO;
+    NSString *why = nil;
+    if (_payload && ![_path isEqualToString:path]) why = kPayloadChanged;
+    else if (_payload) {
+        // The slow reads first: hdiutil's list can take 15 seconds. Then a census whose completeness counts, as the
+        // scan's does, and the kernel's check of every file against the stat the walk saw.
+        MMAttachedImages *images = AttachedImages();
+        MMClutterUsage *use = OpenUnder(@[path], YES);
+        if (use.held.count) { found = YES; why = kPayloadInUse; }
+        else if (!use.complete) why = kPayloadUseUnknown;
+        else why = PayloadUseWhy(path, _manifest, images, use.otherAccounts, &found);
+        // Last, the whole tree again: a file written and closed during the checks keeps its inode but not its stat.
+        if (!why) {
+            MMTreeFacts tree = GuardedTreeFacts(path, &_root, NULL, nil, _manifest);
+            if (tree.failed || tree.unsafe || tree.tooBig) why = kPayloadChanged;
+        }
+    }
+    if (inUse) *inUse = found;
+    return why;
 }
 
 - (BOOL)matchesIdentityAtPath:(NSString *)path {
@@ -1898,6 +2118,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         if (tree.failed) return @"part of it cannot be read";
         if (tree.unsafe) return kUnverifiedCache;
         *check = [[MMClutterTrashCheck alloc] initWithCachePath:raw root:&st parent:&parent manifest:manifest newest:tree.newest];
+        (*check).payload = k.isPayloadCache;
     }
     if (MMClutterElevatedTemp(k.kindID)) {
         if (!MMElevatedEnabled(MMElevatedTempCleanup)) return @"Temp cleanup is off in Elevated Settings";
@@ -2236,14 +2457,23 @@ static BOOL IsUUID(NSString *s) {
             i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"%@ is running and may use this cache", name]; return;
         }
     }
+    // diskimages-helper holds an attached image open as this user, so the census would find it. Say what it is.
+    if (k.isPayloadCache && use.held.count) for (NSString *m in i.members) {
+        if ([use.held containsObject:m] && use.attachedImages && ImageAtPath(use.attachedImages, m)) {
+            i.state = MMClutterLive; i.why = kPayloadAttached; return;
+        }
+    }
     for (NSString *m in i.members) if ([use.held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
     if (k.isAgedCache) {
-        // #319 tracks proving that installer and VM image downloads are unused across attachments and processes.
-        if (![k.kindID isEqualToString:@"clang-module-cache"]) {
-            i.state = MMClutterKept; i.why = kUnverifiedDownloadUse; return;
-        }
         if (!use.complete) {
             i.state = MMClutterKept; i.why = @"running processes' open files could not be checked"; return;
+        }
+        // Issue #319. An installer or VM image moves only when nothing is shown to use it: no attached disk image, and
+        // no open file, cwd or mapping of any process or user. A check that fails keeps it, and says why.
+        if (k.isPayloadCache) for (NSString *m in i.members) {
+            BOOL inUse = NO;
+            NSString *w = PayloadUseWhy(m, checks[m].manifest, use.attachedImages, use.otherAccounts, &inUse);
+            if (w) { i.state = inUse ? MMClutterLive : MMClutterKept; i.why = w; return; }
         }
     }
     i.trashChecks = checks;
