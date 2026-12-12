@@ -444,7 +444,10 @@ static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, 
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
 static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check, NSError **error) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    if (!MMMakeFolders(folder)) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno ?: EACCES userInfo:nil];
+        return nil;
+    }
     NSString *name = item.path.lastPathComponent, *base = name.stringByDeletingPathExtension, *ext = name.pathExtension;
     NSString *to = [folder stringByAppendingPathComponent:name];
     for (NSUInteger n = 2; [fm fileExistsAtPath:to] || [fm destinationOfSymbolicLinkAtPath:to error:nil]; n++) {
@@ -565,6 +568,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     for (NSUInteger n = 2; [fm fileExistsAtPath:holder] || [fm destinationOfSymbolicLinkAtPath:holder error:nil]; n++)
         holder = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %lu", name, (unsigned long)n]];
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
+    MMOwnerOpensMadeFolder(AT_FDCWD, holder.fileSystemRepresentation);   // issue #179: an inherited umask took its x bit
     NSDictionary *identity = nil;
     NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
@@ -674,7 +678,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
 static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:rel]; return; }
+    if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
     for (NSString *sub in e) @autoreleasepool {
         NSString *from = [src stringByAppendingPathComponent:sub], *to = [dst stringByAppendingPathComponent:sub];
@@ -682,7 +686,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         struct stat st;
         if (lstat(from.fileSystemRepresentation, &st) != 0) { [skipped addObject:name]; continue; }
         if (S_ISDIR(st.st_mode)) {
-            if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:name]; [e skipDescendants]; }
+            if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
         if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
@@ -693,7 +697,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
-    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+    if (!MMMakeFolders(dir)) {
         if (error) *error = @"the recovery folder could not be made";
         return nil;
     }
@@ -715,7 +719,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         } else size = [fm attributesOfItemAtPath:src error:nil].fileSize;
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
         BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
         if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
@@ -747,7 +751,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         return nil;
     }
     NSString *dir = [MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"bundles"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     NSString *path = [dir stringByAppendingPathComponent:[record.rid stringByAppendingPathExtension:@"bundle"]];
     if (Git(worktree, @[@"bundle", @"create", path, @"HEAD", @"--not", @"--remotes"], &out) != 0) {
         if (error) *error = [@"git bundle create failed: " stringByAppendingString:Tail(out, 300)];
@@ -912,7 +916,9 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
             continue;
         }
         if (taken) { [problems addObject:[NSString stringWithFormat:@"something already exists at %@", from]]; continue; }
-        [fm createDirectoryAtPath:from.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        // Issue #179: a folder above from that is gone is made again with its owner's rwx, whatever the umask. One
+        // that is there is left as it is.
+        MMMakeFolders(from.stringByDeletingLastPathComponent);
         NSError *e = nil;
         if (![fm moveItemAtPath:to toPath:from error:&e])
             [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, e.localizedDescription]];
@@ -950,7 +956,7 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
         NSString *to = [root stringByAppendingPathComponent:rel];
         if ([fm fileExistsAtPath:to]) continue;   // never write over what is there now
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);   // issue #179, as -moveBack:from: does
         if (![fm copyItemAtPath:[dir stringByAppendingPathComponent:rel] toPath:to error:nil]) [missed addObject:rel];
     }
     return missed.count ? [@"these files could not be put back: " stringByAppendingString:[missed componentsJoinedByString:@", "]] : nil;

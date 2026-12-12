@@ -119,7 +119,7 @@ static void CrumbRemove(void) { if (gCrumbPath[0]) unlink(gCrumbPath); }
 
 static NSString *CrumbDir(void) {
     NSString *d = [MMSupportDir() stringByAppendingPathComponent:@"running"];
-    [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(d);
     return d;
 }
 

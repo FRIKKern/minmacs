@@ -53,6 +53,8 @@ static BOOL BindPrivately(int fd, NSString *path, NSString **why) {
     unlink(at.sun_path);
     rmdir(dir.fileSystemRepresentation);
     if (mkdir(dir.fileSystemRepresentation, 0700) != 0) { *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)]; return NO; }
+    // A umask the process inherited, such as 0177, takes the folder's x bit, and then nothing can be bound in it.
+    MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
     BOOL ok = NO;
     struct stat st;
     // The folder must be the one just made: a folder of this uid's with no way in for anyone else.

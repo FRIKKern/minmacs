@@ -197,10 +197,10 @@ static NSString *FindTool(NSString *name, NSString *envKey, NSString *prefKey, N
 /// A fresh folder for one call, under <support>/review/calls. Parallel calls never share a file.
 static NSString *CallDir(void) {
     NSString *root = [MMReviewDir() stringByAppendingPathComponent:@"calls"];
-    [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(root);
     char tmpl[PATH_MAX];
     snprintf(tmpl, sizeof tmpl, "%s/call.XXXXXX", root.fileSystemRepresentation);
-    return mkdtemp(tmpl) ? @(tmpl) : nil;
+    return mkdtemp(tmpl) && MMOwnerOpensMadeFolder(AT_FDCWD, tmpl) ? @(tmpl) : nil;
 }
 
 /// Runs a CLI with input on stdin, in cwd, with the given variables removed and env added.
