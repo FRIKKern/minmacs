@@ -2,6 +2,7 @@
 #import "Experts/WorkForest/MMWFTree.h"
 #import "UI/MMFormat.h"
 #import "UI/MMInvestigateUI.h"
+#import "UI/Window/MMWindowModel.h"
 
 static id Or(id v) { return v ?: NSNull.null; }
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
@@ -166,6 +167,43 @@ NSString *MMWFCategory(MMWFTree *t, NSString *verdict) {
     return @"quiet";
 }
 
+#pragma mark - Sums
+
+MMWFSum MMWFSumOf(NSArray<MMWFTree *> *trees, uint64_t (^bytes)(MMWFTree *t)) {
+    MMWFSum s = {0, 0, 0};
+    for (MMWFTree *t in trees) {
+        if (!t.sized) { s.unmeasured++; continue; }
+        s.measured++;
+        s.bytes += bytes ? bytes(t) : t.freedBytes;
+    }
+    return s;
+}
+
+NSString *MMWFSumText(MMWFSum s) { return MMWindowBackText(MMBytes(s.bytes), s.measured == 0, s.unmeasured > 0); }
+
+NSDictionary *MMWFSumJSON(MMWFSum s) { return @{@"freedBytes": @(s.bytes), @"freedBytesPartial": @(s.unmeasured > 0)}; }
+
+NSDictionary *MMWFTreeShownJSON(MMWFTree *t) {
+    if (t.sized) return t.json;
+    NSMutableDictionary *j = [t.json mutableCopy];
+    for (NSString *k in @[@"diskBytes", @"freedBytes", @"cacheBytes", @"files"]) j[k] = NSNull.null;
+    return j;
+}
+
+NSString *MMWFProjectLine(NSArray<MMWFTree *> *trees) {
+    MMWFSum s = MMWFSumOf(trees, nil);
+    return [NSString stringWithFormat:s.measured ? @"%@ · %@, frees %@" : @"%@ · %@, what removing them frees is %@",
+            trees.firstObject.repoName, MMPlural((NSInteger)trees.count, @"worktree"), MMWFSumText(s)];
+}
+
+NSString *MMWFTotalLine(NSArray<MMWFTree *> *trees) {
+    NSMutableSet *repos = [NSMutableSet new];
+    for (MMWFTree *t in trees) if (t.repo) [repos addObject:t.repo];
+    MMWFSum s = MMWFSumOf(trees, nil);
+    return [NSString stringWithFormat:s.measured ? @"%@ in %@, %@ freed if all were removed." : @"%@ in %@, what removing all frees is %@.",
+            MMPlural((NSInteger)trees.count, @"worktree"), MMPlural((NSInteger)repos.count, @"repo"), MMWFSumText(s)];
+}
+
 #pragma mark - Menu
 
 @implementation MMWFView
@@ -259,12 +297,14 @@ MMMenuSpec *MMWFMenu(MMWFView *v) {
     for (MMWFTree *t in v.trees) if (!t.isMain) [linked addObject:t];
     NSMutableSet *repos = [NSMutableSet new];
     for (MMWFTree *t in v.trees) if (t.repo) [repos addObject:t.repo];
-    uint64_t total = 0;
-    for (MMWFTree *t in linked) total += Frees(t);
+    // A worktree not measured yet adds nothing, so the sum is then no total, issue #100: "or more", or with none
+    // measured no number at all.
+    uint64_t (^frees)(MMWFTree *) = ^uint64_t(MMWFTree *t) { return Frees(t); };
+    MMWFSum total = MMWFSumOf(linked, frees);
 
     MMMenuSpec *m = [MMMenuSpec new];
-    m.headerBig = MMBytes(total);
-    m.headerUnit = @"in worktrees";
+    m.headerBig = total.measured || !total.unmeasured ? MMBytes(total.bytes) : @"Sizing";
+    m.headerUnit = !total.unmeasured ? @"in worktrees" : total.measured ? @"or more in worktrees" : @"worktrees, not measured yet";
     NSString *mode = MMWFModeLabel(v.mode);
     if (v.watchingLeft > 0 && ![v.mode isEqualToString:@"idle"]) mode = [NSString stringWithFormat:@"%@ starts in %@", mode, MMShortDuration(v.watchingLeft)];
     m.headerLine = [NSString stringWithFormat:@"%@ in %@ · %@", MMPlural(linked.count, @"worktree"), MMPlural(repos.count, @"repo"), mode];
@@ -272,9 +312,10 @@ MMMenuSpec *MMWFMenu(MMWFView *v) {
 
     NSMutableArray *actions = [NSMutableArray new];
     if (v.candidates.count) {
-        uint64_t freed = 0;
-        for (MMWFTree *t in linked) if ([v.candidates containsObject:t.findingID]) freed += Frees(t);
-        [actions addObject:Action(v, @"Clean Up", [NSString stringWithFormat:@"%@, %@", MMPlural(v.candidates.count, @"worktree"), MMBytes(freed)], @"clean-up", nil)];
+        NSMutableArray<MMWFTree *> *going = [NSMutableArray new];
+        for (MMWFTree *t in linked) if ([v.candidates containsObject:t.findingID]) [going addObject:t];
+        NSString *freed = MMWFSumText(MMWFSumOf(going, frees));
+        [actions addObject:Action(v, @"Clean Up", [NSString stringWithFormat:@"%@, %@", MMPlural(v.candidates.count, @"worktree"), freed], @"clean-up", nil)];
     }
     if (linked.count) {
         MMActionSpec *review = Action(v, @"Review Now", v.reviewAt ? MMAgo(v.reviewAt) : nil, @"review", nil);

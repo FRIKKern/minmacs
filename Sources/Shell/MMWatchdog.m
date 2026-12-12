@@ -69,7 +69,9 @@ static uint64_t ThreadCPUNs(void) { return clock_gettime_nsec_np(CLOCK_THREAD_CP
 static const int64_t kUnknown = INT64_MIN;
 /// How long this process's threads have been ready to run with no CPU to run on, all of them together, in mach time.
 /// The kernel's runnable time counts the time they ran too, so the CPU they used comes off. kUnknown when it cannot
-/// be read.
+/// be read. Under Rosetta the kernel still counts these in the chip's own ticks, while mach_timebase_info says a tick
+/// is 1 ns, so the time in ms comes out about 40 times too small. That only makes readyMs smaller and the stall
+/// longer: it never hides one.
 static int64_t NoCPUTicks(void) {
     struct rusage_info_v4 ri;
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) return kUnknown;
@@ -203,15 +205,21 @@ static void DrainStallAppend(void) {
     os_unfair_lock_unlock(&gStallAppendLock);
 }
 
+/// The stall as one line of stalls.log.
+static NSData *StallJSONLine(NSDictionary *stall) {
+    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:stall options:0 error:nil] mutableCopy];
+    [line appendBytes:"\n" length:1];
+    return line;
+}
+
 static void AppendStall(MMWatchdogRun *run, uint64_t epoch, uint64_t gen, NSDictionary *stall) {
     NSString *path = StallsPath();
-    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:stall options:0 error:nil] mutableCopy];
+    NSData *line = StallJSONLine(stall);
     if (!path || !line || !CanPublish(run, epoch)) return;
     int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW, 0600);
     if (fd < 0) return;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return; }
-    [line appendBytes:"\n" length:1];
     const uint8_t *bytes = line.bytes;
     NSUInteger remaining = line.length;
     os_unfair_lock_lock(&gStallAppendLock);
@@ -231,18 +239,57 @@ static void AppendStall(MMWatchdogRun *run, uint64_t epoch, uint64_t gen, NSDict
     close(fd);
 }
 
+/// What the watchdog thread's looks at main saw during one pass, on NowNs's clock.
+typedef struct {
+    uint64_t last;          // the last look, or the pass's start before the first
+    uint64_t seenReady;     // the time before a look that saw main running or ready to run
+    uint64_t longestGap;    // the longest time between two looks, counting from the start and to the end
+    NSUInteger looks;       // looks made while the pass ran
+} Looks;
+
+/// The time from the last look to now: seen ready or not, and a gap between looks.
+static void Saw(Looks *l, uint64_t now, BOOL ready) {
+    if (now > l->last) {
+        uint64_t gap = now - l->last;
+        if (ready) l->seenReady += gap;
+        if (gap > l->longestGap) l->longestGap = gap;
+    }
+    l->last = now;
+}
+
+/// The pass ended at end. The time since the last look counts as seen ready, since the watchdog thread may have had
+/// no CPU itself, and as a gap. With few looks or a long gap the stall rests on the kernel's number for the process.
+static void Settle(Looks *l, uint64_t end) { Saw(l, end, YES); }
+
+static double Tenths(double v) { return round(v * 10) / 10; }
+
+static NSDictionary *StallRecord(double ms, double cpuMs, double readyMs, Looks looks, NSString *state, NSArray *stack,
+                                 NSString *what, double at) {
+    return @{@"ms": @(Tenths(ms)), @"cpuMs": @(Tenths(cpuMs)), @"readyMs": @(Tenths(readyMs)),
+             @"looks": @(looks.looks), @"longestGapMs": @(Tenths(looks.longestGap / 1e6)),
+             @"state": state, @"at": @(round(at)), @"stack": stack, @"what": what ?: @""};
+}
+
+/// The stall in words, for the unified log.
+static NSString *StallLogLine(NSDictionary *s) {
+    NSUInteger looks = [s[@"looks"] unsignedIntegerValue];
+    return [NSString stringWithFormat:@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@; "
+                                       "the watchdog looked at main %lu %@, at most %.0f ms apart\n  %@",
+            [s[@"ms"] doubleValue], [s[@"cpuMs"] doubleValue], [s[@"readyMs"] doubleValue], s[@"state"], s[@"what"],
+            (unsigned long)looks, looks == 1 ? @"time" : @"times", [s[@"longestGapMs"] doubleValue],
+            [s[@"stack"] componentsJoinedByString:@"\n  "]];
+}
+
 static void Record(MMWatchdogRun *run, uint64_t epoch, uint64_t gen,
-                   double ms, double cpuMs, double readyMs, NSString *state, NSArray *stack, NSString *what) {
-    NSDictionary *s = @{@"ms": @(round(ms * 10) / 10), @"cpuMs": @(round(cpuMs * 10) / 10), @"readyMs": @(round(readyMs * 10) / 10),
-                        @"state": state, @"at": @(round(NSDate.date.timeIntervalSince1970)), @"stack": stack, @"what": what ?: @""};
+                   double ms, double cpuMs, double readyMs, Looks looks, NSString *state, NSArray *stack, NSString *what) {
+    NSDictionary *s = StallRecord(ms, cpuMs, readyMs, looks, state, stack, what, NSDate.date.timeIntervalSince1970);
     NSMutableArray *stalls = Stalls();
     @synchronized (stalls) {
         if (!CanPublish(run, epoch)) return;
         [stalls addObject:s];
     }
     if (!CanPublish(run, epoch)) return;
-    NSLog(@"MinMacs: main stalled %.0f ms, %.0f ms CPU, %.0f ms ready with no CPU, %@, in %@\n  %@", ms, cpuMs, readyMs, state, what,
-          [stack componentsJoinedByString:@"\n  "]);
+    NSLog(@"%@", StallLogLine(s));
     AppendStall(run, epoch, gen, s);
 }
 
@@ -254,13 +301,13 @@ static void SleepNs(uint64_t ns) {
 /// One look at main while pass gen runs. When main runs or is ready to, the time since the last look counts as seen
 /// ready. A read that fails counts as blocked, and so does a wait that cannot be interrupted, such as a page read
 /// from disk. A look after the pass ended counts nothing: the end settles the time since the last look.
-static void Look(uint64_t gen, uint64_t *seenReady, uint64_t *last) {
+static void Look(uint64_t gen, Looks *l) {
     thread_basic_info_data_t info; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
     BOOL ready = thread_info(gMain, THREAD_BASIC_INFO, (thread_info_t)&info, &c) == KERN_SUCCESS && info.run_state == TH_STATE_RUNNING;
     uint64_t now = NowNs();
     if (atomic_load(&gGen) != gen || !atomic_load(&gBusy)) return;
-    if (ready && now > *last) *seenReady += now - *last;
-    *last = now;
+    Saw(l, now, ready);
+    l->looks++;
 }
 
 /// How much of a pass main was ready to run and had no CPU, in ms. No call gives that for one thread, so it is the
@@ -268,13 +315,17 @@ static void Look(uint64_t gen, uint64_t *seenReady, uint64_t *last) {
 /// holds the waiting of every other thread too, and what the looks saw, less the CPU main used. The time between
 /// the last look and the end counts as seen ready, since the watchdog thread may have had no CPU itself. So main
 /// busy never counts as ready, and main blocked does not either as long as the watchdog thread gets to look.
-static double ReadyMs(double ms, double cpuMs, uint64_t seenReady, int64_t noCPUBegin, int64_t noCPUEnd) {
+static double ReadyMs(double ms, double cpuMs, uint64_t seenReady, double processMs) {
+    return MAX(0, MIN(MIN(processMs, seenReady / 1e6 - cpuMs), ms - cpuMs));
+}
+
+/// What the kernel counts for the whole process between two NoCPUTicks, in ms, or 0 when either is unknown.
+static double ProcessNoCPUMs(int64_t noCPUBegin, int64_t noCPUEnd) {
     static mach_timebase_info_data_t tb;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ mach_timebase_info(&tb); });
-    double process = noCPUBegin != kUnknown && noCPUEnd != kUnknown && noCPUEnd > noCPUBegin
+    return noCPUBegin != kUnknown && noCPUEnd != kUnknown && noCPUEnd > noCPUBegin
         ? (double)(noCPUEnd - noCPUBegin) * tb.numer / tb.denom / 1e6 : 0;
-    return MAX(0, MIN(MIN(process, seenReady / 1e6 - cpuMs), ms - cpuMs));
 }
 
 static void *Watch(void *arg) {
@@ -292,10 +343,10 @@ static void *Watch(void *arg) {
         int64_t beginNoCPU = atomic_load(&gBeginNoCPU);
         uint64_t due = begin + atomic_load(&gThresholdNs), now;
         // Until the threshold it looks at main every millisecond, and stops when the pass ends.
-        uint64_t seenReady = 0, last = begin;
+        Looks looks = { .last = begin };
         while ((now = NowNs()) < due && atomic_load(&run->running) && atomic_load(&gBusy) && atomic_load(&gGen) == gen) {
             SleepNs(MIN(due - now, kLookNs));
-            Look(gen, &seenReady, &last);
+            Look(gen, &looks);
         }
         if (!atomic_load(&run->running)) break;
         if (!atomic_load(&gBusy) || atomic_load(&gGen) != gen) continue;
@@ -311,20 +362,20 @@ static void *Watch(void *arg) {
 #ifdef MM_TESTS
         if (run->testHook) run->testHook(MMWatchdogTestSampled, gen);
 #endif
-        while (atomic_load(&run->running) && atomic_load(&gGen) == gen && atomic_load(&gBusy)) { SleepNs(kLookNs); Look(gen, &seenReady, &last); }
+        while (atomic_load(&run->running) && atomic_load(&gGen) == gen && atomic_load(&gBusy)) { SleepNs(kLookNs); Look(gen, &looks); }
         // Main keeps the end of a pass that ran over the threshold. With none kept there is no stall to publish.
         // A stall is lost only when kEndsKept later passes ran over the threshold before this thread read its end.
         PassEnd e = {0};
         if (!EndOf(gen, &e)) continue;
         double ms = (e.ns - begin) / 1e6, cpuMs = e.cpu > beginCPU ? (e.cpu - beginCPU) / 1e6 : 0;
-        if (e.ns > last) seenReady += e.ns - last;
-        double readyMs = ReadyMs(ms, cpuMs, seenReady, beginNoCPU, e.noCPU);
+        Settle(&looks, e.ns);
+        double readyMs = ReadyMs(ms, cpuMs, looks.seenReady, ProcessNoCPUMs(beginNoCPU, e.noCPU));
         NSString *what = nil;
         NSArray *stack = Symbols(pcs, n, &what);
 #ifdef MM_TESTS
         if (run->testHook) run->testHook(MMWatchdogTestBeforePublish, gen);
 #endif
-        Record(run, epoch, gen, ms, cpuMs, readyMs, waits ? @"waits" : @"runs", stack, what);
+        Record(run, epoch, gen, ms, cpuMs, readyMs, looks, waits ? @"waits" : @"runs", stack, what);
 #ifdef MM_TESTS
         if (run->testHook) run->testHook(MMWatchdogTestAfterPublish, gen);
 #endif
@@ -401,4 +452,17 @@ NSUInteger MMWatchdogPasses(void) { return atomic_load(&gPasses); }
 
 #ifdef MM_TESTS
 void MMWatchdogSetTestHook(void (^hook)(MMWatchdogTestPhase, uint64_t)) { gTestHook = [hook copy]; }
+
+NSDictionary *MMWatchdogTestStall(uint64_t beginNs, const uint64_t *lookNs, const BOOL *ready, NSUInteger n, uint64_t endNs,
+                                  double cpuMs, double processNoCPUMs, NSString **logLine) {
+    Looks looks = { .last = beginNs };
+    for (NSUInteger k = 0; k < n; k++) { Saw(&looks, lookNs[k], ready[k]); looks.looks++; }
+    Settle(&looks, endNs);
+    double ms = (endNs - beginNs) / 1e6;
+    NSDictionary *s = StallRecord(ms, cpuMs, ReadyMs(ms, cpuMs, looks.seenReady, processNoCPUMs), looks, @"runs",
+                                  @[@"MinMacs Fake + 4"], @"MinMacs Fake + 4", 1700000000);
+    if (logLine) *logLine = StallLogLine(s);
+    NSData *line = StallJSONLine(s);
+    return [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
+}
 #endif
