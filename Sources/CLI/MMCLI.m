@@ -310,13 +310,8 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
 }
 
 MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items) {
-    MMClutterCatalog *catalog = MMClutterCatalog.shared;
-    if (!NSThread.isMainThread) return [catalog readChromeCloneInventoryAgainst:items];
-    __block MMChromeCloneInventory *inventory;
-    dispatch_sync(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{
-        inventory = [catalog readChromeCloneInventoryAgainst:items];
-    });
-    return inventory;
+    // This read compares disk paths with the verb's snapshot. It can run while the catalog scan queue is busy.
+    return [MMClutterCatalog.shared readChromeCloneInventoryAgainst:items];
 }
 
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
