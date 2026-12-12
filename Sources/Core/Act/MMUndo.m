@@ -231,17 +231,8 @@ static NSString *PayloadDamage(NSDictionary *p) {
 /// A family keeps this lock from its committed move plan through finalization. Closing it on exit also lets an
 /// explicit Undo recover a pending plan after a crash. The log and lock are shared by the app and CLI processes.
 static int HeldUndoLock(int operation, BOOL create) {
-    NSString *path = [MMSupportDir() stringByAppendingPathComponent:@"family-undo.lock"];
-    int fd = open(path.fileSystemRepresentation, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (create ? O_CREAT : 0), 0600);
-    if (fd < 0) return -1;
-    struct stat st;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid()) {
-        int rc;
-        do { rc = flock(fd, operation); } while (rc < 0 && errno == EINTR);
-        if (rc == 0) return fd;
-    }
-    close(fd);
-    return -1;
+    // Through Store's one no-follow lock open, so Undo itself opens only the file it saves entry by entry, issue #97.
+    return MMLockStoreFileWith([MMSupportDir() stringByAppendingPathComponent:@"family-undo.lock"], operation, create, YES);
 }
 
 @interface MMUndoRecord ()
