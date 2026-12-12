@@ -208,8 +208,3 @@ uint64_t MMClutterSwapUsed(void);
 /// The paths among roots that a process of this user holds open, as its cwd, its executable or an open file.
 /// libproc's own reads, the in-process form of NN's `lsof +D`. Blocks, so only scans and actions call it.
 NSSet<NSString *> *MMOpenUnder(NSArray<NSString *> *roots);
-
-#ifdef MM_TESTS
-/// Scope clutter's process checks to one fixture PID, or to no processes when pid is zero. Set before scanning.
-void MMClutterSetFixturePID(pid_t pid);
-#endif

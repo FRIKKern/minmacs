@@ -7,7 +7,6 @@
 nf="$nn/fam"; nfr="$nf/root"; nf_T="$nfr/private/var/folders/zz/yyyy/T"
 mkdir -p "$nfr/home" "$nf_T" "$nf/claude" "$nf/codex"
 nff() { MINMACS_HOME="$nf" MINMACS_CLUTTER_ROOT="$nfr" MINMACS_CLUTTER_ROWS="$ROOT/registry/clutter" MINMACS_TOOLS="$nn/tools" \
-        NN_CLUTTER_FIXTURE_PID="${nf_holder:-}" \
         CLAUDE_CONFIG_DIR="$nf/claude" CODEX_HOME="$nf/codex" NN_PROJECTS= NN_MERGED= "$nn/tool" "$@"; }
 nf_item() { nff verb clutter list --json 2>/dev/null | python3 -c "
 import json,sys; j=json.load(sys.stdin)
@@ -29,15 +28,10 @@ nf_holder=$!; procs="$procs $nf_holder"
 nf_deadline=$(( $(date +%s) + $(test_time 5) ))
 while [ ! -f "$nf/holder.ready" ] && [ "$(date +%s)" -lt "$nf_deadline" ]; do sleep 0.05; done
 check "noonoo: the family holder entered the intended directory" yes "$([ -f "$nf/holder.ready" ] && echo yes || echo no)"
-# The helper inherits an open directory outside the fixture PID scope. It is still an old empty member.
-nf_excluded="$nf_T/ccbuild-100001"
+nff scan >/dev/null 2>&1
 nf_fam="$nf_T/ccbuild-*"
-(unset nf_holder; nff scan 8<"$nf_excluded" >/dev/null 2>&1)
-check "noonoo: an empty fixture PID scope ignores both open family members" 2001 "$(nf_item "$nf_fam" leftovers)"
-nff scan 8<"$nf_excluded" >/dev/null 2>&1
-nf_leftovers=$(nf_item "$nf_fam" leftovers)
 check "noonoo: a family with fresh members is a leftover for its old ones" "leftovers free 2004 2000" \
-  "$(nf_item "$nf_fam" section) $(nf_item "$nf_fam" state) $(nf_item "$nf_fam" members) $nf_leftovers"
+  "$(nf_item "$nf_fam" section) $(nf_item "$nf_fam" state) $(nf_item "$nf_fam" members) $(nf_item "$nf_fam" leftovers)"
 check "noonoo: its why says the split" "2000 old and empty, 3 empty and written in the last 60 minutes, 1 in use" "$(nf_item "$nf_fam" why)"
 nff modes >"$nf/modes.txt" 2>/dev/null
 check "noonoo: Proactive and Eager leave the family's leftovers to an explicit request" "keep keep" \
@@ -47,10 +41,8 @@ check "noonoo: a dry run names the old ones and what stays" yes \
 check "noonoo: the dry run holds no aside in parentheses" no \
   "$(nff verb clean "$nf_T/ccbuild-100000" --dry-run 2>/dev/null | grep -q '(' && echo yes || echo no)"
 
-nff verb clean "$nf_T/ccbuild-100000" 8<"$nf_excluded" >"$nf/clean.txt" 2>&1
+nff verb clean "$nf_T/ccbuild-100000" >"$nf/clean.txt" 2>&1
 check "noonoo: the clean of a family goes through" 0 "$?"
-check "noonoo: a member held by an excluded process is counted and moved" "2000 gone" \
-  "$nf_leftovers $([ -e "$nf_excluded" ] && echo kept || echo gone)"
 check "noonoo: the old members left, the fresh and the held one stayed" "4 3 yes" \
   "$(nf_count "$nf_T" 'ccbuild-*') $(nf_count "$nf_T" 'ccbuild-ff*') $([ -d "$nf_T/ccbuild-ee0001" ] && echo yes || echo no)"
 check "noonoo: they are one folder in the test home's Trash, holding all 2,000" "1 2000" \
@@ -82,8 +74,7 @@ check "noonoo: a second undo is refused" 1 "$(nff verb clean --undo "$(nf_undo '
 check "noonoo: a refused undo names no old app" yes \
   "$(grep -q 'noonoo:\|Noo-Noo' "$nf/undo2.txt" && echo no || echo yes)"
 kill "$nf_holder" 2>/dev/null; wait "$nf_holder" 2>/dev/null
-procs=${procs%" $nf_holder"}
-unset nf_holder
+procs=$(printf '%s' "$procs" | sed "s/ $nf_holder//")
 
 echo "-- 10,000 members: the scan and the clean stay within budget"
 # The scan runs on Core's clutter queue every hour and the clean on Noo-Noo's act queue, never on the 5-second tick
