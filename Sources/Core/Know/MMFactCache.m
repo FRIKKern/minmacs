@@ -129,8 +129,12 @@
     @synchronized (self) { return _entries.allKeys; }
 }
 
-- (NSString *)fingerprintFor:(NSString *)key {
-    @synchronized (self) { return key ? _entries[key][@"fp"] : nil; }
+- (id)peek:(NSString *)key fingerprint:(NSString **)fingerprint {
+    @synchronized (self) {
+        NSDictionary *e = key ? _entries[key] : nil;
+        if (fingerprint) *fingerprint = e[@"fp"];
+        return e[@"value"];
+    }
 }
 
 - (BOOL)changed:(NSString *)key fingerprint:(NSString *)fingerprint {

@@ -24,12 +24,14 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
                            // A walk the watch vouches for stays fresh up to 6 hours, see startWatching.
     MMTreeDiskNow,         // always walks now, as right before an action
 };
-// Issue #320: a walk counts only when it read the whole checkout and the checkout's own stamp, its device, inode and
-// change time, held still while it ran. A walk that falls short returns nil. The last whole walk of the same folder
-// stays for lastWalkOf:, but factsFor:read: gives nil for the folder, as not sized, until a whole walk; a cached read
-// tries such a folder again after 15 minutes on a clock the wall clock does not move, not at every read. A whole walk
-// during which the watch saw a change inside the folder is kept, but no read takes it as fresh. A walk that a walk
-// begun later overtook leaves the folder's entry as that one decided it.
+// Issue #320: a walk counts only when it read the whole checkout, the checkout's own stamp, its device, inode and
+// change time, held still while it ran, and the watch saw no change inside it meanwhile. Any other walk returns nil,
+// Now and Fresh included, and replaces no walk: the last walk that counted, of the same folder, stays for lastWalkOf:.
+// After a walk that fell short factsFor:read: gives nil for the folder, as not sized, until a walk that counts; after
+// one the folder changed during, a cached read gives the kept walk, and no read takes it as fresh. A cached read tries
+// either again after 15 minutes on a clock the wall clock does not move, not at every read. All a walk decided of a
+// folder is kept in its one entry in treedisk.json, so another process, such as the CLI, or the next launch knows it
+// too. A walk that a walk begun later overtook leaves the folder's entry as that one decided it, also after forget:.
 
 /// P16. The walks, kept in Store/treedisk.json across launches.
 @interface MMTreeDisk : NSObject
@@ -40,7 +42,8 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 /// The last walk of a folder as it is kept, however old, or nil when none ended. It never walks and queues none,
 /// so it is safe right before the folder is removed.
 - (MMTreeDiskFacts *)lastWalkOf:(NSString *)path;
-/// Drops the walks of checkouts that are gone.
+/// Drops the walks of checkouts that are gone. Each keeps the ticket of its last deciding walk until the next launch,
+/// issue #320, so a walk begun before that one changes nothing when it ends.
 - (void)forget:(NSSet<NSString *> *)livePaths;
 /// Issue #52. Moves each time a walk stores its answer, so an expert's input digest knows the disk facts changed,
 /// and when a walk that ended short leaves a sized folder not sized, issue #320.
@@ -70,6 +73,10 @@ extern MMSize (*MMTreeDiskTestQuick)(NSString *root);
 @interface MMTreeDisk (Checks)
 /// Returns once every background walk queued so far has ended.
 - (void)waitForWalksForTesting;
+/// Writes treedisk.json now, so another MMTreeDisk reads what this one decided, as the next launch or the CLI would.
+- (void)saveForTesting;
+/// Counts a change inside path, as the watch does when it reports one.
+- (void)markForTesting:(NSString *)path;
 /// Starts a watch that is due now, then drains the events FSEvents holds for it.
 - (void)flushWatchForTesting;
 @end

@@ -396,6 +396,7 @@ static void TreeDisk(NSString *home) {
     NSString *alias = [home stringByAppendingPathComponent:@"tree-link"];
     if (symlink(root.fileSystemRepresentation, alias.fileSystemRepresentation)) err(2, "creating link to fixture checkout");
     MMKnowTreeDisk *disk = [MMKnowTreeDisk new];
+    __weak MMKnowTreeDisk *weakDisk = disk;
     Check(![disk factsFor:alias read:MMTreeDiskNow] && ![disk lastWalkOf:alias], "disk: a link to a checkout is not walked as one");
     MMTreeDiskFacts *first = [disk factsFor:root read:MMTreeDiskFresh];
     Check(first.files == 2 && first.cacheBytes > 0, "disk: a whole walk counts the checkout");
@@ -411,6 +412,15 @@ static void TreeDisk(NSString *home) {
           "disk: a Sizer pass with errors keeps the last whole walk, and moves the generation once as the size is no longer known");
     Check(!fresh && Walks(disk) == walks + 1 && disk.generation == generation + 1,
           "disk: after a short walk a fresh read of the unchanged checkout walks again and gives no size, not the kept walk");
+    // What the last walk found is kept in treedisk.json with its walk, so another process, such as the CLI, or the next
+    // launch knows no size either, and walks again rather than give the kept walk as fresh.
+    MMUseSizerOpen(DenySizerOpen);
+    [disk saveForTesting];
+    MMKnowTreeDisk *next = [MMKnowTreeDisk new];
+    MMTreeDiskFacts *nextFresh = [next factsFor:root read:MMTreeDiskFresh];
+    MMUseSizerOpen(NULL);
+    Check(!nextFresh && Walks(next) == 1 && [[next lastWalkOf:root].json isEqualToDictionary:first.json],
+          "disk: after a short walk another process walks again on a fresh read and gives no size, not the kept walk");
 
     Put(root, @"second", @"second");
     generation = disk.generation;
@@ -443,7 +453,27 @@ static void TreeDisk(NSString *home) {
     Check(!partial && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:whole.json],
           "disk: a walk the checkout's top changed under keeps the last whole walk");
 
-    Check([disk factsFor:root read:MMTreeDiskNow].files == 4, "disk: the next walk keeps the checkout as it is now");
+    MMTreeDiskFacts *settled = [disk factsFor:root read:MMTreeDiskNow];
+    Check(settled.files == 4, "disk: the next walk keeps the checkout as it is now");
+
+    // A walk the watch saw a change inside the checkout during may mix totals from before and after the change. It is
+    // no size, not even for the read that asked for it, and replaces no walk. A cached read then gives the kept walk
+    // and walks no more for 15 minutes, and a fresh read walks again rather than take the kept walk as fresh.
+    generation = disk.generation;
+    disk.beforeWalk = ^{ [weakDisk markForTesting:root]; };
+    MMTreeDiskFacts *mixed = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    walks = Walks(disk);
+    cached = [disk factsFor:root read:MMTreeDiskCached];
+    [disk waitForWalksForTesting];
+    Check(!mixed && disk.generation == generation && [[disk lastWalkOf:root].json isEqualToDictionary:settled.json],
+          "disk: a walk the watch saw a change during gives no size and keeps the last settled walk");
+    Check([cached.json isEqualToDictionary:settled.json] && Walks(disk) == walks,
+          "disk: after it a cached read gives the kept walk and walks no more for 15 minutes");
+    fresh = [disk factsFor:root read:MMTreeDiskFresh];
+    Check(fresh.files == 4 && Walks(disk) == walks + 1 && disk.generation == generation,
+          "disk: after it a fresh read walks again rather than take the kept walk as fresh");
+
     struct stat walked, replacement;
     if (stat(root.fileSystemRepresentation, &walked)) err(2, "reading fixture checkout details");
     MoveAway(root, [home stringByAppendingPathComponent:@"old-tree"]);
@@ -476,7 +506,6 @@ static void TreeDisk(NSString *home) {
     Put(other, @"two", @"two");
     __block MMTreeDiskFacts *later = nil;
     __block BOOL swapped = NO;
-    __weak MMKnowTreeDisk *weakDisk = disk;
     disk.beforeWalk = ^{
         if (swapped) return;
         swapped = YES;
@@ -488,6 +517,23 @@ static void TreeDisk(NSString *home) {
     disk.beforeWalk = nil;
     Check(swapped && !overtaken && later.files == 2 && [[disk lastWalkOf:root].json isEqualToDictionary:later.json],
           "disk: a walk a later one overtook leaves the later walk of the folder now in its place");
+
+    // forget: keeps the ticket of the walk that last decided a folder it drops, so a walk begun before that one stores
+    // nothing when it ends, as with the folder kept. With no ticket kept, such a walk could also drop what a later walk
+    // kept of a folder put in its place.
+    __block BOOL forgot = NO;
+    disk.beforeWalk = ^{
+        if (forgot) return;
+        forgot = YES;
+        later = [weakDisk factsFor:root read:MMTreeDiskNow];
+        [weakDisk forget:[NSSet set]];
+    };
+    MMTreeDiskFacts *begunBefore = [disk factsFor:root read:MMTreeDiskNow];
+    disk.beforeWalk = nil;
+    Check(forgot && later.files == 2 && begunBefore.files == 2 && ![disk lastWalkOf:root],
+          "disk: after forget: a walk begun before the last deciding walk of the dropped folder keeps nothing");
+    Check([disk factsFor:root read:MMTreeDiskNow].files == 2 && [disk lastWalkOf:root].files == 2,
+          "disk: a walk begun after forget: keeps the folder again");
 
     MoveAway(root, [home stringByAppendingPathComponent:@"old-blocked"]);
     generation = disk.generation;
