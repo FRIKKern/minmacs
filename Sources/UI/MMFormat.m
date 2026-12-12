@@ -53,6 +53,14 @@ NSString *MMCut(NSString *s, NSUInteger n) {
     return [[head stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] stringByAppendingString:@"…"];
 }
 
+NSString *MMAppName(NSString *name) {
+    if (![name containsString:@"("] && ![name containsString:@")"]) return name ?: @"";
+    NSCharacterSet *gap = [NSCharacterSet characterSetWithCharactersInString:@"() \t"];
+    NSMutableArray *words = [NSMutableArray new];
+    for (NSString *w in [name componentsSeparatedByCharactersInSet:gap]) if (w.length) [words addObject:w];
+    return [words componentsJoinedByString:@" "];
+}
+
 /// Characters as a person counts them: an accent or an emoji is one.
 static NSUInteger Chars(NSString *s) {
     __block NSUInteger n = 0;
