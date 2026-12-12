@@ -41,7 +41,8 @@ echo "-- work wrap-up --dry-run"
 un_json=$(un_cold json work wrap-up "$un_tree" --dry-run --json)
 check "unsized: the dry run of a merged worktree whose session ended is ready" "True worktree" \
   "$(printf '%s' "$un_json" | json "'%s %s' % (j['ready'], ' '.join(p['step'] for p in j['parts']))")"
-check "unsized: --json holds null for what it frees and marks it as no total, never 0" "None True" \
+# Issue #100: a sum in --json is a number with a partial flag, so nothing measured is 0 marked as no total.
+check "unsized: --json gives what it frees as a sum of the measured parts, marked as no total" "0 True" \
   "$(printf '%s' "$un_json" | json "'%s %s' % (j['freedBytes'], j.get('freedBytesPartial'))")"
 un_text=$(un_cold text work wrap-up "$un_tree" --dry-run)
 check "unsized: the dry run prints no size of 0 for a worktree not measured" "0 1" \
@@ -82,9 +83,36 @@ un_tail=$(un_get tail); un_rec=$(un_get record)
 check "unsized: a worktree not measured shows no 0, in the menu's Wrap Up or in a removal record" "no yes yes" \
   "$(un_get sized) $(case "$un_tail" in (missing|"not measured yet"|*"or more"*) echo yes ;; (*) echo "no: $un_tail" ;; esac) $(case "$un_rec" in ("missing missing"|"null null") echo yes ;; (*) echo "no: $un_rec" ;; esac)"
 
+echo "-- the sums of trees measured and not measured yet, issue #100"
+# The same tool with _sums makes trees by hand, one measured and two not, in two repos, and prints the old menu's
+# header and Clean Up tail, trees list's project lines and total, and their --json, for all three, only the measured
+# one and only those not measured. A size is S here, so the check holds in any locale's number format.
+un_sums=$(perl -e 'alarm shift; exec @ARGV' 60 "$un_dir/unsized-tool-$$" _sums 2>/dev/null | sed -E 's/[0-9][0-9.,]* [KMG]B/S/g')
+un_sum() { printf '%s\n' "$un_sums" | awk -F'\t' -v k="$1" '$1 == k {print $2}'; }
+check "unsized: the menu's header says or more while a worktree is not measured, and no number while none is" \
+  "S|or more in worktrees;S|in worktrees;Sizing|worktrees, not measured yet" \
+  "$(un_sum header.mixed);$(un_sum header.measured);$(un_sum header.none)"
+check "unsized: the menu's Clean Up tail sums by the same rule" \
+  "3 worktrees, S or more;1 worktree, S;2 worktrees, not measured yet" \
+  "$(un_sum cleanup.mixed);$(un_sum cleanup.measured);$(un_sum cleanup.none)"
+check "unsized: trees list's total adds no 0 for a worktree not measured" \
+  "3 worktrees in 2 repos, S or more freed if all were removed.;1 worktree in 1 repo, S freed if all were removed.;2 worktrees in 2 repos, what removing all frees is not measured yet." \
+  "$(un_sum total.mixed);$(un_sum total.measured);$(un_sum total.none)"
+check "unsized: trees list's project lines sum by the same rule" \
+  "shop · 2 worktrees, frees S or more;blog · 1 worktree, what removing them frees is not measured yet;shop · 1 worktree, frees S" \
+  "$(un_sum project.shop);$(un_sum project.blog);$(un_sum project.measured)"
+check "unsized: trees list --json gives its sum as a number with freedBytesPartial" "3145728 True;3145728 False;0 True" \
+  "$(un_sum json.mixed);$(un_sum json.measured);$(un_sum json.none)"
+check "unsized: a tree's --json holds null sizes while it is not measured, and its finding's facts keep numbers" \
+  "1 3145728 3145728 0;0 null null null;0 unsized" "$(un_sum tree.a);$(un_sum tree.b);$(un_sum facts.b)"
+
 echo "-- the sources"
 # The words for a size not measured are the menu window's own, MMWindowBackText, and no verb spells them again.
 check "unsized: the words for a size not measured are the menu window's own" "0" \
   "$(grep -cE '@"[^"]*(measuring|so far|or more)' Sources/CLI/MMCoreVerbs.m Sources/CLI/MMGainsCLI.m Sources/Core/Act/MMWrapUp.m Sources/Core/Act/MMGainsAct.m Sources/Core/Store/MMGains.m Sources/Shell/MMFixRunner.m | awk -F: '{s+=$2} END {print s+0}')"
+
+# Issue #100: WorkForest's menu and trees list sum sizes only through MMWFSumOf, so no sum adds a tree not measured.
+check "unsized: WorkForest's menu and trees list sum sizes only through MMWFSumOf" "0 0" \
+  "$(grep -cE '(total|freed|pFreed) \+= ' Sources/Experts/WorkForest/MMWFTree.m) $(grep -cE '(freed|pFreed) \+= ' Sources/Experts/WorkForest/MMWFCLI.m)"
 
 # ===== end of unsized =====

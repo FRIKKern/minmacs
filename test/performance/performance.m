@@ -299,9 +299,9 @@ static void Model(void) {
     dispatch_semaphore_t built = dispatch_semaphore_create(0);
     dispatch_async(MMQueue(@"perftest", @"walks", QOS_CLASS_USER_INITIATED), ^{
         offMain = !NSThread.isMainThread;
-        uint64_t before = MMTreeDisk.shared.generation;
+        uint64_t before = [MMTreeDisk.shared.stats[@"walks"] unsignedLongLongValue];
         removes = [[[MMPerformance from:s history:Hour(8 * GB) lookBack:nil].fixes valueForKey:@"kind"] containsObject:@"remove"];
-        walks = MMTreeDisk.shared.generation - before;
+        walks = [MMTreeDisk.shared.stats[@"walks"] unsignedLongLongValue] - before;
         dispatch_semaphore_signal(built);
     });
     dispatch_semaphore_wait(built, DISPATCH_TIME_FOREVER);

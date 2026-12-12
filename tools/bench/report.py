@@ -180,14 +180,22 @@ def main():
         if hangs.get("waited"):
             out.append("%d more passes over %s ms that main held for less: the rest of the time it was ready to run and had no CPU." % (len(hangs["waited"]), hangs["limitMs"]))
         for st in hangs["stalls"]:
-            out.append("- %s ms, %s ms CPU, %s ms ready, %s, in %s" % (st["ms"], st["cpuMs"], st.get("readyMs", 0), st["state"], st["what"]))
+            out.append("- %s ms, %s ms CPU, %s ms ready, %s, in %s%s" % (st["ms"], st["cpuMs"], st.get("readyMs", 0), st["state"], st["what"], looked(st)))
         if hangs.get("startStalls"):
             out.append("Start stalls, not gated:")
             for st in hangs["startStalls"]:
-                out.append("- %s ms, %s ms CPU, %s ms ready, %s, in %s" % (st["ms"], st["cpuMs"], st.get("readyMs", 0), st["state"], st["what"]))
+                out.append("- %s ms, %s ms CPU, %s ms ready, %s, in %s%s" % (st["ms"], st["cpuMs"], st.get("readyMs", 0), st["state"], st["what"], looked(st)))
         out.append("")
     out.append("Nothing acted: %d undo records, every mode %s. Child process CPU in the window: %s s." % (idle["undoRecords"], idle["modes"], idle["childCPUSeconds"]))
     print("\n".join(out))
+
+
+def looked(st):
+    """How many times the watchdog read main in the stall and the longest gap between reads, issue #102. A stall from
+    before #102 has neither."""
+    if "looks" not in st:
+        return ""
+    return ", %s looks at most %s ms apart" % (st["looks"], st.get("longestGapMs"))
 
 
 if __name__ == "__main__":
