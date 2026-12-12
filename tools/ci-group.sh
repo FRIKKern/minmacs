@@ -5,6 +5,12 @@
 #                                                      "<pgid> <start time>" to <file>. A TERM, INT or HUP to this
 #                                                      script stops the whole group. Exits with the command's status.
 #   tools/ci-group.sh stop <file>                      stops what is left of that group: TERM, up to 5 seconds, KILL.
+#                                                      Then each fixture group the shard recorded in <file>.fixtures.
+#
+# A fixture that test.sh runs through fixture_run, or run_section_child, leads a process group of its own, which a
+# signal to the shard's group does not reach. test.sh stops those itself before it removes its folders. For a shard
+# that was killed outright, run gives the command MINMACS_FIXTURE_GROUPS=<file>.fixtures, test.sh records each such
+# group there, and stop ends them with tools/fixture-group.pl stop, which checks each one's start time as below.
 #
 # The runner sends a cancel's SIGINT and SIGTERM to the step's own process only. Before this, that was the step's
 # shell, which died and left ./test.sh and everything under it running in the workspace of the next job. The step
@@ -33,6 +39,12 @@ stop_group() {
   return 0
 }
 
+# stop_fixtures <file>: the fixture groups the shard recorded. 1 when one outlived SIGKILL.
+stop_fixtures() {
+  [ -d "$1.fixtures" ] || return 0
+  perl "$(dirname "$0")/fixture-group.pl" stop "$1.fixtures"
+}
+
 case "${1:-}" in
 run)
   [ $# -ge 3 ] || die "usage: $0 run <file> <command> [arg ...]"
@@ -47,6 +59,7 @@ run)
     die "ci-group: fork: $!\n" unless defined $pid;
     if (!$pid) {
       setsid() != -1 or die "ci-group: setsid: $!\n";
+      $ENV{MINMACS_FIXTURE_GROUPS} = "$file.fixtures";
       $SIG{$_} = "DEFAULT" for qw(INT QUIT TERM HUP);
       exec { $cmd[0] } @cmd or die "ci-group: exec $cmd[0]: $!\n";
     }
@@ -88,17 +101,22 @@ stop)
   case "${pgid:-}" in ''|*[!0-9]*) die "$2 does not hold a process group id" ;; esac
   [ "$pgid" -gt 1 ] || die "$2 holds process group $pgid"
   [ "$pgid" != "$$" ] || die "$2 names this script's own process"
-  if ! alive "$pgid"; then echo "ci-group: process group $pgid has ended"; exit 0; fi
+  # The shard's group first: a fixture_run in it still passes a stop on to its fixture's group. Then the fixture groups.
+  st=0
   now=$(started "$pgid")
-  if [ -n "$now" ] && [ "$now" != "${lstart:-}" ]; then
+  if ! alive "$pgid"; then
+    echo "ci-group: process group $pgid has ended"
+  elif [ -n "$now" ] && [ "$now" != "${lstart:-}" ]; then
     echo "ci-group: pid $pgid now belongs to a process started $now, not $lstart; signalling nothing" >&2
-    exit 0
+  else
+    echo "ci-group: stopping what is left of process group $pgid:"
+    ps -A -o pid=,pgid=,command= | awk -v g="$pgid" '$2 == g'
+    stop_group "$pgid" 5
+    if alive "$pgid"; then echo "ci-group: process group $pgid survived SIGKILL" >&2; st=1
+    else echo "ci-group: process group $pgid has ended"; fi
   fi
-  echo "ci-group: stopping what is left of process group $pgid:"
-  ps -A -o pid=,pgid=,command= | awk -v g="$pgid" '$2 == g'
-  stop_group "$pgid" 5
-  if alive "$pgid"; then echo "ci-group: process group $pgid survived SIGKILL" >&2; exit 1; fi
-  echo "ci-group: process group $pgid has ended"
+  stop_fixtures "$2" || st=1
+  exit "$st"
   ;;
 *)
   die "usage: $0 run <file> <command> [arg ...] | stop <file>"
