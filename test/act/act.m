@@ -624,8 +624,9 @@ static void Bundles(void) {
     T(@"bundle: the fixture repo lost the commit", @"no", YN(Git(repo, @[@"cat-file", @"-e", [Or(head) stringByAppendingString:@"^{commit}"]], nil) == 0));
     T(@"bundle: restore recreates the worktree", @"nil", Or([MMUndo.shared restore:rec.rid]));
     NSString *now = nil; Git(wt, @[@"rev-parse", @"HEAD"], &now);
-    NSString *branch = nil; Git(wt, @[@"symbolic-ref", @"--short", @"HEAD"], &branch);
-    T(@"bundle: it is back at its commit and branch", [NSString stringWithFormat:@"%@ %@", head, b[@"branch"]], [NSString stringWithFormat:@"%@ %@", now, branch]);
+    int symbolic = Git(wt, @[@"symbolic-ref", @"--quiet", @"HEAD"], NULL);
+    T(@"bundle: it is back detached at its recorded commit", [NSString stringWithFormat:@"%@ 1", head],
+      [NSString stringWithFormat:@"%@ %d", now, symbolic]);
     T(@"recovery: .env.local is back", @"secret=1",
       [[NSString stringWithContentsOfFile:[wt stringByAppendingPathComponent:@".env.local"] encoding:NSUTF8StringEncoding error:nil]
           stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);

@@ -3,14 +3,19 @@
 #import <Foundation/Foundation.h>
 
 /// P23. How a child process ended.
-typedef struct { int status; BOOL timedOut; BOOL didRun; } MMRunResult;   // status is -1 when it did not run
+typedef struct { int status; BOOL timedOut; BOOL didRun; BOOL inputComplete; } MMRunResult;
 
 /// P23. Runs path with args, feeds input on stdin and waits at most timeout seconds.
 /// Starts from WFGitInput in WF Common.m:78. A child past the limit gets SIGTERM, then SIGKILL after one second,
 /// and the pipes are closed half a second later, so no reader is left behind. Its output is then not returned.
+/// Status is -1 and output is withheld when capture fails. inputComplete says whether all supplied stdin was sent.
 /// env is added to a clean environment, not to ours. outData and errData may be NULL.
 MMRunResult MMRun(NSString *path, NSArray<NSString *> *args, NSData *input, NSDictionary<NSString *, NSString *> *env,
                   NSString *cwd, NSTimeInterval timeout, NSData **outData, NSData **errData);
+/// Runs with a caller-owned file handle as stdin, such as an empty file carrying a lock the child must inherit.
+MMRunResult MMRunWithStdin(NSString *path, NSArray<NSString *> *args, NSFileHandle *stdinFile,
+                           NSDictionary<NSString *, NSString *> *env, NSTimeInterval timeout,
+                           NSData **outData, NSData **errData);
 /// P23. The runner under MMRun, for a task the caller set up with its own path, arguments, environment and cwd.
 /// It sets the task's stdin, stdout and stderr. The review broker runs claude and codex through it.
 MMRunResult MMRunTask(NSTask *task, NSData *input, NSTimeInterval timeout, NSData **outData, NSData **errData);
@@ -36,6 +41,8 @@ NSString *MMReadLine(NSString *path, int *why);
 /// YES on core.git.fresh, the queue of factsFor:wait:YES: the read before an action, which takes no memo's answer and
 /// no answer kept for a second. A key set on that queue, so no name is compared.
 BOOL MMGitOnFreshRead(void);
+/// Parses the exact stdout of git rev-list --count, including its terminating newline. nil on malformed output.
+NSNumber *MMGitParseCount(NSString *output);
 
 /// P25. Who made a worktree. Decision 6: MinMacs acts on Claude Code's agent worktrees once their session ended,
 /// and only shows Cursor's and Conductor's.
