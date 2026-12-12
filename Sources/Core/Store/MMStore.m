@@ -120,12 +120,16 @@ NSArray<NSString *> *MMRepairOwnFolders(void) {
 #pragma mark Prefs
 
 int MMLockStoreFile(NSString *path, BOOL exclusive) {
-    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    return MMLockStoreFileWith(path, exclusive ? LOCK_EX : LOCK_SH, YES, NO);
+}
+
+int MMLockStoreFileWith(NSString *path, int operation, BOOL create, BOOL owned) {
+    int fd = open(path.fileSystemRepresentation, O_RDWR | (create ? O_CREAT : 0) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
     struct stat st;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (!owned || st.st_uid == getuid())) {
         int rc;
-        do { rc = flock(fd, exclusive ? LOCK_EX : LOCK_SH); } while (rc < 0 && errno == EINTR);
+        do { rc = flock(fd, operation); } while (rc < 0 && errno == EINTR);
         if (rc == 0) return fd;
     }
     close(fd);
