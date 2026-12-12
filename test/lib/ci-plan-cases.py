@@ -31,7 +31,10 @@ PLAN = ROOT / "tools" / "ci-plan.py"
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 REPO = "FRIKKern/minmacs"
 FORK = "someone/minmacs"
-GIT_ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=str(WORK),
+# A run inside GitHub Actions has its own GITHUB_* (GITHUB_OUTPUT, GITHUB_EVENT_PATH, ...): the plan and the steps
+# here must see only what each case sets, or they write to the runner's own output and a case without one passes.
+BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+GIT_ENV = dict(BASE_ENV, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=str(WORK),
                GIT_AUTHOR_NAME="ci-plan cases", GIT_AUTHOR_EMAIL="cases@invalid",
                GIT_COMMITTER_NAME="ci-plan cases", GIT_COMMITTER_EMAIL="cases@invalid", LC_ALL="C")
 
@@ -259,7 +262,7 @@ def run_script(job):
 
 
 def step(job, env):
-    p = subprocess.run(["bash", "-c", run_script(job)], env=dict(os.environ, **env), stdout=subprocess.PIPE,
+    p = subprocess.run(["bash", "-c", run_script(job)], env=dict(BASE_ENV, **env), stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE)
     return p.returncode
 
