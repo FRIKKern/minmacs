@@ -41,6 +41,7 @@
 #import "Core/Act/MMClutterAct.h"
 #import "Core/Act/MMNotice.h"
 #import "Core/Act/MMTrashPurge.h"
+#import "Core/Act/MMTestSpawned.h"
 #import "Core/MMExpert.h"
 #import "Core/MMCore.h"
 #import "Core/MMPerformance.h"
