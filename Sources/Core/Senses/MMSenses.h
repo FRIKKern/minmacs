@@ -80,6 +80,8 @@ typedef struct {
     // The same time by part: the process table, each process's rusage and its object, the sockets,
     // what the sample took from the last one, the power facts, and the network of MMNet.h.
     uint64_t tableNs, procsNs, socketsNs, carryNs, powerNs, netNs;
+    // The turns the timer gave. MMJob skips a turn's pass once after a pass over its budget, and the turn still counts.
+    uint64_t timerTurns;
 } MMSensesCounts;
 
 /// One running app as NSWorkspace lists it. The list is read again after an app launches or quits, and
@@ -162,6 +164,10 @@ typedef NS_OPTIONS(NSUInteger, MMSignal) {
 @property (readonly, copy) NSString *intervalReason;
 /// Seconds until the timer's next pass is due, from the last pass and the interval. 0 when it is due or not started.
 @property (readonly) NSTimeInterval untilNextPass;
+/// What the pass last asked its timer for: the seconds between turns, and the leeway macOS may hold each turn back by.
+/// These are the very values handed to dispatch_source_set_timer, so a loaded Mac cannot change them, where the gaps
+/// between real passes stretch with the load. 0 before the first start. For the bench.
+@property (readonly) NSTimeInterval timerEvery, timerLeeway;
 /// What the passes did so far. Safe from any queue.
 - (MMSensesCounts)counts;
 /// Ends the timer, the pushed sources and the notification observers that start added. Main thread.

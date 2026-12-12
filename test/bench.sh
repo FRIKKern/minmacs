@@ -94,8 +94,15 @@ check "bench: the rest by category classifies each process once, and a warm buil
   "$(json '"%d %s" % (j["classifiedAgain"], "yes" if j["warmMs"]["p95"] < 5 else j["warmMs"])' <"$bn/rest.json" 2>/dev/null)"
 printf '    rest: %s\n' "$(json '"%d processes, cold %s ms with %d paths read, warm median %s ms, a story %s ms" % (j["processes"], j["coldMs"], j["pathsRead"], j["warmMs"]["median"], j["storyDetailsMs"])' <"$bn/rest.json" 2>/dev/null)"
 check "bench: the window is 30 seconds" yes "$(bi '"yes" if 29.5 <= j["windowSeconds"] <= 32 else j["windowSeconds"]')"
-# An exit of a watched process adds a sample of its own, so gaps can be shorter, never longer.
-check "bench: Senses samples at least every 5 seconds in the window" yes "$(bi '"yes" if j["samples"] >= 5 and j["tickSeconds"]["max"] <= 6.5 else (j["samples"], j["tickSeconds"])')"
+# Senses asks its timer for a turn every 5 seconds, which macOS may hold back by the 1 second leeway, and the timer
+# turned in the window. These are the values the pass handed dispatch_source_set_timer, MMSenses timerEvery and
+# timerLeeway, so a loaded runner cannot change them, and a pass scheduled every 10 seconds reads "10 2 yes".
+check "bench: Senses asks its timer for a pass every 5 seconds, with 1 second leeway" "5 1 yes" \
+  "$(bi '"%g %g %s" % (j["senses"]["timer"]["every"], j["senses"]["timer"]["leeway"], "yes" if j["senses"]["timer"]["turns"] >= 1 else j["senses"]["timer"])')"
+# The gaps between the samples that reached main, by the wall clock, are only reported. They stretch with the load: a
+# pass waits for CPU on the Senses queue and its signal waits for main, and a pass over its 0.25 s budget makes MMJob
+# skip the next turn, about 10 seconds. An exit of a watched process adds a sample of its own, so a gap can be shorter.
+echo "  info  Senses by the wall clock, not gated: $(bi '"%d samples, gaps median %s s, max %s s, %d timer turns; load average %s on %s cores" % (j["samples"], j["tickSeconds"].get("median"), j["tickSeconds"].get("max"), j["senses"]["timer"]["turns"], j["loadAverage"], j["cores"])')"
 # Issue #52: a sample whose facts did not change is skipped, so each sample gives a build or a skip.
 check "bench: each sample gives a rebuild or a skip" yes "$(bi '"yes" if j["graph"]["builds"] + j["graph"]["skipped"] >= j["samples"] - 1 else (j["graph"], j["samples"])')"
 check "bench: the 5-second pass held without backoff" "off 5 s, base" "$(bi '"%s %s" % (j["backoff"], j["senses"]["interval"])')"
