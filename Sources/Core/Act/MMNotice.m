@@ -1,6 +1,7 @@
 // No person needed, D3. MMNotice.h says what each part does.
 #import <Cocoa/Cocoa.h>
 #import <unistd.h>
+#import <IOKit/IOKitLib.h>
 #import "Core/Act/MMNotice.h"
 #import "Core/Act/MMAct.h"
 #import "Core/Store/MMLog.h"
@@ -38,6 +39,38 @@ BOOL MMPersonPresses(void) {
         default:
             return NO;
     }
+}
+
+const double MMPromptAwayLimit = 60;
+
+double MMAwaySeconds(void) {
+#ifdef MM_TESTS
+    const char *fake = getenv("MINMACS_AWAY_SECONDS");   // tests set how long the person has been away
+    if (fake && *fake) return atof(fake);
+#endif
+    static io_service_t hid; static dispatch_once_t once;
+    dispatch_once(&once, ^{ hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem")); });
+    if (!hid) return -1;
+    CFTypeRef v = IORegistryEntryCreateCFProperty(hid, CFSTR("HIDIdleTime"), kCFAllocatorDefault, 0);
+    uint64_t ns = 0;
+    BOOL ok = v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, kCFNumberSInt64Type, &ns);
+    if (v) CFRelease(v);
+    return ok ? ns / 1e9 : -1;
+}
+
+NSString *MMPromptWhyNot(BOOL unattended, BOOL pressed, double awaySeconds) {
+    if (unattended) return @"this Mac runs unattended, so nobody would answer macOS's prompt";
+    if (pressed) return nil;
+    if (awaySeconds < 0) return @"MinMacs cannot tell whether a person is at this Mac, so it did not wait on macOS's prompt";
+    if (awaySeconds >= MMPromptAwayLimit)
+        return @"nobody has used this Mac's keyboard or pointer in the last minute, so nobody would answer macOS's prompt";
+    return nil;
+}
+
+NSString *MMPromptWhyNotNow(BOOL pressed) {
+    BOOL unattended = MMUnattended();
+    // The idle time is read only when it decides.
+    return MMPromptWhyNot(unattended, pressed, unattended || pressed ? 0 : MMAwaySeconds());
 }
 
 void MMNotice(NSString *expert, NSString *title, NSString *text) {

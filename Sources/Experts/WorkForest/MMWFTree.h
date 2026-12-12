@@ -67,6 +67,24 @@ NSString *MMWFWorkKeeps(MMWFTree *t);
 /// active, merged, stale, quiet or missing, for the menu sections. verdict is the review's word for it, or nil.
 NSString *MMWFCategory(MMWFTree *t, NSString *verdict);
 
+#pragma mark Sums
+
+/// A sum of worktree sizes, issue #100. A tree not measured yet holds 0, which is no reading: it adds nothing, and
+/// while one is counted the sum is of the measured ones only and is no total.
+typedef struct { uint64_t bytes; NSUInteger measured, unmeasured; } MMWFSum;
+/// The sum over trees of bytes(t), or of freedBytes when bytes is nil, by that rule.
+MMWFSum MMWFSumOf(NSArray<MMWFTree *> *trees, uint64_t (^bytes)(MMWFTree *t));
+/// The menu window's words for a sum, MMWindowBackText: "1.2 GB", "1.2 GB or more", or "not measured yet".
+NSString *MMWFSumText(MMWFSum s);
+/// A sum for --json, by Core's rule for sums: a number with a flag, {freedBytes, freedBytesPartial}.
+NSDictionary *MMWFSumJSON(MMWFSum s);
+/// A tree for --json: its json, with its sizes null while it is not measured, by Core's rule for single readings.
+NSDictionary *MMWFTreeShownJSON(MMWFTree *t);
+/// trees list's lines that sum what removing trees frees: a project's header over its own trees, and the total under
+/// every tree shown.
+NSString *MMWFProjectLine(NSArray<MMWFTree *> *trees);
+NSString *MMWFTotalLine(NSArray<MMWFTree *> *trees);
+
 #pragma mark The menu and cards
 
 /// What the menu and cards need besides the trees: the review, the plan and what was removed.

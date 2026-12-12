@@ -41,6 +41,8 @@ check "D3: and the y/N reads only when a person is at a TTY" 1 "$(grep -c 'if (r
 # Two cold runs pass it: the one with no app, and the one for an app older than this CLI that lacks a read verb.
 check "D3: the CLI hands the app whether a person is at its terminal" "1 2" \
   "$(grep -c '@"noPerson": @(MMNoPersonAtTerminal())' Sources/CLI/MMCLI.m) $(grep -c 'return Run(spec, resolved, program, cwd, NO, MMNoPersonAtTerminal(), nil, nil);' Sources/CLI/MMCLI.m)"
+check "D3: Go-to asks MMGoToTabWhyNot before its AppleScript, and the one osascript of MMWhere.m comes after it" "1 yes" \
+  "$(grep -c 'NSString \*whyNot = MMGoToTabWhyNot(answer, answer == errAEEventWouldRequireUserConsent ? MMPromptWhyNotNow(NO) : nil);' Sources/Core/Know/MMWhere.m) $([ "$(grep -n 'MMGoToTabWhyNot(answer' Sources/Core/Know/MMWhere.m | cut -d: -f1)" -lt "$(grep -n '"/usr/bin/osascript"' Sources/Core/Know/MMWhere.m | cut -d: -f1)" ] && echo yes || echo no)"
 check "D3: only an explicit turn of the lid to on writes the sudoers rule, behind macOS's prompt" "1 1" \
   "$(grep -rl 'installRule:' Sources --include='*.m' | grep -vc '^Sources/Core/Act/MMLid.m$') $(grep -c 'if (\[what isEqualToString:@"lid"\] && \[value boolValue\] && !\[MMLidOverride ruleInstalled\]) {' Sources/Experts/Insomnia/MMInsomniaExpert.m)"
 
@@ -71,6 +73,8 @@ if [ "$un_r" = 0 ]; then
   un_run notice
   un_run paths
   un_run welcome
+  un_run prompt
+  un_run goto
   # The lid's commands go to the Insomnia checks' fake, which writes the rule when its osascript runs.
   MINMACS_INSOMNIA_CMD="$ROOT/test/insomnia/fakecmd.sh"; export MINMACS_INSOMNIA_CMD
   un_run lid

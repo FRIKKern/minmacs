@@ -112,6 +112,7 @@ done
 for id_k in index git sessions sessionWrote disk folder protect procIn procGone missing; do
   check "idle: WorkForest's digest moves with $id_k" True "$(ij "j['wf.$id_k']")"
 done
+check "idle: a disk walk that finds what the last one found moves WorkForest's digest not, issue #352" False "$(ij 'j["wf.diskSame"]')"
 check "idle: a second process of a name in a checkout, or one outside, moves nothing" "False False" "$(ij '"%s %s" % (j["wf.twin"], j["wf.away"])')"
 check "idle: Noo-Noo's digest holds for the index's new object of the same checkout, git in a checkout with no build folder, and a new HEAD" "False False False" "$(ij '"%s %s %s" % (j["nn.indexSame"], j["nn.gitNoBuild"], j["nn.gitHead"])')"
 check "idle: a transcript write moves Noo-Noo's digest not, nor a session outside the checkouts WorkForest's" "False False" "$(ij '"%s %s" % (j["nn.sessionWrote"], j["wf.sessionAway"])')"
