@@ -287,8 +287,11 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"sizer"] && rest.count > 1) {
             NSArray *paths = [rest subarrayWithRange:NSMakeRange(1, rest.count - 1)];
             if ([rest[0] isEqualToString:@"quick"]) {
-                MMSize z = [MMSizer quick:paths[0]];
-                Print(@{ @"allocated": @(z.allocated), @"freed": @(z.freedIfDeleted), @"files": @(z.files), @"errors": @(z.errors) });
+                MMSize z = [MMSizer quick:paths[0]], o = MMSizerQuickAllInodes(paths[0]);
+                // Issue #352: the lean tally gives what the tally that kept every inode gave.
+                BOOL same = z.allocated == o.allocated && z.freedIfDeleted == o.freedIfDeleted && z.files == o.files && z.errors == o.errors;
+                Print(@{ @"allocated": @(z.allocated), @"freed": @(z.freedIfDeleted), @"files": @(z.files), @"errors": @(z.errors),
+                         @"shared": @(z.sharedFiles), @"sameAsAllInodes": @(same) });
             } else Print(@{ @"freed": @([MMSizer exact:paths]) });
             return 0;
         }

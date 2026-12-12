@@ -334,9 +334,15 @@ static MMPower *PowerFor(MMSnapshot *s) {
 
 #pragma mark Settings
 
-/// D3: why lid mode cannot turn on while unattended without the sudoers rule. It is the notice, and the problem.
+/// D3: why lid mode cannot turn on without the sudoers rule while nobody is at this Mac to answer macOS's prompt. It is
+/// the problem, and the notice after MMPromptWhyNot's reason.
 static NSString *const kLidSetup = @"Lid mode needs a one-time setup: run minmacs insomnia lid on with a person present, "
-                                   @"or install /etc/sudoers.d/insomnia. Turn unattended off first with minmacs unattended off.";
+                                   @"or install /etc/sudoers.d/insomnia. On a Mac that runs unattended, turn that off first with minmacs unattended off.";
+
+/// The notice of a lid turn refused before macOS's prompt, with why nobody would answer it.
+static void LidSetupNotice(NSString *whyNot) {
+    MMNotice(kExpert, @"Lid Mode Needs a One-Time Setup", [NSString stringWithFormat:@"%@ %@", MMSentence(whyNot), kLidSetup]);
+}
 
 static NSString *PrefKey(NSString *what) {
     return @{@"manual": @"insomnia.awake", @"agents": @"insomnia.agents", @"server": @"insomnia.server", @"lid": @"insomnia.lid", @"screen": @"insomnia.lid.screenOff",
@@ -364,14 +370,22 @@ static NSString *SettingWhy(NSString *what, id value) {
 - (NSString *)set:(NSString *)what value:(id)value by:(NSString *)by { return [self set:what value:value until:nil by:by]; }
 
 - (NSString *)set:(NSString *)what value:(id)value until:(NSDate *)until by:(NSString *)by {
+    return [self set:what value:value until:until by:by pressed:NO];
+}
+
+/// pressed: a person made this press in the window or a menu, MMPersonPresses at the press. Only it, or a key press or
+/// pointer move at this Mac in the last minute, lets macOS's administrator prompt show, MMPromptWhyNot.
+- (NSString *)set:(NSString *)what value:(id)value until:(NSDate *)until by:(NSString *)by pressed:(BOOL)pressed {
     if (NSThread.isMainThread) return @"it never runs on the main thread";
     NSString *key = PrefKey(what);
     if (!key || !value) return [NSString stringWithFormat:@"no setting named %@", what];
     // Lid mode needs the sudoers rule. The first time, macOS asks for the person's password once. D3: on a Mac that
-    // runs unattended nobody could type it, so the turn is refused at once rather than waiting on the prompt.
+    // runs unattended, or with nobody at it, as when an agent or a script over ssh turns it on, nobody could type it,
+    // so the turn is refused at once rather than waiting up to two minutes on the prompt.
     if ([what isEqualToString:@"lid"] && [value boolValue] && ![MMLidOverride ruleInstalled]) {
-        if (MMUnattended()) {
-            MMNotice(kExpert, @"Lid Mode Needs a One-Time Setup", kLidSetup);
+        NSString *whyNot = MMPromptWhyNotNow(pressed);
+        if (whyNot) {
+            LidSetupNotice(whyNot);
             return kLidSetup;
         }
         NSString *err = nil;
@@ -382,8 +396,8 @@ static NSString *SettingWhy(NSString *what, id value) {
     // the notice at once, never a prompt. Either way Server Mode turns on, and its card says the lid needs the setup.
     if ([what isEqualToString:@"server"] && [value boolValue] && (self.state ? self.state.laptop : MMSenses.shared.power.batteryPercent >= 0)
         && ![MMLidOverride ruleFileExists] && ![MMLidOverride ruleInstalled]) {
-        NSString *err = nil;
-        if (MMUnattended()) MMNotice(kExpert, @"Lid Mode Needs a One-Time Setup", kLidSetup);
+        NSString *err = nil, *whyNot = MMPromptWhyNotNow(pressed);
+        if (whyNot) LidSetupNotice(whyNot);
         else if (![MMLidOverride installRule:&err])
             MMNotice(kExpert, @"Server Mode Cannot Keep the Lid Closed", MMSentence([@"The lid rule is not in place: " stringByAppendingString:err ?: @"no answer"]));
     }
@@ -507,7 +521,7 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
         if (!MMAskPerson(@"Keep the Mac awake with the lid closed?", text, @"Keep Awake", nil)) return;
     }
     dispatch_async(ActQueue(), ^{
-        NSString *problem = [self set:what value:@(to) by:@"manual"];
+        NSString *problem = [self set:what value:@(to) until:nil by:@"manual" pressed:present];
         if (problem && ![problem isEqualToString:kLidSetup]) Notice(@"Could Not Change Keep Awake", MMSentence(problem));
     });
 }
@@ -518,8 +532,9 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
 /// A change from the Settings pane, on main. It runs on the act queue through -set:value:by:, so it has a record.
 - (void)setPref:(NSString *)key value:(NSNumber *)value {
     if (![@[@"battery", @"unplugged", @"offline", @"heat", @"quiet", @"server"] containsObject:key ?: @""] || !value) return;
+    BOOL pressed = MMPersonPresses();   // D3: read at the press, on main
     dispatch_async(ActQueue(), ^{
-        NSString *problem = [self set:key value:value by:@"manual"];
+        NSString *problem = [self set:key value:value until:nil by:@"manual" pressed:pressed];
         if (problem && ![problem isEqualToString:kLidSetup]) Notice(@"Could Not Change Keep Awake", MMSentence(problem));
     });
 }

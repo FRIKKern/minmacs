@@ -18,7 +18,7 @@ NSString *MMWFPad(NSString *s, NSUInteger n) {
 
 NSDictionary *MMWFTreeJSON(MMFinding *f, MMSnapshot *s, MMReview *r) {
     MMWFTree *t = MMWFTreeOf(f);
-    NSMutableDictionary *j = [t.json mutableCopy];
+    NSMutableDictionary *j = [MMWFTreeShownJSON(t) mutableCopy];   // a size not measured yet is null, never 0, issue #100
     MMVerdict *v = r.verdicts[f.findingID];
     if (v) j[@"review"] = @{@"verdict": v.word ?: @"unsure", @"confidence": @(v.confidence), @"about": v.about ?: @"", @"reason": v.reason ?: @"",
                             @"keep_evidence": v.keepEvidence ?: @"", @"judged": @(v.judged), @"decidedBy": v.decidedBy ?: @"",
