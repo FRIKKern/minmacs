@@ -104,73 +104,6 @@ static NSString *MMReviewDir(void) { return MMExpertDir(@"review"); }
 
 @implementation MMAnswer @end
 
-#pragma mark - Redaction, P42
-
-NSString *MMRedact(NSString *s) {
-    static NSArray<NSArray *> *rules; static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSString *word = @"(?:token|secret|password|passwd|pwd|api[_-]?key|apikey|auth|credential|private[_-]?key|session|cookie|bearer)";
-        rules = @[
-            @[[NSRegularExpression regularExpressionWithPattern:[NSString stringWithFormat:@"(?i)(\\b[\\w.-]*%@[\\w.-]*\\s*[=:]\\s*)[^\\s'\"]+", word] options:0 error:nil], @"$1<redacted>"],
-            @[[NSRegularExpression regularExpressionWithPattern:[NSString stringWithFormat:@"(?i)(--?[\\w-]*%@[\\w-]*\\s+)[^\\s-][^\\s]*", word] options:0 error:nil], @"$1<redacted>"],
-            @[[NSRegularExpression regularExpressionWithPattern:@"(://)[^/\\s:@]+:[^/\\s@]+@" options:0 error:nil], @"$1<redacted>@"],
-            @[[NSRegularExpression regularExpressionWithPattern:@"[A-Za-z0-9+_\\-]{40,}" options:0 error:nil], @"<redacted>"]];
-    });
-    if (![s isKindOfClass:NSString.class]) return nil;
-    NSMutableString *m = [s mutableCopy];
-    for (NSArray *r in rules) [r[0] replaceMatchesInString:m options:0 range:NSMakeRange(0, m.length) withTemplate:r[1]];
-    return m;
-}
-
-/// The home folder as ~, wherever it appears.
-static NSString *Tilde(NSString *s) {
-    NSString *home = NSHomeDirectory();
-    return home.length > 1 ? [s stringByReplacingOccurrencesOfString:home withString:@"~"] : s;
-}
-
-NSString *MMClip(NSString *s, NSUInteger max) {
-    if (![s isKindOfClass:NSString.class]) return nil;
-    s = [[[s componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-          filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]] componentsJoinedByString:@" "];
-    s = MMRedact(Tilde(s));
-    if (!s.length) return nil;
-    if (max == 0) return s;
-    return s.length > max ? [[s substringToIndex:max - 1] stringByAppendingString:@"…"] : s;
-}
-
-/// F5. What the model gets: every string redacted with the home folder as ~ and clipped at 400 characters,
-/// and every null and empty value dropped. 0 and false stay, since the model must tell "none" from "not known". An id is never redacted, so the answer maps back to it.
-/// nil when nothing is left.
-id MMCompactFacts(id v, NSString *key) {
-    if (!v || v == NSNull.null) return nil;
-    if ([v isKindOfClass:NSString.class]) {
-        NSString *s = Tilde(v);
-        if (![key isEqualToString:@"id"]) s = MMRedact(s);
-        if (s.length > 400) s = [[s substringToIndex:399] stringByAppendingString:@"…"];
-        return s.length ? s : nil;
-    }
-    if ([v isKindOfClass:NSNumber.class]) return v;   // 0 and false are facts: no connections is not the same as not known
-    if ([v isKindOfClass:NSDate.class]) return [NSISO8601DateFormatter stringFromDate:v timeZone:NSTimeZone.localTimeZone
-                                                                        formatOptions:NSISO8601DateFormatWithInternetDateTime];
-    if ([v isKindOfClass:NSArray.class]) {
-        NSMutableArray *a = [NSMutableArray new];
-        for (id x in v) { id c = MMCompactFacts(x, nil); if (c) [a addObject:c]; }
-        return a.count ? a : nil;
-    }
-    if ([v isKindOfClass:NSDictionary.class]) {
-        NSMutableDictionary *d = [NSMutableDictionary new];
-        for (id k in v) { if (![k isKindOfClass:NSString.class]) continue; id c = MMCompactFacts(v[k], k); if (c) d[k] = c; }
-        return d.count ? d : nil;
-    }
-    return MMCompactFacts([v description], key);
-}
-
-/// Compact JSON with sorted keys, so a batch whose facts did not change gives the same bytes.
-NSData *MMReviewJSON(id obj) {
-    if (!obj) return NSData.data;
-    return [NSJSONSerialization dataWithJSONObject:obj options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:nil] ?: NSData.data;
-}
-
 #pragma mark - Running a CLI
 
 /// A CLI by name: the test variable, the pref, the usual install paths, then a login shell's PATH.
@@ -241,22 +174,6 @@ static NSString *Trimmed(NSData *d, NSUInteger max) {
 }
 
 static NSString *JSONText(id obj) { return [[NSString alloc] initWithData:MMReviewJSON(obj) encoding:NSUTF8StringEncoding]; }
-
-#pragma mark - A stop
-
-@implementation MMModelStop {
-    NSTask *_task;          // the child that runs now, under @synchronized(self)
-    BOOL _stopped;
-}
-- (BOOL)stopped { @synchronized (self) { return _stopped; } }
-- (void)stop {
-    NSTask *t;
-    @synchronized (self) { _stopped = YES; t = _task; }
-    if (t.isRunning) [t terminate];   // SIGTERM; MMRunTask then reaps it and returns
-}
-/// The child of the call, or nil once it ended. NO when the stop was pressed before the child started.
-- (BOOL)hold:(NSTask *)t { @synchronized (self) { if (t && _stopped) return NO; _task = t; return YES; } }
-@end
 
 #pragma mark - Claude
 
@@ -456,7 +373,8 @@ NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex acc
     MMAnswer *a = [MMAnswer new];
     model = model.length ? model : @"auto";
     effort = effort.length ? effort : @"medium";
-    NSData *prompt = MMReviewJSON(MMCompactFacts(input, nil) ?: @{});
+    NSMutableDictionary *originalIDs = [NSMutableDictionary new];
+    NSData *prompt = MMReviewPrompt(input, originalIDs);
     MMClaudeCall *c = [MMClaudeCall new];
     c.system = system; c.tools = @""; c.effort = effort; c.ttl = ttl; c.schema = schema ?: @{@"type": @"object"};
     NSDictionary *so = nil;
@@ -484,7 +402,7 @@ NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex acc
         if (claude) so = AskClaude(a, claude, c, prompt);
         else a.error = @"claude CLI not found. Install Claude Code and sign in, or set review.claudePath.";
     }
-    a.json = so;
+    a.json = MMReviewRestoreIDs(so, originalIDs);
     if (!a.usage) { a.usage = [MMUsage new]; a.usage.model = a.model; }
     return a;
 }
@@ -538,7 +456,7 @@ static NSString *TOMLArray(NSArray<NSString *> *a) {
     NSMutableArray *serverArgs = [@[@"_investigate-tools"] mutableCopy];
     for (NSString *f in folders) [serverArgs addObjectsFromArray:@[@"--folder", f]];
     if (audit.length) [serverArgs addObjectsFromArray:@[@"--audit", audit]];
-    NSData *prompt = [question dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *prompt = [MMRedact(question) dataUsingEncoding:NSUTF8StringEncoding];
     NSDictionary *so = nil;
     NSString *claude = IsCodexModel(tier) ? nil : [self claudePath];
     if (claude) {

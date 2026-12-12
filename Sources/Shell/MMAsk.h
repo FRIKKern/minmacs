@@ -35,6 +35,8 @@ extern const NSUInteger MMAskMost;                       // 1000
 MMAskTarget *_Nullable MMAskTargetOf(MMFinding *_Nullable f);
 /// How long a keep from an answer lasts, as the expert's own menu keeps it: 4 hours for a server, 7 days otherwise.
 NSTimeInterval MMAskKeepFor(NSString *expert);
+/// Quotes one argument for a CLI command suggested by an answer.
+NSString *MMAskShellWord(NSString *word);
 
 /// What the answer is made from.
 @interface MMAskWorld : NSObject

@@ -32,10 +32,26 @@ static void PrintElevated(MMArgs *a, MMPermState fullDisk) {
     [a print:@"  Empty my own Trash items too: %@", [e[@"purgeOwnTrash"][@"optedIn"] boolValue] ? @"on (your items go after the undo window)" : @"off"];
 }
 
-static int Permissions(MMArgs *a) {
+static BOOL ValidArguments(MMArgs *a) {
     NSString *what = a.words.firstObject;
     BOOL fullDiskPane = a.words.count == 2 && [a.words[1] isEqualToString:@"full-disk"];
-    if ((a.words.count > 1 && !fullDiskPane) || (what && ![what isEqualToString:@"open"])) return [a usageError];
+    if ((a.words.count > 1 && !fullDiskPane) || (what && ![what isEqualToString:@"open"])) return NO;
+    for (NSString *arg in a.all) {
+        if ([arg isEqualToString:@"--"]) break;
+        if ([arg hasPrefix:@"--"] && ![@[@"--json", @"--dry-run"] containsObject:arg]) return NO;
+    }
+    return YES;
+}
+
+static int Permissions(MMArgs *a) {
+    if (!ValidArguments(a)) return [a usageError];
+    NSString *what = a.words.firstObject;
+    BOOL fullDiskPane = a.words.count == 2;
+    if (what && a.dryRun) {
+        if (a.json) [a printJSON:@{@"app": @(a.inApp), @"opened": @NO}];
+        else [a print:@"minmacs permissions open shows the panel beside System Settings."];
+        return MMExitOK;
+    }
     if (!a.inApp) {
         if (what) { [a error:@"MinMacs is not running, so no panel can open. Open MinMacs first."]; return MMExitNeedsApp; }
         if (a.json) { [a printJSON:@{@"app": @NO, @"permissions": NSNull.null, @"elevated": Elevated(MMPermUnknown)}]; return MMExitOK; }
@@ -70,8 +86,8 @@ static int Permissions(MMArgs *a) {
         [a printJSON:@{@"app": @YES, @"permissions": rows, @"requiredDone": @(MMPermRequiredDone(got ?: @[])), @"elevated": Elevated(fullDisk)}];
         return MMExitOK;
     }
-    MMPermsModel *m = MMPermsModelFrom(MMPermsFacts(got ?: @[]), nil, nil, nil);
     NSArray<MMPermsFact *> *facts = MMPermsFacts(got ?: @[]);
+    MMPermsModel *m = MMPermsModelFrom(facts, nil, nil, nil);
     for (NSUInteger i = 0; i < facts.count && i < m.rows.count; i++)
         [a print:@"%@ %@%@", MMColumn(m.rows[i].title, 18), Word(facts[i]), m.rows[i].optional ? @", optional" : @""];
     [a print:@"%@", m.summary];
@@ -81,8 +97,11 @@ static int Permissions(MMArgs *a) {
 }
 
 MMVerbSpec *MMPermsVerbSpec(void) {
-    return [MMVerbSpec verb:@"permissions" usage:@"permissions [open [full-disk]] [--json]   show macOS permissions and Elevated Settings status. open shows the panel beside System Settings"
+    MMVerbSpec *v = [MMVerbSpec verb:@"permissions" usage:@"permissions [open [full-disk]] [--json]   show macOS permissions and Elevated Settings status. open shows the panel beside System Settings"
                     mutates:NO run:^int(MMArgs *a) { return Permissions(a); }];
+    v.mutatingForms = @[@"open"];
+    v.validate = ^BOOL(MMArgs *a) { return ValidArguments(a); };
+    return v;
 }
 
 MMVerbSpec *MMSettingsVerbSpec(void) {

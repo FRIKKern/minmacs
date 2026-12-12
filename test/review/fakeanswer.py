@@ -17,6 +17,15 @@ def names(var):
 def named(i, var):
     return any(n in i for n in names(var))
 
+def label(f):
+    """The text the RV_TEST_* names match: the finding's id. The broker sends an alias in place of an id that holds
+    private text, such as a worktree under the home folder, so an aliased worktree is also known by its folder name."""
+    i = f["id"]
+    folder = f.get("folder")
+    if i.startswith("mm-review-item-") and isinstance(folder, str) and folder and "/" not in folder:
+        return i + " /" + folder
+    return i
+
 def items(j):
     """Each finding with the facts of its block and of the call, as the system prompt's note says to read them.
     The 1.x layout of the day replay's baseline, a plain list under worktrees or hosts, reads as it is."""
@@ -119,10 +128,10 @@ def answer(data, schema):
         out = []
         for f in items(j):
             i = f["id"]
-            k = named(i, "RV_TEST_KEEP")
+            k = named(label(f), "RV_TEST_KEEP")
             row = {"decision": keep if k else go, "confidence": 0.9,
                    "evidence": "fixture: a test client still uses it" if k else "", "reason": "the fixture judge says so"}
-            rows = next((fields for part, fields in overrides.items() if part in i), row)
+            rows = next((fields for part, fields in overrides.items() if part in label(f)), row)
             if isinstance(rows, dict):
                 rows = [rows]
             out.extend({"id": i, **fields} for fields in rows)
@@ -149,9 +158,8 @@ def answer(data, schema):
         return {"summary": "Fixture summary: %d items." % len(fs),
                 list_key: [{"id": f["id"], "verdict": go, "confidence": 0.85, "about": "fixture", "reason": "the evidence says so",
                             "keep_evidence": ""} for f in fs]}
-    out = [{"id": f["id"], "verdict": verdict(f["id"]), "confidence": 0.5 if verdict(f["id"]) == unsure else 0.95,
-            "about": "fixture", "reason": "fixture says so", "keep_evidence": ""} for f in fs]
-    out = [a for a in out if not named(a["id"], "RV_TEST_MISS")]
+    out = [{"id": f["id"], "verdict": verdict(label(f)), "confidence": 0.5 if verdict(label(f)) == unsure else 0.95,
+            "about": "fixture", "reason": "fixture says so", "keep_evidence": ""} for f in fs if not named(label(f), "RV_TEST_MISS")]
     if "dispatch" in item:
         for a in out: a["dispatch"] = {"to": tier(a["id"]), "question": "" if tier(a["id"]) == "none" else "fixture: is the script still there?"}
     return {"summary": "Fixture summary: %d items." % len(fs), list_key: out}

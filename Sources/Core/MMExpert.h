@@ -95,6 +95,8 @@ typedef NS_ENUM(NSInteger, MMVerbReads) {
 /// help --json lists them.
 @property (copy) NSArray<NSString *> *mutatingForms;
 @property MMVerbReads reads;                            // MMVerbReadsAll unless set
+/// Optional argument check before the CLI contacts the app. The verb also checks when it runs in the app.
+@property (copy) BOOL (^validate)(MMArgs *args);
 @property (copy) int (^run)(MMArgs *args);              // returns the exit status
 + (instancetype)verb:(NSString *)verb usage:(NSString *)usage mutates:(BOOL)mutates run:(int (^)(MMArgs *args))run;
 @end
