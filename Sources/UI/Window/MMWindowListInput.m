@@ -110,6 +110,7 @@
         NSMutableArray *head = [NSMutableArray arrayWithObjects:g.title, [NSString stringWithFormat:@"%ld", (long)MMWindowTreeTopRows(g)], nil];
         NSString *word = [self headerWord:i];
         if (word) [head addObject:word];
+        if (g.note.length) [head addObject:g.note];
         [out addObject:[self spoken:head at:NSMakeRect(NSMinX(f), NSMinY(f), NSWidth(f), NSMinY(box) - NSMinY(f))]];
         if (!g.rows.count && g.emptyNote.length && box.size.height > 0) [out addObject:[self spoken:@[g.emptyNote] at:box]];
         // In the order they are drawn, so VoiceOver goes down the list as the eye does. A row under a project's

@@ -46,6 +46,7 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 
 /// The whole menu's input.
 @interface MMNNView : NSObject
+@property (copy) NSString *chromeCloneLine;
 @property (copy) NSArray<MMNNRow *> *rows;
 @property (copy) NSString *growthLine;                  // "The pnpm store grew 9.0 GB in 14 days.", or nil
 @property uint64_t trashBytes;                          // what the readable Trash holds

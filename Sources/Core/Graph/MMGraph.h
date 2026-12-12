@@ -138,6 +138,7 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
 @property (readonly) NSArray<MMSession *> *sessions;
 @property (readonly) NSArray<MMWorktree *> *worktrees;
 @property (readonly) NSArray<MMClutterItem *> *clutter;
+@property (readonly) MMChromeCloneInventory *chromeCloneInventory;
 - (MMGitFacts *)gitFor:(MMWorktree *)w;                 // cached facts, nil until the first scan ends
 /// The one way to make facts. Every array is copied. git maps a worktree path to its facts.
 /// Tests build facts by hand with this, so the graph needs no Senses or Know code to run.
@@ -154,6 +155,8 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
 @property (readonly) NSArray<MMRemoteHost *> *remoteHosts;
 /// These facts with the remote hosts given. The fact source adds them once per rebuild.
 - (MMFacts *)withRemoteHosts:(NSArray<MMRemoteHost *> *)hosts;
+/// With the catalog's last directory-only check of the Chrome clone row.
+- (MMFacts *)withChromeCloneInventory:(MMChromeCloneInventory *)inventory;
 @end
 
 /// Where the builder gets its facts. The app sets one source that reads Senses and Know.

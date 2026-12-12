@@ -28,6 +28,7 @@ static void PrintGroup(MMArgs *a, MMWindowGroup *g) {
     // An empty group prints its own line, so a look that never ran does not read as a count of none.
     if (!g.rows.count && g.emptyNote.length) { [a print:@"%@  %@", g.title, g.emptyNote]; return; }
     [a print:@"%@  %lu, %@", g.title, (unsigned long)g.rows.count, held];
+    if (g.note) [a print:@"  %@", g.note];
     for (MMWindowRow *r in g.rows) {
         NSMutableArray *tail = [NSMutableArray new];
         if (r.sizeWord) [tail addObject:r.sizeWord];
@@ -48,7 +49,9 @@ static int Window(MMArgs *a) {
     // Open at login as the system holds it for this app bundle. A read only: nothing is registered here.
     BOOL login = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:login];
-    // Run cold, the facts hold no clutter at all: the catalog's scans run in the app only.
+    x.chromeCloneInventory = MMCLIChromeCloneInventory(s.facts.clutter);
+    x.readChromeCloneInventory = YES;
+    // Run cold, the rows come from the catalog's saved scan.
     if (!a.inApp) x.cachesLooked = MMWindowLookedNowhere;
     // MinMacs itself, only where this runs in the app: a cold CLI is no MinMacs app, and has no row of its own.
     if (a.inApp) x.own = MMSelfOnBuild();
@@ -61,6 +64,7 @@ static int Window(MMArgs *a) {
     if (a.json) {
         NSMutableDictionary *j = [m.json mutableCopy];
         j[@"app"] = @(a.inApp);
+        if (x.chromeCloneInventory) j[@"chromeClones"] = x.chromeCloneInventory.json;
         [a printJSON:j];
         return 0;
     }

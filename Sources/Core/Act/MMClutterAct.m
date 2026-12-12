@@ -56,6 +56,8 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMClutterKind *k = self.item.kind;
     if (!k) return @"cannot verify which row it belongs to";
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
+    if (self.item.chromeCloneIdentity && ![self.item.chromeCloneIdentity isEqualToString:self.finding.instanceKey])
+        return @"it is no longer the same Chrome clone folder";
     if (self.isTool && !self.toolPath) return [NSString stringWithFormat:@"%@ is not installed", k.cleanupArgs.firstObject ?: @"the tool"];
     MMClutterItem *now = [self.catalog inspect:self.item];
     if (!now) return @"it is gone";
@@ -93,7 +95,7 @@ static NSString *MMPluralFolders(NSUInteger n);
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     BOOL scoped = MMClutterElevatedTemp(self.item.kind.kindID);
-    MMClutterItem *i = self.fresh ?: (scoped ? nil : [self.catalog inspect:self.item]);
+    MMClutterItem *i = self.fresh ?: (MMClutterCheckedTrash(self.item.kind.kindID) ? nil : [self.catalog inspect:self.item]);
     if (!i) { if (error) *error = @"it is gone"; return NO; }
     if (scoped &&
         (record.parentRid.length || ![@[@"manual", @"cli"] containsObject:record.by ?: @""])) {
@@ -121,7 +123,7 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalAsk(record, i.members);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
-    BOOL checked = MMClutterElevatedTemp(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];
+    BOOL checked = MMClutterCheckedTrash(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];
     for (NSString *m in i.members) {
         NSString *w = [self.catalog whyNot:m kind:i.kind];
         if (w) { [refused addObject:[NSString stringWithFormat:@"%@: %@", m.lastPathComponent, w]]; continue; }
