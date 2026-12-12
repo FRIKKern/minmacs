@@ -8,6 +8,9 @@ typedef struct {
     uint64_t freedIfDeleted;     // private bytes, with a clone id counted once when all its holders are in the set
     NSInteger files, errors;
     BOOL permissionDenied;      // access to the walk's root failed with EPERM or EACCES
+    /// quick only: the files whose freed share a file outside the walk can change, a hard link or a clone that may
+    /// share blocks. With none, what deleting frees moves only with a change inside the walk, issue #352.
+    NSInteger sharedFiles;
 } MMSize;
 
 /// P16. Three tiers. Starts from NN internal/sizer, with getattrlistbulk as the periodic tier.
@@ -26,4 +29,6 @@ typedef struct {
 typedef int (*MMSizerOpenFn)(const char *path, int flags);
 /// Lets a fixture return a macOS permission error from the root directory open.
 void MMUseSizerOpen(MMSizerOpenFn openRoot);
+/// quick as it was before issue #352, with every inode kept until the walk ends, so a check can hold the two equal.
+MMSize MMSizerQuickAllInodes(NSString *root);
 #endif

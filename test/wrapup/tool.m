@@ -267,7 +267,15 @@ int main(int argc, const char *argv[]) {
             NSString *path = @(argv[2]).stringByStandardizingPath;
             __block MMSnapshot *s = nil;
             // As the graph queue does in the app: the snapshot, then what each menu reads from it, off main.
-            OffMain(^{ s = MMCLISnapshot(NO); });
+            // Its worktree walks finish first, as for a verb: this process has no walk of its own yet, so a cached
+            // read queues one in the background, and while it has node_modules open the caches part is correctly
+            // kept as in use and the card offers no Wrap Up. In the app that walk ends and the next build offers it.
+            OffMain(^{
+                BOOL readNow = MMWFReadNow;
+                MMWFReadNow = YES;
+                s = MMCLISnapshot(NO);
+                MMWFReadNow = readNow;
+            });
             MMFinding *f = nil;
             for (MMFinding *x in [s findingsFor:@"workforest"]) {
                 char buf[PATH_MAX];
@@ -316,11 +324,12 @@ int main(int argc, const char *argv[]) {
                 MMSnapshot *old = MMCLISnapshot(NO);
                 MMSnapshot *now = MMCLISnapshot(NO);             // WorkForest now holds the newer build's facts
                 MMWFReadNow = NO;
-                uint64_t before = disk.generation;
+                // Issue #352: the walks themselves, as the generation moves only for a walk that found new facts.
+                uint64_t before = [disk.stats[@"walks"] unsignedLongLongValue];
                 MMWrapUpPlan *plan = MMWrapUpPlanFor(path, old);
-                uint64_t planned = disk.generation;
+                uint64_t planned = [disk.stats[@"walks"] unsignedLongLongValue];
                 NSString *check = MMWrapUpCheck(plan);
-                uint64_t checked = disk.generation;
+                uint64_t checked = [disk.stats[@"walks"] unsignedLongLongValue];
                 j = @{@"newer": old.facts != now.facts ? @YES : @NO, @"whyNot": plan.whyNot ?: @"", @"check": check ?: @"",
                       @"planWalks": @(planned - before), @"checkWalks": @(checked - planned)};
             });

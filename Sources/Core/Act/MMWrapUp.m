@@ -256,8 +256,10 @@ NSNumber *MMWrapUpConfigOnly(NSString *path, NSString *head, NSInteger untracked
     BOOL partial = NO;
     uint64_t freed = [self freed:&partial];
     return @{@"path": self.subject.path ?: @"", @"ready": [NSNumber numberWithBool:self.whyNot == nil], @"whyNot": self.whyNot ?: NSNull.null,
-             // With nothing of it measured there is no number to give: null, and never a 0 nobody read.
-             @"freedBytes": partial && !freed ? NSNull.null : @(freed), @"freedBytesPartial": @(partial),
+             // A sum is a number with a flag, as every other sum in --json, issue #100: with a part not measured yet
+             // it is of the measured parts only, and freedBytesPartial says it is no total. A single reading not
+             // measured is null.
+             @"freedBytes": @(freed), @"freedBytesPartial": @(partial),
              @"branch": self.subject.worktree.branch ?: NSNull.null, @"parts": parts};
 }
 @end
