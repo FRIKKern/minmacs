@@ -1073,17 +1073,18 @@ static NSString *CheckoutWithTrackedRecovery(NSString *path, NSString *head, MMU
     NSMutableSet *remaining = [NSMutableSet setWithArray:saved];
     NSMutableString *others = [NSMutableString new];
     NSString *dir = TrackedRecoveryDir(record);
-    NSFileManager *fm = NSFileManager.defaultManager;
     for (NSString *rel in [paths componentsSeparatedByString:nul]) {
         if (!rel.length) continue;
         if (!PlainRelativePath(rel)) return @"the checkout index contains an invalid path";
         if (![remaining containsObject:rel]) { [others appendFormat:@"%@%@", rel, nul]; continue; }
         NSString *src = [dir stringByAppendingPathComponent:rel], *dst = [path stringByAppendingPathComponent:rel];
         struct stat st;
-        // A folder made here for a file from recovery asks for 0700, so a umask such as 0177 cannot leave it 0600 and
-        // refuse the link(), issue #179. Folders Git made, and the worktree itself, keep the modes Git gave them.
+        // A folder made here for a file from recovery is in the person's worktree, so it gets the mode the umask gives,
+        // 0755 under the usual 022, as Git's checkout would, plus its owner's rwx: a umask such as 0177 then leaves it
+        // 0700, not 0600, and the link() below goes through, issue #179. Folders Git made, and the worktree itself,
+        // keep the modes Git gave them.
         if (lstat(src.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) ||
-            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
+            !MMMakeFolders(dst.stringByDeletingLastPathComponent) ||
             link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0)
             return @"a tracked file could not be restored from recovery";
         [remaining removeObject:rel];
