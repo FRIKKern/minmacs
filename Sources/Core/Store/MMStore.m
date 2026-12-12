@@ -127,13 +127,22 @@ int MMLockStoreFileWith(NSString *path, int operation, BOOL create, BOOL owned) 
     int fd = open(path.fileSystemRepresentation, O_RDWR | (create ? O_CREAT : 0) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
     struct stat st;
+    int failed = EPERM;   // not a plain file of the right owner
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (!owned || st.st_uid == getuid())) {
         int rc;
         do { rc = flock(fd, operation); } while (rc < 0 && errno == EINTR);
         if (rc == 0) return fd;
+        failed = errno;
     }
     close(fd);
+    errno = failed;
     return -1;
+}
+
+BOOL MMStoreFileStillAt(NSString *path, int fd) {
+    struct stat held, now;
+    return path.length && fd >= 0 && fstat(fd, &held) == 0 && lstat(path.fileSystemRepresentation, &now) == 0 &&
+        held.st_dev == now.st_dev && held.st_ino == now.st_ino;
 }
 
 NSString *MMPrefsTarget(void) {

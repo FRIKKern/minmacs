@@ -684,3 +684,25 @@ NSString *MMRemovalPutBack(NSArray<MMUndoRecord *> *parts) {
     }
     return problems.count ? [problems componentsJoinedByString:@"; "] : nil;
 }
+
+#pragma mark - A family clean's own leftovers
+
+BOOL MMRemovalDropEmptyTrashHolder(NSString *to, NSDictionary *identity) {
+    if (!to.length || !Spelled(to)) return NO;
+    NSString *real = MMRemovalRealPath(to);
+    if (!real) return NO;
+    NSString *testTrash = MMRemovalTestHome() ? (MMRemovalRealPath(MMTrashFolder() ?: @"") ?: @"") : nil;
+    if (!MMPathLiesInTrash(real, MMRemovalRealPath(NSHomeDirectory()), getuid(), testTrash)) return NO;
+    struct stat st;
+    if (lstat(real.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || MMFileIsEntry(real, identity) != 1) return NO;
+    // rmdir removes only an empty folder: one that holds anything stays where it is.
+    return rmdir(real.fileSystemRepresentation) == 0;
+}
+
+void MMRemovalDropUndoLock(NSString *lock, int fd) {
+    NSString *own = [MMSupportDir() stringByAppendingPathComponent:@"family-undo"];
+    if (!lock.length || ![lock.stringByDeletingLastPathComponent isEqualToString:own] ||
+        ![lock.pathExtension isEqualToString:@"lock"]) return;
+    // Only while fd still holds the very file at that path, so a lock file another process made since stays.
+    if (MMStoreFileStillAt(lock, fd)) (void)unlinkat(AT_FDCWD, lock.fileSystemRepresentation, 0);
+}

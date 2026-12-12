@@ -239,11 +239,9 @@ static NSString *HeldUndoLockPath(NSString *rid) {
     return [[MMSupportDir() stringByAppendingPathComponent:@"family-undo"] stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"lock"]];
 }
 
-/// Whether the lock file's path still names the very file fd locked: one removed or replaced is no lock.
-static BOOL HeldUndoLockIntact(NSString *path, int fd) {
-    struct stat a, b;
-    return path && fd >= 0 && fstat(fd, &a) == 0 && lstat(path.fileSystemRepresentation, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-}
+/// Whether the lock file's path still names the very file fd locked: one removed or replaced is no lock. A live look
+/// at the open file and its path, in Store, never a device number a record keeps.
+static BOOL HeldUndoLockIntact(NSString *path, int fd) { return path && MMStoreFileStillAt(path, fd); }
 
 /// The one way the clean, Undo and the listing take a record's lock: the file is made when it is missing, and the
 /// lock counts only while its path still names the file that was locked, so a lock file removed or replaced while
@@ -259,15 +257,10 @@ static int HeldUndoLock(NSString *rid, int operation, BOOL *busy) {
     // A link there would put every lock wherever it points.
     if (lstat(dir.fileSystemRepresentation, &ds) != 0 || !S_ISDIR(ds.st_mode) || ds.st_uid != getuid()) return -1;
     for (int tries = 0; tries < 8; tries++) {
-        int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
-        if (fd < 0) return -1;
-        struct stat st;
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid()) { close(fd); return -1; }
-        int rc;
-        do { rc = flock(fd, operation); } while (rc < 0 && errno == EINTR);
-        if (rc != 0) {
+        // Through Store's one no-follow lock open, so Undo itself opens only the file it saves entry by entry, issue #97.
+        int fd = MMLockStoreFileWith(path, operation, YES, YES);
+        if (fd < 0) {
             if (busy) *busy = errno == EWOULDBLOCK;
-            close(fd);
             return -1;
         }
         if (HeldUndoLockIntact(path, fd)) return fd;
@@ -281,8 +274,8 @@ static int HeldUndoLock(NSString *rid, int operation, BOOL *busy) {
 /// lock, and opens it again. Only the listing's shared look leaves one, for a pending record, until its Undo.
 static void HeldUndoUnlock(NSString *rid, int fd) {
     if (fd < 0) return;
-    NSString *path = HeldUndoLockPath(rid);
-    if (HeldUndoLockIntact(path, fd)) unlink(path.fileSystemRepresentation);
+    // The one place in Act that deletes does it, and only this lock file while fd still holds it.
+    MMRemovalDropUndoLock(HeldUndoLockPath(rid), fd);
     close(fd);
 }
 
@@ -632,8 +625,9 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h);
 /// folder that holds anything, or is another one, stays where it is.
 static void DropEmptyHolder(MMUndoRecord *r, NSDictionary *h) {
     NSString *from = MMRecordString(h, @"from"), *to = MMRecordString(h, @"to");
-    if (!from.length || !to.length || MMFileIsEntry(to, h) != 1) return;
-    if (rmdir(to.fileSystemRepresentation) == 0) MMRemovalTrashListDrop(r.rid, from, to);
+    if (!from.length || !to.length) return;
+    // The one place in Act that deletes removes it, MMRemovalApply.m, only while it is that very folder.
+    if (MMRemovalDropEmptyTrashHolder(to, h)) MMRemovalTrashListDrop(r.rid, from, to);
 }
 
 /// The members' entries of a "held" folder, each {from, to, ino, vol | dev} as -moveBack:from: takes them: from is
