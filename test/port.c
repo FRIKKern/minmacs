@@ -5,6 +5,7 @@
 //   port free <port>                  prints the first port from <port> up that nothing accepts on
 //   port wait <port> [tenths]         waits until it accepts, 100 tenths of a second at most; exit 0 if it does
 //   port gone <port> [tenths]         waits until it no longer accepts, as long; exit 0 if it stopped
+//   port register-spawned <pid>      records the identity of a process this fixture spawned
 //   port unix <path> [seconds]        sends stdin to a unix socket, closes the sending side and prints the reply,
 //                                     2 seconds at most; with seconds, connects, sends nothing and holds that long
 #include <arpa/inet.h>
@@ -16,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "../Sources/Core/Act/MMTestSpawned.h"
 
 static int Accepts(int port) {
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -47,8 +49,13 @@ static int Unix(const char *path, int hold) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "usage: port listening|free|wait|gone <port> [tenths], or port unix <path> [seconds]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: port listening|free|wait|gone <port> [tenths], port unix <path> [seconds], or port register-spawned <pid>\n"); return 2; }
     const char *verb = argv[1];
+    if (!strcmp(verb, "register-spawned")) {
+        char *end;
+        long pid = strtol(argv[2], &end, 10);
+        return !*end && pid > 1 && pid <= INT_MAX && MMTestRegisterSpawned((pid_t)pid) ? 0 : 1;
+    }
     if (!strcmp(verb, "unix")) return Unix(argv[2], argc > 3 ? atoi(argv[3]) : 0);
     int port = atoi(argv[2]), tenths = argc > 3 ? atoi(argv[3]) : 100;
     if (port <= 0 || port > 65535) return 2;

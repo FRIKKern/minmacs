@@ -12,6 +12,7 @@
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/wait.h>
+#import "Core/Act/MMTestSpawned.h"
 #import "Core/MMCore.h"
 
 extern char **environ;
@@ -53,6 +54,7 @@ static MMProcKey Spawn(NSString *mode, int seconds) {
     usleep(100000);
     MMProcKey k = KeyOf(pid);
     [gStarted addObject:V(k)];
+    if (!MMTestRegisterSpawned(pid)) abort();
     return k;
 }
 static void Reap(void) { int st; while (waitpid(-1, &st, WNOHANG) > 0) {} }
@@ -527,7 +529,10 @@ static void Stops(void) {
     T(@"stop action: the fixture is stopped and the record done", @"no done", [NSString stringWithFormat:@"%@ %@", YN(Running(plain)), rec.state == MMUndoDone ? @"done" : Or(err)]);
     T(@"stop action: undo runs the restart command", @"nil", Or([MMUndo.shared restore:rec.rid]));
     pid_t again = [[MMUndo.shared record:rec.rid].payload[@"restored"][@"restartedPid"] intValue];
-    if (again > 0) [gStarted addObject:V(KeyOf(again))];
+    if (again > 0) {
+        [gStarted addObject:V(KeyOf(again))];
+        if (!MMTestRegisterSpawned(again)) abort();
+    }
     usleep(300000);
     T(@"stop action: the restarted fixture runs", @"yes", YN(again > 0 && Running(KeyOf(again))));
     if (again > 0 && Running(KeyOf(again))) { MMStop(@[V(KeyOf(again))], MMStopTerm, 3); Reap(); }
@@ -546,7 +551,10 @@ static void Stops(void) {
         });
     dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
     pid_t once = [[MMUndo.shared record:twice.rid].payload[@"restored"][@"restartedPid"] intValue];
-    if (once > 0) [gStarted addObject:V(KeyOf(once))];
+    if (once > 0) {
+        [gStarted addObject:V(KeyOf(once))];
+        if (!MMTestRegisterSpawned(once)) abort();
+    }
     T(@"undo: two restores at once run the restart once", @"1", @(ran).stringValue);
 
     // A stop that failed left its server running. Restoring its record must not start a second copy.

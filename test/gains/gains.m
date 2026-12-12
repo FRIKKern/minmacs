@@ -7,6 +7,7 @@
 #import <sqlite3.h>
 #import <sys/sysctl.h>
 #import <sys/wait.h>
+#import "Core/Act/MMTestSpawned.h"
 #import "Core/MMCore.h"
 
 extern char **environ;
@@ -52,6 +53,7 @@ static MMProcKey Spawn(int mb) {
         if (p && p.footprint >= ((uint64_t)mb << 20)) break;
     }
     [gStarted addObject:V(k)];
+    if (!MMTestRegisterSpawned(pid)) abort();
     return k;
 }
 static NSString *Path(NSString *name) { return [gDir stringByAppendingPathComponent:name]; }

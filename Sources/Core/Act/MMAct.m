@@ -8,6 +8,9 @@
 #import <sys/mount.h>
 #import <sys/sysctl.h>
 #import "Core/Act/MMAct.h"
+#ifdef MM_TESTS
+#import "Core/Act/MMTestSpawned.h"
+#endif
 #import "Core/Store/MMQuiet.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Runtime/MMRuntime.h"
@@ -379,6 +382,10 @@ NSString *MMStopWhyNot(MMProcKey key) {
     if ((uint64_t)kp.kp_proc.p_starttime.tv_sec != key.startSec) return @"its pid now belongs to another process";
     if (kp.kp_eproc.e_ucred.cr_uid != getuid()) return @"it belongs to another user";
     if (!MMProcAlive(key)) return @"it has already exited";
+#ifdef MM_TESTS
+    if (len != sizeof kp || !MMTestSpawnedContains(key.pid, kp.kp_proc.p_starttime))
+        return @"the test did not register this process";
+#endif
     return nil;
 }
 
