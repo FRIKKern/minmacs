@@ -118,7 +118,7 @@ NSUInteger MMLogMainThreadWrites(void) { return atomic_load(&gMainWrites); }
     if (!(self = [super init])) return nil;
     if (NSThread.isMainThread) atomic_fetch_add(&gMainOpens, 1);
     _q = MMQueue(@"core", @"log", QOS_CLASS_UTILITY);   // one queue for every log in this process
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(path.stringByDeletingLastPathComponent);
     if (sqlite3_open_v2(path.fileSystemRepresentation, &_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
         NSLog(@"MinMacs: cannot open the log at %@: %s", path, _db ? sqlite3_errmsg(_db) : "no memory");
         sqlite3_close(_db); _db = NULL;

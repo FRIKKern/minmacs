@@ -125,7 +125,7 @@ static NSDictionary *TotalsJSON(NSDictionary<NSString *, MMGainTotal *> *by) {
 - (instancetype)initWithPath:(NSString *)path {
     if (!(self = [super init])) return nil;
     _q = MMQueue(@"core", @"gains", QOS_CLASS_UTILITY);
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(path.stringByDeletingLastPathComponent);
     if (sqlite3_open_v2(path.fileSystemRepresentation, &_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
         NSLog(@"MinMacs: cannot open the gains table at %@: %s", path, _db ? sqlite3_errmsg(_db) : "no memory");
         sqlite3_close(_db); _db = NULL;

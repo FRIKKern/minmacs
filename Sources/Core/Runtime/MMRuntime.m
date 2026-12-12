@@ -143,7 +143,7 @@ static void CrumbSetUp(void) {
     dispatch_once(&once, ^{
         NSString *dir = [MMSupportDir() stringByAppendingPathComponent:@"running"];
         NSFileManager *files = NSFileManager.defaultManager;
-        [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(dir);
         gCrumbs = [NSMutableArray new];
         struct stat st;
         if (lstat(dir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return;
