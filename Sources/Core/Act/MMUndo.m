@@ -253,7 +253,9 @@ static int HeldUndoLock(NSString *rid, int operation, BOOL *busy) {
     if (!path) return -1;
     NSString *dir = path.stringByDeletingLastPathComponent;
     struct stat ds;
-    if (mkdir(dir.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return -1;
+    // Issue #179: an inherited umask such as 0177 makes it 0600, and then no lock file can be made in it.
+    if (mkdir(dir.fileSystemRepresentation, 0700) == 0) MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
+    else if (errno != EEXIST) return -1;
     // A link there would put every lock wherever it points.
     if (lstat(dir.fileSystemRepresentation, &ds) != 0 || !S_ISDIR(ds.st_mode) || ds.st_uid != getuid()) return -1;
     for (int tries = 0; tries < 8; tries++) {
