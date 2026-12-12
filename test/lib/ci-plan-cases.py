@@ -1,0 +1,499 @@
+"""Fixture cases for tools/ci-plan.py and for ci.yml's queue, test, gate and merge-gate jobs, run by test/harness.sh.
+
+  python3 -I test/lib/ci-plan-cases.py <repository root> <empty work folder>
+
+Prints one line per case, "name<TAB>want<TAB>got", which harness.sh hands to check. Exits 0 when every case ran (a
+case that ran and got the wrong answer still exits 0: check reports it), and non-zero when a case could not run.
+
+- The plan: the real tools/ci-plan.py on small git repositories made here, each with GitHub's pull request merge commit
+  (first parent the base, second the head) and an event file: an ordinary pull request, a train, a fork, a push and a
+  run by hand, a deletion and a rename, a base that moved, a train behind main, a checkout without the merge commit's
+  parents (fetch depth 1), a checkout that is not the merge commit, a broken event, and a section in no shard.
+- The gate and merge-gate steps: their scripts, read from ci.yml, with each result a job can have (cancelled
+  included).
+- Who gets merge-gate and a self-hosted runner: the job name, the queue job's if and the test job's runs-on, read from
+  ci.yml and worked out here for each kind of event by a small evaluator of GitHub's expression language (literals,
+  contexts, ! == != && || and parentheses, startsWith, contains, fromJSON; strings compare ignoring case, as GitHub's do).
+Standard library only; runs on macOS's /usr/bin/python3 (3.9).
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1]).resolve()
+WORK = Path(sys.argv[2]).resolve()
+PLAN = ROOT / "tools" / "ci-plan.py"
+CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+REPO = "FRIKKern/minmacs"
+FORK = "someone/minmacs"
+GIT_ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=str(WORK),
+               GIT_AUTHOR_NAME="ci-plan cases", GIT_AUTHOR_EMAIL="cases@invalid",
+               GIT_COMMITTER_NAME="ci-plan cases", GIT_COMMITTER_EMAIL="cases@invalid", LC_ALL="C")
+
+
+def emit(name, want, got):
+    print(f"{name}\t{want}\t{got}")
+
+
+# --- the plan on fixture repositories
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=cwd, env=GIT_ENV, check=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode().strip()
+
+
+def write(repo, path, text="x\n"):
+    p = repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def commit(repo, message, changes=(), removes=(), moves=()):
+    for path in removes:
+        git(repo, "rm", "-q", path)
+    for old, new in moves:
+        (repo / new).parent.mkdir(parents=True, exist_ok=True)
+        git(repo, "mv", old, new)
+    for path, text in changes:
+        write(repo, path, text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+SECTIONS = sorted(p.name for p in (ROOT / "test").glob("*.sh"))
+FILES = ("Sources/Core/Know/MMGit.m", "Sources/Core/Review/MMReview.m", "Sources/Core/Graph/MMGraph.m",
+         "Sources/Core/Runtime/MMWorker.m", "Sources/UI/MMView.m", "docs/README.md", "test/git/fixture.txt")
+counter = [0]
+
+
+def fixture(head_changes=None, base_moves=None, train_merges_base=False, mutate_tree=None):
+    """A repository with main at B; a head commit H off B (head_changes: a commit() keyword dict); main moved on to B2
+    when base_moves is given; and GitHub's merge commit M (parents B2 or B, then H) checked out. With
+    train_merges_base the head first merges main, as an up-to-date train does. Returns (repo, head sha, merge sha)."""
+    counter[0] += 1
+    repo = WORK / f"repo{counter[0]}"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    for name in SECTIONS:
+        write(repo, f"test/{name}", "")
+    for path in FILES:
+        write(repo, path)
+    if mutate_tree:
+        mutate_tree(repo)
+    base = commit(repo, "B")
+    git(repo, "checkout", "-q", "-b", "topic")
+    commit(repo, "H", **(head_changes or {}))
+    git(repo, "checkout", "-q", "main")
+    if base_moves:
+        commit(repo, "B2", **base_moves)
+    if train_merges_base:
+        git(repo, "checkout", "-q", "topic")
+        git(repo, "merge", "-q", "--no-ff", "--no-edit", "main")
+        git(repo, "checkout", "-q", "main")
+    head = git(repo, "rev-parse", "topic")
+    git(repo, "checkout", "-q", "--detach", "main")
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "-m", "Merge into main", head)
+    merge = git(repo, "rev-parse", "HEAD")
+    git(repo, "branch", "-q", "merge-ref", merge)
+    return repo, head, merge
+
+
+def shallow(repo, depth):
+    """A clone of the merge commit as actions/checkout makes it: fetch-depth commits deep."""
+    counter[0] += 1
+    clone = WORK / f"clone{counter[0]}"
+    git(WORK, "clone", "-q", f"--depth={depth}", "--branch", "merge-ref", repo.as_uri(), str(clone))
+    return clone
+
+
+def pr_event(head, ref="feature/x", head_repo=REPO, base_ref="main"):
+    return {"pull_request": {"head": {"sha": head, "ref": ref, "repo": None if head_repo is None else
+                                      {"full_name": head_repo}},
+                             "base": {"ref": base_ref, "sha": "0" * 40}}}
+
+
+def plan(cwd, event_name, event=None, raw_event=None, output=True):
+    counter[0] += 1
+    ev = WORK / f"event{counter[0]}.json"
+    ev.write_text(raw_event if raw_event is not None else json.dumps(event or {}))
+    out = WORK / f"output{counter[0]}"
+    env = dict(GIT_ENV, GITHUB_EVENT_NAME=event_name, GITHUB_EVENT_PATH=str(ev), GITHUB_REPOSITORY=REPO)
+    if output:
+        env["GITHUB_OUTPUT"] = str(out)
+    p = subprocess.run([sys.executable, "-I", str(PLAN)], cwd=cwd, env=env, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    values = {}
+    if out.exists():
+        for line in out.read_text().splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value
+    return p.returncode, values, p.stdout.decode() + p.stderr.decode()
+
+
+def summary(result):
+    rc, out, _ = result
+    if rc:
+        return f"exit {rc}"
+    return f"{out.get('suite')} {out.get('shards')} {out.get('head_tested')}"
+
+
+def shard5(result):
+    jobs = json.loads(result[1].get("matrix", '{"include":[]}'))["include"]
+    five = [job for job in jobs if job["shard"] == 5]
+    return "bench" if five and "bench" in five[0]["sections"].split() else "no bench"
+
+
+def plan_cases():
+    repo, head, _ = fixture()
+    full = plan(repo, "push", {})
+    emit("a push to main runs the full suite", "full 1 2 3 4 5 true", summary(full))
+    emit("on a push shard 5 runs the bench", "bench", shard5(full))
+    jobs = json.loads(full[1]["matrix"])["include"]
+    emit("on a push shards 1 and 4 are gui, and 1 renders", "1:gui,render 2:- 3:- 4:gui 5:-",
+         " ".join(f"{j['shard']}:" + (",".join(k for k in ("gui", "render") if j[k]) or "-") for j in jobs))
+    emit("a run by hand runs the full suite", "full 1 2 3 4 5 true", summary(plan(repo, "workflow_dispatch", {})))
+
+    cases = (
+        ("an ordinary pull request changing a doc runs shard 5 alone", {"changes": [("docs/README.md", "y\n")]},
+         "review 5"),
+        ("one changing git facts runs 2, 3 and 5", {"changes": [("Sources/Core/Know/MMGit.m", "y\n")]},
+         "review 2 3 5"),
+        ("one changing Review runs 3 and 5", {"changes": [("Sources/Core/Review/MMReview.m", "y\n")]}, "review 3 5"),
+        ("a path with no rule runs 2, 3 and 5", {"changes": [("Sources/Core/Runtime/MMWorker.m", "y\n")]},
+         "review 2 3 5"),
+        ("a new path with no rule runs 2, 3 and 5", {"changes": [("Sources/Brand/New.m", "y\n")]}, "review 2 3 5"),
+        ("a deleted file still picks its shard", {"removes": ["Sources/Core/Graph/MMGraph.m"]}, "review 2 5"),
+        ("a rename picks the shards of both of its sides",
+         {"moves": [("Sources/Core/Review/MMReview.m", "Sources/UI/MMReview.m")]}, "review 3 5"),
+        ("a section's own test files pick its shard, a gui section's none",
+         {"changes": [("test/git/fixture.txt", "y\n"), ("test/window.sh", "# y\n")]}, "review 2 5"),
+        ("a change to ci.yml runs 2, 3 and 5", {"changes": [(".github/workflows/ci.yml", "y\n")]}, "review 2 3 5"),
+        ("a change to the plan itself runs 2, 3 and 5", {"changes": [("tools/ci-plan.py", "y\n")]}, "review 2 3 5"),
+    )
+    for name, change, want in cases:
+        repo, head, _ = fixture(head_changes=change)
+        result = plan(repo, "pull_request", pr_event(head))
+        emit(name, want + " true", summary(result))
+    emit("an ordinary pull request's shard 5 runs no bench", "no bench", shard5(result))
+
+    repo, head, _ = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
+                            base_moves={"changes": [("Sources/Core/Review/MMReview.m", "main\n")]})
+    emit("what main changed since the branch point is not the pull request's", "review 5 false",
+         summary(plan(repo, "pull_request", pr_event(head))))
+    emit("with depth 2, as the plan job fetches, the paths are read", "review 5 false",
+         summary(plan(shallow(repo, 2), "pull_request", pr_event(head))))
+    result = plan(shallow(repo, 1), "pull_request", pr_event(head))
+    emit("without the merge commit's parents (depth 1) it runs every review shard", "review 2 3 5 false",
+         summary(result))
+    emit("and says why", "yes", "yes" if "::warning::ci-plan: " in result[2] else "no")
+    git(repo, "checkout", "-q", "--detach", head)
+    emit("a checkout that is not the merge commit runs every review shard", "review 2 3 5 false",
+         summary(plan(repo, "pull_request", pr_event(head))))
+
+    # Trains, forks and the head's repository.
+    repo, head, _ = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
+                            base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]}, train_merges_base=True)
+    emit("this repository's train holding main's newest commit runs the full suite on its own head",
+         "full 1 2 3 4 5 true", summary(plan(repo, "pull_request", pr_event(head, "train/7"))))
+    emit("so does a train to dev-integration", "full 1 2 3 4 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, "train/7", base_ref="dev-integration"))))
+    emit("a fork's train/ branch is an ordinary pull request", "review 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, "train/7", FORK))))
+    emit("a deleted fork's head repository is no train", "review 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, "train/7", None))))
+    emit("a branch with train/ further in is no train", "review 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, "x/train/7"))))
+    repo, head, _ = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
+                            base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]})
+    emit("a train behind main still runs the full suite, but its own head was not tested", "full 1 2 3 4 5 false",
+         summary(plan(repo, "pull_request", pr_event(head, "train/8"))))
+
+    # Errors stop the plan, so gate and merge-gate go red.
+    repo, head, _ = fixture(mutate_tree=lambda r: write(r, "test/newsection.sh", ""))
+    result = plan(repo, "push", {})
+    emit("a section of test/ in no shard stops the plan", "exit 1 no output",
+         f"exit {result[0]} " + ("output" if result[1] else "no output"))
+    emit("and names it", "yes", "yes" if "In no shard: ['newsection']" in result[2] else "no")
+    repo, head, _ = fixture(mutate_tree=lambda r: (r / "test" / "git.sh").unlink())
+    result = plan(repo, "push", {})
+    emit("a shard's section with no test/<section>.sh stops the plan", "exit 1 yes",
+         f"exit {result[0]} " + ("yes" if "no test/<section>.sh: ['git']" in result[2] else "no"))
+    repo, head, _ = fixture()
+    emit("a broken event file stops the plan", "exit 1", summary(plan(repo, "pull_request", raw_event="{")))
+    emit("an event with no pull request stops the plan", "exit 1", summary(plan(repo, "pull_request", {})))
+    emit("an event the plan does not know stops it", "exit 1",
+         summary(plan(repo, "pull_request_target", pr_event(head))))
+    emit("no GITHUB_OUTPUT stops the plan", "exit 1", summary(plan(repo, "push", {}, output=False)))
+    p = subprocess.run([sys.executable, "-I", str(PLAN), "--check-coverage"], cwd=ROOT, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    emit("this tree's sections are each in one shard", 0, p.returncode)
+
+
+# --- ci.yml's steps and expressions
+
+def job_block(job):
+    m = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z][\w-]*:\n|\Z)", CI, re.S | re.M)
+    if not m:
+        raise SystemExit(f"ci-plan-cases: no job {job} in ci.yml")
+    return m.group(1)
+
+
+def field(job, name, indent=4):
+    m = re.search(rf"^{' ' * indent}{name}: \$\{{\{{ (.*) \}}\}}$", job_block(job), re.M)
+    if not m:
+        raise SystemExit(f"ci-plan-cases: no {name} expression in job {job}")
+    return m.group(1)
+
+
+def run_script(job):
+    m = re.search(r"^        run: \|\n((?:^          .*\n|^\s*\n)+)", job_block(job), re.M)
+    if not m:
+        raise SystemExit(f"ci-plan-cases: no run script in job {job}")
+    return "set -e\n" + "".join(line[10:] + "\n" for line in m.group(1).splitlines())
+
+
+def step(job, env):
+    p = subprocess.run(["bash", "-c", run_script(job)], env=dict(os.environ, **env), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    return p.returncode
+
+
+class Expr:
+    """GitHub Actions expressions: enough of the language for the lines ci.yml routes and names jobs with."""
+
+    TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>-?\d+(?:\.\d+)?)|(?P<op>==|!=|&&|\|\||[!().,\[\]])"
+                       r"|(?P<name>[A-Za-z_][\w-]*))")
+
+    def __init__(self, text, context):
+        self.tokens, pos = [], 0
+        while pos < len(text):
+            m = self.TOKEN.match(text, pos)
+            if not m or m.end() == pos:
+                if text[pos:].strip() == "":
+                    break
+                raise ValueError(f"cannot read the expression at {text[pos:]!r}")
+            kind = m.lastgroup
+            self.tokens.append((kind, m.group(kind)))
+            pos = m.end()
+        self.i, self.context = 0, context
+
+    def value(self):
+        v = self.or_()
+        if self.i != len(self.tokens):
+            raise ValueError(f"unexpected {self.tokens[self.i]}")
+        return v
+
+    def peek(self, *ops):
+        return self.i < len(self.tokens) and self.tokens[self.i][0] == "op" and self.tokens[self.i][1] in ops
+
+    def take(self, op):
+        if not self.peek(op):
+            raise ValueError(f"expected {op}")
+        self.i += 1
+
+    def or_(self):
+        v = self.and_()
+        while self.peek("||"):
+            self.i += 1
+            right = self.and_()
+            v = v if truthy(v) else right
+        return v
+
+    def and_(self):
+        v = self.eq()
+        while self.peek("&&"):
+            self.i += 1
+            right = self.eq()
+            v = right if truthy(v) else v
+        return v
+
+    def eq(self):
+        v = self.unary()
+        while self.peek("==", "!="):
+            op = self.tokens[self.i][1]
+            self.i += 1
+            same = equal(v, self.unary())
+            v = same if op == "==" else not same
+        return v
+
+    def unary(self):
+        if self.peek("!"):
+            self.i += 1
+            return not truthy(self.unary())
+        return self.primary()
+
+    def primary(self):
+        kind, text = self.tokens[self.i]
+        self.i += 1
+        if kind == "op" and text == "(":
+            v = self.or_()
+            self.take(")")
+            return v
+        if kind == "str":
+            return text[1:-1].replace("''", "'")
+        if kind == "num":
+            return float(text)
+        if kind != "name":
+            raise ValueError(f"unexpected {text}")
+        if text in ("true", "false"):
+            return text == "true"
+        if text == "null":
+            return None
+        if self.peek("("):
+            self.i += 1
+            args = []
+            while not self.peek(")"):
+                args.append(self.or_())
+                if self.peek(","):
+                    self.i += 1
+            self.take(")")
+            return call(text, args)
+        v = self.context.get(text)
+        while self.peek("."):
+            self.i += 1
+            key = self.tokens[self.i][1]
+            self.i += 1
+            v = v.get(key) if isinstance(v, dict) else None
+        return v
+
+
+def truthy(v):
+    return not (v is None or v is False or v == 0 or v == "")
+
+
+def number(v):
+    if v is None:
+        return 0.0
+    if isinstance(v, bool):
+        return float(v)
+    if isinstance(v, float):
+        return v
+    try:
+        return float(v.strip() or 0) if isinstance(v, str) else float("nan")
+    except ValueError:
+        return float("nan")
+
+
+def equal(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        return a.casefold() == b.casefold()
+    if type(a) is type(b) and not isinstance(a, (str, float)):
+        return a == b
+    return number(a) == number(b)
+
+
+def call(name, args):
+    name = name.lower()
+    if name == "startswith":
+        return isinstance(args[0], str) and args[0].casefold().startswith(str(args[1]).casefold())
+    if name == "contains":
+        if isinstance(args[0], list):
+            return any(equal(x, args[1]) for x in args[0])
+        return str(args[1]).casefold() in str(args[0] or "").casefold()
+    if name == "fromjson":
+        return json.loads(args[0])
+    raise ValueError(f"no function {name}")
+
+
+def evaluate(text, context):
+    return Expr(text, context).value()
+
+
+def contexts():
+    """(name, github context) for each kind of run, as GitHub fills it."""
+    def pr(head_repo, ref, base="main"):
+        event = {"pull_request": {"head": {"ref": ref, "repo": None if head_repo is None else
+                                           {"full_name": head_repo}}, "base": {"ref": base}}}
+        return {"event_name": "pull_request", "repository": REPO, "head_ref": ref, "base_ref": base, "event": event}
+    return (
+        ("an internal train to main", pr(REPO, "train/7")),
+        ("an internal train to dev-integration", pr(REPO, "train/7", "dev-integration")),
+        ("an ordinary internal pull request", pr(REPO, "feature/x")),
+        ("an internal branch with train/ further in", pr(REPO, "x/train/7")),
+        ("a fork's train/ pull request", pr(FORK, "train/7")),
+        ("a fork's ordinary pull request", pr(FORK, "feature/x")),
+        ("a deleted fork's pull request", pr(None, "train/7")),
+        ("a push to main", {"event_name": "push", "repository": REPO, "head_ref": "", "base_ref": "", "event": {}}),
+        ("a run by hand", {"event_name": "workflow_dispatch", "repository": REPO, "head_ref": "", "base_ref": "",
+                           "event": {}}),
+    )
+
+
+def expression_cases():
+    name = field("train-gate", "name")
+    emit("merge-gate's step reads the same expression as its name", "same",
+         "same" if re.search(r"^          CHECK: \$\{\{ " + re.escape(name) + r" \}\}$", job_block("train-gate"), re.M)
+         else "differs")
+    queue_if = field("queue", "if")
+    runs_on = field("test", "runs-on")
+    for what, github in contexts():
+        internal_train = what == "an internal train to main"
+        emit(f"{what}: the check is", "merge-gate" if internal_train else "not a train",
+             evaluate(name, {"github": github}))
+        own = github["event_name"] != "pull_request" or (
+            (github["event"]["pull_request"]["head"]["repo"] or {}).get("full_name") == REPO)
+        admitted = what in ("an ordinary internal pull request", "an internal branch with train/ further in")
+        emit(f"{what}: the queue job, which runs self-hosted, runs", "yes" if admitted else "no",
+             "yes" if truthy(evaluate(queue_if, {"github": github, "vars": {"PR_ADMIT_RUNNER": "true"}})) else "no")
+        for gui in (True, False):
+            for vars_ in ({"USE_STUDIO_RUNNER": "true"}, {"GUI_SHARDS_HOSTED": "true"}):
+                got = evaluate(runs_on, {"github": github, "vars": vars_, "matrix": {"gui": gui}})
+                if not own:
+                    want = "macos-15"
+                elif gui:
+                    want = "macos-15" if vars_.get("GUI_SHARDS_HOSTED") == "true" else "self-hosted,mm,gui"
+                else:
+                    want = "self-hosted,mm" if vars_.get("USE_STUDIO_RUNNER") == "true" else "macos-15"
+                emit(f"{what}: a {'gui' if gui else 'non-gui'} shard with {','.join(vars_)} runs on", want,
+                     ",".join(got) if isinstance(got, list) else got)
+    # The name is case-blind, as GitHub's startsWith is; the plan is not, so such a train fails closed.
+    train_caps = contexts()[0][1]
+    train_caps = dict(train_caps, event={"pull_request": {"head": {"ref": "Train/7", "repo": {"full_name": REPO}},
+                                                          "base": {"ref": "main"}}})
+    emit("an internal Train/7 is named merge-gate, but the plan runs no full suite on it", "merge-gate",
+         evaluate(name, {"github": train_caps}))
+
+    # Only the queue and test jobs may name a self-hosted runner, no runner choice reads the plan's outputs, and a label
+    # never starts a run.
+    lines = [line.strip() for line in CI.splitlines() if line.strip().startswith("runs-on:")]
+    emit("only the queue and test jobs name self-hosted runners", 2, sum("self-hosted" in line for line in lines))
+    emit("no runs-on and no queue if reads another job's output", "none",
+         ", ".join(line for line in lines + [queue_if] if "needs." in line) or "none")
+    emit("a label starts no run", "no", "yes" if re.search(r"^    types: .*labeled", CI, re.M) else "no")
+    emit("no job's id is merge-gate", "no", "yes" if re.search(r"^  merge-gate:", CI, re.M) else "no")
+
+
+def step_cases():
+    for plan_result, tests, want in (("success", "success", 0), ("success", "failure", 1),
+                                     ("success", "cancelled", 1), ("success", "skipped", 1),
+                                     ("failure", "skipped", 1), ("cancelled", "cancelled", 1), ("", "", 1)):
+        emit(f"gate with the plan {plan_result or 'unknown'} and the shards {tests or 'unknown'} exits", want,
+             step("gate", {"PLAN": plan_result, "TESTS": tests, "SHARDS": "5"}))
+    good = {"CHECK": "merge-gate", "PLAN": "success", "GATE": "success", "SUITE": "full", "SHARDS": "1 2 3 4 5",
+            "HEAD_TESTED": "true"}
+    emit("merge-gate on a train that passed the full suite on its own head exits", 0, step("train-gate", good))
+    for change, what in (({"SUITE": "review", "SHARDS": "5"}, "a review suite"),
+                         ({"SHARDS": "1 2 3 5"}, "a shard missing"),
+                         ({"GATE": "failure"}, "gate red"),
+                         ({"GATE": "cancelled"}, "gate cancelled"),
+                         ({"GATE": "skipped"}, "gate skipped"),
+                         ({"PLAN": "failure", "SUITE": "", "SHARDS": "", "HEAD_TESTED": ""}, "no plan"),
+                         ({"HEAD_TESTED": "false"}, "a train behind main")):
+        emit(f"merge-gate on a train with {what} exits", 1, step("train-gate", dict(good, **change)))
+    emit("on any other run, named not a train, it passes whatever ran", 0,
+         step("train-gate", {"CHECK": "not a train", "PLAN": "failure", "GATE": "cancelled"}))
+
+
+if __name__ == "__main__":
+    if WORK.exists():
+        shutil.rmtree(WORK)
+    WORK.mkdir(parents=True)
+    plan_cases()
+    step_cases()
+    expression_cases()

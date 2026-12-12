@@ -4,32 +4,54 @@ on:
     branches: [main]
   pull_request:
     branches: [main, dev-integration]
-    # labeled: adding the ready label starts the run that runs every shard (see "Which shards run" below).
-    types: [opened, synchronize, reopened, labeled]
+    # No labeled: a label never starts CI, so the merge queue's ready label makes no second run of the same commit.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 # A newer push to the same pull request stops the run it replaces, so the macOS runners go to the newest commit.
 #
-# Where the macOS jobs run: on the owner's Mac Studio (self-hosted, label studio-mm) only when the repository variable
-# USE_STUDIO_RUNNER is 'true' and the code is this repository's own: a push to main, a run by hand, or a pull request
-# whose head branch lives here. Anything else, a fork's pull request above all, runs on GitHub's macos-15. A fork can
-# edit this file in its own pull request, so this line is not the guard: every fork run waits for the owner's
-# approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
-# before a step runs. Setting the variable to anything but true, or deleting it, is the off switch: back to macos-15.
-# The gate job stays on ubuntu-latest. release.yml stays on GitHub's runners.
+# Which shards run: the plan job (tools/ci-plan.py) picks them.
+# - The full suite, all five shards with the renders on shard 1 and the bench in shard 5: a push to main, a run by
+#   hand, and a pull request from one of this repository's train/* branches (the merge trains).
+# - Any other pull request: shard 5 without the bench, as the smoke check, plus shard 2 and/or 3 when the paths it
+#   changes are tested there; a path the plan has no rule for gets 2, 3 and 5. The gui shards 1 and 4 and the bench
+#   run on the train.
+# main takes a pull request only on a train. The ruleset on main requires gate and merge-gate, and only a pull request
+# from this repository's train/* branch to main publishes a check named merge-gate (the merge-gate job below).
 #
-# Which shards run (the account has five hosted macOS slots, shared by every repository):
-# - test 1 and test 4 (gui: render-bin's windows and PNGs, the window tests) run on every run, on the Air's runners
-#   (labels mm and gui; no Studio runner carries either). A fork's pull request never reaches them: its gui shards run
-#   on macos-15, and only once it is labelled ready. The repository variable GUI_SHARDS_HOSTED='true' is their off
-#   switch, back to macos-15, for when the Air's runners are down.
-# - test 2, 3 and 5 and bench run on a push to main, a run by hand, and a pull request labelled ready; where, as above
-#   (USE_STUDIO_RUNNER). A pull request without the label runs only the gui shards, and gate fails with "add the ready
-#   label to run the macOS shards", so an unlabelled pull request can never pass as if the shards had run.
-#   Adding any label starts a new run (the labeled event), which replaces the running one.
+# Where the macOS jobs run: on self-hosted runners only when the code is this repository's own: a push to main, a run
+# by hand, or a pull request whose head branch lives here. The gui shards (1 and 4) go to the Air's runners (labels mm
+# and gui) unless the repository variable GUI_SHARDS_HOSTED is 'true'; the other shards go to the Studio's (mm) only
+# when USE_STUDIO_RUNNER is 'true'. Anything else, a fork's pull request above all, runs on GitHub's macos-15. A fork
+# can edit this file in its own pull request, so this line is not the guard: every fork run waits for the owner's
+# approval, and the Studio runner's job-started hook fails any job whose pull request head is not this repository
+# before a step runs. The plan, gate and merge-gate jobs stay on ubuntu-latest. release.yml stays on GitHub's runners.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Checks that every section of test/ is in exactly one shard and picks the shards for this run (see above). Its
+  # outputs choose the shards, never the runner: where a job runs is decided from GitHub's own event below.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      shards: ${{ steps.plan.outputs.shards }}
+      suite: ${{ steps.plan.outputs.suite }}
+      head_tested: ${{ steps.plan.outputs.head_tested }}
+    steps:
+      # A pull request's checkout is GitHub's merge commit: depth 2 brings its parents, the base and the head, which
+      # the plan diffs for the changed paths.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Every section of test/ in one shard; pick the macOS shards
+        id: plan
+        run: python3 -I tools/ci-plan.py
+
   # Pull request runs take turns, so they cannot crowd out main, the merge trains and the hosted macOS slots: this
   # holds a pull request's run until fewer than PR_RUN_CAP (repository variable, default 1; 0 or off: no cap) older
   # pull request runs are running (tools/ci-admit.sh). Not a concurrency group: a group keeps one pending run and
@@ -62,32 +84,20 @@ jobs:
           PR_RUN_WAIT_MAX: ${{ vars.PR_RUN_WAIT_MAX }}
         run: tools/ci-admit.sh
 
-  # The sections of test/ in five shards, balanced by their time on CI, since GitHub runs five macOS jobs at once on
-  # this plan: a sixth job waits for a whole shard to end. On the Studio the shards take turns on its runner.
-  # Shard 1 also runs the renders.
-  # Each shard runs ./test.sh with its sections,
-  # and test.sh runs core first, which builds the copy that shard tests. Every section but core and soak is in exactly
-  # one shard: the gate fails when a section in test/ is in none. soak runs in soak.yml, nightly and by hand.
-  # Times are seconds on macos-latest; rebalance from a run's log when a shard grows past the others.
+  # The shards the plan picked. Each runs ./test.sh with its sections, and test.sh runs core first, which builds the copy
+  # that shard tests. Shard 1 also runs the renders.
   test:
     name: test ${{ matrix.shard }}
-    # The gui shards: every run. Never the Studio: only the Air's runners carry gui. A fork's pull request: macos-15, ready only.
-    needs: queue
-    if: ${{ !cancelled() && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready'))) }}
-    runs-on: ${{ ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.GUI_SHARDS_HOSTED != 'true') && fromJSON('["self-hosted","mm","gui"]') || 'macos-15' }}
+    # Self-hosted only for this repository's own code (GitHub's event, not the plan): the gui shards on the Air's
+    # runners, the others on the Studio's when USE_STUDIO_RUNNER is 'true'. Everything else: macos-15.
+    needs: [plan, queue]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (matrix.gui && vars.GUI_SHARDS_HOSTED != 'true' && fromJSON('["self-hosted","mm","gui"]') || !matrix.gui && vars.USE_STUDIO_RUNNER == 'true' && fromJSON('["self-hosted","mm"]')) || 'macos-15' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: 1
-            gui: true
-            sections: locohost ask
-            render: true
-          - shard: 4
-            gui: true
-            sections: docs gains know noonoo senses window wrapup store ui unsized
-    steps: &shard-steps
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
       # The Studio's TMPDIR sits under /var, a symlink to /private/var; the runner's own per-job temp folder is a
       # plain path on local disk, emptied after each job. On GitHub's runners this changes nothing that matters.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -152,53 +162,61 @@ jobs:
           case "${RUNNER_TEMP:-}" in ""|/) echo "RUNNER_TEMP is empty or /; refusing to pkill by its path" >&2; exit 1 ;; esac
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
-  # The other shards: a push to main, a run by hand, or a pull request labelled ready. Same steps (the YAML alias).
-  test-hosted:
-    name: test ${{ matrix.shard }}
-    needs: queue
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) }}
-    runs-on: ${{ (vars.USE_STUDIO_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","mm"]') || 'macos-15' }}
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: 2
-            sections: git graph idle links net performance removal fixes headers log harness
-          - shard: 3
-            sections: investigate linked migrate quiet settling shell wire workforest provision release review perms stuck
-          - shard: 5
-            sections: act bench device history insomnia minmacs polish unattended
-    steps: *shard-steps
-
-  # The one check to require: green only when every shard and the renders passed, and every section has a shard.
+  # A check to require: green only when the plan ran (every section of test/ in one shard) and every shard it picked
+  # passed. Never skipped: a skipped required check would count as passing.
   gate:
-    needs: [test, test-hosted]
+    needs: [plan, test]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-      - name: Every section in test/ is in a shard
-        run: |
-          want=$(ls test/*.sh | sed 's#^test/##; s#\.sh$##' | grep -vxE 'core|soak' | LC_ALL=C sort)
-          have=$(sed -n 's/^ *sections: //p' .github/workflows/ci.yml | tr ' ' '\n' | grep . | LC_ALL=C sort)
-          missing=$(printf '%s\n' "$want" | grep -vxF "$have" || true)
-          twice=$(printf '%s\n' "$have" | uniq -d)
-          [ -z "$missing" ] || echo "::error::sections in no shard of ci.yml: $(echo $missing)"
-          [ -z "$twice" ] || echo "::error::sections in more than one shard: $(echo $twice)"
-          [ -z "$missing$twice" ]
-      # A pull request without the ready label ran only the gui shards: red, with the reason, never skipped (a skipped
-      # required check would count as passing).
-      - name: Every shard and the renders passed
+      - name: The plan ran and the macOS shards it picked passed
         env:
-          GUI: ${{ needs.test.result }}
-          HOSTED: ${{ needs.test-hosted.result }}
-          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready') }}
+          PLAN: ${{ needs.plan.result }}
+          TESTS: ${{ needs.test.result }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
         run: |
-          echo "test 1 and 4 (gui): $GUI; test 2, 3 and 5: $HOSTED"
-          if [ "$FULL" != true ]; then
-            echo "::error::add the ready label to run the macOS shards (test 2, 3 and 5 run only on main, by hand, or on a pull request labelled ready)"
+          echo "plan: $PLAN (macOS shards: ${SHARDS:-none}); the shards: $TESTS"
+          if [ "$PLAN" != success ]; then
+            echo "::error::the plan job did not pass: a section of test/ in no shard or in two (SHARDS in tools/ci-plan.py), or the plan could not run"
             exit 1
           fi
-          [ "$GUI" = success ] && [ "$HOSTED" = success ]
+          if [ "$TESTS" != success ]; then
+            echo "::error::a macOS shard did not pass ($TESTS)"
+            exit 1
+          fi
+
+  # The other check main requires. Its name comes from GitHub's own event, never from the plan: merge-gate only on a
+  # pull request from this repository's train/* branch to main, and "not a train" on every other run. So an ordinary
+  # pull request or a fork's has no merge-gate check at all, not a skipped one (a skipped required check would count
+  # as passing), and cannot be merged into main. The job always runs; on a train it is green only when the plan ran the
+  # full suite (shards 1 to 5, renders and bench), gate passed, and the tested tree is the train head's own (the train
+  # holds main's newest commit). The job's id is not merge-gate, so no fallback name can match the required check.
+  train-gate:
+    name: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'train/') && github.event.pull_request.base.ref == 'main') && 'merge-gate' || 'not a train' }}
+    needs: [plan, gate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A train to main passed the full suite on its own head
+        env:
+          # The same expression as the job's name (test/harness.sh checks they match).
+          CHECK: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'train/') && github.event.pull_request.base.ref == 'main') && 'merge-gate' || 'not a train' }}
+          PLAN: ${{ needs.plan.result }}
+          GATE: ${{ needs.gate.result }}
+          SUITE: ${{ needs.plan.outputs.suite }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+          HEAD_TESTED: ${{ needs.plan.outputs.head_tested }}
+        run: |
+          if [ "$CHECK" != merge-gate ]; then
+            echo "not a train from this repository to main: this run publishes no merge-gate check, so it cannot merge into main"
+            exit 0
+          fi
+          echo "plan: $PLAN, suite: ${SUITE:-none}, shards: ${SHARDS:-none}, head tested: ${HEAD_TESTED:-unknown}; gate: $GATE"
+          ok=1
+          [ "$PLAN" = success ] || { echo "::error::the plan job did not pass"; ok=0; }
+          [ "$SUITE" = full ] && [ "$SHARDS" = "1 2 3 4 5" ] || { echo "::error::a train must run the full suite, shards 1 2 3 4 5"; ok=0; }
+          [ "$GATE" = success ] || { echo "::error::gate did not pass ($GATE)"; ok=0; }
+          [ "$HEAD_TESTED" = true ] || { echo "::error::the tested tree is not the train head's own: the train does not hold main's newest commit; rebuild it"; ok=0; }
+          [ "$ok" = 1 ]
