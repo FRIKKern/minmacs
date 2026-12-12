@@ -7,7 +7,10 @@
 //   _review     saves a review that lets the idle fixture server go
 //   _selftest   prints the router, legacy name and login item checks as name, want and got, split by tabs
 #import <Foundation/Foundation.h>
+#include <sys/socket.h>
 #import "Core/MMCore.h"
+#import "Experts/LocoHost/MMLocoHost.h"
+#import "Experts/WorkForest/MMWorkForest.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
 #import "Shell/MMShell.h"
@@ -240,7 +243,7 @@ static NSDictionary *Row(MMFinding *f) {
             return 0;
         }],
     ];
-    return @[
+    NSArray<MMVerbSpec *> *verbs = @[
         [MMVerbSpec verb:@"hosts" usage:@"hosts [port] [--json]   every localhost, or one port" mutates:NO run:^int(MMArgs *a) {
             NSString *port = [a word:0];
             NSMutableArray *rows = [NSMutableArray new];
@@ -255,15 +258,58 @@ static NSDictionary *Row(MMFinding *f) {
             [a print:@"closed %@", [a word:0]];
             return 0;
         }],
+        [MMVerbSpec verb:@"_restart-record" usage:@"_restart-record <port> <command> [port-only|wrap-up <tree> <repo> <head>]" mutates:NO run:^int(MMArgs *a) {
+            NSNumber *port = @([a word:0].intValue);
+            NSDictionary *endpoint = @{@"family": @AF_INET, @"address": @"127.0.0.1", @"port": port};
+            NSMutableDictionary *restart = [@{@"command": [a word:1], @"env": @{@"PATH": @"/usr/bin:/bin"},
+                                              @"port": port} mutableCopy];
+            if (![[a word:2] isEqual:@"port-only"]) restart[@"endpoints"] = @[endpoint];
+            MMUndo *undo = MMUndo.shared;
+            MMUndoRecord *parent = nil;
+            if ([[a word:2] isEqual:@"wrap-up"]) {
+                NSString *tree = [a word:3], *repo = [a word:4], *head = [a word:5];
+                if (!tree || !repo || !head) return [a usageError];
+                parent = [undo begin:@"core" kind:@"wrapup" finding:@"wrap-up" subject:@"wrap-up"
+                                 why:@"test" by:@"cli" parent:nil payload:nil];
+                if (!parent) return MMExitFailed;
+                NSDictionary *worktree = @{@"repo": repo, @"worktree": tree, @"head": head};
+                MMUndoRecord *removed = [undo begin:@"workforest" kind:@"remove" finding:@"tree" subject:@"tree"
+                                                why:@"test" by:@"cli" parent:parent.rid
+                                            payload:@{@"removed": @{@"path": tree}, @"worktree": worktree, @"part": @1}];
+                if (!removed) return MMExitFailed;
+                [undo finish:removed ok:YES freed:0 error:nil];
+            }
+            MMUndoRecord *record = [undo begin:@"locohost" kind:@"stop" finding:@"restart" subject:@"restart"
+                                           why:@"test" by:@"cli" parent:parent.rid payload:@{@"restart": restart, @"part": @0}];
+            if (!record) return MMExitFailed;
+            [undo finish:record ok:YES freed:0 error:nil];
+            if (parent) [undo finish:parent ok:YES freed:0 error:nil];
+            [a print:@"%@", record.rid];
+            return 0;
+        }],
         [MMVerbSpec verb:@"_serve" usage:@"_serve" mutates:NO run:^int(MMArgs *a) {
+            NSString *timeout = NSProcessInfo.processInfo.environment[@"SHELL_RESTART_TIMEOUT"];
+            if (timeout.length) MMSetRestartTestTimeout(timeout.doubleValue);
+            if ([[a word:0] isEqual:@"hold-release"]) MMSetRestartBeforeReleaseForTest(^{
+                puts("restart committed");
+                fflush(stdout);
+                dispatch_semaphore_wait(dispatch_semaphore_create(0), DISPATCH_TIME_FOREVER);
+            });
             NSString *err = nil;
             MMCoreSocket *s = [MMCoreSocket serve:^NSDictionary *(NSDictionary *req) {
                 if ([req[@"verb"] isEqual:@"ping"]) return @{@"ok": @YES, @"pid": @(getpid())};
                 return [req[@"verb"] isEqual:@"cli"] ? MMCLIReply(req) : @{@"error": @"no such verb"};
-            } error:&err];
+            } concurrentRequest:^BOOL(NSDictionary *req) { return MMCLIRequestRunsConcurrently(req); } error:&err];
             if (!s) { [a error:@"%@", err]; return MMExitFailed; }
             [a print:@"serving %@", MMCoreSocketPath()];
             fflush(stdout);
+            if ([[a word:0] isEqualToString:@"recover"]) {
+                dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{
+                    [MMUndo.shared resumeRestartAttempts];
+                    puts("restart recovery complete");
+                    fflush(stdout);
+                });
+            }
             dispatch_main();
         }],
         [MMVerbSpec verb:@"_review" usage:@"_review" mutates:NO run:^int(MMArgs *a) {
@@ -286,6 +332,11 @@ static NSDictionary *Row(MMFinding *f) {
         }],
         [MMVerbSpec verb:@"_selftest" usage:@"_selftest" mutates:NO run:^int(MMArgs *a) { return SelfTest(a); }],
     ];
+    if (!NSProcessInfo.processInfo.environment[@"SHELL_RESTART_FIXTURE"]) return verbs;
+    NSMutableArray *restartVerbs = [verbs mutableCopy];
+    for (MMVerbSpec *verb in MMLHVerbs())
+        if ([verb.verb isEqual:@"restore"] || [verb.verb isEqual:@"restart"]) [restartVerbs addObject:verb];
+    return restartVerbs;
 }
 
 static void C(MMArgs *a, NSString *name, id want, id got) { [a print:@"%@\t%@\t%@", name, want ?: @"nil", got ?: @"nil"]; }
@@ -603,6 +654,8 @@ int main(int argc, const char *argv[]) {
             FExpert *x = [FExpert new]; x.expertID = e[0]; x.name = e[1]; x.symbol = e[2];
             MMRegisterExpert(x);
         }
+        if (NSProcessInfo.processInfo.environment[@"SHELL_RESTART_FIXTURE"])
+            for (MMVerbSpec *verb in MMWFVerbs()) MMAddVerb(verb);
         return MMMain(argc, argv);
     }
 }

@@ -7,7 +7,7 @@
 # A variable set in front of a shell function stays set after it in sh, so those runs sit in a subshell.
 # Every tool run sits in a sandbox that refuses to read or write the real old apps' prefs, state files, LaunchAgent
 # and apps, and the person's Trash, so a read that missed the fixture home fails instead of reading the real one.
-# The only process this section starts is the restart command of one imported stop, which touches a file and exits.
+# The only process this section starts is the fixture listener for one imported stop.
 
 mg_dir=$(cd "$MINMACS_HOME" && mkdir -p "migrate$$" && cd "migrate$$" && pwd -P); testpath "$mg_dir"
 mg_old="$mg_dir/old"
@@ -58,10 +58,26 @@ cp test/migrate/legacy/prefs/*.plist "$mg_lib/Preferences/"
 cp test/migrate/legacy/locohost/rules.json "$mg_lib/Application Support/LocoHost/"
 cp test/migrate/legacy/workforest/*.json "$mg_lib/Application Support/WorkForest/"
 cp test/migrate/legacy/noonoo/config.toml "$mg_old/.config/noo-noo/"
-# LocoHost's closed.json: one stop whose restart command touches a file inside the fixture folder.
+# LocoHost's closed.json: one stop whose restart command listens until the restore tool exits.
 mg_restarted="$mg_dir/restarted-$mg_run_id"
-printf '[{"at": 1793115056, "port": 4251, "project": "orbit-api", "restart": "touch %s", "by": "Eager", "why": "quiet 1h"}]\n' \
-  "$mg_restarted" >"$mg_lib/Application Support/LocoHost/closed.json"
+mg_port=$("$PORT" free $((40000 + $$ % 9000)))
+mg_stop="legacy.locohost.1793115056.$mg_port"
+python3 - "$mg_port" "$mg_restarted" >"$mg_lib/Application Support/LocoHost/closed.json" <<'PY'
+import json, shlex, sys
+
+server = '''import os, socket, sys, time
+parent = os.getppid()
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", int(sys.argv[1])))
+    listener.listen()
+    open(sys.argv[2], "w").close()
+    deadline = time.monotonic() + 45
+    while os.getppid() == parent and time.monotonic() < deadline:
+        time.sleep(0.05)
+'''
+command = "exec " + " ".join(map(shlex.quote, [sys.executable, "-c", server, *sys.argv[1:]]))
+print(json.dumps([dict(at=1793115056, port=int(sys.argv[1]), project="orbit-api", restart=command, by="Eager", why="quiet 1h")]))
+PY
 # WorkForest 0.1's removed.json: a worktree that 0.1 removed, with the .env it saved, from a fixture repo.
 mg_repo="$mg_dir/repo"; mg_wt="$mg_dir/wt-feature"
 mg_git init -q "$mg_repo"
@@ -151,13 +167,13 @@ check "migrate: the WorkForest removal becomes an undo row" "remove done manual"
   "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), state, json_extract(body, '\$.by') FROM rows WHERE rid='legacy.workforest.wf01';")"
 check "migrate: the expert's own import will skip it" legacy.workforest.wf01 "$(json 'j["wf01"]' <"$mg_home/workforest/legacy-removed.json")"
 check "migrate: the LocoHost stop becomes an undo row" "stop eager" \
-  "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), json_extract(body, '\$.by') FROM rows WHERE rid='legacy.locohost.1793115056.4251';")"
+  "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), json_extract(body, '\$.by') FROM rows WHERE rid='$mg_stop';")"
 mg_marks=$(/usr/libexec/PlistBuddy -c "Print :core.migrated" "$mg_home/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null | grep -c ' = ')
 check "migrate: each source is recorded" 4 "$mg_marks"
 
 # ----- Every old restore record restores through MMUndo -----
-check "migrate: the LocoHost record can restore" "stop True" "$(mg record legacy.locohost.1793115056.4251 | json '"%s %s" % (j["kind"], j["canRestore"])')"
-check "migrate: restore of the LocoHost stop runs its command" ok "$(mg restore legacy.locohost.1793115056.4251)"
+check "migrate: the LocoHost record can restore" "stop True" "$(mg record "$mg_stop" | json '"%s %s" % (j["kind"], j["canRestore"])')"
+check "migrate: restore of the LocoHost stop runs its command" ok "$(mg restore "$mg_stop")"
 mg_i=0; while [ ! -e "$mg_restarted" ] && [ $mg_i -lt 100 ]; do sleep 0.1; mg_i=$((mg_i+1)); done
 check "migrate: and the server's command ran" yes "$([ -e "$mg_restarted" ] && echo yes || echo no)"
 check "migrate: restore of the WorkForest removal" ok "$(mg restore legacy.workforest.wf01)"

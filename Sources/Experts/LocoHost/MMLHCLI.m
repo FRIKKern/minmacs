@@ -751,9 +751,13 @@ static NSDictionary *StopJSON(MMUndoRecord *r) {
     NSDictionary *rs = MMRecordDict(r.payload, @"restart");
     NSString *cmd = MMRecordString(rs, @"command") ?: @"";
     NSString *cwd = MMRecordString(rs, @"cwd");
-    return @{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": @(r.restartPort), @"framework": MMRecordString(rs, @"framework") ?: @"",
+    NSMutableDictionary *row = [@{@"rid": r.rid ?: @"", @"at": @(r.at.timeIntervalSince1970), @"port": @(r.restartPort), @"framework": MMRecordString(rs, @"framework") ?: @"",
              @"project": MMRecordString(rs, @"project") ?: @"", @"restart": cwd.length ? [NSString stringWithFormat:@"cd %@ && %@", MMLHQuote(cwd), cmd] : cmd,
-             @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)};
+             @"by": r.by ?: @"manual", @"why": r.why ?: @"", @"state": StateWord(r.state), @"canRestore": @(r.canRestore && r.state == MMUndoDone)} mutableCopy];
+    row[@"restartState"] = r.restartState;
+    row[@"restartGroup"] = r.restartGroup;
+    row[@"restartProblem"] = MMRecordString(r.payload, @"restartProblem");
+    return row;
 }
 
 /// The ports a stop MinMacs can still undo needs back, newest stop first: its Restore fails once another server took it.
@@ -902,7 +906,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
     static NSArray *verbs; static dispatch_once_t once;
     dispatch_once(&once, ^{
         typedef int (^Body)(MMLHArgs *a);
-        NSMutableArray *v = [NSMutableArray new];
+        NSMutableArray<MMVerbSpec *> *v = [NSMutableArray new];
         void (^add)(NSString *, NSString *, BOOL, Body) = ^(NSString *verb, NSString *usage, BOOL mutates, Body body) {
             [v addObject:[MMVerbSpec verb:verb usage:usage mutates:mutates run:^int(MMArgs *args) { @autoreleasepool {
                 // Outside a running app LocoHost reads project files and asks Where now, as a CLI waits for its answer.
@@ -934,6 +938,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"where", @"where <port> [--go] [--json]: the cmux tab, tmux pane, terminal tab or app a server runs in", NO, ^int(MMLHArgs *a) { return Where(a); });
         add(@"review", @"review [--mode name] [--model name] [--port p] [--dry-run] [--json]: ask the model which localhosts are in use", NO, ^int(MMLHArgs *a) { return Review(a); });
         add(@"restore", @"restore [record id|port] [--dry-run] [--json]: list the servers MinMacs stopped, or start one again", NO, ^int(MMLHArgs *a) { return Restore(a); });
+        v.lastObject.runsConcurrently = ^BOOL(MMArgs *args) { return Parse(args).arg1.length > 0; };
         // 1.x verbs, for the locohost name.
         add(@"list", @"locohost list [--all] [--json]: every localhost, its cost, state and who started it", NO, ^int(MMLHArgs *a) { return List(a); });
         add(@"who", @"locohost who <port> [--json]: the process on a port, its folder, branch, command and clients", NO, ^int(MMLHArgs *a) { return Who(a); });
@@ -951,6 +956,7 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         add(@"open", @"locohost open <port> [--dry-run] [--json]: open it in the browser", NO, ^int(MMLHArgs *a) { return Open(a); });
         add(@"stopped", @"locohost stopped [--json]: what MinMacs stopped, with the command to start each again", NO, ^int(MMLHArgs *a) { return Stopped(a); });
         changes(@"restart", @"locohost restart <port> [--dry-run] [--json]: start the server MinMacs last stopped on that port again", ^int(MMLHArgs *a) { return Restart(a); });
+        v.lastObject.runsConcurrently = ^BOOL(MMArgs *args) { return Parse(args).arg1.length > 0; };
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules [--json]: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
         verbs = [v copy];

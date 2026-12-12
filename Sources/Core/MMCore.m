@@ -20,10 +20,15 @@ static os_log_t CoreLog(void) {
 
 static NSMutableArray<id<MMExpert>> *gExperts;
 static NSMutableDictionary<NSString *, MMCoreRequestHandler> *gHandlers;
+static NSMutableDictionary<NSString *, BOOL (^)(NSDictionary *)> *gConcurrentRequests;
 
 static void SetUpTables(void) {
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ gExperts = [NSMutableArray new]; gHandlers = [NSMutableDictionary new]; });
+    dispatch_once(&once, ^{
+        gExperts = [NSMutableArray new];
+        gHandlers = [NSMutableDictionary new];
+        gConcurrentRequests = [NSMutableDictionary new];
+    });
 }
 
 void MMRegisterExpert(id<MMExpert> expert) {
@@ -170,10 +175,15 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
 #pragma mark - The core socket's verbs
 
 void MMCoreServe(NSString *verb, MMCoreRequestHandler handler) {
+    MMCoreServeConcurrent(verb, handler, nil);
+}
+
+void MMCoreServeConcurrent(NSString *verb, MMCoreRequestHandler handler, BOOL (^concurrentRequest)(NSDictionary *)) {
     if (!verb.length) return;
     SetUpTables();
     @synchronized (gHandlers) {
-        if (handler) gHandlers[verb] = [handler copy]; else [gHandlers removeObjectForKey:verb];
+        gHandlers[verb] = [handler copy];
+        gConcurrentRequests[verb] = [concurrentRequest copy];
     }
 }
 
@@ -190,6 +200,14 @@ NSDictionary *MMCoreHandleRequest(NSDictionary *request) {
 #ifndef MM_VERSION
 #define MM_VERSION "0.0.0"
 #endif
+
+static BOOL CoreRequestRunsConcurrently(NSDictionary *request) {
+    NSString *verb = MMRecordString(request, @"verb");
+    if (!verb) return NO;
+    BOOL (^concurrent)(NSDictionary *);
+    @synchronized (gHandlers) { concurrent = gConcurrentRequests[verb]; }
+    return concurrent && concurrent(request);
+}
 
 /// The verbs Core answers itself: ping, so the CLI knows an app runs, and status, a short summary of the graph.
 static void ServeCoreVerbs(void) {
@@ -434,8 +452,10 @@ void MMCoreStart(void) {
     // 6. The core socket, so a CLI call reaches this app.
     ServeCoreVerbs();
     NSString *why = nil;
-    gSocket = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) { return MMCoreHandleRequest(request); } error:&why];
+    gSocket = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) { return MMCoreHandleRequest(request); }
+               concurrentRequest:^BOOL(NSDictionary *request) { return CoreRequestRunsConcurrently(request); } error:&why];
     if (!gSocket) os_log(CoreLog(), "core.sock does not serve: %{public}@", why);
+    else dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{ [MMUndo.shared resumeRestartAttempts]; });
 }
 
 BOOL MMCoreRunning(void) { return atomic_load(&gRunning); }

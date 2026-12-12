@@ -73,3 +73,6 @@ NSData *MMReadPlainWhy(NSString *path, NSUInteger max, MMPlainPart part, int *wh
 NSData *MMReadOwnPlain(NSString *path, NSUInteger max, int *why);
 /// MMReadOwnPlain relative to an already open directory.
 NSData *MMReadOwnPlainAt(int dir, NSString *name, NSUInteger max, int *why);
+/// Opens or creates one of MinMacs's own plain files for append, without following a symlink or waiting on a pipe.
+/// The caller closes the descriptor. Returns -1 and sets errno on failure.
+int MMOpenOwnPlainForAppend(NSString *path);

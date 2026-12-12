@@ -41,6 +41,21 @@ typedef struct {
     uint8_t localAddr[16], remoteAddr[16];
 } MMSocket;
 
+/// The TCP listeners on port for the given MMProcKeys, as {family, address, port} dictionaries.
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port);
+/// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
+/// Returns a listener's pid on success. Sets running when it can identify a live member of this group.
+pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
+                                NSArray<NSDictionary *> *endpoints, BOOL *running);
+/// The private session leader's exact start time in microseconds, or 0 when it cannot be read.
+uint64_t MMRestartGroupStart(pid_t group);
+extern NSString *const MMRestartTokenEnv;
+
+#ifdef MM_TESTS
+/// Simulate a new process taking pid between the descriptor scan and the identity recheck. 0 clears it.
+void MMEmulateListenerPIDReuse(pid_t pid);
+#endif
+
 /// P6 and P8. One immutable pass over every process. A zombie, a process that exited and waits to be reaped,
 /// is left out. Every array a sample hands out is immutable. A new sample replaces the old one every 5 seconds.
 /// Starts from -[LHScanner sample] at LH Ports.m:439. The tree and roll-ups start from LH Ports.m:536,

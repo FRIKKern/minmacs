@@ -354,7 +354,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         dispatch_async(dispatch_get_main_queue(), ^{ [self showSettings:nil]; });
         return @{@"ok": @YES};
     });
-    MMCoreServe(@"cli", ^NSDictionary *(NSDictionary *req) { return MMCLIReply(req); });
+    MMCoreServeConcurrent(@"cli", ^NSDictionary *(NSDictionary *req) { return MMCLIReply(req); },
+                          ^BOOL(NSDictionary *req) { return MMCLIRequestRunsConcurrently(req); });
 #ifdef MM_TESTS
     // Only in a build with MM_TESTS: the window checks open and close the window and ask what it holds.
     MMCoreServe(@"_window", ^NSDictionary *(NSDictionary *req) {

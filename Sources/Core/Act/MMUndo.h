@@ -24,6 +24,12 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 @property (readonly) NSDictionary *payload;
 /// The TCP port of a stopped server, or 0 when its record has no port.
 @property (readonly) NSInteger restartPort;
+/// A restart on a done record, when it is starting, expired or failed.
+@property (readonly, copy) NSString *restartState;
+/// The saved process group when the launch identity belongs to the current boot.
+@property (readonly) NSNumber *restartGroup;
+/// Verifies listener ownership for a saved attempt. Use off main.
+@property (readonly) BOOL restartOwnsListener;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
@@ -97,6 +103,8 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// A Wrap Up record restores each of its parts, newest first. A tool command's record cannot be restored.
 /// Returns nil on success, else the problem in words.
 - (NSString *)restore:(NSString *)rid;
+/// On startup, verify already-launched servers without starting any command. Runs off main.
+- (void)resumeRestartAttempts;
 /// Only what the record moved aside goes back: its "staged", "trashed" and "held" items, each as restore moves them. Unlike
 /// restore it also runs for a record with a damaged field, as long as -[MMUndoRecord moveDamage] is nil, and it never
 /// deletes, restarts, recreates or copies anything. A record whose every item is back is marked restored.
@@ -114,6 +122,11 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (NSArray<MMUndoRecord *> *)recent:(NSString *)expert limit:(NSUInteger)limit;   // newest first, expert nil means all
 - (MMUndoRecord *)record:(NSString *)rid;
 @end
+
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
+void MMSetRestartTestTimeout(NSTimeInterval seconds);
+void MMSetRestartBeforeReleaseForTest(dispatch_block_t block);
+#endif
 
 #pragma mark The one checked reader
 

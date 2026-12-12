@@ -104,12 +104,16 @@ static NSDictionary *WorkstreamJSON(MMWorkstream *w) {
 }
 
 static NSDictionary *RecordJSON(MMUndoRecord *r) {
-    return @{@"rid": r.rid ?: @"", @"expert": Or(r.expert), @"kind": Or(r.kind), @"subject": Or(r.subject), @"why": Or(r.why),
+    NSMutableDictionary *row = [@{@"rid": r.rid ?: @"", @"expert": Or(r.expert), @"kind": Or(r.kind), @"subject": Or(r.subject), @"why": Or(r.why),
              @"by": Or(r.by), @"state": UndoStateWord(r.state), @"at": Or(r.at), @"canRestore": @(r.canRestore),
              @"freedBytes": @(r.freedBytes), @"error": Or(r.error),
              // Where its thing went, Core/Act/MMRemoval.h, with the choice it ran under: "trash" now, and "smart" or
              // "delete" in a record an older MinMacs wrote. null for a stop, a quit or a record older than that.
-             @"deleted": @(r.deletedNow), @"removal": Or([r.payload[@"removal"] isKindOfClass:NSDictionary.class] ? r.payload[@"removal"] : nil)};
+             @"deleted": @(r.deletedNow), @"removal": Or([r.payload[@"removal"] isKindOfClass:NSDictionary.class] ? r.payload[@"removal"] : nil)} mutableCopy];
+    row[@"restartState"] = r.restartState;
+    row[@"restartGroup"] = r.restartGroup;
+    row[@"restartProblem"] = MMRecordString(r.payload, @"restartProblem");
+    return row;
 }
 
 #pragma mark - Expert arguments
@@ -603,8 +607,15 @@ static int Restore(MMArgs *a) {
         for (MMUndoRecord *r in recs) [j addObject:RecordJSON(r)];
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
         if (!recs.count) { [a print:@"Nothing to restore."]; return 0; }
-        for (MMUndoRecord *r in recs)
-            [a print:@"%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8), Pad(r.canRestore && r.state == MMUndoDone ? @"restorable" : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state), 11), r.subject ?: @""];
+        for (MMUndoRecord *r in recs) {
+            NSString *state = r.restartState;
+            if (!state) state = r.canRestore && r.state == MMUndoDone ? @"restorable"
+                              : r.state == MMUndoDone && r.deletedNow ? @"deleted" : UndoStateWord(r.state);
+            NSNumber *group = r.restartGroup;
+            NSString *groupText = group ? [NSString stringWithFormat:@" (process group %@)", group] : @"";
+            [a print:@"%@%@%@%@%@%@", Pad(r.rid, 14), Pad(PlainName(r.expert, nil), 11), Pad(r.kind, 8),
+                     Pad(state, 11), r.subject ?: @"", groupText];
+        }
         return 0;
     }
     // One record by id, or every restorable record of the newest minute of actions: the last run.
@@ -814,6 +825,9 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSArray<MMVerbSpec *> *device = MMDeviceVerbs();
+        MMVerbSpec *restore = Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],
+                                      MMVerbReadsNoWorktrees, @[@"!--list"]);
+        restore.runsConcurrently = ^BOOL(MMArgs *a) { return ![a has:@"--list"]; };
         verbs = @[
             Reads([MMVerbSpec verb:@"status" usage:@"status [--json]   what each expert sees, as its menu header says it" mutates:NO run:^(MMArgs *a) { return Status(a); }],
                   MMVerbReadsCachedGit, nil),
@@ -828,8 +842,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsAll, @[@"!--dry-run"]),
             Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--dry-run] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
                   MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"restore" usage:@"restore [rid] [--list] [--expert <expert>] [--limit <n>] [--dry-run] [--json]   undo the last run, or one record; a thing deleted at once cannot be brought back" mutates:NO run:^(MMArgs *a) { return Restore(a); }],
-                  MMVerbReadsNoWorktrees, @[@"!--list"]),
+            restore,
             Reads([MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log" mutates:NO run:^(MMArgs *a) { return MMHistoryVerb(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it" mutates:NO run:^(MMArgs *a) { return MMGainsVerb(a); }],

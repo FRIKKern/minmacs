@@ -564,27 +564,161 @@ static void Stops(void) {
     if (once > 0 && Running(KeyOf(once))) { MMStop(@[V(KeyOf(once))], MMStopTerm, 3); Reap(); }
 }
 
-static void UndoOccupiedPort(void) {
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+static int UndoListener(int family, unsigned *port) {
+    int fd = socket(family, SOCK_STREAM, 0);
     int onlyIPv6 = 1;
-    struct sockaddr_in6 address = { .sin6_len = sizeof address, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
-    socklen_t length = sizeof address;
-    BOOL listening = fd >= 0 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0 &&
-                     bind(fd, (const struct sockaddr *)&address, length) == 0 && listen(fd, 1) == 0 &&
-                     getsockname(fd, (struct sockaddr *)&address, &length) == 0;
-    T(@"undo: the IPv6-only fixture listens", @"yes", YN(listening));
-    if (!listening) { if (fd >= 0) close(fd); return; }
+    uint16_t networkPort = htons((uint16_t)*port);
+    struct sockaddr_in6 v6 = { .sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_port = networkPort, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr_in v4 = { .sin_len = sizeof v4, .sin_family = AF_INET, .sin_port = networkPort, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr *address = family == AF_INET ? (struct sockaddr *)&v4 : (struct sockaddr *)&v6;
+    socklen_t length = address->sa_len;
+    BOOL listening = fd >= 0 && (family != AF_INET6 || setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0) &&
+                     bind(fd, address, length) == 0 && listen(fd, 1) == 0 && getsockname(fd, address, &length) == 0;
+    if (!listening) { if (fd >= 0) close(fd); return -1; }
+    *port = ntohs(family == AF_INET ? v4.sin_port : v6.sin6_port);
+    return fd;
+}
 
-    unsigned port = ntohs(address.sin6_port);
+static NSString *ListenPath(NSString *name, NSString *marker) { return Path([NSString stringWithFormat:@"%@-%@", name, marker]); }
+
+static NSString *ListenCommand(NSString *name, int family, unsigned port) {
+    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, family == AF_INET ? @"listen4" : @"listen", port,
+            ListenPath(name, @"started"), ListenPath(name, @"bind"), ListenPath(name, @"ready"), ListenPath(name, @"finish")];
+}
+
+static BOOL WaitForMarker(NSString *path) {
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 15;
+    while (!Exists(path) && NSProcessInfo.processInfo.systemUptime < deadline) usleep(20000);
+    return Exists(path);
+}
+
+static BOOL TimedOut(NSString *problem) {
+    return [problem hasPrefix:@"the restart command did not restore its listeners"];
+}
+
+static void UndoOccupiedPort(void) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T(@"undo: the IPv6-only fixture listens", @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+
+    NSString *name = @"restart-occupied";
+    NSString *started = ListenPath(name, @"started");
+    NSString *gate = ListenPath(name, @"bind");
+    // Keep the shell around so its child, rather than the shell itself, owns the listener on a successful retry.
+    NSString *command = [ListenCommand(name, AF_INET6, port) stringByAppendingString:@"; exit $?"];
     MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"ipv6" subject:@"ipv6" why:@"test" by:@"manual"
-                                         parent:nil payload:@{@"restart": @{@"command": @"/usr/bin/true", @"port": @(port),
+                                         parent:nil payload:@{@"restart": @{@"command": command, @"port": @(port),
                                                                             @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
     [MMUndo.shared finish:record ok:YES freed:0 error:nil];
     T(@"undo: a stopped server cannot restart on the occupied IPv6 port",
       [NSString stringWithFormat:@":%u is already taken", port], Or([MMUndo.shared restore:record.rid]));
     T(@"undo: the refused restart keeps its record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
     close(fd);
+
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        problem = [MMUndo.shared restore:record.rid];
+    });
+    fd = WaitForMarker(started) ? UndoListener(AF_INET6, &port) : -1;
+    T(@"undo: a competitor takes the port after the restart launches", @"yes", YN(fd >= 0));
+    [NSData.data writeToFile:gate atomically:YES];
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"undo: the competitor's listener does not complete the restart", @"yes", YN([problem hasPrefix:@"the restart command exited before listening"]));
+    T(@"undo: a failed bind keeps the stop record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (fd >= 0) close(fd);
+
     T(@"undo: the restart can be retried after the listener closes", @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    T(@"undo: a successful bind marks the record restored", @"yes", YN(restored.state == MMUndoRestored));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+static void UndoSplitOwnership(void) {
+    unsigned port = 0;
+    int v6 = UndoListener(AF_INET6, &port);
+    int v4 = v6 >= 0 ? UndoListener(AF_INET, &port) : -1;
+    T(@"undo endpoints: both original endpoints are available", @"yes", YN(v4 >= 0 && v6 >= 0));
+    if (v4 < 0 || v6 < 0) { if (v6 >= 0) close(v6); return; }
+
+    NSArray *keys = @[V(KeyOf(getpid()))];
+    unsigned otherPort = 0;
+    int other = UndoListener(AF_INET, &otherPort);
+    T(@"undo endpoints: an unrelated listener is open", @"yes", YN(other >= 0));
+    NSArray *endpoints = MMTCPListenerEndpoints(keys, (uint16_t)port);
+    NSSet *expected = [NSSet setWithArray:@[@{@"family": @(AF_INET), @"address": @"127.0.0.1", @"port": @(port)},
+                                           @{@"family": @(AF_INET6), @"address": @"::1", @"port": @(port)}]];
+    T(@"undo endpoints: capture keeps both listeners on the original port only", @"yes", YN([[NSSet setWithArray:endpoints] isEqual:expected]));
+    MMEmulateListenerPIDReuse(getpid());
+    T(@"undo endpoints: a new start time after the fd scan invalidates the listeners", @"0", @(MMTCPListenerEndpoints(keys, (uint16_t)port).count).stringValue);
+    MMEmulateListenerPIDReuse(0);
+    close(v4);
+    close(v6);
+    if (other >= 0) close(other);
+
+    NSString *four = @"restart-split-v4", *six = @"restart-split-v6";
+    NSString *command = [NSString stringWithFormat:@"%@ & %@; wait", ListenCommand(six, AF_INET6, port), ListenCommand(four, AF_INET, port)];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"split" subject:@"split" why:@"test" by:@"manual" parent:nil
+                                         payload:@{@"restart": @{@"command": command, @"port": @(port), @"endpoints": endpoints,
+                                                                   @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    v4 = WaitForMarker(ListenPath(six, @"started")) ? UndoListener(AF_INET, &port) : -1;
+    T(@"undo endpoints: a competitor takes the original IPv4 address after launch", @"yes", YN(v4 >= 0));
+    Write(ListenPath(six, @"bind"), @"");
+    T(@"undo endpoints: the restarted process owns its IPv6 listener", @"yes", YN(WaitForMarker(ListenPath(six, @"ready"))));
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"undo endpoints: split ownership times out and keeps Undo available", @"yes", YN(TimedOut(problem) && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (v4 >= 0) close(v4);
+    Write(ListenPath(four, @"bind"), @"");
+    T(@"undo endpoints: the original IPv4 address is now owned by the restart", @"yes", YN(WaitForMarker(ListenPath(four, @"ready"))));
+    T(@"undo endpoints: Undo completes once the restart owns both addresses", @"nil", Or([MMUndo.shared restore:record.rid]));
+    Write(ListenPath(four, @"finish"), @"");
+    Write(ListenPath(six, @"finish"), @"");
+}
+
+static void UndoSlowRestart(BOOL handoff) {
+    NSString *name = handoff ? @"restart-handoff" : @"restart-live";
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T([name stringByAppendingString:@": reserves its fixture port"], @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSString *launches = ListenPath(name, @"launches");
+    NSString *server = ListenCommand(name, AF_INET6, port);
+    NSString *command = [NSString stringWithFormat:@"printf '%%s\\n' \"$$\" >> '%@'; %@", launches,
+                         handoff ? [server stringByAppendingString:@" & exit 0"] : [@"exec " stringByAppendingString:server]];
+    // Imported stops know the port but do not have the original endpoints. They still need to adopt the first launch.
+    MMUndoRecord *record = [MMUndo.shared begin:@"locohost" kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                         payload:@{@"legacy": @{@"port": @(port)},
+                                                   @"restart": @{@"command": command, @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    NSString *problem = [MMUndo.shared restore:record.rid];
+    NSString *log = [NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil];
+    pid_t launcher = log.intValue;
+    BOOL expectedLauncherState = launcher > 1 && MMProcAlive(KeyOf(launcher)) == !handoff;
+    T([name stringByAppendingString:@": times out with its original launcher in the expected state"], @"yes", YN(TimedOut(problem) && expectedLauncherState));
+    T([name stringByAppendingString:@": timeout keeps a live attempt and an undoable record"], @"yes",
+      YN([[MMUndo.shared record:record.rid].restartState isEqual:@"expired"] && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (handoff) {
+        T(@"restart-handoff: a retry before bind waits for the earlier attempt", @"yes", YN(TimedOut([MMUndo.shared restore:record.rid])));
+    }
+
+    Write(ListenPath(name, @"bind"), @"");
+    NSString *ready = ListenPath(name, @"ready");
+    T([name stringByAppendingString:@": the first attempt binds before the retry"], @"yes", YN(WaitForMarker(ready)));
+    T([name stringByAppendingString:@": retry adopts its live listener"], @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    pid_t pid = [[NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:nil] intValue];
+    T([name stringByAppendingString:@": only one command launched and its listener restored the record"], @"yes",
+      YN(log.length && [log isEqualToString:[NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil]] &&
+         restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid &&
+         !restored.restartState));
+    Write(ListenPath(name, @"finish"), @"");
 }
 
 static void Bundles(void) {
@@ -827,6 +961,11 @@ int main(int argc, char **argv) {
         Runs();
         Stops();
         UndoOccupiedPort();
+        MMSetRestartTestTimeout(4);
+        UndoSplitOwnership();
+        UndoSlowRestart(YES);
+        UndoSlowRestart(NO);
+        MMSetRestartTestTimeout(30);
         Bundles();
         Tools();
         WrapUp();
