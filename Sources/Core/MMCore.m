@@ -443,12 +443,13 @@ BOOL MMCoreRunning(void) { return atomic_load(&gRunning); }
 void MMCoreStop(void) {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStop(); }); return; }
     if (!gStarted) return;
+    // Close this socket generation to new handlers before clearing Core's running state.
+    [gSocket stop]; gSocket = nil;
     gStarted = NO;
     atomic_store(&gRunning, false);
-    // The graph first: a build that a sample or a notification started a moment ago publishes nothing after this.
+    // Stop the graph before its sources: a build that a sample or a notification started a moment ago publishes nothing after this.
     [MMGraph.shared stop];
     MMGraph.shared.source = nil;
-    [gSocket stop]; gSocket = nil;
     if (gReviewTimer) { dispatch_source_cancel(gReviewTimer); gReviewTimer = nil; }
     if (gReposTimer) { dispatch_source_cancel(gReposTimer); gReposTimer = nil; }
     [MMRepoIndex.shared stopWatching];
