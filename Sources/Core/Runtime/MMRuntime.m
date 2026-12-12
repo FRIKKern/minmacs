@@ -5,9 +5,13 @@
 #import "Core/Store/MMStore.h"
 #import <os/lock.h>
 #import <os/log.h>
+#include <errno.h>
 #include <fcntl.h>
-#include <unistd.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
 
 os_log_t MMRuntimeLog(void) {
     static os_log_t log; static dispatch_once_t once;
@@ -52,6 +56,7 @@ dispatch_source_t MMTimer(dispatch_queue_t q, NSTimeInterval every, NSTimeInterv
 @property (readwrite, copy) NSString *name, *expert;
 @property (readwrite) NSDate *started;
 @property (readwrite) NSTimeInterval budget;
+@property uint64_t startedAt;
 @end
 
 @implementation MMJob
@@ -75,10 +80,11 @@ static os_unfair_lock gJobLock = OS_UNFAIR_LOCK_INIT;
         }
         MMJob *job = [MMJob new];
         job.name = name; job.expert = expert; job.budget = budget; job.started = NSDate.date;
+        job.startedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         MMBreadcrumbEnter(expert, name);
         work(job);
         MMBreadcrumbLeave(expert, name);
-        NSTimeInterval took = -job.started.timeIntervalSinceNow;
+        NSTimeInterval took = job.elapsed;
         if (took > budget) {
             os_log(MMRuntimeLog(), "%{public}@ overran its budget: %.3f s of %.3f s", key, took, budget);
             os_unfair_lock_lock(&gJobLock);
@@ -88,10 +94,14 @@ static os_unfair_lock gJobLock = OS_UNFAIR_LOCK_INIT;
     });
 }
 
-- (BOOL)pastDeadline { return -self.started.timeIntervalSinceNow > self.budget; }
+- (NSTimeInterval)elapsed {
+    return (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - self.startedAt) / (double)NSEC_PER_SEC;
+}
+
+- (BOOL)pastDeadline { return self.elapsed > self.budget; }
 
 - (void)watchTask:(NSTask *)task {
-    NSTimeInterval left = MAX(0, self.budget + self.started.timeIntervalSinceNow);
+    NSTimeInterval left = MAX(0, self.budget - self.elapsed);
     NSString *key = [NSString stringWithFormat:@"%@.%@", self.expert, self.name];
     __weak NSTask *weak = task;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)),
@@ -112,15 +122,13 @@ static os_unfair_lock gJobLock = OS_UNFAIR_LOCK_INIT;
 static os_unfair_lock gCrumbLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSString *> *gCrumbs;
 static int gCrumbFd = -1;
-static char gCrumbPath[1024];
+static char gCrumbPath[PATH_MAX];
 static NSString *gLeftOver;
 
-static void CrumbRemove(void) { if (gCrumbPath[0]) unlink(gCrumbPath); }
-
-static NSString *CrumbDir(void) {
-    NSString *d = [MMSupportDir() stringByAppendingPathComponent:@"running"];
-    [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
-    return d;
+static void CrumbRemove(void) {
+    struct stat opened, named;
+    if (fstat(gCrumbFd, &opened) == 0 && lstat(gCrumbPath, &named) == 0 &&
+        opened.st_dev == named.st_dev && opened.st_ino == named.st_ino) unlink(gCrumbPath);
 }
 
 static uint64_t StartOfSelf(void) {
@@ -133,37 +141,52 @@ static uint64_t StartOfSelf(void) {
 static void CrumbSetUp(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *dir = CrumbDir();
+        NSString *dir = [MMSupportDir() stringByAppendingPathComponent:@"running"];
+        NSFileManager *files = NSFileManager.defaultManager;
+        [files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        gCrumbs = [NSMutableArray new];
+        struct stat st;
+        if (lstat(dir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return;
         NSDate *newest = nil;
-        for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        for (NSString *n in [files contentsOfDirectoryAtPath:dir error:nil]) {
             NSArray *parts = [n componentsSeparatedByString:@"-"];
             if (parts.count != 2) continue;
             MMProcKey k = { [parts[0] intValue], (uint64_t)[parts[1] longLongValue] };
+            if (k.pid <= 0 || !k.startSec || ![n isEqualToString:[NSString stringWithFormat:@"%d-%llu", k.pid, k.startSec]]) continue;
             if (MMProcAlive(k)) continue;   // another MinMacs or CLI that still runs
             NSString *p = [dir stringByAppendingPathComponent:n];
-            NSString *body = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+            NSData *data = MMReadOwnPlain(p, 64 << 10, NULL);
+            if (!data) continue;
+            NSString *body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             NSString *last = [[body stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
                               componentsSeparatedByString:@"\n"].lastObject;
-            NSDate *at = [NSFileManager.defaultManager attributesOfItemAtPath:p error:nil].fileModificationDate;
+            NSDate *at = [files attributesOfItemAtPath:p error:nil].fileModificationDate;
             if (last.length && (!newest || [at compare:newest] == NSOrderedDescending)) { newest = at; gLeftOver = last; }
-            [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+            unlink(p.fileSystemRepresentation);
         }
+        uint64_t start = StartOfSelf();
+        if (!start) return;
         NSString *mine = [dir stringByAppendingPathComponent:
-                          [NSString stringWithFormat:@"%d-%llu", getpid(), StartOfSelf()]];
-        strlcpy(gCrumbPath, mine.fileSystemRepresentation, sizeof gCrumbPath);
-        gCrumbFd = open(gCrumbPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        gCrumbs = [NSMutableArray new];
-        atexit(CrumbRemove);
+                          [NSString stringWithFormat:@"%d-%llu", getpid(), start]];
+        if (strlcpy(gCrumbPath, mine.fileSystemRepresentation, sizeof gCrumbPath) >= sizeof gCrumbPath) return;
+        gCrumbFd = open(gCrumbPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (gCrumbFd >= 0) atexit(CrumbRemove);
     });
 }
 
-/// Rewrites this process's file in place: one pwrite and one ftruncate, no rename.
+/// Rewrites this process's file in place, normally with one pwrite and one ftruncate.
 static void CrumbWrite(void) {
     if (gCrumbFd < 0) return;
     NSString *body = gCrumbs.count ? [[gCrumbs componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] : @"";
     NSData *d = [body dataUsingEncoding:NSUTF8StringEncoding];
-    if (pwrite(gCrumbFd, d.bytes, d.length, 0) < 0) return;
-    ftruncate(gCrumbFd, (off_t)d.length);
+    size_t wrote = 0;
+    while (wrote < d.length) {
+        ssize_t n = pwrite(gCrumbFd, (const char *)d.bytes + wrote, d.length - wrote, (off_t)wrote);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        wrote += (size_t)n;
+    }
+    while (ftruncate(gCrumbFd, (off_t)d.length) != 0 && errno == EINTR) {}
 }
 
 static _Atomic bool gSomeoneLooks;
