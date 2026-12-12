@@ -57,6 +57,8 @@ typedef NS_ENUM(NSInteger, MMWorktreeMaker) { MMMakerPerson, MMMakerClaudeCode, 
 @property (readonly) BOOL missing;                      // listed by git, gone from disk
 /// The index's maker of a checkout, as the walk and a read of .git make one. Declared for MMWorktreeFresh.
 + (instancetype)path:(NSString *)path real:(NSString *)real repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked;
+/// The walk's maker: realPath through MMRealPathKnown, issue #121, read again only when the folder or a link changed.
++ (instancetype)path:(NSString *)path repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked;
 @end
 
 /// Issue #128. w with its lock read now: a stat of <gitdir>/locked and its reason, for the fresh read before an action.
