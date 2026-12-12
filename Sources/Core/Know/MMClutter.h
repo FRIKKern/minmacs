@@ -199,8 +199,8 @@ NSString *MMClutterSeries(NSString *kindID);
 /// The row name of the series that holds the used bytes of the whole volume, one point a day, issue #89.
 /// Every scan writes it, so `clutter trends` can say how much of the disk's growth the rows explain.
 extern NSString *const MMClutterVolumeKind;
-/// The used bytes of the volume the home folder is on, from statfs, 0 when it fails. With MINMACS_HOME set it is
-/// $MINMACS_TEST_VOLUME_USED, or 0, so a test never records the person's disk.
+/// The used bytes of the volume the home folder is on, from statfs, 0 when it fails. With MINMACS_HOME set it is 0,
+/// so a test never records the person's disk, or $MINMACS_TEST_VOLUME_USED in a build with MM_TESTS, issue #132.
 uint64_t MMClutterVolumeUsed(void);
 /// The bytes of swap in use now, from sysctl vm.swapusage. Swap files sit on the disk and go when memory comes back.
 uint64_t MMClutterSwapUsed(void);
