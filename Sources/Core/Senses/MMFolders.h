@@ -27,5 +27,8 @@
 - (void)flushEventsForTesting;
 + (instancetype)replayingWatchNamed:(NSString *)name changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed;
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags ids:(const FSEventStreamEventId *)ids;
+/// Every watch calls block with each folder it passes on, and the id and flags of the event that named it, on the
+/// watch's queue, so a check can tell an event from before a saved id from a new one. nil stops it.
++ (void)setPassedOnForTesting:(void (^)(NSString *dir, FSEventStreamEventId eid, FSEventStreamEventFlags flags))block;
 @end
 #endif
