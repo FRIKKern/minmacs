@@ -20,7 +20,8 @@
 /// How fresh an answer must be.
 typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
     MMTreeDiskCached,      // never blocks: the last walk, possibly stale, or nil; a stale one walks again in the background
-    MMTreeDiskFresh,       // blocks when the last walk is stale: older than 15 minutes, or the folder itself changed since.
+    MMTreeDiskFresh,       // blocks when the last walk is stale: older than 15 minutes, or the folder itself changed or
+                           // was replaced since.
                            // A walk the watch vouches for stays fresh up to 6 hours, see startWatching.
     MMTreeDiskNow,         // always walks now, as right before an action
 };
@@ -30,6 +31,8 @@ typedef NS_ENUM(NSInteger, MMTreeDiskRead) {
 + (instancetype)shared;
 /// Folder names whose files are rebuildable. Their size counts as cacheBytes and their changes are not work.
 @property (copy) NSArray<NSString *> *cacheNames;
+/// Issue #57: a walk that could not read all of the folder, a folder or entry denied or a Sizer error, is no size. The
+/// read that walked gets nil, and the last walk is kept as it was. A folder that is gone, or no folder, drops it.
 - (MMTreeDiskFacts *)factsFor:(NSString *)path read:(MMTreeDiskRead)read;
 /// The last walk of a folder as it is kept, however old, or nil when none ended. It never walks and queues none,
 /// so it is safe right before the folder is removed.

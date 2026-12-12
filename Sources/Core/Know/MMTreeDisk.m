@@ -8,6 +8,7 @@
 #import "Core/Senses/MMFolders.h"
 #import "Core/Senses/MMVolumes.h"
 #import <CoreServices/CoreServices.h>
+#include <errno.h>
 #include <fts.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,10 +58,13 @@ static NSDate *Date(id n) { return [n isKindOfClass:NSNumber.class] && [n double
 
 /// One walk: allocated size, the part in cache folders, the file count and the newest change outside .git and caches.
 /// Nested worktrees and repos are skipped, so a main checkout does not count the worktrees inside it.
+/// Issue #57: nil when root is gone or no folder, a link to one too. nil with *partial YES when the walk did not read
+/// all of it: a folder fts may not read, an entry it may not stat, an fts error, or a Sizer pass with errors.
 static _Atomic uint64_t gStatEntries;   // the files and folders every walk read, both passes
-static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
-    BOOL dir = NO;
-    if (![NSFileManager.defaultManager fileExistsAtPath:root isDirectory:&dir] || !dir) return nil;
+static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches, BOOL *partial) {
+    struct stat st;
+    if (lstat(root.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    *partial = YES;
     char *paths[] = {(char *)root.fileSystemRepresentation, NULL};
     FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, NULL);
     if (!fts) return nil;
@@ -87,7 +91,8 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
             continue;
         }
         if (e->fts_info == FTS_DP) { if (e->fts_level == cacheLevel) cacheLevel = -1; continue; }
-        if (!e->fts_statp || e->fts_info == FTS_NS || e->fts_info == FTS_ERR || e->fts_info == FTS_DNR) continue;
+        // Issue #57: what fts could not read, or a root that turned into no folder since the lstat, ends the walk short.
+        if (!e->fts_statp || e->fts_info == FTS_NS || e->fts_info == FTS_ERR || e->fts_info == FTS_DNR || !e->fts_level) break;
         uint64_t b = (uint64_t)e->fts_statp->st_blocks * 512;
         disk += b; files++;
         if (cacheLevel >= 0) cache += b;
@@ -97,7 +102,9 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
             if (m > limit && (!future || m < future)) future = m;
         }
     }
+    BOOL whole = !e && !errno;   // fts_read sets errno to 0 when it ends with nothing left to read
     fts_close(fts);
+    if (!whole) return nil;
     MMTreeDiskFacts *f = [MMTreeDiskFacts new];
     f.allocated = disk; f.cacheBytes = cache; f.files = files;
     f.touched = newest > 0 ? [NSDate dateWithTimeIntervalSince1970:newest] : nil;
@@ -105,7 +112,9 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     MMSize q = [MMSizer quick:root];
     f.freed = q.freedIfDeleted; f.sharedFiles = q.sharedFiles; f.future = future;
     atomic_fetch_add(&gStatEntries, (uint64_t)q.files);
+    if (q.errors) return nil;
     f.at = NSDate.date;
+    *partial = NO;
     return f;
 }
 
@@ -163,12 +172,14 @@ static MMTreeDiskFacts *Walk(NSString *root, NSSet<NSString *> *caches) {
     }
 }
 
-/// The checkout folder's own change time. Adding, removing or renaming a file at its top moves it, so a walk older
-/// than that change is stale at once, before the 15 minutes pass.
+/// The checkout folder's device, inode and own change time, from lstat. Adding, removing or renaming a file at its top
+/// moves the time, and issue #57, another folder put in its place has another inode even with the same time. So a walk
+/// older than either is stale at once, before the 15 minutes pass. A stamp kept in the older form is stale once.
 static NSString *Stamp(NSString *path) {
     struct stat st;
-    if (stat(path.fileSystemRepresentation, &st) != 0) return @"";
-    return [NSString stringWithFormat:@"%ld.%ld", (long)st.st_mtimespec.tv_sec, (long)st.st_mtimespec.tv_nsec];
+    if (lstat(path.fileSystemRepresentation, &st) != 0) return @"";
+    return [NSString stringWithFormat:@"%lld:%llu:%ld.%ld", (long long)st.st_dev, (unsigned long long)st.st_ino,
+            (long)st.st_mtimespec.tv_sec, (long)st.st_mtimespec.tv_nsec];
 }
 
 static NSDictionary *Plain(NSDictionary *json) {
@@ -189,12 +200,15 @@ static NSDictionary *Plain(NSDictionary *json) {
     NSString *stamp = Stamp(path);
     NSArray<NSString *> *names = self.cacheNames;
     MMTreeDiskFacts *f;
-    @autoreleasepool { f = Walk(path, [NSSet setWithArray:names]); }
+    BOOL partial = NO;
+    @autoreleasepool { f = Walk(path, [NSSet setWithArray:names], &partial); }
     atomic_fetch_add(&_walks, 1);
     NSDictionary *old = [_cache peek:path], *now = f.json;
-    // Kept whatever the cache's age, so a fresh walk always replaces the last one.
-    [_cache setValue:now for:path fingerprint:stamp];
-    BOOL moved = !now || !old || ![Plain(old) isEqualToDictionary:Plain(now)];
+    // Kept whatever the cache's age, so a fresh walk always replaces the last one, and a folder that is gone drops it.
+    // Issue #57: a short walk is no size. It keeps the last walk as it was, stamp too, and moves no generation. No
+    // folder, a link in a checkout's place too, is a change once, when it drops a kept walk, and not again after.
+    if (!partial && (now || old)) [_cache setValue:now for:path fingerprint:stamp];
+    BOOL moved = !partial && (now ? (!old || ![Plain(old) isEqualToDictionary:Plain(now)]) : old != nil);
     if (moved) atomic_fetch_add(&_generation, 1);
     if (changed) *changed = moved;
     @synchronized (self) {
@@ -241,8 +255,12 @@ static NSDictionary *Plain(NSDictionary *json) {
     }
     dispatch_async(_queue, ^{
         BOOL changed = NO;
-        [self walk:path changed:&changed];
-        @synchronized (self->_pending) { [self->_pending removeObject:path]; }
+        MMTreeDiskFacts *f = [self walk:path changed:&changed];
+        // Issue #57: a walk that gave no size and nothing new, a folder inside it unreadable for good, keeps the path
+        // pending for 15 minutes, so a cached read queues it no sooner than the short walk main kept was used.
+        void (^done)(void) = ^{ @synchronized (self->_pending) { [self->_pending removeObject:path]; } };
+        if (!f && !changed) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kFresh * NSEC_PER_SEC)), self->_queue, done);
+        else done();
         if (changed)
             [NSNotificationCenter.defaultCenter postNotificationName:MMTreeDiskDidChangeNotification object:self userInfo:@{@"path": path}];
     });
