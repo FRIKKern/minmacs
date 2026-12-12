@@ -25,6 +25,10 @@ BOOL MMClutterElevatedTemp(NSString *kindID);
 - (BOOL)matchesPath:(NSString *)path;
 /// Recheck the scope, contents, identity and live use for an approved empty family member. Returns 0 or an errno.
 - (int)emptyDirectoryUseErrorAtPath:(NSString *)path;
+/// Issue #319. For an installer or VM image payload, recheck right before the move that no attached disk image and no
+/// process of any user uses it. Nil when nothing does or the check is not a payload's. Else why it stays, with
+/// *inUse YES for a use found and NO for one that could not be ruled out.
+- (NSString *)payloadUseProblemAtPath:(NSString *)path inUse:(BOOL *)inUse;
 /// Recheck the root and the applicable parent or opt-in after the final process-use scan.
 - (BOOL)matchesIdentityAtPath:(NSString *)path;
 @end

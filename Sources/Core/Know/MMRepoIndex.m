@@ -10,6 +10,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Act/MMNotice.h"
 #import "Core/Know/MMFactCache.h"
+#import "Core/Know/MMRealPath.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Senses/MMFolders.h"
@@ -113,9 +114,9 @@ static MMWorktreeMaker MakerOf(NSString *path) {
 }
 
 + (instancetype)path:(NSString *)path repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked {
-    char real[PATH_MAX];   // once per checkout, on the queue that stores it: the walk's reply or a read of .git
-    return [self path:path real:path.length && realpath(path.fileSystemRepresentation, real) ? @(real) : path
-                 repo:repo branch:branch locked:locked];
+    // On the queue that stores it: the walk's reply or a read of .git. Issue #121: read again only when the folder
+    // or a link on the way changed, not for every checkout on every walk.
+    return [self path:path real:MMRealPathKnown(path) ?: path repo:repo branch:branch locked:locked];
 }
 
 - (NSString *)description { return [NSString stringWithFormat:@"<MMWorktree %@ %@>", self.path, self.branch ?: @"detached"]; }
