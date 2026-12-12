@@ -68,19 +68,20 @@ id_out=$(MINMACS_TICK=5 MINMACS_NO_BACKOFF=1 it pace)
 check "idle: MINMACS_NO_BACKOFF keeps the base interval" "5 base" "$(ij 'j["battery 400"]')"
 id_out=$(MINMACS_TICK=0.5 it cadence)
 # The checks read what the pass asked its timer for, the values it handed dispatch_source_set_timer (MMSenses
-# timerEvery and timerLeeway, a fifth of the interval as leeway), and that the timer turned in the window. A loaded
-# runner cannot change those, and a pass scheduled at twice the base reads "1 0.2 yes" here.
+# timerEvery and timerLeeway, a fifth of the interval as leeway), and that the timer turned twice. A loaded runner
+# cannot change those, and a pass scheduled at twice the base reads "1 0.2 yes" here. The tool waits for the two turns
+# instead of counting them in a fixed window: load only makes the wait longer, and the 15 s cap is reached only when
+# the timer stopped turning, about 1 s at the base and 2 s on battery when it works. Two turns, not one, show that the
+# timer repeats: a timer armed as a one-shot turns once and then never again. dispatch_source_set_timer clears a fire
+# of the old timer that was still pending, so the turns on battery are all the re-armed timer's.
 check "idle: the timer fires at the base interval" "0.5 0.1 yes" \
-  "$(ij '"%g %g %s" % (j["baseTimer"]["every"], j["baseTimer"]["leeway"], "yes" if j["baseTimer"]["turns"] >= 1 else j["baseTimer"])')"
-# On battery the timer needs two turns, not one. A turn of the base timer that was already due when the battery pass
-# re-armed it can still land in the window, so one turn does not show that the re-armed timer fires, nor that it
-# fires again. The window is 3.6 s at a 1 s interval, so two turns leave room for a loaded runner.
+  "$(ij '"%g %g %s" % (j["baseTimer"]["every"], j["baseTimer"]["leeway"], "yes" if j["baseTimer"]["turns"] >= 2 else j["baseTimer"])')"
 check "idle: on battery the timer slows to twice the base" "battery 1 0.2 yes" \
   "$(ij '"%s %g %g %s" % (j["reason"], j["batteryTimer"]["every"], j["batteryTimer"]["leeway"], "yes" if j["batteryTimer"]["turns"] >= 2 else j["batteryTimer"])')"
 # The gaps between the samples that reached main, by the wall clock, are only reported. They stretch with the load: a
 # pass waits for CPU on the Senses queue, its signal waits for main, and a pass over its budget makes MMJob skip the
 # next turn. The first gap on battery spans the switch.
-echo "  info  idle: the timer by the wall clock, not gated: base gaps $(ij 'j["base"]') s with $(ij 'j["baseTimer"]["turns"]') turns, battery gaps $(ij 'j["battery"]') s with $(ij 'j["batteryTimer"]["turns"]') turns; load average $(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') on $(sysctl -n hw.ncpu 2>/dev/null) cores"
+echo "  info  idle: the timer by the wall clock, not gated: base gaps $(ij 'j["base"]') s, $(ij 'j["baseTimer"]["turns"]') turns in $(ij 'j["baseTimer"]["seconds"]') s, battery gaps $(ij 'j["battery"]') s, $(ij 'j["batteryTimer"]["turns"]') turns in $(ij 'j["batteryTimer"]["seconds"]') s; load average $(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') on $(sysctl -n hw.ncpu 2>/dev/null) cores"
 
 # A build whose facts did not change is skipped, and an expert whose inputs did not change hands back its findings.
 id_out=$(it graph)

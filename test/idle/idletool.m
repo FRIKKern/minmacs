@@ -153,6 +153,19 @@ static int Pace(void) {
     return 0;
 }
 
+/// Runs the main run loop in short steps until the pass's timer has turned want times since from, or cap seconds
+/// went by. What the timer was asked for, the values it handed dispatch_source_set_timer, the turns reached and the
+/// seconds that took. The wait ends on the turns, not on a window, so a loaded runner only makes it take longer: the
+/// cap is hit only when the timer stops turning. The seconds are info and are not gated.
+static NSDictionary *TimerTurns(MMSenses *senses, uint64_t from, uint64_t want, NSTimeInterval cap) {
+    NSDate *began = NSDate.date, *until = [began dateByAddingTimeInterval:cap];
+    while (senses.counts.timerTurns - from < want && until.timeIntervalSinceNow > 0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    return @{@"every": @(senses.timerEvery), @"leeway": @(senses.timerLeeway),
+             @"turns": @(senses.counts.timerTurns - from),
+             @"seconds": @(round([NSDate.date timeIntervalSinceDate:began] * 100) / 100)};
+}
+
 /// The timer itself: gaps between passes at the base interval, then after the power source changes to battery.
 static int Cadence(void) {
     MMSenses *senses = MMSenses.shared;
@@ -170,19 +183,19 @@ static int Cadence(void) {
     }];
     uint64_t turnsA = senses.counts.timerTurns;
     [senses start];
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.6]];
-    // What the pass asked its timer for, the values it handed dispatch_source_set_timer, and the turns the timer gave.
-    // test/idle.sh gates on these: the gaps between the samples that reach main stretch with the load.
-    NSDictionary *baseTimer = @{@"every": @(senses.timerEvery), @"leeway": @(senses.timerLeeway),
-                                @"turns": @(senses.counts.timerTurns - turnsA)};
+    // Two turns each, so the timer is shown to repeat and not only to fire once. About 1 s at the base interval and
+    // 2 s on battery; the 15 s cap is only reached when the timer stops. test/idle.sh gates on what the pass asked
+    // for and on the turns: the gaps between the samples that reach main, and the seconds, stretch with the load.
+    NSDictionary *baseTimer = TimerTurns(senses, turnsA, 2, 15);
     NSMutableArray *slow = [NSMutableArray new];
     src.ac = NO;
-    [senses sampleNow];   // the pass that reads battery power moves the timer, on the Senses queue before it returns
+    // The pass that reads battery power moves the timer, on the Senses queue before it returns.
+    // dispatch_source_set_timer clears a fire of the old timer that was still pending, so every turn counted from here
+    // is the re-armed timer's.
+    [senses sampleNow];
     into = slow; last = nil;
     uint64_t turnsB = senses.counts.timerTurns;
-    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3.6]];
-    NSDictionary *batteryTimer = @{@"every": @(senses.timerEvery), @"leeway": @(senses.timerLeeway),
-                                   @"turns": @(senses.counts.timerTurns - turnsB)};
+    NSDictionary *batteryTimer = TimerTurns(senses, turnsB, 2, 15);
     [senses stopObserving:token];
     [senses stop];
     MMUsePowerSource(nil);
