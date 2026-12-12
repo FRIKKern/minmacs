@@ -316,6 +316,8 @@ void MMRemovalTestStopTrash(const char *point);
 
 /// The folder's own list, .minmacs-items, or nil when it has none that MinMacs wrote: a plain file of this user's.
 NSDictionary *MMRemovalStagingItems(NSString *folder);
+/// Reads the staging list through the open directory, even if the directory has moved.
+NSDictionary *MMRemovalStagingItemsAt(int dir, int *why);
 /// Writes into the open folder's list that the item to be at name was at from, staged by the part rid, with its identity.
 /// NO, and nothing written over, when something else holds that name or the list cannot be read.
 BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString *rid, NSDictionary *identity);

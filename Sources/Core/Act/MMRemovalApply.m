@@ -440,6 +440,45 @@ static NSString *MMRemovalReturnDisplacedItem(int dir, NSString *name, int held,
     return [NSString stringWithFormat:@"%@ could not leave %@: %@", path.lastPathComponent, place, why];
 }
 
+/// The held folder's list and each part's undo record must agree before an earlier item goes back.
+static void MMRemovalReturnEarlierItems(int dir, NSString *folder, NSString *currentName,
+                                        MMUndoRecord *current, NSMutableArray<NSString *> *problems) {
+    NSDictionary *items = MMRemovalStagingItemsAt(dir, NULL);
+    if (!items) { [problems addObject:@"its staging folder's list could not be read"]; return; }
+    for (NSString *name in items) {
+        if ([name isEqualToString:currentName] || !name.length || [name containsString:@"/"] ||
+            [name isEqualToString:@"."] || [name isEqualToString:@".."] || MMRemovalStagingOwnName(name)) continue;
+        NSDictionary *bound = MMRecordDict(items, name);
+        NSString *rid = MMRecordString(bound, @"part");
+        MMUndoRecord *part = [rid isEqualToString:current.rid] ? current : [MMUndo.shared record:rid];
+        NSString *to = [folder stringByAppendingPathComponent:name];
+        NSString *from = MMRecordString(bound, @"from");
+        if (![part.parentRid isEqualToString:current.parentRid] || part.moveDamage || !Spelled(from) ||
+            ![MMRecordString(part.payload, @"stagedIn") isEqualToString:folder]) continue;
+        NSMutableArray *staged = [MMRecordList(part.payload, @"staged") mutableCopy];
+        if (!staged.count) continue;
+        NSUInteger index = [staged indexOfObjectPassingTest:^BOOL(NSDictionary *entry, NSUInteger idx, BOOL *stop) {
+            return [MMRecordString(entry, @"to") isEqualToString:to] && [MMRecordString(entry, @"from") isEqualToString:from] &&
+                [MMRecordNumber(entry, @"ino") isEqual:MMRecordNumber(bound, @"ino")] &&
+                [MMRecordNumber(entry, @"dev") isEqual:MMRecordNumber(bound, @"dev")];
+        }];
+        if (index == NSNotFound) continue;
+        // This is the same held directory that staged the item, so its device and inode must still agree.
+        struct stat original = { .st_dev = MMRecordNumber(bound, @"dev").longLongValue,
+                                 .st_ino = MMRecordNumber(bound, @"ino").unsignedLongLongValue };
+        NSString *problem = MMRemovalReturnDisplacedItem(dir, name, -1, original, from);
+        if (problem) { [problems addObject:problem]; continue; }
+        [staged removeObjectAtIndex:index];
+        NSMutableArray *back = [MMRecordList(part.payload, @"movedBack") mutableCopy] ?: [NSMutableArray new];
+        [back addObject:@{@"from": from, @"to": from}];
+        NSMutableDictionary *payload = [part.payload mutableCopy];
+        [payload addEntriesFromDictionary:@{@"staged": staged, @"movedBack": back}];
+        if (!staged.count) [payload removeObjectForKey:@"stagedIn"];
+        [MMUndo.shared replacePayload:payload forRecord:part];
+        MMRemovalStagingForgetItem(dir, name);
+    }
+}
+
 #ifdef MM_TESTS
 static void MMRemovalTestReplaceStageDirectory(NSString *folder) {
     NSString *moved = [folder stringByAppendingString:@".moved"];
@@ -449,8 +488,10 @@ static void MMRemovalTestReplaceStageDirectory(NSString *folder) {
 #endif
 
 /// One rename into the staging folder. When that cannot be, the item stays where it is, listed as "unstaged": it is
-/// never copied and never deleted here, and the part goes on. git then takes it with the worktree or refuses.
+/// never copied and never deleted here. A directory that moves during the undo note aborts the Wrap Up.
 static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
+    NSString *failure = MMRecordString(record.payload, @"stagingFailure");
+    if (failure) { if (error) *error = Problem(failure); return NO; }
     struct stat st;
     if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(@"it is gone"); return NO; }
     NSString *why = nil;
@@ -528,6 +569,16 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
                         if (DirectoryStillAt(dir, folder)) return YES;
                         // Supersede the note before rollback, even if the old path cannot take the item back.
                         [MMUndo.shared replacePayload:prior forRecord:record];
+                        NSMutableArray *problems = [NSMutableArray arrayWithObject:@"its staging folder moved"];
+                        NSString *problem = MMRemovalReturnDisplacedItem(dir, name, held, st, real);
+                        if (problem) [problems addObject:problem];
+                        else MMRemovalStagingForgetItem(dir, name);
+                        MMRemovalReturnEarlierItems(dir, folder, name, record, problems);
+                        NSString *rollback = [problems componentsJoinedByString:@"; "];
+                        // A cache part may otherwise report success if any of its other items moved.
+                        [MMUndo.shared note:record payload:@{@"stagingFailure": rollback}];
+                        if (error) *error = Problem(rollback);
+                        return NO;
                     }
                 }
                 why = @"its staging folder moved";

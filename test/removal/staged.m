@@ -104,10 +104,18 @@ static void StagingOwnership(void) {
 
 static void StagingNoteRace(BOOL occupied) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *item = Path(@"staging-note/wt/.env");
+    NSString *tree = Path(@"staging-note/wt");
+    NSString *item = [tree stringByAppendingPathComponent:@".env"];
+    NSString *cache = [tree stringByAppendingPathComponent:@"cache/module"];
     Write(item, @"KEEP=1");
+    Write(cache, @"cache contents");
     MMUndoRecord *parent = Begin(@"wrapup", @"staging note");
-    [MMUndo.shared note:parent payload:@{@"path": item.stringByDeletingLastPathComponent}];
+    [MMUndo.shared note:parent payload:@{@"path": tree}];
+    MMUndoRecord *earlier = StageOne(parent, @"cache", cache.stringByDeletingLastPathComponent);
+    NSString *stagedCache = MMRecordString(MMRecordList(earlier.payload, @"staged").firstObject, @"to");
+    NSDictionary *cacheIdentity = MMFileIdentity([stagedCache stringByAppendingPathComponent:@"module"]);
+    T(@"staging note: the earlier cache is staged before the move", @"yes no",
+      [NSString stringWithFormat:@"%@ %@", YN(cacheIdentity != nil), YN(Exists(cache))]);
     MMUndoRecord *part = Part(parent.rid, @"staging folder moved during note");
     MMRemovalDecision *del = MMRemovalTestDeleteDecision(MMRemovalConfigFiles);
     MMRemovalNote(part, del, nil);
@@ -143,16 +151,25 @@ static void StagingNoteRace(BOOL occupied) {
 
     MMUndoRecord *saved = [MMUndo.shared record:part.rid];
     NSMutableDictionary *expected = [before mutableCopy];
-    if (!occupied) expected[@"unstaged"] = @[@{@"path": MMRemovalRealPath(item) ?: item, @"why": @"its staging folder moved"}];
+    expected[@"stagingFailure"] = error.localizedDescription ?: @"";
     T(@"staging note: rollback removes the stale paths from the live and saved undo records", @"yes yes yes",
       [NSString stringWithFormat:@"%@ %@ %@", YN(replaced), YN([part.payload isEqual:expected]), YN([saved.payload isEqual:expected])]);
+    NSDictionary *cachePayload = [MMUndo.shared record:earlier.rid].payload;
+    NSDictionary *putBack = MMRecordList(cachePayload, @"movedBack").firstObject;
+    T(@"staging note: the earlier cache is back at the path in its saved undo record", @"yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(MMFileIsEntry(cache, cacheIdentity) == 1),
+       YN([[MMRecordString(putBack, @"to") stringByAppendingPathComponent:@"module"] isEqualToString:cache]),
+       YN(!MMRecordList(cachePayload, @"staged").count && !Exists([moved stringByAppendingPathComponent:stagedCache.lastPathComponent]))]);
+    T(@"staging note: even if an item is stranded, the config part refuses before worktree removal", @"no yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@", YN(applied), YN(Exists(tree)),
+       YN([error.localizedDescription containsString:@"its staging folder moved"])]);
     if (occupied) {
         T(@"staging note: a blocked rollback keeps both files and the held folder's list", @"no|new arrival|KEEP=1|yes|yes",
           [NSString stringWithFormat:@"%@|%@|%@|%@|%@", YN(applied), Read(item), Read(displaced),
            YN([MMRemovalStagingItems(moved)[@"0..env"][@"part"] isEqual:part.rid]),
            YN([error.localizedDescription containsString:displaced])]);
     } else {
-        T(@"staging note: rollback puts the file back and clears the held folder's list", @"yes|KEEP=1|no|{}",
+        T(@"staging note: rollback puts the file back and clears the held folder's list", @"no|KEEP=1|no|{}",
           [NSString stringWithFormat:@"%@|%@|%@|%@", YN(applied), Read(item), YN(Exists(displaced)),
            Read([moved stringByAppendingPathComponent:@".minmacs-items"])]);
     }

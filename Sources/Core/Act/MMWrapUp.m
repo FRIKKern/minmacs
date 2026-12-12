@@ -409,7 +409,19 @@ MMUndoRecord *MMRunWrapUp(MMWrapUpPlan *plan, NSString *by, NSString **error) {
     for (NSUInteger i = 0; i < plan.parts.count; i++) {
         MMWrapUpPart *p = plan.parts[i];
         NSString *err = nil;
-        MMUndoRecord *r = MMRunActionPart(p.action, p.policy, by ?: @"manual", why, parent.rid, (NSInteger)i, &err);
+        if (p.step == MMWrapUpWorktree) {
+            // The directory may also move between parts. Verify earlier staging before git removes the worktree.
+            for (MMUndoRecord *part in ran) {
+                MMUndoRecord *saved = [u record:part.rid];
+                for (NSDictionary *entry in MMRecordList(saved.payload, @"staged")) {
+                    NSString *to = MMRecordString(entry, @"to");
+                    NSString *no = MMRemovalStagedItemWhyNot(saved, to);
+                    if (no) { err = [NSString stringWithFormat:@"%@: %@", to, no]; break; }
+                }
+                if (err) break;
+            }
+        }
+        MMUndoRecord *r = err ? nil : MMRunActionPart(p.action, p.policy, by ?: @"manual", why, parent.rid, (NSInteger)i, &err);
         if (r) { [done addObject:r.rid]; [ran addObject:r]; freed += MAX(r.freedBytes, 0); }
         if (r && r.state == MMUndoDone) continue;
         // Nothing a part wanted deleted is gone yet: it waits in MinMacs's staging folder, MMRemoval.h. A later part refused, so the
