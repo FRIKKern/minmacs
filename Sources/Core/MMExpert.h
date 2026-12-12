@@ -94,6 +94,8 @@ typedef NS_ENUM(NSInteger, MMVerbReads) {
 /// as "--now", or "!--list" for every run without --list. Such a form runs in the app, as a verb that mutates does.
 /// help --json lists them.
 @property (copy) NSArray<NSString *> *mutatingForms;
+/// A resolved form safe to run on its connection while other CLI requests use Core's serial queue.
+@property (copy) BOOL (^runsConcurrently)(MMArgs *args);
 @property MMVerbReads reads;                            // MMVerbReadsAll unless set
 @property (copy) int (^run)(MMArgs *args);              // returns the exit status
 + (instancetype)verb:(NSString *)verb usage:(NSString *)usage mutates:(BOOL)mutates run:(int (^)(MMArgs *args))run;

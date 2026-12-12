@@ -22,6 +22,9 @@ NSString *MMCoreSocketPath(void);
 /// peer that sends nothing, or a handler that sits in a call macOS holds, holds up no accept. ping never waits in
 /// the line. Any other request that waits MMCoreSocketLineWait for its turn gets MMCoreSocketBusyReply, at once.
 + (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler error:(NSString **)error;
+/// A request selected by concurrentRequest runs on its connection worker, like ping.
++ (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler
+    concurrentRequest:(BOOL (^)(NSDictionary *request))concurrentRequest error:(NSString **)error;
 /// The client side: sends one request and waits for the reply. nil when no app answers within timeout.
 /// The CLI passes 0.2 seconds.
 + (NSDictionary *)ask:(NSDictionary *)request timeout:(NSTimeInterval)timeout;
