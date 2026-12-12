@@ -28,9 +28,25 @@ NSString *MMRealPathFresh(NSString *path) {
 @implementation MMRealPathEntry
 @end
 
-static BOOL Names(const char *p, dev_t dev, ino_t ino) {
+/// real is still a resolved path that names dev and ino: lstat(2) of each of its folders, and of itself, finds no link.
+/// A stat of real alone follows links, so a folder moved away and a link to its new place left at its old name would
+/// still give the same device and inode while realpath gives the new name.
+static BOOL Resolved(NSString *real, dev_t dev, ino_t ino) {
+    const char *p = real.fileSystemRepresentation;
+    size_t n = p ? strlen(p) : 0;
+    char buf[PATH_MAX];
+    if (n == 0 || n >= sizeof buf || p[0] != '/') return NO;
+    memcpy(buf, p, n + 1);
     struct stat st;
-    return stat(p, &st) == 0 && st.st_dev == dev && st.st_ino == ino;
+    for (size_t i = 1; i <= n; i++) {
+        if (buf[i] != '/' && buf[i] != 0) continue;
+        char c = buf[i];
+        buf[i] = 0;
+        BOOL plain = lstat(buf, &st) == 0 && !S_ISLNK(st.st_mode);
+        buf[i] = c;
+        if (!plain) return NO;
+    }
+    return st.st_dev == dev && st.st_ino == ino;
 }
 
 NSString *MMRealPathKnown(NSString *path) {
@@ -46,15 +62,14 @@ NSString *MMRealPathKnown(NSString *path) {
     os_unfair_lock_lock(&lock);
     e = kept[path];
     os_unfair_lock_unlock(&lock);
-    // The path names the same file it named, and the answer still does: neither moved, relinked or mounted over.
-    if (e && e->dev == st.st_dev && e->ino == st.st_ino && now - e->at < maxAge &&
-        ([e->real isEqualToString:path] || Names(e->real.fileSystemRepresentation, st.st_dev, st.st_ino)))
+    // The path names the same file it named, and the answer still does with no link on the way: neither moved,
+    // relinked or mounted over, and no link left in a moved folder's place. Also when path is its own answer.
+    if (e && e->dev == st.st_dev && e->ino == st.st_ino && now - e->at < maxAge && Resolved(e->real, st.st_dev, st.st_ino))
         return e->real;
     NSString *real = MMRealPathFresh(path);
     if (!real) return nil;
     // Kept only when path and answer name one file after the read, so a change in between is not kept.
-    struct stat rs;
-    if (stat(real.fileSystemRepresentation, &rs) != 0 || rs.st_dev != st.st_dev || rs.st_ino != st.st_ino) return real;
+    if (!Resolved(real, st.st_dev, st.st_ino)) return real;
     e = [MMRealPathEntry new];
     e->real = real; e->dev = st.st_dev; e->ino = st.st_ino; e->at = now;
     os_unfair_lock_lock(&lock);

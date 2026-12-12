@@ -5,7 +5,8 @@
 #import <Foundation/Foundation.h>
 
 /// path with every link resolved, or nil when realpath(3) cannot resolve it. A kept answer is used while stat(2) of
-/// path and of the answer both give the device and inode they gave when it was read, and for at most 10 minutes:
+/// path and of the answer both give the device and inode they gave when it was read, lstat(2) finds no link in the
+/// answer (a folder moved away with a link left at its old name), and for at most 10 minutes:
 /// a folder renamed or moved, a link pointed elsewhere and a volume mounted on the way each change one of them, and
 /// the path is read fresh. A path stat cannot reach is not resolved, as realpath cannot resolve it either.
 /// Any queue. A check right before an action reads MMRealPathFresh instead.

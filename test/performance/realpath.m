@@ -151,6 +151,20 @@ static void Cache(NSString *dir) {
     T(@"realpath: a gone folder has no answer", @"(nil)", MMRealPathKnown(kept) ?: @"(nil)");
     T(@"realpath: a gone folder reads no realpath", @"0", Num(MMRealPathCalls() - n6));
     T(@"realpath: MMRealPathFresh always reads", @"1", ({ uint64_t m = MMRealPathCalls(); (void)MMRealPathFresh(b); Num(MMRealPathCalls() - m); }));
+
+    // A folder moved away and a link to its new place left at its old name: the old name and a link to it still stat
+    // to the same inode, but realpath now names the new folder. Asked by its resolved name too, its own answer.
+    NSString *dold = [dir stringByAppendingPathComponent:@"d-old"], *dnew = [dir stringByAppendingPathComponent:@"d-new"];
+    NSString *link2 = [dir stringByAppendingPathComponent:@"link2"];
+    MkDir([dold stringByAppendingPathComponent:@"feat"]);
+    Link(link2, dold);
+    NSString *viaLink = [link2 stringByAppendingPathComponent:@"feat"], *own = Real(dold);
+    (void)MMRealPathKnown(viaLink); (void)MMRealPathKnown(own);
+    T(@"realpath: fixture: d-old moved to d-new, a link d-old to d-new", @"yes", Move(dold, dnew) && Link(dold, dnew) ? @"yes" : @"no");
+    T(@"realpath: through a link to a moved folder's old name, the new folder", Real(viaLink), MMRealPathKnown(viaLink));
+    T(@"realpath: and its old resolved name, the new folder", Real(own), MMRealPathKnown(own));
+    T(@"realpath: fixture: both now resolve under d-new", @"yes",
+      [Real(viaLink) hasSuffix:@"/d-new/feat"] && [Real(own) hasSuffix:@"/d-new"] ? @"yes" : @"no");
 }
 
 #pragma mark - Scans
