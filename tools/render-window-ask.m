@@ -54,7 +54,31 @@ static BOOL AskTypes(NSEvent *key) {
     return !before && took && focused;
 }
 
+static void AskCellCopyCheck(void) {
+    MMWindowAskBar *bar = [[MMWindowAskBar alloc] initWithFrame:NSMakeRect(0, 0, 300, 40)];
+    NSTextField *field = bar.field;
+    __weak NSCell *originalCell;
+    __weak NSCell *copiedCell;
+    __weak NSTextView *editor;
+    BOOL sharedEditor;
+    @autoreleasepool {
+        NSCell *cell = field.cell;
+        originalCell = cell;
+        editor = [cell fieldEditorForView:field];
+        NSCell *copy = [cell copy];
+        copiedCell = copy;
+        sharedEditor = copy != cell && editor.isFieldEditor && [copy fieldEditorForView:field] == editor;
+        field.cell = [[cell.class alloc] initTextCell:@""];
+    }
+    BOOL released = originalCell == nil && copiedCell == nil;
+    BOOL keptEditor = editor != nil && [field.cell fieldEditorForView:field] == editor;
+    Check(sharedEditor && released && keptEditor,
+          @"ask cell: copying and releasing both cells keeps the field's editor alive",
+          [NSString stringWithFormat:@"shared %d released %d kept %d", sharedEditor, released, keptEditor]);
+}
+
 static void WindowAskChecks(void) {
+    AskCellCopyCheck();
     // Every string of every answer, in both looks: no ellipsis, none past its box, none leaves its view.
     NSMutableArray<NSString *> *faults = [NSMutableArray new];
     __block NSMutableArray<NSString *> *seen = [NSMutableArray new];
@@ -546,13 +570,18 @@ static void WindowAskChecks(void) {
     NSText *frEd2 = frab.field.currentEditor;
     BOOL frGotB = frab.focused && frEd2 != nil && [frab.field.stringValue isEqualToString:@"B"] && [frEd2.string isEqualToString:@"B"]
                   && NSEqualRanges(frEd2.selectedRange, NSMakeRange(1, 0)) && frh.asks == 0;
-    [frab.field.delegate control:frab.field textView:(NSTextView *)frEd2 doCommandBySelector:@selector(insertNewline:)];
+    NSEvent *repeatedReturn = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                                         windowNumber:0 context:nil characters:@"\r" charactersIgnoringModifiers:@"\r"
+                                            isARepeat:YES keyCode:36];
+    [frEd2 keyDown:repeatedReturn];
+    BOOL frIgnoredRepeat = frh.asks == 0 && [frEd2.string isEqualToString:@"B"];
+    [frEd2 keyDown:AskKey(36, 0, @"\r", @"\r")];
     BOOL frSubB = frh.asks == 1 && [frh.lastAsk isEqualToString:@"B"] && frab.field.stringValue.length == 0
                   && (!frab.field.currentEditor || frab.field.currentEditor.string.length == 0);
-    Check(frGotA && frGotB && frSubB,
-          @"window ask: a newer link replaces an unedited link prompt while focused, updating both field and editor with caret at end, and Return submits it",
-          [NSString stringWithFormat:@"gotA %d gotB %d subB %d (field '%@' editor '%@' sel %@ lastAsk '%@' asks %ld focused %d)",
-           frGotA, frGotB, frSubB, frab.field.stringValue, frab.field.currentEditor.string ?: @"(nil)",
+    Check(frGotA && frGotB && frIgnoredRepeat && frSubB,
+          @"window ask: a newer link replaces an unedited link prompt while focused, and only a fresh Return submits it",
+          [NSString stringWithFormat:@"gotA %d gotB %d ignoredRepeat %d subB %d (field '%@' editor '%@' sel %@ lastAsk '%@' asks %ld focused %d)",
+           frGotA, frGotB, frIgnoredRepeat, frSubB, frab.field.stringValue, frab.field.currentEditor.string ?: @"(nil)",
            NSStringFromRange(frab.field.currentEditor.selectedRange), frh.lastAsk ?: @"", (long)frh.asks, frab.focused]);
     [frw close];
 

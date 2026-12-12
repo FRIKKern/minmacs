@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { equal, match, ok } from "node:assert/strict"
 import { test } from "node:test"
 import { createTestApp } from "tui"
@@ -187,4 +188,73 @@ test("the wrapped fixture note leaves the middle border intact at the minimum si
   equal(app.cell(81, note.y).text, "│")
   equal(app.cell(81, note.y + 1).text, "│")
   equal(app.screen()[note.y + 1]?.slice(note.x, note.x + 4), "made")
+})
+
+test("Ask answers only for the port asked, as a whole number", () => {
+  // :6006's answer needs :6006 itself, and no other port beside it
+  for (const question of ["Is :3001 still needed?", "Is port 3001 still needed?", "Is :60061 still needed?", "Is :16006 still needed?", "Is it still needed?", "Is :6006 still needed, or :3001?"]) {
+    const result = answerFor(question)
+    ok("answer" in result, question)
+    equal(result.answer, ASK_CANNOT, question)
+    equal(result.entries.length, 0, question)
+  }
+  for (const question of ["Is :6006 still needed?", "is 6006 still needed", "Is port 6006 still needed?", "Do I still need :6006 Storybook?"]) {
+    const result = answerFor(question)
+    ok("answer" in result, question)
+    equal(result.entries[0]?.row, "server:6006", question)
+  }
+  // a story opens for the whole port asked, never for its first five digits
+  for (const [question, row] of [["What is :49210?", "server:49210"], ["What is :492100?", "server:492100"], ["What is 3001", "server:3001"], ["what is :30011?", "server:30011"]]) {
+    const result = answerFor(question!)
+    ok("row" in result, question)
+    equal(result.row, row, question)
+  }
+})
+
+test("Ask about another server shows neither the Storybook answer nor the wrong story", () => {
+  const app = demo(28)
+  app.press("a")
+  app.type("Is :3001 still needed?")
+  app.press("enter")
+  ok(app.find("I can't answer that without the model"))
+  equal(app.find("Keep for 4 hours"), null)
+  equal(app.find("no requests for 6 hours"), null)
+
+  app.press("a")
+  app.type("What is :492100?")
+  app.press("enter")
+  ok(app.find("I can't answer that without the model"))
+  equal(app.find("Its last hour"), null)
+})
+
+test("the wheel scrolls a group past its active row, and a key brings the row back", () => {
+  const app = demo(28)
+  const row = app.find(":6006 Storybook")
+  ok(row)
+  const inList = () => app.screen().some((line) => line.slice(row.x, row.x + 15) === ":6006 Storybook")
+  match(app.screen()[row.y - 1]!, /Servers {2}20 {8}16 more below/)
+  app.click(row.x, row.y)
+  ok(app.find("Its last hour"))
+  for (let i = 0; i < 3; i++) app.wheel(row.x, row.y, "down")
+  // still the active row, its story open, but its group moved past it
+  match(app.screen()[row.y - 1]!, /13 more below/)
+  equal(inList(), false)
+  ok(app.find("Its last hour"))
+  app.wheel(row.x, row.y, "up")
+  match(app.screen()[row.y - 1]!, /14 more below/)
+  // a key move brings the active row back into view
+  app.press("down")
+  ok(app.find(":3001 Next.js"))
+  match(app.screen()[row.y - 1]!, /Servers {2}20 {8}1[56] more below/)
+  app.press("up")
+  ok(inList())
+})
+
+test("without a terminal the demo says so and exits, drawing nothing", () => {
+  // `node minmacs.ts </dev/null >demo.log`: no keys can come and no frame can show
+  const run = spawnSync(process.execPath, ["minmacs.ts"], { cwd: import.meta.dirname, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 10_000 })
+  equal(run.signal, null, "it ended on its own, not by the timeout")
+  equal(run.status, 2)
+  equal(run.stdout, "")
+  match(run.stderr, /^minmacs: this demo needs an interactive terminal, and stdin and stdout are not a terminal\./)
 })
