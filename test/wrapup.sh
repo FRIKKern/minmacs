@@ -239,7 +239,7 @@ check "wrapup: a tab on a port no part stops stays open" yes "$(wu_tab "'yes' if
 check "wrapup: a tab on another host stays open" yes "$(wu_tab "'yes' if any(t['id'] == 15 for t in j['tabs']) else 'no'")"
 check "wrapup: a private window's tab is never closed" yes "$(wu_tab "'yes' if any(t['id'] == 21 for t in j['tabs']) and not any('private' in u for u in j['closed']) else 'no'")"
 check "wrapup: the browser still runs" yes "$(wu_alive "$WU_BROWSER_PID")"
-G -C "$A" rev-parse --verify -q feat >/dev/null; check "wrapup: the merged branch is deleted with -d" 1 "$?"
+check "wrapup: the merged branch stays at its commit" "$WU_HEAD" "$(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: git no longer lists it" no "$(G -C "$A" worktree list | grep -q "$F" && echo yes || echo no)"
 U=$(python3 - "$wu/minmacs.sqlite" "$RID" <<'PY'
 import json, sqlite3, sys
@@ -270,7 +270,8 @@ J=$("$T" verb restore "$RID" --json); r=$?
 check "wrapup: restore exits 0" 0 "$r"
 check "wrapup: restore says restored" True "$(echo "$J" | json "j['restored'][0]['restored']")"
 check "wrapup: the worktree is back at its commit" "$WU_HEAD" "$(G -C "$F" rev-parse HEAD 2>/dev/null)"
-check "wrapup: on its branch again" feat "$(G -C "$F" symbolic-ref --short HEAD 2>/dev/null)"
+check "wrapup: restored detached and kept its shared branch" "1 $WU_HEAD" \
+  "$(G -C "$F" symbolic-ref --quiet HEAD >/dev/null; echo $?) $(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: with .env" "DB_PASSWORD=wu-fixture" "$(cat "$F/.env" 2>/dev/null)"
 check "wrapup: with .env.local" "API_URL=http://127.0.0.1" "$(cat "$F/.env.local" 2>/dev/null)"
 check "wrapup: with node_modules" "module.exports = 1" "$(cat "$F/node_modules/pkg/index.js" 2>/dev/null)"
