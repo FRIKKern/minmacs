@@ -112,7 +112,9 @@ def main(out):
     stalls = [st for st in summary.get("stalls", []) if not during_leaks(st) and not starved(st)]
     sampler = [st for st in summary.get("stalls", []) if during_leaks(st)]
     waited = [st for st in summary.get("stalls", []) if not during_leaks(st) and starved(st)]
-    words = lambda xs: "; ".join("%s ms, %s ms CPU, %s ms ready with no CPU, in %s" % (st.get("ms"), st.get("cpuMs"), st.get("readyMs", 0), st.get("what")) for st in xs)
+    # A stall since issue #102 also says how many times the watchdog read main and the longest gap between reads.
+    looked = lambda st: ", %s looks at most %s ms apart" % (st["looks"], st.get("longestGapMs")) if "looks" in st else ""
+    words = lambda xs: "; ".join("%s ms, %s ms CPU, %s ms ready with no CPU, in %s%s" % (st.get("ms"), st.get("cpuMs"), st.get("readyMs", 0), st.get("what"), looked(st)) for st in xs)
     check("no pass where main held for over 50 ms", bool(summary) and not stalls, words(stalls) or "none")
     checks.append(("passes over 50 ms while leaks(1) held the process", None, "%d%s" % (len(sampler), ": " + words(sampler) if sampler else "")))
     checks.append(("passes over 50 ms in which main waited for a core", None, "%d%s" % (len(waited), ": " + words(waited) if waited else "")))

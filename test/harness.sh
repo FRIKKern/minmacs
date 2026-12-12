@@ -283,3 +283,26 @@ python3 -I "$hs_dir/wsguard.py" "$hs_ws" >"$hs_dir/wsguard2.out" 2>&1
 check "harness: a clean workspace is left as it is" "0 0" "$? $(grep -c . "$hs_dir/wsguard2.out")"
 python3 -I "$hs_dir/wsguard.py" "$hs_dir/no-workspace" >/dev/null 2>&1
 check "harness: a missing workspace is no error" 0 "$?"
+
+echo "-- the no-browser marker: windows, renders and fixture apps refused on a marked Mac, test/lib/no-browser.sh"
+hs_nb="$hs_dir/no-browser"; mkdir -p "$hs_nb/home/.config/fleet"
+assert_browser_allowed "$hs_nb/marker" >"$hs_nb/absent.out" 2>&1
+check "harness: no marker, the guard lets it run and says nothing" "0 0" "$? $(grep -c . "$hs_nb/absent.out")"
+: >"$hs_nb/marker"
+assert_browser_allowed "$hs_nb/marker" >"$hs_nb/present.out" 2>"$hs_nb/present.err"
+check "harness: a marker, the guard refuses" "1 0" "$? $(grep -c . "$hs_nb/present.out")"
+check "harness: and says so on stderr, verbatim, with the way to the Mac mini" yes \
+  "$([ "$(cat "$hs_nb/present.err")" = "$NO_BROWSER_MESSAGE" ] && grep -q 'mac-run.sh mac-mini' "$hs_nb/present.err" && echo yes || echo no)"
+check "harness: the default marker is ~/.config/fleet/no-browser" "0 1" \
+  "$(HOME="$hs_nb/home" sh -c '. ./test/lib/no-browser.sh; assert_browser_allowed' 2>/dev/null; echo $?) $(: >"$hs_nb/home/.config/fleet/no-browser"; HOME="$hs_nb/home" sh -c '. ./test/lib/no-browser.sh; assert_browser_allowed' 2>/dev/null; echo $?)"
+# tools/render.sh with that home's marker stops before it makes a folder, builds or draws anything.
+HOME="$hs_nb/home" BUILD_DIR="$hs_nb/render-build" tools/render.sh "$hs_nb/render" >/dev/null 2>"$hs_nb/render.err"
+check "harness: tools/render.sh is refused on a marked Mac, before it builds or draws" "1 yes no no" \
+  "$? $([ "$(cat "$hs_nb/render.err")" = "$NO_BROWSER_MESSAGE" ] && echo yes || echo no) $([ -e "$hs_nb/render-build" ] && echo yes || echo no) $([ -e "$hs_nb/render" ] && echo yes || echo no)"
+# The fence: each launcher of windows, renders and fixture apps asks the guard, and so does every script under test/
+# and tools/ that opens an app with open(1), boots a simulator or captures the screen. tools/provision.sh is no test:
+# it starts the installed MinMacs on a fleet Mac, and test/provision.sh runs it only with --dry-run.
+check "harness: the window, render and fixture-app launchers ask the guard" "1 1 1" \
+  "$(grep -c '^assert_browser_allowed || exit 1$' tools/render.sh) $(grep -c '! assert_browser_allowed; then$' test/window.sh) $(grep -c '! assert_browser_allowed; then$' test/minmacs.sh)"
+check "harness: every test or tool script that opens an app or captures the screen asks the guard" "" \
+  "$(git grep -lE '^[^#]*(^|[^a-zA-Z_.-])(open -[a-zA-Z]*[agn]|screencapture|simctl boot)' -- 'test/*.sh' 'tools/*.sh' ':!tools/provision.sh' | xargs grep -L assert_browser_allowed | tr '\n' ' ')"

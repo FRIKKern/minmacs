@@ -302,11 +302,12 @@ int main(int argc, const char *argv[]) {
                 MMSnapshot *old = MMCLISnapshot(NO);
                 MMSnapshot *now = MMCLISnapshot(NO);             // WorkForest now holds the newer build's facts
                 MMWFReadNow = NO;
-                uint64_t before = disk.generation;
+                // Issue #352: the walks themselves, as the generation moves only for a walk that found new facts.
+                uint64_t before = [disk.stats[@"walks"] unsignedLongLongValue];
                 MMWrapUpPlan *plan = MMWrapUpPlanFor(path, old);
-                uint64_t planned = disk.generation;
+                uint64_t planned = [disk.stats[@"walks"] unsignedLongLongValue];
                 NSString *check = MMWrapUpCheck(plan);
-                uint64_t checked = disk.generation;
+                uint64_t checked = [disk.stats[@"walks"] unsignedLongLongValue];
                 j = @{@"newer": old.facts != now.facts ? @YES : @NO, @"whyNot": plan.whyNot ?: @"", @"check": check ?: @"",
                       @"planWalks": @(planned - before), @"checkWalks": @(checked - planned)};
             });
