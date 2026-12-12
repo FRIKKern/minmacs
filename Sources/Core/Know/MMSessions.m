@@ -300,7 +300,8 @@ static NSString *UnreadWhy(NSString *guarded, NSString *path, BOOL folder) {
     if (guarded) return [@"its folder is " stringByAppendingString:guarded];
     if (!path) return nil;
     int err = 0;
-    Opening(path);
+    // Record where the permission probe waits. The open hook belongs to the session read itself.
+    gReadStall.path = path;
     if (folder) {
         DIR *d = opendir(path.fileSystemRepresentation);
         if (d) closedir(d); else err = errno;
