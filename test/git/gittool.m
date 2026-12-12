@@ -17,6 +17,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
 #import <sys/resource.h>
+#import <sys/stat.h>
 #import "../test-time.h"
 
 static void Print(id j) {
@@ -242,8 +243,48 @@ static int Keeps(NSString *root) {
     return 0;
 }
 
+NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status);
+
 static int Dirs(NSString *path) {
     Print(@{@"dirs": MMGitDirsOf(path.stringByStandardizingPath) ?: NSNull.null});
+    return 0;
+}
+
+static int PatchFailure(NSString *path) {
+    __block int status = 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MMGitPatchIds(path, @[@"rev-parse", @"--verify", @"refs/heads/fixture-absent"], nil, 5, &status);
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    Print(@{ @"status": @(status) });
+    return 0;
+}
+
+static int LostGitfile(NSString *root, NSString *path) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    NSDictionary *dirs = MMGitDirsOf(path);
+    if (!w || !dirs) return 2;
+    MMGitFacts *before = [ix factsFor:w wait:NO];
+    NSString *lock = [dirs[@"gitDir"] stringByAppendingPathComponent:@"locked"];
+    if (mkfifo(lock.fileSystemRepresentation, 0600) != 0) return 2;
+    MMWorktree *locked = MMWorktreeFresh(w);
+    unlink(lock.fileSystemRepresentation);
+    NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+    if (![NSFileManager.defaultManager moveItemAtPath:dotgit toPath:[dotgit stringByAppendingString:@".saved"] error:nil]) return 2;
+    __block MMGitFacts *after;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        after = [ix factsFor:w wait:YES];
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    Print(@{ @"before": @((BOOL)(before.head != nil)), @"after": @((BOOL)(after != nil)), @"locked": @(locked.locked),
+             @"reason": locked.lockReason ?: NSNull.null });
     return 0;
 }
 
@@ -597,6 +638,8 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"linked"] && a.count == 2) return Linked(a[0], a[1]);
         if ([cmd isEqualToString:@"keeps"] && a.count == 1) return Keeps(a[0]);
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
+        if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
+        if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }

@@ -19,8 +19,11 @@
 #import "Core/Know/MMWhere.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMFactCache.h"
+#import "Core/Know/MMPulls.h"
+#import "Core/Know/MMRemote.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Runtime/MMRuntime.h"
+#import <sys/resource.h>
 #import <sys/wait.h>
 
 @interface MMFactCache (Drain)
@@ -172,10 +175,45 @@ static int Cache(void) {
     [c drain];
     MMFactCache<NSString *> *again = [[MMFactCache alloc] initWithName:@"know-check" maxAge:0 persist:YES];
     Line(@"persist_survives_a_new_instance", [again valueFor:@"a" fingerprint:@"2" orCompute:^NSString *{ return @"recomputed"; } wait:YES]);
+    dispatch_semaphore_t finish = dispatch_semaphore_create(0);
+    [c valueFor:@"edited" fingerprint:@"old" orCompute:^NSString *{
+        dispatch_semaphore_wait(finish, DISPATCH_TIME_FOREVER);
+        return @"stale";
+    } wait:NO];
+    [c valueFor:@"dropped" fingerprint:@"old" orCompute:^NSString *{ return @"stale"; } wait:NO];
+    [c setValue:@"new" for:@"edited" fingerprint:@"new"];
+    [c drop:@"dropped"];
+    dispatch_semaphore_signal(finish);
+    [c drain];
+    Line(@"pending_compute_respects_edits", [NSString stringWithFormat:@"%@:%@", [c peek:@"edited"], [c peek:@"dropped"] ?: @"nil"]);
     MMFactCache<NSString *> *aged = [[MMFactCache alloc] initWithName:@"know-aged" maxAge:0.3 persist:NO];
     [aged valueFor:@"k" fingerprint:@"1" orCompute:^NSString *{ return @"first"; } wait:YES];
     usleep(400000);
     Line(@"max_age_expires", [aged valueFor:@"k" fingerprint:@"1" orCompute:^NSString *{ return @"second"; } wait:YES]);
+    return 0;
+}
+
+static int KeptCache(void) {
+    MMFactCache<NSString *> *c = [[MMFactCache alloc] initWithName:@"know-corrupt" maxAge:0 persist:YES];
+    Print(@{ @"valid": [c peek:@"good"] ?: NSNull.null, @"corrupt": [c peek:@"bad"] ?: NSNull.null,
+             @"truncated": [c peek:@"truncated"] ?: NSNull.null });
+    return 0;
+}
+
+static int KeptPulls(void) {
+    MMPulls *p = [MMPulls new];
+    NSData *many = [@"[{\"number\":1},{\"number\":2}]" dataUsingEncoding:NSUTF8StringEncoding];
+    Print(@{ @"valid": [p knownFor:@"fixture" branch:@"none" head:@""].json[@"known"],
+             @"corrupt": [p knownFor:@"fixture" branch:@"corrupt" head:@""].json[@"known"],
+             @"overLimit": @((BOOL)(MMPullParse(many) != nil)) });
+    return 0;
+}
+
+static int RemoteRows(NSString *path) {
+    MMRemoteHosts *remote = [[MMRemoteHosts alloc] initWithRowDirectories:@[path]];
+    MMRemoteHost *host = [remote hostsIn:[MMSample new] disabled:@{}].firstObject;
+    Print(@{ @"rows": @(remote.rows.count), @"rejected": @(remote.rejected.count),
+             @"available": @(host.available), @"server": @(host.key.pid) });
     return 0;
 }
 
@@ -212,6 +250,11 @@ static int Run(void) {
     if (g > 1) kill(g, SIGTERM);   // the grandchild this check started
     r = MMRun(@"/no/such/tool", @[], nil, nil, nil, 1, &o, NULL);
     Line(@"missing_didRun", @(r.didRun)); Line(@"missing_status", @(r.status));
+    struct rusage before = {0}, after = {0};
+    getrusage(RUSAGE_SELF, &before);
+    r = MMRun(@"/bin/dd", @[@"if=/dev/zero", @"bs=1m", @"count=96"], nil, nil, nil, 12, NULL, &e);
+    getrusage(RUSAGE_SELF, &after);
+    Line(@"discarded_output", @(r.status == 0 && e.length && after.ru_maxrss - before.ru_maxrss < 32 * 1024 * 1024));
     return 0;
 }
 
@@ -271,6 +314,9 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         }
         if ([cmd isEqualToString:@"events"]) return Events(rest.count ? [rest[0] doubleValue] : 2);
         if ([cmd isEqualToString:@"cache"]) return Cache();
+        if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
+        if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();
+        if ([cmd isEqualToString:@"remote-rows"] && rest.count) return RemoteRows(rest[0]);
         if ([cmd isEqualToString:@"run"]) return Run();
         if ([cmd isEqualToString:@"resilience"]) return MMKnowResilience();
         if ([cmd isEqualToString:@"where-prune"] && rest.count) {
@@ -278,10 +324,13 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             MMProcKey k = KeyFor(pid);
             MMPlace *w = MMWhereIs(k, nil, YES);
             BOOL before = MMWhereCached(k);
+            MMWhereIs(k, nil, NO);
+            dispatch_sync(MMQueue(@"core", @"where", QOS_CLASS_UTILITY), ^{});
             if (pid > 1) kill(pid, SIGTERM);   // the fixture know.sh started for this check; never 0, our process group
             for (int i = 0; i < 40 && MMProcAlive(k); i++) usleep(50000);
-            MMWhereIs(KeyFor(getpid()), nil, YES);   // any later call prunes
-            Print(@{ @"kind": w ? PlaceJSON(w)[@"kind"] : @"none", @"cachedBefore": @(before), @"cachedAfter": @(MMWhereCached(k)) });
+            MMPlace *after = MMWhereIs(k, nil, NO);
+            Print(@{ @"kind": w ? PlaceJSON(w)[@"kind"] : @"none", @"cachedBefore": @(before),
+                     @"cachedAfter": @(MMWhereCached(k)), @"returnedAfter": @((BOOL)(after != nil)) });
             return 0;
         }
         if ([cmd isEqualToString:@"sizer"] && rest.count > 1) {

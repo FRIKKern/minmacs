@@ -70,7 +70,10 @@ static pid_t Responsible(pid_t p) {
 /// The process and every parent up to launchd.
 static NSArray<NSNumber *> *Chain(pid_t pid) {
     NSMutableOrderedSet *c = [NSMutableOrderedSet new];
-    for (pid_t p = pid; p > 1 && c.count < 64; p = ParentOf(p)) [c addObject:@(p)];
+    for (pid_t p = pid; p > 1 && c.count < 64; p = ParentOf(p)) {
+        if ([c containsObject:@(p)]) break;
+        [c addObject:@(p)];
+    }
     return c.array;
 }
 
@@ -269,7 +272,7 @@ static NSString *KeyString(MMProcKey k) { return [NSString stringWithFormat:@"%d
 /// YES when the pid still runs with this start time, read from sysctl. A start time of 0 matches any.
 static BOOL StillThere(MMProcKey k) {
     struct kinfo_proc p;
-    return KInfo(k.pid, &p) && (!k.startSec || (uint64_t)p.kp_proc.p_starttime.tv_sec == k.startSec);
+    return KInfo(k.pid, &p) && p.kp_proc.p_stat != SZOMB && (!k.startSec || (uint64_t)p.kp_proc.p_starttime.tv_sec == k.startSec);
 }
 
 static const NSUInteger kMaxAnswers = 256;   // more answers than this means the pruning missed some; drop them all
@@ -294,6 +297,7 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     NSMutableDictionary *answers = Answers();
     if (wait) {
         MMPlace *w = StillThere(key) ? Compute(key.pid) : nil;
+        if (w && !StillThere(key)) w = nil;
         @synchronized (answers) {
             if (w) answers[k] = w; else [answers removeObjectForKey:k];
             Prune(answers, s);
@@ -308,6 +312,12 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     @synchronized (answers) {
         old = answers[k];
         NSMutableDictionary<NSString *, NSNumber *> *asked = AskedAt();
+        MMProc *p = [s proc:key.pid];
+        if (old && !(s ? (p && (!key.startSec || p.startSec == key.startSec)) : StillThere(key))) {
+            [answers removeObjectForKey:k];
+            [asked removeObjectForKey:k];
+            return nil;
+        }
         NSNumber *at = asked[k];
         if (at && now - at.doubleValue < (old ? kReaskAge : kReaskNoAnswer)) return old;
         asked[k] = @(now);
@@ -315,6 +325,7 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     }
     dispatch_async(MMQueue(@"core", @"where", QOS_CLASS_UTILITY), ^{
         MMPlace *w = StillThere(key) ? Compute(key.pid) : nil;
+        if (w && !StillThere(key)) w = nil;
         @synchronized (answers) {
             if (w) answers[k] = w; else [answers removeObjectForKey:k];
             Prune(answers, s);

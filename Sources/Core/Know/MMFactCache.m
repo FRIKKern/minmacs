@@ -8,7 +8,7 @@
     NSTimeInterval _maxAge;
     BOOL _persist;
     NSMutableDictionary<NSString *, NSDictionary *> *_entries;   // key: {fp, at, value}
-    NSMutableSet<NSString *> *_pending;
+    NSMutableDictionary<NSString *, NSObject *> *_pending;
     dispatch_queue_t _queue;
     BOOL _saveQueued;
     uint64_t _savedAt;                                          // CLOCK_UPTIME_RAW ns of the last write
@@ -21,7 +21,7 @@
         _maxAge = maxAge;
         _persist = persist;
         _entries = [NSMutableDictionary new];
-        _pending = [NSMutableSet new];
+        _pending = [NSMutableDictionary new];
         _queue = MMQueue(@"core", [@"cache." stringByAppendingString:name], QOS_CLASS_UTILITY);
         if (persist) [self load];
     }
@@ -31,13 +31,15 @@
 - (NSString *)path { return [MMSupportDir() stringByAppendingPathComponent:[_name stringByAppendingPathExtension:@"json"]]; }
 
 - (void)load {
-    NSData *d = [NSData dataWithContentsOfFile:self.path];
+    NSData *d = MMReadPlain(self.path, 256u * 1024 * 1024, MMPlainWhole);
     NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
     if (![j isKindOfClass:NSDictionary.class]) return;
     for (NSString *k in j) {
         NSDictionary *e = j[k];
         if (![e isKindOfClass:NSDictionary.class] || ![e[@"fp"] isKindOfClass:NSString.class] || !e[@"value"]) continue;
-        _entries[k] = @{ @"fp": e[@"fp"], @"at": [NSDate dateWithTimeIntervalSince1970:[e[@"at"] doubleValue]], @"value": e[@"value"] };
+        NSNumber *at = e[@"at"];
+        if (![at isKindOfClass:NSNumber.class] || !isfinite(at.doubleValue)) continue;
+        _entries[k] = @{ @"fp": e[@"fp"], @"at": [NSDate dateWithTimeIntervalSince1970:at.doubleValue], @"value": e[@"value"] };
     }
 }
 
@@ -56,12 +58,16 @@
 }
 
 - (void)saveIfDue {
-    BOOL now;
-    @synchronized (self) {
-        // After a failed write the retry saveSoon queued keeps its longer wait.
-        now = !_saveFailures && (!_savedAt || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _savedAt >= (uint64_t)(self.saveEvery * NSEC_PER_SEC));
-    }
-    if (now) [self save]; else [self saveSoon];
+    if (!_persist) return;
+    dispatch_sync(_queue, ^{
+        BOOL now;
+        @synchronized (self) {
+            // After a failed write the retry saveSoon queued keeps its longer wait.
+            double since = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - self->_savedAt) / 1e9;
+            now = !self->_saveFailures && (!self->_savedAt || since >= self.saveEvery);
+        }
+        if (now) [self save]; else [self saveSoon];
+    });
 }
 
 - (void)saveNow {
@@ -90,6 +96,7 @@
 
 - (void)store:(id)value key:(NSString *)key fingerprint:(NSString *)fp {
     @synchronized (self) {
+        [_pending removeObjectForKey:key];
         if (value) _entries[key] = @{ @"fp": fp ?: @"", @"at": NSDate.date, @"value": value };
         else [_entries removeObjectForKey:key];
         [self saveSoon];
@@ -108,13 +115,15 @@
         return v;
     }
     @synchronized (self) {
-        if (![_pending containsObject:key]) {
-            [_pending addObject:key];
+        if (!_pending[key] && _entries[key] == e) {
+            NSObject *pending = [NSObject new];
+            _pending[key] = pending;
             NSString *fp = [fingerprint copy];
             dispatch_async(_queue, ^{
                 id v = work();
-                [self store:v key:key fingerprint:fp];
-                @synchronized (self) { [self->_pending removeObject:key]; }
+                @synchronized (self) {
+                    if (self->_pending[key] == pending) [self store:v key:key fingerprint:fp];
+                }
             });
         }
     }
@@ -143,6 +152,7 @@
 - (void)drop:(NSString *)key {
     if (!key) return;
     @synchronized (self) {
+        [_pending removeObjectForKey:key];
         if (!_entries[key]) return;
         [_entries removeObjectForKey:key];
         [self saveSoon];
@@ -153,6 +163,7 @@
     @synchronized (self) {
         NSUInteger before = _entries.count;
         for (NSString *k in _entries.allKeys) if (![liveKeys containsObject:k]) [_entries removeObjectForKey:k];
+        for (NSString *k in _pending.allKeys) if (![liveKeys containsObject:k]) [_pending removeObjectForKey:k];
         if (_entries.count != before) [self saveSoon];
     }
 }
