@@ -96,6 +96,18 @@ static void AgentStory(void) {
     T(@"agent story: an agent with few facts says only those, and has no Go to", @"Agent=Codex; State=idle no",
       [NSString stringWithFormat:@"%@ %@", StoryOf(other), YN(other.goTo != nil)]);
 
+    // The same agents when Know could not read their harnesses' sessions, issue #183: the one with no session says
+    // why, in Know's words, and still makes up nothing; the one whose session was read says no such line.
+    MMSessionsSetUnreadWhy(@"codex", @"its folder is in Documents");
+    MMSessionsSetUnreadWhy(@"claude-code", @"macOS did not let MinMacs open its folder");
+    MMWindowModel *mu = MMWindowModelFrom(s, Build(s), [MMWindowExtras readWithLogin:YES]);
+    T(@"agent story: a session MinMacs could not read says why, and nothing in its place",
+      @"Agent=Codex; Session log=Not read: its folder is in Documents; State=idle", StoryOf([mu row:@"minmacs:agent:codex:bare"]));
+    T(@"agent story: an agent whose session was read has no such line", @"no",
+      YN([[mu row:agent.key] factLabelled:@"Session log"] != nil));
+    MMSessionsSetUnreadWhy(@"codex", nil);
+    MMSessionsSetUnreadWhy(@"claude-code", nil);
+
     // A link to a member of a row that stands for several names that row. Two more sessions make three of a kin.
     [clutter addObject:ScratchAt(@"tmp/-Users-fixture/11111111-2222-3333-4444-555555555555", @"live", 90ull * 1000 * 1000)];
     [clutter addObject:ScratchAt(@"tmp/-Users-fixture/66666666-7777-8888-9999-000000000000", @"live", 80ull * 1000 * 1000)];

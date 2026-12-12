@@ -198,6 +198,16 @@ check "only the fixture's Codex threads are read, from CODEX_HOME" 1 "$(sj "len(
 check "a pi session comes from PI_CODING_AGENT_DIR" "pi|$K/proj/sub" "$(sj "'|'.join(str(x[k]) for x in j['all'] if x['id']=='pi-uuid-1' for k in ('agent','cwd'))")"
 check "latestIn finds the newest session inside a folder" pi-uuid-1 "$(sj "j['latestIn']['id']")"
 check "openAt finds a session open now in the folder" "$K/proj" "$(sj "j['openAt']['cwd']")"
+check "a read that found sessions names no reason they went unread" "None|None|None" \
+  "$(sj "'|'.join(str(j['unread'][k]) for k in ('claude-code','codex','pi'))")"
+# Issue #183: a session folder macOS will not open is no silence. The read says why, so an agent's story can say it.
+mkdir -p "$K/pi-shut/sessions"; chmod 000 "$K/pi-shut/sessions"
+U=$(PI_CODING_AGENT_DIR="$K/pi-shut" "$KT" sessions)
+chmod 755 "$K/pi-shut/sessions"
+check "a sessions folder macOS will not open says why, and the others say nothing" "macOS did not let MinMacs open its folder|None" \
+  "$(printf '%s' "$U" | json "'|'.join(str(j['unread'][k]) for k in ('pi','codex'))")"
+U=$(PI_CODING_AGENT_DIR="$K/pi-none" "$KT" sessions)
+check "  and a harness that is not here is no fault" None "$(printf '%s' "$U" | json "str(j['unread']['pi'])")"
 check "the sessions cache is kept in the support folder" yes "$([ -s "$MINMACS_HOME/sessions.json" ] && echo yes || echo no)"
 
 echo "-- a big transcript's facts come from its bytes, issue #52"

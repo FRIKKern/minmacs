@@ -723,6 +723,8 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
                                   @[@"caches", @"main", @""], @[@"caches", @"families", @"kin:noonoo:tmpdir-families"], @[@"caches", @"scratch", @"kin:noonoo:claude-code-scratch"],
                                   // An agent's story: one with every fact, with Go to and its links, and one with almost none.
                                   @[@"agents", @"agent-full", @"agent:3"], @[@"agents", @"agent-sparse", @"agent:2"],
+                                  // And one whose session MinMacs could not read: the story says why, issue #183.
+                                  @[@"agents", @"agent-unread", @"agent:5"],
                                   // The disk's pace: filling, and how long until full, with freed apart from in the Trash.
                                   @[@"pace", @"main", @""], @[@"pace-urgent", @"main", @""], @[@"pace-urgent", @"settings", @""]];
     shots = [shots arrayByAddingObjectsFromArray:WindowPolishShots()];
