@@ -1036,14 +1036,18 @@ static BOOL PlainRelativePath(NSString *rel) {
     if (!files.count) return YES;
     NSString *dir = TrackedRecoveryDir(record);
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:dir.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
-        mkdir(dir.fileSystemRepresentation, 0700) != 0) return NO;
+    // Each folder made here asks for 0700 itself, which Foundation sets after the mkdir, so an inherited umask such as
+    // 0177 cannot leave it 0600 and refuse the link() below, issue #179. Folders that are there already stay as they are.
+    // The record's own folder must still be new: with no intermediates a folder that is there already is refused, as
+    // mkdir refused it.
+    if (![fm createDirectoryAtPath:dir.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
+        ![fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions: @0700} error:nil]) return NO;
     for (NSString *rel in files) {
         if (!PlainRelativePath(rel)) return NO;
         NSString *src = [root stringByAppendingPathComponent:rel], *dst = [dir stringByAppendingPathComponent:rel];
         struct stat before, after;
         if (lstat(src.fileSystemRepresentation, &before) != 0 || !S_ISREG(before.st_mode) ||
-            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
             link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0 ||
             lstat(dst.fileSystemRepresentation, &after) != 0 || !S_ISREG(after.st_mode) || before.st_ino != after.st_ino)
             return NO;
@@ -1070,8 +1074,10 @@ static NSString *CheckoutWithTrackedRecovery(NSString *path, NSString *head, MMU
         if (![remaining containsObject:rel]) { [others appendFormat:@"%@%@", rel, nul]; continue; }
         NSString *src = [dir stringByAppendingPathComponent:rel], *dst = [path stringByAppendingPathComponent:rel];
         struct stat st;
+        // A folder made here for a file from recovery asks for 0700, so a umask such as 0177 cannot leave it 0600 and
+        // refuse the link(), issue #179. Folders Git made, and the worktree itself, keep the modes Git gave them.
         if (lstat(src.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) ||
-            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
             link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0)
             return @"a tracked file could not be restored from recovery";
         [remaining removeObject:rel];
