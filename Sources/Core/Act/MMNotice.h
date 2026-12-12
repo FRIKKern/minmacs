@@ -5,6 +5,9 @@
 //                          └─► at most one ordinary notification, through MMNotify, which needs no click
 //   a confirm  ──► only for a press a person plainly made, MMPersonPresses, and never while unattended
 //   the CLI    ──► never reads stdin when no person is at the terminal, MMNoPersonAtTerminal
+//   macOS asks ──► a prompt of macOS's own that MinMacs would wait on, the administrator password for the lid rule,
+//                  is started only while MMPromptWhyNot says a person is at this Mac; else it is refused at once with
+//                  a notice
 //
 // AGENTS.md invariant 6 has the rule. No modal alert is shown anywhere else: test/unattended.sh holds the list.
 #import <Foundation/Foundation.h>
@@ -26,6 +29,22 @@ BOOL MMNoPersonAtTerminal(void);
 /// window or a menu, and the Mac is not unattended. Anything started on its own, from a URL, from the CLI or from a
 /// timer gets NO. A confirm is shown only when this was YES at the press.
 BOOL MMPersonPresses(void);
+
+/// Seconds since the last key press or pointer move on this Mac, from IOHIDSystem's HIDIdleTime, or -1 when it cannot
+/// be read. A person at a terminal over ssh moves nothing here. Any queue. Under MM_TESTS, $MINMACS_AWAY_SECONDS.
+double MMAwaySeconds(void);
+
+/// How recently a key press or pointer move must have come for MinMacs to take it that a person sits at this Mac.
+extern const double MMPromptAwayLimit;                   // 60 seconds
+
+/// D3. nil when MinMacs may start something macOS answers with a prompt of its own that waits on a person, such as
+/// the administrator password for the lid rule (osascript, up to two minutes). Else why not, one lower-case clause for
+/// a notice. A prompt shows only on this Mac's own screen, so it needs a person at this Mac: never while unattended;
+/// for a press a person made in the window or a menu, pressed; for anything else, from the CLI, a link or an agent, a
+/// key press or pointer move here in the last MMPromptAwayLimit seconds. awaySeconds below 0 means unknown, which counts as nobody. Pure: no reads.
+NSString *MMPromptWhyNot(BOOL unattended, BOOL pressed, double awaySeconds);
+/// MMPromptWhyNot with MMUnattended and MMAwaySeconds of now. Any queue.
+NSString *MMPromptWhyNotNow(BOOL pressed);
 
 /// The log's table of things a person may want to know that no record says: {expert, title, text}.
 extern NSString *const MMLogNoticeTable;                 // @"notice"

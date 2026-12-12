@@ -691,18 +691,6 @@ MMClutterTrend MMClutterTrendOf(NSData *data, NSDate *now) {
 
 #pragma mark - Open files
 
-#ifdef MM_TESTS
-static pid_t gFixturePID = -1;
-void MMClutterSetFixturePID(pid_t pid) { gFixturePID = MAX(0, pid); }
-#endif
-
-static BOOL MMClutterProcessInScope(pid_t pid) {
-#ifdef MM_TESTS
-    if (gFixturePID >= 0 && pid != gFixturePID) return NO;
-#endif
-    return pid > 0;
-}
-
 /// One real root as bytes, for MMOpenUnder's search.
 typedef struct { char *path; size_t len; NSUInteger index; } MMOpenRoot;
 static int OpenRootCompare(const void *a, const void *b) { return strcmp(((const MMOpenRoot *)a)->path, ((const MMOpenRoot *)b)->path); }
@@ -799,7 +787,7 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
 #endif
     for (int i = 0; i < count; i++) {
         pid_t pid = pids[i];
-        if (!MMClutterProcessInScope(pid)) continue;
+        if (pid <= 0) continue;
         struct proc_bsdshortinfo bi;
         errno = 0;
         if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &bi, sizeof bi) != sizeof bi) {
@@ -2094,12 +2082,12 @@ static BOOL IsUUID(NSString *s) {
 /// or Know's session index has it with a running pid.
 - (NSString *)sessionAlive:(NSString *)uuid window:(NSTimeInterval)window sample:(MMSample *)sample {
     MMSession *s = [MMSessions.shared withID:uuid];
-    if (MMClutterProcessInScope(s.pid) && kill(s.pid, 0) == 0) return [NSString stringWithFormat:@"its session runs as pid %d", s.pid];
+    if (s.pid > 0 && kill(s.pid, 0) == 0) return [NSString stringWithFormat:@"its session runs as pid %d", s.pid];
     // NN leaks.go:122-129: a process started with --session-id <uuid>, or --resume <uuid>. A path that merely holds
     // the id, such as an argument to `minmacs clean`, is not the session.
     for (NSNumber *pid in sample.procs) {
         MMProc *p = sample.procs[pid];
-        if (!MMClutterProcessInScope(p.pid) || p.uid != getuid() || p.pid == getpid()) continue;
+        if (p.uid != getuid() || p.pid == getpid()) continue;
         NSArray<NSString *> *args = [sample argsOf:p.pid];
         for (NSUInteger k = 0; k < args.count; k++) {
             NSString *a = args[k], *next = k + 1 < args.count ? args[k + 1] : nil;

@@ -157,9 +157,9 @@ static int gOpenError, gStatError, gReadError, gPlainFd;
 static BOOL gShortRead;
 static NSString *gOpenInstead;
 
-int MMTestPlainOpen(const char *path, int flags, ...) {
+int MMTestPlainOpenAt(int dir, const char *path, int flags, ...) {
     if (gOpenError) { errno = gOpenError; gOpenError = 0; return -1; }
-    gPlainFd = open(gOpenInstead ? gOpenInstead.fileSystemRepresentation : path, flags);
+    gPlainFd = gOpenInstead ? open(gOpenInstead.fileSystemRepresentation, flags) : openat(dir, path, flags);
     return gPlainFd;
 }
 int MMTestPlainStat(int fd, struct stat *st) {

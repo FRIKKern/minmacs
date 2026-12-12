@@ -264,7 +264,6 @@ int main(int argc, const char *argv[]) {
             }
             return MMWorkerChildMain();
         }
-        MMClutterSetFixturePID(Env(@"NN_CLUTTER_FIXTURE_PID").intValue);
         NNPermProbe *probe = [NNPermProbe new];
         probe.disk = Env(@"NN_FULL_DISK").integerValue;
         MMUsePermProbe(probe);
