@@ -39,6 +39,8 @@ mkdir -p "$nac_crx" "${nac_pkg%/*}" "$nac_google/Current/GoogleUpdater.app/Conte
   "$nac_image" "$nac_lima/$nac_new_hash" "$nac_lima/foreign" "${nac_native_image%/*}" "${nac_installer%/*}" \
   "$nac_modules/SDK" "$nac_clang/SDK" "$nac_project_modules/SDK" "$nac_xcode/Project-b" "$nac/rows" "$nac/tools"
 for suffix in 0123456781 0123456782 0123456783 0123456784 0123456785; do mkdir "$nac_tmp/tmp.$suffix"; done
+# As on a Mac, ~/Library is closed to other accounts, and so is the fixture, so their processes cannot work in a payload.
+chmod 700 "$nac" "$nac_home/Library"
 for p in "$nac_crx/$nac_hash" "$nac_crx/$nac_new_hash" "$nac_crx/metadata.json" "$nac_pkg" \
   "$nac_google/Current/GoogleUpdater.app/Contents/GoogleUpdater" "$nac_dmg" "$nac_held" "$nac_sparkle/Codex.zip" \
   "$nac_home/.codex/packages/standalone/Codex.dmg" "$nac_installer" "$nac_native_image" \
@@ -252,6 +254,24 @@ for nac_download in "$nac_pkg" "$nac_old_image"; do
     "$nac_clean_status $(json 'j[0]["ok"] and j[0]["canRestore"]' <"$nac/free.json") $([ ! -e "$nac_download" ] && [ -f "$nac/Trash/${nac_download##*/}" ] && echo yes || echo no)"
   if [ "$nac_clean_status" != 0 ]; then cat "$nac/free.err" >&2; fi
 done
+
+# Issue #319, a payload folder: another account's process may work in a folder it can open, and its working folder
+# cannot be read. With ~/Library open to it, the folder stays. MINMACS_TEST_OTHER_ACCOUNT names that account's process.
+nac_race="$nac_codex/org.sparkle-project.Sparkle/PersistentDownloads/race"
+mkdir -p "$nac_race"
+printf 'fixture\n' >"$nac_race/Codex.zip"
+nac_old "$nac_race"
+nac_tool scan >/dev/null 2>&1
+chmod 755 "$nac_home/Library"
+check "noonoo: a payload folder another account can open stays and says so" "1 yes yes" \
+  "$(MINMACS_TEST_OTHER_ACCOUNT=1 nac_tool verb clean "$nac_race" >"$nac/other.txt" 2>&1; echo $?) $(grep -Fq 'another account can open its folder' "$nac/other.txt" && echo yes || echo no) $([ -f "$nac_race/Codex.zip" ] && echo yes || echo no)"
+chmod 700 "$nac_home/Library"
+# A file in a payload folder written and closed after the tree check, inode kept: the last check sees it and keeps it.
+nac_old "$nac_race"
+nac_tool scan >/dev/null 2>&1
+check "noonoo: a payload file written after the tree check, same inode, keeps the folder" "1 True True True" \
+  "$(nac_env python3 test/noonoo/payload-write-race.py "$nn/tool" "$nac_race" "$nac_race/Codex.zip" 2>"$nac/race.err")"
+if [ -s "$nac/race.err" ]; then cat "$nac/race.err" >&2; fi
 nac_clean_status=0
 nac_tool verb clean "$nac_modules" --json >"$nac/clean.json" 2>"$nac/clean.err" || nac_clean_status=$?
 check "noonoo: the checked Clang cache moves to the fixture Trash with Undo" "0 True yes" \
