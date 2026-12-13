@@ -82,6 +82,10 @@ if [ "$fx_r" = 0 ]; then
 fi
 check "fixes: MMCoreStart opens the log off main before anything else" 1 \
   "$(awk '/^void MMCoreStart/,/^}/' Sources/Core/MMCore.m | grep -c '^    MMLogOpenOffMain();')"
+# A request queued behind the line must see this socket generation closed before Core reads as stopped (#358).
+check "fixes: MMCoreStop stops core.sock before it clears gRunning" yes \
+  "$(awk '/^void MMCoreStop\(void\)/,/^}/ { if (!s && /\[gSocket stop\]/) s = NR; if (!r && /atomic_store\(&gRunning, false\)/) r = NR }
+          END { print (s && r && s < r) ? "yes" : "no" }' Sources/Core/MMCore.m)"
 
 echo "-- WorkForest's keep and protect change state, so they need the app"
 # A keep holds only a real worktree (6a891b5), so the tree is a linked worktree of a repo under the roots.
