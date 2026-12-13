@@ -117,6 +117,48 @@ static void SocketStopQueued(void) {
     [next stop];
 }
 
+// The shipped path: MMCoreStop does [gSocket stop]; gSocket = nil;, so a request queued behind the line
+// finds its generation already released and admit() reads a nil weak reference.
+static void SocketStopReleased(void) {
+    __block BOOL ranMutation = NO;
+    NSString *error = nil;
+    MMCoreSocket *server;
+    // The pool drains any autoreleased return, so the local below is the only strong reference.
+    @autoreleasepool {
+        server = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) {
+            ranMutation = [request[@"verb"] isEqual:@"cli"];
+            return @{@"ok": @YES};
+        } error:&error];
+    }
+    if (!server) exit(2);
+    __weak MMCoreSocket *generation = server;
+
+    gSocketQueued = dispatch_semaphore_create(0);
+    gSocketReadReply = dispatch_semaphore_create(0);
+    dispatch_semaphore_t received = dispatch_semaphore_create(0);
+    dispatch_queue_t line = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
+    dispatch_suspend(line);
+    __block NSDictionary *reply;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        reply = [MMCoreSocket ask:@{@"verb": @"cli"} timeout:10];
+        dispatch_semaphore_signal(received);
+    });
+    WaitSocketFixture(gSocketQueued);
+    [server stop];
+    server = nil;
+    // An accept turn still in flight holds the generation until it returns; wait it out.
+    dispatch_sync(MMQueue(@"core", @"socket.accept", QOS_CLASS_UTILITY), ^{});
+    BOOL released = generation == nil;
+    dispatch_resume(line);
+    dispatch_sync(line, ^{});
+    dispatch_semaphore_signal(gSocketReadReply);
+    WaitSocketFixture(received);
+    Check(released, "the stopped generation is released before its queued request runs");
+    Check(!ranMutation && [reply[@"error"] isEqual:@"Core stopped"] && [reply[@"status"] isEqual:@1] &&
+          [reply[@"err"] isEqual:@"minmacs: Core stopped\n"],
+          "a released generation refuses its queued CLI request without running the handler");
+}
+
 static void Socket(void) {
     NSString *path = MMCoreSocketPath();
     NSDictionary *(^handler)(NSDictionary *) = ^NSDictionary *(NSDictionary *r) {
@@ -307,6 +349,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc != 2 || !getenv("MINMACS_HOME")) return 2;
         if (!strcmp(argv[1], "socket")) Socket();
+        else if (!strcmp(argv[1], "socket-released")) SocketStopReleased();
         else if (!strcmp(argv[1], "plain")) Plain();
         else if (!strcmp(argv[1], "job")) Job();
         else if (!strcmp(argv[1], "self")) Self();

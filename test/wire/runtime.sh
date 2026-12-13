@@ -10,7 +10,7 @@ if $rt_cc -include test/wire/runtime-plain.h -c "$rt_src/MMPlainFile.m" -o "$rt_
    $rt_cc "$rt_dir/socket.o" "$rt_src/MMSelfCost.m" "$rt_dir/plain.o" "$rt_dir/runtime.o" "$rt_dir/stall.o" \
        test/wire/runtime.m -framework Foundation -o "$rt_dir/runtime"; then
   check "runtime: the Foundation-only fixture builds" yes yes
-  for rt_case in socket plain job self stall crumb; do
+  for rt_case in socket socket-released plain job self stall crumb; do
     mkdir -p "$rt_dir/$rt_case"
     MINMACS_HOME="$rt_dir/$rt_case" perl -e 'alarm shift; exec @ARGV' 20 "$rt_dir/runtime" "$rt_case" >"$rt_dir/$rt_case.out"
     check "runtime: $rt_case fixture exits cleanly" 0 "$?"
