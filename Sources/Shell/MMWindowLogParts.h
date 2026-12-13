@@ -16,6 +16,9 @@ MMWindowLogEntry *MMWindowLogRunEntry(MMLogEntry *row, NSDate *now);
 /// An ask row, MMLogAskTable: "Asked “why did you stop :3000”. Answered from what MinMacs knows, with no model."
 MMWindowLogEntry *MMWindowLogAskEntry(MMLogEntry *row, NSDate *now);
 
+/// A notice row, MMLogNoticeTable: what would have been an alert, "Could Not Restore. The record is gone."
+MMWindowLogEntry *MMWindowLogNoticeEntry(MMLogEntry *row, NSDate *now);
+
 /// Failed records folded so far into one entry, MMWindowLogFold.m.
 @class MMWindowLogFold;
 /// Identical failures one after another, as a run gives when each thing fails the same way, are one entry: "Could not

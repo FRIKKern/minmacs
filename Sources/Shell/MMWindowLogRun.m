@@ -105,6 +105,56 @@ MMWindowLogEntry *MMWindowLogRunEntry(MMLogEntry *row, NSDate *now) {
     return e;
 }
 
+/// A sentence from words that may end on a period of their own, as MMWindowLog.m makes one: the first letter capital,
+/// then trimmed.
+static NSString *Sentence(NSString *s) {
+    if (s.length) {
+        NSUInteger first = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:0]);
+        s = [[s substringToIndex:first].uppercaseString stringByAppendingString:[s substringFromIndex:first]];
+    }
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [s hasSuffix:@"."] ? s : [s stringByAppendingString:@"."];
+}
+
+/// Title case to sentence case: each word of one capital and small letters after the first word is made small, but
+/// for a name. A word with a capital inside, MinMacs, or of capitals only, stays as it is.
+static NSString *SentenceCase(NSString *title) {
+    static NSRegularExpression *word; static NSSet *names; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        word = [NSRegularExpression regularExpressionWithPattern:@"\\b[A-Z][a-z]*\\b" options:0 error:nil];
+        names = [NSSet setWithArray:@[@"Trash", @"Mac", @"Finder", @"Xcode"]];
+    });
+    NSMutableString *out = [title mutableCopy];
+    NSArray<NSTextCheckingResult *> *hits = [word matchesInString:title options:0 range:NSMakeRange(0, title.length)];
+    for (NSTextCheckingResult *m in hits.reverseObjectEnumerator) {
+        if (m.range.location == 0) continue;
+        NSString *w = [title substringWithRange:m.range];
+        if (![names containsObject:w]) [out replaceCharactersInRange:m.range withString:w.lowercaseString];
+    }
+    return out;
+}
+
+/// A notice, D3: what would have been an alert, "Could Not Restore. The record is gone."
+MMWindowLogEntry *MMWindowLogNoticeEntry(MMLogEntry *row, NSDate *now) {
+    NSDictionary *b = row.body;
+    NSString *title = Str(b[@"title"]) ?: row.subject ?: @"Something did not work", *text = Str(b[@"text"]);
+    // The title is title case for a notification. In the log it is the first sentence, in sentence case, where a name
+    // keeps its capitals: MinMacs, the Trash, the Mac.
+    NSString *first = Sentence(SentenceCase(title));
+    if (text && [row.expert isEqualToString:@"workforest"] &&
+        ([first hasSuffix:@" worktree kept."] || [first hasSuffix:@" worktrees kept."])) {
+        // Older removal notices saved the rollback error verbatim. Git output and the staging path can span lines.
+        NSRange reason = [text rangeOfString:@": it changed right before the delete, so it stays"];
+        if (reason.location == NSNotFound &&
+            ([text containsString:@".minmacs-deleting-"] || [text containsString:@"It waits at /"]))
+            reason = [text rangeOfString:@": "];
+        if (reason.location != NSNotFound)
+            text = [[text substringToIndex:reason.location] stringByAppendingString:@": it was not removed"];
+    }
+    NSString *s = text ? [NSString stringWithFormat:@"%@ %@", first, Sentence([text stringByReplacingOccurrencesOfString:@"\n" withString:@" "])] : first;
+    return MMWindowLogEntryOf(row, @"notice", s, nil, now);
+}
+
 #pragma mark - The window's own presses
 
 static MMWindowLogEntry *Copy(MMWindowLogEntry *e) {
