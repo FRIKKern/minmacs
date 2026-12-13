@@ -13,9 +13,10 @@ import time
 
 def prepare(root):
     (root / "test/lib").mkdir(parents=True)
+    (root / "Sources/Core/Act").mkdir(parents=True)
     (root / "tools").mkdir()
     (root / "tmp").mkdir()
-    for file in ("test.sh", "test/lib/fixtures.sh", "test/lib/no-browser.sh", "test/port.c", "test/realprefs.py", "tools/fixture-group.pl"):
+    for file in ("test.sh", "test/lib/fixtures.sh", "test/lib/no-browser.sh", "test/port.c", "Sources/Core/Act/MMTestSpawned.h", "test/realprefs.py", "tools/fixture-group.pl"):
         shutil.copy2(file, root / file)
     (root / "test/core.sh").write_text(":\n")
     env = dict(os.environ, TMPDIR=str(root / "tmp"))
