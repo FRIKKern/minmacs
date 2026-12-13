@@ -20,7 +20,7 @@ if [ "${LH_REAL:-}" = 1 ] && "$lh/real/locohost" free 47100 2>/dev/null | grep -
 else
   lh_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
   # shellcheck disable=SC2086
-  clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
+  clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -DMM_TESTS -ISources \
     -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
     $lh_src test/locohost/lhcli.m -o "$lh/bin/MinMacs" >"$lh/clang.log" 2>&1
   check "test/locohost/lhcli.m builds" 0 "$?"
@@ -42,9 +42,11 @@ unset RV_TEST_GO RV_TEST_UNSURE RV_TEST_KEEP RV_TEST_CLAUDE_LIMIT RV_TEST_CODEX_
 lh_listening() { "$PORT" listening "$1" && echo yes || echo no; }
 # The fixture server. It writes its pid file into $lh/pids, and the command line carries a fake key and a URL password,
 # so the review shows what is redacted. Detached, so it has no shell or agent above it.
-LH_PY='import http.server, os, signal, sys
-open(os.path.join(sys.argv[3], "pid-%d" % os.getpid()), "w").close()
+export LH_REGISTER_TOOL="$PORT"
+LH_PY='import http.server, os, signal, subprocess, sys
 if sys.argv[2] == "stubborn": signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.run([os.environ["LH_REGISTER_TOOL"], "register-spawned", str(os.getpid())], check=True)
+open(os.path.join(sys.argv[3], "pid-%d" % os.getpid()), "w").close()
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()'
 # The cap on each wait for a fixture to listen or answer. locohost ready polls and returns as soon as the server is
 # up, so a fast run pays nothing; the cap only ends a wait for a server that never comes. It is long because a busy
@@ -285,6 +287,8 @@ AP=$("$LH" free $((P + 1)))
 ( (cd "$lh/app" && exec "$lh/bin/$lh_an" --listen "$AP" --pidfile "$lh/agent.pid") >/dev/null 2>&1 & )
 "$LH" ready "$AP" --timeout "$LH_READY" >/dev/null;                            check "the fixture agent listens on a port below 49152" "0 yes" "$? $([ "$AP" -lt 49152 ] && echo yes || echo no)"
 lh_apid=$(cat "$lh/agent.pid" 2>/dev/null); procs="$procs $lh_apid"
+"$PORT" register-spawned "$lh_apid"
+check "the protected fixture agent is registered for the stop checks" 0 "$?"
 lh_ah() { "$LH" list --json | json "(lambda h: ' | '.join(str(h[k]) for k in ('kind', 'framework', 'agent', 'agentPid', 'launcher')))([h for h in j['hosts'] if $AP in h['ports']][0])"; }
 r=$(lh_ah)
 check "it is listed as the agent's own port, named by the agent, its own agent, and not started by itself" "agent | Fixture Agent | Fixture Agent | $lh_apid | no" \
@@ -403,6 +407,16 @@ check "hosts: every column starts under its header, a cut name too" "1 0 cut" "$
 if [ "$LH" = "$lh/bin/locohost" ]; then
   # The menu, cards, badge and label on the main thread read what the snapshot holds: no undo log, no keeps file.
   check "the menu on main reads no undo log and no keeps file" "0 0" "$("$lh/bin/MinMacs" _menureads 2>/dev/null | cut -d' ' -f1,2)"
+  # DESIGN.md: no parentheses in shown words. An app named "T3 Code (Beta)" that started a server reads "T3 Code Beta"
+  # in its row and card, the rest of the row as before, and the host still stores the app's own name.
+  "$lh/bin/MinMacs" _parens >"$lh/parens.json" 2>/dev/null
+  pq() { json "$1" <"$lh/parens.json"; }
+  check "a launcher with parentheses gives rows and cards with none" "[]" "$(pq "j['parens']")"
+  check "the service row names the app without them, the rest unchanged" "['T3 Code Beta', '100 MB', 'up 1m']" "$(pq "j['rows']['locohost:server:svc']")"
+  check "the dev row's client reads the same way" "['Python', '20 MB', 'in Firefox Beta']" "$(pq "j['rows']['locohost:server:dev']")"
+  check "the card says who started it without them" "1m, started by python3 -c · T3 Code Beta" "$(pq "j['cards']['locohost:server:dev']['Up']")"
+  check "and where it is open" "20 MB · 0% CPU · open in Firefox Beta" "$(pq "j['cards']['locohost:server:dev']['Uses']")"
+  check "the host still stores the app's own name" "postgres · T3 Code (Beta) ['Firefox (Beta)']" "$(pq "j['stored']['launcher'] + ' ' + str(j['stored']['clients'])")"
 fi
 "$LH" close 1 --yes --dry-run >/dev/null 2>"$lh/nohost.err"; rc=$?
 check "close with no localhost there exits 1 and names the list command" "1 1" "$rc $(grep -c '^no localhost on 1\. See locohost list\.$' "$lh/nohost.err")"
@@ -461,5 +475,5 @@ check "the LocoHost menu renders in light, dark and Increase Contrast" 4 "$lh_pn
 check "every LocoHost card renders in four appearances" 0 "$(for c in $(ls "$lh_r" | grep -v contrast | sed -n 's/^locohost-card-\(.*\)-light\.png$/\1/p'); do for m in dark contrast-light contrast-dark; do [ -s "$lh_r/locohost-card-$c-$m.png" ] || echo "$c-$m"; done; done | grep -c .)"
 procs="$procs $(ls "$lh/pids" 2>/dev/null | sed 's/pid-//' | tr '\n' ' ')"
 lh_stop_all
-unset MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT MINMACS_TMUX MINMACS_CMUX
+unset MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT MINMACS_TMUX MINMACS_CMUX LH_REGISTER_TOOL
 export MINMACS_HOME="$lh_top"

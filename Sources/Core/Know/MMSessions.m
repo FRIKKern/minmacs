@@ -12,10 +12,12 @@
 #import <sys/sysctl.h>
 #import <time.h>
 #import <dirent.h>
+#import <os/lock.h>
 #import <sys/stat.h>
 #import <CoreServices/CoreServices.h>
 #import <stdatomic.h>
 #include <errno.h>
+#include <unistd.h>
 
 
 static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts are left out, as WorkForest does
@@ -266,6 +268,47 @@ static NSArray<NSString *> *Names(NSString *dir) {
     }
     closedir(d);
     return out;
+}
+
+#pragma mark Why a harness's sessions went unread
+
+static os_unfair_lock gUnreadLock = OS_UNFAIR_LOCK_INIT;
+static NSDictionary<NSString *, NSString *> *gUnread;
+
+NSString *MMSessionsUnreadWhy(NSString *harness) {
+    os_unfair_lock_lock(&gUnreadLock);
+    NSString *why = harness ? gUnread[harness] : nil;
+    os_unfair_lock_unlock(&gUnreadLock);
+    return why;
+}
+
+static void SetUnread(NSString *harness, NSString *why) {
+    os_unfair_lock_lock(&gUnreadLock);
+    NSMutableDictionary *d = [gUnread ?: @{} mutableCopy];
+    d[harness] = why;
+    gUnread = d;
+    os_unfair_lock_unlock(&gUnreadLock);
+}
+
+#ifdef MM_TESTS
+void MMSessionsSetUnreadWhy(NSString *harness, NSString *why) { SetUnread(harness, why); }
+#endif
+
+/// Why a harness's folder, or its file, gave no sessions: guarded, a reason MMBackgroundReadWhyNot gave, or macOS
+/// refusing the open. Called only when a read found none, so a read that finds sessions opens nothing more.
+/// A folder that is not there is no fault: that harness is simply not used here.
+static NSString *UnreadWhy(NSString *guarded, NSString *path, BOOL folder) {
+    if (guarded) return [@"its folder is " stringByAppendingString:guarded];
+    if (!path) return nil;
+    int err = 0;
+    // Record where the permission probe waits. The open hook belongs to the session read itself.
+    gReadStall.path = path;
+    if (folder) {
+        DIR *d = opendir(path.fileSystemRepresentation);
+        if (d) closedir(d); else err = errno;
+    } else if (access(path.fileSystemRepresentation, R_OK) != 0) err = errno;
+    if (err != EACCES && err != EPERM) return nil;
+    return folder ? @"macOS did not let MinMacs open its folder" : @"macOS did not let MinMacs open its database";
 }
 
 #pragma mark Claude Code
@@ -1016,7 +1059,9 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     NSString *claude = ClaudeDir();
     NSString *projects = [claude stringByAppendingPathComponent:@"projects"];
     // D3: a session folder on a removable or network volume, or in Documents, is left alone without Full Disk Access.
-    NSArray<NSString *> *listed = MMBackgroundReadWhyNot(projects) ? @[] : [self jsonlIn:projects since:since all:everything dirty:dirty];
+    NSString *claudeGuard = MMBackgroundReadWhyNot(projects);
+    NSArray<NSString *> *listed = claudeGuard ? @[] : [self jsonlIn:projects since:since all:everything dirty:dirty];
+    SetUnread(@"claude-code", listed.count ? nil : UnreadWhy(claudeGuard, projects, YES));
     for (NSString *f in listed) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return ClaudeTranscriptFacts(p); } mtime:&m];
@@ -1092,11 +1137,18 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
     _statusRead = statusRead;
 
     // P21. Codex threads and their newest turns.
-    if (!MMBackgroundReadWhyNot(CodexDir())) { Opening(CodexDir()); for (MMSession *s in CodexSessions(NULL)) byID[s.sessionID] = s; }
+    NSString *codexGuard = MMBackgroundReadWhyNot(CodexDir());
+    NSArray<MMSession *> *codex = @[];
+    if (!codexGuard) { Opening(CodexDir()); codex = CodexSessions(NULL); for (MMSession *s in codex) byID[s.sessionID] = s; }
+    SetUnread(@"codex", codex.count ? nil : UnreadWhy(codexGuard, CodexDir(), YES)
+                                         ?: (codexGuard ? nil : UnreadWhy(nil, [CodexDir() stringByAppendingPathComponent:@"state_5.sqlite"], NO)));
 
     // pi: <sessions>/--<folder>--/<time>_<id>.jsonl.
     NSString *pi = PiSessionsDir();
-    for (NSString *f in MMBackgroundReadWhyNot(pi) ? @[] : [self jsonlIn:pi since:since all:everything dirty:dirty]) {
+    NSString *piGuard = MMBackgroundReadWhyNot(pi);
+    NSArray<NSString *> *piListed = piGuard ? @[] : [self jsonlIn:pi since:since all:everything dirty:dirty];
+    SetUnread(@"pi", piListed.count ? nil : UnreadWhy(piGuard, pi, YES));
+    for (NSString *f in piListed) {
         NSDate *m = nil;
         NSDictionary *facts = [self factsFor:f reader:^NSDictionary *(NSString *p) { return PiFacts(p); } mtime:&m];
         NSString *sid = Str(facts[@"id"]);

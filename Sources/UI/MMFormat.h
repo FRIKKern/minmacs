@@ -23,6 +23,10 @@ NSString *MMCut(NSString *s, NSUInteger n);
 NSString *MMColumn(NSString *s, NSUInteger width);
 /// The same, right aligned, for numbers.
 NSString *MMColumnRight(NSString *s, NSUInteger width);
+/// An app's name as a row or a card shows it. DESIGN.md has no parentheses in shown words, so "T3 Code (Beta)"
+/// reads "T3 Code Beta": the brackets go and the words stay, one space apart. Not " · ", which already joins a
+/// launcher's parts. For display only: what is matched, stored or printed by the CLI keeps the app's own name.
+NSString *MMAppName(NSString *name);
 /// The text with a capital first letter and nothing else changed. For titles.
 NSString *MMCapitalized(NSString *s);
 /// The text with a capital first letter and a final period, unless it already ends in . ? or !.
