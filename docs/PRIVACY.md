@@ -2,22 +2,23 @@
 
 MinMacs asks a model only through the review broker and Investigate, both in `Sources/Core/Review`, and through Ask MinMacs when its rules have no answer, which uses the broker's own `claude` call, [below](#ask-minmacs). It runs the `claude` CLI or the `codex` CLI on the person's own login, so the data goes where that CLI sends it, under that account. [REVIEW.md](REVIEW.md) says when a call happens and how the broker keeps calls few.
 
-This page lists every field a review sends, per expert, from the code that builds it. `./test.sh docs` runs `test/docs/privacy.py`, which reads that code. It fails when an expert sends a key that is not in a table here, or when a table here names a key the code no longer sends. It also fails when a facts function writes a key it cannot name, such as one from a variable or a merged dictionary.
+This page lists every field a review sends, per expert, from the code that builds it. `./test.sh review` runs `test/docs/privacy.py`, which reads that code. It fails when an expert sends a key that is not in a table here, or when a table here names a key the code no longer sends. It also fails when a facts function writes a key it cannot name, such as one from a variable or a merged dictionary.
 
 ## What is redacted
 
-Every value goes through the same steps in `MMCompactFacts` in `Sources/Core/Review/MMModel.m` before it leaves:
+Every value goes through the same steps in `MMCompactFacts` in `Sources/Core/Review/MMReviewPrivacy.m` before it leaves:
 
-- **The home folder** becomes `~` wherever it appears, in every string and in every finding id.
+- **Home folders.** Your home folder becomes `~` in text, including its resolved path and the macOS aliases under `/private` and `/System/Volumes/Data`. Other account names in paths under the Users folder become `<redacted>`.
 - **Secrets.** `MMRedact` replaces with `<redacted>`:
-  - the value of a `key=value` or `key: value` pair whose key holds token, secret, password, passwd, pwd, api key, auth, credential, private key, session, cookie or bearer
+  - the value of a `key=value` or `key: value` pair whose key holds token, secret, password, passwd, pwd, api key, auth, credential, private key, session, cookie or bearer, including quoted values
   - the value after a flag such as `--token` or `--api-key`
   - a password in a URL, such as `https://user:<redacted>@host`
+  - Bearer credentials and embedded keys with recognized OpenAI, GitHub or Slack prefixes
   - any run of 40 or more letters, digits, `+`, `_` or `-`, which is how most keys and tokens look
-- **Length.** A string longer than 400 characters is cut there. Several fields are cut shorter by the expert, as the tables say.
-- **Empty values.** Null and empty values are dropped. False and zero are sent, since "no open connections" is a fact and a left-out key means not known.
+- **Length.** Strings are cut to at most 400 UTF-16 code units at a character boundary. Several fields are cut shorter by the expert, as the tables say.
+- **Empty values.** Null, empty and non-finite values are dropped. False and zero are sent, since "no open connections" is a fact and a left-out key means not known.
 
-The finding `id` is the one string that is not redacted, so the answer can be matched back to it. It does have the home folder as `~`.
+A finding `id` that needs redaction or clipping gets an alias for that model call. MinMacs uses the alias to match the answer to the original finding.
 
 **What is never sent.** No file contents beyond the few project fields of LocoHost below, no `.env` file, no environment variables, no transcript or log, no page body and no first prompt. A review never sends the log. Only an ask that goes to Claude sends some of the log's sentences, as "Ask MinMacs" below says. LocoHost's and WorkForest's code say so in a comment above their facts functions. The tables below are everything those functions write.
 

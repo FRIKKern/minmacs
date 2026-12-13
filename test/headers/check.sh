@@ -57,3 +57,27 @@ check "the headers name every pattern P1 to P66" 0 "$unnamed"
 bad=$(python3 test/headers/prefix.py $headers)
 [ -z "$bad" ] || printf '%s\n' "$bad" | sed 's/^/    /'
 check "every Core symbol starts with MM" 0 "$(printf '%s' "$bad" | grep -c .)"
+
+# Issue #132: the shipped app reads no switch named for a test. Each one sits inside #ifdef MM_TESTS, so only a check's
+# own build can take it, whatever the environment of the app holds.
+ts_awk=test/headers/testswitches.awk
+ts_bad=$(find Sources -name '*.m' -o -name '*.h' -o -name '*.c' | LC_ALL=C sort | xargs awk -f "$ts_awk")
+[ -z "$ts_bad" ] || printf '%s\n' "$ts_bad" | sed 's/^/    read outside MM_TESTS: /'
+check "no switch named for a test is read outside MM_TESTS, issue #132" 0 "$(printf '%s' "$ts_bad" | grep -c .)"
+cat >"$H/planted.m" <<'PLANTED'
+static const char *A(void) { return getenv("MINMACS_TEST_ONE"); }
+#ifdef MM_TESTS
+static const char *B(void) { return getenv("MINMACS_TEST_TWO"); }
+#if 0
+static const char *C(void) { return getenv("MINMACS_STAGE_THREE"); }
+#endif
+#else
+static const char *D(void) { return getenv("MINMACS_FAKE_FOUR"); }
+#endif
+#if defined(MM_TESTS)
+static NSString *E(void) { return NSProcessInfo.processInfo.environment[@"LOCOHOST_TEST_FIVE"]; }
+#endif
+static BOOL F(NSDictionary *env) { return env[@"MM_TESTS"] != nil || env[@"MINMACS_FORCE_SIX"] != nil; }
+PLANTED
+check "  and that check finds a read outside, in an #else of MM_TESTS, and not one inside" "1:MINMACS_TEST_ONE 8:MINMACS_FAKE_FOUR 13:MINMACS_FORCE_SIX" \
+  "$(awk -f "$ts_awk" "$H/planted.m" | cut -d: -f2- | paste -sd' ' -)"

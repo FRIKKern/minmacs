@@ -55,13 +55,15 @@ static NSInteger Int(id v, NSInteger dflt) { return [v isKindOfClass:NSNumber.cl
     NSDictionary *h = [v[@"history"] isKindOfClass:NSDictionary.class] ? v[@"history"] : @{};
     MMGitFacts *g = [MMGitFacts new];
     g.branch = Str(f[@"branch"]); g.head = Str(f[@"head"]); g.defaultBranch = Str(f[@"def"]); g.upstream = Str(f[@"up"]);
-    g.upstreamGone = [f[@"gone"] boolValue]; g.upstreamUnknown = [f[@"upUnread"] boolValue];
+    g.upstreamUnknown = Int(f[@"upUnread"], 0) != 0 || (f[@"gone"] && ![f[@"gone"] isKindOfClass:NSNumber.class]) ||
+                        (f[@"upUnread"] && ![f[@"upUnread"] isKindOfClass:NSNumber.class]);
+    g.upstreamGone = !g.upstreamUnknown && Int(f[@"gone"], 0) != 0;
     g.stashes = Int(f[@"stashes"], -1);   // issue #116: not known keeps
     g.dirty = Int(s[@"dirty"], -1); g.untracked = Int(s[@"untracked"], -1);   // not known yet counts as dirty
     g.notInDefault = Int(h[@"notInDefault"], -1); g.unpushed = Int(h[@"unpushed"], -1);
     g.behindDefault = Int(h[@"behindDefault"], -1); g.subject = Str(h[@"subject"]);
     g.ahead = Int(h[@"ahead"], 0); g.behind = Int(h[@"behind"], 0);
-    g.onRemote = [h[@"onRemote"] boolValue];
+    g.onRemote = Int(h[@"onRemote"], 0) != 0;
     NSUInteger m = [MergeWords() indexOfObject:Str(h[@"merged"]) ?: @"none"];
     g.merged = m == NSNotFound ? MMMergedNone : (MMMergeKind)m;
     if ([h[@"lastCommit"] isKindOfClass:NSNumber.class]) g.lastCommit = [NSDate dateWithTimeIntervalSince1970:[h[@"lastCommit"] doubleValue]];
@@ -217,7 +219,10 @@ static NSString *Stamp(NSString *path) { return StampWhy(path, NULL); }
 
 static BOOL IsSha(NSString *s) {
     if (s.length != 40 && s.length != 64) return NO;
-    return [s rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location == NSNotFound;
+    static NSCharacterSet *notHex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ notHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet; });
+    return [s rangeOfCharacterFromSet:notHex].location == NSNotFound;
 }
 
 /// A file git rewrites whole, parsed once per stamp and kept per path; a missing one parses as no bytes. #96, #116: one
@@ -246,12 +251,20 @@ static id Parsed(NSString *path, id (^parse)(NSData *bytes)) {
 /// packed-refs as ref name to sha, or kUnread. A name that is not UTF-8 is kept with U+FFFD, and no lookup asks for it.
 static id PackedRefs(NSString *common) {
     return Parsed([common stringByAppendingPathComponent:@"packed-refs"], ^id(NSData *bytes) {
+        const unsigned char *raw = bytes.bytes;
+        if (bytes.length && raw[bytes.length - 1] != '\n') return kUnread;
         NSMutableDictionary *refs = [NSMutableDictionary new];
         for (NSString *line in FileLines(bytes)) {
-            if (line.length < 42 || [line hasPrefix:@"#"] || [line hasPrefix:@"^"]) continue;
+            if (!line.length || [line hasPrefix:@"#"]) continue;
+            if ([line hasPrefix:@"^"]) {
+                if (!IsSha([line substringFromIndex:1])) return kUnread;
+                continue;
+            }
             NSRange sp = [line rangeOfString:@" "];
-            if (sp.location == NSNotFound) continue;
-            refs[[line substringFromIndex:NSMaxRange(sp)]] = [line substringToIndex:sp.location];
+            if (sp.location == NSNotFound || NSMaxRange(sp) == line.length) return kUnread;
+            NSString *sha = [line substringToIndex:sp.location];
+            if (!IsSha(sha)) return kUnread;
+            refs[[line substringFromIndex:NSMaxRange(sp)]] = sha;
         }
         return refs;
     });
@@ -279,12 +292,11 @@ static id ConfigItems(NSString *path) {
     return Parsed(path, ^id(NSData *bytes) { return MMGitConfigItems(bytes, path); });
 }
 
-/// The stash entries made on branch, from logs/refs/stash: "WIP on <branch>:" or "On <branch>:". -1 when the log is
+/// The stash entries made on branch (or on detached HEAD), from logs/refs/stash. -1 when the log is
 /// there and cannot be read, issue #116. A line that is not UTF-8 still counts, its subject read with U+FFFD, so a
 /// branch whose name is not UTF-8 matches its own entries, and at worst those of a name that reads the same: more,
 /// never fewer.
 static NSInteger StashesOn(NSString *common, NSString *branch) {
-    if (!branch.length) return 0;
     id lines = Parsed([common stringByAppendingPathComponent:@"logs/refs/stash"], ^id(NSData *bytes) {
         NSMutableArray *subjects = [NSMutableArray new];
         for (NSString *line in FileLines(bytes)) {
@@ -311,12 +323,15 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     NSString *gitDir = [line substringFromIndex:8];
     if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
+    if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
     NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO, NULL);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
-    return @{@"gitDir": gitDir, @"common": common.stringByStandardizingPath};
+    common = common.stringByStandardizingPath;
+    if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    return @{@"gitDir": gitDir, @"common": common};
 }
 
 /// Everything git's files tell with no spawn, plus the stamps the fingerprints are made of. Issue #116: what cannot be
@@ -333,7 +348,7 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
         if (sha == kUnread) headUnread = YES;
         else if (sha) f[@"head"] = sha;   // nil: a branch with no commit yet
     } else if (IsSha(line)) f[@"head"] = line;
-    else if (line) headUnread = YES;      // a HEAD git does not write
+    else headUnread = YES;
     if (headUnread) f[@"headUnread"] = @YES;
     f[@"index"] = Stamp([gitDir stringByAppendingPathComponent:@"index"]);
 
@@ -369,7 +384,7 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
     }
     f[@"fetched"] = Stamp([common stringByAppendingPathComponent:@"FETCH_HEAD"]);
     f[@"packed"] = Stamp([common stringByAppendingPathComponent:@"packed-refs"]);
-    f[@"stashes"] = @(headUnread && !f[@"branch"] ? -1 : StashesOn(common, f[@"branch"]));
+    f[@"stashes"] = @(headUnread && !f[@"branch"] ? -1 : StashesOn(common, f[@"branch"] ?: @"(no branch)"));
     return f;
 }
 
@@ -381,9 +396,8 @@ NSString *MMGitStatusFingerprint(NSDictionary *files) {
 
 /// The history layer's fingerprint: everything the counts and the merge kind depend on.
 NSString *MMGitHistoryFingerprint(NSDictionary *files, BOOL isMain) {
-    // "h2": the layer holds the last commit's subject and the count behind the default branch since then, so a value
-    // kept by an older build is read again once.
-    return [NSString stringWithFormat:@"h2|%@|%@|%@|%@|%@|%@|%@|%d", files[@"head"] ?: (files[@"headUnread"] ? @"?" : @"-"), files[@"defRef"] ?: @"-",
+    // h3 invalidates merge results computed before both sides of the patch pipeline had to succeed.
+    return [NSString stringWithFormat:@"h3|%@|%@|%@|%@|%@|%@|%@|%d", files[@"head"] ?: (files[@"headUnread"] ? @"?" : @"-"), files[@"defRef"] ?: @"-",
             files[@"defTip"] ?: @"-", files[@"upRef"] ?: @"-", files[@"upTip"] ?: @"-", files[@"fetched"] ?: @"-",
             files[@"packed"] ?: @"-", isMain];
 }
@@ -429,6 +443,14 @@ static BOOL LeftRight(NSString *dir, NSString *range, NSInteger *left, NSInteger
     return YES;
 }
 
+// An older pipeline could store a failed comparison as an empty patch id.
+static NSString * const MMPatchCacheFingerprint = @"pipefail";
+
+static NSString *MMPatchIdFromCache(MMFactCache *cache, NSString *key) {
+    id value = [cache changed:key fingerprint:MMPatchCacheFingerprint] ? nil : [cache peek:key];
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
 /// The patch id of every commit in shas, from the cache or computed now for the ones it has not seen.
 /// A commit with an empty diff is stored as "", so it is not asked for again.
 static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSString *> *shas, MMFactCache *cache,
@@ -436,8 +458,8 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
     NSMutableDictionary *ids = [NSMutableDictionary new];
     NSMutableArray *missing = [NSMutableArray new];
     for (NSString *c in shas) {
-        NSString *v = [cache peek:c];
-        if ([v isKindOfClass:NSString.class]) ids[c] = v; else [missing addObject:c];
+        NSString *v = MMPatchIdFromCache(cache, c);
+        if (v) ids[c] = v; else [missing addObject:c];
     }
     if (!missing.count) return ids;
     Count(counts, @"gitRuns", 2);
@@ -445,55 +467,60 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
     NSData *input = [[[missing componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     NSString *out = MMGitPatchIds(dir, @[@"diff-tree", @"--stdin", @"-p", @"--root", @"--no-color", @"--no-ext-diff", @"--no-renames"],
                                   input, kGitPatch, &st);
-    if (st != 0 || !out) return ids;   // nothing stored, so the next check asks again
+    if (st != 0 || !out) return nil;
     for (NSString *line in Lines(out)) {
         NSArray *p = [line componentsSeparatedByString:@" "];
         if (p.count == 2) ids[p[1]] = p[0];
     }
     for (NSString *c in missing) {
         if (!ids[c]) ids[c] = @"";
-        [cache setValue:ids[c] for:c fingerprint:@""];
+        [cache setValue:ids[c] for:c fingerprint:MMPatchCacheFingerprint];
     }
     Count(counts, @"patchIdsComputed", (NSInteger)missing.count);
     return ids;
 }
 
 /// Patch or squash: every branch commit, or the branch's whole change as one patch, equals a default-branch
-/// commit made since the merge base. Only those commits can hold a merge of the branch.
-static MMMergeKind PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache, NSMutableDictionary *counts) {
+/// commit made since the merge base. Returns NO if Git could not finish the comparison.
+static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache,
+                          NSMutableDictionary *counts, MMMergeKind *kind) {
     Count(counts, @"squashChecks", 1);
     int st = -1;
     NSString *base = Git(dir, @[@"merge-base", def, head], kGitShort, &st, counts);
-    if (st != 0 || !IsSha(base)) return MMMergedNone;
+    if (st == 1) return YES;   // unrelated histories have no merge base
+    if (st != 0 || !IsSha(base)) return NO;
     NSArray *onDefault = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kDefaultCommits],
                                           [NSString stringWithFormat:@"%@..%@", base, def], @"--"], kGitShort, &st, counts));
-    if (st != 0 || !onDefault.count) return MMMergedNone;   // the default branch did not move since the fork
+    if (st != 0) return NO;
+    if (!onDefault.count) return YES;   // the default branch did not move since the fork
     NSArray *onBranch = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kBranchCommits + 1],
                                          [NSString stringWithFormat:@"%@..%@", base, head], @"--"], kGitShort, &st, counts));
-    if (st != 0) return MMMergedNone;
+    if (st != 0) return NO;
     BOOL perCommit = onBranch.count > 0 && onBranch.count <= kBranchCommits;
     NSDictionary *ids = PatchIds(dir, perCommit ? [onDefault arrayByAddingObjectsFromArray:onBranch] : onDefault, cache, counts);
+    if (!ids) return NO;
     NSMutableSet *defaultIds = [NSMutableSet new];
     for (NSString *c in onDefault) if ([ids[c] length]) [defaultIds addObject:ids[c]];
-    if (!defaultIds.count) return MMMergedNone;
+    if (!defaultIds.count) return YES;
     if (perCommit) {
         BOOL all = YES;
         for (NSString *c in onBranch) if (![ids[c] length] || ![defaultIds containsObject:ids[c]]) { all = NO; break; }
-        if (all) return MMMergedPatch;
+        if (all) { *kind = MMMergedPatch; return YES; }
     }
     // The whole change from the merge base, keyed by both ends, which never change for a pair of commits.
     NSString *key = [NSString stringWithFormat:@"%@..%@", base, head];
-    NSString *whole = [cache peek:key];
-    if (![whole isKindOfClass:NSString.class]) {
+    NSString *whole = MMPatchIdFromCache(cache, key);
+    if (!whole) {
         Count(counts, @"gitRuns", 2);
         NSString *out = MMGitPatchIds(dir, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"], nil, kGitPatch, &st);
-        if (st != 0 || !out) return MMMergedNone;
+        if (st != 0 || !out) return NO;
         whole = [out componentsSeparatedByString:@" "].firstObject ?: @"";
         whole = [whole stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        [cache setValue:whole for:key fingerprint:@""];
+        [cache setValue:whole for:key fingerprint:MMPatchCacheFingerprint];
         Count(counts, @"patchIdsComputed", 1);
     }
-    return whole.length && [defaultIds containsObject:whole] ? MMMergedSquash : MMMergedNone;
+    if (whole.length && [defaultIds containsObject:whole]) *kind = MMMergedSquash;
+    return YES;
 }
 
 /// The history layer: last commit time, counts against the default branch, the upstream and the remotes,
@@ -533,7 +560,7 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     else if (!isMain && def && notIn > 0) {
         Git(dir, @[@"diff", @"--quiet", @"--no-ext-diff", def, head, @"--"], kGitShort, &st, counts);
         if (st == 0) kind = MMMergedTree;
-        else kind = PatchOrSquash(dir, def, head, patchIds, counts);
+        else if (st != 1 || !PatchOrSquash(dir, def, head, patchIds, counts, &kind)) return h;
     }
     h[@"merged"] = MergeWords()[kind];
     return h;

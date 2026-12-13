@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../Sources/Core/Act/MMTestSpawned.h"
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     if (argc > 2 && !strcmp(argv[2], "stubborn")) signal(SIGTERM, SIG_IGN);
+    if (!MMTestRegisterSpawned(getpid())) return 1;
     FILE *f = fopen(argv[1], "w");
     if (!f) return 1;
     fprintf(f, "%d\n", getpid());

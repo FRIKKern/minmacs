@@ -12,6 +12,7 @@
 #import <sys/sysctl.h>
 #import <sys/stat.h>
 #import <sys/wait.h>
+#import "Core/Act/MMTestSpawned.h"
 #import "Core/MMCore.h"
 
 extern char **environ;
@@ -53,6 +54,7 @@ static MMProcKey Spawn(NSString *mode, int seconds) {
     usleep(100000);
     MMProcKey k = KeyOf(pid);
     [gStarted addObject:V(k)];
+    if (!MMTestRegisterSpawned(pid)) abort();
     return k;
 }
 static void Reap(void) { int st; while (waitpid(-1, &st, WNOHANG) > 0) {} }
@@ -527,7 +529,10 @@ static void Stops(void) {
     T(@"stop action: the fixture is stopped and the record done", @"no done", [NSString stringWithFormat:@"%@ %@", YN(Running(plain)), rec.state == MMUndoDone ? @"done" : Or(err)]);
     T(@"stop action: undo runs the restart command", @"nil", Or([MMUndo.shared restore:rec.rid]));
     pid_t again = [[MMUndo.shared record:rec.rid].payload[@"restored"][@"restartedPid"] intValue];
-    if (again > 0) [gStarted addObject:V(KeyOf(again))];
+    if (again > 0) {
+        [gStarted addObject:V(KeyOf(again))];
+        if (!MMTestRegisterSpawned(again)) abort();
+    }
     usleep(300000);
     T(@"stop action: the restarted fixture runs", @"yes", YN(again > 0 && Running(KeyOf(again))));
     if (again > 0 && Running(KeyOf(again))) { MMStop(@[V(KeyOf(again))], MMStopTerm, 3); Reap(); }
@@ -546,7 +551,10 @@ static void Stops(void) {
         });
     dispatch_group_wait(g, DISPATCH_TIME_FOREVER);
     pid_t once = [[MMUndo.shared record:twice.rid].payload[@"restored"][@"restartedPid"] intValue];
-    if (once > 0) [gStarted addObject:V(KeyOf(once))];
+    if (once > 0) {
+        [gStarted addObject:V(KeyOf(once))];
+        if (!MMTestRegisterSpawned(once)) abort();
+    }
     T(@"undo: two restores at once run the restart once", @"1", @(ran).stringValue);
 
     // A stop that failed left its server running. Restoring its record must not start a second copy.
@@ -564,27 +572,161 @@ static void Stops(void) {
     if (once > 0 && Running(KeyOf(once))) { MMStop(@[V(KeyOf(once))], MMStopTerm, 3); Reap(); }
 }
 
-static void UndoOccupiedPort(void) {
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+static int UndoListener(int family, unsigned *port) {
+    int fd = socket(family, SOCK_STREAM, 0);
     int onlyIPv6 = 1;
-    struct sockaddr_in6 address = { .sin6_len = sizeof address, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
-    socklen_t length = sizeof address;
-    BOOL listening = fd >= 0 && setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0 &&
-                     bind(fd, (const struct sockaddr *)&address, length) == 0 && listen(fd, 1) == 0 &&
-                     getsockname(fd, (struct sockaddr *)&address, &length) == 0;
-    T(@"undo: the IPv6-only fixture listens", @"yes", YN(listening));
-    if (!listening) { if (fd >= 0) close(fd); return; }
+    uint16_t networkPort = htons((uint16_t)*port);
+    struct sockaddr_in6 v6 = { .sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_port = networkPort, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr_in v4 = { .sin_len = sizeof v4, .sin_family = AF_INET, .sin_port = networkPort, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr *address = family == AF_INET ? (struct sockaddr *)&v4 : (struct sockaddr *)&v6;
+    socklen_t length = address->sa_len;
+    BOOL listening = fd >= 0 && (family != AF_INET6 || setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &onlyIPv6, sizeof onlyIPv6) == 0) &&
+                     bind(fd, address, length) == 0 && listen(fd, 1) == 0 && getsockname(fd, address, &length) == 0;
+    if (!listening) { if (fd >= 0) close(fd); return -1; }
+    *port = ntohs(family == AF_INET ? v4.sin_port : v6.sin6_port);
+    return fd;
+}
 
-    unsigned port = ntohs(address.sin6_port);
+static NSString *ListenPath(NSString *name, NSString *marker) { return Path([NSString stringWithFormat:@"%@-%@", name, marker]); }
+
+static NSString *ListenCommand(NSString *name, int family, unsigned port) {
+    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, family == AF_INET ? @"listen4" : @"listen", port,
+            ListenPath(name, @"started"), ListenPath(name, @"bind"), ListenPath(name, @"ready"), ListenPath(name, @"finish")];
+}
+
+static BOOL WaitForMarker(NSString *path) {
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 15;
+    while (!Exists(path) && NSProcessInfo.processInfo.systemUptime < deadline) usleep(20000);
+    return Exists(path);
+}
+
+static BOOL TimedOut(NSString *problem) {
+    return [problem hasPrefix:@"the restart command did not restore its listeners"];
+}
+
+static void UndoOccupiedPort(void) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T(@"undo: the IPv6-only fixture listens", @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+
+    NSString *name = @"restart-occupied";
+    NSString *started = ListenPath(name, @"started");
+    NSString *gate = ListenPath(name, @"bind");
+    // Keep the shell around so its child, rather than the shell itself, owns the listener on a successful retry.
+    NSString *command = [ListenCommand(name, AF_INET6, port) stringByAppendingString:@"; exit $?"];
     MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"ipv6" subject:@"ipv6" why:@"test" by:@"manual"
-                                         parent:nil payload:@{@"restart": @{@"command": @"/usr/bin/true", @"port": @(port),
+                                         parent:nil payload:@{@"restart": @{@"command": command, @"port": @(port),
                                                                             @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
     [MMUndo.shared finish:record ok:YES freed:0 error:nil];
     T(@"undo: a stopped server cannot restart on the occupied IPv6 port",
       [NSString stringWithFormat:@":%u is already taken", port], Or([MMUndo.shared restore:record.rid]));
     T(@"undo: the refused restart keeps its record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
     close(fd);
+
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        problem = [MMUndo.shared restore:record.rid];
+    });
+    fd = WaitForMarker(started) ? UndoListener(AF_INET6, &port) : -1;
+    T(@"undo: a competitor takes the port after the restart launches", @"yes", YN(fd >= 0));
+    [NSData.data writeToFile:gate atomically:YES];
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"undo: the competitor's listener does not complete the restart", @"yes", YN([problem hasPrefix:@"the restart command exited before listening"]));
+    T(@"undo: a failed bind keeps the stop record done", @"yes", YN([MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (fd >= 0) close(fd);
+
     T(@"undo: the restart can be retried after the listener closes", @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    T(@"undo: a successful bind marks the record restored", @"yes", YN(restored.state == MMUndoRestored));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+static void UndoSplitOwnership(void) {
+    unsigned port = 0;
+    int v6 = UndoListener(AF_INET6, &port);
+    int v4 = v6 >= 0 ? UndoListener(AF_INET, &port) : -1;
+    T(@"undo endpoints: both original endpoints are available", @"yes", YN(v4 >= 0 && v6 >= 0));
+    if (v4 < 0 || v6 < 0) { if (v6 >= 0) close(v6); return; }
+
+    NSArray *keys = @[V(KeyOf(getpid()))];
+    unsigned otherPort = 0;
+    int other = UndoListener(AF_INET, &otherPort);
+    T(@"undo endpoints: an unrelated listener is open", @"yes", YN(other >= 0));
+    NSArray *endpoints = MMTCPListenerEndpoints(keys, (uint16_t)port);
+    NSSet *expected = [NSSet setWithArray:@[@{@"family": @(AF_INET), @"address": @"127.0.0.1", @"port": @(port)},
+                                           @{@"family": @(AF_INET6), @"address": @"::1", @"port": @(port)}]];
+    T(@"undo endpoints: capture keeps both listeners on the original port only", @"yes", YN([[NSSet setWithArray:endpoints] isEqual:expected]));
+    MMEmulateListenerPIDReuse(getpid());
+    T(@"undo endpoints: a new start time after the fd scan invalidates the listeners", @"0", @(MMTCPListenerEndpoints(keys, (uint16_t)port).count).stringValue);
+    MMEmulateListenerPIDReuse(0);
+    close(v4);
+    close(v6);
+    if (other >= 0) close(other);
+
+    NSString *four = @"restart-split-v4", *six = @"restart-split-v6";
+    NSString *command = [NSString stringWithFormat:@"%@ & %@; wait", ListenCommand(six, AF_INET6, port), ListenCommand(four, AF_INET, port)];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:@"split" subject:@"split" why:@"test" by:@"manual" parent:nil
+                                         payload:@{@"restart": @{@"command": command, @"port": @(port), @"endpoints": endpoints,
+                                                                   @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    v4 = WaitForMarker(ListenPath(six, @"started")) ? UndoListener(AF_INET, &port) : -1;
+    T(@"undo endpoints: a competitor takes the original IPv4 address after launch", @"yes", YN(v4 >= 0));
+    Write(ListenPath(six, @"bind"), @"");
+    T(@"undo endpoints: the restarted process owns its IPv6 listener", @"yes", YN(WaitForMarker(ListenPath(six, @"ready"))));
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"undo endpoints: split ownership times out and keeps Undo available", @"yes", YN(TimedOut(problem) && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (v4 >= 0) close(v4);
+    Write(ListenPath(four, @"bind"), @"");
+    T(@"undo endpoints: the original IPv4 address is now owned by the restart", @"yes", YN(WaitForMarker(ListenPath(four, @"ready"))));
+    T(@"undo endpoints: Undo completes once the restart owns both addresses", @"nil", Or([MMUndo.shared restore:record.rid]));
+    Write(ListenPath(four, @"finish"), @"");
+    Write(ListenPath(six, @"finish"), @"");
+}
+
+static void UndoSlowRestart(BOOL handoff) {
+    NSString *name = handoff ? @"restart-handoff" : @"restart-live";
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T([name stringByAppendingString:@": reserves its fixture port"], @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSString *launches = ListenPath(name, @"launches");
+    NSString *server = ListenCommand(name, AF_INET6, port);
+    NSString *command = [NSString stringWithFormat:@"printf '%%s\\n' \"$$\" >> '%@'; %@", launches,
+                         handoff ? [server stringByAppendingString:@" & exit 0"] : [@"exec " stringByAppendingString:server]];
+    // Imported stops know the port but do not have the original endpoints. They still need to adopt the first launch.
+    MMUndoRecord *record = [MMUndo.shared begin:@"locohost" kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                         payload:@{@"legacy": @{@"port": @(port)},
+                                                   @"restart": @{@"command": command, @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    NSString *problem = [MMUndo.shared restore:record.rid];
+    NSString *log = [NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil];
+    pid_t launcher = log.intValue;
+    BOOL expectedLauncherState = launcher > 1 && MMProcAlive(KeyOf(launcher)) == !handoff;
+    T([name stringByAppendingString:@": times out with its original launcher in the expected state"], @"yes", YN(TimedOut(problem) && expectedLauncherState));
+    T([name stringByAppendingString:@": timeout keeps a live attempt and an undoable record"], @"yes",
+      YN([[MMUndo.shared record:record.rid].restartState isEqual:@"expired"] && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (handoff) {
+        T(@"restart-handoff: a retry before bind waits for the earlier attempt", @"yes", YN(TimedOut([MMUndo.shared restore:record.rid])));
+    }
+
+    Write(ListenPath(name, @"bind"), @"");
+    NSString *ready = ListenPath(name, @"ready");
+    T([name stringByAppendingString:@": the first attempt binds before the retry"], @"yes", YN(WaitForMarker(ready)));
+    T([name stringByAppendingString:@": retry adopts its live listener"], @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    pid_t pid = [[NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:nil] intValue];
+    T([name stringByAppendingString:@": only one command launched and its listener restored the record"], @"yes",
+      YN(log.length && [log isEqualToString:[NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil]] &&
+         restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid &&
+         !restored.restartState));
+    Write(ListenPath(name, @"finish"), @"");
 }
 
 static void Bundles(void) {
@@ -624,8 +766,9 @@ static void Bundles(void) {
     T(@"bundle: the fixture repo lost the commit", @"no", YN(Git(repo, @[@"cat-file", @"-e", [Or(head) stringByAppendingString:@"^{commit}"]], nil) == 0));
     T(@"bundle: restore recreates the worktree", @"nil", Or([MMUndo.shared restore:rec.rid]));
     NSString *now = nil; Git(wt, @[@"rev-parse", @"HEAD"], &now);
-    NSString *branch = nil; Git(wt, @[@"symbolic-ref", @"--short", @"HEAD"], &branch);
-    T(@"bundle: it is back at its commit and branch", [NSString stringWithFormat:@"%@ %@", head, b[@"branch"]], [NSString stringWithFormat:@"%@ %@", now, branch]);
+    int symbolic = Git(wt, @[@"symbolic-ref", @"--quiet", @"HEAD"], NULL);
+    T(@"bundle: it is back detached at its recorded commit", [NSString stringWithFormat:@"%@ 1", head],
+      [NSString stringWithFormat:@"%@ %d", now, symbolic]);
     T(@"recovery: .env.local is back", @"secret=1",
       [[NSString stringWithContentsOfFile:[wt stringByAppendingPathComponent:@".env.local"] encoding:NSUTF8StringEncoding error:nil]
           stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
@@ -636,6 +779,102 @@ static void Bundles(void) {
       [NSString stringWithFormat:@"%lu %lu", (unsigned long)[[MMUndo.shared record:x.rid].payload[@"recovery"][@"saved"] count],
                                  (unsigned long)[[MMUndo.shared record:x.rid].payload[@"recovery"][@"skipped"] count]]);
     [MMUndo.shared finish:x ok:NO freed:0 error:@"test"];
+}
+
+static NSString *Mode(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 ? [NSString stringWithFormat:@"%o", st.st_mode & 07777] : @"missing";
+}
+static NSString *Inode(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 ? @(st.st_ino).stringValue : @"missing";
+}
+
+/// Issue #179 for the tracked recovery of a removed worktree: under an inherited umask of 0177 each folder Undo makes
+/// for it still has the owner's rwx, so -linkTracked: links every file in, and a restore links each one back.
+/// Git runs through a wrapper with umask 022, so only the folders MinMacs makes itself see the 0177.
+/// The folders a restore makes in the person's worktree get the umask's mode plus the owner's rwx: 0700 under 0177,
+/// and 0755 under 022, as Git's checkout would make them. The recovery folders are MinMacs's own and stay 0700.
+static void TrackedUmask(void) {
+    NSString *repo = NSProcessInfo.processInfo.environment[@"ACT_REPO"], *wt = Path(@"umask-tracked");
+    NSArray *ident = @[@"-c", @"user.name=fixture", @"-c", @"user.email=fixture@example.com"];
+    Git(repo, @[@"worktree", @"add", @"-q", @"-b", @"umask-tracked", wt, @"main"], nil);
+    [NSFileManager.defaultManager createDirectoryAtPath:[wt stringByAppendingPathComponent:@"a/b"] withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([wt stringByAppendingPathComponent:@"a/b/t.txt"], @"tracked\n");
+    Git(wt, @[@"add", @"a/b/t.txt"], nil);
+    Git(wt, [ident arrayByAddingObjectsFromArray:@[@"commit", @"-qm", @"tracked file on no remote"]], nil);
+    NSString *inode = Inode([wt stringByAppendingPathComponent:@"a/b/t.txt"]);
+    // Folders that are there before the umask changes: workforest's own, and this expert's bundles.
+    NSString *recovery = [MMExpertDir(@"workforest") stringByAppendingPathComponent:@"recovery"];
+    MMUndoRecord *r = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"umask-tracked" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *err = nil;
+    T(@"tracked umask: the fixture's commit is bundled", @"yes nil", [NSString stringWithFormat:@"%@ %@",
+      YN([MMUndo.shared bundle:wt record:r error:&err] != nil), Or(err)]);
+
+    mode_t was = umask(0177);
+    BOOL linked = [MMUndo.shared linkTracked:@[@"a/b/t.txt"] from:wt record:r];
+    umask(was);
+    NSString *dir = [recovery stringByAppendingPathComponent:[r.rid stringByAppendingString:@".tracked"]];
+    T(@"tracked umask: under umask 0177 linkTracked links the file in", @"yes", YN(linked));
+    T(@"tracked umask: the folders it made are 0700, and the file is the same inode", [NSString stringWithFormat:@"700 700 700 %@", inode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Mode(dir), Mode([dir stringByAppendingPathComponent:@"a"]),
+                                 Mode([dir stringByAppendingPathComponent:@"a/b"]), Inode([dir stringByAppendingPathComponent:@"a/b/t.txt"])]);
+    struct stat st;
+    T(@"tracked umask: the recovery folder has its owner's rwx", @"yes",
+      YN(lstat(recovery.fileSystemRepresentation, &st) == 0 && (st.st_mode & S_IRWXU) == S_IRWXU));
+
+    T(@"tracked umask: the fixture worktree is removed", @"0 no", [NSString stringWithFormat:@"%d %@",
+      Git(repo, @[@"worktree", @"remove", @"--force", wt], nil), YN(Exists(wt))]);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    NSString *git = Path(@"umask-git");
+    Write(git, [NSString stringWithFormat:@"#!/bin/sh\numask 022\nexec '%@' \"$@\"\n", MMGitPath() ?: @"/usr/bin/git"]);
+    chmod(git.fileSystemRepresentation, 0755);
+    setenv("MINMACS_GIT", git.fileSystemRepresentation, 1);
+    was = umask(0177);
+    NSString *restored = [MMUndo.shared restore:r.rid];
+    umask(was);
+    unsetenv("MINMACS_GIT");
+    T(@"tracked umask: under umask 0177 restore links the tracked file back", @"nil", Or(restored));
+    T(@"tracked umask: it is the same inode, in folders made 0700", [NSString stringWithFormat:@"%@ 700 700 tracked", inode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([wt stringByAppendingPathComponent:@"a/b/t.txt"]),
+                                 Mode([wt stringByAppendingPathComponent:@"a"]), Mode([wt stringByAppendingPathComponent:@"a/b"]),
+                                 [[NSString stringWithContentsOfFile:[wt stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
+                                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
+
+    // The same round trip under the usual umask 022, with a worktree of its own.
+    NSString *wt022 = Path(@"umask-tracked-022");
+    Git(repo, @[@"worktree", @"add", @"-q", @"-b", @"umask-tracked-022", wt022, @"main"], nil);
+    [NSFileManager.defaultManager createDirectoryAtPath:[wt022 stringByAppendingPathComponent:@"a/b"] withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([wt022 stringByAppendingPathComponent:@"a/b/t.txt"], @"tracked\n");
+    Git(wt022, @[@"add", @"a/b/t.txt"], nil);
+    Git(wt022, [ident arrayByAddingObjectsFromArray:@[@"commit", @"-qm", @"tracked file on no remote, umask 022"]], nil);
+    NSString *inode022 = Inode([wt022 stringByAppendingPathComponent:@"a/b/t.txt"]);
+    MMUndoRecord *r022 = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"umask-tracked-022" why:@"test" by:@"manual" parent:nil payload:nil];
+    err = nil;
+    T(@"tracked umask 022: the fixture's commit is bundled", @"yes nil", [NSString stringWithFormat:@"%@ %@",
+      YN([MMUndo.shared bundle:wt022 record:r022 error:&err] != nil), Or(err)]);
+    was = umask(022);
+    linked = [MMUndo.shared linkTracked:@[@"a/b/t.txt"] from:wt022 record:r022];
+    umask(was);
+    NSString *dir022 = [recovery stringByAppendingPathComponent:[r022.rid stringByAppendingString:@".tracked"]];
+    T(@"tracked umask 022: linkTracked links the file into recovery folders that stay 0700",
+      [NSString stringWithFormat:@"yes 700 700 700 %@", inode022],
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(linked), Mode(dir022), Mode([dir022 stringByAppendingPathComponent:@"a"]),
+                                 Mode([dir022 stringByAppendingPathComponent:@"a/b"]), Inode([dir022 stringByAppendingPathComponent:@"a/b/t.txt"])]);
+    T(@"tracked umask 022: the fixture worktree is removed", @"0 no", [NSString stringWithFormat:@"%d %@",
+      Git(repo, @[@"worktree", @"remove", @"--force", wt022], nil), YN(Exists(wt022))]);
+    [MMUndo.shared finish:r022 ok:YES freed:0 error:nil];
+    setenv("MINMACS_GIT", git.fileSystemRepresentation, 1);
+    was = umask(022);
+    restored = [MMUndo.shared restore:r022.rid];
+    umask(was);
+    unsetenv("MINMACS_GIT");
+    T(@"tracked umask 022: restore links the tracked file back", @"nil", Or(restored));
+    T(@"tracked umask 022: it is the same inode, in worktree folders made 0755", [NSString stringWithFormat:@"%@ 755 755 tracked", inode022],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([wt022 stringByAppendingPathComponent:@"a/b/t.txt"]),
+                                 Mode([wt022 stringByAppendingPathComponent:@"a"]), Mode([wt022 stringByAppendingPathComponent:@"a/b"]),
+                                 [[NSString stringWithContentsOfFile:[wt022 stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
+                                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
 }
 
 static void Tools(void) {
@@ -827,11 +1066,17 @@ int main(int argc, char **argv) {
         Runs();
         Stops();
         UndoOccupiedPort();
+        MMSetRestartTestTimeout(4);
+        UndoSplitOwnership();
+        UndoSlowRestart(YES);
+        UndoSlowRestart(NO);
+        MMSetRestartTestTimeout(30);
         Bundles();
         Tools();
         WrapUp();
         Awake();
         Notify();
+        TrackedUmask();
         // Stop only what this test started, and only while its start time still matches.
         for (NSValue *v in gStarted) { MMProcKey k; [v getValue:&k size:sizeof k]; if (MMProcAlive(k)) kill(k.pid, SIGKILL); }
         Reap();

@@ -29,12 +29,13 @@ check "the render build has no warnings" 0 "$(grep -c "warning:" "$MINMACS_HOME/
 # Three subjects with one menu and four cards each, WorkForest with a fifth card, Noo-Noo with one menu and five cards,
 # plus the status icons, in four appearances: 92. Insomnia's eight subjects, four of them Server Mode's, add eight menus and fifteen cards: 92.
 # WorkForest's docs card, which shows Wrap Up, issue #27: 4. The two menus a cross-link opens, LocoHost's and
-# WorkForest's with the linked card first, add 8.
-ui_want=196
+# WorkForest's with the linked card first, add 8. Noo-Noo's menu with the Chrome clone count adds 4.
+ui_want=200
 check "every PNG is there" "$ui_want" "$(ls "$ui_out"/*.png 2>/dev/null | wc -l | tr -d ' ')"
 for ui_name in locohost-menu locohost-card-checkout locohost-card-orbit locohost-card-docs locohost-card-postgres \
                workforest-menu workforest-card-promo workforest-card-search workforest-card-hooks workforest-card-limits \
-               minmacs-menu minmacs-card-spotify minmacs-card-slack minmacs-card-chrome minmacs-card-figma status; do
+               minmacs-menu minmacs-card-spotify minmacs-card-slack minmacs-card-chrome minmacs-card-figma \
+               noonoo-chrome-clones status; do
   ui_ok=yes
   for ui_mode in light dark contrast-light contrast-dark; do [ -s "$ui_out/$ui_name-$ui_mode.png" ] || ui_ok=no; done
   check "$ui_name in light, dark and Increase Contrast" yes "$ui_ok"

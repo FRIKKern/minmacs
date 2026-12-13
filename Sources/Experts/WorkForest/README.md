@@ -33,10 +33,10 @@ The fingerprint holds HEAD, the merge state, the upstream, the dirty, untracked 
 
 0. `MMRemovalDecide` answers for the worktree and for its ignored files, on git facts read now, and both answers go into the record's `removal`. git removes the folder and is the way back for what it holds. Both answers keep a way back, and the worktree's why says whether git alone can give it back.
 1. `-[MMUndo bundle:]` counts the commits on no remote itself and takes a git bundle when there are any, in every choice. No bundle, no removal.
-2. The ignored files that are not caches, from `MMWorktreeIgnoredFiles`, are copied to the recovery folder with `-[MMUndo recover:]`. A `.env` is saved, and `node_modules` is not.
-3. `MMWorktreeRemove` runs `git worktree remove` with no `--force`, so git refuses a worktree with changes, then `git branch -d` for a merged branch only.
+2. `MMWorktreeRemove` moves the checkout aside, guards its directories against new entries and checks the saved commit again. Recovery holds hard links to tracked regular files and copies the ignored files, including a `.env` and any sensitive files found in caches. When the checkout and recovery folder are on different volumes, Git removes the checkout in place after the ignored files are copied and the commit is checked again.
+3. `git worktree remove` runs without `--force`. The shared branch and its reflog stay. If Git refuses a staged removal, MinMacs puts the checkout back. Startup settles interrupted moves from the undo record.
 
-`-[MMUndo restore:]` recreates the worktree at its commit, from the bundle when the repo lost it, then copies the saved files back without writing over anything. WorkForest 0.1's `removed.json` is imported into the undo log once per record, with its saved files left where 0.1 put them, so `restore <0.1 id>` still works. The 0.1 files are never changed.
+`-[MMUndo restore:]` recreates the worktree detached at the recorded commit, using the bundle when the repo lost it. It restores the retained tracked files and copies back the saved ignored files without writing over anything. The retained links follow the same lifetime as the ignored-file recovery folders and bundles. WorkForest 0.1's `removed.json` is imported into the undo log once per record, with its saved files left where 0.1 put them, so `restore <0.1 id>` still works. The 0.1 files are never changed.
 
 ## Wrap Up
 
