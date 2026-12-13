@@ -10,6 +10,20 @@ NSString *MMExpertDir(NSString *expert);
 /// Removes the support folder's files that an older build wrote and nothing reads now: repos.eventid, which one
 /// event id per root replaced. MMCoreStart calls it once, off main. Returns the names it removed.
 NSArray<NSString *> *MMRemoveStaleFiles(void);
+/// Makes dir and each missing folder above it, as mkdir -p does, and gives every folder it made its owner's read,
+/// write and search bits whatever umask the process inherited, issue #179: under a umask such as 0177 a folder is
+/// born 0600, and nothing can be made or written in it. Folders that were there already are left as they are, so a
+/// folder of the person's is never changed. YES when dir is a folder now. Every folder of MinMacs's own is made here.
+BOOL MMMakeFolders(NSString *dir);
+/// After a mkdir, mkdirat or mkdtemp of a folder this process just made, name in the folder dirfd (AT_FDCWD for a
+/// path): adds the owner's read, write and search bits the umask took, and nothing else. Only a real folder of this
+/// uid's, never through a link. YES when the folder has them now.
+BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name);
+/// Writes data to path as a new file beside it, made 0600 by this process and renamed over path, so a reader sees the
+/// old file or the new one whole. Issue #179: -[NSData writeToFile:atomically:] may write through a temporary folder of
+/// Foundation's own, which an inherited umask such as 0177 left without its x bit, and then every write is refused. The
+/// new file's name starts with a dot and ends in .tmp, and is gone again whether or not the write went through.
+BOOL MMWriteOwnFile(NSString *path, NSData *data);
 /// Sets every folder MinMacs makes in its support folder back to 0700 when it lacks any of the owner's read, write
 /// and search bits: the support folder, each folder at its top (core, every expert's, staged, running, registry...),
 /// core/trashed and each expert's recovery, bundles and investigate folders, each staging folder in staged and each

@@ -558,7 +558,9 @@ static MMNNRow *Clutter(NSString *fid, NSString *name, NSString *owner, NSString
 
 /// Noo-Noo's own menu and cards, built by Sources/Experts/NooNoo/MMNNMenu from fixture rows, and drawn by the kit.
 /// The Mac is the one the LocoHost subject shows: the search worktree of acme-web is squash-merged.
-static Subject *NooNooLike(void) {
+static NSString *const kChromeCloneNote = @"12 Chrome clones on disk. Cached count was 47.";
+
+static Subject *NooNooLike(NSMenu **chromeCloneMenu) {
     Subject *s = [Subject new]; s.name = @"noonoo"; s.cards = [NSMutableDictionary new]; s.cardMenus = [NSMutableDictionary new]; s.order = [NSMutableArray new];
     MMNNRow *next = Clutter(@"search-next", @".next", @"search", @"squash-merged", MMNNFinished, 3170, 3170, 6 * 86400);
     next.folder = YES;
@@ -607,6 +609,8 @@ static Subject *NooNooLike(void) {
         [s.order addObject:k];
     }
     s.menu = m;
+    v.chromeCloneLine = kChromeCloneNote;
+    *chromeCloneMenu = MMMenuFromSpec(MMNNMenuFor(v, h), nil, nil, nil);
     Check(s.order.count == cardKeys.count, @"noonoo: every fixture card hangs under its row", [NSString stringWithFormat:@"%lu of %lu", (unsigned long)s.order.count, (unsigned long)cardKeys.count]);
     Check([v.growthLine isEqualToString:@"The pnpm store grew 9.0 GB in 14 days."], @"noonoo: the growth line reads as measured", v.growthLine);
     return s;
@@ -721,6 +725,7 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
                                   @[@"welcome-watched", @"main", @""],
                                   // DESIGN rule 16: 169 temp-folder families and four sessions' scratch, each kin one row, and its story.
                                   @[@"caches", @"main", @""], @[@"caches", @"families", @"kin:noonoo:tmpdir-families"], @[@"caches", @"scratch", @"kin:noonoo:claude-code-scratch"],
+                                  @[@"caches", @"chrome-clones", @""],
                                   // An agent's story: one with every fact, with Go to and its links, and one with almost none.
                                   @[@"agents", @"agent-full", @"agent:3"], @[@"agents", @"agent-sparse", @"agent:2"],
                                   // The disk's pace: filling, and how long until full, with freed apart from in the Trash.
@@ -739,7 +744,10 @@ static void RenderWindow(NSString *out, NSDictionary<NSString *, NSAppearance *>
         for (NSArray *shot in shots) {
             MMWindowView *v = [[MMWindowView alloc] initWithFrame:NSMakeRect(0, 0, MMWindowSize.width, MMWindowSize.height)];
             v.drawsBacking = YES;
-            v.model = PolishFixture(shot[0]);
+            MMWindowModel *model = PolishFixture(shot[0]);
+            if ([shot[1] isEqualToString:@"chrome-clones"])
+                model.diskGroups.lastObject.note = kChromeCloneNote;
+            v.model = model;
             if ([shot[2] length]) v.pointedRow = shot[2];
             v.showsSettings = [shot[1] isEqualToString:@"settings"];
             v.pointsAtFix = [shot[1] isEqualToString:@"fix"];
@@ -930,7 +938,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     [NSFileManager.defaultManager createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:nil];
     gChecks = [NSMutableArray new];
 
-    NSArray<Subject *> *subjects = @[LocoHostLike(), WorkForestLike(), MinMacsLike(), NooNooLike(),
+    NSMenu *chromeCloneMenu = nil;
+    NSArray<Subject *> *subjects = @[LocoHostLike(), WorkForestLike(), MinMacsLike(), NooNooLike(&chromeCloneMenu),
                                      InsomniaLike(@"working"), InsomniaLike(@"quiet"), InsomniaLike(@"low"), InsomniaLike(@"sleeps"),
                                      InsomniaLike(@"server"), InsomniaLike(@"attached"), InsomniaLike(@"paused"), InsomniaLike(@"nudge")];
     NSArray *experts = @[@[@"LocoHost", @"server.rack", @"2 idle servers", @"2"], @[@"WorkForest", @"tree", @"2 worktrees to remove", @""],
@@ -1025,6 +1034,10 @@ int main(int argc, char **argv) { @autoreleasepool {
             NSString *lp = [out stringByAppendingFormat:@"/%@-linked-menu-%@.png", l[0], mode];
             if (!MMRenderMenu(m, lp, ap)) [unwritten addObject:lp.lastPathComponent];
         }
+        NSString *clonePath = [out stringByAppendingFormat:@"/noonoo-chrome-clones-%@.png", mode];
+        NSArray *cloneCut = MMRenderMenu(chromeCloneMenu, clonePath, ap);
+        if (!cloneCut) [unwritten addObject:clonePath.lastPathComponent];
+        if (first) Check(cloneCut.count == 0, @"noonoo: the Chrome clone note fits", [cloneCut componentsJoinedByString:@", "]);
         NSString *path = [out stringByAppendingFormat:@"/status-%@.png", mode];
         if (!MMRenderView(StatusStrip(experts), path, ap)) [unwritten addObject:path.lastPathComponent];
         first = NO;

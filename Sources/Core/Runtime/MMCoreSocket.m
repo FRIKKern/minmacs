@@ -53,6 +53,8 @@ static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, 
         return NO;
     }
     if (!mkdtemp(dir)) { *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)]; return NO; }
+    // A umask the process inherited, such as 0177, takes the folder's x bit, and then nothing can be bound in it.
+    MMOwnerOpensMadeFolder(AT_FDCWD, dir);
     struct sockaddr_un at = { .sun_family = AF_UNIX };
     snprintf(at.sun_path, sizeof at.sun_path, "%s/s", dir);
     at.sun_len = (uint8_t)SUN_LEN(&at);

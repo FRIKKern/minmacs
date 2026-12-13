@@ -639,6 +639,65 @@ static void Bundles(void) {
     [MMUndo.shared finish:x ok:NO freed:0 error:@"test"];
 }
 
+static NSString *Mode(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 ? [NSString stringWithFormat:@"%o", st.st_mode & 07777] : @"missing";
+}
+static NSString *Inode(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 ? @(st.st_ino).stringValue : @"missing";
+}
+
+/// Issue #179 for the tracked recovery of a removed worktree: under an inherited umask of 0177 each folder Undo makes
+/// for it still has the owner's rwx, so -linkTracked: links every file in, and a restore links each one back.
+/// Git runs through a wrapper with umask 022, so only the folders MinMacs makes itself see the 0177.
+static void TrackedUmask(void) {
+    NSString *repo = NSProcessInfo.processInfo.environment[@"ACT_REPO"], *wt = Path(@"umask-tracked");
+    NSArray *ident = @[@"-c", @"user.name=fixture", @"-c", @"user.email=fixture@example.com"];
+    Git(repo, @[@"worktree", @"add", @"-q", @"-b", @"umask-tracked", wt, @"main"], nil);
+    [NSFileManager.defaultManager createDirectoryAtPath:[wt stringByAppendingPathComponent:@"a/b"] withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([wt stringByAppendingPathComponent:@"a/b/t.txt"], @"tracked\n");
+    Git(wt, @[@"add", @"a/b/t.txt"], nil);
+    Git(wt, [ident arrayByAddingObjectsFromArray:@[@"commit", @"-qm", @"tracked file on no remote"]], nil);
+    NSString *inode = Inode([wt stringByAppendingPathComponent:@"a/b/t.txt"]);
+    // Folders that are there before the umask changes: workforest's own, and this expert's bundles.
+    NSString *recovery = [MMExpertDir(@"workforest") stringByAppendingPathComponent:@"recovery"];
+    MMUndoRecord *r = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"umask-tracked" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *err = nil;
+    T(@"tracked umask: the fixture's commit is bundled", @"yes nil", [NSString stringWithFormat:@"%@ %@",
+      YN([MMUndo.shared bundle:wt record:r error:&err] != nil), Or(err)]);
+
+    mode_t was = umask(0177);
+    BOOL linked = [MMUndo.shared linkTracked:@[@"a/b/t.txt"] from:wt record:r];
+    umask(was);
+    NSString *dir = [recovery stringByAppendingPathComponent:[r.rid stringByAppendingString:@".tracked"]];
+    T(@"tracked umask: under umask 0177 linkTracked links the file in", @"yes", YN(linked));
+    T(@"tracked umask: the folders it made are 0700, and the file is the same inode", [NSString stringWithFormat:@"700 700 700 %@", inode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Mode(dir), Mode([dir stringByAppendingPathComponent:@"a"]),
+                                 Mode([dir stringByAppendingPathComponent:@"a/b"]), Inode([dir stringByAppendingPathComponent:@"a/b/t.txt"])]);
+    struct stat st;
+    T(@"tracked umask: the recovery folder has its owner's rwx", @"yes",
+      YN(lstat(recovery.fileSystemRepresentation, &st) == 0 && (st.st_mode & S_IRWXU) == S_IRWXU));
+
+    T(@"tracked umask: the fixture worktree is removed", @"0 no", [NSString stringWithFormat:@"%d %@",
+      Git(repo, @[@"worktree", @"remove", @"--force", wt], nil), YN(Exists(wt))]);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    NSString *git = Path(@"umask-git");
+    Write(git, [NSString stringWithFormat:@"#!/bin/sh\numask 022\nexec '%@' \"$@\"\n", MMGitPath() ?: @"/usr/bin/git"]);
+    chmod(git.fileSystemRepresentation, 0755);
+    setenv("MINMACS_GIT", git.fileSystemRepresentation, 1);
+    was = umask(0177);
+    NSString *restored = [MMUndo.shared restore:r.rid];
+    umask(was);
+    unsetenv("MINMACS_GIT");
+    T(@"tracked umask: under umask 0177 restore links the tracked file back", @"nil", Or(restored));
+    T(@"tracked umask: it is the same inode, in folders made 0700", [NSString stringWithFormat:@"%@ 700 700 tracked", inode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([wt stringByAppendingPathComponent:@"a/b/t.txt"]),
+                                 Mode([wt stringByAppendingPathComponent:@"a"]), Mode([wt stringByAppendingPathComponent:@"a/b"]),
+                                 [[NSString stringWithContentsOfFile:[wt stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
+                                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
+}
+
 static void Tools(void) {
     NSString *tool = Path(@"tool.sh"), *junk = Path(@"tool-junk");
     Write(tool, [NSString stringWithFormat:@"#!/bin/sh\nif [ \"$1\" = --dry-run ]; then echo \"would remove tool-junk\"; exit 0; fi\n"
@@ -833,6 +892,7 @@ int main(int argc, char **argv) {
         WrapUp();
         Awake();
         Notify();
+        TrackedUmask();
         // Stop only what this test started, and only while its start time still matches.
         for (NSValue *v in gStarted) { MMProcKey k; [v getValue:&k size:sizeof k]; if (MMProcAlive(k)) kill(k.pid, SIGKILL); }
         Reap();
