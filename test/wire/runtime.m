@@ -8,7 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -46,6 +48,117 @@ static BOOL IsType(NSString *path, mode_t type) {
     return lstat(path.fileSystemRepresentation, &st) == 0 && (st.st_mode & S_IFMT) == type;
 }
 
+static NSString *gSocketReplacement;
+static dispatch_semaphore_t gSocketQueued, gSocketReadReply;
+
+void MMTestSocketBeforeMove(const char *path) {
+    if (!gSocketReplacement) return;
+    NSString *replacement = Path(@"socket-replacement");
+    Put(gSocketReplacement, replacement);
+    if (rename(replacement.fileSystemRepresentation, path) != 0) exit(2);
+    gSocketReplacement = nil;
+}
+
+static void WaitSocketFixture(dispatch_semaphore_t semaphore) {
+    if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) exit(2);
+}
+
+void MMTestSocketRequestQueued(void) {
+    dispatch_semaphore_signal(gSocketQueued);
+    // Let the queued block finish before Answer starts its line timeout.
+    WaitSocketFixture(gSocketReadReply);
+}
+
+static void LeaveStaleSocket(NSString *path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (fd < 0 || strlcpy(addr.sun_path, path.fileSystemRepresentation, sizeof addr.sun_path) >= sizeof addr.sun_path)
+        exit(2);
+    addr.sun_len = (uint8_t)SUN_LEN(&addr);
+    if (bind(fd, (struct sockaddr *)&addr, addr.sun_len) != 0) exit(2);
+    close(fd);
+}
+
+static void SocketStopQueued(void) {
+    __block BOOL ranMutation = NO;
+    NSString *error = nil;
+    MMCoreSocket *server = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) {
+        ranMutation = [request[@"verb"] isEqual:@"cli"];
+        return @{@"ok": @YES};
+    } error:&error];
+    if (!server) exit(2);
+
+    gSocketQueued = dispatch_semaphore_create(0);
+    gSocketReadReply = dispatch_semaphore_create(0);
+    dispatch_semaphore_t received = dispatch_semaphore_create(0);
+    dispatch_queue_t line = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
+    dispatch_suspend(line);
+    __block NSDictionary *reply;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        reply = [MMCoreSocket ask:@{@"verb": @"cli"} timeout:10];
+        dispatch_semaphore_signal(received);
+    });
+    WaitSocketFixture(gSocketQueued);
+    [server stop];
+    MMCoreSocket *next = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) {
+        return @{@"ok": @([request[@"verb"] isEqual:@"ping"])};
+    } error:&error];
+    if (!next) exit(2);
+    dispatch_resume(line);
+    dispatch_sync(line, ^{});
+    dispatch_semaphore_signal(gSocketReadReply);
+    WaitSocketFixture(received);
+    Check(!ranMutation && [reply[@"error"] isEqual:@"Core stopped"] && [reply[@"status"] isEqual:@1] &&
+          [reply[@"err"] isEqual:@"minmacs: Core stopped\n"], "stop refuses a queued CLI request after restart");
+    [server stop]; // Keep the old generation alive while the request drains.
+    NSDictionary *ping = [MMCoreSocket ask:@{@"verb": @"ping"} timeout:1];
+    Check([ping[@"ok"] boolValue],
+          "the restarted socket still admits new requests");
+    [next stop];
+}
+
+// The shipped path: MMCoreStop does [gSocket stop]; gSocket = nil;, so a request queued behind the line
+// finds its generation already released and admit() reads a nil weak reference.
+static void SocketStopReleased(void) {
+    __block BOOL ranMutation = NO;
+    NSString *error = nil;
+    MMCoreSocket *server;
+    // The pool drains any autoreleased return, so the local below is the only strong reference.
+    @autoreleasepool {
+        server = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) {
+            ranMutation = [request[@"verb"] isEqual:@"cli"];
+            return @{@"ok": @YES};
+        } error:&error];
+    }
+    if (!server) exit(2);
+    __weak MMCoreSocket *generation = server;
+
+    gSocketQueued = dispatch_semaphore_create(0);
+    gSocketReadReply = dispatch_semaphore_create(0);
+    dispatch_semaphore_t received = dispatch_semaphore_create(0);
+    dispatch_queue_t line = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
+    dispatch_suspend(line);
+    __block NSDictionary *reply;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        reply = [MMCoreSocket ask:@{@"verb": @"cli"} timeout:10];
+        dispatch_semaphore_signal(received);
+    });
+    WaitSocketFixture(gSocketQueued);
+    [server stop];
+    server = nil;
+    // An accept turn still in flight holds the generation until it returns; wait it out.
+    dispatch_sync(MMQueue(@"core", @"socket.accept", QOS_CLASS_UTILITY), ^{});
+    BOOL released = generation == nil;
+    dispatch_resume(line);
+    dispatch_sync(line, ^{});
+    dispatch_semaphore_signal(gSocketReadReply);
+    WaitSocketFixture(received);
+    Check(released, "the stopped generation is released before its queued request runs");
+    Check(!ranMutation && [reply[@"error"] isEqual:@"Core stopped"] && [reply[@"status"] isEqual:@1] &&
+          [reply[@"err"] isEqual:@"minmacs: Core stopped\n"],
+          "a released generation refuses its queued CLI request without running the handler");
+}
+
 static void Socket(void) {
     NSString *path = MMCoreSocketPath();
     NSDictionary *(^handler)(NSDictionary *) = ^NSDictionary *(NSDictionary *r) {
@@ -79,6 +192,23 @@ static void Socket(void) {
     Check([reply[@"bytes"] isEqual:@3], "a fresh server can bind and answer after stop");
     [server stop];
     Check(!IsType(path, S_IFSOCK), "stop clears its own socket");
+
+    LeaveStaleSocket(path);
+    gSocketReplacement = @"startup replacement";
+    failed = [MMCoreSocket serve:handler error:&error];
+    Check(!failed && !gSocketReplacement && [Text(path) isEqual:@"startup replacement"],
+          "serve preserves a file published after inspecting a stale socket");
+    unlink(path.fileSystemRepresentation);
+
+    LeaveStaleSocket(path);
+    server = [MMCoreSocket serve:handler error:&error];
+    if (!server) exit(2);
+    gSocketReplacement = @"shutdown replacement";
+    [server stop];
+    Check(!gSocketReplacement && [Text(path) isEqual:@"shutdown replacement"],
+          "stop preserves a file published after inspecting its own socket");
+    unlink(path.fileSystemRepresentation);
+    SocketStopQueued();
 }
 
 // Inject outcomes between the path check and the completed read, using only descriptors opened by this fixture.
@@ -219,6 +349,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc != 2 || !getenv("MINMACS_HOME")) return 2;
         if (!strcmp(argv[1], "socket")) Socket();
+        else if (!strcmp(argv[1], "socket-released")) SocketStopReleased();
         else if (!strcmp(argv[1], "plain")) Plain();
         else if (!strcmp(argv[1], "job")) Job();
         else if (!strcmp(argv[1], "self")) Self();
