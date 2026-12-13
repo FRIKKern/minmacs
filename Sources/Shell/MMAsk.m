@@ -10,25 +10,20 @@ static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? 
 
 #pragma mark - Words
 
-/// Small letters, curly quotes made plain, and every character but letters, digits and : . - _ / # made a space.
-static NSString *Norm(NSString *s) {
-    NSMutableString *out = [NSMutableString new];
-    NSString *low = s.lowercaseString ?: @"";
-    NSCharacterSet *keep = [NSCharacterSet characterSetWithCharactersInString:@":.-_/#'"];
-    for (NSUInteger i = 0; i < low.length; i++) {
-        unichar c = [low characterAtIndex:i];
-        if (c == 0x2019 || c == 0x2018) c = '\'';
-        BOOL ok = [NSCharacterSet.alphanumericCharacterSet characterIsMember:c] || [keep characterIsMember:c];
-        [out appendFormat:@"%C", (unichar)(ok ? c : ' ')];
-    }
-    return out;
-}
-
 /// The words of a text, with what ends a sentence taken off each: "next.js." is "next.js", "what's" is "whats".
 static NSArray<NSString *> *Words(NSString *s) {
+    static NSCharacterSet *separators;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *keep = [NSCharacterSet.alphanumericCharacterSet mutableCopy];
+        [keep addCharactersInString:@":.-_/#'\u2018\u2019"];
+        separators = keep.invertedSet;
+    });
     NSMutableArray *out = [NSMutableArray new];
-    for (NSString *w0 in [Norm(s) componentsSeparatedByString:@" "]) {
-        NSString *w = [w0 stringByReplacingOccurrencesOfString:@"'" withString:@""];
+    NSString *low = s.precomposedStringWithCanonicalMapping.lowercaseString;
+    NSCharacterSet *quotes = [NSCharacterSet characterSetWithCharactersInString:@"'\u2018\u2019"];
+    for (NSString *w0 in [low componentsSeparatedByCharactersInSet:separators]) {
+        NSString *w = [[w0 componentsSeparatedByCharactersInSet:quotes] componentsJoinedByString:@""];
         while (w.length && [@".:-/" containsString:[w substringFromIndex:w.length - 1]]) w = [w substringToIndex:w.length - 1];
         if (w.length) [out addObject:w];
     }
@@ -67,8 +62,10 @@ static NSInteger Score(NSArray<NSString *> *asked, NSString *text) {
     if ([[NSString stringWithFormat:@" %@ ", h] containsString:[NSString stringWithFormat:@" %@ ", a]]) return 80;
     BOOL each = YES;
     for (NSString *w in asked) {
+        NSString *name = Bare(w);
+        BOOL prefix = name.length >= 3 && [name rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location != NSNotFound;
         BOOL found = NO;
-        for (NSString *x in have) if ([Bare(x) isEqualToString:Bare(w)] || (w.length >= 3 && [Bare(x) hasPrefix:Bare(w)])) { found = YES; break; }
+        for (NSString *x in have) if ([Bare(x) isEqualToString:name] || (prefix && [Bare(x) hasPrefix:name])) { found = YES; break; }
         if (!found) { each = NO; break; }
     }
     if (each) return 60;
@@ -87,7 +84,8 @@ static NSString *Quoted(NSArray<NSString *> *asked) { return [NSString stringWit
 static NSString *Sentence(NSString *s) {
     s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!s.length) return s;
-    s = [[s substringToIndex:1].uppercaseString stringByAppendingString:[s substringFromIndex:1]];
+    NSUInteger first = NSMaxRange([s rangeOfComposedCharacterSequenceAtIndex:0]);
+    s = [[s substringToIndex:first].uppercaseString stringByAppendingString:[s substringFromIndex:first]];
     return [s hasSuffix:@"."] ? s : [s stringByAppendingString:@"."];
 }
 
@@ -382,7 +380,8 @@ static MMWindowAnswer *Undo(NSArray<NSString *> *words, MMAskWorld *w, MMWindowA
     a.entries = @[x];
     MMWindowSuggest *s = [MMWindowSuggest new];
     s.action = @"undo"; s.title = @"Undo"; s.target = found.undoRid;
-    s.command = [@"minmacs restore " stringByAppendingString:found.undoRid];
+    NSString *command = [found.undoRid hasPrefix:@"--"] ? @"minmacs restore -- " : @"minmacs restore ";
+    s.command = [command stringByAppendingString:MMAskShellWord(found.undoRid)];
     s.help = found.undoHelp;
     a.suggest = s;
     a.answer = [NSString stringWithFormat:@"%@ can still be taken back. Nothing changes until you press Undo.", asked.count ? @"This" : @"The newest thing"];
