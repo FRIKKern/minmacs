@@ -103,6 +103,11 @@ $wn_cc $(find Sources/UI -name '*.m' | LC_ALL=C sort) Sources/Core/MMSpecs.m tes
 wn_mr=$?
 check "window: the memory check builds with no warnings" 0 "$wn_mr"
 [ "$wn_mr" = 0 ] || tail -20 "$wn_dir/memory-build.log"
+# The panel takes the keyboard: on a Mac marked no-browser the check is refused, fails, and the rest runs on.
+if [ "$wn_mr" = 0 ] && ! assert_browser_allowed; then
+  check "window: the memory check may open its panel on this Mac" allowed refused
+  wn_mr=refused
+fi
 if [ "$wn_mr" = 0 ]; then
   # A rest of 3 seconds in place of the app's 45, so the section stays short.
   MINMACS_HOME="$wn_home" "$wn_mem" 3 >"$wn_dir/memory.out" 2>"$wn_dir/memory.err"

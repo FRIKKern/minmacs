@@ -41,6 +41,21 @@ typedef struct {
     uint8_t localAddr[16], remoteAddr[16];
 } MMSocket;
 
+/// The TCP listeners on port for the given MMProcKeys, as {family, address, port} dictionaries.
+NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port);
+/// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
+/// Returns a listener's pid on success. Sets running when it can identify a live member of this group.
+pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
+                                NSArray<NSDictionary *> *endpoints, BOOL *running);
+/// The private session leader's exact start time in microseconds, or 0 when it cannot be read.
+uint64_t MMRestartGroupStart(pid_t group);
+extern NSString *const MMRestartTokenEnv;
+
+#ifdef MM_TESTS
+/// Simulate a new process taking pid between the descriptor scan and the identity recheck. 0 clears it.
+void MMEmulateListenerPIDReuse(pid_t pid);
+#endif
+
 /// P6 and P8. One immutable pass over every process. A zombie, a process that exited and waits to be reaped,
 /// is left out. Every array a sample hands out is immutable. A new sample replaces the old one every 5 seconds.
 /// Starts from -[LHScanner sample] at LH Ports.m:439. The tree and roll-ups start from LH Ports.m:536,
@@ -80,6 +95,8 @@ typedef struct {
     // The same time by part: the process table, each process's rusage and its object, the sockets,
     // what the sample took from the last one, the power facts, and the network of MMNet.h.
     uint64_t tableNs, procsNs, socketsNs, carryNs, powerNs, netNs;
+    // The turns the timer gave. MMJob skips a turn's pass once after a pass over its budget, and the turn still counts.
+    uint64_t timerTurns;
 } MMSensesCounts;
 
 /// One running app as NSWorkspace lists it. The list is read again after an app launches or quits, and
@@ -162,6 +179,10 @@ typedef NS_OPTIONS(NSUInteger, MMSignal) {
 @property (readonly, copy) NSString *intervalReason;
 /// Seconds until the timer's next pass is due, from the last pass and the interval. 0 when it is due or not started.
 @property (readonly) NSTimeInterval untilNextPass;
+/// What the pass last asked its timer for: the seconds between turns, and the leeway macOS may hold each turn back by.
+/// These are the very values handed to dispatch_source_set_timer, so a loaded Mac cannot change them, where the gaps
+/// between real passes stretch with the load. 0 before the first start. For the bench.
+@property (readonly) NSTimeInterval timerEvery, timerLeeway;
 /// What the passes did so far. Safe from any queue.
 - (MMSensesCounts)counts;
 /// Ends the timer, the pushed sources and the notification observers that start added. Main thread.

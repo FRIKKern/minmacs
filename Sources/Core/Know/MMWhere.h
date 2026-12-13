@@ -24,9 +24,15 @@ typedef NS_ENUM(NSInteger, MMPlaceKind) { MMPlaceUnknown, MMPlaceCmux, MMPlaceTm
 MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait);
 /// The last answer for key, or nil. Memory only: it asks nothing, so a view can read it on any queue.
 MMPlace *MMWhereKnown(MMProcKey key);
-/// Brings the place forward. Terminal and iTerm2 need the person's permission the first time. It runs cmux, tmux or
-/// osascript and can block for seconds, so call it off the main thread.
+/// Brings the place forward. Terminal and iTerm2 need the person's permission the first time, and then only with a
+/// person at this Mac to answer, MMGoToTabWhyNot. It runs cmux, tmux or osascript and can block for seconds, so call it
+/// off the main thread.
 BOOL MMGoTo(MMPlace *place, NSString **error);
+/// D3. nil when MMGoTo may ask Terminal or iTerm2 by AppleScript to select a tab. automation is macOS's answer for that
+/// app, asked with askUserIfNeeded off: noErr granted, errAEEventNotPermitted denied, errAEEventWouldRequireUserConsent
+/// not asked yet. Only that last one makes the script wait on macOS's prompt, up to a minute, so then it runs only when
+/// promptWhyNot, MMPromptWhyNot's answer, is nil. Else the app is brought forward without its tab, and this says why.
+NSString *MMGoToTabWhyNot(int automation, NSString *promptWhyNot);
 /// A cmux tab named by cmux's own handles, as an app's insides give them: "window:1", "workspace:2", "surface:4".
 /// MMGoTo selects that workspace and focuses that tab. label is how the story names it.
 MMPlace *MMPlaceInCmux(NSString *window, NSString *workspace, NSString *surface, NSString *label);

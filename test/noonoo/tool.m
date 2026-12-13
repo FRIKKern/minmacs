@@ -4,7 +4,7 @@
 // MMClutterRoot refuses a root outside MINMACS_HOME, and MMClutterToolPath runs only the fakes in $MINMACS_TOOLS.
 //   tool verb <clutter|clean|status|window|performance> [words...]   one verb as the app runs it
 //   tool scan                                     every row now, then the item count
-//   tool scan-due                                 only due rows, then 1 if the catalog changed or 0 if it did not
+//   tool scan-due [--json]                         only due rows, then 0 or 1 as text, or JSON with the inventory
 //   tool walls <dir>                              every path under dir that the walls let through, one per line
 //   tool record <kind> <days> <from> <to>         a recorded trend: one point a day for days back, today left out
 //   tool points <kind>                            how many points the log holds for the row
@@ -20,6 +20,7 @@
 // carry a process sample taken now.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
+#import "Core/Act/MMNotice.h"
 #import "Core/Senses/MMPermissions.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
@@ -30,8 +31,11 @@
 #import "Shell/MMPermsController.h"
 #import "Shell/MMWindowCLI.h"
 #import "Shell/MMWindowFeed.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
+#include <sys/stat.h>
 
 // MMClutterItem reads an item back from JSON in its own file; the dryrun command builds one with several members.
 @interface MMClutterItem (NNTest)
@@ -58,6 +62,30 @@ static char gDeniedTrash[PATH_MAX];
 static int OpenWithTrashDenied(const char *path, int flags) {
     if (strcmp(path, gDeniedTrash) == 0) { errno = EPERM; return -1; }
     return open(path, flags);
+}
+
+// Fail one of the two reads in a scoped Chrome fixture.
+extern void MMUseChromeCloneScanIO(struct dirent *(*readDir)(DIR *), int (*refreshStat)(const char *, struct stat *),
+                                  NSTimeInterval (*uptime)(void));
+static NSString *gChromeReadError, *gChromeStatError;
+static BOOL gReadClone;
+static NSUInteger gChromeReadFailures;
+static NSTimeInterval gChromeUptime;
+static NSTimeInterval ChromeFixtureUptime(void) { return gChromeUptime; }
+
+static struct dirent *ReadChromeWithError(DIR *dir) {
+    char path[PATH_MAX];
+    BOOL target = fcntl(dirfd(dir), F_GETPATH, path) == 0 && strcmp(path, gChromeReadError.fileSystemRepresentation) == 0;
+    if (target && gReadClone) { gChromeReadFailures++; errno = EIO; return NULL; }
+    errno = 0;
+    struct dirent *entry = readdir(dir);
+    if (target && entry && entry->d_type == DT_DIR && fnmatch("code_sign_clone.??????", entry->d_name, 0) == 0) gReadClone = YES;
+    return entry;
+}
+
+static int StatChromeWithError(const char *path, struct stat *st) {
+    if (!strcmp(path, gChromeStatError.fileSystemRepresentation)) { errno = EACCES; return -1; }
+    return lstat(path, st);
 }
 
 static NSArray<NSString *> *Projects(void) {
@@ -255,6 +283,10 @@ int main(int argc, const char *argv[]) {
         for (int i = 1; i < argc; i++) [args addObject:@(argv[i])];
         NSString *cmd = args[0];
         if (!Env(@"MINMACS_HOME").length || !MMClutterRoot().length) { fprintf(stderr, "tool: MINMACS_HOME and MINMACS_CLUTTER_ROOT inside it must be set\n"); return 9; }
+        gChromeReadError = Env(@"NN_CHROME_READ_ERROR");
+        gChromeStatError = Env(@"NN_CHROME_STAT_ERROR");
+        MMUseChromeCloneScanIO(gChromeReadError.length ? ReadChromeWithError : NULL,
+                               gChromeStatError.length ? StatChromeWithError : NULL, NULL);
         BOOL trashWorker = [Env(@"NN_TRASH_WORKER_EPERM") boolValue];
         if ([cmd isEqualToString:@"_walk"]) {
             if (trashWorker) {
@@ -314,7 +346,34 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         if ([cmd isEqualToString:@"scan-due"]) {
-            printf("%d\n", [c scanDue]);
+            BOOL changed = [c scanDue];
+            if ([args containsObject:@"--json"])
+                PrintJSON(@{@"changed": @(changed), @"chromeClones": c.chromeCloneInventory.json ?: NSNull.null});
+            else printf("%d\n", changed);
+            return 0;
+        }
+        if ([cmd isEqualToString:@"chrome-retries"] && gChromeReadError.length) {
+            MMUseChromeCloneScanIO(ReadChromeWithError, NULL, ChromeFixtureUptime);
+            __block NSUInteger projectReads = 0;
+            c.projectsProvider = ^NSArray<NSString *> *{ projectReads++; return @[]; };
+            NSMutableArray *steps = [NSMutableArray new];
+            for (NSString *step in [args subarrayWithRange:NSMakeRange(1, args.count - 1)]) {
+                if ([step isEqualToString:@"recover"]) {
+                    MMUseChromeCloneScanIO(NULL, NULL, ChromeFixtureUptime);
+                    continue;
+                }
+                if ([step isEqualToString:@"fail"]) {
+                    MMUseChromeCloneScanIO(ReadChromeWithError, NULL, ChromeFixtureUptime);
+                    continue;
+                }
+                gChromeUptime = step.doubleValue;
+                [c scanDue];
+                [steps addObject:@{@"failures": @(gChromeReadFailures), @"projectReads": @(projectReads),
+                                   @"items": [c.items valueForKey:@"json"],
+                                   @"inventory": c.chromeCloneInventory.json ?: NSNull.null}];
+            }
+            NSArray *notices = [MMLog.shared rows:@[MMLogNoticeTable] before:0 limit:20];
+            PrintJSON(@{@"steps": steps, @"notices": [notices valueForKey:@"body"]});
             return 0;
         }
         if ([cmd isEqualToString:@"recheck-with-scope-off"] && args.count == 2) {

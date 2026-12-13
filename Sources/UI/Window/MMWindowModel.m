@@ -314,6 +314,11 @@ MMWindowFact *MMWindowFactLastActive(NSTimeInterval ago) {
     return Fact(@"Last active", when, [@"last active " stringByAppendingString:when]);
 }
 
+MMWindowFact *MMWindowFactUnread(NSString *why) {
+    NSString *w = Trimmed(why);
+    return w.length ? Fact(@"Session log", [@"Not read: " stringByAppendingString:w], nil) : nil;
+}
+
 MMWindowFact *MMWindowFactRecently(NSInteger tools, NSInteger files, NSTimeInterval span) {
     if (tools < 0) return nil;
     // The span is an hour, or shorter where the part of the transcript MinMacs read starts later.

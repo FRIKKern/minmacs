@@ -7,19 +7,49 @@
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <copyfile.h>
+#include <arpa/inet.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <stdio.h>
 #include <os/lock.h>
 #import "Core/Store/MMStore.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMTCPPort.h"
+#import "Core/Senses/MMSenses.h"
 
 static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
+
+static NSTimeInterval RestartClock(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / (double)NSEC_PER_SEC; }
+
+static const NSTimeInterval kRestartTimeout = 30;
+
+static NSString *RestartBootSession(void) {
+    static NSString *boot;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    if (!boot) {
+        char uuid[64] = {0};
+        size_t size = sizeof uuid;
+        if (sysctlbyname("kern.bootsessionuuid", uuid, &size, NULL, 0) == 0 && size < sizeof uuid && uuid[0]) boot = @(uuid);
+    }
+    NSString *session = boot;
+    os_unfair_lock_unlock(&lock);
+    return session;
+}
+
+static NSNumber *RestartGroup(NSDictionary *attempt);
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running);
 
 static NSString *StateName(MMUndoState s) {
     switch (s) {
@@ -227,6 +257,59 @@ static NSString *PayloadDamage(NSDictionary *p) {
 
 #pragma mark - Records
 
+/// One family record's lock, family-undo/<rid>.lock in the support folder, issue #340. The clean holds it from its
+/// committed move plan through its final record, Undo holds it while it moves members back, and the listing asks for
+/// it shared. Each record has its own, so a running clean holds back only the Undo of its own record. The log and the
+/// locks are shared by the app and CLI processes. nil for a rid that is not one plain name.
+static NSString *HeldUndoLockPath(NSString *rid) {
+    if (!rid.length || rid.length > 64) return nil;
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].invertedSet;
+    if ([rid rangeOfCharacterFromSet:bad].location != NSNotFound) return nil;
+    return [[MMSupportDir() stringByAppendingPathComponent:@"family-undo"] stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"lock"]];
+}
+
+/// Whether the lock file's path still names the very file fd locked: one removed or replaced is no lock. A live look
+/// at the open file and its path, in Store, never a device number a record keeps.
+static BOOL HeldUndoLockIntact(NSString *path, int fd) { return path && MMStoreFileStillAt(path, fd); }
+
+/// The one way the clean, Undo and the listing take a record's lock: the file is made when it is missing, and the
+/// lock counts only while its path still names the file that was locked, so a lock file removed or replaced while
+/// another process waited is never taken for the lock. Returns the open file, or -1 with *busy YES when another
+/// process holds it.
+static int HeldUndoLock(NSString *rid, int operation, BOOL *busy) {
+    if (busy) *busy = NO;
+    NSString *path = HeldUndoLockPath(rid);
+    if (!path) return -1;
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    struct stat ds;
+    // Issue #179: an inherited umask such as 0177 makes it 0600, and then no lock file can be made in it.
+    if (mkdir(dir.fileSystemRepresentation, 0700) == 0) MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
+    else if (errno != EEXIST) return -1;
+    // A link there would put every lock wherever it points.
+    if (lstat(dir.fileSystemRepresentation, &ds) != 0 || !S_ISDIR(ds.st_mode) || ds.st_uid != getuid()) return -1;
+    for (int tries = 0; tries < 8; tries++) {
+        // Through Store's one no-follow lock open, so Undo itself opens only the file it saves entry by entry, issue #97.
+        int fd = MMLockStoreFileWith(path, operation, YES, YES);
+        if (fd < 0) {
+            if (busy) *busy = errno == EWOULDBLOCK;
+            return -1;
+        }
+        if (HeldUndoLockIntact(path, fd)) return fd;
+        close(fd);   // its holder removed it on the way out: the next open makes it again
+    }
+    return -1;
+}
+
+/// Lets go of an exclusive lock, and removes its file first while still holding it, so a finished clean or Undo leaves
+/// no file in the family-undo folder. A process that opened the file before then sees it is gone once it gets the
+/// lock, and opens it again. Only the listing's shared look leaves one, for a pending record, until its Undo.
+static void HeldUndoUnlock(NSString *rid, int fd) {
+    if (fd < 0) return;
+    // The one place in Act that deletes does it, and only this lock file while fd still holds it.
+    MMRemovalDropUndoLock(HeldUndoLockPath(rid), fd);
+    close(fd);
+}
+
 @interface MMUndoRecord ()
 @property (readwrite, copy) NSString *rid, *expert, *kind, *findingID, *subject, *why, *by, *parentRid, *error;
 @property (readwrite) MMUndoState state;
@@ -236,9 +319,56 @@ static NSString *PayloadDamage(NSDictionary *p) {
 @property BOOL hasParts;
 @property (copy) NSString *bodyDamage;
 @property (readwrite) BOOL stateUnread;
+- (BOOL)lockHeldUndo;
+- (BOOL)heldUndoLocked;
+- (void)unlockHeldUndo;
+@property (readonly) BOOL pendingHeld;
+@property (readonly) NSString *heldDamage;
 @end
 
-@implementation MMUndoRecord
+@implementation MMUndoRecord {
+    int _heldUndoLock;
+}
+- (instancetype)init {
+    if ((self = [super init])) _heldUndoLock = -1;
+    return self;
+}
+- (void)dealloc { [self unlockHeldUndo]; }
+- (BOOL)lockHeldUndo {
+    [self unlockHeldUndo];
+    _heldUndoLock = HeldUndoLock(self.rid, LOCK_EX, NULL);
+    return _heldUndoLock >= 0;
+}
+/// Whether this process still holds the record's lock: NO once its file was removed or replaced, so an Undo may run.
+- (BOOL)heldUndoLocked { return HeldUndoLockIntact(HeldUndoLockPath(self.rid), _heldUndoLock); }
+- (void)unlockHeldUndo {
+    if (_heldUndoLock < 0) return;
+    HeldUndoUnlock(self.rid, _heldUndoLock);
+    _heldUndoLock = -1;
+}
+/// A family clean that committed its member list and never wrote its final record.
+- (BOOL)pendingHeld { return self.state == MMUndoPending && MMRecordFlag(self.payload, @"heldCheckpoint"); }
+/// What the Undo of a pending family reads, the record's body and its "held", and why it cannot be read, or nil.
+/// The listing and the Undo ask this one question, so a record listed as restorable is one Undo acts on.
+- (NSString *)heldDamage { return self.bodyDamage ?: HeldDamage(self.payload); }
+
+- (NSString *)restartState {
+    if (MMRecordHas(self.payload, @"restartAttempt")) {
+        NSDictionary *attempt = MMRecordDict(self.payload, @"restartAttempt");
+        BOOL running = NO;
+        if (RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue) ProbeRestart(attempt, &running);
+        return running ? @"starting" : @"expired";
+    }
+    return MMRecordString(self.payload, @"restartProblem") ? @"failed" : nil;
+}
+
+- (NSNumber *)restartGroup { return RestartGroup(MMRecordDict(self.payload, @"restartAttempt")); }
+
+- (BOOL)restartOwnsListener {
+    BOOL running;
+    return ProbeRestart(MMRecordDict(self.payload, @"restartAttempt"), &running) > 0;
+}
+
 - (NSInteger)restartPort {
     NSNumber *port = MMRecordNumber(MMRecordDict(self.payload, @"restart"), @"port");
     if (!port && [self.expert isEqualToString:@"locohost"])
@@ -285,6 +415,14 @@ static NSString *PayloadDamage(NSDictionary *p) {
 - (NSString *)moveDamage { return self.bodyDamage ?: ListDamage(self.payload, @"staged") ?: ListDamage(self.payload, @"trashed") ?: HeldDamage(self.payload); }
 - (BOOL)deletedNow { return MMRecordFlag(MMRecordDict(self.payload, @"removal"), @"deleted"); }
 - (BOOL)canRestore {
+    if (self.pendingHeld) {
+        if (self.heldDamage || !MMRecordList(MMRecordDict(self.payload, @"held"), @"members").count) return NO;
+        // The same lock Undo takes, made when it is missing, so a crashed clean is listed as Undo finds it.
+        int lock = HeldUndoLock(self.rid, LOCK_SH | LOCK_NB, NULL);
+        if (lock < 0) return NO;
+        close(lock);
+        return YES;
+    }
     if (self.state != MMUndoDone && self.state != MMUndoFailed) return NO;
     if ([self.kind isEqualToString:@"tool"]) return NO;
     NSDictionary *p = self.payload;
@@ -332,20 +470,44 @@ static int RunTool(NSString *path, NSArray<NSString *> *args, NSString *cwd, NSD
 
 /// git through MMGitPath and MMRun, with MMGit's environment, so $MINMACS_GIT and a test's git config apply here too.
 /// Returns git's status, or -1 when no git is installed, it would not start or it ran past two minutes.
-/// output holds stdout and then stderr, trimmed, for the error tails below.
-static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+/// With rawOutput, output holds exact UTF-8 stdout. Otherwise it includes stderr for the error tails below.
+static int RunGit(NSString *dir, NSArray<NSString *> *args, NSData *input, BOOL rawOutput, NSString **output) {
+    if (output) *output = nil;
     NSString *git = MMGitPath();
-    if (!git) { if (output) *output = @"no git is installed"; return -1; }
+    if (!git) { if (output && !rawOutput) *output = @"no git is installed"; return -1; }
+    NSMutableDictionary *env = [MMGitEnvironment() mutableCopy];
+    env[@"GIT_NO_REPLACE_OBJECTS"] = @"1";
+    env[@"GIT_GRAFT_FILE"] = @"/dev/null";
     NSData *o = nil, *x = nil;
-    MMRunResult r = MMRun(git, [@[@"-C", dir ?: @"/"] arrayByAddingObjectsFromArray:args], nil, MMGitEnvironment(), nil, 120, &o, &x);
-    if (output) {
+    MMRunResult r = MMRun(git, [@[@"-C", dir ?: @"/"] arrayByAddingObjectsFromArray:args], input, env, nil, 120, &o, &x);
+    if (rawOutput) {
+        if (r.status < 0 || !r.inputComplete) return -1;
+        if (output) {
+            *output = [[NSString alloc] initWithData:o encoding:NSUTF8StringEncoding];
+            if (!*output) return -1;
+        }
+    } else if (output) {
         NSMutableData *all = [o ?: NSData.data mutableCopy];
         [all appendData:x ?: NSData.data];
         NSString *out = !r.didRun ? @"git would not start" : r.timedOut ? @"git ran past two minutes"
                       : [[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding] ?: @"";
         *output = [out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     }
-    return !r.didRun || r.timedOut ? -1 : r.status;
+    return r.inputComplete ? r.status : -1;
+}
+
+static int Git(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+    return RunGit(dir, args, nil, NO, output);
+}
+
+/// Identity reads take only stdout and remove Git's terminating newline, preserving whitespace in paths.
+static int GitLine(NSString *dir, NSArray<NSString *> *args, NSString **output) {
+    NSString *raw = nil;
+    int status = RunGit(dir, args, nil, YES, &raw);
+    if (status != 0) return status;
+    if (![raw hasSuffix:@"\n"]) return -1;
+    *output = [raw substringToIndex:raw.length - 1];
+    return 0;
 }
 
 static NSString *Quoted(NSArray<NSString *> *argv) {
@@ -401,13 +563,15 @@ static NSString *Tail(NSString *s, NSUInteger max) {
     }
 }
 
-- (void)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error {
-    if (!record) return;
+- (BOOL)finish:(MMUndoRecord *)record ok:(BOOL)ok freed:(int64_t)bytes error:(NSString *)error {
+    if (!record) return NO;
     @synchronized (self) {
-        record.state = ok ? MMUndoDone : MMUndoFailed;
-        record.freedBytes = bytes;
-        record.error = error;
-        [self write:record];
+        @try {
+            record.state = ok ? MMUndoDone : MMUndoFailed;
+            record.freedBytes = bytes;
+            record.error = error;
+            return [self write:record];
+        } @finally { [record unlockHeldUndo]; }
     }
 }
 
@@ -448,7 +612,10 @@ static NSError *CheckedTrashProblem(MMClutterTrashCheck *check, NSString *path, 
 /// Moves item into folder under a name nothing there holds yet, as the Finder does: "name", then "name 2".
 static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check, NSError **error) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    if (!MMMakeFolders(folder)) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno ?: EACCES userInfo:nil];
+        return nil;
+    }
     NSString *name = item.path.lastPathComponent, *base = name.stringByDeletingPathExtension, *ext = name.pathExtension;
     NSString *to = [folder stringByAppendingPathComponent:name];
     for (NSUInteger n = 2; [fm fileExistsAtPath:to] || [fm destinationOfSymbolicLinkAtPath:to error:nil]; n++) {
@@ -459,6 +626,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     NSString *from = item.path;
     NSError *problem = CheckedTrashProblem(check, from, NO);
     if (problem) { if (error) *error = problem; return nil; }
+    if (check.isChromeClone) MM_TEST_STOP_TRASH("after-final-check");
     // A checked directory moves in one same-volume rename, without a copy or a fallback lookup.
     if (renamex_np(from.fileSystemRepresentation, to.fileSystemRepresentation, RENAME_EXCL) != 0) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -517,6 +685,25 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
+    if (check.isChromeClone) {
+        NSDictionary *moved = MMFileIdentity(to.path);
+        if (![moved[@"dev"] isEqual:check.identity[@"dev"]] || ![moved[@"ino"] isEqual:check.identity[@"ino"]]) {
+            // Roll back this move using the live result, without recording the replacement as an approved removal.
+            NSString *problem = @"the item in the Trash could not be verified";
+            if (moved) {
+                NSMutableDictionary *entry = [moved mutableCopy];
+                entry[@"from"] = item.path;
+                entry[@"to"] = to.path;
+                problem = [self moveBack:@[entry] from:@"the Trash"];
+                if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil);
+            }
+            NSError *changed = TrashItemChanged();
+            if (error) *error = problem ? [NSError errorWithDomain:changed.domain code:changed.code userInfo:@{
+                NSLocalizedDescriptionKey: [NSString stringWithFormat:@"%@. MinMacs could not put it back: %@", changed.localizedDescription, problem]
+            }] : changed;
+            return nil;
+        }
+    }
     MM_TEST_STOP_TRASH("after-move");
     // The identity in the Trash, written into the list after the move. The record's entry takes what the list holds,
     // so the two always agree. When that write fails the item is in the Trash and named in the record, and recovery
@@ -529,6 +716,18 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
 }
 
 #pragma mark A family's members, in one folder in the Trash
+
+static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h);
+
+/// The empty folder trashMembers made and sent to the Trash, when it stops before the record names it: removed while
+/// it is still that very folder and empty, rmdir, and dropped from MinMacs's list of what the record sent there. A
+/// folder that holds anything, or is another one, stays where it is.
+static void DropEmptyHolder(MMUndoRecord *r, NSDictionary *h) {
+    NSString *from = MMRecordString(h, @"from"), *to = MMRecordString(h, @"to");
+    if (!from.length || !to.length) return;
+    // The one place in Act that deletes removes it, MMRemovalApply.m, only while it is that very folder.
+    if (MMRemovalDropEmptyTrashHolder(to, h)) MMRemovalTrashListDrop(r.rid, from, to);
+}
 
 /// The members' entries of a "held" folder, each {from, to, ino, vol | dev} as -moveBack:from: takes them: from is
 /// the folder's old place's own folder plus the member's name, to the folder in the Trash plus that name. A name that
@@ -569,6 +768,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     for (NSUInteger n = 2; [fm fileExistsAtPath:holder] || [fm destinationOfSymbolicLinkAtPath:holder error:nil]; n++)
         holder = [root stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %lu", name, (unsigned long)n]];
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
+    MMOwnerOpensMadeFolder(AT_FDCWD, holder.fileSystemRepresentation);   // issue #179: an inherited umask took its x bit
     NSDictionary *identity = nil;
     NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
@@ -595,12 +795,38 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     [held addEntriesFromDictionary:identity ?: @{}];
     NSString *vol = VolumeOf([to.path stringByAppendingPathComponent:@"x"]);
     if (vol) held[@"memberVol"] = vol;
-    [self note:record payload:@{@"held": held}];
+    // An exit from here on, before the record names the folder, takes the empty folder back out of the Trash and out
+    // of MinMacs's list, so removal --waiting never shows it as stranded, issue #340.
+    if (!planned.count) { DropEmptyHolder(record, held); return 0; }
+    NSString *why = HeldWhyNot(record, held);
+    if (why) { if (error) *error = problem(why); DropEmptyHolder(record, held); return 0; }
+    if (![record lockHeldUndo]) { if (error) *error = problem(@"MinMacs could not lock the family undo record"); DropEmptyHolder(record, held); return 0; }
+    MM_TEST_STOP_TRASH("before-held-record");
+    @synchronized (self) {
+        NSDictionary *before = record.payload;
+        NSMutableDictionary *payload = [before mutableCopy];
+        payload[@"held"] = [held copy];
+        payload[@"heldCheckpoint"] = @YES;
+        record.payload = payload;
+        if (![self write:record]) {
+            record.payload = before;
+            [record unlockHeldUndo];
+            DropEmptyHolder(record, held);
+            if (error) *error = problem(@"MinMacs could not write the family undo record, so its members stay where they are");
+            return 0;
+        }
+    }
     // One rename each, never over a name the folder holds, and only for the very file the record names.
     NSMutableArray<NSDictionary *> *moved = [NSMutableArray arrayWithCapacity:planned.count];
     for (NSUInteger i = 0; i < planned.count; i++) @autoreleasepool {
         NSString *p = names[i], *n = planned[i][@"name"];
         NSString *dst = [to.path stringByAppendingPathComponent:n];
+        // An Undo may run once the lock's file was removed, so with it gone no other member moves, issue #340.
+        if (![record heldUndoLocked]) {
+            for (NSUInteger j = i; j < planned.count; j++)
+                [refused addObject:[planned[j][@"name"] stringByAppendingString:@": the family's undo lock was removed, so MinMacs moved no more members"]];
+            break;
+        }
         NSError *failure = CheckedTrashProblem(checks[p], p, YES);
         if (failure) {
             [refused addObject:[NSString stringWithFormat:@"%@: %@", n, failure.localizedDescription]]; continue;
@@ -632,22 +858,64 @@ static NSString *HeldWhyNot(MMUndoRecord *r, NSDictionary *h) {
     NSString *to = MMRecordString(h, @"to");
     struct stat st;
     if (!to.length || lstat(to.fileSystemRepresentation, &st) != 0) return @"the Trash no longer holds the folder they went to";
+    if (MMFileIsEntry(to, h) != 1) return @"the folder in the Trash is not the one the record names";
     return TrashedWhyNot(r, h);
+}
+
+/// The first three of a list of reasons, and how many more.
+static NSString *FirstThree(NSArray<NSString *> *all) {
+    if (all.count <= 3) return [all componentsJoinedByString:@"; "];
+    return [NSString stringWithFormat:@"%@; and %lu more", [[all subarrayWithRange:NSMakeRange(0, 3)] componentsJoinedByString:@"; "], (unsigned long)(all.count - 3)];
 }
 
 /// Back from the folder in the Trash: each member to its old name, as -moveBack:from: moves a "trashed" item. The
 /// folder stays in the Trash, empty, and leaves MinMacs's list, so nothing names it any more. Returns nil, or what is
 /// not back, in words: the first three reasons and how many more.
-- (NSString *)unhold:(NSDictionary *)h of:(MMUndoRecord *)r {
+/// A member no retry can bring back is not a problem: it goes in missing with why, issue #340. That is one that is
+/// neither in the folder in the Trash nor at its old path as that very file, as a temp folder that went by itself
+/// before an interrupted clean moved it, or one deleted from the Trash, and one whose place in the folder another file
+/// holds. What a retry may still bring back stays a problem, so the record stays open: a member whose old path another
+/// file holds while the member waits in the Trash, one whose volume's id cannot be read now, or a move that failed.
+- (NSString *)unhold:(NSDictionary *)h of:(MMUndoRecord *)r missing:(NSMutableArray<NSString *> *)missing {
     NSString *why = HeldWhyNot(r, h);
     if (why) return [NSString stringWithFormat:@"%@ stays where it is: %@", MMRecordString(h, @"to") ?: @"the folder", why];
-    NSArray *items = HeldMembers(h);
+    NSArray<NSDictionary *> *items = HeldMembers(h);
     if (items.count != MMRecordList(h, @"members").count) return @"the record names a member it does not say how to put back, so MinMacs moves none";
-    NSString *problem = [self moveBack:items from:@"the Trash"];
+    // A pending record lists every member the clean meant to move, so one that is not in the Trash may never have gone.
+    BOOL planOnly = r.state == MMUndoPending;
+    NSMutableArray<NSDictionary *> *waiting = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSDictionary *x in items) @autoreleasepool {
+        NSString *from = MMRecordString(x, @"from"), *to = MMRecordString(x, @"to"), *name = from.lastPathComponent;
+        struct stat st;
+        BOOL there = lstat(to.fileSystemRepresentation, &st) == 0, taken = lstat(from.fileSystemRepresentation, &st) == 0;
+        BOOL unread = NO;
+        if (there && MMFileIsEntryCheck(to, x, &unread) == 0 && !unread) {
+            [missing addObject:[NSString stringWithFormat:@"%@: another file sits at %@ in the Trash, not the member MinMacs put there, so it stays", name, to]];
+            continue;
+        }
+        if (there) { [waiting addObject:x]; continue; }
+        if (taken && MMFileIsEntry(from, x) == 1) continue;   // at its old path: it never moved, or it is back already
+        if (taken) [missing addObject:[NSString stringWithFormat:@"%@: it is not in the folder in the Trash, and another file now sits at %@, which MinMacs leaves alone", name, from]];
+        else [missing addObject:[NSString stringWithFormat:@"%@: it is neither in the folder in the Trash nor at %@%@", name, from,
+                                 planOnly ? @". It went before the clean moved it, or it was deleted from the Trash" : @". It was deleted from the Trash"]];
+    }
+    NSString *problem = waiting.count ? [self moveBack:waiting from:@"the Trash"] : nil;
     if (!problem) { MMRemovalTrashListDrop(r.rid, MMRecordString(h, @"from"), MMRecordString(h, @"to")); return nil; }
-    NSArray *all = [problem componentsSeparatedByString:@"; "];
-    if (all.count <= 3) return problem;
-    return [NSString stringWithFormat:@"%@; and %lu more", [[all subarrayWithRange:NSMakeRange(0, 3)] componentsJoinedByString:@"; "], (unsigned long)(all.count - 3)];
+    return FirstThree([problem componentsSeparatedByString:@"; "]);
+}
+
+/// The record's answer once it closed with members that cannot come back, or nil when none is missing.
+static NSString *MissingWords(NSArray<NSString *> *missing) {
+    if (!missing.count) return nil;
+    return [NSString stringWithFormat:@"MinMacs put back every member it could and closed the record. %lu member%@ cannot come back: %@",
+            (unsigned long)missing.count, missing.count == 1 ? @"" : @"s", FirstThree(missing)];
+}
+
+/// What a restored record keeps of its missing members: how many, and the first 20 reasons.
+static void NoteMissing(NSMutableDictionary *restored, NSArray<NSString *> *missing) {
+    if (!missing.count) return;
+    restored[@"missing"] = missing.count > 20 ? [missing subarrayWithRange:NSMakeRange(0, 20)] : [missing copy];
+    restored[@"missingCount"] = @(missing.count);
 }
 
 /// One plain file or symlink of a folder, by itself. A file is opened without following a link and without waiting,
@@ -678,7 +946,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
 static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:rel]; return; }
+    if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
     for (NSString *sub in e) @autoreleasepool {
         NSString *from = [src stringByAppendingPathComponent:sub], *to = [dst stringByAppendingPathComponent:sub];
@@ -686,7 +954,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         struct stat st;
         if (lstat(from.fileSystemRepresentation, &st) != 0) { [skipped addObject:name]; continue; }
         if (S_ISDIR(st.st_mode)) {
-            if (![fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil]) { [skipped addObject:name]; [e skipDescendants]; }
+            if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
         if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
@@ -695,9 +963,14 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
+    return [self recover:files from:root restoreTo:root record:record error:error];
+}
+
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
-    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+    if (!MMMakeFolders(dir)) {
         if (error) *error = @"the recovery folder could not be made";
         return nil;
     }
@@ -719,39 +992,50 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         } else size = [fm attributesOfItemAtPath:src error:nil].fileSize;
         if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
         NSString *to = [dir stringByAppendingPathComponent:rel];
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
         BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
         if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
         else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
         else [skipped addObject:rel];
     }
-    [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": root ?: @"", @"saved": saved, @"skipped": skipped}}];
+    [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": original ?: @"", @"saved": saved, @"skipped": skipped}}];
     return dir;
 }
 
 - (NSString *)bundle:(NSString *)worktree record:(MMUndoRecord *)record error:(NSString **)error {
     NSString *common = nil, *head = nil, *branch = nil, *count = nil, *out = nil;
-    if (Git(worktree, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], &common) != 0 || !common.length) {
+    if (GitLine(worktree, @[@"rev-parse", @"--path-format=absolute", @"--git-common-dir"], &common) != 0 || !common.isAbsolutePath) {
         if (error) *error = @"not a git worktree";
         return nil;
     }
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
-    if (Git(worktree, @[@"rev-parse", @"HEAD"], &head) != 0 || !head.length) {
+    if (GitLine(worktree, @[@"rev-parse", @"--verify", @"HEAD^{commit}"], &head) != 0 ||
+        (head.length != 40 && head.length != 64) ||
+        [head rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location != NSNotFound) {
         if (error) *error = @"its HEAD could not be read";
         return nil;
     }
-    if (Git(worktree, @[@"symbolic-ref", @"--quiet", @"--short", @"HEAD"], &branch) != 0) branch = nil;
-    if (Git(worktree, @[@"rev-list", @"--count", @"HEAD", @"--not", @"--remotes"], &count) != 0) {
+    int branchStatus = GitLine(worktree, @[@"symbolic-ref", @"--quiet", @"HEAD"], &branch);
+    if (branchStatus != 1 && (branchStatus != 0 || ![branch hasPrefix:@"refs/heads/"] || branch.length <= 11)) {
+        if (error) *error = @"its branch could not be read";
+        return nil;
+    }
+    branch = branchStatus == 0 ? [branch substringFromIndex:11] : @"";
+    NSNumber *commits = RunGit(worktree, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], nil, YES, &count) == 0
+        ? MMGitParseCount(count) : nil;
+    if (!commits) {
         if (error) *error = @"its commits could not be counted";
         return nil;
     }
-    if (count.integerValue == 0) {
+    NSDictionary *snapshot = @{@"repo": repo, @"worktree": worktree, @"head": head, @"branch": branch ?: @""};
+    if (commits.unsignedLongLongValue == 0) {
+        [self note:record payload:@{@"worktree": snapshot}];
         if (error) *error = @"every commit is on a remote, so no bundle is needed";
         return nil;
     }
     NSString *dir = [MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"bundles"];
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     NSString *path = [dir stringByAppendingPathComponent:[record.rid stringByAppendingPathExtension:@"bundle"]];
     if (Git(worktree, @[@"bundle", @"create", path, @"HEAD", @"--not", @"--remotes"], &out) != 0) {
         if (error) *error = [@"git bundle create failed: " stringByAppendingString:Tail(out, 300)];
@@ -761,44 +1045,315 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         if (error) *error = [@"git bundle verify failed: " stringByAppendingString:Tail(out, 300)];
         return nil;
     }
-    NSMutableDictionary *b = [@{@"path": path, @"repo": repo, @"worktree": worktree, @"head": head,
-                                @"commits": @(count.integerValue)} mutableCopy];
-    if (branch.length) b[@"branch"] = branch;
+    if (GitLine(worktree, @[@"bundle", @"list-heads", path, @"HEAD"], &out) != 0 ||
+        ![out isEqualToString:[head stringByAppendingString:@" HEAD"]]) {
+        if (error) *error = @"its HEAD changed while the bundle was taken";
+        return nil;
+    }
+    NSMutableDictionary *b = [snapshot mutableCopy];
+    b[@"path"] = path;
+    b[@"commits"] = commits;
     [self note:record payload:@{@"bundle": b}];
     return path;
 }
 
 #pragma mark Restore
 
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
+static NSTimeInterval gRestartTestTimeout = 30;
+static dispatch_block_t gRestartBeforeRelease;
+void MMSetRestartTestTimeout(NSTimeInterval seconds) { gRestartTestTimeout = seconds; }
+void MMSetRestartBeforeReleaseForTest(dispatch_block_t block) { gRestartBeforeRelease = [block copy]; }
+#endif
+
+static void ReapRestartLauncher(pid_t pid) {
+    dispatch_source_t exit = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT,
+                                                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    void (^reap)(void) = ^{
+        pid_t result;
+        do { result = waitpid(pid, NULL, WNOHANG); } while (result < 0 && errno == EINTR);
+        if (result != 0) dispatch_source_cancel(exit);
+    };
+    dispatch_source_set_event_handler(exit, reap);
+    dispatch_source_set_registration_handler(exit, reap);  // also catch a launcher that exited before registration
+    dispatch_activate(exit);
+}
+
+static int SpawnRestart(NSString *command, NSString *cwd, NSDictionary *env, int logFD, int gate, pid_t *pid) {
+    BOOL login = !env[@"PATH"];
+    const char *shell = login ? "/bin/zsh" : "/bin/sh";
+    char *option = login ? "-lc" : "-c";
+    char *args[] = {(char *)shell, option, (char *)command.UTF8String, NULL};
+    char *gated[] = {"/bin/sh", "-c", "IFS= read -r ready && [ \"$ready\" = go ] && exec \"$@\" </dev/null",
+                     "minmacs-restart", (char *)shell, option, (char *)command.UTF8String, NULL};
+    NSMutableDictionary *merged = [NSProcessInfo.processInfo.environment mutableCopy];
+    [merged addEntriesFromDictionary:env ?: @{}];
+    // Keep the strings alive while posix_spawn reads their UTF-8 representations.
+    __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *entries = [NSMutableArray new];
+    NSMutableData *environment = [NSMutableData dataWithLength:(merged.count + 1) * sizeof(char *)];
+    char **values = environment.mutableBytes;
+    for (NSString *key in merged) {
+        NSString *entry = [NSString stringWithFormat:@"%@=%@", key, merged[key]];
+        values[entries.count] = (char *)entry.UTF8String;
+        [entries addObject:entry];
+    }
+
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t files;
+    int error = posix_spawnattr_init(&attr);
+    if (error) return error;
+    error = posix_spawn_file_actions_init(&files);
+    if (error) { posix_spawnattr_destroy(&attr); return error; }
+    // Starting a private session creates a process group with the launcher's pid and keeps outsiders from joining it.
+    // The server starts with no signal blocked and every signal at its default action, as NSTask started it before.
+    // Restore runs on a dispatch worker thread, which blocks SIGTERM, SIGCHLD and the other asynchronous signals. A
+    // mask passes through posix_spawn and exec, so a server started with it never ended on the SIGTERM of a later Stop.
+    sigset_t none, all;
+    sigemptyset(&none);
+    sigfillset(&all);
+    error = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                               POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    if (!error) error = posix_spawnattr_setsigmask(&attr, &none);
+    if (!error) error = posix_spawnattr_setsigdefault(&attr, &all);
+    // addchdir without the suffix was introduced in macOS 26. MinMacs also runs on 14 and 15.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!error && cwd.length) error = posix_spawn_file_actions_addchdir_np(&files, cwd.fileSystemRepresentation);
+#pragma clang diagnostic pop
+    // Pass the verified log descriptor to the child before replacing stdin, in case stdin was closed.
+    if (!error) error = posix_spawn_file_actions_adddup2(&files, logFD, STDOUT_FILENO);
+    if (!error) error = posix_spawn_file_actions_adddup2(&files, STDOUT_FILENO, STDERR_FILENO);
+    if (!error && gate >= 0) error = posix_spawn_file_actions_adddup2(&files, gate, STDIN_FILENO);
+    if (!error && gate < 0) error = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (!error) error = posix_spawn(pid, gate >= 0 ? "/bin/sh" : shell, &files, &attr, gate >= 0 ? gated : args, values);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+    if (!error) ReapRestartLauncher(*pid);
+    return error;
+}
+
 /// Starts a stopped process again with its recorded command. With PATH in the recorded env it runs through /bin/sh,
 /// else through a login zsh, so PATH matches the person's terminal, as LocoHost's Restart does.
-- (NSString *)restart:(NSDictionary *)r port:(NSInteger)port pid:(pid_t *)pid {
-    NSString *cmd = r[@"command"];
-    if (![cmd isKindOfClass:NSString.class] || !cmd.length) return @"the record has no restart command";
-    if (port && !MMTCPPortAvailable(port, YES)) return [NSString stringWithFormat:@":%ld is already taken", (long)port];
-    NSDictionary *env = [r[@"env"] isKindOfClass:NSDictionary.class] ? r[@"env"] : nil;
+- (NSString *)launchRestart:(NSString *)cmd options:(NSDictionary *)r gate:(int)gate group:(pid_t *)group {
     NSString *dir = MMExpertDir(@"core");
     NSString *log = [dir stringByAppendingPathComponent:@"restart.log"];
-    if (![NSFileManager.defaultManager fileExistsAtPath:log]) [NSData.data writeToFile:log atomically:YES];
-    NSFileHandle *out = [NSFileHandle fileHandleForWritingAtPath:log];
-    [out seekToEndOfFile];
-    [out writeData:[[NSString stringWithFormat:@"\n%@ $ %@\n", NSDate.date, cmd] dataUsingEncoding:NSUTF8StringEncoding]];
-    NSTask *t = [NSTask new];
-    BOOL login = !env[@"PATH"];
-    t.executableURL = [NSURL fileURLWithPath:login ? @"/bin/zsh" : @"/bin/sh"];
-    t.arguments = login ? @[@"-lc", cmd] : @[@"-c", cmd];
-    NSString *cwd = r[@"cwd"];
-    if ([cwd isKindOfClass:NSString.class] && cwd.length) t.currentDirectoryURL = [NSURL fileURLWithPath:cwd];
-    if (env) {
-        NSMutableDictionary *e = [NSProcessInfo.processInfo.environment mutableCopy];
-        [e addEntriesFromDictionary:env];
-        t.environment = e;
+    int fd = MMOpenOwnPlainForAppend(log);
+    if (fd < 0) return [NSString stringWithFormat:@"could not open restart.log: %s", strerror(errno)];
+    dprintf(fd, "\n%s $ %s\n", NSDate.date.description.UTF8String, cmd.UTF8String);
+    int error = SpawnRestart(cmd, MMRecordString(r, @"cwd"), MMRecordDict(r, @"env"), fd, gate, group);
+    close(fd);
+    return error ? [NSString stringWithFormat:@"the restart command would not start: %s", strerror(error)] : nil;
+}
+
+static NSTimeInterval RestartTimeout(void) {
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
+    return gRestartTestTimeout;
+#else
+    return kRestartTimeout;
+#endif
+}
+
+static NSTimeInterval RestartReservationUntil(NSDictionary *attempt) {
+    return MMRecordNumber(attempt, @"deadline").doubleValue + 30;
+}
+
+static NSArray<NSNumber *> *RestartPorts(NSInteger port, NSArray<NSDictionary *> *endpoints) {
+    NSMutableOrderedSet<NSNumber *> *ports = [NSMutableOrderedSet new];
+    if (port < 0 || port > UINT16_MAX) return nil;
+    if (port) [ports addObject:@(port)];
+    for (NSDictionary *endpoint in endpoints) {
+        NSInteger family = MMRecordNumber(endpoint, @"family").integerValue;
+        NSString *address = MMRecordString(endpoint, @"address");
+        NSNumber *number = MMRecordNumber(endpoint, @"port");
+        struct in6_addr bytes;
+        if ((family != AF_INET && family != AF_INET6) || !address.length || !inet_pton((int)family, address.UTF8String, &bytes) ||
+            number.integerValue < 1 || number.integerValue > UINT16_MAX || number.doubleValue != number.integerValue) return nil;
+        [ports addObject:number];
     }
-    t.standardInput = NSFileHandle.fileHandleWithNullDevice; t.standardOutput = out; t.standardError = out;
-    NSError *err = nil;
-    if (![t launchAndReturnError:&err]) return [@"the restart command would not start: " stringByAppendingString:err.localizedDescription];
-    if (pid) *pid = t.processIdentifier;
-    return nil;
+    return ports.array;
+}
+
+static NSNumber *RestartGroup(NSDictionary *attempt) {
+    if (!attempt) return nil;
+    NSNumber *group = MMRecordNumber(attempt, @"group");
+    NSTimeInterval deadline = MMRecordNumber(attempt, @"deadline").doubleValue;
+    if (group.integerValue <= 1 || group.integerValue > INT_MAX || group.doubleValue != group.integerValue ||
+        MMRecordNumber(attempt, @"start").longLongValue <= 0 || !MMRecordString(attempt, @"token").length ||
+        !(deadline > 0 && deadline <= RestartClock() + kRestartTimeout)) return nil;
+    NSString *boot = RestartBootSession();
+    return [boot isEqualToString:MMRecordString(attempt, @"boot")] ? group : nil;
+}
+
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
+    *running = NO;
+    NSNumber *group = RestartGroup(attempt);
+    if (!group) return 0;
+    NSNumber *port = MMRecordNumber(attempt, @"port");
+    NSArray *endpoints = MMRecordList(attempt, @"endpoints");
+    if (!port || port.doubleValue != port.integerValue ||
+        ![attempt[@"endpoints"] isKindOfClass:NSArray.class] || endpoints.count != [attempt[@"endpoints"] count] ||
+        !RestartPorts(port.integerValue, endpoints).count) return 0;
+    return MMProcessGroupTCPListener(group.intValue, MMRecordNumber(attempt, @"start").unsignedLongLongValue,
+                                     MMRecordString(attempt, @"token"), port.unsignedShortValue, endpoints, running);
+}
+
+static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running) {
+    NSTimeInterval deadline = MIN(until, MMRecordNumber(attempt, @"deadline").doubleValue);
+    for (;;) {
+        @autoreleasepool {
+            pid_t pid = ProbeRestart(attempt, running);
+            if (pid || !*running || RestartClock() >= deadline) return pid;
+        }
+        usleep(100000);
+    }
+}
+
+- (BOOL)writeRestartAttempt:(NSDictionary *)attempt problem:(NSString *)problem record:(MMUndoRecord *)record {
+    NSDictionary *old = record.payload;
+    NSMutableDictionary *payload = [old mutableCopy];
+    payload[@"restartAttempt"] = attempt;
+    payload[@"restartProblem"] = problem;
+    record.payload = payload;
+    if ([self write:record]) return YES;
+    record.payload = old;
+    return NO;
+}
+
+- (NSString *)startRestart:(MMUndoRecord *)record command:(NSString *)command options:(NSDictionary *)restart
+                 endpoints:(NSArray<NSDictionary *> *)endpoints deadline:(NSTimeInterval)deadline pid:(pid_t *)pid {
+    NSString *boot = RestartBootSession();
+    if (!boot.length) return @"the current boot session could not be read";
+    int gate[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, gate) != 0) return @"could not prepare the restart command";
+    int input = fcntl(gate[0], F_DUPFD_CLOEXEC, 3);
+    close(gate[0]);
+    if (input < 0 || fcntl(gate[1], F_SETFD, FD_CLOEXEC) != 0 || fcntl(gate[1], F_SETNOSIGPIPE, 1) != 0) {
+        if (input >= 0) close(input);
+        close(gate[1]);
+        return @"could not prepare the restart command";
+    }
+
+    NSString *token = NSUUID.UUID.UUIDString;
+    NSMutableDictionary *options = [restart mutableCopy];
+    NSMutableDictionary *env = [MMRecordDict(restart, @"env") mutableCopy] ?: [NSMutableDictionary new];
+    env[MMRestartTokenEnv] = token;
+    options[@"env"] = env;
+    @try {
+        NSString *problem = [self launchRestart:command options:options gate:input group:pid];
+        close(input);
+        input = -1;
+        if (problem) return problem;
+        uint64_t start = MMRestartGroupStart(*pid);
+        if (!start) return @"the restart command's identity could not be read";
+        NSDictionary *attempt = @{@"boot": boot, @"group": @(*pid), @"start": @(start), @"token": token,
+                                  @"port": @(record.restartPort), @"endpoints": endpoints, @"deadline": @(deadline)};
+        if (![self writeRestartAttempt:attempt problem:nil record:record]) return @"could not save the restart attempt";
+        // The private launcher only runs its command after the commit. A stop before then closes the gate at EOF.
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
+        if (gRestartBeforeRelease) gRestartBeforeRelease();
+#endif
+        return write(gate[1], "go\n", 3) == 3 ? nil : @"could not release the restart command";
+    } @finally {
+        if (input >= 0) close(input);
+        close(gate[1]);
+    }
+}
+
+static NSArray<MMUndoRecord *> *RestartRecords(void) {
+    NSMutableArray *out = [NSMutableArray new];
+    for (MMLogEntry *entry in [MMLog.shared latest:kTable holding:@"\"restartAttempt\""]) {
+        MMUndoRecord *record = [MMUndoRecord fromBody:entry.body];
+        if (record.state == MMUndoDone && MMRecordHas(record.payload, @"restartAttempt")) [out addObject:record];
+    }
+    return out;
+}
+
+- (NSString *)restart:(MMUndoRecord *)record resumeOnly:(BOOL)resume pid:(pid_t *)pid {
+    NSDictionary *restart = MMRecordDict(record.payload, @"restart");
+    NSString *command = MMRecordString(restart, @"command");
+    if (!command.length) return @"the record has no restart command";
+    NSInteger port = record.restartPort;
+    NSArray<NSDictionary *> *endpoints = MMRecordList(restart, @"endpoints") ?: @[];
+    id saved = restart[@"endpoints"];
+    if (saved && (![saved isKindOfClass:NSArray.class] || !endpoints.count || endpoints.count != [saved count]))
+        return @"the record's restart endpoints are damaged";
+    NSArray<NSNumber *> *ports = RestartPorts(port, endpoints);
+    if (!ports) return @"the record's restart endpoints are damaged";
+    if (!ports.count) return resume ? @"the record has no listener to verify" : [self launchRestart:command options:restart gate:-1 group:pid];
+
+    NSTimeInterval timeout = RestartTimeout();
+    NSTimeInterval deadline = RestartClock() + timeout;
+    NSDictionary *attempt = MMRecordDict(record.payload, @"restartAttempt");
+    if (resume && !RestartGroup(attempt)) return @"the saved restart attempt has expired";
+    if (attempt && (![MMRecordNumber(attempt, @"port") isEqual:@(port)] || ![MMRecordList(attempt, @"endpoints") isEqual:endpoints])) {
+        BOOL running;
+        ProbeRestart(attempt, &running);
+        if (running || resume) return @"the saved restart attempt has different endpoints";
+        attempt = nil;
+    } else if (attempt && !resume) {
+        BOOL running;
+        *pid = ProbeRestart(attempt, &running);
+        if (*pid) return nil;
+        if (!running) attempt = nil;
+    }
+
+    while (!attempt && !resume) {
+        NSDictionary *other = nil;
+        NSNumber *sharedPort = nil;
+        NSString *blockingRID = nil;
+        @synchronized (self) {
+            // The check, spawn and committed reservation are one step for all records with an overlapping port.
+            for (MMUndoRecord *candidate in RestartRecords()) {
+                if ([candidate.rid isEqualToString:record.rid]) continue;
+                NSDictionary *savedAttempt = MMRecordDict(candidate.payload, @"restartAttempt");
+                if (RestartClock() >= RestartReservationUntil(savedAttempt)) continue;
+                NSArray *held = RestartPorts(MMRecordNumber(savedAttempt, @"port").integerValue, MMRecordList(savedAttempt, @"endpoints"));
+                for (NSNumber *required in ports) {
+                    if (![held containsObject:required]) continue;
+                    BOOL running;
+                    ProbeRestart(savedAttempt, &running);
+                    if (!running) break;
+                    sharedPort = required;
+                    other = savedAttempt;
+                    blockingRID = candidate.rid;
+                    break;
+                }
+                if (other) break;
+            }
+            if (!other) {
+                for (NSNumber *required in ports)
+                    if (!MMTCPPortAvailable(required.integerValue, YES)) return [NSString stringWithFormat:@":%@ is already taken", required];
+                deadline = RestartClock() + timeout;
+                pid_t group = 0;
+                NSString *problem = [self startRestart:record command:command options:restart endpoints:endpoints deadline:deadline pid:&group];
+                if (problem) return problem;
+                attempt = MMRecordDict(record.payload, @"restartAttempt");
+            }
+        }
+        if (other) {
+            BOOL running;
+            NSString *owner = [NSString stringWithFormat:@"record %@ (process group %@)", blockingRID, MMRecordNumber(other, @"group")];
+            if (WaitForRestart(other, deadline, &running))
+                return [NSString stringWithFormat:@":%@ is already taken by %@", sharedPort, owner];
+            if (running && RestartClock() < RestartReservationUntil(other))
+                return [NSString stringWithFormat:@"another restart is still running for :%@ from %@", sharedPort, owner];
+            if (RestartClock() >= deadline)
+                return [NSString stringWithFormat:@"timed out waiting for :%@ held by %@", sharedPort, owner];
+        }
+    }
+    if (!attempt) return @"there is no restart attempt to resume";
+
+    BOOL running;
+    *pid = WaitForRestart(attempt, deadline, &running);
+    if (*pid) return nil;
+    if (!running) {
+        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+        @synchronized (self) { [self writeRestartAttempt:nil problem:problem record:record]; }
+        return problem;
+    }
+    // Retain the identity so this record can adopt a late listener. Other records stop waiting for this
+    // reservation after its grace period and still do the fresh port occupancy check.
+    return [NSString stringWithFormat:@"the restart command did not restore its listeners on :%@ within %.0f seconds; see restart.log", ports.firstObject, timeout];
 }
 
 BOOL MMPathLiesInTrash(NSString *real, NSString *home, uid_t uid, NSString *testTrash) {
@@ -916,7 +1471,9 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
             continue;
         }
         if (taken) { [problems addObject:[NSString stringWithFormat:@"something already exists at %@", from]]; continue; }
-        [fm createDirectoryAtPath:from.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        // Issue #179: a folder above from that is gone is made again with its owner's rwx, whatever the umask. One
+        // that is there is left as it is.
+        MMMakeFolders(from.stringByDeletingLastPathComponent);
         NSError *e = nil;
         if (![fm moveItemAtPath:to toPath:from error:&e])
             [problems addObject:[NSString stringWithFormat:@"%@ could not leave %@: %@", from.lastPathComponent, place, e.localizedDescription]];
@@ -924,9 +1481,79 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     return problems.count ? [problems componentsJoinedByString:@"; "] : nil;
 }
 
+// The recovery folder and the checkout must share a volume. A hard link keeps the actual inode alive while Git
+// unlinks the checkout name. The file can still receive writes through a descriptor already open before removal.
+static NSString *TrackedRecoveryDir(MMUndoRecord *record) {
+    NSString *dir = [MMExpertDir(@"workforest") stringByAppendingPathComponent:@"recovery"];
+    return [dir stringByAppendingPathComponent:[record.rid stringByAppendingString:@".tracked"]];
+}
+
+static BOOL PlainRelativePath(NSString *rel) {
+    return rel.length && !rel.isAbsolutePath && ![rel.pathComponents containsObject:@".."] &&
+           ![rel.pathComponents containsObject:@"."] && ![rel.pathComponents.firstObject.lowercaseString isEqualToString:@".git"];
+}
+
+- (BOOL)linkTracked:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record {
+    if (!files.count) return YES;
+    NSString *dir = TrackedRecoveryDir(record);
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // Each folder made here asks for 0700 itself, which Foundation sets after the mkdir, so an inherited umask such as
+    // 0177 cannot leave it 0600 and refuse the link() below, issue #179. Folders that are there already stay as they are.
+    // The record's own folder must still be new: with no intermediates a folder that is there already is refused, as
+    // mkdir refused it.
+    if (![fm createDirectoryAtPath:dir.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
+        ![fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions: @0700} error:nil]) return NO;
+    for (NSString *rel in files) {
+        if (!PlainRelativePath(rel)) return NO;
+        NSString *src = [root stringByAppendingPathComponent:rel], *dst = [dir stringByAppendingPathComponent:rel];
+        struct stat before, after;
+        if (lstat(src.fileSystemRepresentation, &before) != 0 || !S_ISREG(before.st_mode) ||
+            ![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
+            link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0 ||
+            lstat(dst.fileSystemRepresentation, &after) != 0 || !S_ISREG(after.st_mode) || before.st_ino != after.st_ino)
+            return NO;
+    }
+    [self note:record payload:@{@"trackedRecovery": files}];
+    return YES;
+}
+
+static NSString *CheckoutWithTrackedRecovery(NSString *path, NSString *head, MMUndoRecord *record) {
+    // Populate the index from the pinned commit. Check out only paths that have no original inode in recovery.
+    if (Git(path, @[@"read-tree", head], nil) != 0) return @"the checkout index could not be restored";
+    NSString *nul = [NSString stringWithFormat:@"%C", (unichar)0];
+    NSString *paths = nil;
+    if (RunGit(path, @[@"ls-files", @"-z"], nil, YES, &paths) != 0 || (paths.length && ![paths hasSuffix:nul]))
+        return @"the checkout index could not be read";
+    NSArray<NSString *> *saved = MMRecordStrings(record.payload, @"trackedRecovery");
+    NSMutableSet *remaining = [NSMutableSet setWithArray:saved];
+    NSMutableString *others = [NSMutableString new];
+    NSString *dir = TrackedRecoveryDir(record);
+    for (NSString *rel in [paths componentsSeparatedByString:nul]) {
+        if (!rel.length) continue;
+        if (!PlainRelativePath(rel)) return @"the checkout index contains an invalid path";
+        if (![remaining containsObject:rel]) { [others appendFormat:@"%@%@", rel, nul]; continue; }
+        NSString *src = [dir stringByAppendingPathComponent:rel], *dst = [path stringByAppendingPathComponent:rel];
+        struct stat st;
+        // A folder made here for a file from recovery is in the person's worktree, so it gets the mode the umask gives,
+        // 0755 under the usual 022, as Git's checkout would, plus its owner's rwx: a umask such as 0177 then leaves it
+        // 0700, not 0600, and the link() below goes through, issue #179. Folders Git made, and the worktree itself,
+        // keep the modes Git gave them.
+        if (lstat(src.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) ||
+            !MMMakeFolders(dst.stringByDeletingLastPathComponent) ||
+            link(src.fileSystemRepresentation, dst.fileSystemRepresentation) != 0)
+            return @"a tracked file could not be restored from recovery";
+        [remaining removeObject:rel];
+    }
+    if (remaining.count) return @"the tracked recovery files did not match the recorded commit";
+    if (others.length && RunGit(path, @[@"checkout-index", @"--stdin", @"-z"],
+                                [others dataUsingEncoding:NSUTF8StringEncoding], NO, NULL) != 0)
+        return @"the other tracked files could not be checked out";
+    return nil;
+}
+
 /// Recreates a worktree at its commit, as WFRestore does. The commit comes from the bundle when the repo lost it.
-- (NSString *)unbundle:(NSDictionary *)b {
-    NSString *repo = MMRecordString(b, @"repo"), *path = MMRecordString(b, @"worktree"), *head = MMRecordString(b, @"head"), *branch = MMRecordString(b, @"branch"), *bundle = MMRecordString(b, @"path");
+- (NSString *)unbundle:(NSDictionary *)b record:(MMUndoRecord *)record {
+    NSString *repo = MMRecordString(b, @"repo"), *path = MMRecordString(b, @"worktree"), *head = MMRecordString(b, @"head"), *bundle = MMRecordString(b, @"path");
     if (!repo.length || !path.length || !head.length) return @"the record does not say which worktree it was";
     if ([NSFileManager.defaultManager fileExistsAtPath:path]) return @"something already exists at that path";
     NSString *out = nil;
@@ -937,13 +1564,13 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
         if (Git(repo, @[@"fetch", @"--no-tags", bundle, @"HEAD"], &out) != 0)
             return [@"the commits could not be read back from the bundle: " stringByAppendingString:Tail(out, 300)];
     }
-    NSArray *args;
-    if (branch.length) {
-        BOOL exists = Git(repo, @[@"rev-parse", @"--verify", @"--quiet", [@"refs/heads/" stringByAppendingString:branch]], nil) == 0;
-        args = exists ? @[@"worktree", @"add", path, branch] : @[@"worktree", @"add", @"-b", branch, path, head];
-    } else args = @[@"worktree", @"add", @"--detach", path, head];
-    if (Git(repo, args, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
-    return nil;
+    BOOL raw = MMRecordStrings(record.payload, @"trackedRecovery").count > 0;
+    NSMutableArray *args = [@[@"worktree", @"add"] mutableCopy];
+    if (raw) [args addObject:@"--no-checkout"];
+    // A branch can move while Git checks out files or be in use by another worktree.
+    NSArray *detached = [args arrayByAddingObjectsFromArray:@[@"--detach", path, head]];
+    if (Git(repo, detached, &out) != 0) return [@"git worktree add failed: " stringByAppendingString:Tail(out, 300)];
+    return raw ? CheckoutWithTrackedRecovery(path, head, record) : nil;
 }
 
 - (NSString *)unrecover:(NSDictionary *)r {
@@ -954,7 +1581,7 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
     for (NSString *rel in MMRecordStrings(r, @"saved")) {
         NSString *to = [root stringByAppendingPathComponent:rel];
         if ([fm fileExistsAtPath:to]) continue;   // never write over what is there now
-        [fm createDirectoryAtPath:to.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        MMMakeFolders(to.stringByDeletingLastPathComponent);   // issue #179, as -moveBack:from: does
         if (![fm copyItemAtPath:[dir stringByAppendingPathComponent:rel] toPath:to error:nil]) [missed addObject:rel];
     }
     return missed.count ? [@"these files could not be put back: " stringByAppendingString:[missed componentsJoinedByString:@", "]] : nil;
@@ -1016,7 +1643,13 @@ static NSMutableSet<NSString *> *Restoring(void) {
     return s;
 }
 
-- (NSString *)restore:(NSString *)rid {
+- (NSString *)restore:(NSString *)rid { return [self restore:rid resumeOnly:NO]; }
+
+- (void)resumeRestartAttempts {
+    for (MMUndoRecord *r in RestartRecords()) [self restore:r.rid resumeOnly:YES];
+}
+
+- (NSString *)restore:(NSString *)rid resumeOnly:(BOOL)resume {
     if (!rid.length) return @"no undo record with that id";
     @synchronized (Restoring()) {
         if ([Restoring() containsObject:rid]) return @"a restore of it is already running";
@@ -1024,7 +1657,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     }
     NSString *problem = nil;
     // Whatever a record makes this raise, the rid is let go, so a later restore is not refused for ever.
-    @try { problem = [self restoreOnce:rid]; }
+    @try { problem = [self restoreOnce:rid resumeOnly:resume]; }
     @finally { @synchronized (Restoring()) { [Restoring() removeObject:rid]; } }
     return problem;
 }
@@ -1046,36 +1679,89 @@ static NSMutableSet<NSString *> *Restoring(void) {
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
     if (r.state == MMUndoPending) return @"the action has not finished";
-    // Only the body and the two lists are read here, so another damaged field does not hold these items.
-    if (r.moveDamage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:r.moveDamage];
-    NSArray<NSDictionary *> *trashed = MMRecordList(r.payload, @"trashed"), *staged = MMRecordList(r.payload, @"staged");
+    if (!MMRecordFlag(r.payload, @"heldCheckpoint")) return [self moveBackRecord:r];
+    // A family's members move back only under its lock, as in restore, so this never races its Undo in another process.
+    return [self underHeldLock:rid do:^NSString *(MMUndoRecord *now) {
+        if (now.state == MMUndoRestored) return @"it was already restored";
+        if (now.state == MMUndoPending) return @"the action has not finished";
+        return [self moveBackRecord:now];
+    }];
+}
+
+/// Runs body with the family record rid's lock held and the record read again under it, since its last row may
+/// have changed since the first read. Refused while its clean or another Undo of it holds the lock.
+- (NSString *)underHeldLock:(NSString *)rid do:(NSString *(^)(MMUndoRecord *now))body {
+    BOOL busy = NO;
+    int lock = HeldUndoLock(rid, LOCK_EX | LOCK_NB, &busy);
+    if (lock < 0) return busy ? @"the family clean or another Undo of it is still running" : @"MinMacs could not open the family's undo lock";
+    @try {
+        MM_TEST_STOP_TRASH("family-undo-locked");
+        MMUndoRecord *now = [self record:rid];
+        return now ? body(now) : @"no undo record with that id";
+    } @finally { HeldUndoUnlock(rid, lock); }
+}
+
+- (NSString *)moveBackRecord:(MMUndoRecord *)r {
+    // A pending family checkpoint only authorizes moving the named members back, so only its body and "held" are
+    // read, the same question its listing asks, canRestore. Otherwise only the body and the lists are read here, so
+    // another damaged field does not hold these items.
+    BOOL planOnly = r.pendingHeld;
+    NSString *damage = planOnly ? r.heldDamage : r.moveDamage;
+    if (damage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:damage];
+    NSArray<NSDictionary *> *trashed = planOnly ? nil : MMRecordList(r.payload, @"trashed");
+    NSArray<NSDictionary *> *staged = planOnly ? nil : MMRecordList(r.payload, @"staged");
     NSDictionary *held = MMRecordDict(r.payload, @"held");
     if (!trashed.count && !staged.count && !held) return @"the record holds nothing to move back";
+    NSMutableArray<NSString *> *missing = [NSMutableArray new];
     NSString *a = trashed.count ? [self untrash:trashed of:r] : nil;
     NSString *b = staged.count ? [self unstage:staged of:r] : nil;
-    NSString *c = held ? [self unhold:held of:r] : nil;
+    NSString *c = held ? [self unhold:held of:r missing:missing] : nil;
     NSArray *ps = [@[a ?: @"", b ?: @"", c ?: @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
     if (ps.count) return [ps componentsJoinedByString:@"; "];
     @synchronized (self) {
         // The payload is written back as it was read, damaged field and all, so the damage is still named.
         NSMutableDictionary *np = [r.payload mutableCopy];
-        np[@"restored"] = @{@"restoredAt": @(NSDate.date.timeIntervalSince1970), @"movedBackOnly": @YES};
+        NSMutableDictionary *done = [@{@"restoredAt": @(NSDate.date.timeIntervalSince1970), @"movedBackOnly": @YES} mutableCopy];
+        NoteMissing(done, missing);
+        np[@"restored"] = done;
         r.payload = np;
         r.state = MMUndoRestored;
         [self write:r];
     }
-    [MMGains.shared takeBack:rid];
-    return nil;
+    [MMGains.shared takeBack:r.rid];
+    return MissingWords(missing);
 }
 
-- (NSString *)restoreOnce:(NSString *)rid {
+- (NSString *)restoreOnce:(NSString *)rid resumeOnly:(BOOL)resume {
     MMUndoRecord *r = [self record:rid];
+    if (!MMRecordFlag(r.payload, @"heldCheckpoint")) return [self restoreRecord:r resumeOnly:resume];
+    // Do not undo a live or already restored action: the record is read again under the lock.
+    return [self underHeldLock:rid do:^NSString *(MMUndoRecord *now) {
+        if (!now.pendingHeld) return [self restoreRecord:now resumeOnly:resume];
+        // Startup resume only continues a restart; it never moves a family's members back.
+        if (resume) return @"the rest of this Undo needs an explicit restore";
+        // The pending plan is undone exactly when its listing says it can be, canRestore.
+        if (now.heldDamage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:now.heldDamage];
+        if (!MMRecordList(MMRecordDict(now.payload, @"held"), @"members").count) return @"the record holds nothing to move back";
+        return [self moveBackRecord:now];
+    }];
+}
+
+- (NSString *)restoreRecord:(MMUndoRecord *)r resumeOnly:(BOOL)resume {
     if (!r) return @"no undo record with that id";
     if (r.state == MMUndoRestored) return @"it was already restored";
     if (r.state == MMUndoPending) return @"the action has not finished";
     if ([r.kind isEqualToString:@"tool"]) return @"a tool's own cleanup cannot be undone; its dry-run output is in the record";
     // A record that cannot be read is never acted on.
     if (r.damage) return [@"its record is damaged, so MinMacs does not act on it: " stringByAppendingString:r.damage];
+    if (resume) {
+        // Startup only continues verification of a server launch the person already requested.
+        if (r.state != MMUndoDone || !MMRecordDict(r.payload, @"restartAttempt") || ![r.kind isEqualToString:@"stop"] ||
+            r.hasParts || r.payload[@"trashed"] || r.payload[@"staged"] || r.payload[@"held"] ||
+            r.payload[@"bundle"] || r.payload[@"worktree"] || r.payload[@"recovery"] || r.payload[@"relaunch"])
+            return @"the rest of this Undo needs an explicit restore";
+        for (NSString *key in RestorerKeys()) if (r.payload[key]) return @"the rest of this Undo needs an explicit restore";
+    }
     // The person wants a Wrap Up back, even when this Undo cannot finish: from now on its leftovers are only put back
     // or listed, never deleted, MMRemovalDeletesBegan.
     if (([r.kind isEqualToString:@"wrapup"] || r.parentRid.length) && !MMRecordFlag(r.payload, @"undoAsked")) [self note:r payload:@{@"undoAsked": @YES}];
@@ -1100,7 +1786,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
     NSMutableArray *problems = [NSMutableArray new];
     // A Wrap Up comes back in reverse order, and a part that cannot come back stops the rest, since each earlier part
     // may need it, as a server needs its worktree. Parts already restored are skipped, so a second restore goes on.
-    NSArray<MMUndoRecord *> *parts = [self partsOf:rid];
+    NSArray<MMUndoRecord *> *parts = [self partsOf:r.rid];
     for (NSUInteger i = 0; i < parts.count; i++) {
         MMUndoRecord *part = parts[i];
         if (part.state == MMUndoRestored || !part.canRestore) continue;
@@ -1118,25 +1804,26 @@ static NSMutableSet<NSString *> *Restoring(void) {
     BOOL failed = r.state == MMUndoFailed;   // only what it moved aside comes back, never a restart or a relaunch
     if (!problem && MMRecordDict(p, @"restart") && !failed) {
         pid_t pid = 0;
-        problem = [self restart:MMRecordDict(p, @"restart") port:r.restartPort pid:&pid];
+        problem = [self restart:r resumeOnly:resume pid:&pid];
         if (pid) done[@"restartedPid"] = @(pid);
     }
     NSArray<NSDictionary *> *trashed = MMRecordList(p, @"trashed"), *staged = MMRecordList(p, @"staged");
     NSDictionary *held = MMRecordDict(p, @"held");
+    NSMutableArray<NSString *> *missing = [NSMutableArray new];
     if (!problem && (trashed.count || staged.count || held)) {
         // All are tried, so what waits in one place does not hold what waits in another.
         NSString *a = trashed.count ? [self untrash:trashed of:r] : nil;
         // What a Wrap Up part staged for a delete that never came: back from MinMacs's staging folder, MMRemoval.h.
         NSString *b = staged.count ? [self unstage:staged of:r] : nil;
         // A family's members, from the one folder they went to in the Trash.
-        NSString *c = held ? [self unhold:held of:r] : nil;
+        NSString *c = held ? [self unhold:held of:r missing:missing] : nil;
         NSArray *ps = [@[a ?: @"", b ?: @"", c ?: @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
         problem = ps.count ? [ps componentsJoinedByString:@"; "] : nil;
     }
-    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle")];
+    if (!problem && MMRecordDict(p, @"bundle")) problem = [self unbundle:MMRecordDict(p, @"bundle") record:r];
     // A removed worktree with no bundle: its commit is still in the repo, so it is recreated from there.
     // A failed removal left the worktree in place, so it is not recreated.
-    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree")];
+    else if (!problem && !failed && MMRecordDict(p, @"worktree")) problem = [self unbundle:MMRecordDict(p, @"worktree") record:r];
     if (!problem && MMRecordDict(p, @"recovery")) problem = [self unrecover:MMRecordDict(p, @"recovery")];
     if (!problem && MMRecordDict(p, @"relaunch") && !failed) problem = [self relaunch:MMRecordDict(p, @"relaunch")];
     // What an expert registered with MMUndoRestoreKey, such as MinMacs's reopen of closed tabs. Never for a failed record.
@@ -1148,16 +1835,19 @@ static NSMutableSet<NSString *> *Restoring(void) {
     if (problem) [problems addObject:problem];
     if (problems.count) return [problems componentsJoinedByString:@"; "];
     done[@"restoredAt"] = @(NSDate.date.timeIntervalSince1970);
+    NoteMissing(done, missing);
     @synchronized (self) {
         NSMutableDictionary *np = [r.payload mutableCopy];
         np[@"restored"] = done;
+        [np removeObjectForKey:@"restartAttempt"];
+        [np removeObjectForKey:@"restartProblem"];
         r.payload = np;
         r.state = MMUndoRestored;
-        [self write:r];
+        if (![self write:r]) return @"could not save the restored record";
     }
     // An undone action takes its gain back, MMGains.h.
-    [MMGains.shared takeBack:rid];
-    return nil;
+    [MMGains.shared takeBack:r.rid];
+    return MissingWords(missing);
 }
 
 - (NSArray<MMUndoRecord *> *)recent:(NSString *)expert limit:(NSUInteger)limit {

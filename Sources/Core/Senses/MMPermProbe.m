@@ -3,10 +3,34 @@
 #import <AppKit/AppKit.h>
 #import <CoreServices/CoreServices.h>
 #import <UserNotifications/UserNotifications.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #import "Core/Senses/MMPermissions.h"
 #import "Core/MMCore.h"
+
+#ifndef MM_TESTS
+static
+#endif
+NSInteger MMProbeDiskPaths(NSArray<NSString *> *paths, int (*MMOpenPath)(const char *, int, ...)) {
+    BOOL refused = NO;
+    for (NSString *p in paths) {
+        int fd;
+        do {
+            fd = MMOpenPath(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        } while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            if (errno == EPERM || errno == EACCES) refused = YES;
+            continue;
+        }
+        struct stat st;
+        BOOL regular = fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+        close(fd);
+        if (regular) return 1;
+    }
+    return refused ? 0 : -1;
+}
 
 @interface MMRealPermProbe : NSObject <MMPermProbe>
 @end
@@ -17,15 +41,8 @@
 /// succeeds only with it. The descriptor is closed at once, and nothing is read from it.
 - (NSInteger)fullDiskAccess {
     if (getenv("MINMACS_HOME") || getenv("MINMACS_PREFS_TRIPWIRE")) return -1;
-    NSArray *paths = @[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"],
-                       @"/Library/Application Support/com.apple.TCC/TCC.db"];
-    BOOL refused = NO;
-    for (NSString *p in paths) {
-        int fd = open(p.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-        if (fd >= 0) { close(fd); return 1; }
-        if (errno == EPERM || errno == EACCES) refused = YES;
-    }
-    return refused ? 0 : -1;
+    return MMProbeDiskPaths(@[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/com.apple.TCC/TCC.db"],
+                             @"/Library/Application Support/com.apple.TCC/TCC.db"], open);
 }
 
 /// Only an app with a bundle id may ask UNUserNotificationCenter: a bare binary, such as a check, reads unknown.
@@ -97,6 +114,7 @@
 static id<MMPermProbe> gProbe;
 static NSInteger gFullDisk = -1;
 static NSTimeInterval gFullDiskAt;
+static dispatch_group_t gFullDiskRefresh;
 NSNotificationName const MMPermFullDiskDidChange = @"MMPermFullDiskDidChange";
 NSString *const MMPermFullDiskGrantedKey = @"granted";
 
@@ -109,46 +127,90 @@ id<MMPermProbe> MMPermProbeNow(void) {
 
 #ifdef MM_TESTS
 void MMUsePermProbe(id<MMPermProbe> probe) {
-    @synchronized (MMRealPermProbe.class) { gProbe = probe; gFullDisk = -1; gFullDiskAt = 0; }
+    @synchronized (MMRealPermProbe.class) {
+        gProbe = probe;
+        gFullDisk = -1;
+        gFullDiskAt = 0;
+        gFullDiskRefresh = nil;
+    }
 }
 #endif
 
-static NSInteger ReadFullDisk(id<MMPermProbe> probe) {
-    NSTimeInterval at = NSProcessInfo.processInfo.systemUptime;
-    NSInteger got = [probe fullDiskAccess];
+static NSInteger ReadFullDisk(id<MMPermProbe> probe, dispatch_group_t refresh) {
+    NSInteger got;
     BOOL changed = NO;
-    @synchronized (MMRealPermProbe.class) {
-        if (probe == gProbe) {
+    @try {
+        NSTimeInterval at = NSProcessInfo.processInfo.systemUptime;
+        got = [probe fullDiskAccess];
+        if (got != 0 && got != 1) got = -1;
+        if (got <= 0) {
+            BOOL current;
+            @synchronized (MMRealPermProbe.class) { current = probe == gProbe; }
             BOOL app = MMCoreRunning();
 #ifdef MM_TESTS
             app |= MMClutterRoot().length > 0;
 #endif
-            if (app && got <= 0) [MMClutterCatalog.shared invalidateTrashMeasurement];
-            if (at >= gFullDiskAt) {
+            if (current && app) [MMClutterCatalog.shared invalidateTrashMeasurement];
+        }
+        @synchronized (MMRealPermProbe.class) {
+            if (probe == gProbe && at >= gFullDiskAt) {
                 changed = got != gFullDisk;
                 gFullDisk = got;
                 gFullDiskAt = at;
             }
         }
+    } @finally {
+        if (refresh) {
+            @synchronized (MMRealPermProbe.class) {
+                if (gFullDiskRefresh == refresh) gFullDiskRefresh = nil;
+                dispatch_group_leave(refresh);
+            }
+        }
     }
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMPermFullDiskDidChange object:nil
-                                                                  userInfo:@{MMPermFullDiskGrantedKey: @(got > 0)}];
+                                                                  userInfo:@{MMPermFullDiskGrantedKey: @(got == 1)}];
     return got;
 }
 
-NSInteger MMPermFullDiskQuick(void) {
-    @synchronized (MMRealPermProbe.class) {
-        if (gFullDiskAt && NSProcessInfo.processInfo.systemUptime - gFullDiskAt < 60) return gFullDisk;
+#ifndef MM_TESTS
+static
+#endif
+NSInteger MMReadFullDiskQuick(dispatch_block_t onMiss) {
+    for (;;) {
+        id<MMPermProbe> probe;
+        dispatch_group_t refresh;
+        NSTimeInterval previousAt;
+        BOOL start;
+        @synchronized (MMRealPermProbe.class) {
+            previousAt = gFullDiskAt;
+            if (previousAt && NSProcessInfo.processInfo.systemUptime - previousAt < 60) return gFullDisk;
+            probe = MMPermProbeNow();
+            refresh = gFullDiskRefresh;
+            start = !refresh;
+            if (start) {
+                refresh = dispatch_group_create();
+                dispatch_group_enter(refresh);
+                gFullDiskRefresh = refresh;
+            }
+        }
+        if (onMiss) onMiss();
+        if (start) return ReadFullDisk(probe, refresh);
+        dispatch_group_wait(refresh, DISPATCH_TIME_FOREVER);
+        @synchronized (MMRealPermProbe.class) {
+            // Take the completed reading even if the probe itself outlasted the cache interval.
+            if (probe == gProbe && gFullDiskAt > previousAt) return gFullDisk;
+        }
     }
-    return MMPermFullDiskFresh();
 }
 
+NSInteger MMPermFullDiskQuick(void) { return MMReadFullDiskQuick(nil); }
+
 NSInteger MMPermFullDiskFresh(void) {
-    return ReadFullDisk(MMPermProbeNow());
+    return ReadFullDisk(MMPermProbeNow(), nil);
 }
 
 void MMPermReadAll(id<MMPermProbe> probe, BOOL dropped, void (^done)(NSArray<MMPermStatus *> *)) {
-    MMPermStatus *disk = MMPermFromFullDisk(ReadFullDisk(probe), dropped);
+    MMPermStatus *disk = MMPermFromFullDisk(ReadFullDisk(probe, nil), dropped);
     MMPermStatus *automation = MMPermFromAutomation([probe automation]);
     // The notification settings come back on a queue of their own. A read that never answers still ends: after two
     // seconds it says unknown, and an answer after that is dropped.

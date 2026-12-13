@@ -1,13 +1,14 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
 # Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions and window CLI under -DMM_TESTS.
-# Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
-# a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
+# Fixtures only, all inside $MINMACS_HOME/nn<pid>.noindex. These include a stand-in for / under root/, a git repo
+# with a worktree, caches, simulator Devices, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
 # person's files. Tool commands run only the fake xcrun in $MINMACS_TOOLS. With MINMACS_HOME set, MMUndo moves items
 # into $nn/Trash, never the person's Trash, and every check that moves one restores it. Cleanup stops only the pid
 # this section started.
 
-nn=$MINMACS_HOME_P/nn$$
+# RUNNER_TEMP can be indexed. A Spotlight worker opening a fixture cache makes Noo-Noo keep it as in use.
+nn=$MINMACS_HOME_P/nn$$.noindex
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')
@@ -179,6 +180,7 @@ for s in 101 102 103 104 105; do mkdir -p "$nn_T/build-out-$s"; printf 'x\n' >"$
 nn_old "$nn_T"/mv-test-* "$nn_T"/com.apple.launchd.* "$nn_T"/dev-chrome-* "$nn_T"/build-out-*
 nn_clone="$nnr/private/var/folders/ab/cdef/X/com.google.Chrome.code_sign_clone/code_sign_clone.Ab12Cd"
 mkdir -p "$nn_clone/Contents"; printf 'bin\n' >"$nn_clone/Contents/Chrome"
+nn_old "$nn_clone"
 mkdir -p "$nnr/System/Library/Caches"; printf 'sys\n' >"$nnr/System/Library/Caches/x"
 mkdir -p "$nnr/Library/Caches/shared"; printf 'lib\n' >"$nnr/Library/Caches/shared/x"
 
@@ -487,23 +489,26 @@ PY
   check "noonoo: in words, the whole disk has its own line" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^  The whole disk  *+[0-9.]* GB a day over 6 days, now 145.3 GB used$')"
   check "noonoo: and the growth no row names is said" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^The rows explain .* a day of that. [0-9.]* GB a day grows in folders no row names.$')"
 
-  echo "-- the menu and cards"
-  nn_out="$ROOT/build/render/noonoo"
-  rm -rf "$nn_out"; mkdir -p "$nn_out"
-  nnt render "$nn_out" >/dev/null 2>&1
-  check "noonoo: the render runs" 0 "$?"
-  check "noonoo: the render's DESIGN.md checks pass" 0 "$([ -f "$nn_out/checks.txt" ] && { grep -c '^FAIL' "$nn_out/checks.txt"; true; } || echo missing)"
-  grep '^FAIL' "$nn_out/checks.txt" 2>/dev/null | head -5
-  check "noonoo: the summary leads with the growth line" yes \
-    "$(grep -q '^TEXT summary The pip cache grew 7 MB in 14 days.' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: finished projects come first" "Finished projects" "$(grep -m1 '^TEXT section' "$nn_out/checks.txt" | sed 's/^TEXT section //')"
-  check "noonoo: the first action cleans finished projects" yes "$(grep -q '^TEXT action Clean Finished Projects' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: the header counts the finished project and the Trash" yes \
-    "$(grep '^TEXT header' "$nn_out/checks.txt" | grep -q '1 finished project · .*Trash holds' && echo yes || echo no)"
-  check "noonoo: a finished card links its owner to WorkForest" yes \
-    "$(grep -q '^TEXT fact finished | Owner | feat$' "$nn_out/checks.txt" && echo yes || echo no)"
-  check "noonoo: four appearances of the menu and of a card per section" yes \
-    "$([ "$(ls "$nn_out"/noonoo-menu-*.png 2>/dev/null | wc -l | tr -d ' ')" = 4 ] && [ "$(ls "$nn_out"/noonoo-card-*.png 2>/dev/null | wc -l | tr -d ' ')" -ge 12 ] && echo yes || echo no)"
+  # MINMACS_TEST_HEADLESS=1 skips the image rendering, which runs only on a machine that may draw, as in test/minmacs.sh.
+  if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
+    echo "-- the menu and cards"
+    nn_out="$ROOT/build/render/noonoo"
+    rm -rf "$nn_out"; mkdir -p "$nn_out"
+    nnt render "$nn_out" >/dev/null 2>&1
+    check "noonoo: the render runs" 0 "$?"
+    check "noonoo: the render's DESIGN.md checks pass" 0 "$([ -f "$nn_out/checks.txt" ] && { grep -c '^FAIL' "$nn_out/checks.txt"; true; } || echo missing)"
+    grep '^FAIL' "$nn_out/checks.txt" 2>/dev/null | head -5
+    check "noonoo: the summary leads with the growth line" yes \
+      "$(grep -q '^TEXT summary The pip cache grew 7 MB in 14 days.' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: finished projects come first" "Finished projects" "$(grep -m1 '^TEXT section' "$nn_out/checks.txt" | sed 's/^TEXT section //')"
+    check "noonoo: the first action cleans finished projects" yes "$(grep -q '^TEXT action Clean Finished Projects' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: the header counts the finished project and the Trash" yes \
+      "$(grep '^TEXT header' "$nn_out/checks.txt" | grep -q '1 finished project · .*Trash holds' && echo yes || echo no)"
+    check "noonoo: a finished card links its owner to WorkForest" yes \
+      "$(grep -q '^TEXT fact finished | Owner | feat$' "$nn_out/checks.txt" && echo yes || echo no)"
+    check "noonoo: four appearances of the menu and of a card per section" yes \
+      "$([ "$(ls "$nn_out"/noonoo-menu-*.png 2>/dev/null | wc -l | tr -d ' ')" = 4 ] && [ "$(ls "$nn_out"/noonoo-card-*.png 2>/dev/null | wc -l | tr -d ' ')" -ge 12 ] && echo yes || echo no)"
+  fi
 
   echo "-- Postgres growth with a larger stale database"
   dd if=/dev/zero of="$nn_pg/base/16384/1259" bs=1048576 count=12 2>/dev/null
@@ -681,12 +686,14 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
 
   . ./test/noonoo/aged-caches.sh
+  . ./test/noonoo/aged-cache-coverage.sh
 
   . ./test/noonoo/trash.sh
 
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh
 
+  . ./test/noonoo/chrome-clones.sh
   . ./test/noonoo/playwright.sh
 
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.

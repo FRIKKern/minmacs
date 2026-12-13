@@ -47,12 +47,13 @@ The rule `noonoo.owner-state` decides every finding, so the model is never asked
 
 ## Menu
 
-The header is what deleting frees, then finished projects, what the Trash holds and the mode. The summary starts with the growth line when a row grows fast: at least `noonoo.growthMinBytes`, 1 GB by default, over the window, and doubling in a week or growing that much a week. Actions: Clean Finished Projects and Clean Leftovers. More holds Undo Last Clean and Scan Now. A card says why the item stays or how it goes and comes back, with the owner as a link row that opens WorkForest's worktree card. The link names the worktree by the repo index's path.
+The header is what deleting frees, then finished projects, what the Trash holds and the mode. The summary names a Chrome clone inventory change first, when there is one. It also shows the growth line when a row grows fast: at least `noonoo.growthMinBytes`, 1 GB by default, over the window, and doubling in a week or growing that much a week. Actions: Clean Finished Projects and Clean Leftovers. More holds Undo Last Clean and Scan Now. A card says why the item stays or how it goes and comes back, with the owner as a link row that opens WorkForest's worktree card. The link names the worktree by the repo index's path.
 
 ## Verbs
 
 - `clutter [list | show <id|path> | trends | check <path> | scan] [--json] [--dry-run]` reads.
 - `clutter list` shows what the Trash holds on its own line. The cleanup total covers items MinMacs can act on.
+- `clutter list --json` and `window --json` report `chromeClones` with `diskCount`, `cachedCount` and `stale`. The count comes from a directory-only check of the current user's clone folders that match the Chrome registry row. The text output and the Caches group show a note when the paths differ. The five-minute background check refreshes the Chrome row ahead of its usual schedule when it finds a difference. Sizes and whether a clone can go still come from the full scan and the action's fresh checks. Issue #279.
 - `clutter trends` ends with the whole disk, issue #89. Every scan writes the used bytes of the home folder's volume as one point a day, in the series `MMClutterSeries(MMClutterVolumeKind)`. The verb prints the disk's growth a day beside the rows, says how much of it the rows explain and how much grows in folders no row names, and names the swap in use when it is 1 GB or more. `--json` holds them as `volume` and `swapBytes`. It does not say which folder grew.
 - `clean <id|path|row> ... | --finished | --leftovers | --undo [rid] [--json] [--dry-run]` changes things, so it runs in the app. A member of a temp family names the family.
 - `clean <id|path|row> --command [--dry-run] [--json]` runs the row's own command for good. With `--dry-run` it runs only the dry-run form, in the CLI, and says what it would free. No mode, plan, Tidy or Wrap Up runs it, since `actionFor:step:` never returns it.

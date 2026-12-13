@@ -1,6 +1,7 @@
 // MMGit and MMGitPath, pattern P24. Ported from WFGit and WFGitPath in WorkForest's Common.m:71-105,
 // on top of MMRun, so a git that hangs is stopped at its time limit and its pipes are drained on one thread.
 #import "Core/Know/MMGit.h"
+#include <errno.h>
 #include <sys/stat.h>
 
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);   // MMGitFacts.m
@@ -47,7 +48,7 @@ NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NS
     NSData *out = nil;
     MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args ?: @[]], input,
                           MMGitEnvironment(), nil, timeout, &out, NULL);
-    if (!r.didRun || r.timedOut) return nil;
+    if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     NSString *s = [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
     if (!s) s = [[NSString alloc] initWithData:out encoding:NSISOLatin1StringEncoding];
@@ -59,7 +60,20 @@ NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout
     return MMGitInput(dir, args, nil, timeout, status);
 }
 
-/// git one | git patch-id --stable, piped through /bin/sh so a long diff streams and is never held in memory.
+NSNumber *MMGitParseCount(NSString *output) {
+    if (output.length < 2 || ![output hasSuffix:@"\n"]) return nil;
+    for (NSUInteger i = 0; i < output.length - 1; i++) {
+        unichar c = [output characterAtIndex:i];
+        if (c < '0' || c > '9') return nil;
+    }
+    const char *digits = output.UTF8String;
+    if (!digits) return nil;
+    errno = 0;
+    unsigned long long count = strtoull(digits, NULL, 10);
+    return errno == ERANGE ? nil : @(count);
+}
+
+/// git one | git patch-id --stable, piped through Bash so a long diff streams and either failure is reported.
 /// That pipe took WorkForest's peak from 1,192 MB to 3 MB in TESTS.md question 7. Returns patch-id's output.
 NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
     if (status) *status = -1;
@@ -69,9 +83,9 @@ NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input,
     // $0 is git and $1 the folder. The rest are the first git's arguments, passed through untouched.
     NSString *script = @"g=\"$0\"; d=\"$1\"; shift; \"$g\" -C \"$d\" --no-pager \"$@\" | \"$g\" -C \"$d\" patch-id --stable";
     NSData *out = nil;
-    MMRunResult r = MMRun(@"/bin/sh", [@[@"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
+    MMRunResult r = MMRun(@"/bin/bash", [@[@"-o", @"pipefail", @"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
                           MMGitEnvironment(), nil, timeout, &out, NULL);
-    if (!r.didRun || r.timedOut) return nil;
+    if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     return [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
 }
@@ -84,8 +98,7 @@ MMWorktree *MMWorktreeFresh(MMWorktree *w) {
     NSString *file = [gitDir stringByAppendingPathComponent:@"locked"];
     struct stat st;
     BOOL locked = stat(file.fileSystemRepresentation, &st) == 0 || errno != ENOENT;
-    NSString *reason = locked ? [[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL]
-                                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    NSString *reason = locked ? MMReadLine(file, NULL) : nil;
     if (!reason.length) reason = nil;
     if (locked == w.locked && (reason == w.lockReason || [reason isEqualToString:w.lockReason])) return w;
     MMWorktree *now = [MMWorktree path:w.path real:w.realPath repo:w.repo branch:w.branch locked:locked];

@@ -31,6 +31,8 @@
 /// P21 reads Codex's state_5.sqlite and thread_history_1.sqlite under $CODEX_HOME, read-only. TESTS.md question 10:
 /// mode=ro when the -shm file exists, which means Codex has the file open, and immutable=1 when it does not,
 /// because a read-only connection cannot create the -shm file and nothing writes then.
+/// Issue #114: SQLite reads each Codex file only through a descriptor opened with O_NONBLOCK and no links followed,
+/// once fstat says it is a regular file of this user's, so nothing swapped in after the check is read and no pipe waits.
 /// It never walks the rollout folders and never writes Codex's notify setting.
 /// pi sessions come from $PI_CODING_AGENT_SESSION_DIR, $PI_CODING_AGENT_DIR/sessions or ~/.pi/agent/sessions.
 /// How long a transcript that only grew keeps the facts of its last parse: a minute, and 15 seconds while someone
@@ -39,6 +41,15 @@ NSTimeInterval MMSessionsGrownParseEvery(void);
 
 /// How long a refresh waits for its read: 2 seconds once startWatching ran, as in the app, 20 in the CLI.
 NSTimeInterval MMSessionsReadWait(BOOL watching);
+
+/// Why the last read could not read a harness's sessions, in plain words such as "its folder is in Documents", or nil
+/// when it read them or there were none to read. harness: claude-code, codex or pi. Memory only: it opens nothing, so
+/// an agent's story asks it on any queue, issue #183, and tells a session it could not read from one it never had.
+NSString *MMSessionsUnreadWhy(NSString *harness);
+#ifdef MM_TESTS
+/// Compiled only with -DMM_TESTS. Sets what MMSessionsUnreadWhy answers for harness until the next read sets it.
+void MMSessionsSetUnreadWhy(NSString *harness, NSString *why);
+#endif
 #ifdef MM_TESTS
 /// Compiled only with -DMM_TESTS. hook runs on the read queue before each folder or file a read opens, so a check
 /// can hold one there as macOS holds an open() for a prompt. nil removes it.

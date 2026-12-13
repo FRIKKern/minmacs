@@ -32,6 +32,9 @@ int main(void) { @autoreleasepool {
     Out(@"no cut when it fits", @"short", MMCut(@"short", 11));
     Out(@"sentence", @"Stays.", MMSentence(@"stays"));
     Out(@"capitalized title keeps its end", @"Vite server", MMCapitalized(@"vite server"));
+    Out(@"an app name drops its parentheses", @"T3 Code Beta", MMAppName(@"T3 Code (Beta)"));
+    Out(@"an app name without them is unchanged", @"Google Chrome", MMAppName(@"Google Chrome"));
+    Out(@"an app name never gains a double space", @"Foo Bar 2", MMAppName(@"Foo (Bar) (2)"));
 
     NSMutableSet *glyphs = [NSMutableSet new];
     for (MMMark m = MMMarkWorking; m <= MMMarkUnknown; m++) [glyphs addObject:MMMarkGlyph(m)];

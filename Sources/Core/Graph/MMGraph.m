@@ -239,6 +239,7 @@ static uint64_t KnowDigest(MMFacts *f, BOOL sessionFields) {
     }
     h ^= Mix(MixAll(f.worktrees) + ++i);
     h ^= Mix(MixAll(f.clutter) + ++i);
+    h ^= Mix(MixObj(f.chromeCloneInventory) + ++i);
     uint64_t g = 0;
     for (MMWorktree *w in f.worktrees) g += MixObj([f gitFor:w]);
     h ^= Mix(g + ++i);
@@ -988,8 +989,9 @@ static NSArray<NSArray<MMClutterItem *> *> *ClutterOf(NSArray<MMWorkstream *> *s
     }
     c1 = ThreadNs();
     if (facts.generation != gen)                        // the generation is the graph's count, never the source's
-        facts = [[MMFacts generation:gen sample:facts.sample power:facts.power agents:facts.agents sessions:facts.sessions
-                           worktrees:facts.worktrees clutter:facts.clutter git:[self gitOf:facts]] withRemoteHosts:facts.remoteHosts];
+        facts = [[[MMFacts generation:gen sample:facts.sample power:facts.power agents:facts.agents sessions:facts.sessions
+                           worktrees:facts.worktrees clutter:facts.clutter git:[self gitOf:facts]] withRemoteHosts:facts.remoteHosts]
+                 withChromeCloneInventory:facts.chromeCloneInventory];
     // Each expert whose inputs did not change hands back its last findings. A forced build asks every expert.
     NSMutableArray *experts = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSNumber *> *digests = [NSMutableDictionary new];
