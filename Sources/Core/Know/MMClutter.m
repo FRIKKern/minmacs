@@ -984,6 +984,14 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
         else if (required && errno != ESRCH) use.complete = NO;
         if (!ReadOpenFiles(pid, see) && required && !ReadOpenFiles(pid, see)) use.complete = NO;
     }
+#ifdef MM_TESTS
+    // Only fixture processes must read in full in a test, so no real gap can be made to order. From the moment the file
+    // a fixture names exists, every census is incomplete, as one with a process it could not read would be. A check
+    // makes the file while the move holds, so only the census at the move is incomplete.
+    NSString *gap = MMClutterRoot().length ? Env(@"MINMACS_TEST_CENSUS_GAP") : nil;
+    struct stat gapStat;
+    if (gap && lstat(gap.fileSystemRepresentation, &gapStat) == 0) use.complete = NO;
+#endif
     free(pids);
     for (size_t i = 0; i < n; i++) free(rs[i].path);
     free(rs);
@@ -1118,23 +1126,24 @@ static const unsigned long kOnlyOpenOnce = _IOWR('A', 21, uint32_t);
 
 /// Issue #319. 0 when this check is the only user of the file it saw in the walk, EBUSY when something else uses it,
 /// ESTALE when another entry now has the name or the file changed since the walk, or the errno that stopped the check.
+/// EBUSY wins over ESTALE: on APFS, mapping a file whose atime is older than its ctime advances the atime, so a VM that
+/// maps its image after the walk also changes the stat, and only the kernel's answer names the use.
 /// O_NOFOLLOW_ANY refuses a link in any component, the last one too; with O_NOFOLLOW as well, open fails with EINVAL.
 static int PayloadEntryUse(NSString *path, const struct stat *seen) {
     int flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC;
     int fd = open(path.fileSystemRepresentation, flags);
     if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
-    struct stat st;
-    int error = 0;
-    if (fstat(fd, &st) != 0) error = errno;
-    // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
-    else if (!SameCacheStat(&st, seen)) error = ESTALE;
-    else {
-        uint32_t unused = 0;
-        error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
-#ifdef MM_TESTS
-        if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
-#endif
+    uint32_t unused = 0;
+    int error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    if (error != EBUSY) {
+        struct stat st;
+        // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
+        if (fstat(fd, &st) != 0) error = errno;
+        else if (!SameCacheStat(&st, seen)) error = ESTALE;
     }
+#ifdef MM_TESTS
+    if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
+#endif
     close(fd);
     return error;
 }
@@ -1347,7 +1356,13 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
         else if (!use.complete) why = kPayloadUseUnknown;
         else why = PayloadUseWhy(path, _manifest, images, use.otherAccounts, &found);
         // Last, the whole tree again: a file written and closed during the checks keeps its inode but not its stat.
-        if (!why) {
+        BOOL rewalk = YES;
+#ifdef MM_TESTS
+        // Each change the stat comparison in PayloadEntryUse sees also leaves a ctime this walk sees. A fixture turns
+        // the walk off, so a check shows the comparison on its own.
+        if (Env(@"MINMACS_TEST_PAYLOAD_NO_REWALK") && MMClutterRoot().length) rewalk = NO;
+#endif
+        if (!why && rewalk) {
             MMTreeFacts tree = GuardedTreeFacts(path, &_root, NULL, nil, _manifest);
             if (tree.failed || tree.unsafe || tree.tooBig) why = kPayloadChanged;
         }
