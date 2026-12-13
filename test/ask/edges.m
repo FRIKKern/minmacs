@@ -199,7 +199,54 @@ static void WatchdogEdges(NSString *home) {
     NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
     NSDictionary *logged = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     Check(@"watchdog: a restart records one stall", recorded && MMWatchdogStalls().count == 1 && [logged[@"ms"] doubleValue] >= 40);
+    double gapMs = [logged[@"longestGapMs"] doubleValue];
+    Check(@"watchdog: a live stall's JSON line says how many looks it rests on and the longest gap between them",
+          [logged[@"looks"] isKindOfClass:NSNumber.class] && [logged[@"longestGapMs"] isKindOfClass:NSNumber.class] &&
+          gapMs > 0 && gapMs <= [logged[@"ms"] doubleValue] + 0.1);
     [timer invalidate];
+}
+
+static const uint64_t kMs = 1000000;
+
+/// Issue #102: the looks and the longest gap between them, on a fake clock.
+static void WatchdogLooks(void) {
+    // Every millisecond, as when the watchdog thread gets its CPU: 60 looks, 1 ms apart, the last 0.5 ms before the end.
+    uint64_t at[64]; BOOL ready[64];
+    for (int k = 0; k < 60; k++) { at[k] = 1000 * kMs + (uint64_t)(k + 1) * kMs; ready[k] = YES; }
+    NSString *line = nil;
+    NSDictionary *s = MMWatchdogTestStall(1000 * kMs, at, ready, 60, 1060 * kMs + kMs / 2, 3, 1000, &line);
+    Check(@"watchdog looks: a watchdog with CPU looks every millisecond", [s[@"looks"] integerValue] == 60 && [s[@"longestGapMs"] doubleValue] == 1);
+    Check(@"watchdog looks: with main seen ready the whole pass, readyMs is the pass less main's CPU", [s[@"readyMs"] doubleValue] == 57.5);
+    Check(@"watchdog looks: the log line says the looks in words", [line containsString:@"the watchdog looked at main 60 times, at most 1 ms apart"]);
+
+    // The watchdog thread starved: 3 looks that saw main blocked, then none for 197 ms until the end. The gap counts as
+    // ready, so readyMs rests on the process's number, and the record shows it.
+    uint64_t starved[3] = { 1 * kMs, 2 * kMs, 3 * kMs };
+    BOOL blocked[3] = { NO, NO, NO };
+    s = MMWatchdogTestStall(0, starved, blocked, 3, 200 * kMs, 2, 150, &line);
+    Check(@"watchdog looks: a starved watchdog shows few looks and a long gap", [s[@"looks"] integerValue] == 3 && [s[@"longestGapMs"] doubleValue] == 197);
+    Check(@"watchdog looks: a starved watchdog's readyMs is the process's number", [s[@"readyMs"] doubleValue] == 150);
+    Check(@"watchdog looks: the starved case reads plainly in the log", [line containsString:@"looked at main 3 times, at most 197 ms apart"]);
+
+    // A first look late after the start: the gap from the start counts.
+    uint64_t late[2] = { 30 * kMs + kMs / 4, 31 * kMs };
+    BOOL seen[2] = { YES, YES };
+    s = MMWatchdogTestStall(0, late, seen, 2, 32 * kMs, 0, 0, &line);
+    Check(@"watchdog looks: the gap from the pass's start counts", [s[@"longestGapMs"] doubleValue] == 30.3 && [s[@"readyMs"] doubleValue] == 0);
+    Check(@"watchdog looks: one look reads as one time", [MMWatchdogTestStall(0, late, seen, 1, 32 * kMs, 0, 0, &line)[@"looks"] integerValue] == 1 &&
+          [line containsString:@"looked at main 1 time, at most 30 ms apart"]);
+
+    // No look at all: the whole pass is the gap.
+    s = MMWatchdogTestStall(5 * kMs, NULL, NULL, 0, 85 * kMs, 1, 20, &line);
+    Check(@"watchdog looks: no look makes the whole pass the gap", [s[@"looks"] integerValue] == 0 && [s[@"longestGapMs"] doubleValue] == 80 &&
+          [s[@"ms"] doubleValue] == 80 && [s[@"readyMs"] doubleValue] == 20);
+
+    // The shape of the JSON line: these keys and no others, numbers where numbers go.
+    NSSet *keys = [NSSet setWithArray:@[@"ms", @"cpuMs", @"readyMs", @"looks", @"longestGapMs", @"state", @"at", @"stack", @"what"]];
+    BOOL numbers = YES;
+    for (NSString *k in @[@"ms", @"cpuMs", @"readyMs", @"looks", @"longestGapMs", @"at"]) numbers = numbers && [s[k] isKindOfClass:NSNumber.class];
+    Check(@"watchdog looks: the JSON line has the stall's keys and no others", [[NSSet setWithArray:s.allKeys] isEqualToSet:keys] && numbers &&
+          [s[@"stack"] isKindOfClass:NSArray.class] && [s[@"state"] isEqual:@"runs"] && [s[@"what"] isKindOfClass:NSString.class]);
 }
 
 int main(void) {
@@ -209,6 +256,7 @@ int main(void) {
         AskEdges();
         RunnerEdges();
         WatchdogEdges(home);
+        WatchdogLooks();
         puts("END");
     }
     return 0;

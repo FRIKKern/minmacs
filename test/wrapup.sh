@@ -39,6 +39,24 @@ wu_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && echo yes || echo no; }
 # Only our fixture port: its listener is the server this section started or restored.
 wu_listener() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1; }
 wu_wait() { i=0; while [ $i -lt 100 ] && ! eval "$1"; do sleep 0.1; i=$((i+1)); done; }
+# wu_run <path>: a Wrap Up that runs, its JSON in J and its exit in r. On hosted CI runners a process sometimes has a
+# file open in the node_modules a fixture just wrote, and the fresh check refuses, kept: or cannot run now: "a running
+# process has a file open in it", before anything runs: no record, nothing moved. Only that refusal is tried again, up
+# to 5 times a second apart, each logged with the processes that hold files in the worktree. A refusal that never
+# clears still fails the case's own checks.
+wu_run() {
+  wu_try=0
+  while :; do
+    J=$("$T" verb work wrap-up "$1" --json); r=$?
+    [ "$r" = 1 ] && [ "$wu_try" -lt 5 ] || return 0
+    wu_why=$(echo "$J" | json "'' if 'rid' in j else j.get('error') or ''" 2>/dev/null)
+    case "$wu_why" in *": kept: a running process has a file open in it"|*": cannot run now: a running process has a file open in it") ;; *) return 0 ;; esac
+    wu_try=$((wu_try + 1))
+    printf '  info  wrapup: try %d was refused before it ran: %s; holding files in it: %s\n' "$wu_try" "$wu_why" \
+      "$(lsof -nP +D "$1" 2>/dev/null | awk 'NR > 1 { print $1 "/" $2 }' | sort -u | tr '\n' ' ')"
+    sleep 1
+  done
+}
 
 echo "-- fixtures in $wu"
 G() { git -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgsign=false -c init.defaultBranch=main -c advice.detachedHead=false "$@"; }
@@ -221,7 +239,7 @@ check "wrapup: a tab on a port no part stops stays open" yes "$(wu_tab "'yes' if
 check "wrapup: a tab on another host stays open" yes "$(wu_tab "'yes' if any(t['id'] == 15 for t in j['tabs']) else 'no'")"
 check "wrapup: a private window's tab is never closed" yes "$(wu_tab "'yes' if any(t['id'] == 21 for t in j['tabs']) and not any('private' in u for u in j['closed']) else 'no'")"
 check "wrapup: the browser still runs" yes "$(wu_alive "$WU_BROWSER_PID")"
-G -C "$A" rev-parse --verify -q feat >/dev/null; check "wrapup: the merged branch is deleted with -d" 1 "$?"
+check "wrapup: the merged branch stays at its commit" "$WU_HEAD" "$(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: git no longer lists it" no "$(G -C "$A" worktree list | grep -q "$F" && echo yes || echo no)"
 U=$(python3 - "$wu/minmacs.sqlite" "$RID" <<'PY'
 import json, sqlite3, sys
@@ -252,7 +270,8 @@ J=$("$T" verb restore "$RID" --json); r=$?
 check "wrapup: restore exits 0" 0 "$r"
 check "wrapup: restore says restored" True "$(echo "$J" | json "j['restored'][0]['restored']")"
 check "wrapup: the worktree is back at its commit" "$WU_HEAD" "$(G -C "$F" rev-parse HEAD 2>/dev/null)"
-check "wrapup: on its branch again" feat "$(G -C "$F" symbolic-ref --short HEAD 2>/dev/null)"
+check "wrapup: restored detached and kept its shared branch" "1 $WU_HEAD" \
+  "$(G -C "$F" symbolic-ref --quiet HEAD >/dev/null; echo $?) $(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: with .env" "DB_PASSWORD=wu-fixture" "$(cat "$F/.env" 2>/dev/null)"
 check "wrapup: with .env.local" "API_URL=http://127.0.0.1" "$(cat "$F/.env.local" 2>/dev/null)"
 check "wrapup: with node_modules" "module.exports = 1" "$(cat "$F/node_modules/pkg/index.js" 2>/dev/null)"
@@ -294,7 +313,7 @@ wu_removal_old smart
 echo "-- a part that fails stops the rest, and the record says which"
 for f in "$F" "$F/node_modules" "$F/.env.local"; do touch -h -t 202601010000 "$f"; done
 wu_helper 2 stubborn; WU_STUB=$(cat "$wu/pids/helper-2"); procs="$procs $WU_STUB"
-J=$("$T" verb work wrap-up "$F" --json); r=$?
+wu_run "$F"
 check "wrapup: a stubborn helper fails the run, exit 1" "1 failed" "$r $(echo "$J" | json "j['state']")"
 check "wrapup: the record names the helper part" "helpers yes" \
   "$(echo "$J" | json "j['failedPart']['step'] + (' yes' if '$WH' in j['failedPart']['title'] else ' ' + j['failedPart']['title'])")"
@@ -328,6 +347,7 @@ wu_removal_refused smart
 check "wrapup refused smart: node_modules, which the old Smart would delete, went back, and .env.local too" "restored restored" \
   "$(echo "$U" | json "j['parts']['caches']['state'] + ' ' + j['parts']['config']['state']")"
 wu_removal_waiting
+wu_removal_moved_stage
 
 echo "-- the invariants"
 check "wrapup: the experts run no git and no process for it" 0 \

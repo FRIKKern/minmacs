@@ -358,6 +358,9 @@ check "MMRun runs in cwd" /usr "$(rv cwd)"
 check "MMRun stops a child past its time limit" "1:-1:1" "$(rv timed_out):$(rv timed_out_status):$(rv stopped_within_2s)"
 check "MMRun kills a child that ignores SIGTERM" 1 "$(rv term_ignored_killed_within_3s)"
 check "MMRun survives a child that never reads its input" 0 "$(rv unread_input_status)"
+check "MMRun reports input the child did not read" 1 "$(rv unread_input_incomplete)"
+check "MMRun discards partial output on a pipe read error" 1 "$(rv read_capture_failed)"
+check "MMRun discards partial output on a poll error" 1 "$(rv poll_capture_failed)"
 check "MMRun returns when a grandchild holds the pipes past the limit" 1 "$(rv held_pipes_return_within_3s)"
 check "MMRun reports a tool that did not run" "0:-1" "$(rv missing_didRun):$(rv missing_status)"
 echo "-- MMSizer, TESTS.md question 11"
@@ -384,6 +387,24 @@ check "exact: a partial clone alone frees only its changed stretch" yes "$([ "$S
 check "exact: a partial clone and its base free the whole union" $((65536 + SZD)) "$(sze "$SZ/p")"
 check "quick: the estimate counts the pair low, as question 11 found" $((2 * SZD)) "$(szq "$SZ/p" | cut -d' ' -f2)"
 check "a missing root is one error" 1 "$("$KT" sizer quick "$SZ/none" | json "j['errors']")"
+# Issue #352: quick keeps only hard-linked inodes and one entry per clone family, and gives what keeping every inode
+# gave. A tree of plain files, hard links in and out, and clones in and out. shared counts the files whose freed share
+# a file outside can move, so a disk walk of a tree with none can be vouched for by the folder watch.
+mkdir -p "$SZ/mix/a/b" "$SZ/mixout"
+for i in 1 2 3 4 5 6 7 8; do head -c $((i * 3000)) /dev/urandom >"$SZ/mix/a/b/p$i"; done
+head -c 20000 /dev/urandom >"$SZ/mix/a/hin"; ln "$SZ/mix/a/hin" "$SZ/mix/hin2"
+head -c 20000 /dev/urandom >"$SZ/mix/a/hout"; ln "$SZ/mix/a/hout" "$SZ/mixout/hout2"
+head -c 40000 /dev/urandom >"$SZ/mix/cin"; cp -c "$SZ/mix/cin" "$SZ/mix/a/cin2"
+head -c 40000 /dev/urandom >"$SZ/mix/cout"; cp -c "$SZ/mix/cout" "$SZ/mixout/cout2"
+mkdir -p "$SZ/plain/x"; for i in 1 2 3; do head -c 9000 /dev/urandom >"$SZ/plain/x/f$i"; done
+sleep 0.2
+szs() { "$KT" sizer quick "$1" | json "'%s %d' % (j['sameAsAllInodes'], j['shared'])"; }
+check "quick: the lean tally matches every inode kept, for a clone pair" "True 2" "$(szs "$SZ/f")"
+check "  for a hard link outside" "True 1" "$(szs "$SZ/h")"
+check "  for a partial clone" "True 2" "$(szs "$SZ/p")"
+check "  for a clone whose twin is outside" "True 1" "$(szs "$SZ/q")"
+check "  for plain files, hard links and clones in and out together" "True 6" "$(szs "$SZ/mix")"
+check "  and plain files share nothing" "True 0" "$(szs "$SZ/plain")"
 
 C=$("$KT" cache)
 cv() { printf '%s\n' "$C" | sed -n "s/^$1=//p"; }

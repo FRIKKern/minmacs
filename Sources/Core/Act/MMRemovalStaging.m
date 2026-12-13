@@ -44,7 +44,7 @@ static NSString *Text(NSData *data) {
 }
 static NSString *OwnText(NSString *folder, NSString *name) { return Text(OwnRead(folder, name)); }
 
-static NSDictionary *ReadItemsAt(int dir, int *why) {
+NSDictionary *MMRemovalStagingItemsAt(int dir, int *why) {
     return DecodeItems(MMReadOwnPlainAt(dir, kItems, 16 << 20, why));
 }
 
@@ -79,7 +79,7 @@ static BOOL WriteItems(int dir, NSDictionary *all, BOOL newList) {
 
 BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString *rid, NSDictionary *identity) {
     int why = 0;
-    NSMutableDictionary *all = [ReadItemsAt(dir, &why) mutableCopy];
+    NSMutableDictionary *all = [MMRemovalStagingItemsAt(dir, &why) mutableCopy];
     if (!all && why != ENOENT) return NO;
     BOOL newList = !all;
     if (newList) all = [NSMutableDictionary new];
@@ -90,7 +90,7 @@ BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString 
 }
 
 BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identity) {
-    NSMutableDictionary *all = [ReadItemsAt(dir, NULL) mutableCopy];
+    NSMutableDictionary *all = [MMRemovalStagingItemsAt(dir, NULL) mutableCopy];
     NSMutableDictionary *entry = [MMRecordDict(all, name) mutableCopy];
     if (!entry || !MMRecordNumber(identity, @"ino")) return NO;
     // Where it was and which part staged it stay as they were written before the item moved.
@@ -111,7 +111,7 @@ NSString *MMRemovalStagingListsAnother(NSString *stagedAt) {
 }
 
 void MMRemovalStagingForgetItem(int dir, NSString *name) {
-    NSMutableDictionary *all = [ReadItemsAt(dir, NULL) mutableCopy];
+    NSMutableDictionary *all = [MMRemovalStagingItemsAt(dir, NULL) mutableCopy];
     if (!all[name]) return;
     [all removeObjectForKey:name];
     (void)WriteItems(dir, all, NO);

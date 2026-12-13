@@ -203,6 +203,13 @@ static int Run(void) {
     r = MMRun(@"/usr/bin/true", @[], [NSMutableData dataWithLength:4 * 1024 * 1024], nil, nil, 5, &o, NULL);
     usleep(200000);
     Line(@"unread_input_status", @(r.status));
+    Line(@"unread_input_incomplete", @(!r.inputComplete));
+    for (NSString *kind in @[@"read", @"poll"]) {
+        setenv("MINMACS_TEST_RUN_CAPTURE_ERROR", kind.UTF8String, 1);
+        r = MMRun(@"/bin/sh", @[@"-c", @"printf partial; exec /bin/sleep 1"], nil, nil, nil, 5, &o, &e);
+        unsetenv("MINMACS_TEST_RUN_CAPTURE_ERROR");
+        Line([kind stringByAppendingString:@"_capture_failed"], @(r.didRun && r.status == -1 && !r.timedOut && !o && !e));
+    }
     // A grandchild that keeps the pipes open past the limit. The call still returns, and stops reading.
     NSString *gpid = [NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] stringByAppendingPathComponent:@"know-grandchild.pid"];
     t0 = NSDate.date;
@@ -287,8 +294,11 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"sizer"] && rest.count > 1) {
             NSArray *paths = [rest subarrayWithRange:NSMakeRange(1, rest.count - 1)];
             if ([rest[0] isEqualToString:@"quick"]) {
-                MMSize z = [MMSizer quick:paths[0]];
-                Print(@{ @"allocated": @(z.allocated), @"freed": @(z.freedIfDeleted), @"files": @(z.files), @"errors": @(z.errors) });
+                MMSize z = [MMSizer quick:paths[0]], o = MMSizerQuickAllInodes(paths[0]);
+                // Issue #352: the lean tally gives what the tally that kept every inode gave.
+                BOOL same = z.allocated == o.allocated && z.freedIfDeleted == o.freedIfDeleted && z.files == o.files && z.errors == o.errors;
+                Print(@{ @"allocated": @(z.allocated), @"freed": @(z.freedIfDeleted), @"files": @(z.files), @"errors": @(z.errors),
+                         @"shared": @(z.sharedFiles), @"sameAsAllInodes": @(same) });
             } else Print(@{ @"freed": @([MMSizer exact:paths]) });
             return 0;
         }
