@@ -1,9 +1,20 @@
 #import "MMCard.h"
+#import <objc/runtime.h>
+#import <stdatomic.h>
+#import "MMCardFit.h"
 #import "MMFormat.h"
 
 static const CGFloat kPad = 16, kTextSize = 12.5, kFactSize = 12, kLabelSize = 11.5;
 static const CGFloat kItemText = 24;   // where a native menu item's title text starts, past the state column
 static const CGFloat kItemTitleTop = 3; // how far below a native item's top its title's line starts
+
+/// A card's view holds its card, so a status measured off main finds the card for as long as its view is shown.
+static const void *kCardOfView = &kCardOfView;
+
+#ifdef MM_TESTS
+static atomic_uint gSwaps;
+NSUInteger MMCardStatusSwaps(void) { return atomic_load(&gSwaps); }
+#endif
 
 #pragma mark Links
 
@@ -126,31 +137,84 @@ static CGFloat ValueWidth(void) { return Inner() - MMLabelColumn - 10; }
     return self.statusColor ?: MMMarkColor(self.mark);
 }
 
-/// The mark, the bold status word and as many whole sentences of the status text as fit in two lines.
-- (NSAttributedString *)statusString {
-    NSFont *bold = [NSFont systemFontOfSize:kTextSize weight:NSFontWeightSemibold];
-    NSAttributedString *(^build)(NSString *) = ^NSAttributedString *(NSString *rest) {
-        NSMutableAttributedString *a = [NSMutableAttributedString new];
-        if (self.mark != MMMarkNone)
-            [a appendAttributedString:[[NSAttributedString alloc] initWithString:[MMMarkGlyph(self.mark) stringByAppendingString:@" "] attributes:@{
-                NSFontAttributeName: bold, NSForegroundColorAttributeName: MMMarkColor(self.mark)}]];
-        [a appendAttributedString:MMRich(self.statusWord ?: @"", [self wordColor], rest, kTextSize)];
-        return a;
-    };
-    NSString *text = self.statusText ?: @"";
+static NSString *Trimmed(NSString *s) { return [s ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
+
+/// As many whole sentences of the status text as fit in two lines after the mark and the bold status word. It touches
+/// no view and no color, only NSFont and NSAttributedString, so it runs on MMCardFit's queue as well as on main:
+/// the soak saw main held 64 to 73 ms here on a fresh VM, one measurement a sentence.
+static NSString *FitStatus(MMMark mark, NSString *word, NSString *text) {
+    NSFont *bold = [NSFont systemFontOfSize:kTextSize weight:NSFontWeightSemibold], *plain = [NSFont systemFontOfSize:kTextSize];
+    // The same runs as -statusWith: draws, without their colors, which do not change where a line breaks.
+    NSString *head = [(mark != MMMarkNone ? [MMMarkGlyph(mark) stringByAppendingString:@" "] : @"") stringByAppendingString:word ?: @""];
+    text = text ?: @"";
     NSMutableArray *parts = [NSMutableArray new];
-    [text enumerateSubstringsInRange:NSMakeRange(0, text.length) options:NSStringEnumerationBySentences usingBlock:^(NSString *s, NSRange r, NSRange er, BOOL *stop) {
+    [text enumerateSubstringsInRange:NSMakeRange(0, text.length) options:NSStringEnumerationBySentences usingBlock:^(NSString *x, NSRange r, NSRange er, BOOL *stop) {
         [parts addObject:[text substringWithRange:er]];
     }];
     CGFloat limit = MMLinesHeight(bold, MMMaxCardStatusLines);
     NSMutableString *out = [NSMutableString new];
     for (NSString *p in parts) {
-        NSString *next = [[out stringByAppendingString:p] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        CGFloat h = [build(next) boundingRectWithSize:NSMakeSize(Inner(), 4000) options:NSStringDrawingUsesLineFragmentOrigin].size.height;
+        NSString *next = Trimmed([out stringByAppendingString:p]);
+        NSMutableAttributedString *a = [[NSMutableAttributedString alloc] initWithString:head attributes:@{NSFontAttributeName: bold}];
+        if (next.length) [a appendAttributedString:[[NSAttributedString alloc] initWithString:[@" " stringByAppendingString:next] attributes:@{NSFontAttributeName: plain}]];
+        CGFloat h = [a boundingRectWithSize:NSMakeSize(Inner(), 4000) options:NSStringDrawingUsesLineFragmentOrigin].size.height;
         if (h > limit && out.length) break;
         [out appendString:p];
     }
-    return build([out stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
+    return Trimmed(out);
+}
+
+- (NSString *)fitKey { return MMCardFitKey(self.mark, self.statusWord ?: @"", self.statusText ?: @""); }
+
+/// The mark, the bold status word and rest, the status text as it shows.
+- (NSAttributedString *)statusWith:(NSString *)rest {
+    NSFont *bold = [NSFont systemFontOfSize:kTextSize weight:NSFontWeightSemibold];
+    NSMutableAttributedString *a = [NSMutableAttributedString new];
+    if (self.mark != MMMarkNone)
+        [a appendAttributedString:[[NSAttributedString alloc] initWithString:[MMMarkGlyph(self.mark) stringByAppendingString:@" "] attributes:@{
+            NSFontAttributeName: bold, NSForegroundColorAttributeName: MMMarkColor(self.mark)}]];
+    [a appendAttributedString:MMRich(self.statusWord ?: @"", [self wordColor], rest, kTextSize)];
+    return a;
+}
+
+/// The mark, the bold status word and as many whole sentences of the status text as fit in two lines, measured here
+/// unless that content was measured before. The render check and -layoutProblems read it at once.
+- (NSAttributedString *)statusString {
+    NSString *key = [self fitKey], *fitted = MMCardFitKept(key);
+    if (!fitted) { fitted = FitStatus(self.mark, self.statusWord, self.statusText); MMCardFitKeep(key, fitted); }
+    return [self statusWith:fitted];
+}
+
+/// Off main, the card shows its whole status text at first, cut at two lines by the field, and asks MMCardFit for
+/// the whole sentences that fit. The result replaces that field only while it still means something.
+- (void)fitLater:(NSString *)key field:(NSTextField *)field in:(NSStackView *)s {
+    MMMark mark = self.mark;
+    NSString *word = [self.statusWord copy] ?: @"", *text = [self.statusText copy] ?: @"";
+    __weak MMCard *weakCard = self;
+    __weak NSTextField *weakField = field;
+    __weak NSStackView *weakStack = s;
+    MMCardFitRequest(key, ^NSString *{ return FitStatus(mark, word, text); }, ^(NSString *fitted) {
+        MMCard *c = weakCard; NSTextField *f = weakField; NSStackView *st = weakStack;
+        // The card or its view went away while it was measured, as when the menu closed: nothing to write to.
+        if (!c || !f || !st) return;
+        // The card's status changed since it asked: this result is for content it no longer shows.
+        if (![key isEqualToString:[c fitKey]]) return;
+        [c showStatus:fitted replacing:f in:st];
+    });
+}
+
+/// Main thread. The measured status in place of the stand-in, and the card's view at its new height.
+- (void)showStatus:(NSString *)fitted replacing:(NSTextField *)old in:(NSStackView *)s {
+    NSUInteger at = [s.arrangedSubviews indexOfObject:old];
+    if (at == NSNotFound) return;
+#ifdef MM_TESTS
+    atomic_fetch_add(&gSwaps, 1);
+#endif
+    NSTextField *f = MMParaRich([self statusWith:fitted], Inner(), MMMaxCardStatusLines);
+    [s insertArrangedSubview:f atIndex:at];
+    [s removeArrangedSubview:old];
+    [old removeFromSuperview];
+    s.frame = NSMakeRect(0, 0, MMMenuWidth, s.fittingSize.height);
 }
 
 - (NSString *)noteString {
@@ -169,7 +233,12 @@ static CGFloat ValueWidth(void) { return Inner() - MMLabelColumn - 10; }
     s.edgeInsets = NSEdgeInsetsMake(10, kPad, _links.count ? MAX(2, ItemPitch() - FactLine() - kItemTitleTop) : 10, kPad);
 
     [s addArrangedSubview:MMPara(MMCapitalized(self.title), [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor, inner, MMMaxCardTitleLines)];
-    [s addArrangedSubview:MMParaRich([self statusString], inner, MMMaxCardStatusLines)];
+    // Off main, a status never measured before shows whole at first and is measured on MMCardFit's queue. Main never
+    // measures it here: the field's two lines cut the stand-in, which costs one layout, the one any status costs.
+    NSString *key = [self fitKey];
+    BOOL later = MMCardMeasuresOffMain() && !MMCardFitKept(key);
+    NSTextField *status = MMParaRich(later ? [self statusWith:Trimmed(self.statusText)] : [self statusString], inner, MMMaxCardStatusLines);
+    [s addArrangedSubview:status];
 
     // Facts as label and value, in two columns. The label column is the same on every card.
     if (_facts.count > _links.count) {
@@ -196,6 +265,8 @@ static CGFloat ValueWidth(void) { return Inner() - MMLabelColumn - 10; }
     NSSize fit = s.fittingSize;
     s.frame = NSMakeRect(0, 0, MMMenuWidth, fit.height);
     NSMenuItem *i = [NSMenuItem new]; i.view = s;
+    objc_setAssociatedObject(s, kCardOfView, self, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (later) [self fitLater:key field:status in:s];
     return i;
 }
 

@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #import <stdatomic.h>
 #import "Core/MMExpert.h"
+#import "MMCardFit.h"
 
 const NSUInteger MMOneIconRows = 3;
 
@@ -111,6 +112,8 @@ static NSMenu *LazyCard(NSString *fid, MMCardProvider cards) {
     l.findingID = fid; l.cards = cards;
     objc_setAssociatedObject(m, kLazyKey, l, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     m.delegate = l;
+    // A hover may follow: the card's fonts and text layout load off main now, once, not in the hover's pass of main.
+    if (MMCardMeasuresOffMain()) MMCardFitWarm();
     return m;
 }
 

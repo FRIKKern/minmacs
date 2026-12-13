@@ -46,6 +46,11 @@
 - (NSArray<NSString *> *)layoutProblems;
 @end
 
+#ifdef MM_TESTS
+/// How many times a status measured off main replaced the stand-in in a card's view.
+NSUInteger MMCardStatusSwaps(void);
+#endif
+
 /// Opens a link: what the shell set with MMSetLinkOpener, with the expert id and the finding id of the link.
 /// The one mechanism for every expert. Main thread. Does nothing when no opener is set, as in the render tool.
 void MMOpenLink(NSString *expert, NSString *key);
