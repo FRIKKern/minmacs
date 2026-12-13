@@ -164,5 +164,28 @@ else
   cat "$MINMACS_HOME/ui/kit.log"
 fi
 
+# A card's status is fitted off main, Sources/UI/MMCardFit.h: the nightly Soak saw main held 64 to 73 ms measuring it.
+# test/ui/cardfit.m holds each measurement on the queue with MM_TESTS's gate, so its checks never wait on timing.
+if clang -fobjc-arc -Wall -DMM_TESTS -mmacosx-version-min=14.0 -ISources -framework Cocoa \
+     $(find Sources/UI -name '*.m' | LC_ALL=C sort) Sources/Core/MMSpecs.m test/ui/cardfit.m -o "$MINMACS_HOME/ui/cardfit" >"$MINMACS_HOME/ui/cardfit.log" 2>&1; then
+  check "test/ui/cardfit.m builds with no warnings" 0 "$(grep -c "warning:" "$MINMACS_HOME/ui/cardfit.log")"
+  ui_tab=$(printf '\t')
+  perl -e 'alarm shift; exec @ARGV' 60 "$MINMACS_HOME/ui/cardfit" >"$MINMACS_HOME/ui/cardfit.out" 2>&1
+  check "test/ui/cardfit.m runs" 0 "$?"
+  check "test/ui/cardfit.m ran all its checks" 17 "$(grep -c "^card fit" "$MINMACS_HOME/ui/cardfit.out")"
+  while IFS="$ui_tab" read -r ui_n ui_w ui_g; do check "$ui_n" "$ui_w" "$ui_g"; done <"$MINMACS_HOME/ui/cardfit.out"
+else
+  check "test/ui/cardfit.m builds" 0 1
+  cat "$MINMACS_HOME/ui/cardfit.log"
+fi
+# Off main only fonts and attributed strings: the fitter and the card's FitStatus name no view, no color and no self,
+# and run no timer. The app and the soak turn it on; nothing else does, so the renders stay as they were.
+check "the card's fitting off main touches no view and runs no timer" "0 0 0" \
+  "$(grep -cE 'NSView|NSTextField|NSStackView|NSMenu|NSWindow|NSColor' Sources/UI/MMCardFit.h Sources/UI/MMCardFit.m | awk -F: '{s+=$2} END {print s+0}') $(awk '/^static NSString \*FitStatus\(/,/^}/' Sources/UI/MMCard.m | grep -cE 'NSView|NSTextField|NSStackView|NSMenu|NSColor|self') $(grep -cE 'NSTimer|dispatch_source|dispatch_after|MMTimer\(|afterDelay' Sources/UI/MMCardFit.m)"
+check "the app and the soak fit cards off main, and only they" "1 1 2" \
+  "$(grep -c 'MMCardMeasureOffMain(YES)' Sources/Shell/MMShell.m) $(grep -c 'MMCardMeasureOffMain(YES)' tools/soak/soak.m) $(grep -rl 'MMCardMeasureOffMain(YES)' Sources tools | grep -c .)"
+check "the card and its fitter stay under 500 lines" 0 \
+  "$(wc -l Sources/UI/MMCard.m Sources/UI/MMCardFit.m test/ui/cardfit.m | awk '$2 != "total" && $1 >= 500' | grep -c .)"
+
 if [ "${ui_alone:-0}" = 1 ]; then echo; echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; fi
 # ===== end of UI =====
