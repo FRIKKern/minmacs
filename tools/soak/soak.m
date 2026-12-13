@@ -18,6 +18,7 @@
 #import "Shell/MMShell.h"
 #import "Shell/MMWatchdog.h"
 #import "UI/MMSpecMenu.h"
+#import "UI/MMCardFit.h"
 
 static BOOL Inside(NSString *path, NSString *dir) {
     NSString *p = path.stringByStandardizingPath, *d = dir.stringByStandardizingPath;
@@ -127,6 +128,7 @@ int main(int argc, const char *argv[]) {
         setsid();
 
         [NSApplication sharedApplication].activationPolicy = NSApplicationActivationPolicyProhibited;
+        MMCardMeasureOffMain(YES);   // as the app does, MMShell.m: a card's status is fitted off main
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         NSUInteger experts = MMRegisterBuiltInExperts();
         NSMutableArray *notIdle = [NSMutableArray new];
