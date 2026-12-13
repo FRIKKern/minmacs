@@ -228,6 +228,12 @@ static void WalkFailure(NSMutableDictionary *unreadable, NSString *path, int cod
     if (code != ENOENT && code != ENOTDIR) unreadable[path] = @(code);
 }
 
+static BOOL CheckoutReadable(NSString *dir, NSMutableDictionary *unreadable) {
+    if (access(dir.fileSystemRepresentation, R_OK | X_OK) == 0) return YES;
+    WalkFailure(unreadable, dir, errno);
+    return NO;
+}
+
 static NSArray<NSString *> *WalkNames(NSString *folder, NSString *root, NSMutableDictionary *unreadable) {
     NSError *error = nil;
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:&error];
@@ -248,7 +254,7 @@ static void Walk(NSString *dir, NSInteger depth, BOOL root, NSSet *skip, NSMutab
     struct stat st;
     // stat follows a symlinked .git as fileExistsAtPath did. lstat below never follows a symlinked folder.
     if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) {
-        if (access(dir.fileSystemRepresentation, R_OK | X_OK) != 0) { WalkFailure(unreadable, dir, errno); return; }
+        if (!CheckoutReadable(dir, unreadable)) return;
         [(S_ISDIR(st.st_mode) ? mains : linked) addObject:dir];
         if (!root) return;   // a scan root that is itself a repo is still searched
     } else if (errno != ENOENT && errno != ENOTDIR) {
@@ -282,7 +288,8 @@ static NSMutableDictionary *Entry(NSString *path, NSString *repo, NSString *gitD
 static NSString *LinkedLine(NSString *path, NSString *scope, NSMutableDictionary *unreadable) {
     int why;
     NSString *line = MMReadLine(path, &why);
-    if (why == EACCES || why == EPERM) WalkFailure(unreadable, scope, why);
+    // A pipe, socket or device cannot hold Git metadata.
+    if (why && why != EFTYPE) WalkFailure(unreadable, scope, why);
     return line;
 }
 
@@ -321,6 +328,7 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
             struct stat st;
             if (!dir.length) continue;
             if (stat([dir stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &st) == 0) {
+                if (!CheckoutReadable(dir, unreadable)) continue;
                 [linked addObject:dir];
                 if (!discoveredBy[dir]) discoveredBy[dir] = repo;
             } else WalkFailure(unreadable, dir, errno);

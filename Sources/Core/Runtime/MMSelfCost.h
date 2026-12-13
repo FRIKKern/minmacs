@@ -18,13 +18,14 @@ typedef struct {
     double idleWakeups, interruptWakeups;   // counts since launch
     uint64_t footprint, peak, read, written, logicalWritten;  // bytes
     double running;                         // seconds since it started, by mach time, so a sleep does not count
+    uint64_t start;                         // kernel start time, in Mach ticks, to recognize a reused pid
 } MMSelfRead;
 
 /// One proc_pid_rusage of pid. ok is NO when pid does not answer.
 MMSelfRead MMSelfReadPid(pid_t pid);
 
 /// The report from two reads `secs` apart: {pid, runningSeconds, now, sinceLaunch, memory, disk, budgets, over}.
-/// With secs at 0 there is no rate now, and `now` is left out. `over` names each budget that is over:
+/// Without two valid reads of the same process a positive interval apart, `now` is left out. `over` names each budget that is over:
 /// cpuSinceLaunch, idleWakeupsSinceLaunch, memoryNow, cpuNow and idleWakeupsNow. The budgets a row judges by are the
 /// first three, MMSelfJudged: a rate now over a few seconds counts the window that is drawing it.
 NSDictionary *MMSelfReport(pid_t pid, MMSelfRead a, MMSelfRead b, double secs);
@@ -43,8 +44,7 @@ NSDictionary *_Nullable MMSelfSinceLaunch(pid_t pid);
 /// is left out. It adds version and build, as core.sock's ping says them. Any queue; the caller keeps it off main.
 NSDictionary *_Nullable MMSelfOnBuild(void);
 
-/// The report of two reads with version and build, as `minmacs self` and MMSelfOnBuild make it. `before` with ok NO
-/// or secs at 0 gives no now.
+/// The report of two reads with version and build, as `minmacs self` and MMSelfOnBuild make it.
 NSDictionary *MMSelfReportWith(pid_t pid, MMSelfRead before, MMSelfRead now, double secs, NSString *version, NSString *_Nullable build);
 
 NS_ASSUME_NONNULL_END

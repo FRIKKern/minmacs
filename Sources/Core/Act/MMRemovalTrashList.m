@@ -66,7 +66,7 @@ static BOOL Write(NSString *path, NSArray<NSDictionary *> *items) {
     if (!FolderIsOurs(dir) || ![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
         !FolderIsOurs(dir)) return NO;
     NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"items": items} options:NSJSONWritingWithoutEscapingSlashes error:nil];
-    return data && [data writeToFile:path atomically:YES];
+    return data && MMWriteOwnFile(path, data);   // issue #179: never through Foundation's own temporary folder
 }
 
 NSString *const MMRemovalTrashListUnwritten = @"MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is";

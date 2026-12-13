@@ -34,7 +34,8 @@ nnr_fill() {
 # Cleans one path and prints: exit, gone or kept, then the newest record's choice, deleted, trashed count,
 # deleted count and canRestore.
 nnr_go() {
-  nnx verb clean "$1" >/dev/null 2>&1; nnr_x=$?
+  nnx verb clean "$1" >"$nn/nnr-clean.txt" 2>&1; nnr_x=$?
+  [ "$nnr_x" -eq 0 ] || cat "$nn/nnr-clean.txt" >&2
   echo "$nnr_x $([ -e "$1" ] && echo kept || echo gone) $(nn_undo '"%s %s %d %d %s" % (j[0]["payload"]["removal"]["choice"], j[0]["payload"]["removal"]["deleted"], len(j[0]["payload"].get("trashed", [])) + len(j[0]["payload"].get("held", {}).get("members", [])), len(j[0]["payload"].get("deleted", [])), j[0]["canRestore"])')"
 }
 # Undoes the newest record and prints: exit, then back or missing for the path.

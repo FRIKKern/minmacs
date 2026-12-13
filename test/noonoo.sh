@@ -1,13 +1,14 @@
 # ===== Noo-Noo: the clutter catalog, its walls, removal with undo, and disk trends, issues #28, #29 and #30 =====
 # Sourced by test.sh after core. Builds the Noo-Noo fixture tool with the permissions and window CLI under -DMM_TESTS.
-# Fixtures only, all inside $MINMACS_HOME/nn<pid>: a stand-in for / under root/, with a home, /private/tmp and $TMPDIR,
-# a git repo with a worktree, caches, a simulator Devices folder, agent scratch, temp families and transcripts.
+# Fixtures only, all inside $MINMACS_HOME/nn<pid>.noindex. These include a stand-in for / under root/, a git repo
+# with a worktree, caches, simulator Devices, agent scratch, temp families and transcripts.
 # The tool runs with its own MINMACS_HOME, the nn folder, and MINMACS_CLUTTER_ROOT inside it, so it never reads the
 # person's files. Tool commands run only the fake xcrun in $MINMACS_TOOLS. With MINMACS_HOME set, MMUndo moves items
 # into $nn/Trash, never the person's Trash, and every check that moves one restores it. Cleanup stops only the pid
 # this section started.
 
-nn=$MINMACS_HOME_P/nn$$
+# RUNNER_TEMP can be indexed. A Spotlight worker opening a fixture cache makes Noo-Noo keep it as in use.
+nn=$MINMACS_HOME_P/nn$$.noindex
 nnr="$nn/root"; nnh="$nnr/home"
 mkdir -p "$nn/tools" "$nnh" "$nn/claude/projects" "$nn/codex"
 nn_tab=$(printf '\t')
@@ -681,12 +682,14 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
        "$BIN" clutter scan >"$nnc/badrows.txt" 2>&1; echo $?)"
 
   . ./test/noonoo/aged-caches.sh
+  . ./test/noonoo/aged-cache-coverage.sh
 
   . ./test/noonoo/trash.sh
 
   # A temp-folder family judged member by member, in a home of its own: test/noonoo/families.sh.
   . ./test/noonoo/families.sh
 
+  . ./test/noonoo/chrome-clones.sh
   . ./test/noonoo/playwright.sh
 
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.

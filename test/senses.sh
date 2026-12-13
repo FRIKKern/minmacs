@@ -158,6 +158,13 @@ check "node_modules is filtered in the callback" False "$(sj 'j["sawSkipped"]')"
 check "stop saves the event id" 1 "$(sj 'j["savedId"]')"
 check "the next watch replays what changed while stopped" True "$(sj 'j["replayed"]')"
 check "it replays nothing from before the saved id" False "$(sj 'j["replayedBeforeSavedId"]')"
+# The probe judges each passed-on event by its id against the saved id. Say which ones, folder@id, either way.
+if [ "$(sj 'j["replayedBeforeSavedId"]')" != False ]; then
+  echo "  note  saved id $(sj 'j["savedEventId"]'); passed on at or before it: $(sj 'j["passedOnAtOrBeforeSavedId"]')"
+fi
+if [ -n "$(sj 'j["srcAfterSavedId"]')" ]; then
+  echo "  note  src came again after saved id $(sj 'j["savedEventId"]'), a new event: $(sj 'j["srcAfterSavedId"]')"
+fi
 check "callbacks run on the watch's queue" no.guerrilla.minmacs.core.fixture "$(sj 'j["label"]')"
 check "a replayed event that FSEvents delivers once more is passed on once, and no other is left out" \
   "/w/five /w/seven /w/six /w/eight" "$(sj 'j["passedOn"]')"
