@@ -9,11 +9,13 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static const size_t kMaxRequest = 4 << 20;     // a request line past 4 MB is refused
@@ -41,45 +43,63 @@ static BOOL Address(NSString *path, struct sockaddr_un *addr) {
     return YES;
 }
 
-/// Binds fd to path through a folder only this uid can enter, <support>/.s<pid>, made 0700 by mkdir with no change
-/// of the umask: the socket is bound there, set to 0600, and renamed over path. NO with *why when any step fails, and
-/// then nothing is left in that folder.
-static BOOL BindPrivately(int fd, NSString *path, NSString **why) {
-    NSString *dir = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:[NSString stringWithFormat:@".s%d", (int)getpid()]];
-    NSString *tmp = [dir stringByAppendingPathComponent:@"s"];
-    struct sockaddr_un at, to;
-    if (!Address(tmp, &at) || !Address(path, &to)) { *why = @"the support folder path is too long for core.sock"; return NO; }
-    // A folder left by a crashed process with this pid: only its socket is ever in it.
+/// Prepares a listening socket in a private folder, then publishes it without changing the process's umask.
+static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, struct stat *bound, NSString **why) {
+    char dir[sizeof to->sun_path];
+    NSString *template = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@".XXXXXX"];
+    const char *p = template.fileSystemRepresentation;
+    if (!p || strlcpy(dir, p, sizeof dir) > sizeof dir - sizeof "/s") {
+        *why = @"the support folder path is too long for core.sock";
+        return NO;
+    }
+    if (!mkdtemp(dir)) { *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)]; return NO; }
+    struct sockaddr_un at = { .sun_family = AF_UNIX };
+    snprintf(at.sun_path, sizeof at.sun_path, "%s/s", dir);
+    at.sun_len = (uint8_t)SUN_LEN(&at);
+    BOOL ready = bind(fd, (struct sockaddr *)&at, at.sun_len) == 0 &&
+                 chmod(at.sun_path, 0600) == 0 && listen(fd, 16) == 0 && lstat(at.sun_path, bound) == 0;
+    if (!ready) *why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
+    // The instance lock is held. Replace a stale socket left by an earlier server, and preserve other files.
+    if (ready) {
+        struct stat old;
+        if (lstat(to->sun_path, &old) == 0) {
+            if (S_ISSOCK(old.st_mode) && old.st_uid == getuid()) ready = unlink(to->sun_path) == 0;
+            else { ready = NO; errno = EEXIST; }
+        } else ready = errno == ENOENT;
+        if (ready) ready = renamex_np(at.sun_path, to->sun_path, RENAME_EXCL) == 0;
+        if (!ready) *why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
+    }
     unlink(at.sun_path);
-    rmdir(dir.fileSystemRepresentation);
-    if (mkdir(dir.fileSystemRepresentation, 0700) != 0) { *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)]; return NO; }
-    BOOL ok = NO;
+    rmdir(dir);
+    return ready;
+}
+
+static void RemoveSocket(NSString *path, const struct stat *bound) {
     struct stat st;
-    // The folder must be the one just made: a folder of this uid's with no way in for anyone else.
-    if (lstat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 077) == 0) {
-        if (bind(fd, (struct sockaddr *)&at, at.sun_len) == 0 && chmod(at.sun_path, 0600) == 0 && rename(at.sun_path, to.sun_path) == 0) ok = YES;
-        else *why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
-    } else *why = @"core.sock folder is not the one MinMacs made";
-    unlink(at.sun_path);
-    rmdir(dir.fileSystemRepresentation);
-    return ok;
+    const char *p = path.fileSystemRepresentation;
+    if (lstat(p, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_dev == bound->st_dev && st.st_ino == bound->st_ino) unlink(p);
+}
+
+static double Now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / (double)NSEC_PER_SEC; }
+
+static BOOL ConfigureSocket(int fd) {
+    return fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0;
 }
 
 /// Waits until fd is readable or writable, at most until deadline. NO on timeout or error.
-static BOOL WaitFor(int fd, short events, NSDate *deadline) {
+static BOOL WaitFor(int fd, short events, double deadline) {
     for (;;) {
-        double left = deadline.timeIntervalSinceNow;
+        double left = deadline - Now();
         if (left <= 0) return NO;
         struct pollfd p = { .fd = fd, .events = events };
-        int r = poll(&p, 1, (int)ceil(left * 1000));
-        if (r > 0) return YES;
-        if (r == 0) return NO;
-        if (errno != EINTR) return NO;
+        int r = poll(&p, 1, (int)fmin(ceil(left * 1000), INT_MAX));
+        if (r > 0) return (p.revents & (events | POLLHUP | POLLERR)) != 0;
+        if (r < 0 && errno != EINTR) return NO;
     }
 }
 
 /// Reads one line, or everything until the peer closes. nil on timeout, error or a line past max bytes.
-static NSData *ReadLine(int fd, NSDate *deadline, size_t max) {
+static NSData *ReadLine(int fd, double deadline, size_t max) {
     NSMutableData *d = [NSMutableData new];
     char buf[16384];
     for (;;) {
@@ -89,13 +109,14 @@ static NSData *ReadLine(int fd, NSDate *deadline, size_t max) {
         if (n < 0) return nil;
         if (n == 0) return d.length ? d : nil;
         char *nl = memchr(buf, '\n', (size_t)n);
-        [d appendBytes:buf length:nl ? (size_t)(nl - buf) : (size_t)n];
+        size_t len = nl ? (size_t)(nl - buf) : (size_t)n;
+        if (len > max - d.length) return nil;
+        [d appendBytes:buf length:len];
         if (nl) return d;
-        if (d.length > max) return nil;
     }
 }
 
-static BOOL WriteAll(int fd, NSData *d, NSDate *deadline) {
+static BOOL WriteAll(int fd, NSData *d, double deadline) {
     const uint8_t *p = d.bytes; size_t left = d.length;
     while (left > 0) {
         if (!WaitFor(fd, POLLOUT, deadline)) return NO;
@@ -125,18 +146,32 @@ NSDictionary *MMCoreSocketBusyReply(NSString *what) {
 /// The instance lock this process holds while it serves, or -1. Touched under @synchronized (MMCoreSocket.class).
 static int gLockFd = -1;
 
+static int OpenInstanceLock(void) {
+    int fd = open(LockPath().fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return -1;
+    struct stat st;
+    int why = 0;
+    if (fstat(fd, &st) != 0) why = errno;
+    else if (!S_ISREG(st.st_mode) || st.st_uid != getuid()) why = EPERM;
+    if (!why) return fd;
+    close(fd);
+    errno = why;
+    return -1;
+}
+
 @implementation MMCoreSocket {
     int _listen;
     dispatch_source_t _accept;
     NSDictionary *(^_handler)(NSDictionary *);
     NSString *_path;
+    struct stat _bound;
 }
 
 + (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler error:(NSString **)error {
-    @synchronized (self) {
+    @synchronized (MMCoreSocket.class) {
         if (gLockFd >= 0) { if (error) *error = @"this process already serves core.sock"; return nil; }
         // 1. The instance lock. A second MinMacs stops here, so it never removes the first one's socket.
-        int lock = open(LockPath().fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        int lock = OpenInstanceLock();
         if (lock < 0) { if (error) *error = [NSString stringWithFormat:@"cannot open core.lock: %s", strerror(errno)]; return nil; }
         if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
             close(lock);
@@ -149,32 +184,40 @@ static int gLockFd = -1;
         // 2. The socket. A file left by a crash is replaced, which is safe because the lock is ours.
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) { close(lock); if (error) *error = [NSString stringWithFormat:@"socket: %s", strerror(errno)]; return nil; }
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
         // Bound in a folder of its own that only this uid can enter, set to 0600 there, then renamed into place, so
         // no other uid can connect before the chmod. Never through umask: the umask is the whole process's, and a
         // folder another thread made in that moment was made 0600, with no way in, which is how core/ once lost
         // its x bit and every move to the Trash was refused.
         NSString *why = nil;
-        if (!BindPrivately(fd, path, &why) || listen(fd, 16) != 0) {
+        struct stat bound;
+        if (!ConfigureSocket(fd) || !BindPrivately(fd, path, &addr, &bound, &why)) {
             if (!why) why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
-            close(fd); unlink(addr.sun_path); close(lock);
+            close(fd);
+            close(lock);
             if (error) *error = why;
             return nil;
         }
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-        gLockFd = lock;
         MMCoreSocket *s = [MMCoreSocket new];
         s->_listen = fd;
         s->_handler = [handler copy];
         s->_path = path;
+        s->_bound = bound;
         // Connections are taken on a queue of their own, never the handler's line: a handler that sits in a call
         // macOS holds, as the session read once did for a privacy prompt, must not stop the accepts, or the backlog
         // fills and every CLI call is refused, ping too.
         dispatch_queue_t q = MMQueue(@"core", @"socket.accept", QOS_CLASS_UTILITY);
         s->_accept = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, q);
+        if (!s->_accept) {
+            RemoveSocket(path, &bound);
+            close(fd);
+            close(lock);
+            if (error) *error = @"could not watch core.sock for connections";
+            return nil;
+        }
         __weak MMCoreSocket *weak = s;
         dispatch_source_set_event_handler(s->_accept, ^{ [weak acceptAll]; });
         dispatch_source_set_cancel_handler(s->_accept, ^{ close(fd); });
+        gLockFd = lock;
         dispatch_resume(s->_accept);
         return s;
     }
@@ -188,10 +231,14 @@ static int gLockFd = -1;
     NSDictionary *(^handler)(NSDictionary *) = _handler;
     for (;;) {
         int c = accept(_listen, NULL, NULL);
-        if (c < 0) return;   // EAGAIN: nothing more waits
-        fcntl(c, F_SETFD, FD_CLOEXEC);
-        fcntl(c, F_SETNOSIGPIPE, 1);
-        fcntl(c, F_SETFL, fcntl(c, F_GETFL) & ~O_NONBLOCK);
+        if (c < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            return;   // EAGAIN: nothing more waits
+        }
+        if (!ConfigureSocket(c) || fcntl(c, F_SETNOSIGPIPE, 1) != 0) {
+            close(c);
+            continue;
+        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             @autoreleasepool { Answer(c, handler, socketQueue); }
             close(c);
@@ -206,7 +253,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
         os_log(SocketLog(), "closed a core.sock peer with uid %d", (int)uid);
         return;   // closed without a reply
     }
-    NSData *line = ReadLine(c, [NSDate dateWithTimeIntervalSinceNow:kReadLimit], kMaxRequest);
+    NSData *line = ReadLine(c, Now() + kReadLimit, kMaxRequest);
     id req = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
     __block NSDictionary *reply;
     if (![req isKindOfClass:NSDictionary.class]) reply = @{@"error": @"the request is not a JSON object"};
@@ -237,7 +284,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
         }
         if (![reply isKindOfClass:NSDictionary.class]) reply = @{@"error": @"no reply"};
     }
-    WriteAll(c, Line(reply), [NSDate dateWithTimeIntervalSinceNow:kReadLimit]);
+    WriteAll(c, Line(reply), Now() + kReadLimit);
 }
 
 - (void)stop {
@@ -245,8 +292,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
         if (!_accept) return;
         dispatch_source_cancel(_accept);
         _accept = nil;
-        struct sockaddr_un addr;
-        if (Address(_path, &addr)) unlink(addr.sun_path);
+        RemoveSocket(_path, &_bound);
         if (gLockFd >= 0) { flock(gLockFd, LOCK_UN); close(gLockFd); gLockFd = -1; }
     }
 }
@@ -259,17 +305,19 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
     if (!Address(MMCoreSocketPath(), &addr)) return nil;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return nil;
-    fcntl(fd, F_SETFD, FD_CLOEXEC);
-    fcntl(fd, F_SETNOSIGPIPE, 1);
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(timeout, 0.01)];
+    if (!ConfigureSocket(fd) || fcntl(fd, F_SETNOSIGPIPE, 1) != 0) { close(fd); return nil; }
+    double deadline = Now() + (isfinite(timeout) ? MAX(timeout, 0.01) : 0.01);
     NSDictionary *reply = nil;
-    int r = connect(fd, (struct sockaddr *)&addr, addr.sun_len);
-    BOOL connected = r == 0 || (errno == EINPROGRESS && WaitFor(fd, POLLOUT, deadline));
+    int r;
+    do { r = connect(fd, (struct sockaddr *)&addr, addr.sun_len); } while (r < 0 && errno == EINTR && Now() < deadline);
+    BOOL connected = r == 0 || errno == EISCONN;
+    if (!connected && (errno == EINPROGRESS || errno == EALREADY) && WaitFor(fd, POLLOUT, deadline)) {
+        int soerr;
+        socklen_t len = sizeof soerr;
+        connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0;
+    }
     if (connected) {
-        int soerr = 0; socklen_t len = sizeof soerr;
-        if (r != 0) getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len);
-        if (soerr == 0 && WriteAll(fd, Line(request ?: @{}), deadline)) {
+        if (WriteAll(fd, Line(request ?: @{}), deadline)) {
             NSData *line = ReadLine(fd, deadline, kMaxReply);
             id j = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
             if ([j isKindOfClass:NSDictionary.class]) reply = j;
@@ -284,7 +332,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
 BOOL MMAnotherInstanceRuns(void) {
     @synchronized (MMCoreSocket.class) {
         if (gLockFd >= 0) return NO;   // this process holds it
-        int fd = open(LockPath().fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        int fd = OpenInstanceLock();
         if (fd < 0) return NO;
         BOOL held = flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
         if (!held) flock(fd, LOCK_UN);

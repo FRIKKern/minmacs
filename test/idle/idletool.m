@@ -6,7 +6,7 @@
 //   exec <pid> <go>     the fixture's args before and after it execs, once the file go exists
 //   without             a child of this tool ends, and the last sample without it, made with no pass
 //   pace                the pass interval for each power and away state
-//   cadence             the timer's gaps at the base interval, then on battery
+//   cadence             what the timer was asked for and its turns at the base interval, then on battery, and the gaps
 //   graph               the facts digest and the findings an expert hands back when its inputs did not change
 //   sessions <dir>      the FSEvents watch over Claude Code's folders in dir, set by CLAUDE_CONFIG_DIR
 //   homewatch <dir>     a missing session folder right under the home folder is not watched from the home folder
@@ -168,17 +168,26 @@ static int Cadence(void) {
         if (last) [into addObject:@(round([now timeIntervalSinceDate:last] * 100) / 100)];
         last = now;
     }];
+    uint64_t turnsA = senses.counts.timerTurns;
     [senses start];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.6]];
+    // What the pass asked its timer for, the values it handed dispatch_source_set_timer, and the turns the timer gave.
+    // test/idle.sh gates on these: the gaps between the samples that reach main stretch with the load.
+    NSDictionary *baseTimer = @{@"every": @(senses.timerEvery), @"leeway": @(senses.timerLeeway),
+                                @"turns": @(senses.counts.timerTurns - turnsA)};
     NSMutableArray *slow = [NSMutableArray new];
     src.ac = NO;
-    [senses sampleNow];   // the pass that reads battery power moves the timer
+    [senses sampleNow];   // the pass that reads battery power moves the timer, on the Senses queue before it returns
     into = slow; last = nil;
+    uint64_t turnsB = senses.counts.timerTurns;
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:3.6]];
+    NSDictionary *batteryTimer = @{@"every": @(senses.timerEvery), @"leeway": @(senses.timerLeeway),
+                                   @"turns": @(senses.counts.timerTurns - turnsB)};
     [senses stopObserving:token];
     [senses stop];
     MMUsePowerSource(nil);
-    Print(@{@"base": gaps, @"battery": slow, @"reason": senses.intervalReason ?: @""});
+    Print(@{@"base": gaps, @"battery": slow, @"reason": senses.intervalReason ?: @"",
+            @"baseTimer": baseTimer, @"batteryTimer": batteryTimer});
     return 0;
 }
 

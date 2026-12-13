@@ -5,7 +5,8 @@
 # too long for actions/checkout to remove. This checks each guard against that: SIGPIPE back to default, check()
 # stopping on a lost log, testpath, tools/ci-group.sh, and ci.yml's step that clears such a workspace. Then the guards
 # against fixtures CI left in state U: fixture_run's time limit, test.sh's teardown order, and ci-group's stop of a
-# fixture's own group.
+# fixture's own group. Last, CI's choice of shards and its merge guard: tools/ci-plan.py, and which runs get gate,
+# merge-gate and a self-hosted runner (test/lib/ci-plan-cases.py).
 # Every fixture lives in $MINMACS_HOME/harness.$$. Every process it starts is in a process group it made, stopped by
 # that group's id or by its pid, and taken out of procs again.
 
@@ -306,3 +307,16 @@ check "harness: the window, render and fixture-app launchers ask the guard" "1 1
   "$(grep -c '^assert_browser_allowed || exit 1$' tools/render.sh) $(grep -c '! assert_browser_allowed; then$' test/window.sh) $(grep -c '! assert_browser_allowed; then$' test/minmacs.sh)"
 check "harness: every test or tool script that opens an app or captures the screen asks the guard" "" \
   "$(git grep -lE '^[^#]*(^|[^a-zA-Z_.-])(open -[a-zA-Z]*[agn]|screencapture|simctl boot)' -- 'test/*.sh' 'tools/*.sh' ':!tools/provision.sh' | xargs grep -L assert_browser_allowed | tr '\n' ' ')"
+
+echo "-- tools/ci-plan.py and ci.yml's plan, gate and merge-gate: fixture repositories and events, test/lib/ci-plan-cases.py"
+# The real plan on small repositories with GitHub's merge commit (an ordinary pull request, a train, a fork, a push, a
+# run by hand, a deletion, a rename, a base that moved, a train behind main, no parents fetched, a broken event, a
+# section in no shard); the gate and merge-gate steps with each result a job can have; and, from ci.yml's own lines,
+# which runs get a check named merge-gate and which may run on a self-hosted runner. One check per case.
+python3 -I test/lib/ci-plan-cases.py "$PWD" "$hs_dir/ci-plan" >"$hs_dir/ci-plan.out" 2>"$hs_dir/ci-plan.err"
+check "harness: the ci-plan cases ran" 0 "$?"
+check "harness: and gave a result for each case" yes "$([ "$(grep -c . "$hs_dir/ci-plan.out")" -ge 100 ] && echo yes || echo no)"
+hs_tab=$(printf '\t')
+while IFS="$hs_tab" read -r hs_case hs_want hs_got; do
+  check "harness: ci-plan, $hs_case" "$hs_want" "$hs_got"
+done <"$hs_dir/ci-plan.out"
