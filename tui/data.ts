@@ -564,7 +564,8 @@ export function answerFor(q: string): Answer | { row: string } {
   // Tier 0 falls back to ASK_CANNOT for indirect stop questions and cross-clause port mentions.
   const fallback = { question: q, answer: ASK_CANNOT, entries: [], examples: EXAMPLES }
   if (/\bwhy\b.*\bstop(?:ped|ping)?\b/.test(s)) return fallback
-  const what = s.match(/what is\s+:?(\d{2,5})/)
+  // a port is the whole number asked: ":492100" is not ":49210"
+  const what = s.match(/what is\s+:?(\d+)/)
   if (what) return { row: `server:${what[1]}` }
   if (/keep/.test(s)) {
     return {
@@ -597,7 +598,9 @@ export function answerFor(q: string): Answer | { row: string } {
       ],
     }
   }
-  if (/6006|still needed/.test(s)) {
+  // the Storybook answer needs :6006 asked as a whole number, and no other port beside it
+  const ports = [...s.matchAll(/(?::|\bport )(\d+)/g)].map((m) => m[1])
+  if (/(?<!\d)6006(?!\d)/.test(s) && ports.every((p) => p === "6006")) {
     return {
       question: q,
       answer: ":6006 Storybook has had no requests for 6 hours and no agent above it, so Fix Everything would stop it. If you still use it, keep it.",
