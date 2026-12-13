@@ -32,6 +32,8 @@ if [ "${CI:-}" = true ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
   touch "$ROOT/.metadata_never_index"
 fi
 . ./test/lib/fixtures.sh
+# assert_browser_allowed: the window and render parts of a section run only on a Mac without the no-browser marker.
+. ./test/lib/no-browser.sh
 MINMACS_TEST_TIME_SCALE=${MINMACS_TEST_TIME_SCALE:-$([ "${CI:-}" = true ] && echo 8 || echo 1)}
 case "$MINMACS_TEST_TIME_SCALE" in
   [1-9]|[1-9][0-9]) ;;

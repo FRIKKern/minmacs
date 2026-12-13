@@ -5,7 +5,7 @@
 #   test/minmacs/agent.c under its own name, with a registry row that names it
 #   a JSON file for the fake tab bridge, so no Apple event reaches a real browser
 # The tool quits and trims only bundle ids with this run's prefix. Cleanup stops only the pids this section started.
-# MINMACS_TEST_HEADLESS=1 skips the fixture apps and image rendering for a local run.
+# MINMACS_TEST_HEADLESS=1 skips the fixture apps and image rendering for a local run, and test/lib/no-browser.sh refuses them on a marked Mac.
 
 mx="$MINMACS_HOME/mmx"
 mkdir -p "$mx/home" "$mx/rows" "$mx/pi"
@@ -13,6 +13,12 @@ mx=$(cd "$mx" && pwd -P); testpath "$mx"
 mxh="$mx/home"
 mx_run=$$
 mx_headless=${MINMACS_TEST_HEADLESS:-0}
+# The fixture apps and the render open windows: on a Mac marked no-browser they are refused, the refusal fails, and
+# the section runs on as with MINMACS_TEST_HEADLESS=1.
+if [ "$mx_headless" != 1 ] && ! assert_browser_allowed; then
+  check "minmacs: the fixture apps and the render may open windows on this Mac" allowed refused
+  mx_headless=1
+fi
 mx_only="no.guerrilla.minmacs.mmx$mx_run."
 mx_tab=$(printf '\t')
 mx_lsreg=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -71,7 +77,7 @@ mxt() { MINMACS_HOME="$mxh" MMM_ONLY="$mx_only" MMM_ROWS="$mx/rows" MMM_TABS="$m
 # The pid of a fixture app, found by the full path of this run's copy, or empty.
 mx_pidof() { pgrep -f "$mx/$1.app/Contents/MacOS/$1" | head -1; }
 mx_running() { [ -n "$(mx_pidof "$1")" ] && echo yes || echo no; }
-mx_launched() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do p=$(mx_pidof "$1"); [ -n "$p" ] && { procs="$procs $p"; echo yes; return; }; sleep 0.5; done; echo no; }
+mx_launched() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do p=$(mx_pidof "$1"); [ -n "$p" ] && { procs="$procs $p"; MINMACS_HOME="$mxh" "$PORT" register-spawned "$p" && echo yes || echo no; return; }; sleep 0.5; done; echo no; }
 mx_gone() { for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(mx_running "$1")" = no ] && { echo yes; return; }; sleep 0.5; done; echo no; }
 # One field of one app in `apps --json`: the group it sits in, or its reason.
 mx_group() { mxt verb apps --json | python3 -c "

@@ -67,9 +67,21 @@ check "idle: both, six times the base" "30 battery, away" "$(ij 'j["battery 400"
 id_out=$(MINMACS_TICK=5 MINMACS_NO_BACKOFF=1 it pace)
 check "idle: MINMACS_NO_BACKOFF keeps the base interval" "5 base" "$(ij 'j["battery 400"]')"
 id_out=$(MINMACS_TICK=0.5 it cadence)
-check "idle: the timer fires at the base interval" yes "$(ij '"yes" if len(j["base"]) >= 3 and all(0.3 <= g <= 0.9 for g in j["base"]) else j["base"]')"
-# The first gap on battery spans the switch, so it is left out.
-check "idle: on battery the timer slows to twice the base" yes "$(ij '"yes" if j["reason"] == "battery" and len(j["battery"]) >= 2 and all(0.8 <= g <= 1.4 for g in j["battery"][1:]) else j')"
+# The checks read what the pass asked its timer for, the values it handed dispatch_source_set_timer (MMSenses
+# timerEvery and timerLeeway, a fifth of the interval as leeway), and that the timer turned twice. A loaded runner
+# cannot change those, and a pass scheduled at twice the base reads "1 0.2 yes" here. The tool waits for the two turns
+# instead of counting them in a fixed window: load only makes the wait longer, and the 15 s cap is reached only when
+# the timer stopped turning, about 1 s at the base and 2 s on battery when it works. Two turns, not one, show that the
+# timer repeats: a timer armed as a one-shot turns once and then never again. dispatch_source_set_timer clears a fire
+# of the old timer that was still pending, so the turns on battery are all the re-armed timer's.
+check "idle: the timer fires at the base interval" "0.5 0.1 yes" \
+  "$(ij '"%g %g %s" % (j["baseTimer"]["every"], j["baseTimer"]["leeway"], "yes" if j["baseTimer"]["turns"] >= 2 else j["baseTimer"])')"
+check "idle: on battery the timer slows to twice the base" "battery 1 0.2 yes" \
+  "$(ij '"%s %g %g %s" % (j["reason"], j["batteryTimer"]["every"], j["batteryTimer"]["leeway"], "yes" if j["batteryTimer"]["turns"] >= 2 else j["batteryTimer"])')"
+# The gaps between the samples that reached main, by the wall clock, are only reported. They stretch with the load: a
+# pass waits for CPU on the Senses queue, its signal waits for main, and a pass over its budget makes MMJob skip the
+# next turn. The first gap on battery spans the switch.
+echo "  info  idle: the timer by the wall clock, not gated: base gaps $(ij 'j["base"]') s, $(ij 'j["baseTimer"]["turns"]') turns in $(ij 'j["baseTimer"]["seconds"]') s, battery gaps $(ij 'j["battery"]') s, $(ij 'j["batteryTimer"]["turns"]') turns in $(ij 'j["batteryTimer"]["seconds"]') s; load average $(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}') on $(sysctl -n hw.ncpu 2>/dev/null) cores"
 
 # A build whose facts did not change is skipped, and an expert whose inputs did not change hands back its findings.
 id_out=$(it graph)
@@ -112,6 +124,7 @@ done
 for id_k in index git sessions sessionWrote disk folder protect procIn procGone missing; do
   check "idle: WorkForest's digest moves with $id_k" True "$(ij "j['wf.$id_k']")"
 done
+check "idle: a disk walk that finds what the last one found moves WorkForest's digest not, issue #352" False "$(ij 'j["wf.diskSame"]')"
 check "idle: a second process of a name in a checkout, or one outside, moves nothing" "False False" "$(ij '"%s %s" % (j["wf.twin"], j["wf.away"])')"
 check "idle: Noo-Noo's digest holds for the index's new object of the same checkout, git in a checkout with no build folder, and a new HEAD" "False False False" "$(ij '"%s %s %s" % (j["nn.indexSame"], j["nn.gitNoBuild"], j["nn.gitHead"])')"
 check "idle: a transcript write moves Noo-Noo's digest not, nor a session outside the checkouts WorkForest's" "False False" "$(ij '"%s %s" % (j["nn.sessionWrote"], j["wf.sessionAway"])')"

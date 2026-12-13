@@ -10,6 +10,20 @@ NSString *MMExpertDir(NSString *expert);
 /// Removes the support folder's files that an older build wrote and nothing reads now: repos.eventid, which one
 /// event id per root replaced. MMCoreStart calls it once, off main. Returns the names it removed.
 NSArray<NSString *> *MMRemoveStaleFiles(void);
+/// Makes dir and each missing folder above it, as mkdir -p does, and gives every folder it made its owner's read,
+/// write and search bits whatever umask the process inherited, issue #179: under a umask such as 0177 a folder is
+/// born 0600, and nothing can be made or written in it. Folders that were there already are left as they are, so a
+/// folder of the person's is never changed. YES when dir is a folder now. Every folder of MinMacs's own is made here.
+BOOL MMMakeFolders(NSString *dir);
+/// After a mkdir, mkdirat or mkdtemp of a folder this process just made, name in the folder dirfd (AT_FDCWD for a
+/// path): adds the owner's read, write and search bits the umask took, and nothing else. Only a real folder of this
+/// uid's, never through a link. YES when the folder has them now.
+BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name);
+/// Writes data to path as a new file beside it, made 0600 by this process and renamed over path, so a reader sees the
+/// old file or the new one whole. Issue #179: -[NSData writeToFile:atomically:] may write through a temporary folder of
+/// Foundation's own, which an inherited umask such as 0177 left without its x bit, and then every write is refused. The
+/// new file's name starts with a dot and ends in .tmp, and is gone again whether or not the write went through.
+BOOL MMWriteOwnFile(NSString *path, NSData *data);
 /// Sets every folder MinMacs makes in its support folder back to 0700 when it lacks any of the owner's read, write
 /// and search bits: the support folder, each folder at its top (core, every expert's, staged, running, registry...),
 /// core/trashed and each expert's recovery, bundles and investigate folders, each staging folder in staged and each
@@ -27,6 +41,13 @@ void MMUseFolderOwner(MMFolderOwner owner);
 
 /// Opens and locks a regular sidecar file. Returns -1 on failure. Closing the descriptor releases the lock.
 int MMLockStoreFile(NSString *path, BOOL exclusive);
+/// The same no-follow, non-blocking open, with flock's own operation, LOCK_NB included, and whether a missing file
+/// is made. With owned it also refuses a file another user owns. Returns -1 on failure, with errno EWOULDBLOCK when
+/// LOCK_NB found the lock held by another.
+int MMLockStoreFileWith(NSString *path, int operation, BOOL create, BOOL owned);
+/// Whether path still names the very file fd has open, by device and inode: a live look, so a lock file removed or
+/// replaced while it was held counts as no lock.
+BOOL MMStoreFileStillAt(NSString *path, int fd);
 
 /// P35. The one prefs domain. The old apps' domains are read once by the migration in PLAN.md section 8.
 extern NSString *const MMPrefsDomain;                   // @"no.guerrilla.minmacs"
@@ -87,7 +108,8 @@ void MMRulesCheckNow(void);
 /// Publishes a complete file only if the path is still absent.
 - (void)createIfMissing:(id)value;
 /// change runs only under the lock, gets what is on disk now, and returns what to write. nil leaves the file as it is.
-- (void)update:(id (^)(id disk))change;
+/// YES when the change was written or the block decided no write was needed. NO on lock or write failure.
+- (BOOL)update:(id (^)(id disk))change;
 @end
 
 /// PLAN.md section 8. The migration from the old apps, MMLegacyPlan and MMImportLegacy, is in MMMigrate.h.

@@ -395,6 +395,10 @@ static int Idle(NSArray<NSString *> *args) {
     MMSensesCounts sensesB = MMSenses.shared.counts;
     NSUInteger readsB = MMSessions.shared.readCount, skipsB = MMSessions.shared.skipCount;
     NSString *interval = [NSString stringWithFormat:@"%.0f s, %@", MMSenses.shared.interval, MMSenses.shared.intervalReason];
+    // What the pass asked its timer for, from the values it handed dispatch_source_set_timer, and the turns the timer
+    // gave in the window. test/bench.sh gates on these: the gaps between real samples, tickSeconds, stretch with load.
+    NSDictionary *timer = @{@"every": R3(MMSenses.shared.timerEvery), @"leeway": R3(MMSenses.shared.timerLeeway),
+                            @"turns": @(sensesB.timerTurns - sensesA.timerTurns)};
     // Issue #52: what each part of the tick cost in the window, in CPU ms a build, from the graph's own counters,
     // and what the Senses passes read and carried.
     double builds = MAX(1, [costB[@"builds"] doubleValue] - [costA[@"builds"] doubleValue]);
@@ -415,7 +419,7 @@ static int Idle(NSArray<NSString *> *args) {
                              @"cwdsCarriedPerPass": R2((sensesB.cwdsCarried - sensesA.cwdsCarried) / passes),
                              @"socketPidsReadPerPass": R2((sensesB.socketPidsScanned - sensesA.socketPidsScanned) / passes),
                              @"socketPidsCarriedPerPass": R2((sensesB.socketPidsCarried - sensesA.socketPidsCarried) / passes),
-                             @"interval": interval,
+                             @"interval": interval, @"timer": timer,
                              @"partsCPUms": @{@"table": R3((sensesB.tableNs - sensesA.tableNs) / 1e6 / passes),
                                               @"procs": R3((sensesB.procsNs - sensesA.procsNs) / 1e6 / passes),
                                               @"sockets": R3((sensesB.socketsNs - sensesA.socketsNs) / 1e6 / passes),

@@ -5,6 +5,7 @@
 // registry finds in that sample, the session index and the repo index. A rebuild never samples on its own,
 // except right after an exit, when the last sample still lists the process that ended.
 #import "Core/MMCore.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "Core/MMPace.h"
 #import <os/log.h>
 #import <stdatomic.h>
@@ -20,10 +21,15 @@ static os_log_t CoreLog(void) {
 
 static NSMutableArray<id<MMExpert>> *gExperts;
 static NSMutableDictionary<NSString *, MMCoreRequestHandler> *gHandlers;
+static NSMutableDictionary<NSString *, BOOL (^)(NSDictionary *)> *gConcurrentRequests;
 
 static void SetUpTables(void) {
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ gExperts = [NSMutableArray new]; gHandlers = [NSMutableDictionary new]; });
+    dispatch_once(&once, ^{
+        gExperts = [NSMutableArray new];
+        gHandlers = [NSMutableDictionary new];
+        gConcurrentRequests = [NSMutableDictionary new];
+    });
 }
 
 void MMRegisterExpert(id<MMExpert> expert) {
@@ -117,8 +123,9 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
     }
     // The clutter items of the last scans. Scans run on their own queue, never in a rebuild.
     // The remote hosts this Mac serves through: a set lookup per process, and launchd's override file on a change.
-    return [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
-                      worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
+    MMFacts *f = [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
+                               worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
+    return [f withChromeCloneInventory:MMClutterCatalog.shared.chromeCloneInventory];
 }
 
 - (void)noteExit:(NSValue *)key {
@@ -170,10 +177,15 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
 #pragma mark - The core socket's verbs
 
 void MMCoreServe(NSString *verb, MMCoreRequestHandler handler) {
+    MMCoreServeConcurrent(verb, handler, nil);
+}
+
+void MMCoreServeConcurrent(NSString *verb, MMCoreRequestHandler handler, BOOL (^concurrentRequest)(NSDictionary *)) {
     if (!verb.length) return;
     SetUpTables();
     @synchronized (gHandlers) {
-        if (handler) gHandlers[verb] = [handler copy]; else [gHandlers removeObjectForKey:verb];
+        gHandlers[verb] = [handler copy];
+        gConcurrentRequests[verb] = [concurrentRequest copy];
     }
 }
 
@@ -190,6 +202,14 @@ NSDictionary *MMCoreHandleRequest(NSDictionary *request) {
 #ifndef MM_VERSION
 #define MM_VERSION "0.0.0"
 #endif
+
+static BOOL CoreRequestRunsConcurrently(NSDictionary *request) {
+    NSString *verb = MMRecordString(request, @"verb");
+    if (!verb) return NO;
+    BOOL (^concurrent)(NSDictionary *);
+    @synchronized (gHandlers) { concurrent = gConcurrentRequests[verb]; }
+    return concurrent && concurrent(request);
+}
 
 /// The verbs Core answers itself: ping, so the CLI knows an app runs, and status, a short summary of the graph.
 static void ServeCoreVerbs(void) {
@@ -268,6 +288,7 @@ static void StartRepos(void) {
     MMRepoIndex *index = MMRepoIndex.shared;
     [index refresh:nil];
     [index startWatching];   // on the repos queue, since each stream reads its saved event id
+    [MMTreeDisk.shared startWatching];   // issue #352: a disk walk the stream vouches for is not walked again
     gReposTimer = MMTimer(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), kReposEvery, 30, ^{ [index refresh:nil]; });
     gReposToken = [NSNotificationCenter.defaultCenter addObserverForName:MMRepoIndexDidChangeNotification object:index queue:nil
                                                               usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"worktrees"]; }];
@@ -275,7 +296,8 @@ static void StartRepos(void) {
                                                             usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"git"]; }];
 }
 
-/// The clutter catalog scans each row at most as often as the row says, on its own queue, sizing through the worker.
+/// The clutter catalog follows the rows' schedule and checks for changed Chrome clone paths on its own queue.
+/// Sizes come from the worker.
 static void StartClutter(void) {
     MMClutterCatalog *c = MMClutterCatalog.shared;
     c.sizeWithWorker = YES;
@@ -357,6 +379,8 @@ void MMCoreStart(void) {
             // A record comes from disk. Whatever one makes this raise, MinMacs still starts: recovery and the sweep
             // each skip and name such a record themselves, and this is the last wall behind them.
             @try {
+                NSInteger worktrees = MMWorktreeRecoverStagedDeletes();
+                if (worktrees) os_log(CoreLog(), "settled %ld interrupted worktree removal(s)", (long)worktrees);
                 NSInteger n = MMRemovalRecoverStaged();
                 if (n) os_log(CoreLog(), "settled %ld Wrap Up(s) the last run left unfinished", (long)n);
                 NSArray<NSString *> *orphans = nil;
@@ -433,8 +457,10 @@ void MMCoreStart(void) {
     // 6. The core socket, so a CLI call reaches this app.
     ServeCoreVerbs();
     NSString *why = nil;
-    gSocket = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) { return MMCoreHandleRequest(request); } error:&why];
+    gSocket = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) { return MMCoreHandleRequest(request); }
+               concurrentRequest:^BOOL(NSDictionary *request) { return CoreRequestRunsConcurrently(request); } error:&why];
     if (!gSocket) os_log(CoreLog(), "core.sock does not serve: %{public}@", why);
+    else dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{ [MMUndo.shared resumeRestartAttempts]; });
 }
 
 BOOL MMCoreRunning(void) { return atomic_load(&gRunning); }
@@ -451,6 +477,7 @@ void MMCoreStop(void) {
     if (gReviewTimer) { dispatch_source_cancel(gReviewTimer); gReviewTimer = nil; }
     if (gReposTimer) { dispatch_source_cancel(gReposTimer); gReposTimer = nil; }
     [MMRepoIndex.shared stopWatching];
+    [MMTreeDisk.shared stopWatching];
     if (gReposToken) { [NSNotificationCenter.defaultCenter removeObserver:gReposToken]; gReposToken = nil; }
     if (gGitToken) { [NSNotificationCenter.defaultCenter removeObserver:gGitToken]; gGitToken = nil; }
     [MMClutterCatalog.shared stop];
