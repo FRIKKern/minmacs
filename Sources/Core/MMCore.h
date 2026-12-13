@@ -57,8 +57,11 @@ BOOL MMCoreRunning(void);
 /// {"verb": "ping"}, and the reply is a JSON object. A reply with an "error" key failed.
 typedef NSDictionary *_Nullable (^MMCoreRequestHandler)(NSDictionary *request);
 /// Adds the handler for one verb, or removes it when handler is nil. Core serves "ping" and "status" itself.
-/// Handlers run on MMQueue(@"core", @"socket"), one request at a time. Sources/CLI adds the verbs that run in the app.
+/// Handlers default to MMQueue(@"core", @"socket"), one request at a time. Sources/CLI adds the app's CLI verbs.
 void MMCoreServe(NSString *verb, MMCoreRequestHandler _Nullable handler);
+/// Registers a handler with a predicate for requests safe to run outside the serial socket queue.
+void MMCoreServeConcurrent(NSString *verb, MMCoreRequestHandler _Nullable handler,
+                           BOOL (^ _Nullable concurrentRequest)(NSDictionary *request));
 /// Routes one request to its verb's handler. The socket calls this; a test may call it directly.
 NSDictionary *MMCoreHandleRequest(NSDictionary *request);
 NS_ASSUME_NONNULL_END
