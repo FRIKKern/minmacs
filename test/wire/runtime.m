@@ -15,6 +15,23 @@
 
 NSString *MMSupportDir(void) { return @(getenv("MINMACS_HOME")); }
 BOOL MMProcAlive(MMProcKey key) { return key.pid == getpid(); }
+// Store's folder helpers (issue #179), as in MMStore.m, so the fixture stays Foundation-only and links no Store.
+BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name) {
+    struct stat st;
+    if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return NO;
+    if ((st.st_mode & S_IRWXU) == S_IRWXU) return YES;
+    return fchmodat(dirfd, name, (st.st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) == 0;
+}
+BOOL MMMakeFolders(NSString *dir) {
+    if (!dir.length) return NO;
+    struct stat st;
+    if (stat(dir.fileSystemRepresentation, &st) == 0) return S_ISDIR(st.st_mode);
+    NSString *parent = dir.stringByDeletingLastPathComponent;
+    if (parent.length && ![parent isEqualToString:dir] && !MMMakeFolders(parent)) return NO;
+    if (mkdir(dir.fileSystemRepresentation, 0777) != 0)
+        return errno == EEXIST && stat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+    return MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
+}
 
 static NSString *Path(NSString *name) { return [MMSupportDir() stringByAppendingPathComponent:name]; }
 static void Check(BOOL ok, const char *name) { printf("%s %s\n", ok ? "yes" : "no", name); }
