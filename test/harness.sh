@@ -261,7 +261,7 @@ check "harness: stop ends the fixture's group too, and its record" "0 0 0" \
 
 echo "-- ci.yml: the step that clears a workspace checkout cannot"
 sed -n "/python3 -I - \"\$GITHUB_WORKSPACE\" <<'PY'/,/^ *PY\$/p" .github/workflows/ci.yml | sed '1d;$d' | sed 's/^          //' >"$hs_dir/wsguard.py"
-check "harness: ci.yml's workspace step is found" yes "$(grep -q 'shutil.rmtree' "$hs_dir/wsguard.py" && echo yes || echo no)"
+check "harness: ci.yml's workspace step is found" yes "$(grep -qF 'removing %r from the workspace' "$hs_dir/wsguard.py" && echo yes || echo no)"
 hs_ws="$hs_dir/ws"; mkdir -p "$hs_ws/src/a/b" "$hs_ws/.git/objects"
 printf 'keep\n' >"$hs_ws/src/a/b/file.c"; printf 'keep\n' >"$hs_ws/README"; ln -s /usr/bin "$hs_ws/link"
 # #342's chain: nested folders named after test output, over 1,000 bytes in all, made relative to each folder.
