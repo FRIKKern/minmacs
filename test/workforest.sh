@@ -10,7 +10,7 @@ wf=$(cd "$MINMACS_HOME" && mkdir -p wf && cd wf && pwd -P); testpath "$wf"
 mkdir -p "$wf/bin" "$wf/home" "$wf/legacy" "$wf/claude" "$wf/codex"
 # A support folder of its own, so this section's reviews and undo rows never reach another section's counts.
 wf_top="$MINMACS_HOME"
-export MINMACS_HOME="$wf/home"
+export MINMACS_HOME="$wf"
 wf_saved_claude="$CLAUDE_CONFIG_DIR"; wf_saved_codex="$CODEX_HOME"
 export CLAUDE_CONFIG_DIR="$wf/claude" CODEX_HOME="$wf/codex" GIT_CONFIG_NOSYSTEM=1
 export MINMACS_ROOTS="$wf/code" WORKFOREST_HOME="$wf/legacy"
@@ -104,7 +104,7 @@ r=$("$MM" trees list 2>&1 | grep ' app/loose ')
 r2=$("$WF" remove "$W/loose" --dry-run --json | json "j['would']")
 check "trees remove --dry-run --json says dryRun true" True "$("$WF" remove "$W/loose" --dry-run --json | json "j['dryRun']")"
 check "a detached worktree says detached without parentheses" "yes no yes" \
-  "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"its HEAD is detached, so no branch is touched"*) echo yes;; (*) echo no;; esac)"
+  "$(case "$r" in (*detached*) echo yes;; (*) echo no;; esac) $(case "$r" in (*"("*) echo yes;; (*) echo no;; esac) $(case "$r2" in (*"keep HEAD detached"*) echo yes;; (*) echo no;; esac)"
 check "trees prune --dry-run --json names the repo" "True True" \
   "$("$MM" trees prune "$A" --dry-run --json | json "'%s %s' % (bool(j['repo']), j['dryRun'])")"
 r=$(env -u MINMACS_ROOTS "$MM" trees list 2>&1)
@@ -206,12 +206,16 @@ check "but not unmerged work" False "$(rm_ judged)"
 r=$(WORKFOREST_PROACTIVE_HOURS=100000 "$WF" auto --mode proactive --dry-run --json | json "[p['remove'] for p in j['plan'] if p['path'].endswith('/merged')][0]")
                                                                           check "proactive waits for the quiet time" False "$r"
 "$WF" mode proactive >/dev/null
+wf_merged_head=$(G -C "$W/merged" rev-parse HEAD)
+wf_merged_inode=$(stat -f %i "$W/merged/merged-1.txt")
 "$WF" auto --mode proactive --path "$W/merged" >/dev/null
 check "auto removes the folder" no "$(wf_has "$W/merged")"
-G -C "$A" rev-parse --verify -q merged >/dev/null;                         check "and deletes the merged branch with -d" 1 "$?"
+check "and keeps the merged branch at its commit" "$wf_merged_head" "$(G -C "$A" rev-parse refs/heads/merged)"
 check "the removal records the mode" proactive "$("$WF" removed --json | json "j[0]['by']")"
 "$WF" restore "$W/merged" >/dev/null;                                     check "restore recreates it" 0 "$?"
 check "at the same commit" "merged work" "$(G -C "$W/merged" log -1 --format=%s 2>/dev/null)"
+check "Undo restores the original tracked inode at the recorded commit, detached" "$wf_merged_inode $wf_merged_head 1" \
+  "$(stat -f %i "$W/merged/merged-1.txt") $(G -C "$W/merged" rev-parse HEAD) $(G -C "$W/merged" symbolic-ref --quiet HEAD >/dev/null; echo $?)"
 find "$W/merged" -exec touch -h -t 202501011200 {} +
 WF_RULES=$("$WF" rules | head -1)
 python3 - "$WF_RULES" "$W/merged" <<'PY'
@@ -388,6 +392,23 @@ kill "$wf_busy" 2>/dev/null
 # trees list by project, DESIGN.md rule 15, on repos of its own.
 . ./test/workforest/projects.sh
 
+echo "== recoverable removal checks Git's ident attribute"
+# Git's stat check can report a length change before the clean conversion runs. Stage one expansion, then
+# replace it with another of the same length so status must compare the normalized blob.
+wt ident
+printf 'id.txt ident\n' >"$W/ident/.gitattributes"
+printf '$Id: %040d $\n' 41 >"$W/ident/id.txt"
+G -C "$W/ident" add .gitattributes id.txt
+GIT_AUTHOR_DATE=2025-01-01T12:00:00 GIT_COMMITTER_DATE=2025-01-01T12:00:00 G -C "$W/ident" commit -qm ident
+G -C "$W/ident" push -q -u origin ident 2>/dev/null
+printf '$Id: %040d $\n' 42 >"$W/ident/id.txt"
+find "$W/ident" -exec touch -h -t 202501011200 {} +
+check "ident: Git reports no change after the same-length rewrite" "" \
+  "$(G -C "$W/ident" -c core.fsmonitor=false -c core.untrackedCache=false -c core.checkStat=default -c core.trustctime=true status --porcelain)"
+r=$("$WF" remove "$W/ident" --yes 2>&1); wf_ident_exit=$?
+check "ident: Remove refuses because of ident and keeps the expanded bytes" '1 yes $Id: 0000000000000000000000000000000000000042 $' \
+  "$wf_ident_exit $(case "$r" in (*"uses ident"*) echo yes;; (*) printf '%s' "$r";; esac) $(cat "$W/ident/id.txt")"
+
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086
 clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
@@ -405,6 +426,42 @@ PY2
 r=$(MINMACS_HOME="$wf/diskhome" "$wf/bin/treedisk" "$wf/disk-fixture")
 check "a fresh read past 15 minutes walks again" yes "$([ "${r#* }" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
 check "and keeps that walk for the next cached read" yes "$([ "${r%% *}" -lt 60 ] 2>/dev/null && echo yes || echo "$r")"
+
+echo "== the disk walk skips a checkout the folder watch saw no change in, issue #352"
+# test/workforest/treediskbench.m with -DMM_TESTS, which lets 15 minutes pass through MMTreeDiskTestSkew. The watch is
+# one FSEvents stream over the fixture trees alone, and its event id lives in its own MINMACS_HOME.
+# shellcheck disable=SC2086
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' -DMM_TESTS \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $wf_src test/workforest/treediskbench.m -o "$wf/bin/treediskbench" >"$wf/treediskbench-clang.log" 2>&1
+check "test/workforest/treediskbench.m builds with no warnings" 0 "$(grep -c 'warning:' "$wf/treediskbench-clang.log"; [ -x "$wf/bin/treediskbench" ] || echo 1)"
+mkdir -p "$wf/disktrees" "$wf/diskwatch-home" "$wf/diskbench-home"
+python3 test/workforest/treediskfix.py "$wf/disktrees" 4 60 120 >/dev/null
+r=$(MINMACS_HOME="$wf/diskwatch-home" BENCH_WAIT="$(test_time 10)" perl -e 'alarm shift; exec @ARGV' "$(test_time 300)" "$wf/bin/treediskbench" --checks "$wf/disktrees/wt000" 2>&1)
+rk() { printf '%s\n' "$r" | sed -n "s/^$1=//p"; }
+check "a walk from before the watch covered the checkout is not vouched for" "0 walked" "$(rk uncovered)"
+check "a walk the watch covered is kept past 15 minutes" "1 kept" "$(rk covered)"
+check "a walk that finds what the last one found moves no generation" still "$(rk same_walk_generation)"
+check "a change deep among the sources walks again" "0 walked" "$(rk deep_change)"
+check "  and that walk moves the generation" moved "$(rk changed_walk_generation)"
+check "  and once quiet, the next walk is kept again" "1 kept" "$(rk quiet_again)"
+check "a change inside node_modules walks again" "0 walked" "$(rk cache_change)"
+check "a change inside .git walks again" "0 walked" "$(rk git_change)"
+check "a file dated an hour ahead keeps the walk while the clock is short of it" kept "$(rk ahead_short)"
+check "  and walks once the clock reaches it" walked "$(rk ahead_reached)"
+check "other cache names end the vouching" "1|0 walked" "$(rk before_names)|$(rk names_changed)"
+check "a clone inside the checkout is never vouched for" "0 walked rc=0" "$(rk clone_inside)"
+check "stopping the watch ends the vouching" "1|0 walked" "$(rk before_stop)|$(rk stopped)"
+check "the kept walk matches a walk now" 1 "$(rk kept_matches_now)"
+r=$(MINMACS_HOME="$wf/diskbench-home" BENCH_ROUNDS=2 BENCH_WAIT="$(test_time 10)" perl -e 'alarm shift; exec @ARGV' "$(test_time 300)" "$wf/bin/treediskbench" "$wf/disktrees"/wt* 2>&1)
+# The first look walks before the watch covers the trees, so the first round walks each once more, and no round after.
+check "the first quiet 15-minute round walks each checkout the watch did not cover yet once more" "walks 4" \
+  "$(printf '%s\n' "$r" | sed -n 's/^round 1: \(walks [0-9]*\).*/\1/p')"
+check "the second walks no checkout again" "walks 0" "$(printf '%s\n' "$r" | sed -n 's/^round 2: \(walks [0-9]*\).*/\1/p')"
+check "and neither moves the generation" "idle 0" "$(printf '%s\n' "$r" | sed -n 's/^generation: \(idle [0-9]*\).*/\1/p')"
+check "a change in one checkout's sources and one in another's node_modules walk those two" "walks 2" \
+  "$(printf '%s\n' "$r" | sed -n 's/^change: \(walks [0-9]*\).*/\1/p')"
+check "every checkout's kept walk matches a walk now" "mismatches 0" "$(printf '%s\n' "$r" | grep '^mismatches')"
 
 if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
   echo "== the menu and cards, rendered"

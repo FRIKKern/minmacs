@@ -6,7 +6,7 @@
 /// Passing 0 replayed 494,887 events in 93 seconds in research track B.
 /// Folders named in skip, such as node_modules and .git/objects, are filtered in the callback,
 /// because FSEvents takes at most 8 exclusion paths.
-/// rescan is YES when FSEvents set MustScanSubDirs for a folder. Then only that folder is walked again.
+/// rescan is YES when FSEvents asks for a rescan, or a saved id ahead of the live stream is reset.
 /// changed runs on MMQueue(@"core", name), never on main.
 /// FSEvents may deliver an event of the replay a second time, with the same id. The second one is not passed on,
 /// unless it asks for a rescan or says a volume or the root moved.
@@ -27,5 +27,8 @@
 - (void)flushEventsForTesting;
 + (instancetype)replayingWatchNamed:(NSString *)name changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed;
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags ids:(const FSEventStreamEventId *)ids;
+/// Every watch calls block with each folder it passes on, and the id and flags of the event that named it, on the
+/// watch's queue, so a check can tell an event from before a saved id from a new one. nil stops it.
++ (void)setPassedOnForTesting:(void (^)(NSString *dir, FSEventStreamEventId eid, FSEventStreamEventFlags flags))block;
 @end
 #endif

@@ -5,6 +5,7 @@
 // registry finds in that sample, the session index and the repo index. A rebuild never samples on its own,
 // except right after an exit, when the last sample still lists the process that ended.
 #import "Core/MMCore.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "Core/MMPace.h"
 #import <os/log.h>
 #import <stdatomic.h>
@@ -117,8 +118,9 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
     }
     // The clutter items of the last scans. Scans run on their own queue, never in a rebuild.
     // The remote hosts this Mac serves through: a set lookup per process, and launchd's override file on a change.
-    return [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
-                      worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
+    MMFacts *f = [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
+                               worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
+    return [f withChromeCloneInventory:MMClutterCatalog.shared.chromeCloneInventory];
 }
 
 - (void)noteExit:(NSValue *)key {
@@ -268,6 +270,7 @@ static void StartRepos(void) {
     MMRepoIndex *index = MMRepoIndex.shared;
     [index refresh:nil];
     [index startWatching];   // on the repos queue, since each stream reads its saved event id
+    [MMTreeDisk.shared startWatching];   // issue #352: a disk walk the stream vouches for is not walked again
     gReposTimer = MMTimer(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), kReposEvery, 30, ^{ [index refresh:nil]; });
     gReposToken = [NSNotificationCenter.defaultCenter addObserverForName:MMRepoIndexDidChangeNotification object:index queue:nil
                                                               usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"worktrees"]; }];
@@ -275,7 +278,8 @@ static void StartRepos(void) {
                                                             usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"git"]; }];
 }
 
-/// The clutter catalog scans each row at most as often as the row says, on its own queue, sizing through the worker.
+/// The clutter catalog follows the rows' schedule and checks for changed Chrome clone paths on its own queue.
+/// Sizes come from the worker.
 static void StartClutter(void) {
     MMClutterCatalog *c = MMClutterCatalog.shared;
     c.sizeWithWorker = YES;
@@ -357,6 +361,8 @@ void MMCoreStart(void) {
             // A record comes from disk. Whatever one makes this raise, MinMacs still starts: recovery and the sweep
             // each skip and name such a record themselves, and this is the last wall behind them.
             @try {
+                NSInteger worktrees = MMWorktreeRecoverStagedDeletes();
+                if (worktrees) os_log(CoreLog(), "settled %ld interrupted worktree removal(s)", (long)worktrees);
                 NSInteger n = MMRemovalRecoverStaged();
                 if (n) os_log(CoreLog(), "settled %ld Wrap Up(s) the last run left unfinished", (long)n);
                 NSArray<NSString *> *orphans = nil;
@@ -451,6 +457,7 @@ void MMCoreStop(void) {
     if (gReviewTimer) { dispatch_source_cancel(gReviewTimer); gReviewTimer = nil; }
     if (gReposTimer) { dispatch_source_cancel(gReposTimer); gReposTimer = nil; }
     [MMRepoIndex.shared stopWatching];
+    [MMTreeDisk.shared stopWatching];
     if (gReposToken) { [NSNotificationCenter.defaultCenter removeObserver:gReposToken]; gReposToken = nil; }
     if (gGitToken) { [NSNotificationCenter.defaultCenter removeObserver:gGitToken]; gGitToken = nil; }
     [MMClutterCatalog.shared stop];

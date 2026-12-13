@@ -309,6 +309,11 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
     return ColdSnapshot(ColdSource());
 }
 
+MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items) {
+    // This read compares disk paths with the verb's snapshot. It can run while the catalog scan queue is busy.
+    return [MMClutterCatalog.shared readChromeCloneInventoryAgainst:items];
+}
+
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
     if (inApp) {
         MMSnapshot *s = AppSnapshot();
