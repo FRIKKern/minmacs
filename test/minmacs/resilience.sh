@@ -51,6 +51,43 @@ check "minmacs: reload recreates the rules parent and file" 3 \
   "$(MINMACS_HOME="$mx_reload_home" "$mx/tool" reload-rules-after-parent-removal &&
      [ -f "$mx_reload_home/minmacs.removed/rules.json" ] &&
      if [ -f "$mx_reload_rules" ]; then json "j['version']" <"$mx_reload_rules"; else echo missing; fi)"
+mx_fault_home="$mx_edge/rules-read-error"
+mkdir -p "$mx_fault_home/minmacs"
+mx_fault_rules="$mx_fault_home/minmacs/rules.json"
+printf '{"keep":["com.example.custom"],"close":[]}\n' >"$mx_fault_rules"
+mx_fault_sum=$(shasum <"$mx_fault_rules")
+mxf() { MINMACS_HOME="$mx_fault_home" "$mx/tool" "$@"; }
+check "minmacs: a read error keeps the last lists, refuses edits, and is retried" 0 \
+  "$(mxf retry-rules-after-read-error com.example.custom; echo $?)"
+check "minmacs: the unreadable rules stayed the same" "$mx_fault_sum" "$(shasum <"$mx_fault_rules")"
+check "minmacs: repeated failures log one path-free rules notice" "App Rules Unavailable|1|0" \
+  "$(sqlite3 "$mx_fault_home/minmacs.sqlite" "SELECT subject, COUNT(*), MAX(instr(body, '/')) FROM rows WHERE tbl='notice';")"
+chmod 000 "$mx_fault_rules"
+mx_perm_error=$(mxf verb apps close com.example.custom 2>&1); mx_perm_status=$?
+chmod 600 "$mx_fault_rules"
+check "minmacs: permission errors refuse an edit" "1|Could not save app rules." "$mx_perm_status|$mx_perm_error"
+check "minmacs: permission errors leave the file intact" "$mx_fault_sum" "$(shasum <"$mx_fault_rules")"
+printf '{"keep": [\n' >"$mx_fault_rules"
+mx_fault_sum=$(shasum <"$mx_fault_rules")
+check "minmacs: corrupt JSON refuses an edit" 1 "$(mxf verb apps keep com.example.custom >/dev/null 2>&1; echo $?)"
+check "minmacs: corrupt JSON is left in place" "$mx_fault_sum" "$(shasum <"$mx_fault_rules")"
+check "minmacs: a cold read of corrupt rules avoids new quit decisions" unsorted "$(mxf verdict com.apple.Photos)"
+
+check "minmacs: cold rules also leave known noise tabs alone" other "$(mxf verb apps classify https://youtube.com)"
+check "minmacs: rules notices say what happened and how to fix it" "1|1" \
+  "$(sqlite3 "$mx_fault_home/minmacs.sqlite" "SELECT SUM(instr(body, 'last rules it could read') > 0 AND instr(body, 'Edit Rules') > 0) > 0, SUM(instr(body, 'Quit and Trim are paused') > 0 AND instr(body, 'Edit Rules') > 0) > 0 FROM rows WHERE tbl='notice';")"
+
+mx_menu_home="$mx_edge/menu-rules-error"
+mkdir -p "$mx_menu_home/minmacs"
+mx_menu_rules="$mx_menu_home/minmacs/rules.json"
+printf '{"keep":["com.example.menu-keep"],"close":["com.example.menu-close"],"ignoreServing":["com.example.menu-keep"]}\n' >"$mx_menu_rules"
+mx_menu_sum=$(shasum <"$mx_menu_rules")
+check "minmacs: every refused card rule press posts feedback and keeps its rules" 0 \
+  "$(MINMACS_HOME="$mx_menu_home" "$mx/tool" refuse-card-rule-edits; echo $?)"
+check "minmacs: each refused card press logs a path-free repair hint" "12|12" \
+  "$(sqlite3 "$mx_menu_home/minmacs.sqlite" "SELECT COUNT(*), SUM(instr(body, '/')=0 AND instr(body, 'Edit Rules') > 0) FROM rows WHERE tbl='notice' AND subject='App Rule Could Not Be Saved';")"
+check "minmacs: card presses leave unreadable rules intact" "$mx_menu_sum" "$(shasum <"$mx_menu_rules")"
+
 check "minmacs: row facts ignore malformed values and copy strings" "['first', 'second', 'third']" "$(mxe row-facts | json j)"
 check "minmacs: helper keys reserve literal suffixed names" "['/fixture#watch', '/fixture#watch#3', '/fixture#watch#2']" \
   "$(mxe helper-keys | json j)"
@@ -166,3 +203,67 @@ PY
 check "minmacs: the fixture browser history imports" 0 "$(mxe import-browser-fixture; echo $?)"
 check "minmacs: legacy import keeps Chromium URLs and omits Safari URLs" "0|1" \
   "$(sqlite3 "$mx_edge/home/minmacs.sqlite" "SELECT SUM(instr(body, 'safari-import-fixture') > 0), SUM(instr(body, 'chrome-import-fixture') > 0) FROM rows;")"
+
+
+# Saved before Safari was excluded. Use a stale fixture path so an accidental relaunch cannot start an app.
+printf '{}\n' >"$mx_edge_tabs"
+mx_old_path="$mx_edge/MissingBrowser.app"
+mx_old_url="https://example.invalid/old-safari-trim"
+mx_imported_url="https://example.invalid/old-safari-import"
+mx_old_payload=$(printf '{"relaunch":{"bundleID":"com.apple.Safari","url":"%s"},"tabs":[{"url":"%s"}]}' "$mx_old_path" "$mx_old_url")
+mxe save-browser-undo-fixture trim older-trim "$mx_old_payload"
+check "minmacs: seed an older trim record" 0 "$?"
+mx_old_payload=$(printf '{"relaunch":{"bundleID":"com.apple.Safari","url":"%s","tabs":["%s"]}}' "$mx_old_path" "$mx_imported_url")
+mxe save-browser-undo-fixture quit older-import "$mx_old_payload"
+check "minmacs: seed a previously imported 1.2 record" 0 "$?"
+mx_old_failure=$(MMM_FAIL_OPEN=1 mxe cli restore older-trim --json 2>&1); mx_old_status=$?
+check "minmacs: a Safari restore error hides the URL" "1|the Safari tabs would not open" \
+  "$mx_old_status|$(printf '%s\n' "$mx_old_failure" | json "json.loads(j['out'])['restored'][0]['problem']")"
+mx_old_success=$(mxe cli restore older-trim --json 2>&1); mx_old_status=$?
+check "minmacs: Core reopens an old trim despite a stale app path" "0|True" \
+  "$mx_old_status|$(printf '%s\n' "$mx_old_success" | json "json.loads(j['out'])['restored'][0]['restored']")"
+mx_old_import=$(mxe cli restore older-import --json 2>&1); mx_old_status=$?
+check "minmacs: Core also reopens tabs saved by the 1.2 import" "0|True" \
+  "$mx_old_status|$(printf '%s\n' "$mx_old_import" | json "json.loads(j['out'])['restored'][0]['restored']")"
+mx_old_expert=$(mxe verb restore older-trim --json 2>&1); mx_old_status=$?
+check "minmacs: a restored legacy trim cannot be reopened again by the expert" 1 "$mx_old_status"
+check "minmacs: both restore routes keep Safari URLs out of command output" 0 \
+  "$(printf '%s\n' "$mx_old_failure" "$mx_old_success" "$mx_old_import" "$mx_old_expert" | grep -c 'old-safari-')"
+check "minmacs: the fake bridge received each saved Safari URL once" "['$mx_old_url', '$mx_imported_url']" \
+  "$(json "j['opened']" <"$mx_edge_tabs")"
+check "minmacs: Safari URLs remain in the original undo rows only" "2|0" \
+  "$(sqlite3 "$mx_edge/home/minmacs.sqlite" "SELECT SUM(instr(body, 'old-safari-') > 0), SUM(instr(body, 'old-safari-') > 0 AND state != 'done') FROM rows;")"
+
+mx_wrap_url="https://private-wrap.invalid/safari-wrap-url"
+mx_trim_url="https://private-trim.invalid/safari-trim-url"
+mx_wrap_payload=$(printf '{"part":1,"restoreLast":true,"browser":"com.apple.Safari","reopen":{"bundleID":"com.apple.Safari","urls":["%s"]},"tabs":[{"url":"%s","title":"Private Wrap Title","host":"private-wrap.invalid"}]}' "$mx_wrap_url" "$mx_wrap_url")
+mx_trim_payload=$(printf '{"reopen":{"bundleID":"com.apple.Safari","urls":["%s"]},"tabs":[{"url":"%s","title":"Private Trim Title","host":"private-trim.invalid"}],"closed":["private-closed-only.invalid"]}' "$mx_trim_url" "$mx_trim_url")
+mxe save-browser-undo-fixture wrapup safari-wrap '{}'
+check "minmacs: seed an older Wrap Up" 0 "$?"
+mxe save-browser-undo-fixture tabs safari-wrap-tabs "$mx_wrap_payload" safari-wrap
+check "minmacs: seed Wrap Up Safari tabs with titles and hosts" 0 "$?"
+mxe save-browser-undo-fixture trim safari-with-hosts "$mx_trim_payload"
+check "minmacs: seed a Safari trim that stores its closed hosts" 0 "$?"
+mxe save-browser-undo-fixture tabs safari-wrap-failed "$mx_wrap_payload" safari-wrap failed
+check "minmacs: seed a failed Safari part" 0 "$?"
+mx_log="$mx_edge/home/minmacs.sqlite"
+mx_before_restore=$(sqlite3 "$mx_log" 'SELECT MAX(row) FROM rows;')
+mx_private_rows() {
+  sqlite3 "$mx_log" "SELECT COUNT(*) FROM rows WHERE row > $mx_before_restore AND (body LIKE '%private-wrap.invalid%' OR body LIKE '%Private Wrap Title%' OR body LIKE '%safari-wrap-url%' OR body LIKE '%private-trim.invalid%' OR body LIKE '%Private Trim Title%' OR body LIKE '%safari-trim-url%' OR body LIKE '%private-closed-only.invalid%');"
+}
+check "minmacs: a failed Wrap Up reopen leaves a private undoAsked row" 1 \
+  "$(MMM_FAIL_OPEN=1 mxe cli restore safari-wrap --json >/dev/null; echo $?)"
+check "minmacs: the failed restore recorded its part’s undo request" "done|1" \
+  "$(sqlite3 "$mx_log" "SELECT state, json_extract(body, '\$.payload.undoAsked') FROM rows WHERE rid='safari-wrap-tabs' ORDER BY row DESC LIMIT 1;")"
+check "minmacs: failed restore rows omit Safari URLs, titles and hosts" 0 "$(mx_private_rows)"
+mx_failed_part=$(mxe cli restore safari-wrap-failed --json 2>&1); mx_failed_status=$?
+check "minmacs: a failed action also refuses restore" 1 "$mx_failed_status"
+check "minmacs: a legacy Safari error omits private tab details from JSON output" 0 \
+  "$(printf '%s\n' "$mx_failed_part" | grep -Ec 'private-wrap.invalid|Private Wrap Title|safari-wrap-url')"
+check "minmacs: the already failed part also recorded its undo request" "failed|1" \
+  "$(sqlite3 "$mx_log" "SELECT state, json_extract(body, '\$.payload.undoAsked') FROM rows WHERE rid='safari-wrap-failed' ORDER BY row DESC LIMIT 1;")"
+check "minmacs: noting an undo request for a failed part omits Safari tab details" 0 "$(mx_private_rows)"
+check "minmacs: a Wrap Up can retry reopening Safari from the original row" 0 "$(mxe cli restore safari-wrap >/dev/null; echo $?)"
+check "minmacs: a Safari trim with saved hosts still reopens its tab" 0 "$(mxe cli restore safari-with-hosts >/dev/null; echo $?)"
+check "minmacs: each saved Safari URL was reopened once" "['$mx_wrap_url', '$mx_trim_url']" "$(json "j['opened'][-2:]" <"$mx_edge_tabs")"
+check "minmacs: all new undo rows omit Safari URLs, titles and hosts" 0 "$(mx_private_rows)"

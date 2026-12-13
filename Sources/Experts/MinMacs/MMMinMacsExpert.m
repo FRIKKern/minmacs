@@ -759,6 +759,14 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
     return nil;
 }
 
+static void MMMinMacsEditRule(BOOL (^edit)(MMMinMacsRules *rules)) {
+    dispatch_async(MMQueue(kExpert, @"act", QOS_CLASS_USER_INITIATED), ^{
+        if (!edit(MMMinMacsRules.shared))
+            MMNotice(kExpert, @"App Rule Could Not Be Saved", @"The rule stayed as it was. Use Edit Rules… to fix the JSON or check the file’s permissions.");
+        [MMGraph.shared rebuild:@"minmacs.rules"];
+    });
+}
+
 - (MMCardSpec *)cardFor:(MMFinding *)f snapshot:(MMSnapshot *)s {
     if ([f.kind isEqualToString:@"agent"]) return [self agentCard:f snapshot:s];
     MMCardSpec *c = MMMinMacsCard();
@@ -819,12 +827,8 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
     else [actions addObject:MMMinMacsAction(@"Quit", nil, keep, ^(BOOL o) { [me menuRun:@[[me actionFor:f step:MMStopTerm]]]; })];
     if (g == MMGroupTrim && f.proposal) [actions addObject:MMMinMacsAction(@"Trim Tabs", nil, nil, ^(BOOL o) { [me menuRun:@[[me actionFor:f step:MMStopTerm]]]; })];
     MMMinMacsVerdict v = (MMMinMacsVerdict)MAX(0, MMMinMacsVerdictFrom(f.facts[@"verdict"]));
-    // The rules file is written on the act queue, so main never waits on disk. The rebuild after it shows the change.
     void (^sort)(MMMinMacsVerdict) = ^(MMMinMacsVerdict to) {
-        dispatch_async(MMQueue(kExpert, @"act", QOS_CLASS_USER_INITIATED), ^{
-            [MMMinMacsRules.shared setVerdict:to forBundleID:bid];
-            [MMGraph.shared rebuild:@"minmacs.rules"];
-        });
+        MMMinMacsEditRule(^BOOL(MMMinMacsRules *rules) { return [rules setVerdict:to forBundleID:bid]; });
     };
     if (v != MMMinMacsKeep) [actions addObject:MMMinMacsAction(@"Always Keep", nil, nil, ^(BOOL o) { sort(MMMinMacsKeep); })];
     if (v != MMMinMacsClose) [actions addObject:MMMinMacsAction(@"Quit on MinMacs", nil, nil, ^(BOOL o) { sort(MMMinMacsClose); })];
@@ -832,10 +836,7 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
     BOOL ignores = [MMMinMacsRules.shared ignoresServing:bid];
     if ((g == MMGroupSpared && !f.facts[@"agent"]) || (ignores && [f.facts[@"ports"] count])) {
         [actions addObject:MMMinMacsAction(ignores ? @"Spare When Serving" : @"Close Even When Serving", nil, nil, ^(BOOL o) {
-            dispatch_async(MMQueue(kExpert, @"act", QOS_CLASS_USER_INITIATED), ^{
-                [MMMinMacsRules.shared setIgnoresServing:!ignores forBundleID:bid];
-                [MMGraph.shared rebuild:@"minmacs.rules"];
-            });
+            MMMinMacsEditRule(^BOOL(MMMinMacsRules *rules) { return [rules setIgnoresServing:!ignores forBundleID:bid]; });
         })];
     }
     c.actions = actions;
@@ -914,7 +915,6 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
     for (MMUndoRecord *r in records) {
         NSMutableDictionary *res = [@{@"rid": r.rid, @"subject": r.subject ?: @"", @"kind": r.kind ?: @""} mutableCopy];
         NSArray *tabs = [r.payload[@"tabs"] isKindOfClass:NSArray.class] ? r.payload[@"tabs"] : @[];
-        NSDictionary *rl = [r.payload[@"relaunch"] isKindOfClass:NSDictionary.class] ? r.payload[@"relaunch"] : @{};
         if (dryRun) {
             res[@"ok"] = @YES;
             res[@"would"] = [r.kind isEqualToString:@"trim"] ? [NSString stringWithFormat:@"reopen %@ in %@", MMPlural((NSInteger)tabs.count, @"tab"), r.subject]
@@ -922,24 +922,7 @@ static NSString *EnergyWords(MMFinding *f, MMSnapshot *s) {
             [out addObject:res];
             continue;
         }
-        NSString *problem = nil;
-        if ([r.kind isEqualToString:@"trim"] && !r.payload[@"reopen"]) {
-            // Older trim records used relaunch and kept the URLs separately.
-            @synchronized (MMMinMacsTrim.class) {
-                MMUndoRecord *live = [MMUndo.shared record:r.rid];
-                if (live.state == MMUndoDone && live.canRestore && !live.damage) {
-                    if (!tabs.count) problem = @"its tabs cannot be read";
-                    else {
-                        NSMutableArray *urls = [NSMutableArray new];
-                        for (id t in tabs) [urls addObject:[t isKindOfClass:NSDictionary.class] ? (t[@"url"] ?: NSNull.null) : NSNull.null];
-                        problem = MMMinMacsReopenTabs(rl[@"bundleID"], rl[@"url"], urls);
-                    }
-                }
-                if (!problem) problem = [MMUndo.shared restore:r.rid];
-            }
-        } else {
-            problem = [MMUndo.shared restore:r.rid];
-        }
+        NSString *problem = [MMUndo.shared restore:r.rid];
         res[@"ok"] = @(problem == nil);
         if (problem) res[@"problem"] = problem;
         [out addObject:res];
@@ -1038,7 +1021,10 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     NSInteger to = MMMinMacsVerdictFrom(sub);
     if (to >= 0) {
         if (!arg) { Err([NSString stringWithFormat:@"usage: minmacs apps %@ <bundle-id>", sub]); return 2; }
-        if (!dry) [rules setVerdict:(MMMinMacsVerdict)to forBundleID:arg];
+        if (!dry && ![rules setVerdict:(MMMinMacsVerdict)to forBundleID:arg]) {
+            Err(@"Could not save app rules.");
+            return MMExitFailed;
+        }
         NSString *verdict = dry ? sub : MMMinMacsVerdictName([rules verdictFor:arg]);
         if (json) PrintJSON(@{@"bundleID": arg, @"verdict": verdict ?: @"", @"dryRun": @(dry)});
         else if (dry) Print([NSString stringWithFormat:@"would set %@ to %@", arg, sub]);
@@ -1047,7 +1033,10 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
     }
     if ([sub isEqualToString:@"serving"]) {
         if (!arg2 || !([arg isEqualToString:@"on"] || [arg isEqualToString:@"off"])) { Err(@"usage: minmacs apps serving on|off <bundle-id>"); return 2; }
-        if (!dry) [rules setIgnoresServing:[arg isEqualToString:@"off"] forBundleID:arg2];
+        if (!dry && ![rules setIgnoresServing:[arg isEqualToString:@"off"] forBundleID:arg2]) {
+            Err(@"Could not save app rules.");
+            return MMExitFailed;
+        }
         BOOL serving = dry ? [arg isEqualToString:@"on"] : ![rules ignoresServing:arg2];
         if (json) PrintJSON(@{@"bundleID": arg2, @"serving": @(serving), @"dryRun": @(dry)});
         else if (dry) Print([NSString stringWithFormat:@"would turn serving %@ for %@", arg, arg2]);
