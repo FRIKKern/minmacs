@@ -19,10 +19,17 @@
 #   PR_RUN_STALE      hours after which an active run no longer counts (default 6): a run stuck that long is not
 #                     really holding a slot, and must not hold the line forever.
 #
-# Who counts: pull request runs of this workflow that are in progress and started before this one (the attempt's
-# start, so a re-run joins the back), except this repository's train/* branches. Only in progress: an older run still
-# queued for the mm-admit runner has started no job and holds nothing, and counting it would let this run hold the one
-# runner while that run waits for it. An admitted run is in progress from its queue job on, until its last job ends.
+# Who counts: pull request runs of this workflow that are not completed, started before this one (the attempt's start,
+# so a re-run joins the back), are not this repository's train/* branches, and have a macOS shard job ("test <n>")
+# that has not ended: queued for a runner or running. That is a run that holds a slot or is about to.
+# - Not the run's status: GitHub reports a run as queued whenever any of its jobs waits for a runner, even while others
+#   run, so an admitted run whose shards wait for the account's hosted macOS slots reads "queued". Counting only
+#   in_progress runs let the next run in behind it, and two PR runs, up to 4 shards, ran at once under PR_RUN_CAP=1
+#   (Dec 12-13: runs 49093485421 and 49093515697, 49056640283 and 49056657709, 49097165174 and 49098687611).
+# - An older run still queued for the mm-admit runner has no shard job yet (its shards wait for its queue job), so it
+#   does not count: counting it would let this run hold the one runner while that run waits for it.
+# - A run with no shard left to run (all ended, or none picked) holds no slot and does not count.
+# One more API call per such run each look; with one mm-admit runner, one run looks at a time.
 # A newer push to the same pull request cancels its waiting run, as before.
 #
 # It never fails a run: when the API errors it looks again later, and after PR_RUN_WAIT_MAX it lets the run go with a
@@ -60,18 +67,26 @@ case "$workflow$since" in ''|*[!0-9]*)
 esac
 deadline=$((since + wait_max * 60))
 
-# ahead: one line per active pull request run that started before this one and is not a train. The newest 100 pull
-# request runs are enough: an active run older than those is stale by any measure.
+# ahead: one line per active pull request run that started before this one, is not a train and has a shard job not
+# yet ended. The newest 100 pull request runs are enough: an active run older than those is stale by any measure.
+# Fails when any API call fails.
 ahead() {
-  gh api "repos/$repo/actions/workflows/$workflow/runs?event=pull_request&per_page=100" --jq "
+  candidates=$(gh api "repos/$repo/actions/workflows/$workflow/runs?event=pull_request&per_page=100" --jq "
     (now - $stale * 3600 | todate) as \$cutoff
     | .workflow_runs[]
     | select(.id != $me)
-    | select(.status == \"in_progress\")
+    | select(.status != \"completed\")
     | select((.head_repository.full_name == \"$repo\" and (.head_branch | startswith(\"train/\"))) | not)
     | select(.run_started_at > \$cutoff)
     | select(.run_started_at < \"$started\" or (.run_started_at == \"$started\" and .id < $me))
-    | \"\(.id) \(.run_started_at) \(.status) \(.head_branch)\""
+    | \"\(.id) \(.run_started_at) \(.status) \(.head_branch)\"") || return 1
+  printf '%s\n' "$candidates" | while read -r id info; do
+    case "$id" in ''|*[!0-9]*) continue ;; esac
+    shards=$(gh api "repos/$repo/actions/runs/$id/jobs?filter=latest&per_page=100" --jq '
+      [.jobs[] | select((.name | startswith("test ")) and .status != "completed")] | length') || exit 1
+    case "$shards" in ''|*[!0-9]*) exit 1 ;; esac
+    if [ "$shards" -gt 0 ]; then echo "$id $info, $shards shard job(s) queued or running"; fi   # guard:shards
+  done
 }
 
 while :; do

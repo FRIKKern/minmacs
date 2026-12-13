@@ -6,14 +6,17 @@ Prints one line per case, "name<TAB>want<TAB>got", which harness.sh hands to che
 case that ran and got the wrong answer still exits 0: check reports it), and non-zero when a case could not run.
 
 - The plan: the real tools/ci-plan.py on small git repositories made here, each with GitHub's pull request merge commit
-  (first parent the base, second the head) and an event file: an ordinary pull request, a train, a fork, a push and a
-  run by hand, a deletion and a rename, a base that moved, a train behind main, a checkout without the merge commit's
-  parents (fetch depth 1), a checkout that is not the merge commit, a broken event, and a section in no shard.
+  (first parent the base, second the head) and an event file: an ordinary pull request with and without the macos
+  label, a train, a fork, a push and a run by hand, a deletion and a rename, a base that moved, a train behind main,
+  a checkout without the merge commit's parents (fetch depth 1), a checkout that is not the merge commit, a broken
+  event, and a section in no shard.
 - The gate and merge-gate steps: their scripts, read from ci.yml, with each result a job can have (cancelled
   included).
 - tools/ci-main-skip.sh, which lets a push to main skip the shards: on fixture repositories with a train's merge
   commit, against a fake gh that serves GitHub's answers from files (or fails, as an API error does). Skips only when
   main's tree is the passed train head's; every other case, and every error, runs the shards.
+- tools/ci-admit.sh --once against a fake gh that serves GitHub's answers from files and applies --jq with jq: which
+  older pull request runs hold this one back.
 - Who gets merge-gate and a self-hosted runner: the job name, the queue job's if and the test job's runs-on, read from
   ci.yml and worked out here for each kind of event by a small evaluator of GitHub's expression language (literals,
   contexts, ! == != && || and parentheses, startsWith, contains, fromJSON; strings compare ignoring case, as GitHub's do).
@@ -26,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -119,10 +123,13 @@ def shallow(repo, depth):
     return clone
 
 
-def pr_event(head, ref="feature/x", head_repo=REPO, base_ref="main"):
+def pr_event(head, ref="feature/x", head_repo=REPO, base_ref="main", labels=("macos",)):
+    """A pull request event. labels: the pull request's label names (the macos label by default, so the cases about
+    paths see the review shards; the cases about the label pass their own)."""
     return {"pull_request": {"head": {"sha": head, "ref": ref, "repo": None if head_repo is None else
                                       {"full_name": head_repo}},
-                             "base": {"ref": base_ref, "sha": "0" * 40}}}
+                             "base": {"ref": base_ref, "sha": "0" * 40},
+                             "labels": [{"name": name, "color": "ededed"} for name in labels]}}
 
 
 def plan(cwd, event_name, event=None, raw_event=None, output=True):
@@ -189,6 +196,27 @@ def plan_cases():
         emit(name, want + " true", summary(result))
     emit("an ordinary pull request's shard 5 runs no bench", "no bench", shard5(result))
 
+    # The macos label: without it an ordinary pull request runs no macOS shard; a train and a push run them all.
+    repo, head, _ = fixture(head_changes={"changes": [("Sources/Core/Know/MMGit.m", "y\n")]})
+    result = plan(repo, "pull_request", pr_event(head, labels=()))
+    emit("an ordinary pull request without the macos label runs no shard", "none  true", summary(result))
+    emit("and its matrix is empty", '{"include":[]}', result[1].get("matrix"))
+    emit("and says how to run them", "yes", "yes" if "add the label, then push" in result[2] else "no")
+    emit("with other labels but not macos it runs no shard", "none  true",
+         summary(plan(repo, "pull_request", pr_event(head, labels=("ready", "performance")))))
+    emit("a label named like it (macos-later) is not it", "none  true",
+         summary(plan(repo, "pull_request", pr_event(head, labels=("macos-later", "not-macos")))))
+    emit("with the macos label it runs its review shards", "review 2 3 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, labels=("ready", "macos")))))
+    emit("the label's case does not matter, as on GitHub", "review 2 3 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, labels=("MacOS",)))))
+    event = pr_event(head)
+    del event["pull_request"]["labels"]
+    emit("an event with no labels field runs no shard", "none  true", summary(plan(repo, "pull_request", event)))
+    event = pr_event(head)
+    event["pull_request"]["labels"] = [None, "macos", {"name": None}]
+    emit("odd label entries are not the label", "none  true", summary(plan(repo, "pull_request", event)))
+
     repo, head, _ = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
                             base_moves={"changes": [("Sources/Core/Review/MMReview.m", "main\n")]})
     emit("what main changed since the branch point is not the pull request's", "review 5 false",
@@ -208,6 +236,10 @@ def plan_cases():
                             base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]}, train_merges_base=True)
     emit("this repository's train holding main's newest commit runs the full suite on its own head",
          "full 1 2 3 4 5 true", summary(plan(repo, "pull_request", pr_event(head, "train/7"))))
+    emit("a train runs the full suite without the macos label too", "full 1 2 3 4 5 true",
+         summary(plan(repo, "pull_request", pr_event(head, "train/7", labels=()))))
+    emit("a fork's train/ branch without the label runs no shard", "none  true",
+         summary(plan(repo, "pull_request", pr_event(head, "train/7", FORK, labels=()))))
     emit("so does a train to dev-integration", "full 1 2 3 4 5 true",
          summary(plan(repo, "pull_request", pr_event(head, "train/7", base_ref="dev-integration"))))
     emit("a fork's train/ branch is an ordinary pull request", "review 5 true",
@@ -219,7 +251,7 @@ def plan_cases():
     repo, head, _ = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
                             base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]})
     emit("a train behind main still runs the full suite, but its own head was not tested", "full 1 2 3 4 5 false",
-         summary(plan(repo, "pull_request", pr_event(head, "train/8"))))
+         summary(plan(repo, "pull_request", pr_event(head, "train/8", labels=()))))
 
     # Errors stop the plan, so gate and merge-gate go red.
     repo, head, _ = fixture(mutate_tree=lambda r: write(r, "test/newsection.sh", ""))
@@ -253,6 +285,20 @@ f="$FAKE_GH_DIR/$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
 [ "$(cat "$f")" = "!fail" ] && { echo "fake gh: HTTP 502 for $2" >&2; exit 1; }
 cat "$f"
 """
+
+
+# --- tools/ci-admit.sh: which older pull request runs hold this one back
+
+ADMIT = ROOT / "tools" / "ci-admit.sh"
+# The fake gh for ci-admit.sh: "gh api <path> [--jq <filter>]" prints the file named after the path, through jq -r
+# when a filter is given (gh's --jq prints strings raw), and fails, as an API error does, when there is none.
+FAKE_GH_JQ = """#!/bin/sh
+[ "$1" = api ] || exit 2
+f="$FAKE_GH_DIR/$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
+[ -f "$f" ] || { echo "fake gh: no answer for $2" >&2; exit 1; }
+if [ "${3:-}" = --jq ]; then jq -r "$4" "$f"; else cat "$f"; fi
+"""
+ME = 5000
 
 
 def fake_key(path):
@@ -381,6 +427,79 @@ def main_skip_cases():
     emit("main-skip: with no GITHUB_OUTPUT it still exits 0", "0 unset", f"{rc} {got}")
 
 
+def admit(runs, jobs, cap="1", fail=()):
+    """tools/ci-admit.sh --once as run ME (started 10:00), with the workflow's pull request runs (dicts: id, minute
+    started, status, branch, head repository) and each run's jobs ({run id: [(name, status), ...]}). fail: run ids
+    whose jobs cannot be read. Returns (exit status, the run ids it printed as ahead)."""
+    counter[0] += 1
+    d = WORK / f"admit{counter[0]}"
+    d.mkdir()
+    gh = d / "gh"
+    gh.write_text(FAKE_GH_JQ)
+    gh.chmod(0o755)
+    stamp = lambda minute: f"{datetime.now(timezone.utc):%Y-%m-%d}T{minute}:00Z"
+
+    def answer(path, value):
+        (d / fake_key(path)).write_text(json.dumps(value))
+    answer(f"repos/{REPO}/actions/runs/{ME}", {"id": ME, "workflow_id": 77, "run_started_at": stamp("10:00")})
+    answer(f"repos/{REPO}/actions/workflows/77/runs?event=pull_request&per_page=100", {"workflow_runs": [
+        {"id": r["id"], "run_started_at": stamp(r["at"]), "status": r["status"], "head_branch": r.get("branch", "x"),
+         "head_repository": {"full_name": r.get("repo", REPO)}} for r in runs]})
+    for run_id, run_jobs in jobs.items():
+        if run_id not in fail:
+            answer(f"repos/{REPO}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+                   {"jobs": [{"name": n, "status": st} for n, st in run_jobs]})
+    env = dict(BASE_ENV, PATH=f"{d}{os.pathsep}{BASE_ENV.get('PATH', '')}", FAKE_GH_DIR=str(d),
+               GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID=str(ME), PR_RUN_CAP=cap, PR_RUN_STALE="24")
+    p = subprocess.run(["bash", str(ADMIT), "--once"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    ahead = sorted(int(line.split()[0]) for line in p.stdout.decode().splitlines() if re.match(r"\d+ ", line))
+    return p.returncode, " ".join(map(str, ahead)) or "none"
+
+
+def admit_cases():
+    shards_queued = [("plan", "completed"), ("queue", "completed"), ("test 2", "queued"), ("test 5", "queued")]
+    shards_running = [("plan", "completed"), ("queue", "completed"), ("test 2", "in_progress"), ("test 5", "queued")]
+    shards_done = [("plan", "completed"), ("queue", "completed"), ("test 5", "completed"), ("gate", "in_progress")]
+    waiting_for_admit = [("plan", "completed"), ("queue", "queued")]
+    no_shards = [("plan", "completed"), ("queue", "completed"), ("test ${{ matrix.shard }}", "completed"),
+                 ("gate", "in_progress")]
+
+    def case(name, want, runs, jobs, **kw):
+        rc, ahead = admit(runs, jobs, **kw)
+        emit(f"ci-admit: {name}", want, f"{'waits' if rc == 3 else 'goes' if rc == 0 else f'exit {rc}'} {ahead}")
+    case("an older run reported queued, its shards waiting for macOS slots, holds this one", "waits 41",
+         [{"id": 41, "at": "09:50", "status": "queued"}], {41: shards_queued})
+    case("an older run with a shard running and one queued holds this one", "waits 42",
+         [{"id": 42, "at": "09:50", "status": "queued"}], {42: shards_running})
+    case("so does one reported in_progress", "waits 43",
+         [{"id": 43, "at": "09:50", "status": "in_progress"}], {43: shards_running})
+    case("an older run still waiting for the admit runner does not", "goes none",
+         [{"id": 44, "at": "09:50", "status": "queued"}], {44: waiting_for_admit})
+    case("an older run whose shards have all ended does not", "goes none",
+         [{"id": 45, "at": "09:50", "status": "in_progress"}], {45: shards_done})
+    case("an older run that picked no shard (no macos label) does not", "goes none",
+         [{"id": 46, "at": "09:50", "status": "in_progress"}], {46: no_shards})
+    case("a completed older run does not", "goes none",
+         [{"id": 47, "at": "09:50", "status": "completed"}], {47: shards_queued})
+    case("an older train does not", "goes none",
+         [{"id": 48, "at": "09:50", "status": "queued", "branch": "train/13"}], {48: shards_queued})
+    case("a fork's older train/ branch does", "waits 49",
+         [{"id": 49, "at": "09:50", "status": "queued", "branch": "train/13", "repo": FORK}], {49: shards_queued})
+    case("a newer run does not", "goes none",
+         [{"id": 50, "at": "10:05", "status": "queued"}], {50: shards_queued})
+    case("with cap 2, one older run with shards lets this one go", "goes 41",
+         [{"id": 41, "at": "09:50", "status": "queued"}, {"id": 44, "at": "09:55", "status": "queued"}],
+         {41: shards_queued, 44: waiting_for_admit}, cap="2")
+    case("with cap 2, two do not", "waits 41 42",
+         [{"id": 41, "at": "09:50", "status": "queued"}, {"id": 42, "at": "09:55", "status": "in_progress"}],
+         {41: shards_queued, 42: shards_running}, cap="2")
+    case("the last run listed having no shard does not hide the one before", "waits 41",
+         [{"id": 41, "at": "09:50", "status": "queued"}, {"id": 45, "at": "09:55", "status": "in_progress"}],
+         {41: shards_queued, 45: shards_done})
+    rc, _ = admit([{"id": 41, "at": "09:50", "status": "queued"}], {41: shards_queued}, fail=(41,))
+    emit("ci-admit: a run's jobs it cannot read: --once says so and lets the run go, as on any API error", 0, rc)
+
+
 # --- ci.yml's steps and expressions
 
 def job_block(job):
@@ -413,7 +532,7 @@ def step(job, env):
 class Expr:
     """GitHub Actions expressions: enough of the language for the lines ci.yml routes and names jobs with."""
 
-    TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>-?\d+(?:\.\d+)?)|(?P<op>==|!=|&&|\|\||[!().,\[\]])"
+    TOKEN = re.compile(r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<num>-?\d+(?:\.\d+)?)|(?P<op>==|!=|&&|\|\||[!().,\[\]*])"
                        r"|(?P<name>[A-Za-z_][\w-]*))")
 
     def __init__(self, text, context):
@@ -501,11 +620,18 @@ class Expr:
             self.take(")")
             return call(text, args)
         v = self.context.get(text)
+        star = False     # after .*, each later .key applies to every item (GitHub's object filter)
         while self.peek("."):
             self.i += 1
             key = self.tokens[self.i][1]
             self.i += 1
-            v = v.get(key) if isinstance(v, dict) else None
+            if key == "*":
+                v = list(v.values()) if isinstance(v, dict) else list(v) if isinstance(v, list) else []
+                star = True
+            elif star:
+                v = [x.get(key) if isinstance(x, dict) else None for x in v]
+            else:
+                v = v.get(key) if isinstance(v, dict) else None
         return v
 
 
@@ -555,17 +681,19 @@ def evaluate(text, context):
 
 def contexts():
     """(name, github context) for each kind of run, as GitHub fills it."""
-    def pr(head_repo, ref, base="main"):
+    def pr(head_repo, ref, base="main", labels=()):
         event = {"pull_request": {"head": {"ref": ref, "repo": None if head_repo is None else
-                                           {"full_name": head_repo}}, "base": {"ref": base}}}
+                                           {"full_name": head_repo}}, "base": {"ref": base},
+                                  "labels": [{"name": name} for name in labels]}}
         return {"event_name": "pull_request", "repository": REPO, "head_ref": ref, "base_ref": base, "event": event}
     return (
         ("an internal train to main", pr(REPO, "train/7")),
         ("an internal train to dev-integration", pr(REPO, "train/7", "dev-integration")),
-        ("an ordinary internal pull request", pr(REPO, "feature/x")),
-        ("an internal branch with train/ further in", pr(REPO, "x/train/7")),
+        ("an ordinary internal pull request", pr(REPO, "feature/x", labels=("macos",))),
+        ("an ordinary internal pull request without the macos label", pr(REPO, "feature/x", labels=("ready",))),
+        ("an internal branch with train/ further in", pr(REPO, "x/train/7", labels=("ready", "macos"))),
         ("a fork's train/ pull request", pr(FORK, "train/7")),
-        ("a fork's ordinary pull request", pr(FORK, "feature/x")),
+        ("a fork's ordinary pull request", pr(FORK, "feature/x", labels=("macos",))),
         ("a deleted fork's pull request", pr(None, "train/7")),
         ("a push to main", {"event_name": "push", "repository": REPO, "head_ref": "", "base_ref": "", "event": {}}),
         ("a run by hand", {"event_name": "workflow_dispatch", "repository": REPO, "head_ref": "", "base_ref": "",
@@ -611,11 +739,9 @@ def expression_cases():
     # and cannot fail the plan.
     test_if = field("test", "if")
     for skip, want in (("true", "no"), ("false", "yes"), ("", "yes"), (None, "yes"), ("TRUE", "no")):
-        needs = {"plan": {"result": "success", "outputs": {"main_skip": skip}}}
+        needs = {"plan": {"result": "success", "outputs": {"shards": "5", "main_skip": skip}}}
         emit(f"the shards with the plan's main_skip {skip!r} run", want,
              "yes" if truthy(evaluate(test_if, {"needs": needs})) else "no")
-    emit("the shards with the plan failed run", "no",
-         "yes" if truthy(evaluate(test_if, {"needs": {"plan": {"result": "failure", "outputs": {}}}})) else "no")
     plan_block = job_block("plan")
     skip_step = re.search(r"^      - name: [^\n]*\n        id: main-skip\n((?:^        .*\n)+)", plan_block, re.M)
     emit("the plan's main-skip step runs on a push only, cannot fail the plan, and runs the script",
@@ -627,6 +753,17 @@ def expression_cases():
              if skip_step and re.search(pattern, skip_step.group(1), re.M)) or "no such step")
     emit("the plan's main_skip output is that step's", "yes",
          "yes" if re.search(r"^      main_skip: \$\{\{ steps\.main-skip\.outputs\.main_skip \}\}$", plan_block, re.M)
+         else "no")
+
+    # The shards run only when the plan picked some: an empty shards output (a pull request without the macos label)
+    # skips them, and gate passes on that.
+    test_if = field("test", "if")
+    for shards, want in (("1 2 3 4 5", "yes"), ("5", "yes"), ("", "no"), (None, "no")):
+        needs = {"plan": {"result": "success", "outputs": {"shards": shards}}}
+        emit(f"the shards with the plan's shards {shards!r} run", want,
+             "yes" if truthy(evaluate(test_if, {"needs": needs})) else "no")
+    emit("the shards with the plan failed run", "no",
+         "yes" if truthy(evaluate(test_if, {"needs": {"plan": {"result": "failure", "outputs": {"shards": "5"}}}}))
          else "no")
 
     # Only the queue and test jobs may name a self-hosted runner, no runner choice reads the plan's outputs, and a label
@@ -670,6 +807,21 @@ def step_cases():
                          ({"PLAN": "failure", "SUITE": "", "SHARDS": "", "HEAD_TESTED": ""}, "no plan"),
                          ({"HEAD_TESTED": "false"}, "a train behind main")):
         emit(f"merge-gate on a train with {what} exits", 1, step("train-gate", dict(good, **change)))
+    # A pull request without the macos label: the plan picked no shard, so gate passes with the shards skipped.
+    for event, suite, shards, tests, want in (
+            ("pull_request", "none", "", "skipped", 0),
+            ("pull_request", "review", "5", "skipped", 1),
+            ("pull_request", "none", "5", "skipped", 1),
+            ("pull_request", "", "", "skipped", 1),
+            ("push", "none", "", "skipped", 1),
+            ("workflow_dispatch", "none", "", "skipped", 1),
+            ("pull_request", "none", "", "cancelled", 1),
+            ("pull_request", "none", "", "failure", 1)):
+        emit(f"gate on a {event} with the suite {suite or 'unset'}, shards {shards or 'none'}, "
+             f"the shards {tests} exits",
+             want, step("gate", {"PLAN": "success", "TESTS": tests, "SHARDS": shards, "SUITE": suite, "EVENT": event}))
+    emit("gate on a pull request with no label whose plan failed exits", 1,
+         step("gate", {"PLAN": "failure", "TESTS": "skipped", "SHARDS": "", "SUITE": "none", "EVENT": "pull_request"}))
     emit("on any other run, named not a train, it passes whatever ran", 0,
          step("train-gate", {"CHECK": "not a train", "PLAN": "failure", "GATE": "cancelled"}))
 
@@ -680,5 +832,6 @@ if __name__ == "__main__":
     WORK.mkdir(parents=True)
     plan_cases()
     main_skip_cases()
+    admit_cases()
     step_cases()
     expression_cases()
