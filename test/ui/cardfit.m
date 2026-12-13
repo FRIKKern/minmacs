@@ -5,6 +5,11 @@
 #import <Cocoa/Cocoa.h>
 #import "UI/MMUI.h"
 
+// statusString is private to MMCard.m; under ARC an undeclared selector is a hard error, so name it for this test.
+@interface MMCard (CardFitTest)
+- (NSAttributedString *)statusString;
+@end
+
 static void Out(NSString *name, NSString *want, NSString *got) { printf("%s\t%s\t%s\n", name.UTF8String, want.UTF8String, (got ?: @"nil").UTF8String); }
 static NSString *N(NSUInteger n) { return [NSString stringWithFormat:@"%lu", (unsigned long)n]; }
 static NSString *YN(BOOL b) { return b ? @"yes" : @"no"; }
