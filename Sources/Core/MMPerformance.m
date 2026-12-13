@@ -463,7 +463,7 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
         if (plan.whyNot) continue;
         MMPerformanceFix *x = [MMPerformanceFix new];
         x.key = [@"wrapup:" stringByAppendingString:plan.subject.path ?: w.path]; x.kind = @"wrapup"; x.expert = @"core";
-        x.wrapUp = plan; x.actions = @[]; x.diskBack = plan.freedBytes;
+        x.wrapUp = plan; x.actions = @[]; x.diskBack = plan.freedBytes; x.diskPartial = plan.freedPartial;
         NSMutableOrderedSet *rows = [NSMutableOrderedSet new];
         NSMutableSet *counted = [NSMutableSet new];
         for (MMWrapUpPart *p in plan.parts) {
@@ -579,8 +579,9 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
     m.disk = [MMPerformanceSideRing side:MMPerformanceDisk total:dt used:dt - df order:DiskOrder()
                                    bytes:@{MMPerformanceWorktrees: @(trees), MMPerformanceClutter: @(clutter)}];
     m.disk.partial = partial;
-    // A fix that removes a thing not measured yet gives back more disk than its number holds.
-    for (MMPerformanceFix *x in fixes) for (NSString *k in x.rows) if (byKey[k].unmeasured) x.diskPartial = YES;
+    // A fix that removes a thing not measured yet gives back more disk than its number holds. A Wrap Up fix has its
+    // mark from its plan already, the one source of its diskBack too, issue #100.
+    for (MMPerformanceFix *x in fixes) if (!x.wrapUp) for (NSString *k in x.rows) if (byKey[k].unmeasured) x.diskPartial = YES;
 
     m.memoryBackOnce = MemoryBackOnce(sample, fixes);
 

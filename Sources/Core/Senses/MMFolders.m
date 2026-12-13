@@ -1,11 +1,12 @@
 // One FSEvents stream over a set of roots, with a saved event id. Pattern P15.
-// The id lives in <support folder>/<name>.eventid. A watch with no saved id starts from now and saves
-// the current id at once, so the next watch replays from there. It never passes 0.
+// The id lives in <support folder>/<name>.eventid. A watch with no usable id starts from now and saves
+// the current id, after asking for a rescan if the saved id was ahead. The next watch replays from there.
 #import "Core/Senses/MMFolders.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMStall.h"
 #import "Core/Store/MMStore.h"
 #import <CoreServices/CoreServices.h>
+#import <os/lock.h>
 
 static const CFTimeInterval kLatency = 0.5;
 static const NSTimeInterval kSaveEvery = 2;   // seconds between event id writes while events flow
@@ -24,6 +25,18 @@ static const FSEventStreamEventFlags kNeverFolded =
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags
            ids:(const FSEventStreamEventId *)ids;
 @end
+
+#ifdef MM_TESTS
+static void (^gPassedOn)(NSString *dir, FSEventStreamEventId eid, FSEventStreamEventFlags flags);
+static os_unfair_lock gPassedOnLock = OS_UNFAIR_LOCK_INIT;
+
+static void PassedOnForTesting(NSArray<NSString *> *dirs, FSEventStreamEventId eid, FSEventStreamEventFlags flags) {
+    os_unfair_lock_lock(&gPassedOnLock);
+    void (^block)(NSString *, FSEventStreamEventId, FSEventStreamEventFlags) = gPassedOn;
+    os_unfair_lock_unlock(&gPassedOnLock);
+    if (block) for (NSString *dir in dirs) block(dir, eid, flags);
+}
+#endif
 
 static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
                     const FSEventStreamEventFlags flags[], const FSEventStreamEventId ids[]) {
@@ -76,8 +89,11 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     _q = MMQueue(@"core", self.name, QOS_CLASS_UTILITY);
     dispatch_queue_set_specific(_q, &kQueueKey, (__bridge void *)_q, NULL);
     FSEventStreamEventId since = [self savedId];
+    FSEventStreamEventId current = FSEventsGetCurrentEventId();
+    BOOL cursorAhead = since > current;
+    if (cursorAhead) since = 0;
     _replaying = since != 0;
-    _lastId = since ?: FSEventsGetCurrentEventId();
+    _lastId = since ?: current;
     FSEventStreamContext ctx = { .info = (__bridge void *)self };
     // FSEvents opens each root here. A root macOS guards with a prompt holds the open() until someone answers, so
     // the start is marked, and a long one is named in a notice, D3. Callers leave such roots out, MMVolumes.h.
@@ -91,9 +107,17 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     FSEventStreamSetDispatchQueue(_stream, _q);
     __block BOOL started;
     dispatch_block_t start = ^{
+        if (cursorAhead) {
+            // Queue this before the stream can deliver events and save a cursor of its own.
+            dispatch_async(self->_q, ^{
+                if (!self->_stream) return;
+                if (self.changed) self.changed([NSSet setWithArray:self.roots], YES);
+                if (self->_stream) [self saveId:self->_lastId];
+            });
+        }
         started = FSEventStreamStart(self->_stream);
         if (started) {
-            if (!since) [self saveId:self->_lastId];
+            if (!since && !cursorAhead) [self saveId:self->_lastId];
         } else {
             FSEventStreamInvalidate(self->_stream);
             FSEventStreamRelease(self->_stream);
@@ -149,6 +173,9 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
         if (![path hasPrefix:@"/"]) {
             [dirs addObjectsFromArray:self.roots];
             rescan = YES;
+#ifdef MM_TESTS
+            PassedOnForTesting(self.roots, ids[i], f);
+#endif
             continue;
         }
         if (path.length > 1 && [path hasSuffix:@"/"]) path = [path substringToIndex:path.length - 1];
@@ -156,6 +183,9 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
         if (f & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped |
                  kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)) rescan = YES;
         [dirs addObject:path];
+#ifdef MM_TESTS
+        PassedOnForTesting(@[path], ids[i], f);
+#endif
     }
     if (dirs.count && self.changed) self.changed(dirs, rescan);
     if (wrapped || (_lastId && (!_savedAt || -_savedAt.timeIntervalSinceNow >= kSaveEvery))) [self saveId:_lastId];
@@ -189,6 +219,12 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
     w.roots = @[]; w.name = name; w.skip = @[]; w.changed = changed;
     w->_replaying = YES;
     return w;
+}
+
++ (void)setPassedOnForTesting:(void (^)(NSString *dir, FSEventStreamEventId eid, FSEventStreamEventFlags flags))block {
+    os_unfair_lock_lock(&gPassedOnLock);
+    gPassedOn = [block copy];
+    os_unfair_lock_unlock(&gPassedOnLock);
 }
 #endif
 

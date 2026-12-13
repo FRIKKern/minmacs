@@ -9,6 +9,7 @@ Issues #23, #51, #52, #53, #54 and #55. docs/2.0/MEASUREMENTS.md has the method 
 | `build.sh` | Builds `bench` from every `.m` under `Sources` except `main.m`, at -O2, eight files at a time. |
 | `run.sh` | A full run: idle with the old apps over the same window, menus, startup twice, the watchdog run, the history run, the gate over all of them and `report.md`. |
 | `scale.sh` | Issue #54: 300 fixture checkouts, a 20 GB clutter tree, two `scale` launches, the gate and `report.md`. |
+| `mount-guard.sh` | Issue #312. Compares 7,200 volume-guard calls over 300 fixture checkouts with and without mount-table caching. Reports table reads and CPU and wall time on a synthetic macOS mount table. |
 | `field.sh` | Issue #52: the field's idle. `bench idle` in a fresh APFS clone of a home `fieldfix.py make` wrote, after `bench seed`, while `fieldfix.py run` plays agents at work, with every CLI a fake. `MM_FIELD_LOOKING=1` runs it as while the menu window is open. |
 | `fieldfix.py` | Issue #52: `make` writes the field's home, repos with linked worktrees, Claude Code transcripts and scratch folders; `run` plays the agents for a while and stops only the processes it started. |
 | `clutterfix.py` | The clutter tree of APFS clones and sparse files. It makes nothing when the volume has under 50 GB free. |

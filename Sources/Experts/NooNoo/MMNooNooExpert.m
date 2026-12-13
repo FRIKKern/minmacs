@@ -9,6 +9,7 @@
 #import <os/log.h>
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
+#import "CLI/MMCLI.h"
 #import "UI/MMFormat.h"
 
 static NSString *const kExpert = @"noonoo";
@@ -240,11 +241,15 @@ static NSString *WildPart(MMClutterItem *i) {
 
 - (void)forgetUndo { @synchronized (self) { _undoRead = nil; } }
 
+static BOOL CleanCanUndo(MMUndoRecord *r) {
+    return (r.state == MMUndoDone || r.state == MMUndoPending) && r.canRestore;
+}
+
 /// The records Undo can take back, newest first. Read on the graph queue, at most once a minute.
 - (NSArray<MMUndoRecord *> *)undoNow {
     @synchronized (self) { if (_undoRead && -_undoRead.timeIntervalSinceNow < 60) return _undo ?: @[]; }
     NSMutableArray *out = [NSMutableArray new];
-    for (MMUndoRecord *r in [MMUndo.shared recent:kExpert limit:50]) if (r.state == MMUndoDone && r.canRestore) [out addObject:r];
+    for (MMUndoRecord *r in [MMUndo.shared recent:kExpert limit:50]) if (CleanCanUndo(r)) [out addObject:r];
     @synchronized (self) { _undo = out; _undoRead = NSDate.date; }
     return out;
 }
@@ -359,7 +364,7 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
         if (i.sessionID) fx[@"sessionID"] = i.sessionID;
         if (i.databaseName) fx[@"databaseName"] = i.databaseName;
         MMFinding *finding = [MMFinding expert:kExpert kind:kKind stableKey:key build:^(MMFindingBuilder *b) {
-            b.instanceKey = key;
+            b.instanceKey = i.chromeCloneIdentity ?: key;
             b.title = ownerName.length && k.names.count ? [NSString stringWithFormat:@"%@ in %@", RowName(i), ownerName] : RowName(i);
             b.path = [k.signature isEqualToString:@"family"] ? i.path.stringByDeletingLastPathComponent : i.path;
             b.ownerPath = i.ownerPath ?: tree.path;
@@ -600,7 +605,7 @@ static void RunOffMain(dispatch_block_t block) {
     };
     h.scanNow = ^{
         MMClutterCatalog *c = me.catalog;
-        dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c forgetScanTimes]; [c scanDue]; });
+        dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
     };
     return h;
 }
@@ -760,7 +765,11 @@ static void RunOffMain(dispatch_block_t block) {
 }
 
 /// The menu's view, made on the graph queue once per snapshot, so main never reads the mode or the day of watching.
-- (id)prepareFor:(MMSnapshot *)s { return [self makeViewForFindings:[s findingsFor:kExpert]]; }
+- (id)prepareFor:(MMSnapshot *)s {
+    MMNNView *v = [self makeViewForFindings:[s findingsFor:kExpert]];
+    v.chromeCloneLine = s.facts.chromeCloneInventory.line;
+    return v;
+}
 
 /// On main, what the graph queue prepared for the snapshot. A snapshot made by hand has none and is built here.
 - (MMNNView *)viewFor:(MMSnapshot *)s {
@@ -768,7 +777,7 @@ static void RunOffMain(dispatch_block_t block) {
         MMNNView *p = [s preparedFor:kExpert];
         if ([p isKindOfClass:MMNNView.class]) return p;
     }
-    return [self makeViewForFindings:[s findingsFor:kExpert]];
+    return [self prepareFor:s];
 }
 
 - (MMNNView *)makeViewForFindings:(NSArray<MMFinding *> *)findings {
@@ -832,7 +841,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 - (NSString *)badgeFor:(MMSnapshot *)s { return nil; }
 - (NSString *)accessibilityStateFor:(MMSnapshot *)s { return MMNNAccessibility([self viewFor:s]); }
-- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0; }
+- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0 && !s.facts.chromeCloneInventory.stale; }
 
 #pragma mark Verbs
 
@@ -892,15 +901,13 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             else [a print:@"would scan every clutter row now"];
             return MMExitOK;
         }
-        [c forgetScanTimes];
         if (a.inApp && MMGraph.shared.latest) {
-            dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scanDue]; });
+            dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
             if (a.json) [a printJSON:@{@"started": @YES}];
             else [a print:@"Scan of every row started"];
             return MMExitOK;
         }
-        [c scanDue];
-        NSArray<MMClutterItem *> *items = c.items;
+        NSArray<MMClutterItem *> *items = [c scan];
         NSString *trashWhy = nil;
         for (MMClutterItem *i in items) if (i.size.permissionDenied) { trashWhy = i.why; break; }
         if (a.json) {
@@ -980,14 +987,18 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     }
     if (![sub isEqualToString:@"list"]) return [a usageError];
     MMNNView *v = [self makeViewForFindings:fs];
+    MMChromeCloneInventory *inventory = MMCLIChromeCloneInventory(s.facts.clutter);
     if (a.json) {
         NSMutableArray *items = [NSMutableArray new];
         for (MMFinding *f in fs) [items addObject:ItemJSON(f)];
-        [a printJSON:@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"",
-                       @"trashBytes": v.trashPermissionDenied ? NSNull.null : @(v.trashBytes),
-                       @"trashPermissionDenied": @(v.trashPermissionDenied)}];
+        NSMutableDictionary *out = [@{@"expert": kExpert, @"items": items, @"growthLine": v.growthLine ?: @"",
+                                      @"trashBytes": v.trashPermissionDenied ? NSNull.null : @(v.trashBytes),
+                                      @"trashPermissionDenied": @(v.trashPermissionDenied)} mutableCopy];
+        if (inventory) out[@"chromeClones"] = inventory.json;
+        [a printJSON:out];
         return MMExitOK;
     }
+    v.chromeCloneLine = inventory.line;
     MMMenuSpec *m = MMNNMenuFor(v, nil);
     [a print:@"Disk: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
     if (m.summary.length) [a print:@"%@", m.summary];
@@ -1007,11 +1018,11 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         NSString *rid = [a word:0];
         NSArray *recs = [MMUndo.shared recent:kExpert limit:50];
         MMUndoRecord *r = nil;
-        for (MMUndoRecord *x in recs) if ((rid && [x.rid isEqualToString:rid]) || (!rid && x.state == MMUndoDone && x.canRestore)) { r = x; break; }
+        for (MMUndoRecord *x in recs) if (rid ? [x.rid isEqualToString:rid] : CleanCanUndo(x)) { r = x; break; }
         if (!r && rid) { [a error:@"minmacs: no clean record %@. See minmacs restore --list --expert noonoo.", rid]; return MMExitFailed; }
         if (!r) { [a error:@"minmacs: no clean to undo"]; return MMExitFailed; }
         // A dry run says what a real undo would refuse: a record restored already, failed, or keeping no way back.
-        if (a.dryRun && !(r.state == MMUndoDone && r.canRestore)) {
+        if (a.dryRun && !CleanCanUndo(r)) {
             NSString *word = r.state == MMUndoRestored ? @"restored" : r.state == MMUndoFailed ? @"failed" : r.state == MMUndoPending ? @"pending" : @"done";
             NSString *problem = [NSString stringWithFormat:@"its record is %@%@", word, r.state == MMUndoDone ? @" and keeps no way back" : @""];
             if (a.json) [a printJSON:@{@"rid": r.rid ?: @"", @"subject": r.subject ?: @"", @"dryRun": @YES, @"canUndo": @NO, @"problem": problem}];
