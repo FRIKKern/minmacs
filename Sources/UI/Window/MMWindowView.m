@@ -239,7 +239,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
     [self performSelector:@selector(arrived) withObject:nil afterDelay:MMWindowStartGuard inModes:@[NSRunLoopCommonModes]];
 }
 
-- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; [self applyPendingAskFill]; [self finishAskFocus]; }
+- (void)arrived { _quiet = NO; [self.window recalculateKeyViewLoop]; [self applyPendingAskFill]; }
 
 /// The window closed between Start and the end of the guard: the menu is in its place the next time, and still
 /// takes no press. The guard counts from when the person really sees the menu, so -opened starts it over.
@@ -411,7 +411,7 @@ BOOL MMWindowTakesPresses(NSView *view) {
                 goes.alphaValue = 1;
             }
         }
-        if (!self->_flips) { [self applyPendingAskFill]; [self finishAskFocus]; }
+        if (!self->_flips) [self applyPendingAskFill];
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFlip + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *c) {
