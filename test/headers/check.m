@@ -17,6 +17,7 @@
 #import "Core/Know/MMSessions.h"
 #import "Core/Know/MMWhere.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Know/MMRealPath.h"
 #import "Core/Know/MMFactCache.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Know/MMClutter.h"
