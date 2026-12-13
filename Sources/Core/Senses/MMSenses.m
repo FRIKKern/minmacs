@@ -835,6 +835,7 @@ static void RootDomainMessage(void *ctx, io_service_t service, natural_t type, v
     BOOL _noBackoff;
     MMSensesCounts _counts;                // under _lock
     uint64_t _timedPassAt;                 // under _lock: when the timer last started a pass, in NowNs
+    uint64_t _timerEveryNs, _timerLeewayNs;  // under _lock: what armTimer: last handed dispatch_source_set_timer
 }
 
 static void *kSensesQueueKey = &kSensesQueueKey;
@@ -869,6 +870,15 @@ static void *kSensesQueueKey = &kSensesQueueKey;
 - (NSString *)intervalReason { os_unfair_lock_lock(&_lock); NSString *r = _reason; os_unfair_lock_unlock(&_lock); return r; }
 - (MMSensesCounts)counts { os_unfair_lock_lock(&_lock); MMSensesCounts c = _counts; os_unfair_lock_unlock(&_lock); return c; }
 
+- (NSTimeInterval)timerEvery {
+    os_unfair_lock_lock(&_lock); uint64_t n = _timerEveryNs; os_unfair_lock_unlock(&_lock);
+    return n / (double)NSEC_PER_SEC;
+}
+- (NSTimeInterval)timerLeeway {
+    os_unfair_lock_lock(&_lock); uint64_t n = _timerLeewayNs; os_unfair_lock_unlock(&_lock);
+    return n / (double)NSEC_PER_SEC;
+}
+
 - (NSTimeInterval)untilNextPass {
     os_unfair_lock_lock(&_lock);
     uint64_t at = _timedPassAt; NSTimeInterval every = _interval; BOOL on = _observing;
@@ -895,9 +905,26 @@ static void *kSensesQueueKey = &kSensesQueueKey;
     BOOL moved = want != _interval;
     _interval = want; _reason = why;
     os_unfair_lock_unlock(&_lock);
-    if (moved && _timer)
-        dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(want * NSEC_PER_SEC)),
-                                  (uint64_t)(want * NSEC_PER_SEC), (uint64_t)(want * kLeewayShare * NSEC_PER_SEC));
+    if (moved && _timer) [self armTimer:want];
+}
+
+/// The one place the pass's timer is set: a turn every seconds from now, then every seconds, with kLeewayShare of
+/// that as leeway. The first call makes the timer, as MMTimer would. The values handed to dispatch_source_set_timer
+/// are kept for timerEvery and timerLeeway, so the bench reads what the pass asked for and not what a loaded Mac
+/// gave it. Runs on _q.
+- (void)armTimer:(NSTimeInterval)every {
+    uint64_t everyNs = (uint64_t)(every * NSEC_PER_SEC), leewayNs = (uint64_t)(every * kLeewayShare * NSEC_PER_SEC);
+    BOOL made = !_timer;
+    if (made) {
+        __weak MMSenses *weak = self;
+        _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _q);
+        dispatch_source_set_event_handler(_timer, ^{ [weak timerTurn]; });
+    }
+    dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)everyNs), everyNs, leewayNs);
+    if (made) dispatch_resume(_timer);
+    os_unfair_lock_lock(&_lock);
+    _timerEveryNs = everyNs; _timerLeewayNs = leewayNs;
+    os_unfair_lock_unlock(&_lock);
 }
 
 - (MMSample *)latest { os_unfair_lock_lock(&_lock); MMSample *s = _latest; os_unfair_lock_unlock(&_lock); return s; }
@@ -915,8 +942,7 @@ static void *kSensesQueueKey = &kSensesQueueKey;
         if (self->_started) return;
         self->_started = YES;
         [self startPushedSources];
-        __weak MMSenses *weak = self;
-        self->_timer = MMTimer(self->_q, self->_base, self->_base * kLeewayShare, ^{ [weak scheduledPass]; });
+        [self armTimer:self->_base];
         [self scheduledPass];
     });
     // App, sleep and power state notifications. They arrive on the posting thread, main for NSWorkspace,
@@ -986,6 +1012,14 @@ static void RootDomainMessage(void *ctx, io_service_t service, natural_t type, v
 }
 
 #pragma mark The pass
+
+/// A turn of the timer, counted for the bench before its pass.
+- (void)timerTurn {
+    os_unfair_lock_lock(&_lock);
+    _counts.timerTurns++;
+    os_unfair_lock_unlock(&_lock);
+    [self scheduledPass];
+}
 
 - (void)scheduledPass {
     os_unfair_lock_lock(&_lock);
