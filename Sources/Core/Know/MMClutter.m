@@ -1126,23 +1126,24 @@ static const unsigned long kOnlyOpenOnce = _IOWR('A', 21, uint32_t);
 
 /// Issue #319. 0 when this check is the only user of the file it saw in the walk, EBUSY when something else uses it,
 /// ESTALE when another entry now has the name or the file changed since the walk, or the errno that stopped the check.
+/// EBUSY wins over ESTALE: on APFS, mapping a file whose atime is older than its ctime advances the atime, so a VM that
+/// maps its image after the walk also changes the stat, and only the kernel's answer names the use.
 /// O_NOFOLLOW_ANY refuses a link in any component, the last one too; with O_NOFOLLOW as well, open fails with EINVAL.
 static int PayloadEntryUse(NSString *path, const struct stat *seen) {
     int flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC;
     int fd = open(path.fileSystemRepresentation, flags);
     if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
-    struct stat st;
-    int error = 0;
-    if (fstat(fd, &st) != 0) error = errno;
-    // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
-    else if (!SameCacheStat(&st, seen)) error = ESTALE;
-    else {
-        uint32_t unused = 0;
-        error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
-#ifdef MM_TESTS
-        if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
-#endif
+    uint32_t unused = 0;
+    int error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    if (error != EBUSY) {
+        struct stat st;
+        // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
+        if (fstat(fd, &st) != 0) error = errno;
+        else if (!SameCacheStat(&st, seen)) error = ESTALE;
     }
+#ifdef MM_TESTS
+    if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
+#endif
     close(fd);
     return error;
 }

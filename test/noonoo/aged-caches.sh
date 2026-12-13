@@ -338,6 +338,16 @@ if [ "$nac_compiled" = 0 ]; then
     "'$nac/$nac_compiler' '$nac/late-vm-ready' '$nac_late' </dev/null >/dev/null 2>&1 & echo \$! >'$nac/late-vm.pid'; n=0; while [ ! -e '$nac/late-vm-ready' ] && [ \$n -lt 200 ]; do sleep 0.05; n=\$((n+1)); done; [ -e '$nac/late-vm-ready' ]"
   nac_pid=$(cat "$nac/late-vm.pid" 2>/dev/null)
   if [ -n "$nac_pid" ]; then kill "$nac_pid" 2>/dev/null; fi
+  # The same, with the image also written at the move: the stat comparison sees that on any volume and any atime policy,
+  # and the kernel's check must still answer, since a VM that maps its image also reads and writes it.
+  nac_late="$nac_colima/_cache/download/late-written.qcow2"
+  rm -f "$nac/late-vm2-ready" "$nac/late-vm2.pid"
+  nac_late_file "$nac_late"
+  nac_move_race "a VM image mapped and written at the move stays: the kernel's check answers before the stat comparison" \
+    "$nac_late" "a running VM or an attached disk image is using it" \
+    "'$nac/$nac_compiler' '$nac/late-vm2-ready' '$nac_late' </dev/null >/dev/null 2>&1 & echo \$! >'$nac/late-vm2.pid'; n=0; while [ ! -e '$nac/late-vm2-ready' ] && [ \$n -lt 200 ]; do sleep 0.05; n=\$((n+1)); done; [ -e '$nac/late-vm2-ready' ] && printf 'written by the VM\\n' >>'$nac_late'"
+  nac_pid=$(cat "$nac/late-vm2.pid" 2>/dev/null)
+  if [ -n "$nac_pid" ]; then kill "$nac_pid" 2>/dev/null; fi
 fi
 
 # The other-account check at the move: ~/Library opens to another account's process only while the move holds.
