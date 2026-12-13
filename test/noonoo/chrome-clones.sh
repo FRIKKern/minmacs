@@ -29,11 +29,14 @@ check "noonoo: the directory check finds a clone before the first full scan" "1 
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
 check "noonoo: Chrome fixtures seed the cache using the normal scan" 0 \
   "$(nn_ch_bin clutter scan --json >"$nn_ch/scan.json"; echo $?)"
+check "noonoo: a fresh Chrome clone is kept by its modification time" "live True" \
+  "$(json "j['items'][0]['state'], j['items'][0]['why'].startswith('it was written ')" <"$nn_ch_cache")"
 check "noonoo: counts include clone directories only, without following links or looking inside bundles" "1 1 False" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
 
 mv "$nn_ch_a" "$nn_ch/moved/"
 mkdir "$nn_ch_b" "$nn_ch_c"
+touch -t 202601010000 "$nn_ch_b" "$nn_ch_c"
 nn_ch_before=$(md5 -q "$nn_ch_cache")
 check "noonoo: clutter list reports new clones alongside the stale count" "2 1 True" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
@@ -54,6 +57,7 @@ check "noonoo: the fresh list contains the two new paths" "code_sign_clone.Ef34G
 
 mv "$nn_ch_b" "$nn_ch/moved/"
 mkdir "$nn_ch_d"
+touch -t 202601010000 "$nn_ch_d"
 check "noonoo: a clone replaced under a different path still makes the inventory stale" "2 2 True" \
   "$(nn_ch_bin clutter list --json | nn_ch_counts)"
 nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
@@ -95,6 +99,28 @@ fi
 
 # The permission fixture restored access. Reconcile before exercising cleanup against the saved identities.
 nn_ch_env "$nn/tool" scan-due --json >"$nn_ch/due.json"
+
+nn_ch_env env NN_CHROME_READ_ERROR="$nn_ch_dir" "$nn/tool" chrome-retries \
+  0 299 300 899 900 2099 2100 4499 4500 8099 8100 11699 recover 11700 fail 11701 12000 recover 12001 >"$nn_ch/retry.json"
+check "noonoo: failed Chrome walks back off exponentially, capped at an hour" \
+  "1 1 2 2 3 3 4 4 5 5 6 6 6 7 7 7" \
+  "$(json "' '.join(str(s['failures']) for s in j['steps'])" <"$nn_ch/retry.json")"
+check "noonoo: incomplete Chrome walks run no empty project pass" "True" \
+  "$(json "all(s['projectReads'] == 0 for s in j['steps'][:12])" <"$nn_ch/retry.json")"
+nn_ch_unreadable="MinMacs can't read one of Chrome's temporary folders"
+check "noonoo: the third failure gives the kept row a path-free reason" "$nn_ch_unreadable" \
+  "$(json "' '.join(sorted({i['why'] for i in j['steps'][4]['items'] if i['state'] == 'kept'}))" <"$nn_ch/retry.json")"
+check "noonoo: a failed walk gives one path-free notice through repeated retries" "$nn_ch_unreadable." \
+  "$(json "' '.join(n['text'] for n in j['notices'] if n['title'] == 'Chrome Clones Kept')" <"$nn_ch/retry.json")"
+check "noonoo: a complete Chrome walk clears the failure and resets the retry interval" "True" \
+  "$(json "all(j['steps'][n]['inventory']['diskCount'] == 2 and all(i['state'] == 'free' for i in j['steps'][n]['items']) for n in (12, 15))" <"$nn_ch/retry.json")"
+
+touch "$nn_ch_c/written-after-scan"
+touch -t 202601010000 "$nn_ch_c"
+nn_ch_env "$nn/tool" verb clean "$nn_ch_c" --json --yes >"$nn_ch/clean.json"
+check "noonoo: cleanup rechecks a fresh write inside a previously quiet clone" "1 False True" \
+  "$? $(json "j[0]['ok'], not j[0]['rid'] and 'it was written ' in j[0]['problem']" <"$nn_ch/clean.json")"
+touch -t 202601010000 "$nn_ch_c/written-after-scan"
 mv "$nn_ch_c" "$nn_ch/moved/"
 printf 'replacement file' >"$nn_ch_c"
 nn_ch_env "$nn/tool" verb clean "$nn_ch_c" --json --yes >"$nn_ch/clean.json"
@@ -104,7 +130,8 @@ check "noonoo: the replacement file stays at its path" "replacement file" "$(cat
 mv "$nn_ch_c" "$nn_ch/replacement-file"
 mv "$nn_ch/moved/${nn_ch_c##*/}" "$nn_ch_c"
 
-nn_ch_env python3 - "$nn/tool" "$nn_ch_d" "$nn_ch/moved/${nn_ch_d##*/}" >"$nn_ch/race.txt" <<'PYTEST'
+nn_ch_race() {
+  nn_ch_env python3 - "$nn/tool" "$nn_ch_d" "$nn_ch/moved/${nn_ch_d##*/}" "$1" >"$nn_ch/race.txt" <<'PYTEST'
 import json
 import os
 from pathlib import Path
@@ -112,9 +139,9 @@ import select
 import subprocess
 import sys
 
-tool, path, moved = sys.argv[1:]
+tool, path, moved, hold_at = sys.argv[1:]
 clone, original = Path(path), Path(moved)
-env = dict(os.environ, MINMACS_TEST_HOLD_TRASH="after-match")
+env = dict(os.environ, MINMACS_TEST_HOLD_TRASH=hold_at)
 with subprocess.Popen([tool, "verb", "clean", path, "--json", "--yes"], env=env,
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
     try:
@@ -127,15 +154,21 @@ with subprocess.Popen([tool, "verb", "clean", path, "--json", "--yes"], env=env,
         output, _ = child.communicate(timeout=15)
         problem = json.loads(output)[0]
         print(child.returncode, bool(problem["rid"]), problem["ok"],
+              "it changed since MinMacs looked" in problem["problem"],
               (clone / "new-data").read_text(), list((Path(os.environ["MINMACS_HOME"]) / "Trash").iterdir()))
     finally:
         if child.poll() is None:
             child.kill()
 PYTEST
+  mv "$nn_ch_d" "$nn_ch/replacement-directory-$1"
+  mv "$nn_ch/moved/${nn_ch_d##*/}" "$nn_ch_d"
+}
+nn_ch_race after-match
 check "noonoo: the checked Trash move refuses a replacement directory after approval" \
-  "1 True False replacement directory []" "$(cat "$nn_ch/race.txt")"
-mv "$nn_ch_d" "$nn_ch/replacement-directory"
-mv "$nn_ch/moved/${nn_ch_d##*/}" "$nn_ch_d"
+  "1 True False True replacement directory []" "$(cat "$nn_ch/race.txt")"
+nn_ch_race after-final-check
+check "noonoo: the Trash move puts back a replacement that slipped through the final check" \
+  "1 True False True replacement directory []" "$(cat "$nn_ch/race.txt")"
 
 nn_ch_env "$nn/tool" verb clean "$nn_ch_d" --json --yes >"$nn_ch/clean.json"
 check "noonoo: the same directory can still go to the Trash with Undo" "0 True True" \

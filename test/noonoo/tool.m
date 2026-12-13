@@ -20,6 +20,7 @@
 // carry a process sample taken now.
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
+#import "Core/Act/MMNotice.h"
 #import "Core/Senses/MMPermissions.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
@@ -64,14 +65,18 @@ static int OpenWithTrashDenied(const char *path, int flags) {
 }
 
 // Fail one of the two reads in a scoped Chrome fixture.
-extern void MMUseChromeCloneScanIO(struct dirent *(*readDir)(DIR *), int (*refreshStat)(const char *, struct stat *));
+extern void MMUseChromeCloneScanIO(struct dirent *(*readDir)(DIR *), int (*refreshStat)(const char *, struct stat *),
+                                  NSTimeInterval (*uptime)(void));
 static NSString *gChromeReadError, *gChromeStatError;
 static BOOL gReadClone;
+static NSUInteger gChromeReadFailures;
+static NSTimeInterval gChromeUptime;
+static NSTimeInterval ChromeFixtureUptime(void) { return gChromeUptime; }
 
 static struct dirent *ReadChromeWithError(DIR *dir) {
     char path[PATH_MAX];
     BOOL target = fcntl(dirfd(dir), F_GETPATH, path) == 0 && strcmp(path, gChromeReadError.fileSystemRepresentation) == 0;
-    if (target && gReadClone) { errno = EIO; return NULL; }
+    if (target && gReadClone) { gChromeReadFailures++; errno = EIO; return NULL; }
     errno = 0;
     struct dirent *entry = readdir(dir);
     if (target && entry && entry->d_type == DT_DIR && fnmatch("code_sign_clone.??????", entry->d_name, 0) == 0) gReadClone = YES;
@@ -280,7 +285,8 @@ int main(int argc, const char *argv[]) {
         if (!Env(@"MINMACS_HOME").length || !MMClutterRoot().length) { fprintf(stderr, "tool: MINMACS_HOME and MINMACS_CLUTTER_ROOT inside it must be set\n"); return 9; }
         gChromeReadError = Env(@"NN_CHROME_READ_ERROR");
         gChromeStatError = Env(@"NN_CHROME_STAT_ERROR");
-        MMUseChromeCloneScanIO(gChromeReadError.length ? ReadChromeWithError : NULL, gChromeStatError.length ? StatChromeWithError : NULL);
+        MMUseChromeCloneScanIO(gChromeReadError.length ? ReadChromeWithError : NULL,
+                               gChromeStatError.length ? StatChromeWithError : NULL, NULL);
         BOOL trashWorker = [Env(@"NN_TRASH_WORKER_EPERM") boolValue];
         if ([cmd isEqualToString:@"_walk"]) {
             if (trashWorker) {
@@ -344,6 +350,30 @@ int main(int argc, const char *argv[]) {
             if ([args containsObject:@"--json"])
                 PrintJSON(@{@"changed": @(changed), @"chromeClones": c.chromeCloneInventory.json ?: NSNull.null});
             else printf("%d\n", changed);
+            return 0;
+        }
+        if ([cmd isEqualToString:@"chrome-retries"] && gChromeReadError.length) {
+            MMUseChromeCloneScanIO(ReadChromeWithError, NULL, ChromeFixtureUptime);
+            __block NSUInteger projectReads = 0;
+            c.projectsProvider = ^NSArray<NSString *> *{ projectReads++; return @[]; };
+            NSMutableArray *steps = [NSMutableArray new];
+            for (NSString *step in [args subarrayWithRange:NSMakeRange(1, args.count - 1)]) {
+                if ([step isEqualToString:@"recover"]) {
+                    MMUseChromeCloneScanIO(NULL, NULL, ChromeFixtureUptime);
+                    continue;
+                }
+                if ([step isEqualToString:@"fail"]) {
+                    MMUseChromeCloneScanIO(ReadChromeWithError, NULL, ChromeFixtureUptime);
+                    continue;
+                }
+                gChromeUptime = step.doubleValue;
+                [c scanDue];
+                [steps addObject:@{@"failures": @(gChromeReadFailures), @"projectReads": @(projectReads),
+                                   @"items": [c.items valueForKey:@"json"],
+                                   @"inventory": c.chromeCloneInventory.json ?: NSNull.null}];
+            }
+            NSArray *notices = [MMLog.shared rows:@[MMLogNoticeTable] before:0 limit:20];
+            PrintJSON(@{@"steps": steps, @"notices": [notices valueForKey:@"body"]});
             return 0;
         }
         if ([cmd isEqualToString:@"recheck-with-scope-off"] && args.count == 2) {
