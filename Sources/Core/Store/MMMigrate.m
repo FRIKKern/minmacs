@@ -220,7 +220,7 @@ static NSDictionary *MinMacs12Plan(NSString *home) {
         if (!urls[t[@"bundleID"]]) urls[t[@"bundleID"]] = [NSMutableArray new];
         [urls[t[@"bundleID"]] addObject:t[@"url"]];
     }
-    // The body has the shape MMUndoRecord reads in Act. Act's restore opens payload.relaunch by its bundleID.
+    // Act reopens the saved tabs, or relaunches by bundle ID when there are none.
     for (NSString *b in apps) {
         NSString *rid = [@"legacy.minmacs." stringByAppendingString:b];
         [plan[@"rows"] addObject:@{@"table": @"undo", @"rid": rid, @"expert": @"minmacs", @"subject": b, @"state": @"done",
