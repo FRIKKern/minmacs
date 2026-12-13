@@ -7,7 +7,7 @@
 # A variable set in front of a shell function stays set after it in sh, so those runs sit in a subshell.
 # Every tool run sits in a sandbox that refuses to read or write the real old apps' prefs, state files, LaunchAgent
 # and apps, and the person's Trash, so a read that missed the fixture home fails instead of reading the real one.
-# The only process this section starts is the restart command of one imported stop, which touches a file and exits.
+# The only process this section starts is the fixture listener for one imported stop.
 
 mg_dir=$(cd "$MINMACS_HOME" && mkdir -p "migrate$$" && cd "migrate$$" && pwd -P); testpath "$mg_dir"
 mg_old="$mg_dir/old"
@@ -58,10 +58,26 @@ cp test/migrate/legacy/prefs/*.plist "$mg_lib/Preferences/"
 cp test/migrate/legacy/locohost/rules.json "$mg_lib/Application Support/LocoHost/"
 cp test/migrate/legacy/workforest/*.json "$mg_lib/Application Support/WorkForest/"
 cp test/migrate/legacy/noonoo/config.toml "$mg_old/.config/noo-noo/"
-# LocoHost's closed.json: one stop whose restart command touches a file inside the fixture folder.
+# LocoHost's closed.json: one stop whose restart command listens until the restore tool exits.
 mg_restarted="$mg_dir/restarted-$mg_run_id"
-printf '[{"at": 1793115056, "port": 4251, "project": "orbit-api", "restart": "touch %s", "by": "Eager", "why": "quiet 1h"}]\n' \
-  "$mg_restarted" >"$mg_lib/Application Support/LocoHost/closed.json"
+mg_port=$("$PORT" free $((40000 + $$ % 9000)))
+mg_stop="legacy.locohost.1793115056.$mg_port"
+python3 - "$mg_port" "$mg_restarted" >"$mg_lib/Application Support/LocoHost/closed.json" <<'PY'
+import json, shlex, sys
+
+server = '''import os, socket, sys, time
+parent = os.getppid()
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", int(sys.argv[1])))
+    listener.listen()
+    open(sys.argv[2], "w").close()
+    deadline = time.monotonic() + 45
+    while os.getppid() == parent and time.monotonic() < deadline:
+        time.sleep(0.05)
+'''
+command = "exec " + " ".join(map(shlex.quote, [sys.executable, "-c", server, *sys.argv[1:]]))
+print(json.dumps([dict(at=1793115056, port=int(sys.argv[1]), project="orbit-api", restart=command, by="Eager", why="quiet 1h")]))
+PY
 # WorkForest 0.1's removed.json: a worktree that 0.1 removed, with the .env it saved, from a fixture repo.
 mg_repo="$mg_dir/repo"; mg_wt="$mg_dir/wt-feature"
 mg_git init -q "$mg_repo"
@@ -151,13 +167,13 @@ check "migrate: the WorkForest removal becomes an undo row" "remove done manual"
   "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), state, json_extract(body, '\$.by') FROM rows WHERE rid='legacy.workforest.wf01';")"
 check "migrate: the expert's own import will skip it" legacy.workforest.wf01 "$(json 'j["wf01"]' <"$mg_home/workforest/legacy-removed.json")"
 check "migrate: the LocoHost stop becomes an undo row" "stop eager" \
-  "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), json_extract(body, '\$.by') FROM rows WHERE rid='legacy.locohost.1793115056.4251';")"
+  "$(sqlite3 -separator ' ' "$mg_db" "SELECT json_extract(body, '\$.kind'), json_extract(body, '\$.by') FROM rows WHERE rid='$mg_stop';")"
 mg_marks=$(/usr/libexec/PlistBuddy -c "Print :core.migrated" "$mg_home/Preferences/no.guerrilla.minmacs.plist" 2>/dev/null | grep -c ' = ')
 check "migrate: each source is recorded" 4 "$mg_marks"
 
 # ----- Every old restore record restores through MMUndo -----
-check "migrate: the LocoHost record can restore" "stop True" "$(mg record legacy.locohost.1793115056.4251 | json '"%s %s" % (j["kind"], j["canRestore"])')"
-check "migrate: restore of the LocoHost stop runs its command" ok "$(mg restore legacy.locohost.1793115056.4251)"
+check "migrate: the LocoHost record can restore" "stop True" "$(mg record "$mg_stop" | json '"%s %s" % (j["kind"], j["canRestore"])')"
+check "migrate: restore of the LocoHost stop runs its command" ok "$(mg restore "$mg_stop")"
 mg_i=0; while [ ! -e "$mg_restarted" ] && [ $mg_i -lt 100 ]; do sleep 0.1; mg_i=$((mg_i+1)); done
 check "migrate: and the server's command ran" yes "$([ -e "$mg_restarted" ] && echo yes || echo no)"
 check "migrate: restore of the WorkForest removal" ok "$(mg restore legacy.workforest.wf01)"
@@ -349,6 +365,62 @@ check "migrate: repair: folders that open are left as they are, and say nothing"
   "$(json '"%d %d" % (len(j["first"]), len(j["notices"]))' <"$mg_dir/repair-ok.json") $(stat -f '%Lp' "$mg_home/core")"
 check "migrate: Core's start runs the repair first, on the store queue" 1 \
   "$(grep -A3 'dispatch_async(MMQueue(@"core", @"store"' Sources/Core/MMCore.m | grep -c 'MMRepairedOwnFolders(MMRepairOwnFolders());')"
+
+# ----- A umask the process inherited, issue #179 -----
+# The app or the CLI may start under a umask that takes the owner's bits, such as 0177 from a shell. Every folder of
+# MinMacs's own is still made with the owner's rwx, so the Trash list is written, a move to the Trash goes through, and
+# core.sock answers. Nothing here sets the umask in Core: the tool takes it as a parent would pass it on.
+mg_home="$mg_dir/u"; mkdir -p "$mg_dir/u-items"; echo one >"$mg_dir/u-items/a.txt"
+mg trash-start 0177 "$mg_dir/u-items/a.txt" >"$mg_dir/u.json" 2>"$mg_dir/u.err"
+check "migrate: umask 0177: the Trash list can be written" "" "$(json 'j["before"]' <"$mg_dir/u.json")"
+check "migrate: umask 0177: a move to the Trash goes through and is listed" "moved a.txt listed 1 gone" \
+  "$(json 'j["move"]' <"$mg_dir/u.json") $([ -e "$mg_dir/u-items/a.txt" ] && echo left || echo gone)"
+check "migrate: umask 0177: core.sock answers" answers "$(json 'j["socket"]' <"$mg_dir/u.json")"
+check "migrate: umask 0177: every folder it made has the owner's rwx" "" \
+  "$(find "$mg_home" -type d -exec stat -f '%Lp %N' {} + | grep -vE '^7[0-7][0-7] ' | head -3)"
+check "migrate: umask 0177: and is 0700, so the umask still holds the rest" "" \
+  "$(find "$mg_home" -type d -exec stat -f '%Lp %N' {} + | grep -vE '^700 ' | head -3)"
+check "migrate: umask 0177: it made the folders to check" yes \
+  "$([ -d "$mg_home/core/trashed" ] && [ -d "$mg_home/Trash" ] && echo yes || echo no)"
+mg_home="$mg_dir/u022"; mkdir -p "$mg_dir/u022-items"; echo one >"$mg_dir/u022-items/a.txt"
+mg trash-start 022 "$mg_dir/u022-items/a.txt" >"$mg_dir/u022.json" 2>/dev/null
+check "migrate: umask 022: folders are 0755 as before, core/trashed 0700" "755 755 700" \
+  "$(stat -f '%Lp' "$mg_home") $(stat -f '%Lp' "$mg_home/core") $(stat -f '%Lp' "$mg_home/core/trashed")"
+check "migrate: nothing in Core makes a support folder past MMMakeFolders" "" \
+  "$(grep -rn 'createDirectoryAtPath' Sources/Core/Store Sources/Core/Runtime Sources/Core/Review | head -3)"
+# Act makes folders with mkdir, mkdirat and Foundation too: each is MMMakeFolders, or is followed within two lines by
+# MMOwnerOpensMadeFolder, or asks for 0700 itself, as the Trash list does. Code only a test build has is left out.
+check "migrate: nothing in Act makes a folder past MMMakeFolders or MMOwnerOpensMadeFolder" "" \
+  "$(awk '
+    FNR == 1 { if (n) print at; n = 0; t = 0 }
+    /^#(ifdef[ \t]+MM_TESTS|if[ \t]+defined\(MM_TESTS\))/ { t = 1 }
+    /^#(else|endif)/ { t = 0 }
+    n && /MMOwnerOpensMadeFolder/ { n = 0 }
+    n { if (--n == 0) print at }
+    !t && /createDirectoryAt(Path|URL)|mkdtemp\(|(^|[^A-Za-z_])mkdir(at)?\(/ && !/MMOwnerOpensMadeFolder|NSFilePosixPermissions: @0700/ {
+      if (n) print at; at = FILENAME ":" FNR; n = 2 }
+    END { if (n) print at }' Sources/Core/Act/*.m | head -3)"
+
+# A put-back under umask 0177 into folders of the person's that are gone: each is made again 0700, not 0600, so the
+# file it puts back can be read.
+mg_home="$mg_dir/pb"; mkdir -p "$mg_dir/pb-items/p/q"; echo one >"$mg_dir/pb-items/p/q/a.txt"; mg_pb_mode=$(stat -f '%Lp' "$mg_dir/pb-items")
+mg put-back 0177 "$mg_dir/pb-items" p/q/a.txt >"$mg_dir/pb.json" 2>"$mg_dir/pb.err"
+check "migrate: umask 0177: a put-back into gone folders goes through and the file reads back" "moved|one" \
+  "$(json '"%s|%s%s" % (j["trash"], j.get("restore", ""), j.get("text", ""))' <"$mg_dir/pb.json")"
+check "migrate: umask 0177: the folders it made again are 0700" "700 700" \
+  "$(stat -f '%Lp' "$mg_dir/pb-items/p") $(stat -f '%Lp' "$mg_dir/pb-items/p/q")"
+check "migrate: the folder above, which was there, is left as it was" "$mg_pb_mode" "$(stat -f '%Lp' "$mg_dir/pb-items")"
+
+# A folder a build before #180 left at 0600: Core's start sets it back, and the Trash move that was refused goes through.
+mg_home="$mg_dir/u-old"; mkdir -p "$mg_home/core" "$mg_dir/u-old-items"; chmod 600 "$mg_home/core"; echo one >"$mg_dir/u-old-items/a.txt"
+mg trash-start 022 "$mg_dir/u-old-items/a.txt" repair >"$mg_dir/u-old.json" 2>"$mg_dir/u-old.err"
+check "migrate: a 0600 core: before the repair the Trash list is named as unwritable" \
+  "MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is" "$(json 'j["before"]' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: and the move is refused, so the item stays where it is" \
+  "MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is" "$(json 'j["first"]' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: the repair sets core" core "$(json '",".join(j["fixed"])' <"$mg_dir/u-old.json")"
+check "migrate: a 0600 core: after it the list can be written and the move goes through" "| moved a.txt listed 1 gone 700" \
+  "$(json 'j["after"]' <"$mg_dir/u-old.json")| $(json 'j["move"]' <"$mg_dir/u-old.json") $([ -e "$mg_dir/u-old-items/a.txt" ] && echo left || echo gone) $(stat -f '%Lp' "$mg_home/core")"
 
 # ----- The app -----
 mg_home="$mg_dir/probe-home"

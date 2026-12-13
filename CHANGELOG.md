@@ -25,6 +25,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 - **Release tooling.** `release.sh` builds the zip, its checksum, the release notes and the Homebrew cask, and publishes nothing. `install.sh` installs a local build or a release zip, and both scripts take `--prefix`. packaging/README.md has the steps after a release build.
 
 ### Changed from MinMacs 1.2
+- WorkForest Remove keeps the shared branch and its reflog. Undo recreates the checkout detached at the commit that was saved when it was removed.
 - The MinMacs expert holds 1.2's apps, agents, Quit, Force Quit, browser tab trimming and Restore. Apps come from the shared sample, and helpers roll up to their app.
 - Proactive never quits an app. Eager quits a close-list app only under memory pressure or heat. No mode trims tabs on its own.
 - 1.x verbs such as `plan` and `agents` map to their 2.0 verbs.
@@ -51,6 +52,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 - Finished projects come first: build output of merged or ended worktrees. Disk trends come from one point a day per row.
 - No daemon or LaunchAgent. Scans run inside MinMacs, a row at most as often as the row says.
 - Offloading comes after 2.0 (decision 14). Docker, Colima, OrbStack and Homebrew rows only report.
+- A temp-folder family clean commits its member list before the first member moves, so Undo can put back a clean that stopped partway (issues #338 and #340). Each family record has its own lock, so a running clean holds back only its own Undo. Once everything still in the Trash folder is back, the record closes and names each member that cannot come back and why. A clean that stops before that list is committed removes its empty folder from the Trash, so it is never listed as stranded. A family clean left pending by a build before #339 has no committed member list and cannot be undone. Its members stay in its folder in the Trash until you move them out.
 
 ### Changed from Insomnia
 - Awake While Agents Work is on from the first launch, and Keep Mac Awake starts off (decision 4). Each working agent holds the Mac awake by its pid, and the hold ends when that process exits.
