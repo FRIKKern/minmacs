@@ -1,6 +1,26 @@
 #import "CLI/MMArgs.h"
 #import "CLI/MMCLI.h"
+#include <math.h>
 #include <stdio.h>
+
+id MMJSONSafe(id v) {
+    if (!v || v == NSNull.null) return NSNull.null;
+    if ([v isKindOfClass:NSString.class]) return v;
+    if ([v isKindOfClass:NSNumber.class]) return isfinite([v doubleValue]) ? v : NSNull.null;
+    if ([v isKindOfClass:NSDate.class]) return MMJSONSafe(@(round([v timeIntervalSince1970])));
+    if ([v isKindOfClass:NSURL.class]) return [v absoluteString];
+    if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSSet.class]) {
+        NSMutableArray *a = [NSMutableArray new];
+        for (id x in v) [a addObject:MMJSONSafe(x)];
+        return a;
+    }
+    if ([v isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *d = [NSMutableDictionary new];
+        [v enumerateKeysAndObjectsUsingBlock:^(id k, id x, BOOL *stop) { d[[k description]] = MMJSONSafe(x); }];
+        return d;
+    }
+    return [v description];
+}
 
 @interface MMArgs ()
 @property (readwrite, copy) NSString *verb, *usage, *missingValue;

@@ -31,6 +31,7 @@
 //   expect <field> <want> <name...>
 #import <Cocoa/Cocoa.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import "Core/Act/MMTestSpawned.h"
 #import "Core/MMCore.h"
 #import "CLI/MMCLI.h"
 #import "Experts/Insomnia/MMInsomnia.h"
@@ -144,6 +145,7 @@ static TWorker *Spawn(NSString *id) {
     if (r != 0) return nil;
     TWorker *w = [TWorker new];
     MMProcKey k = { pid, StartOf(pid) };
+    if (!MMTestRegisterSpawned(pid)) abort();
     w.key = k; w.name = [NSString stringWithFormat:@"Agent %@", id];
     return w;
 }

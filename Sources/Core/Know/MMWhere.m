@@ -7,7 +7,9 @@
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMGit.h"
+#import "Core/Act/MMNotice.h"
 #import <AppKit/AppKit.h>
+#import <CoreServices/CoreServices.h>
 #import <libproc.h>
 #import <dlfcn.h>
 #import <sys/stat.h>
@@ -68,7 +70,10 @@ static pid_t Responsible(pid_t p) {
 /// The process and every parent up to launchd.
 static NSArray<NSNumber *> *Chain(pid_t pid) {
     NSMutableOrderedSet *c = [NSMutableOrderedSet new];
-    for (pid_t p = pid; p > 1 && c.count < 64; p = ParentOf(p)) [c addObject:@(p)];
+    for (pid_t p = pid; p > 1 && c.count < 64; p = ParentOf(p)) {
+        if ([c containsObject:@(p)]) break;
+        [c addObject:@(p)];
+    }
     return c.array;
 }
 
@@ -267,7 +272,7 @@ static NSString *KeyString(MMProcKey k) { return [NSString stringWithFormat:@"%d
 /// YES when the pid still runs with this start time, read from sysctl. A start time of 0 matches any.
 static BOOL StillThere(MMProcKey k) {
     struct kinfo_proc p;
-    return KInfo(k.pid, &p) && (!k.startSec || (uint64_t)p.kp_proc.p_starttime.tv_sec == k.startSec);
+    return KInfo(k.pid, &p) && p.kp_proc.p_stat != SZOMB && (!k.startSec || (uint64_t)p.kp_proc.p_starttime.tv_sec == k.startSec);
 }
 
 static const NSUInteger kMaxAnswers = 256;   // more answers than this means the pruning missed some; drop them all
@@ -292,6 +297,7 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     NSMutableDictionary *answers = Answers();
     if (wait) {
         MMPlace *w = StillThere(key) ? Compute(key.pid) : nil;
+        if (w && !StillThere(key)) w = nil;
         @synchronized (answers) {
             if (w) answers[k] = w; else [answers removeObjectForKey:k];
             Prune(answers, s);
@@ -306,6 +312,12 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     @synchronized (answers) {
         old = answers[k];
         NSMutableDictionary<NSString *, NSNumber *> *asked = AskedAt();
+        MMProc *p = [s proc:key.pid];
+        if (old && !(s ? (p && (!key.startSec || p.startSec == key.startSec)) : StillThere(key))) {
+            [answers removeObjectForKey:k];
+            [asked removeObjectForKey:k];
+            return nil;
+        }
         NSNumber *at = asked[k];
         if (at && now - at.doubleValue < (old ? kReaskAge : kReaskNoAnswer)) return old;
         asked[k] = @(now);
@@ -313,6 +325,7 @@ MMPlace *MMWhereIs(MMProcKey key, MMSample *s, BOOL wait) {
     }
     dispatch_async(MMQueue(@"core", @"where", QOS_CLASS_UTILITY), ^{
         MMPlace *w = StillThere(key) ? Compute(key.pid) : nil;
+        if (w && !StillThere(key)) w = nil;
         @synchronized (answers) {
             if (w) answers[k] = w; else [answers removeObjectForKey:k];
             Prune(answers, s);
@@ -356,6 +369,27 @@ static BOOL Activate(MMPlace *w, NSString **error) {
     return YES;
 }
 
+NSString *MMGoToTabWhyNot(int automation, NSString *promptWhyNot) {
+    if (automation != errAEEventWouldRequireUserConsent || !promptWhyNot.length) return nil;
+    return [NSString stringWithFormat:@"macOS has not yet asked whether MinMacs may select its tabs, and %@", promptWhyNot];
+}
+
+/// macOS's Automation answer for the terminal app at w, asked with askUserIfNeeded off, so it never prompts. Under
+/// MM_TESTS, $MINMACS_AUTOMATION_ANSWER stands in for it.
+static OSStatus AutomationAnswer(MMPlace *w) {
+#ifdef MM_TESTS
+    const char *fake = getenv("MINMACS_AUTOMATION_ANSWER");
+    if (fake && *fake) return (OSStatus)atoi(fake);
+#endif
+    pid_t pid = w.appPid;
+    if (pid <= 0) return procNotFound;
+    AEAddressDesc target = { typeNull, NULL };
+    if (AECreateDesc(typeKernelProcessID, &pid, sizeof pid, &target) != noErr) return procNotFound;
+    OSStatus st = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, false);
+    AEDisposeDesc(&target);
+    return st;
+}
+
 BOOL MMPlaceGoable(MMPlace *w) {
     switch (w.kind) {
         case MMPlaceCmux: return w.surface.length > 0 || w.workspace.length > 0;
@@ -391,7 +425,15 @@ BOOL MMGoTo(MMPlace *w, NSString **error) {
     }
     if ((w.kind == MMPlaceTerminal || w.kind == MMPlaceITerm) && w.tty.length) {
         // osascript, not NSAppleScript, so this runs on any queue. The first time, macOS asks the person for permission
-        // and the script waits on the answer, so it gets far longer than a cmux or tmux call.
+        // and the script waits on the answer, so it gets far longer than a cmux or tmux call. D3, issue #164: that
+        // first time it runs only with a person at this Mac to answer; else the app comes forward without its tab.
+        OSStatus answer = AutomationAnswer(w);
+        NSString *whyNot = MMGoToTabWhyNot(answer, answer == errAEEventWouldRequireUserConsent ? MMPromptWhyNotNow(NO) : nil);
+        if (whyNot) {
+            Activate(w, nil);
+            if (error) *error = whyNot;
+            return NO;
+        }
         NSData *out = nil, *errOut = nil;
         MMRunResult r = MMRun(@"/usr/bin/osascript", @[@"-e", TabScript(w.kind, w.tty)], nil, nil, nil, 60, &out, &errOut);
         NSString *said = [[[NSString alloc] initWithData:out ?: NSData.data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

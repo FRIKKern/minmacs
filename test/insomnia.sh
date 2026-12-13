@@ -43,7 +43,8 @@ check "insomnia: the fixture remote host builds" 0 "$?"
 
 # ----- The guard matrix -----
 if [ "$in_r" = 0 ]; then
-  MINMACS_HOME="$in_dir/home" MINMACS_INSOMNIA_CMD="$ROOT/test/insomnia/fakecmd.sh" IN_SLEEPER="$in_sleeper" \
+  # MINMACS_AWAY_SECONDS=0: a person touched this Mac just now, so lid on with no rule goes to the fake's prompt.
+  MINMACS_HOME="$in_dir/home" MINMACS_INSOMNIA_CMD="$ROOT/test/insomnia/fakecmd.sh" MINMACS_AWAY_SECONDS=0 IN_SLEEPER="$in_sleeper" \
     IN_SERVER="$in_server" IN_ROWS="$in_rows" IN_LABEL="$in_label" "$in_dir/tool" matrix test/insomnia/matrix.txt >"$in_dir/matrix.out" 2>"$in_dir/matrix.err"
   check "insomnia: the matrix runs to the end" 0 "$?"
   [ -s "$in_dir/matrix.err" ] && sed 's/^/        /' "$in_dir/matrix.err"

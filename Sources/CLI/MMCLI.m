@@ -308,6 +308,11 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
     return ColdSnapshot(ColdSource());
 }
 
+MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items) {
+    // This read compares disk paths with the verb's snapshot. It can run while the catalog scan queue is busy.
+    return [MMClutterCatalog.shared readChromeCloneInventoryAgainst:items];
+}
+
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
     if (inApp) {
         MMSnapshot *s = AppSnapshot();
@@ -322,24 +327,6 @@ MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
 
 void MMOnMain(dispatch_block_t block) {
     if (NSThread.isMainThread) block(); else dispatch_sync(dispatch_get_main_queue(), block);
-}
-
-id MMJSONSafe(id v) {
-    if (!v || v == NSNull.null) return NSNull.null;
-    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) return v;
-    if ([v isKindOfClass:NSDate.class]) return @(round([v timeIntervalSince1970]));
-    if ([v isKindOfClass:NSURL.class]) return [v absoluteString];
-    if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSSet.class]) {
-        NSMutableArray *a = [NSMutableArray new];
-        for (id x in v) [a addObject:MMJSONSafe(x)];
-        return a;
-    }
-    if ([v isKindOfClass:NSDictionary.class]) {
-        NSMutableDictionary *d = [NSMutableDictionary new];
-        [v enumerateKeysAndObjectsUsingBlock:^(id k, id x, BOOL *stop) { d[[k description]] = MMJSONSafe(x); }];
-        return d;
-    }
-    return [v description];
 }
 
 #pragma mark - Running a verb
@@ -357,9 +344,13 @@ static NSArray<NSString *> *Resolve(NSString *program, NSArray<NSString *> *word
     return words;
 }
 
+static MMArgs *VerbArgs(MMVerbSpec *spec, NSArray<NSString *> *words) {
+    return [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+}
+
 static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, NSString *cwd, BOOL inApp, BOOL noPerson,
                NSMutableString *out, NSMutableString *err) {
-    MMArgs *args = [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+    MMArgs *args = VerbArgs(spec, words);
     args.program = program; args.inApp = inApp; args.noPerson = noPerson; args.outBuffer = out; args.errBuffer = err;
     if (cwd.length) args.cwd = cwd;
     // A value flag given last, such as "gains --days", would leave the verb on its default. It is a usage error.
@@ -377,6 +368,19 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     // cold run takes those facts and runs no git status for them.
     if (!inApp && gColdReads != MMVerbReadsNoWorktrees) [MMRepoIndex.shared saveCaches];
     return status;
+}
+
+BOOL MMCLIRequestRunsConcurrently(NSDictionary *request) {
+    if (![request[@"verb"] isEqual:@"cli"] || ![request[@"cli"] isKindOfClass:NSArray.class]) return NO;
+    NSArray *words = request[@"cli"];
+    for (id word in words) if (![word isKindOfClass:NSString.class]) return NO;
+    if (!words.count) return NO;
+    NSString *program = MMRecordString(request, @"program") ?: @"minmacs";
+    MMVerbSpec *spec = nil;
+    words = Resolve(program, words, &spec);
+    if (!spec.runsConcurrently) return NO;
+    MMArgs *args = VerbArgs(spec, words);
+    return !args.dryRun && !args.missingValue && spec.runsConcurrently(args);
 }
 
 NSDictionary *MMCLIReply(NSDictionary *request) {

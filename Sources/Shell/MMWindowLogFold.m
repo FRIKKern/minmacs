@@ -68,9 +68,9 @@ static void Refold(MMWindowLogFold *f, MMLogEntry *row) {
     e.more = [list stringByAppendingString:@"."];
 }
 
-BOOL MMWindowLogFoldFailed(MMWindowLogFold **fold, MMWindowLogEntry *e, MMLogEntry *row, NSString *day, MMWindowLogEntry *last) {
+BOOL MMWindowLogFoldFailed(MMWindowLogFold **fold, MMWindowLogEntry *e, MMLogEntry *row, NSString *day, MMWindowLogEntry *last, NSString *failureReason) {
     MMUndoRecord *r = [MMUndoRecord fromBody:row.body hasParts:NO];
-    NSArray<NSString *> *key = @[r.kind ?: @"", r.error ?: @"", e.who ?: @"", day ?: @""];
+    NSArray<NSString *> *key = @[r.kind ?: @"", failureReason ?: @"", e.who ?: @"", day ?: @""];
     NSString *subject = r.subject.length ? r.subject : @"something";
     MMWindowLogFold *f = *fold;
     if (f && last && f.entry == last && [f.key isEqualToArray:key]) {
@@ -82,7 +82,7 @@ BOOL MMWindowLogFoldFailed(MMWindowLogFold **fold, MMWindowLogEntry *e, MMLogEnt
         return YES;
     }
     f = [MMWindowLogFold new];
-    f.key = key; f.kind = r.kind; f.error = r.error; f.entry = e;
+    f.key = key; f.kind = r.kind; f.error = failureReason; f.entry = e;
     f.subjects = [NSMutableArray arrayWithObject:subject];
     f.count = 1; f.groups = [subject containsString:@"*"];
     f.newest = f.oldest = row.at;

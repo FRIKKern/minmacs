@@ -115,6 +115,7 @@ MMMenuSpec *MMNNMenuWithTrash(MMNNView *v, MMNNHandlers *h, BOOL includeTrash) {
     m.headerLine = [line componentsJoinedByString:@" · "];
 
     NSMutableArray *summary = [NSMutableArray new];
+    if (v.chromeCloneLine.length) [summary addObject:v.chromeCloneLine];
     if (includeTrash && v.trashPermissionDenied) [summary addObject:@"Trash needs Full Disk Access."];
     if (v.growthLine.length) [summary addObject:v.growthLine];
     if (v.watchingLeft > 0)
@@ -122,7 +123,7 @@ MMMenuSpec *MMNNMenuWithTrash(MMNNView *v, MMNNHandlers *h, BOOL includeTrash) {
                             MMShortDuration(v.watchingLeft)]];
     else if (finished.count)
         [summary addObject:@"Build output of merged worktrees goes first."];
-    else if (!v.rows.count) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
+    else if (!v.rows.count && !v.chromeCloneLine.length) [summary addObject:@"Nothing to clean. MinMacs looks again on its own."];
     m.summary = [summary componentsJoinedByString:@" "];
 
     NSMutableArray *actions = [NSMutableArray new];

@@ -21,29 +21,31 @@ static const CGFloat kPill = 28, kLink = 17, kButton = 24;
 }
 @end
 
+@interface MMWindowAskText : NSTextField
+- (MMWindowAskEditor *)askFieldEditor;
+@end
+
 @interface MMWindowAskCell : NSTextFieldCell
 @end
-@implementation MMWindowAskCell {
+@implementation MMWindowAskCell
+- (NSTextView *)fieldEditorForView:(NSView *)controlView {
+    if (![controlView isKindOfClass:MMWindowAskText.class]) return nil;
+    return [(MMWindowAskText *)controlView askFieldEditor];
+}
+@end
+
+@implementation MMWindowAskText {
     MMWindowAskEditor *_editor;
 }
-- (id)copyWithZone:(NSZone *)zone {
-    MMWindowAskCell *c = [super copyWithZone:zone];
-    c->_editor = nil;
-    return c;
-}
-- (NSTextView *)fieldEditorForView:(NSView *)controlView {
++ (Class)cellClass { return MMWindowAskCell.class; }
+
+- (MMWindowAskEditor *)askFieldEditor {
     if (!_editor) {
         _editor = [MMWindowAskEditor new];
         _editor.fieldEditor = YES;
     }
     return _editor;
 }
-@end
-
-@interface MMWindowAskText : NSTextField
-@end
-@implementation MMWindowAskText
-+ (Class)cellClass { return MMWindowAskCell.class; }
 - (BOOL)acceptsFirstResponder { return MMWindowTakesPresses(self) && [super acceptsFirstResponder]; }
 - (BOOL)becomeFirstResponder {
     if (!MMWindowTakesPresses(self)) return NO;

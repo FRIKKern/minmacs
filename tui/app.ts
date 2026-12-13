@@ -254,6 +254,7 @@ let active: string | null = null // the active row's key
 let hover: string | null = null // the row under the pointer
 let pointerMoved = false
 const offsets = new Map<string, number>() // each group's first item shown
+let scrolledPast: string | null = null // the active row its group was scrolled away from by the wheel
 let logOffset = 0
 const demoUndos = new Set<number>() // log entries whose Undo was played
 let asking = false // the keyboard is in Ask MinMacs
@@ -451,10 +452,11 @@ function drawSide(frame: Frame, groups: Group[], side: Side, x: number, y0: numb
   groups.forEach((g, gi) => {
     const items = lists[gi]!
     const room = got[gi]!
-    // keep the active row in view: a group keeps its place, and moves only as far as it must
+    // keep the active row in view: a group keeps its place, and moves only as far as it must,
+    // unless the wheel scrolled it away from the row since the row was chosen
     let from = Math.min(offsets.get(g.key) ?? 0, items.length - 1)
     const ai = items.findIndex((it) => it.row?.key === active)
-    if (ai >= 0) {
+    if (ai >= 0 && active !== scrolledPast) {
       if (ai < from) from = items[ai - 1]?.kind === "sub" ? ai - 1 : ai
       while (from < ai && shownFrom(items, from, room) <= ai - from) from++
     }
@@ -501,6 +503,9 @@ function drawSide(frame: Frame, groups: Group[], side: Side, x: number, y0: numb
 
 function scrollGroup(key: string, by: number, total: number) {
   offsets.set(key, Math.max(0, Math.min(total - 1, (offsets.get(key) ?? 0) + by)))
+  // an explicit scroll may move past the active row: it stays chosen, out of view, until a key moves it
+  const r = rowByKey(active)
+  if (r && groupOf(r).key === key) scrolledPast = active
 }
 
 function drawRow(frame: Frame, it: Item, g: Group, side: Side, x: number, y: number, width: number, hasHour: boolean, fade: boolean) {
@@ -539,8 +544,14 @@ function drawRow(frame: Frame, it: Item, g: Group, side: Side, x: number, y: num
   for (let i = 0; i < h; i++) hit(x, x + width - 1, y + i, () => press(r.key), { row: r.key, scroll: (by) => scrollGroup(g.key, by, 999) })
 }
 
+/** Makes a row the active one from a press or a link: its group shows it again. */
+function choose(key: string | null) {
+  scrolledPast = null
+  active = key
+}
+
 function press(key: string) {
-  active = active === key ? null : key
+  choose(active === key ? null : key)
   goNote = false
 }
 
@@ -758,7 +769,7 @@ function drawStory(frame: Frame, r: Row, x: number, y: number, width: number, bo
     lines.forEach((l, i) => {
       const link = f.link && rowByKey(f.link)
       const e = put(frame, x + column, cy + i, l, link ? GROUP[link.kind] ?? INK : INK, { underline: !!link })
-      if (link) hit(x + column, e - 1, cy + i, () => (active = link.key))
+      if (link) hit(x + column, e - 1, cy + i, () => choose(link.key))
     })
     if (go) {
       put(frame, x + width - 5, cy, "Go to", MUTED, { underline: true })
@@ -783,7 +794,7 @@ function ask(q: string) {
   if ("row" in got) {
     // "what is :3001" makes that row the active one, so its story shows
     if (rowByKey(got.row)) {
-      active = got.row
+      choose(got.row)
       answer = null
       return
     }
@@ -863,7 +874,7 @@ function drawAnswer(frame: Frame, a: Answer, x: number, y: number, width: number
     put(frame, x, cy, "▸", row ? GROUP[row.kind] ?? MUTED : FAINT)
     lines.forEach(([t, ink], k) => {
       put(frame, x + 2, cy + k, t, ink)
-      if (row) hit(x, x + width - 1, cy + k, () => (active = row.key))
+      if (row) hit(x, x + width - 1, cy + k, () => choose(row.key))
     })
     cy += lines.length
     shown++
@@ -1399,6 +1410,7 @@ function sideRows(side: Side) {
 }
 
 function move(dir: "up" | "down" | "left" | "right") {
+  scrolledPast = null
   const r = rowByKey(active)
   if (!r) {
     // with none active, to a side's first row
@@ -1537,6 +1549,7 @@ export function stage(s: { screen?: Screen; active?: string | null; hover?: stri
   asking = !!s.asking
   field = s.field ?? ""
   offsets.clear()
+  scrolledPast = null
   demoUndos.clear()
   logOffset = 0
   settingIndex = s.settingIndex ?? 0

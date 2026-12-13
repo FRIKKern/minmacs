@@ -33,6 +33,7 @@ WB="wub$$"                                   # the fixture browser's process nam
 clang -Wall -mmacosx-version-min=14.0 test/wrapup/helper.c -o "$wu/bin/$WB" >>"$wu/helper.log" 2>&1
 check "wrapup: the fixture browser builds" 0 "$?"
 T="$wu/bin/tool"
+export WU_REGISTER_TOOL="$PORT"
 wu_has() { [ -e "$1" ] && echo yes || echo no; }
 wu_listening() { "$PORT" listening "$1" && echo yes || echo no; }
 wu_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && echo yes || echo no; }
@@ -94,7 +95,15 @@ PY
 for n in feat notes open; do wu_session "$W/$n" "$n"; done
 # The server and the helper, detached, so launchd is their parent, as when the agent that started them ended.
 P=$((41000 + $$ % 7000)); while [ "$(wu_listening "$P")" = yes ]; do P=$((P+1)); done
-wu_serve() { ( cd "$F" && exec python3 -m http.server "$P" --bind 127.0.0.1 >/dev/null 2>&1 & echo $! >"$wu/pids/server-$1" ); }
+# Keep the registration in the command that Restore runs again. Leave the first listener unregistered for the guard.
+cp test/wrapup/http.server.py "$wu/bin/http.server.py"
+# Start outside the test tree. The listener enters the fixture worktree so Wrap Up can discover it.
+wu_serve() {
+  (
+    ( cd / && WU_GUARD_WORKTREE="$F" exec python3 "$wu/bin/http.server.py" "$P" --bind 127.0.0.1 ) >/dev/null 2>&1 &
+    echo $! >"$wu/pids/server-$1"
+  )
+}
 wu_helper() { ( cd "$F" && exec "$wu/bin/$WH" "$wu/pids/helper-$1" ${2:-} >/dev/null 2>&1 & ); wu_wait "[ -s '$wu/pids/helper-$1' ]"; }
 wu_serve 1; wu_helper 1
 procs="$procs $(cat "$wu/pids/server-1") $(cat "$wu/pids/helper-1")"
@@ -221,6 +230,17 @@ echo "-- Wrap Up runs as one step"
 . ./test/wrapup/removal.sh
 check "wrapup: the plan sends node_modules to the Trash" "Move node_modules to the Trash" \
   "$("$T" verb work wrap-up "$F" --dry-run --json | json "[p['title'] for p in j['parts'] if p['step'] == 'caches'][0]")"
+"$T" locohost close "$P" --yes --json >"$wu/guard-close.json"; r=$?
+check "stop guard: close reaches the unregistered listener and leaves it alive" "1 False yes" \
+  "$r $(json "j['results'][0]['stopped']" <"$wu/guard-close.json") $(wu_alive "$WU_SERVER")"
+LOCOHOST_IDLE_MINUTES=0 RV_TEST_GO=":$P" "$T" locohost close-idle --review --yes --port "$P" --json >"$wu/guard-idle.json"; r=$?
+check "stop guard: close-idle reaches the unregistered listener and leaves it alive" "1 False yes" \
+  "$r $(json "j['results'][0]['stopped']" <"$wu/guard-idle.json") $(wu_alive "$WU_SERVER")"
+J=$("$T" verb work wrap-up "$F" --json); r=$?
+check "stop guard: Wrap Up reaches the unregistered server and leaves it listening" "1 servers yes yes" \
+  "$r $(echo "$J" | json "j['failedPart']['step']") $(wu_alive "$WU_SERVER") $(wu_listening "$P")"
+"$PORT" register-spawned "$WU_SERVER"
+check "stop guard: the Wrap Up server is registered before the positive check" 0 "$?"
 WU_MOVE_URL="http://[::1]:$P/admin" "$T" verb work wrap-up "$F" --json >"$wu/run.json"; r=$?
 J=$(cat "$wu/run.json")
 check "wrapup: it exits 0" 0 "$r"
@@ -239,7 +259,7 @@ check "wrapup: a tab on a port no part stops stays open" yes "$(wu_tab "'yes' if
 check "wrapup: a tab on another host stays open" yes "$(wu_tab "'yes' if any(t['id'] == 15 for t in j['tabs']) else 'no'")"
 check "wrapup: a private window's tab is never closed" yes "$(wu_tab "'yes' if any(t['id'] == 21 for t in j['tabs']) and not any('private' in u for u in j['closed']) else 'no'")"
 check "wrapup: the browser still runs" yes "$(wu_alive "$WU_BROWSER_PID")"
-G -C "$A" rev-parse --verify -q feat >/dev/null; check "wrapup: the merged branch is deleted with -d" 1 "$?"
+check "wrapup: the merged branch stays at its commit" "$WU_HEAD" "$(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: git no longer lists it" no "$(G -C "$A" worktree list | grep -q "$F" && echo yes || echo no)"
 U=$(python3 - "$wu/minmacs.sqlite" "$RID" <<'PY'
 import json, sqlite3, sys
@@ -270,7 +290,8 @@ J=$("$T" verb restore "$RID" --json); r=$?
 check "wrapup: restore exits 0" 0 "$r"
 check "wrapup: restore says restored" True "$(echo "$J" | json "j['restored'][0]['restored']")"
 check "wrapup: the worktree is back at its commit" "$WU_HEAD" "$(G -C "$F" rev-parse HEAD 2>/dev/null)"
-check "wrapup: on its branch again" feat "$(G -C "$F" symbolic-ref --short HEAD 2>/dev/null)"
+check "wrapup: restored detached and kept its shared branch" "1 $WU_HEAD" \
+  "$(G -C "$F" symbolic-ref --quiet HEAD >/dev/null; echo $?) $(G -C "$A" rev-parse refs/heads/feat)"
 check "wrapup: with .env" "DB_PASSWORD=wu-fixture" "$(cat "$F/.env" 2>/dev/null)"
 check "wrapup: with .env.local" "API_URL=http://127.0.0.1" "$(cat "$F/.env.local" 2>/dev/null)"
 check "wrapup: with node_modules" "module.exports = 1" "$(cat "$F/node_modules/pkg/index.js" 2>/dev/null)"
@@ -329,7 +350,7 @@ for f in "$wu"/pids/helper-*; do x=$(cat "$f" 2>/dev/null); [ -n "$x" ] && procs
 # A pid is this section's only while it still runs a fixture command, see the cleanup at the end.
 wu_ours() {
   c=$(ps -o command= -p "$1" 2>/dev/null)
-  case "$c" in "$wu/bin/$WH "*|"$wu/bin/$WB "*|*"http.server $P --bind 127.0.0.1"*) return 0 ;; esac
+  case "$c" in "$wu/bin/$WH "*|"$wu/bin/$WB "*|*"$wu/bin/http.server.py $P --bind 127.0.0.1"*) return 0 ;; esac
   return 1
 }
 # The stubborn helper is this section's own, checked by its run-unique command before it is stopped, so the last
@@ -346,6 +367,7 @@ wu_removal_refused smart
 check "wrapup refused smart: node_modules, which the old Smart would delete, went back, and .env.local too" "restored restored" \
   "$(echo "$U" | json "j['parts']['caches']['state'] + ' ' + j['parts']['config']['state']")"
 wu_removal_waiting
+wu_removal_moved_stage
 
 echo "-- the invariants"
 check "wrapup: the experts run no git and no process for it" 0 \
@@ -363,4 +385,5 @@ for x in $(cat "$wu"/pids/* 2>/dev/null) $(wu_listener "$P"); do wu_ours "$x" &&
 procs="$wu_procs_before"
 unset MINMACS_ROOTS MINMACS_CLUTTER_ROOT MINMACS_CLUTTER_ROWS MINMACS_CLAUDE MINMACS_CODEX RV_TEST_SENT GIT_CONFIG_NOSYSTEM \
   WU_BROWSER WU_BROWSER_PID WU_TABS
+unset WU_REGISTER_TOOL
 export CLAUDE_CONFIG_DIR="$wu_saved_claude" CODEX_HOME="$wu_saved_codex" MINMACS_HOME="$wu_top"

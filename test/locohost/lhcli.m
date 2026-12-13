@@ -3,6 +3,7 @@
 // core.sock: MMArgs collects the output, and a verb that changes things may run, since this process stands in for
 // the app. No app runs, so the snapshot is the CLI's cold one from Sources/CLI.
 // `verbs` lists LocoHost's MMVerbSpecs. `_menureads` and `_gotime <port>` are checks of the menu on the main thread.
+// `_parens` builds the menu and cards of two fixture hosts that an app with parentheses in its name started.
 // `_project <folder>` reads a project folder's files on a thread of its own, issue #96, and gives it 2 seconds.
 #import <Foundation/Foundation.h>
 #import "Experts/LocoHost/MMLocoHost.h"
@@ -40,6 +41,43 @@ static int GoTime(NSString *port) {
     return 0;
 }
 
+/// A service and a dev server that "T3 Code (Beta)" started, one open in "Firefox (Beta)": their rows and card facts as
+/// JSON, with every shown line that holds a parenthesis, and the launcher and clients the hosts still store.
+static int Parens(void) {
+    NSDate *started = [NSDate dateWithTimeIntervalSinceNow:-90];
+    MMLHHost *svc = [MMLHHost new];
+    svc.kind = @"service"; svc.framework = @"PostgreSQL"; svc.name = @"postgres"; svc.ports = @[@5432]; svc.memory = 100ull << 20;
+    svc.launcher = @"postgres · T3 Code (Beta)"; svc.started = started; svc.state = MMLHRecent; svc.findingID = @"locohost:server:svc";
+    MMLHHost *dev = [MMLHHost new];
+    dev.kind = @"dev"; dev.framework = @"Python"; dev.name = @"python3"; dev.cwd = @"/tmp/shop"; dev.ports = @[@58713]; dev.memory = 20ull << 20;
+    dev.launcher = @"python3 -c · T3 Code (Beta)"; dev.clients = @[@"Firefox (Beta)"]; dev.started = started; dev.state = MMLHRecent;
+    dev.findingID = @"locohost:server:dev";
+    MMLHView *v = [MMLHView new];
+    v.hosts = @[svc, dev]; v.mode = @"proactive";
+    MMMenuSpec *m = MMLHMenu(v);
+    NSMutableDictionary *rows = [NSMutableDictionary new];
+    NSMutableArray *lines = [NSMutableArray new];
+    for (MMSectionSpec *sec in m.sections) for (MMRowSpec *r in sec.rows) {
+        NSString *line = [[@[r.name] arrayByAddingObjectsFromArray:r.facts] componentsJoinedByString:@" · "];
+        rows[r.findingID] = r.facts; [lines addObject:line];
+    }
+    NSMutableDictionary *cards = [NSMutableDictionary new];
+    for (MMLHHost *h in v.hosts) {
+        MMCardSpec *c = MMLHCard(h, v);
+        NSMutableDictionary *facts = [NSMutableDictionary new];
+        for (MMCardFact *f in c.facts) { facts[f.label] = f.value; [lines addObject:[NSString stringWithFormat:@"%@ %@", f.label, f.value]]; }
+        [lines addObject:c.title ?: @""];
+        cards[h.findingID] = facts;
+    }
+    NSMutableArray *parens = [NSMutableArray new];
+    for (NSString *l in lines) if ([l containsString:@"("] || [l containsString:@")"]) [parens addObject:l];
+    NSDictionary *out = @{@"rows": rows, @"cards": cards, @"parens": parens,
+                          @"stored": @{@"launcher": [svc json][@"launcher"], @"clients": [dev json][@"clients"]}};
+    NSData *d = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingSortedKeys error:nil];
+    printf("%s\n", [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding].UTF8String);
+    return 0;
+}
+
 /// MMLHReadProject of one folder as JSON, or "stuck" when it has not returned in 2 seconds: a read that waits on a
 /// named pipe fails its check that way, and _exit ends the tool with the thread still waiting, so the run never waits.
 static int Project(NSString *folder) {
@@ -64,6 +102,7 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         if ([verb isEqualToString:@"_menureads"]) return MenuReads();
+        if ([verb isEqualToString:@"_parens"]) return Parens();
         if ([verb isEqualToString:@"_gotime"] && argc > 2) return GoTime(@(argv[2]));
         if ([verb isEqualToString:@"_project"] && argc > 2) return Project(@(argv[2]));
         NSMutableArray *words = [NSMutableArray new];

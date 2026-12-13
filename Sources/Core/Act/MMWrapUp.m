@@ -7,14 +7,15 @@
 #import "Core/MMExpert.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Know/MMRealPath.h"
 #include <stdlib.h>
 #include <os/lock.h>
 #include <time.h>
 
+/// Read now, for the check before an action: no snapshot, so nothing kept is trusted.
 static NSString *Real(NSString *path) {
     if (!path.length) return path;
-    char buf[PATH_MAX];
-    return realpath(path.fileSystemRepresentation, buf) ? @(buf) : path.stringByStandardizingPath;
+    return MMRealPathFresh(path) ?: path.stringByStandardizingPath;
 }
 
 /// Issue #54. Real for a subject made from a snapshot, read once per path while the snapshots hold the same worktrees
@@ -23,6 +24,8 @@ static NSString *Real(NSString *path) {
 /// 155,000 realpath calls a build with 300 worktrees. The answers were kept for one snapshot only, so with agents at
 /// work every build resolved each again, a third of a Wrap Up plan. A plan on a snapshot only shows on a card: the
 /// check before an action passes no snapshot, so it reads realpath every time.
+/// Issue #121: past that, a path is resolved through MMRealPathKnown, which reads realpath again only when the path
+/// or its answer changed, so a walk's new worktree list costs a stat per path, not a realpath.
 static NSString *RealFor(NSString *path, MMSnapshot *s) {
     if (!s || !path.length) return Real(path);
     static NSMutableDictionary<NSString *, NSString *> *memo;
@@ -40,7 +43,7 @@ static NSString *RealFor(NSString *path, MMSnapshot *s) {
     hit = memo[path];
     os_unfair_lock_unlock(&lock);
     if (hit) return hit;
-    NSString *r = Real(path);
+    NSString *r = MMRealPathKnown(path) ?: path.stringByStandardizingPath;
     os_unfair_lock_lock(&lock);
     memo[path] = r;
     os_unfair_lock_unlock(&lock);
@@ -140,9 +143,13 @@ NSNumber *MMWrapUpConfigOnly(NSString *path, NSString *head, NSInteger untracked
     x.path = RealFor(x.given, s);
     x.stopped = @[];
     x.serverPorts = @[];
+    // Issue #121: on a snapshot, each checkout's realPath, which the walk resolved, so a plan resolves no checkout.
+    // The check before an action has no snapshot and reads each from disk, so a link moved since the walk (#122)
+    // never picks the wrong subject.
     for (MMWorktree *w in facts.worktrees) {
         if (!w.path.length) continue;
-        if ([w.path isEqualToString:x.given] || [w.path isEqualToString:x.path] || [RealFor(w.path, s) isEqualToString:x.path]) { x.worktree = w; break; }
+        if ([w.path isEqualToString:x.given] || [w.path isEqualToString:x.path] ||
+            [(s ? w.realPath : Real(w.path)) isEqualToString:x.path]) { x.worktree = w; break; }
     }
     x.git = x.worktree ? [facts gitFor:x.worktree] : nil;
     NSMutableArray<MMSession *> *sessions = [NSMutableArray new];
@@ -163,11 +170,19 @@ NSNumber *MMWrapUpConfigOnly(NSString *path, NSString *head, NSInteger untracked
     return x;
 }
 
+/// w's main checkout, resolved. On a snapshot, the realPath the walk read for the main checkout when the list holds
+/// it, issue #121, else as any path is.
+- (NSString *)realRepoOf:(MMWorktree *)w in:(MMFacts *)facts {
+    if (self.made && w.repo.length)
+        for (MMWorktree *m in facts.worktrees) if (m.isMain && [m.path isEqualToString:w.repo]) return m.realPath;
+    return RealFor(w.repo, self.made);
+}
+
 /// Why this is not a finished workstream in these facts, or nil.
 - (NSString *)reasonIn:(MMFacts *)facts {
     MMWorktree *w = self.worktree;
     if (!w) return [NSString stringWithFormat:@"no worktree at %@ in the last scan", self.given.stringByAbbreviatingWithTildeInPath];
-    if (w.isMain || [RealFor(w.repo, self.made) isEqualToString:self.path]) return @"a main checkout is never wrapped up";
+    if (w.isMain || [[self realRepoOf:w in:facts] isEqualToString:self.path]) return @"a main checkout is never wrapped up";
     if (w.missing) return @"its folder is gone";
     if (!self.git) return @"cannot verify: its git facts are not known yet";
     if (self.git.merged == MMMergedNone) return @"its branch is not merged";
@@ -256,8 +271,10 @@ NSNumber *MMWrapUpConfigOnly(NSString *path, NSString *head, NSInteger untracked
     BOOL partial = NO;
     uint64_t freed = [self freed:&partial];
     return @{@"path": self.subject.path ?: @"", @"ready": [NSNumber numberWithBool:self.whyNot == nil], @"whyNot": self.whyNot ?: NSNull.null,
-             // With nothing of it measured there is no number to give: null, and never a 0 nobody read.
-             @"freedBytes": partial && !freed ? NSNull.null : @(freed), @"freedBytesPartial": @(partial),
+             // A sum is a number with a flag, as every other sum in --json, issue #100: with a part not measured yet
+             // it is of the measured parts only, and freedBytesPartial says it is no total. A single reading not
+             // measured is null.
+             @"freedBytes": @(freed), @"freedBytesPartial": @(partial),
              @"branch": self.subject.worktree.branch ?: NSNull.null, @"parts": parts};
 }
 @end
@@ -407,7 +424,19 @@ MMUndoRecord *MMRunWrapUp(MMWrapUpPlan *plan, NSString *by, NSString **error) {
     for (NSUInteger i = 0; i < plan.parts.count; i++) {
         MMWrapUpPart *p = plan.parts[i];
         NSString *err = nil;
-        MMUndoRecord *r = MMRunActionPart(p.action, p.policy, by ?: @"manual", why, parent.rid, (NSInteger)i, &err);
+        if (p.step == MMWrapUpWorktree) {
+            // The directory may also move between parts. Verify earlier staging before git removes the worktree.
+            for (MMUndoRecord *part in ran) {
+                MMUndoRecord *saved = [u record:part.rid];
+                for (NSDictionary *entry in MMRecordList(saved.payload, @"staged")) {
+                    NSString *to = MMRecordString(entry, @"to");
+                    NSString *no = MMRemovalStagedItemWhyNot(saved, to);
+                    if (no) { err = [NSString stringWithFormat:@"%@: %@", to, no]; break; }
+                }
+                if (err) break;
+            }
+        }
+        MMUndoRecord *r = err ? nil : MMRunActionPart(p.action, p.policy, by ?: @"manual", why, parent.rid, (NSInteger)i, &err);
         if (r) { [done addObject:r.rid]; [ran addObject:r]; freed += MAX(r.freedBytes, 0); }
         if (r && r.state == MMUndoDone) continue;
         // Nothing a part wanted deleted is gone yet: it waits in MinMacs's staging folder, MMRemoval.h. A later part refused, so the
