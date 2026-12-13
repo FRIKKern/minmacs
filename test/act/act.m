@@ -785,6 +785,8 @@ static NSString *Inode(NSString *path) {
 /// Issue #179 for the tracked recovery of a removed worktree: under an inherited umask of 0177 each folder Undo makes
 /// for it still has the owner's rwx, so -linkTracked: links every file in, and a restore links each one back.
 /// Git runs through a wrapper with umask 022, so only the folders MinMacs makes itself see the 0177.
+/// The folders a restore makes in the person's worktree get the umask's mode plus the owner's rwx: 0700 under 0177,
+/// and 0755 under 022, as Git's checkout would make them. The recovery folders are MinMacs's own and stay 0700.
 static void TrackedUmask(void) {
     NSString *repo = NSProcessInfo.processInfo.environment[@"ACT_REPO"], *wt = Path(@"umask-tracked");
     NSArray *ident = @[@"-c", @"user.name=fixture", @"-c", @"user.email=fixture@example.com"];
@@ -829,6 +831,41 @@ static void TrackedUmask(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([wt stringByAppendingPathComponent:@"a/b/t.txt"]),
                                  Mode([wt stringByAppendingPathComponent:@"a"]), Mode([wt stringByAppendingPathComponent:@"a/b"]),
                                  [[NSString stringWithContentsOfFile:[wt stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
+                                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
+
+    // The same round trip under the usual umask 022, with a worktree of its own.
+    NSString *wt022 = Path(@"umask-tracked-022");
+    Git(repo, @[@"worktree", @"add", @"-q", @"-b", @"umask-tracked-022", wt022, @"main"], nil);
+    [NSFileManager.defaultManager createDirectoryAtPath:[wt022 stringByAppendingPathComponent:@"a/b"] withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([wt022 stringByAppendingPathComponent:@"a/b/t.txt"], @"tracked\n");
+    Git(wt022, @[@"add", @"a/b/t.txt"], nil);
+    Git(wt022, [ident arrayByAddingObjectsFromArray:@[@"commit", @"-qm", @"tracked file on no remote, umask 022"]], nil);
+    NSString *inode022 = Inode([wt022 stringByAppendingPathComponent:@"a/b/t.txt"]);
+    MMUndoRecord *r022 = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"umask-tracked-022" why:@"test" by:@"manual" parent:nil payload:nil];
+    err = nil;
+    T(@"tracked umask 022: the fixture's commit is bundled", @"yes nil", [NSString stringWithFormat:@"%@ %@",
+      YN([MMUndo.shared bundle:wt022 record:r022 error:&err] != nil), Or(err)]);
+    was = umask(022);
+    linked = [MMUndo.shared linkTracked:@[@"a/b/t.txt"] from:wt022 record:r022];
+    umask(was);
+    NSString *dir022 = [recovery stringByAppendingPathComponent:[r022.rid stringByAppendingString:@".tracked"]];
+    T(@"tracked umask 022: linkTracked links the file into recovery folders that stay 0700",
+      [NSString stringWithFormat:@"yes 700 700 700 %@", inode022],
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(linked), Mode(dir022), Mode([dir022 stringByAppendingPathComponent:@"a"]),
+                                 Mode([dir022 stringByAppendingPathComponent:@"a/b"]), Inode([dir022 stringByAppendingPathComponent:@"a/b/t.txt"])]);
+    T(@"tracked umask 022: the fixture worktree is removed", @"0 no", [NSString stringWithFormat:@"%d %@",
+      Git(repo, @[@"worktree", @"remove", @"--force", wt022], nil), YN(Exists(wt022))]);
+    [MMUndo.shared finish:r022 ok:YES freed:0 error:nil];
+    setenv("MINMACS_GIT", git.fileSystemRepresentation, 1);
+    was = umask(022);
+    restored = [MMUndo.shared restore:r022.rid];
+    umask(was);
+    unsetenv("MINMACS_GIT");
+    T(@"tracked umask 022: restore links the tracked file back", @"nil", Or(restored));
+    T(@"tracked umask 022: it is the same inode, in worktree folders made 0755", [NSString stringWithFormat:@"%@ 755 755 tracked", inode022],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([wt022 stringByAppendingPathComponent:@"a/b/t.txt"]),
+                                 Mode([wt022 stringByAppendingPathComponent:@"a"]), Mode([wt022 stringByAppendingPathComponent:@"a/b"]),
+                                 [[NSString stringWithContentsOfFile:[wt022 stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
                                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
 }
 
