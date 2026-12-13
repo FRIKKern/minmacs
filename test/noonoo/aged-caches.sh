@@ -266,12 +266,100 @@ chmod 755 "$nac_home/Library"
 check "noonoo: a payload folder another account can open stays and says so" "1 yes yes" \
   "$(MINMACS_TEST_OTHER_ACCOUNT=1 nac_tool verb clean "$nac_race" >"$nac/other.txt" 2>&1; echo $?) $(grep -Fq 'another account can open its folder' "$nac/other.txt" && echo yes || echo no) $([ -f "$nac_race/Codex.zip" ] && echo yes || echo no)"
 chmod 700 "$nac_home/Library"
+# The same folder with ~/Library closed to others: first the group's search bit open, for a group the account (uid 1,
+# daemon) is in, then an ACL entry that allows search. Each alone opens the folder to that account. Issue #319.
+nac_library_gid=$(stat -f %g "$nac_home/Library")
+check "noonoo: a payload folder another account can open by its group's search bit stays" "0 1 yes yes" \
+  "$(chgrp everyone "$nac_home/Library" && chmod 750 "$nac_home/Library"; echo $?) $(MINMACS_TEST_OTHER_ACCOUNT=1 nac_tool verb clean "$nac_race" >"$nac/other.txt" 2>&1; echo $?) $(grep -Fq 'another account can open its folder' "$nac/other.txt" && echo yes || echo no) $([ -f "$nac_race/Codex.zip" ] && echo yes || echo no)"
+chmod 700 "$nac_home/Library"; chgrp "$nac_library_gid" "$nac_home/Library"
+check "noonoo: a payload folder another account can open by an ACL that allows search stays" "0 1 yes yes" \
+  "$(chmod +a 'group:everyone allow search' "$nac_home/Library"; echo $?) $(MINMACS_TEST_OTHER_ACCOUNT=1 nac_tool verb clean "$nac_race" >"$nac/other.txt" 2>&1; echo $?) $(grep -Fq 'another account can open its folder' "$nac/other.txt" && echo yes || echo no) $([ -f "$nac_race/Codex.zip" ] && echo yes || echo no)"
+chmod -N "$nac_home/Library"
 # A file in a payload folder written and closed after the tree check, inode kept: the last check sees it and keeps it.
 nac_old "$nac_race"
 nac_tool scan >/dev/null 2>&1
 check "noonoo: a payload file written after the tree check, same inode, keeps the folder" "1 True True True" \
   "$(nac_env python3 test/noonoo/payload-write-race.py "$nn/tool" "$nac_race" "$nac_race/Codex.zip" 2>"$nac/race.err")"
 if [ -s "$nac/race.err" ]; then cat "$nac/race.err" >&2; fi
+
+# Issue #319, the checks at the move. Each fixture below passes the scan and the action's fresh inspect, then changes
+# one thing while the move holds after the tree match, so only one of the move's own checks stands between it and the
+# Trash. Each payload must stay and say why.
+nac_late_file() { printf 'fixture\n' >"$1"; nac_old "$1"; nac_tool scan >/dev/null 2>&1; }
+nac_late_folder() { mkdir -p "$1/sub"; printf 'fixture\n' >"$1/sub/Codex.zip"; nac_old "$1"; nac_tool scan >/dev/null 2>&1; }
+# nac_move_race <check> <payload> <why> <command at the hold> [VAR=value for the clean ...]
+nac_move_race() {
+  nac_mr_name=$1; nac_mr_path=$2; nac_mr_why=$3; nac_mr_cmd=$4; shift 4
+  check "noonoo: $nac_mr_name" "1 True True" \
+    "$(nac_env env "$@" python3 test/noonoo/payload-move-race.py "$nn/tool" "$nac_mr_path" "$nac_mr_why" "$nac_mr_cmd" 2>"$nac/move-race.err")"
+  if [ -s "$nac/move-race.err" ]; then cat "$nac/move-race.err" >&2; fi
+}
+nac_why_changed='it changed while MinMacs checked whether it is in use'
+nac_late_downloads="$nac_codex/org.sparkle-project.Sparkle/PersistentDownloads"
+
+# The last tree walk alone: a file added one folder down changes no file the kernel's check opens and not the root.
+nac_late="$nac_late_downloads/late-walk"
+nac_late_folder "$nac_late"
+nac_move_race "a file added one folder down at the move is caught by the last tree walk" "$nac_late" "$nac_why_changed" \
+  ": >'$nac_late/sub/added.part'"
+# The stat comparison alone. Every change it sees leaves a ctime the last walk sees too, so the walk is off here.
+nac_late="$nac_late_downloads/late-write"
+nac_late_folder "$nac_late"
+nac_move_race "a file written at the move, same inode, is caught by the stat comparison" "$nac_late" "$nac_why_changed" \
+  "printf 'written by an updater\\n' >>'$nac_late/sub/Codex.zip'" MINMACS_TEST_PAYLOAD_NO_REWALK=1
+nac_late="$nac_late_downloads/late-swap"
+nac_late_folder "$nac_late"
+nac_move_race "a file replaced at the move, same size and times, new inode, is caught by the stat comparison" "$nac_late" "$nac_why_changed" \
+  "cp '$nac_late/sub/Codex.zip' '$nac_late/sub/Codex.new' && touch -r '$nac_late/sub/Codex.zip' '$nac_late/sub/Codex.new' && mv -f '$nac_late/sub/Codex.new' '$nac_late/sub/Codex.zip'" \
+  MINMACS_TEST_PAYLOAD_NO_REWALK=1
+
+# The attached-image list at the move: a fake hdiutil that lists the payload, then one that cannot list.
+nac_late="$nac_codex/Downloads/Codex-late-attached.dmg"
+python3 -c 'import plistlib,sys; sys.stdout.buffer.write(plistlib.dumps({"images": [{"image-path": sys.argv[1]}]}))' "$nac_late" >"$nac/attached.plist"
+printf '#!/bin/sh\nexec /bin/cat "%s"\n' "$nac/attached.plist" >"$nac/hdiutil-attached"
+printf '#!/bin/sh\nexit 1\n' >"$nac/hdiutil-broken"
+chmod +x "$nac/hdiutil-attached" "$nac/hdiutil-broken"
+nac_late_file "$nac_late"
+nac_move_race "an installer attached at the move stays: the attached-image list there sees it" "$nac_late" "it is attached as a disk image" \
+  "cp '$nac/hdiutil-attached' '$nac/tools/hdiutil'"
+nac_hdiutil real
+nac_late="$nac_codex/Downloads/Codex-late-unlisted.dmg"
+nac_late_file "$nac_late"
+nac_move_race "an installer stays when the attached disk images cannot be listed at the move" "$nac_late" "the attached disk images could not be listed" \
+  "cp '$nac/hdiutil-broken' '$nac/tools/hdiutil'"
+nac_hdiutil real
+
+# The kernel's check at the move: a VM image mapped there, its descriptor closed, so no census can see it.
+if [ "$nac_compiled" = 0 ]; then
+  nac_late="$nac_colima/_cache/download/late.qcow2"
+  rm -f "$nac/late-vm-ready" "$nac/late-vm.pid"
+  nac_late_file "$nac_late"
+  nac_move_race "a VM image mapped at the move stays: the kernel's check there sees it" "$nac_late" "a running VM or an attached disk image is using it" \
+    "'$nac/$nac_compiler' '$nac/late-vm-ready' '$nac_late' </dev/null >/dev/null 2>&1 & echo \$! >'$nac/late-vm.pid'; n=0; while [ ! -e '$nac/late-vm-ready' ] && [ \$n -lt 200 ]; do sleep 0.05; n=\$((n+1)); done; [ -e '$nac/late-vm-ready' ]"
+  nac_pid=$(cat "$nac/late-vm.pid" 2>/dev/null)
+  if [ -n "$nac_pid" ]; then kill "$nac_pid" 2>/dev/null; fi
+fi
+
+# The other-account check at the move: ~/Library opens to another account's process only while the move holds.
+nac_late="$nac_late_downloads/late-other"
+nac_late_folder "$nac_late"
+nac_move_race "a payload folder another account can open at the move stays" "$nac_late" "another account can open its folder" \
+  "chmod 755 '$nac_home/Library'" MINMACS_TEST_OTHER_ACCOUNT=1
+chmod 700 "$nac_home/Library"
+
+# An incomplete census at the move: MINMACS_TEST_CENSUS_GAP makes every census incomplete once its file exists.
+nac_late="$nac_codex/Downloads/Codex-late-census.dmg"
+rm -f "$nac/census-gap"
+nac_late_file "$nac_late"
+nac_move_race "an installer stays when the census at the move is incomplete" "$nac_late" "whether another process or a VM is using it could not be checked" \
+  ": >'$nac/census-gap'" MINMACS_TEST_CENSUS_GAP="$nac/census-gap"
+rm -f "$nac/census-gap"
+
+# The hooks above are the fixture tool's, never the app's: in MMClutter.m only under MM_TESTS, and not in $BIN.
+strings -a -arch all "$BIN" >"$nac/release-strings" 2>/dev/null
+nac_strings=$?
+check "noonoo: the payload checks' test hooks are compiled only with MM_TESTS" "0 0 0" \
+  "$(grep -v '^[[:space:]]*//' Sources/Core/Know/MMClutter.m | awk '/^#ifdef MM_TESTS/{t=1} /^#(else|endif)/{t=0} /MINMACS_TEST_/ && !t {n++} END{print n+0}') $nac_strings $(grep -cE 'MINMACS_TEST_(PAYLOAD_USE|PAYLOAD_NO_REWALK|CENSUS_GAP|OTHER_ACCOUNT)' "$nac/release-strings")"
 nac_clean_status=0
 nac_tool verb clean "$nac_modules" --json >"$nac/clean.json" 2>"$nac/clean.err" || nac_clean_status=$?
 check "noonoo: the checked Clang cache moves to the fixture Trash with Undo" "0 True yes" \
