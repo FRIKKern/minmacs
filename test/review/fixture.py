@@ -20,14 +20,14 @@ ws2 = {"kind": 0, "key": "ws2", "name": "other-app", "path": home + "/Documents/
 cmd = "python3 -m http.server 47100 --api-key SUPERSECRET123 DATABASE_URL=postgres://user:hunter2@db/x"
 session = {"title": "Fixture session", "first_prompt": "Start the fixture server, password=HUNTER77 is fine"}
 findings = [
-    {"id": "%s:server:%s#dev" % (expert, folder), "title": "fixture-app dev", "owner": ws1,
+    {"id": "%s:server:fixture-app#dev" % expert, "title": "fixture-app dev", "owner": ws1,
      "facts": {"kind": "dev", "ports": [47100], "command": cmd, "project": {"name": "fixture-app", "description": "Fixture project"},
                "agent_session": session, "folder": home + "/Documents/fixture-app", "locked": False, "dirty": 0, "pr": None, "branch": "main"}},
-    {"id": "%s:server:%s#api" % (expert, folder), "title": "fixture-app api", "owner": ws1,
+    {"id": "%s:server:fixture-app#api" % expert, "title": "fixture-app api", "owner": ws1,
      "facts": {"kind": "dev", "ports": [47101], "command": "python3 -m http.server 47101", "uptime_minutes": 90, "branch": "main"}},
-    {"id": "%s:server:%s#docs" % (expert, home + "/Documents/other-app"), "title": "other-app docs", "owner": ws2,
+    {"id": "%s:server:other-app#docs" % expert, "title": "other-app docs", "owner": ws2,
      "facts": {"kind": "dev", "ports": [47102], "command": "python3 -m http.server 47102"}},
-    {"id": "%s:server:%s#web" % (expert, home + "/Documents/other-app"), "title": "other-app web", "owner": ws2,
+    {"id": "%s:server:other-app#web" % expert, "title": "other-app web", "owner": ws2,
      "facts": {"kind": "dev", "ports": [47103], "command": "python3 -m http.server 47103"}},
     {"id": "%s:service:postgres" % expert, "title": "PostgreSQL",
      "facts": {"kind": "service", "ports": [47104], "command": "postgres -D data"}},

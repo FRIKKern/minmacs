@@ -3,6 +3,9 @@
 # The real claude and codex are never run: MINMACS_CLAUDE and MINMACS_CODEX always name a fake or a path that fails.
 # Every file the broker writes goes to $MINMACS_HOME/review, and every fixture lives in $MINMACS_HOME/rv.
 
+. "$ROOT/test/privacy/check.sh"
+. "$ROOT/test/cli/check.sh"
+
 rv_dir="$MINMACS_HOME/rv"
 mkdir -p "$rv_dir"
 RV="$rv_dir/rv"
@@ -68,6 +71,57 @@ check "the call ran in its own folder" yes "$(python3 -c "import json,sys; c=jso
 check "and the folder is gone after" no "$(python3 -c "import json,os,sys; c=json.loads(open(sys.argv[1]).readline()); print('yes' if os.path.exists(c['cwd']) else 'no')" "$RV_TEST_SENT.calls")"
 check "the first review of the day asks a five minute cache" 5m "$(python3 -c "import json,sys; print(json.loads(open(sys.argv[1]).readline())['ttl'])" "$RV_TEST_SENT.calls")"
 check "the review is saved, and lastFor reads it" True "$(rv_get "j['last_matches']")"
+
+echo "  -- private text in finding IDs and facts"
+rv_fx privatenames "$rv_app" >/dev/null; rv_fresh
+python3 -I - "$rv_dir/privatenames.json" "$REAL_HOME" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+fixture = json.loads(path.read_text())
+home = Path(sys.argv[2])
+account = str(home) if str(home.parent) in ("/Users", "/System/Volumes/Data/Users") else "/Users/Fixture"
+dev, api = fixture["findings"][:2]
+dev["id"] = f"privatenames:server:{account}-fixture-build-agent/code#dev"
+api["id"] = f"privatenames:server:{home}/fixture-code#api"
+dev["facts"]["command"] = "export DATABASE_PASSWORD=fixture-first,fixture-second=fixture-third"
+dev["facts"]["agent_session"]["first_prompt"] = '{"password":\n  "fixture-json-value"}'
+dev["facts"]["project"]["description"] = "password:\n  fixture-yaml-first\n  fixture-yaml-second\nmode: test"
+path.write_text(json.dumps(fixture))
+PY
+"$RV" review "$rv_dir/privatenames.json" --model opus --batch 2 --judge >"$rv_dir/out.json"
+check "review: the fake model answers for all original finding IDs" "5 5" \
+  "$(rv_get "str(j['review_decided'].get('model')) + ' ' + str(len(j['verdicts']))")"
+check "review: private IDs are aliased in the review, judge and summary" True "$(python3 -I - "$RV_TEST_SENT" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+def ids(suffix):
+    calls = [json.loads(line) for line in Path(sys.argv[1] + suffix).read_text().splitlines()]
+    return [f['id'] for c in calls for f in (c['lines'] if 'lines' in c else [f for b in c['blocks'] for f in b['f']])]
+
+print(all(len(sent) == 5 and sum(i.startswith('mm-review-item-') for i in sent) == 2
+          for sent in (ids(''), ids('.judge'), ids('.summary'))))
+PY
+)"
+check "review: the judge's replies attach to the exact original IDs" True "$(python3 -I - "$rv_dir/privatenames.json" "$rv_dir/out.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as f:
+    original = {finding['id'] for finding in json.load(f)['findings']}
+with open(sys.argv[2]) as f:
+    verdicts = json.load(f)['verdicts']
+print(set(verdicts) == original and all(v['decided_by'] == 'judge' for v in verdicts.values()))
+PY
+)"
+check "review: shell, JSON and YAML secrets are redacted in outbound facts" True \
+  "$(rv_sent "any(f.get('command') == 'export DATABASE_PASSWORD=<redacted>' and
+                f['agent_session']['first_prompt'] == '{\"password\":\\n  \"<redacted>\"}' and
+                f['project']['description'] == 'password:\\n  <redacted>\\nmode: test' for f in items)")"
 
 echo "  -- the fingerprint cache"
 rv_fresh
