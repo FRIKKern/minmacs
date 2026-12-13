@@ -113,11 +113,20 @@ typedef NS_ENUM(NSInteger, MMVerdictKind) { MMVerdictUnsure = 0, MMVerdictKeep =
 + (NSArray<MMReview *> *)historyFor:(NSString *)expert since:(NSDate *)since;
 @end
 
-/// P42. Removes values that look like secrets: key=value pairs with a secret-sounding key, the value after a --token
-/// style flag, passwords in URLs, and long opaque strings. Starts from WFRedact, WF Common.m:29. nil in, nil out.
+/// P42. Hides home paths, values of credential keys and flags, URL passwords, Bearer credentials,
+/// and opaque keys that match a known prefix or are at least 40 characters. nil in, nil out.
 NSString *MMRedact(NSString *s);
-/// P42. One line, redacted, the home folder as ~, at most max characters. nil for empty text.
+/// P42. One line, redacted, at most max UTF-16 code units. nil for empty text.
 NSString *MMClip(NSString *s, NSUInteger max);
+/// Compact review facts and serialize them in a stable key order.
+id MMCompactFacts(id value, NSString *key);
+NSData *MMReviewJSON(id value);
+/// IDs that would disclose private text get a per-call alias. Restore the broker's original IDs on reply.
+NSData *MMReviewPrompt(NSDictionary *input, NSMutableDictionary<NSString *, NSString *> *originalIDs);
+NSDictionary *MMReviewRestoreIDs(NSDictionary *answer, NSDictionary<NSString *, NSString *> *originalIDs);
+#ifdef MM_TESTS
+NSString *MMRedactWithHomeForTests(NSString *text, NSString *home);
+#endif
 
 /// P47. A rule decides a finding without the model. Rules are data where they can be, and code where they must.
 /// New code. The broker counts how many findings each rule decides, so the share rules decide is a measured number.

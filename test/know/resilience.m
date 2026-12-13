@@ -3,10 +3,13 @@
 #import "Core/Know/MMAppInsides.h"
 #import "Core/Know/MMRegistry.h"
 #import "Core/Know/MMSessions.h"
+#import "Core/Know/MMSizer.h"
+#import "Core/Know/MMTreeDisk.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "../test-time.h"
 #include <sqlite3.h>
 #include <err.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -353,6 +356,92 @@ static void Events(void) {
     Check(seen == 1, "the end of an oversized event frame is discarded before the next frame");
 }
 
+static int DenySizerOpen(const char *path, int flags) {
+    errno = EACCES;
+    return -1;
+}
+
+static uint64_t Walks(MMTreeDisk *disk) { return [disk.stats[@"walks"] unsignedLongLongValue]; }
+
+static void MoveFixture(NSString *from, NSString *to) {
+    if (rename(from.fileSystemRepresentation, to.fileSystemRepresentation)) err(2, "moving fixture checkout");
+}
+
+/// Issue #57: a disk walk counts only when it read the whole checkout, and a checkout's stamp holds its device and
+/// inode, so another folder put in its place with the same change time is walked again.
+static void TreeDisk(NSString *home) {
+    NSString *root = Dir(home, @"tree"), *sub = Dir(root, @"sub");
+    Put(root, @"first", @"first");
+    Put(sub, @"file", @"file");
+    NSString *alias = [home stringByAppendingPathComponent:@"tree-link"];
+    if (symlink(root.fileSystemRepresentation, alias.fileSystemRepresentation)) err(2, "creating link to fixture checkout");
+    MMTreeDisk *disk = [MMTreeDisk new];
+    Check(![disk factsFor:alias read:MMTreeDiskNow] && ![disk lastWalkOf:alias], "disk: a link to a checkout is not walked as one");
+    MMTreeDiskFacts *whole = [disk factsFor:root read:MMTreeDiskNow];
+    Check(whole.files == 2, "disk: a whole walk counts the checkout");
+
+    uint64_t generation = disk.generation;
+    if (chmod(sub.fileSystemRepresentation, 0000)) err(2, "making fixture folder unreadable");
+    BOOL unreadable = ![Files() contentsOfDirectoryAtPath:sub error:nil];
+    MMTreeDiskFacts *partial = [disk factsFor:root read:MMTreeDiskNow];
+    if (chmod(sub.fileSystemRepresentation, 0700)) err(2, "restoring fixture folder permissions");
+    Check(unreadable && !partial, "disk: a walk that cannot read a folder inside the checkout gives no size");
+    Check([[disk lastWalkOf:root].json isEqualToDictionary:whole.json] && disk.generation == generation,
+          "disk: that short walk keeps the last whole walk and moves no generation");
+
+    // The Sizer pass alone fails here: fts reads every folder.
+    MMUseSizerOpen(DenySizerOpen);
+    partial = [disk factsFor:root read:MMTreeDiskNow];
+    MMUseSizerOpen(NULL);
+    Check(!partial && [[disk lastWalkOf:root].json isEqualToDictionary:whole.json] && disk.generation == generation,
+          "disk: a Sizer pass with errors gives no size and keeps the last whole walk");
+
+    // Another folder in the checkout's place, with the walked change time to the nanosecond.
+    MMTreeDiskFacts *kept = [disk factsFor:root read:MMTreeDiskNow];
+    struct stat walked, replacement;
+    if (lstat(root.fileSystemRepresentation, &walked)) err(2, "reading fixture checkout details");
+    MoveFixture(root, [home stringByAppendingPathComponent:@"old-tree"]);
+    Put(Dir(home, @"tree"), @"replacement", @"another checkout");
+    struct timespec times[] = {walked.st_atimespec, walked.st_mtimespec};
+    if (utimensat(AT_FDCWD, root.fileSystemRepresentation, times, 0)) err(2, "giving the replacement the walked change time");
+    if (lstat(root.fileSystemRepresentation, &replacement)) err(2, "reading replacement fixture details");
+    Check(kept.files == 2 && replacement.st_ino != walked.st_ino && replacement.st_mtimespec.tv_sec == walked.st_mtimespec.tv_sec &&
+          replacement.st_mtimespec.tv_nsec == walked.st_mtimespec.tv_nsec,
+          "disk: the replacement has another inode and the walked change time");
+    uint64_t walks = Walks(disk);
+    MMTreeDiskFacts *fresh = [disk factsFor:root read:MMTreeDiskFresh];
+    Check(fresh.files == 1 && Walks(disk) == walks + 1,
+          "disk: a folder put in the checkout's place with the same change time is walked again on a fresh read");
+
+    generation = disk.generation;
+    NSString *moved = [home stringByAppendingPathComponent:@"old-replacement"];
+    MoveFixture(root, moved);
+    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root] && disk.generation == generation + 1,
+          "disk: a vanished checkout drops its walk, as before, and moves the generation once");
+    // A link in the dropped checkout's place, to where it went: no folder, and with no walk left to drop, no change.
+    if (symlink(moved.fileSystemRepresentation, root.fileSystemRepresentation)) err(2, "linking fixture checkout to where it went");
+    generation = disk.generation;
+    Check(![disk factsFor:root read:MMTreeDiskNow] && ![disk factsFor:root read:MMTreeDiskNow] && ![disk lastWalkOf:root] &&
+          disk.generation == generation, "disk: a link in a dropped checkout's place moves no generation, walk after walk");
+
+    // A folder inside a checkout unreadable for good: the cached read walks it once in the background, and the next
+    // cached read queues no walk, as the short walk holds the path for 15 minutes.
+    NSString *locked = Dir(home, @"locked"), *deny = Dir(locked, @"deny");
+    Put(deny, @"file", @"file");
+    if (chmod(deny.fileSystemRepresentation, 0000)) err(2, "making fixture folder unreadable");
+    unreadable = ![Files() contentsOfDirectoryAtPath:deny error:nil];
+    walks = Walks(disk);
+    MMTreeDiskFacts *first = [disk factsFor:locked read:MMTreeDiskCached];
+    [disk waitForWalksForTesting];
+    uint64_t once = Walks(disk);
+    MMTreeDiskFacts *again = [disk factsFor:locked read:MMTreeDiskCached];
+    [disk waitForWalksForTesting];
+    BOOL held = Walks(disk) == once;
+    if (chmod(deny.fileSystemRepresentation, 0700)) err(2, "restoring fixture folder permissions");
+    Check(unreadable && !first && !again && once == walks + 1 && held && ![disk lastWalkOf:locked],
+          "disk: a short background walk is not queued again by the next cached read");
+}
+
 int MMKnowResilience(void) {
     NSString *home = Dir(@(getenv("MINMACS_HOME")), NSUUID.UUID.UUIDString);
     Env("MINMACS_HOME", home);
@@ -361,6 +450,7 @@ int MMKnowResilience(void) {
     Registry(home);
     Insides(home);
     Events();
+    TreeDisk(home);
     printf("Know resilience: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

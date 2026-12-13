@@ -202,11 +202,14 @@ static id<MMExpertPolicy> WrapPolicy(void) {
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     MMLHHost *h = HostOf(self.finding);
+    NSArray<NSValue *> *keys = StopKeys(h);
+    NSArray<NSDictionary *> *endpoints = MMTCPListenerEndpoints(keys, (uint16_t)h.port);
     NSMutableDictionary *restart = [@{@"command": h.command, @"port": @(h.port), @"framework": h.framework ?: @"",
                                       @"project": h.project ?: @""} mutableCopy];
+    // Without verified endpoints, Undo checks that the restarted group listens on the recorded port.
+    if (endpoints.count) restart[@"endpoints"] = endpoints;
     if (h.restartDir.length) restart[@"cwd"] = h.restartDir;
     [MMUndo.shared note:record payload:@{@"restart": restart}];
-    NSArray<NSValue *> *keys = StopKeys(h);
     NSArray<NSValue *> *left;
     if (self.step == MMStopKill) {
         // SIGKILL reaches only what got SIGTERM on an earlier request. What never got one gets it now.
@@ -399,8 +402,11 @@ static NSArray<NSDictionary *> *ReadStoppedRecords(void) {
     for (MMUndoRecord *rec in [MMUndo.shared recent:kExpert limit:20]) {
         NSDictionary *rs = Dict(rec.payload[@"restart"]);
         if (![rec.kind isEqualToString:@"stop"] || rec.state != MMUndoDone || !rs) continue;
-        [stopped addObject:@{@"rid": rec.rid ?: @"", @"port": rs[@"port"] ?: @0, @"framework": rs[@"framework"] ?: @"", @"project": rs[@"project"] ?: @"",
-                             @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual"}];
+        NSMutableDictionary *row = [@{@"rid": rec.rid ?: @"", @"port": @(rec.restartPort),
+                                      @"framework": rs[@"framework"] ?: @"", @"project": rs[@"project"] ?: @"",
+                                      @"at": @(rec.at.timeIntervalSince1970), @"by": rec.by ?: @"manual"} mutableCopy];
+        if (MMRecordDict(rec.payload, @"restartAttempt")) row[@"restartRecord"] = rec;
+        [stopped addObject:row];
     }
     return stopped;
 }
@@ -656,7 +662,11 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     NSMutableArray *stopped = [NSMutableArray new];
     for (NSDictionary *x in records) {
         NSMutableDictionary *y = [x mutableCopy];
-        y[@"taken"] = @([listening containsObject:x[@"port"] ?: @0]);
+        BOOL occupied = [listening containsObject:x[@"port"] ?: @0];
+        MMUndoRecord *record = x[@"restartRecord"];
+        // The prepared graph view checks ownership fresh. The main-thread fallback for handmade snapshots reads no processes.
+        y[@"taken"] = @(occupied && (NSThread.isMainThread || !record.restartOwnsListener));
+        [y removeObjectForKey:@"restartRecord"];
         [stopped addObject:y];
     }
     v.stopped = stopped;

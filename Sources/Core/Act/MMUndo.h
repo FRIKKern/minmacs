@@ -24,11 +24,18 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 @property (readonly) NSDictionary *payload;
 /// The TCP port of a stopped server, or 0 when its record has no port.
 @property (readonly) NSInteger restartPort;
+/// A restart on a done record, when it is starting, expired or failed.
+@property (readonly, copy) NSString *restartState;
+/// The saved process group when the launch identity belongs to the current boot.
+@property (readonly) NSNumber *restartGroup;
+/// Verifies listener ownership for a saved attempt. Use off main.
+@property (readonly) BOOL restartOwnsListener;
 @property (readonly) int64_t freedBytes;                // from MMSizer freedOnVolume, the statfs delta
 @property (readonly, copy) NSString *error;
 /// NO for a failed stop or quit, which changed nothing, for a thing that was deleted at once with no way back kept,
 /// and for every removal an older MinMacs ran under the Delete choice.
-/// A pending family record can restore its members once its move lock is free.
+/// A pending family record can restore its members once its own move lock is free, when its body and "held" read:
+/// the same question its Undo asks, so a record listed as restorable is one Undo acts on.
 @property (readonly) BOOL canRestore;
 /// YES when the payload's "removal" says the thing was deleted, MMRemoval.h. It says so only once the thing is gone:
 /// a record that failed, or a Wrap Up part whose item still waits in the staging folder, says NO. MinMacs no longer deletes at once,
@@ -95,12 +102,23 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// itself, and the payload names each entry that was not saved by its own path. Returns the folder, or nil with *error.
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record
                 error:(NSString **)error;
+/// Reads files in a staged checkout and records where they belong after Undo.
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error;
+/// Hold the original inodes of tracked files while Git removes their checkout names. Requires the same volume.
+- (BOOL)linkTracked:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record;
 /// Undoes a done record: restarts, moves back from the Trash, recreates a worktree from its bundle,
 /// and copies back what the recovery folder holds.
 /// An interrupted family clean uses its committed member list to move back what reached the Trash.
+/// A family's member that can never come back, as one that is neither in the folder in the Trash nor at its old
+/// path, does not hold the record open: once the rest is back the record is restored and the answer names each such
+/// member and why. A family record is restored only under its own lock, refused while its clean or another Undo of
+/// it runs.
 /// A Wrap Up record restores each of its parts, newest first. A tool command's record cannot be restored.
 /// Returns nil on success, else the problem in words.
 - (NSString *)restore:(NSString *)rid;
+/// On startup, verify already-launched servers without starting any command. Runs off main.
+- (void)resumeRestartAttempts;
 /// Only what the record moved aside goes back: its "staged", "trashed" and "held" items, each as restore moves them. Unlike
 /// restore it also runs for a record with a damaged field, as long as -[MMUndoRecord moveDamage] is nil, and it never
 /// deletes, restarts, recreates or copies anything. A record whose every item is back is marked restored.
@@ -118,6 +136,11 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 - (NSArray<MMUndoRecord *> *)recent:(NSString *)expert limit:(NSUInteger)limit;   // newest first, expert nil means all
 - (MMUndoRecord *)record:(NSString *)rid;
 @end
+
+#if defined(MM_TESTS) || defined(MM_RESTART_TESTS)
+void MMSetRestartTestTimeout(NSTimeInterval seconds);
+void MMSetRestartBeforeReleaseForTest(dispatch_block_t block);
+#endif
 
 #pragma mark The one checked reader
 
