@@ -179,6 +179,9 @@ MMWindowFact *_Nullable MMWindowFactRemote(NSString *_Nullable upstream);
 /// "Claude Code · Tune the ranking". nil for the person, who needs no line.
 MMWindowFact *_Nullable MMWindowFactMadeBy(NSString *_Nullable maker, NSString *_Nullable session);
 // An agent's story. Each says only what its facts hold, and nil where they hold nothing.
+/// Session log, "Not read: its folder is in Documents": why MinMacs could not read the agent's session, so a story
+/// with no history says it could not look rather than that nothing happened. nil without a reason. Not for the second line.
+MMWindowFact *_Nullable MMWindowFactUnread(NSString *_Nullable why);
 MMWindowFact *_Nullable MMWindowFactLastActive(NSTimeInterval ago);              // Last active, "3 min ago"; "last active 3 min ago". An agent's first line says it
 /// Recently, "42 tool uses, 6 files edited in the last hour", or "in the last 40 min" where the part of the transcript
 /// read spans less. tools below 0 is not known: nil. Not for the second line.
