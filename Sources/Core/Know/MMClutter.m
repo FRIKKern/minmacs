@@ -6,6 +6,7 @@
 //   the trend math, internal/trend/trend.go and internal/heuristics/cache_velocity.go
 // Nothing here runs a tool to find a path, deletes a file or runs on main. Scans run on MMQueue(@"core", @"clutter").
 #import "Core/Know/MMClutter.h"
+#import "Core/Act/MMNotice.h"
 #import "Core/MMCore.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMSessions.h"
@@ -23,6 +24,8 @@
 #include <glob.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
+#include <membership.h>
+#include <sys/acl.h>
 #include <sys/ioccom.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
@@ -37,13 +40,28 @@ static const NSTimeInterval kTimerEvery = 300;        // the timer looks for due
 static const NSTimeInterval kTrendDays = 30;          // the trend window, as `noo-noo trends --days 30`
 static const NSUInteger kWalkMax = 200000;            // a leak tree past this many entries cannot be proven quiet
 static const NSInteger kProjectDepth = 6;             // how deep build rows look below a checkout
+static NSString *const kChromeClones = @"chrome-code-sign-clone";
+static NSString *const kChromeClonesUnverified = @"the Chrome clone inventory could not be verified";
+static NSString *const kChromeClonesUnreadable = @"MinMacs can't read one of Chrome's temporary folders";
+static const NSUInteger kChromeFailuresBeforeNotice = 3;
+static const NSTimeInterval kChromeRetryMax = 3600;
+
+static BOOL ChromeInventoryUnverified(NSString *why) {
+    return [why isEqualToString:kChromeClonesUnverified] || [why isEqualToString:kChromeClonesUnreadable];
+}
 /// A scratch entry of a session that ended. The session folder is the item then, so the entry is left out of a scan.
 static NSString *const kWholeSession = @"its session ended, so the whole session folder goes instead";
 /// The most of another tool's small file that is read: pnpm's rc, Xcode's and the simulator's plists, Playwright's links.
 static const NSUInteger kToolFileMax = 4 * 1024 * 1024;
 static NSString *const kPlaywrightKind = @"playwright-browsers";
 static NSString *const kUnverifiedCache = @"it contains a link, a mount, or an entry that cannot be verified as your cache";
-static NSString *const kUnverifiedDownloadUse = @"its installer or image use could not be verified";
+// Issue #319. Why an installer or VM image payload stays when its use is found or cannot be ruled out.
+static NSString *const kPayloadInUse = @"another process, a running VM or an attached disk image is using it";
+static NSString *const kPayloadAttached = @"it is attached as a disk image";
+static NSString *const kPayloadImagesUnknown = @"the attached disk images could not be listed, so whether it is in use is unknown";
+static NSString *const kPayloadUseUnknown = @"whether another process or a VM is using it could not be checked";
+static NSString *const kPayloadChanged = @"it changed while MinMacs checked whether it is in use";
+static NSString *const kPayloadOtherAccount = @"another account can open its folder, and whether that account works in it cannot be checked";
 static NSString *const kPlaywrightUnknown = @"local Playwright browser revisions could not be verified";
 
 BOOL MMClutterElevatedTemp(NSString *kindID) {
@@ -53,6 +71,10 @@ BOOL MMClutterElevatedTemp(NSString *kindID) {
         rows = [NSSet setWithArray:@[@"private-tmp", @"tmpdir-families", @"claude-code-scratch", @"tmp-gocache", @"agent-trial"]];
     });
     return kindID && [rows containsObject:kindID];
+}
+
+BOOL MMClutterCheckedTrash(NSString *kindID) {
+    return [kindID isEqualToString:kChromeClones] || MMClutterElevatedTemp(kindID);
 }
 
 static BOOL IsTrash(MMClutterKind *kind) { return [kind.kindID isEqualToString:@"trash"]; }
@@ -367,6 +389,70 @@ static NSArray<NSString *> *Glob(NSString *pattern) {
     return [out sortedArrayUsingSelector:@selector(compare:)];
 }
 
+static NSTimeInterval SystemUptime(void) { return NSProcessInfo.processInfo.systemUptime; }
+
+#ifdef MM_TESTS
+static NSTimeInterval (*ChromeUptime)(void) = SystemUptime;
+static struct dirent *(*ChromeReadDir)(DIR *) = readdir;
+static int (*ChromeRefreshStat)(const char *, struct stat *) = lstat;
+
+void MMUseChromeCloneScanIO(struct dirent *(*readDir)(DIR *), int (*refreshStat)(const char *, struct stat *),
+                            NSTimeInterval (*uptime)(void)) {
+    ChromeReadDir = readDir ?: readdir;
+    ChromeRefreshStat = refreshStat ?: lstat;
+    ChromeUptime = uptime ?: SystemUptime;
+}
+#else
+#define ChromeUptime SystemUptime
+#define ChromeReadDir readdir
+#define ChromeRefreshStat lstat
+#endif
+
+static BOOL SameChromeDirectory(const struct stat *a, const struct stat *b) {
+    return S_ISDIR(a->st_mode) && a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+        a->st_uid == b->st_uid && a->st_gen == b->st_gen && SameTime(a->st_birthtimespec, b->st_birthtimespec);
+}
+
+static NSString *ChromeCloneIdentity(const struct stat *st) {
+    return [NSString stringWithFormat:@"%d:%llu:%u:%ld:%ld", st->st_dev, (unsigned long long)st->st_ino,
+            st->st_gen, st->st_birthtimespec.tv_sec, st->st_birthtimespec.tv_nsec];
+}
+
+/// Read only the levels named by the row. Owns fd. readdir distinguishes read errors from EOF,
+/// and opening children relative to fd keeps the walk inside directories that were checked.
+static BOOL CollectChromeClonePaths(int fd, const struct stat *expected, NSString *path,
+                                    NSArray<NSString *> *parts, NSUInteger level, NSMutableSet<NSString *> *out) {
+    struct stat opened;
+    DIR *dir = fstat(fd, &opened) == 0 && SameChromeDirectory(&opened, expected) ? fdopendir(fd) : NULL;
+    if (!dir) { close(fd); return NO; }
+    BOOL ok = YES;
+    NSString *pattern = parts[level];
+    NSUInteger childLevel = level + 1;
+    while (YES) @autoreleasepool {
+        errno = 0;
+        struct dirent *entry = ChromeReadDir(dir);
+        if (!entry) { ok = errno == 0; break; }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+            fnmatch(pattern.fileSystemRepresentation, entry->d_name, FNM_PERIOD) != 0) continue;
+        struct stat st;
+        if (fstatat(fd, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT) continue;
+            ok = NO; break;
+        }
+        if (!S_ISDIR(st.st_mode) || st.st_dev != opened.st_dev ||
+            ((childLevel == 2 || childLevel == parts.count) && st.st_uid != getuid())) continue;
+        NSString *name = @(entry->d_name);
+        if (!name) { ok = NO; break; }
+        NSString *child = [path stringByAppendingPathComponent:name];
+        if (childLevel == parts.count) { [out addObject:child]; continue; }
+        int next = openat(fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0 && errno == ENOENT) continue;
+        if (next < 0 || !CollectChromeClonePaths(next, &st, child, parts, childLevel, out)) { ok = NO; break; }
+    }
+    closedir(dir);
+    return ok;
+}
+
 static NSData *PassFSR(NSString *s, size_t *literal);
 static BOOL MatchWithCase(NSString *pattern, NSString *path, BOOL foldCase) {
     // Within a scan or an inspect pass, each string's file system form is made once: every member of a family is
@@ -479,6 +565,7 @@ NSString *MMClutterToolPath(NSString *name) {
 @property NSArray<NSString *> *keepWhileRunning;
 @property NSDictionary<NSString *, NSNumber *> *guardedPatterns;   // bare pattern -> requires a directory
 - (BOOL)isAgedCache;
+- (BOOL)isPayloadCache;
 @end
 
 static NSArray<NSString *> *Strings(id v) {
@@ -533,6 +620,8 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 - (BOOL)isFamily { return [self.signature isEqualToString:@"family"]; }
 - (BOOL)isScratch { return [self.signature isEqualToString:@"agent-scratch"]; }
 - (BOOL)isAgedCache { return [self.signature isEqualToString:@"aged-cache"]; }
+/// The aged-cache rows of installer and VM image downloads. Clang's module cache is the one compiler cache among them.
+- (BOOL)isPayloadCache { return self.isAgedCache && ![self.kindID isEqualToString:@"clang-module-cache"]; }
 /// The leaf patterns this row may act on, expanded for this Mac. A session row adds its scratch entries.
 - (NSArray<NSString *> *)leafPatterns {
     @synchronized (self) { if (self.leafCache) return self.leafCache; }
@@ -563,7 +652,7 @@ static BOOL Flag(id v, BOOL dflt) { return [v isKindOfClass:NSNumber.class] ? [v
 @interface MMClutterItem ()
 @property (readwrite) MMClutterKind *kind;
 @property (readwrite, copy) NSString *path, *ownerPath, *sessionID, *why, *unproven;
-@property (readwrite, copy) NSString *databaseName;
+@property (readwrite, copy) NSString *databaseName, *chromeCloneIdentity;
 @property (readwrite) NSArray<NSString *> *members;
 @property (readwrite) NSArray<NSString *> *leftovers;
 @property (readwrite, copy) NSDictionary<NSString *, MMClutterTrashCheck *> *trashChecks;
@@ -590,6 +679,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     if (self.ownerPath) j[@"ownerPath"] = self.ownerPath;
     if (self.sessionID) j[@"sessionID"] = self.sessionID;
     if (self.databaseName) j[@"databaseName"] = self.databaseName;
+    if (self.chromeCloneIdentity) j[@"chromeCloneIdentity"] = self.chromeCloneIdentity;
     if (self.why) j[@"why"] = self.why;
     if (self.unproven) j[@"unproven"] = self.unproven;
     // A family's leftovers by name, since they all sit in the family's folder.
@@ -626,6 +716,13 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
     if ([j[@"lastUsed"] doubleValue] > 0) i.lastUsed = [NSDate dateWithTimeIntervalSince1970:[j[@"lastUsed"] doubleValue]];
     NSString *st = Str(j[@"state"]);
     i.state = [st isEqualToString:@"free"] ? MMClutterFree : [st isEqualToString:@"live"] ? MMClutterLive : MMClutterKept;
+    if ([k.kindID isEqualToString:kChromeClones]) {
+        i.chromeCloneIdentity = Str(j[@"chromeCloneIdentity"]);
+        if (!i.chromeCloneIdentity.length) {
+            i.state = MMClutterKept;
+            if (!ChromeInventoryUnverified(i.why)) i.why = kChromeClonesUnverified;
+        }
+    }
     NSDictionary *t = [j[@"trend"] isKindOfClass:NSDictionary.class] ? j[@"trend"] : nil;
     if (t) i.trend = (MMClutterTrend){ [t[@"ok"] boolValue], [t[@"bytesPerDay"] doubleValue], [t[@"windowDays"] integerValue],
                                        [t[@"points"] integerValue], [t[@"firstBytes"] doubleValue], [t[@"lastBytes"] doubleValue], [t[@"weekRatio"] doubleValue] };
@@ -640,7 +737,15 @@ NSString *MMClutterSeries(NSString *kindID) { return [@"noonoo.disk." stringByAp
 NSString *const MMClutterVolumeKind = @"-volume";
 
 uint64_t MMClutterVolumeUsed(void) {
-    if (Env(@"MINMACS_HOME")) return strtoull((Env(@"MINMACS_TEST_VOLUME_USED") ?: @"0").UTF8String, NULL, 10);
+    // A test home never records the person's disk. Only a check's own build takes a reading from the environment,
+    // so the shipped app's trend never shows a number that is not a reading, issue #132.
+    if (Env(@"MINMACS_HOME")) {
+#ifdef MM_TESTS
+        return strtoull((Env(@"MINMACS_TEST_VOLUME_USED") ?: @"0").UTF8String, NULL, 10);
+#else
+        return 0;
+#endif
+    }
     struct statfs fs;
     if (statfs(NSHomeDirectory().fileSystemRepresentation, &fs) != 0 || fs.f_blocks < fs.f_bfree) return 0;
     return (uint64_t)(fs.f_blocks - fs.f_bfree) * (uint64_t)fs.f_bsize;
@@ -717,11 +822,61 @@ static void OpenRootsHit(const MMOpenRoot *rs, size_t n, BOOL slashRoot, const c
     }
 }
 
+/// Issue #319. The disk images attached now, by hdiutil info: their real paths and their files' device and inode.
+@interface MMAttachedImages : NSObject
+@property (strong) NSSet<NSString *> *paths;
+@property (strong) NSSet<NSData *> *files;
+@end
+@implementation MMAttachedImages
+@end
+
+static NSData *FileKey(dev_t dev, ino_t ino) {
+    uint64_t key[2] = {(uint64_t)(uint32_t)dev, (uint64_t)ino};
+    return [NSData dataWithBytes:key length:sizeof key];
+}
+
+/// Nil when the list cannot be read, so a caller keeps what it cannot clear. In a test only a fake in $MINMACS_TOOLS runs.
+static MMAttachedImages *AttachedImages(void) {
+    NSString *hdiutil = MMClutterToolPath(@"hdiutil");
+    if (!hdiutil) return nil;
+    NSData *out = nil;
+    MMRunResult run = MMRun(hdiutil, @[@"info", @"-plist"], nil, nil, nil, 15, &out, NULL);
+    if (run.status != 0 || run.timedOut || !out.length) return nil;
+    id info = [NSPropertyListSerialization propertyListWithData:out options:NSPropertyListImmutable format:NULL error:nil];
+    NSArray *images = [info isKindOfClass:NSDictionary.class] ? info[@"images"] : nil;
+    if (![images isKindOfClass:NSArray.class]) return nil;
+    NSMutableSet *paths = [NSMutableSet new], *files = [NSMutableSet new];
+    for (NSDictionary *image in images) {
+        NSString *path = [image isKindOfClass:NSDictionary.class] ? Str(image[@"image-path"]) : nil;
+        if (!path.isAbsolutePath) return nil;
+        [paths addObject:Clean(path)];
+        [paths addObject:Real(path)];
+        struct stat st;
+        if (stat(path.fileSystemRepresentation, &st) == 0) [files addObject:FileKey(st.st_dev, st.st_ino)];
+    }
+    MMAttachedImages *attached = [MMAttachedImages new];
+    attached.paths = paths;
+    attached.files = files;
+    return attached;
+}
+
 @interface MMClutterUsage : NSObject
 @property (strong) NSSet<NSString *> *held, *running;
 @property BOOL complete;
+/// Issue #319. The accounts other than this one and root with a process running: their folders, files and working
+/// folders cannot be read here, so a payload folder one of them can open is not shown to be free.
+@property (strong) NSSet<NSNumber *> *otherAccounts;
+/// Read once for each census, on first use: nil when the list cannot be read.
+@property (readonly) MMAttachedImages *attachedImages;
 @end
-@implementation MMClutterUsage
+@implementation MMClutterUsage {
+    MMAttachedImages *_images;
+    BOOL _imagesRead;
+}
+- (MMAttachedImages *)attachedImages {
+    if (!_imagesRead) { _images = AttachedImages(); _imagesRead = YES; }
+    return _images;
+}
 @end
 
 /// A process may exit or close a descriptor between the two reads. Retry the whole descriptor list
@@ -755,6 +910,8 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
     NSMutableSet *hit = [NSMutableSet new];
     use.held = hit;
     use.complete = YES;
+    NSMutableSet<NSNumber *> *others = [NSMutableSet new];
+    use.otherAccounts = others;
     if (!roots.count) return use;
     NSMutableSet *running = names ? [NSMutableSet new] : nil;
     use.running = running;
@@ -784,6 +941,9 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
     uid_t me = getuid();
 #ifdef MM_TESTS
     NSString *fixture = names ? Real(Env(@"MINMACS_HOME")) : nil;
+    // A fixture names an account it runs a process under, as another user's would, since a test cannot start one.
+    NSString *otherAccount = MMClutterRoot().length ? Env(@"MINMACS_TEST_OTHER_ACCOUNT") : nil;
+    if (otherAccount) [others addObject:@((uid_t)otherAccount.longLongValue)];
 #endif
     for (int i = 0; i < count; i++) {
         pid_t pid = pids[i];
@@ -794,7 +954,13 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
             if (errno != ESRCH) use.complete = NO;
             continue;
         }
-        if (bi.pbsi_uid != me || bi.pbsi_status == SZOMB) continue;
+        if (bi.pbsi_status == SZOMB) continue;
+        if (bi.pbsi_uid != me) {
+            // Another account's process: its working folder and files cannot be read without root. Root is not counted;
+            // see AccountCanEnter.
+            if (bi.pbsi_uid != 0) [others addObject:@(bi.pbsi_uid)];
+            continue;
+        }
         if (names) {
             NSString *comm = [[NSString alloc] initWithBytes:bi.pbsi_comm
                 length:strnlen(bi.pbsi_comm, sizeof bi.pbsi_comm) encoding:NSUTF8StringEncoding];
@@ -818,6 +984,14 @@ static MMClutterUsage *OpenUnder(NSArray<NSString *> *roots, BOOL names) {
         else if (required && errno != ESRCH) use.complete = NO;
         if (!ReadOpenFiles(pid, see) && required && !ReadOpenFiles(pid, see)) use.complete = NO;
     }
+#ifdef MM_TESTS
+    // Only fixture processes must read in full in a test, so no real gap can be made to order. From the moment the file
+    // a fixture names exists, every census is incomplete, as one with a process it could not read would be. A check
+    // makes the file while the move holds, so only the census at the move is incomplete.
+    NSString *gap = MMClutterRoot().length ? Env(@"MINMACS_TEST_CENSUS_GAP") : nil;
+    struct stat gapStat;
+    if (gap && lstat(gap.fileSystemRepresentation, &gapStat) == 0) use.complete = NO;
+#endif
     free(pids);
     for (size_t i = 0; i < n; i++) free(rs[i].path);
     free(rs);
@@ -944,6 +1118,130 @@ static MMTreeFacts GuardedTreeFacts(NSString *path, const struct stat *root, str
     return tree;
 }
 
+// Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
+// The kernel accounts for the caller's descriptor and returns EBUSY for any other vnode reference: an open file, a cwd
+// or a mapping, of any process and any user. That covers a disk image's helper and a VM's backing file. A folder with
+// entries always answers EBUSY, since its children's vnodes reference it, so only files and empty folders can ask.
+static const unsigned long kOnlyOpenOnce = _IOWR('A', 21, uint32_t);
+
+/// Issue #319. 0 when this check is the only user of the file it saw in the walk, EBUSY when something else uses it,
+/// ESTALE when another entry now has the name or the file changed since the walk, or the errno that stopped the check.
+/// EBUSY wins over ESTALE: on APFS, mapping a file whose atime is older than its ctime advances the atime, so a VM that
+/// maps its image after the walk also changes the stat, and only the kernel's answer names the use.
+/// O_NOFOLLOW_ANY refuses a link in any component, the last one too; with O_NOFOLLOW as well, open fails with EINVAL.
+static int PayloadEntryUse(NSString *path, const struct stat *seen) {
+    int flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC;
+    int fd = open(path.fileSystemRepresentation, flags);
+    if (fd < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
+    uint32_t unused = 0;
+    int error = ffsctl(fd, kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    if (error != EBUSY) {
+        struct stat st;
+        // The whole stat, not only the inode: a file written and closed since the walk keeps its inode.
+        if (fstat(fd, &st) != 0) error = errno;
+        else if (!SameCacheStat(&st, seen)) error = ESTALE;
+    }
+#ifdef MM_TESTS
+    if (Env(@"MINMACS_TEST_PAYLOAD_USE") && MMClutterRoot().length && !error) error = EIO;
+#endif
+    close(fd);
+    return error;
+}
+
+/// An attached disk image whose path is the payload or inside it.
+static BOOL ImageAtPath(MMAttachedImages *images, NSString *path) {
+    NSString *real = Real(path);
+    for (NSString *image in images.paths) if (InsideOrSame(image, path) || InsideOrSame(image, real)) return YES;
+    return NO;
+}
+
+/// Whether uid may search a folder with this stat by its mode: the owner's bit, the group's when uid is in the group or
+/// that cannot be told, else the others' bit. An ACL is ACLAllowsSearch's.
+static BOOL ModeLetsSearch(uid_t uid, const struct stat *st) {
+    if (st->st_uid == uid) return (st->st_mode & S_IXUSR) != 0;
+    if (st->st_mode & S_IXOTH) return YES;
+    if (!(st->st_mode & S_IXGRP)) return NO;
+    uuid_t user, group;
+    int member = 1;
+    if (mbr_uid_to_uuid(uid, user) != 0 || mbr_gid_to_uuid(st->st_gid, group) != 0 ||
+        mbr_check_membership(user, group, &member) != 0) return YES;
+    return member != 0;
+}
+
+/// YES when the folder's ACL has an allow entry that grants search, or the ACL cannot be read. Deny entries are not
+/// counted, so this may say yes where the kernel says no, never the other way.
+static BOOL ACLAllowsSearch(const char *path) {
+    errno = 0;
+    acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
+    if (!acl) return errno != ENOENT && errno != ENOATTR;
+    BOOL allows = NO;
+    acl_entry_t entry;
+    for (int which = ACL_FIRST_ENTRY; !allows && acl_get_entry(acl, which, &entry) == 0; which = ACL_NEXT_ENTRY) {
+        acl_tag_t tag;
+        acl_permset_t perms;
+        if (acl_get_tag_type(entry, &tag) != 0 || acl_get_permset(entry, &perms) != 0) allows = YES;
+        else if (tag == ACL_EXTENDED_ALLOW && acl_get_perm_np(perms, ACL_SEARCH) != 0) allows = YES;
+    }
+    acl_free(acl);
+    return allows;
+}
+
+/// Issue #319. YES when a process of account uid may have path, or a folder in it, as its working folder: no folder
+/// from path up to / is closed to it by its mode and ACL. Neither the census nor the kernel check can see that: the
+/// census reads only this account's processes, and a folder with entries always answers the kernel's check as busy.
+/// ~/Library is closed to other accounts, so its caches pass. Root can open any folder and its processes cannot be read
+/// here; a root process is not counted, as that would keep every payload folder for good.
+static BOOL AccountCanEnter(uid_t uid, NSString *path) {
+    NSString *stop = @"/";
+#ifdef MM_TESTS
+    // A fixture's root stands in for /: the folders above it are the test host's.
+    NSString *fixtureRoot = MMClutterRoot();
+    if (fixtureRoot.length && InsideOrSame(Real(path), fixtureRoot)) stop = fixtureRoot;
+#endif
+    for (NSString *p = Real(path);; p = p.stringByDeletingLastPathComponent) {
+        struct stat st;
+        if (lstat(p.fileSystemRepresentation, &st) != 0) return YES;
+        if (S_ISDIR(st.st_mode) && !ModeLetsSearch(uid, &st) && !ACLAllowsSearch(p.fileSystemRepresentation)) return NO;
+        if ([p isEqualToString:stop] || p.length <= 1) return YES;
+    }
+}
+
+/// Issue #319. Nil when nothing uses an installer or VM image payload now. Else why it stays: *inUse is YES for a
+/// use found and NO for one that cannot be ruled out. Every file the walk saw is checked, so a VM that mapped a file
+/// and closed its descriptor, or a process of another user, still counts. A folder as this account's cwd is the
+/// census's to find; a folder another account in others can open is kept, as its cwd cannot be read.
+static NSString *PayloadUseWhy(NSString *path, MMClutterTrashManifest *manifest, MMAttachedImages *images,
+                               NSSet<NSNumber *> *others, BOOL *inUse) {
+    *inUse = NO;
+    if (!manifest) {
+        NSMutableDictionary *walked = [NSMutableDictionary new];
+        MMTreeFacts tree = GuardedTreeFacts(path, NULL, NULL, walked, nil);
+        if (tree.failed || tree.unsafe || tree.tooBig || !walked.count) return kPayloadUseUnknown;
+        manifest = walked;
+    }
+    if (!images) return kPayloadImagesUnknown;
+    if (ImageAtPath(images, path)) { *inUse = YES; return kPayloadAttached; }
+    NSArray<NSString *> *entries = [manifest.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *entry in entries) {
+        const struct stat *st = manifest[entry].bytes;
+        if ([images.files containsObject:FileKey(st->st_dev, st->st_ino)]) { *inUse = YES; return kPayloadAttached; }
+    }
+    const struct stat *top = manifest[path].bytes;
+    if (!top || S_ISDIR(top->st_mode)) {
+        if (!others) return kPayloadUseUnknown;
+        for (NSNumber *uid in others) if (AccountCanEnter((uid_t)uid.unsignedIntValue, path)) return kPayloadOtherAccount;
+    }
+    for (NSString *entry in entries) {
+        const struct stat *st = manifest[entry].bytes;
+        if (!S_ISREG(st->st_mode)) continue;
+        int error = PayloadEntryUse(entry, st);
+        if (error == EBUSY) { *inUse = YES; return kPayloadInUse; }
+        if (error == ESTALE) return kPayloadChanged;
+        if (error) return kPayloadUseUnknown;
+    }
+    return nil;
+}
+
 /// Read the same scratch structure for scope validation and at the point of mutation. Include change times so
 /// writes, link changes and replaced descendants are caught even when the top-level directory is unchanged.
 static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutableDictionary *capture,
@@ -968,6 +1266,10 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 
 @interface MMClutterTrashCheck ()
 @property (readonly) NSTimeInterval newest;
+@property (readonly) MMClutterTrashManifest *manifest;
+/// Set for an installer or VM image payload, whose use is checked again at the move. Issue #319.
+@property BOOL payload;
+- (instancetype)initWithChromeClone:(NSString *)path root:(const struct stat *)root;
 - (instancetype)initWithPath:(NSString *)path root:(const struct stat *)root
                      manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest;
 - (instancetype)initWithCachePath:(NSString *)path root:(const struct stat *)root parent:(const struct stat *)parent
@@ -978,6 +1280,7 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     NSString *_path;
     struct stat _root;
     MMClutterTrashManifest *_manifest;
+    BOOL _chromeClone;
     struct stat _cacheParent;
     BOOL _guardedCache;
 }
@@ -994,6 +1297,13 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     return self;
 }
 
+- (instancetype)initWithChromeClone:(NSString *)path root:(const struct stat *)root {
+    if ((self = [self initWithPath:path root:root manifest:nil newest:0])) _chromeClone = YES;
+    return self;
+}
+
+- (BOOL)isChromeClone { return _chromeClone; }
+
 - (instancetype)initWithCachePath:(NSString *)path root:(const struct stat *)root parent:(const struct stat *)parent
                           manifest:(MMClutterTrashManifest *)manifest newest:(NSTimeInterval)newest {
     if ((self = [self initWithPath:path root:root manifest:manifest newest:newest])) {
@@ -1005,6 +1315,7 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
 
 - (BOOL)matchesPath:(NSString *)path {
     if (![_path isEqualToString:path]) return NO;
+    if (_chromeClone) return [self matchesIdentityAtPath:path];
     if (_guardedCache) {
         MMTreeFacts tree = GuardedTreeFacts(path, &_root, NULL, nil, _manifest);
         return !tree.failed && !tree.unsafe && !tree.tooBig && [self matchesIdentityAtPath:path];
@@ -1019,11 +1330,9 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     const char *name = path.fileSystemRepresentation;
     DIR *dir = OpenEmptyScopedDirectory(name, &_root);
     if (!dir) return ESTALE;
-    // Darwin's FSIOC_FD_ONLY_OPEN_ONCE is defined in XNU's sys/fsctl.h. The SDK exposes ffsctl but omits the selector.
-    // The kernel accounts for this descriptor and returns EBUSY for another vnode reference, including a cwd.
-    static const unsigned long onlyOpenOnce = _IOWR('A', 21, uint32_t);
+    // kOnlyOpenOnce: the kernel returns EBUSY for another vnode reference, including a cwd.
     uint32_t unused = 0;
-    int error = ffsctl(dirfd(dir), onlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
+    int error = ffsctl(dirfd(dir), kOnlyOpenOnce, &unused, 0) == 0 ? 0 : errno;
     closedir(dir);
     if (error) return error;
     struct stat st;
@@ -1032,9 +1341,42 @@ static BOOL ScopedScratchTree(NSString *path, const struct stat *root, NSMutable
     return 0;
 }
 
+- (MMClutterTrashManifest *)manifest { return _manifest; }
+
+- (NSString *)payloadUseProblemAtPath:(NSString *)path inUse:(BOOL *)inUse {
+    BOOL found = NO;
+    NSString *why = nil;
+    if (_payload && ![_path isEqualToString:path]) why = kPayloadChanged;
+    else if (_payload) {
+        // The slow reads first: hdiutil's list can take 15 seconds. Then a census whose completeness counts, as the
+        // scan's does, and the kernel's check of every file against the stat the walk saw.
+        MMAttachedImages *images = AttachedImages();
+        MMClutterUsage *use = OpenUnder(@[path], YES);
+        if (use.held.count) { found = YES; why = kPayloadInUse; }
+        else if (!use.complete) why = kPayloadUseUnknown;
+        else why = PayloadUseWhy(path, _manifest, images, use.otherAccounts, &found);
+        // Last, the whole tree again: a file written and closed during the checks keeps its inode but not its stat.
+        BOOL rewalk = YES;
+#ifdef MM_TESTS
+        // Each change the stat comparison in PayloadEntryUse sees also leaves a ctime this walk sees. A fixture turns
+        // the walk off, so a check shows the comparison on its own.
+        if (Env(@"MINMACS_TEST_PAYLOAD_NO_REWALK") && MMClutterRoot().length) rewalk = NO;
+#endif
+        if (!why && rewalk) {
+            MMTreeFacts tree = GuardedTreeFacts(path, &_root, NULL, nil, _manifest);
+            if (tree.failed || tree.unsafe || tree.tooBig) why = kPayloadChanged;
+        }
+    }
+    if (inUse) *inUse = found;
+    return why;
+}
+
 - (BOOL)matchesIdentityAtPath:(NSString *)path {
     if (![_path isEqualToString:path]) return NO;
     struct stat st;
+    if (_chromeClone) return
+        fstatat(AT_FDCWD, path.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY) == 0 &&
+        SameChromeDirectory(&st, &_root);
     if (_guardedCache) {
         NSString *parent = path.stringByDeletingLastPathComponent;
         int flags = AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY;
@@ -1503,11 +1845,45 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
 
 #pragma mark - The catalog
 
+@interface MMChromeCloneInventory ()
+@property (readwrite) NSUInteger diskCount, cachedCount;
+@property (readwrite, getter=isStale) BOOL stale;
+@end
+
+@implementation MMChromeCloneInventory
+- (NSDictionary *)json { return @{@"diskCount": @(self.diskCount), @"cachedCount": @(self.cachedCount), @"stale": @(self.stale)}; }
+- (NSString *)line {
+    if (!self.stale) return nil;
+    if (self.diskCount == self.cachedCount)
+        return [NSString stringWithFormat:@"Chrome clones changed. %lu on disk.", (unsigned long)self.diskCount];
+    return [NSString stringWithFormat:@"%lu Chrome %@ on disk. Cached count was %lu.",
+            (unsigned long)self.diskCount, self.diskCount == 1 ? @"clone" : @"clones", (unsigned long)self.cachedCount];
+}
+@end
+
+static MMChromeCloneInventory *CompareChromeClones(NSSet<NSString *> *paths, NSArray<MMClutterItem *> *items) {
+    if (!paths) return nil;
+    NSMutableSet *cached = [NSMutableSet new];
+    for (MMClutterItem *i in items) {
+        if (![i.kind.kindID isEqualToString:kChromeClones]) continue;
+        if (ChromeInventoryUnverified(i.why)) return nil;
+        [cached addObject:i.path];
+    }
+    MMChromeCloneInventory *inventory = [MMChromeCloneInventory new];
+    inventory.diskCount = paths.count;
+    inventory.cachedCount = cached.count;
+    inventory.stale = ![paths isEqualToSet:cached];
+    return inventory;
+}
+
 @implementation MMClutterCatalog {
     NSArray<MMClutterKind *> *_kinds;
     NSDictionary<NSString *, MMClutterKind *> *_byID;
     NSArray<MMClutterItem *> *_items;
     NSMutableDictionary<NSString *, NSNumber *> *_scanned;
+    MMChromeCloneInventory *_chromeCloneInventory;
+    NSUInteger _chromeFailures;
+    NSTimeInterval _chromeRetryDelay, _chromeRetryAt;
     dispatch_source_t _timer;
     BOOL _loaded;
     BOOL _trashVerified;
@@ -1598,6 +1974,7 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
         NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (![j isKindOfClass:NSDictionary.class] || ![j[@"root"] isEqual:MMClutterRoot() ?: @"-"]) return;
         BOOL checkedPlaywright = [j[@"playwrightPins"] isEqual:@YES];
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
         NSMutableArray *items = [NSMutableArray new];
         for (NSDictionary *x in j[@"items"]) {
             MMClutterItem *i = [x isKindOfClass:NSDictionary.class] ? [MMClutterItem fromJSON:x kind:_byID[x[@"kind"]]] : nil;
@@ -1605,6 +1982,14 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
             if (!checkedPlaywright && [i.kind.kindID isEqualToString:kPlaywrightKind] && i.state == MMClutterFree) {
                 i.state = MMClutterKept;
                 i.why = kPlaywrightUnknown;
+            }
+            if (i.state == MMClutterFree && [i.kind.kindID isEqualToString:kChromeClones] &&
+                [i.kind.signature isEqualToString:@"open"] && i.kind.minAge > 0) {
+                NSTimeInterval age = i.lastUsed ? now - i.lastUsed.timeIntervalSince1970 : 0;
+                if (age < i.kind.minAge) {
+                    i.state = MMClutterLive;
+                    i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)];
+                }
             }
             if (i) [items addObject:i];
         }
@@ -1699,6 +2084,18 @@ static NSString *PlaywrightKeep(NSString *path, NSArray<NSString *> *projects, N
     }
 }
 
+- (MMChromeCloneInventory *)chromeCloneInventory {
+    @synchronized (self) { return _chromeCloneInventory; }
+}
+
+- (void)publishChromeCloneInventory:(MMChromeCloneInventory *)inventory {
+    @synchronized (self) {
+        if (_chromeCloneInventory == inventory || [_chromeCloneInventory.json isEqual:inventory.json]) return;
+        _chromeCloneInventory = inventory;
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:MMClutterDidChangeNotification object:self];
+}
+
 /// Never reads the state file, since menus ask on main. The fact source's read of items loads it first.
 - (NSDate *)lastScan {
     double t = 0;
@@ -1782,6 +2179,45 @@ static NSString *ProjectOf(NSString *path, NSArray<NSString *> *projects) {
     return found;
 }
 - (MMClutterKind *)kindFor:(NSString *)path { return [self kindFor:path projects:[self currentProjects]]; }
+
+/// The built-in row names a fixed depth below Darwin's temp root. A replacement registry row outside
+/// that shape keeps the regular catalog scan and has no separate count.
+- (NSSet<NSString *> *)chromeClonePathsScoped:(BOOL *)scoped {
+    *scoped = NO;
+    MMClutterKind *kind = [self kind:kChromeClones];
+    NSString *root = MMClutterRoot();
+    if (!root || kind.names.count || kind.isFamily || !kind.leafPatterns.count) return nil;
+    NSString *base = [root stringByAppendingString:@"/private/var/folders"];
+    NSString *prefix = [base stringByAppendingString:@"/"];
+    NSMutableArray<NSArray<NSString *> *> *patterns = [NSMutableArray new];
+    for (NSString *pattern in kind.leafPatterns) {
+        if (![pattern hasPrefix:prefix]) return nil;
+        NSArray<NSString *> *parts = [[pattern substringFromIndex:prefix.length] componentsSeparatedByString:@"/"];
+        if (parts.count != 5 || ![parts[2] isEqualToString:@"X"]) return nil;
+        [patterns addObject:parts];
+    }
+    *scoped = YES;
+    struct stat st;
+    if (lstat(base.fileSystemRepresentation, &st) != 0) return errno == ENOENT ? [NSSet set] : nil;
+    if (!S_ISDIR(st.st_mode) || ![Real(base) isEqualToString:base]) return nil;
+    NSMutableSet<NSString *> *paths = [NSMutableSet new];
+    for (NSArray<NSString *> *parts in patterns) {
+        int fd = open(base.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+        if (fd < 0 || !CollectChromeClonePaths(fd, &st, base, parts, 0, paths)) return nil;
+    }
+    NSArray *projects = [self currentProjects];
+    WithScanMemoProjects(projects, ^{
+        [paths filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *path, id _) {
+            return [self kindFor:path projects:projects] == kind;
+        }]];
+    });
+    return [paths copy];
+}
+
+- (MMChromeCloneInventory *)readChromeCloneInventoryAgainst:(NSArray<MMClutterItem *> *)items {
+    BOOL scoped;
+    return CompareChromeClones([self chromeClonePathsScoped:&scoped], items);
+}
 
 #pragma mark The walls
 
@@ -1880,6 +2316,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
     // The row that claims it first decides, so a path two rows match is judged once.
     if (first && first != k) return [NSString stringWithFormat:@"it belongs to the %@ row", first.title];
     if (k.reportOnly) return k.ownerSetting ?: @"its row only reports it";
+    if ([k.kindID isEqualToString:kChromeClones] && !S_ISDIR(st.st_mode)) return @"it is no longer a Chrome clone folder";
     if (k.isAgedCache) {
         if (![p isEqualToString:raw]) return @"its path goes through a link or alias";
         if (!CachePathMatches(k, raw, st.st_mode)) return @"it is not the file or directory its cache row lists";
@@ -1898,6 +2335,7 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         if (tree.failed) return @"part of it cannot be read";
         if (tree.unsafe) return kUnverifiedCache;
         *check = [[MMClutterTrashCheck alloc] initWithCachePath:raw root:&st parent:&parent manifest:manifest newest:tree.newest];
+        (*check).payload = k.isPayloadCache;
     }
     if (MMClutterElevatedTemp(k.kindID)) {
         if (!MMElevatedEnabled(MMElevatedTempCleanup)) return @"Temp cleanup is off in Elevated Settings";
@@ -1969,7 +2407,8 @@ static BOOL NeverHits(NSString *never, NSString *p) {
 }
 
 /// The candidate paths of these rows, each claimed by the first row in order that matches it.
-- (NSArray<MMClutterItem *> *)discover:(NSArray<MMClutterKind *> *)kinds projects:(NSArray<NSString *> *)projects {
+- (NSArray<MMClutterItem *> *)discover:(NSArray<MMClutterKind *> *)kinds projects:(NSArray<NSString *> *)projects
+                          chromePaths:(NSSet<NSString *> *)chromePaths chromeFailed:(BOOL *)chromeFailed {
     NSMutableArray<MMClutterItem *> *out = [NSMutableArray new];
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<MMClutterKind *> *named = [NSMutableArray new];
@@ -2031,10 +2470,14 @@ static BOOL NeverHits(NSString *never, NSString *p) {
         NSMutableSet<NSString *> *seen = guarded ? [NSMutableSet new] : nil;
         NSArray *patterns = guarded ? [k.guardedPatterns.allKeys sortedArrayUsingSelector:@selector(compare:)] : k.leafPatterns;
         NSString *trashPath = trash ? [ScanMemo().chome stringByAppendingPathComponent:@".Trash"] : nil;
+        BOOL chrome = [k.kindID isEqualToString:kChromeClones];
+        if (chrome && chromePaths) patterns = chromePaths.allObjects;
+        NSUInteger first = out.count;
         for (NSString *pat in patterns) {
             NSArray *paths;
             BOOL directory = k.guardedPatterns[pat].boolValue;
-            if (guarded) {
+            if (chrome && chromePaths) paths = @[pat];
+            else if (guarded) {
                 NSArray *parts = pat.pathComponents;
                 if (![parts.firstObject isEqualToString:@"/"] || [parts containsObject:@".."] || [parts containsObject:@"."] ||
                     [self wallFor:pat]) continue;
@@ -2047,11 +2490,18 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 NSString *p = path;
                 struct stat st;
                 BOOL denied = NO;
-                if (lstat(p.fileSystemRepresentation, &st) != 0) {
+                int status = chrome ? ChromeRefreshStat(p.fileSystemRepresentation, &st) : lstat(p.fileSystemRepresentation, &st);
+                if (status != 0) {
+                    if (chrome && errno != ENOENT) {
+                        *chromeFailed = YES;
+                        [out removeObjectsInRange:NSMakeRange(first, out.count - first)];
+                        break;
+                    }
                     if (!trash || (errno != EPERM && errno != EACCES)) continue;
                     denied = YES;
                 } else if (S_ISLNK(st.st_mode)) continue;
                 else if (trash && (!S_ISDIR(st.st_mode) || st.st_dev != device || st.st_uid != getuid() || !ScopedPathIsReal(p))) continue;
+                if (chrome && (!S_ISDIR(st.st_mode) || st.st_uid != getuid())) continue;
                 if (guarded) {
                     if (!(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) continue;
                     // A literal component can find a differently cased entry. Keep its on-disk spelling once.
@@ -2065,8 +2515,10 @@ static BOOL NeverHits(NSString *never, NSString *p) {
                 MMClutterItem *i = [MMClutterItem new];
                 i.kind = k; i.path = p; i.members = @[p];
                 if (denied) i.size = (MMSize){.errors = 1, .permissionDenied = YES};
+                if (chrome) i.chromeCloneIdentity = ChromeCloneIdentity(&st);
                 [out addObject:i];
             }
+            if (chrome && *chromeFailed) break;
         }
     }
     return out;
@@ -2168,6 +2620,9 @@ static BOOL IsUUID(NSString *s) {
         struct stat st;
         if (lstat(i.path.fileSystemRepresentation, &st) == 0 && st.st_uid != getuid()) { i.state = MMClutterKept; i.why = @"root owns it, so MinMacs only reports it"; return; }
     }
+    if ([k.kindID isEqualToString:kChromeClones] && !i.chromeCloneIdentity.length) {
+        i.state = MMClutterKept; i.why = kChromeClonesUnverified; return;
+    }
     if (k.isFamily) { [self judgeFamily:i open:usage.held now:now captureTrash:capture]; return; }
     NSMutableDictionary<NSString *, MMClutterTrashCheck *> *checks = capture ? [NSMutableDictionary new] : nil;
     for (NSString *m in i.members) {
@@ -2221,7 +2676,7 @@ static BOOL IsUUID(NSString *s) {
                 if (age < dead) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
             }
         } else if (age < k.minAge) { i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"it was written %@ ago", Span(age)]; return; }
-    } else if ([sig isEqualToString:@"aged"] || k.isAgedCache) {
+    } else if ([sig isEqualToString:@"aged"] || k.isAgedCache || ([sig isEqualToString:@"open"] && k.minAge > 0)) {
         if (k.isAgedCache && tf.newest <= 0) { i.state = MMClutterKept; i.why = @"its age cannot be verified"; return; }
         if (age < k.minAge) {
             NSString *verb = k.isAgedCache ? @"used" : @"written";
@@ -2236,14 +2691,23 @@ static BOOL IsUUID(NSString *s) {
             i.state = MMClutterLive; i.why = [NSString stringWithFormat:@"%@ is running and may use this cache", name]; return;
         }
     }
+    // diskimages-helper holds an attached image open as this user, so the census would find it. Say what it is.
+    if (k.isPayloadCache && use.held.count) for (NSString *m in i.members) {
+        if ([use.held containsObject:m] && use.attachedImages && ImageAtPath(use.attachedImages, m)) {
+            i.state = MMClutterLive; i.why = kPayloadAttached; return;
+        }
+    }
     for (NSString *m in i.members) if ([use.held containsObject:m]) { i.state = MMClutterLive; i.why = @"a running process has a file open in it"; return; }
     if (k.isAgedCache) {
-        // #319 tracks proving that installer and VM image downloads are unused across attachments and processes.
-        if (![k.kindID isEqualToString:@"clang-module-cache"]) {
-            i.state = MMClutterKept; i.why = kUnverifiedDownloadUse; return;
-        }
         if (!use.complete) {
             i.state = MMClutterKept; i.why = @"running processes' open files could not be checked"; return;
+        }
+        // Issue #319. An installer or VM image moves only when nothing is shown to use it: no attached disk image, and
+        // no open file, cwd or mapping of any process or user. A check that fails keeps it, and says why.
+        if (k.isPayloadCache) for (NSString *m in i.members) {
+            BOOL inUse = NO;
+            NSString *w = PayloadUseWhy(m, checks[m].manifest, use.attachedImages, use.otherAccounts, &inUse);
+            if (w) { i.state = inUse ? MMClutterLive : MMClutterKept; i.why = w; return; }
         }
     }
     i.trashChecks = checks;
@@ -2433,6 +2897,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         i.state = MMClutterKept; i.why = @"Temp cleanup is off in Elevated Settings";
         return i;
     }
+    BOOL chrome = [i.kind.kindID isEqualToString:kChromeClones];
+    if (chrome && (!old.chromeCloneIdentity.length || ChromeInventoryUnverified(old.why))) {
+        i.state = MMClutterKept;
+        i.why = ChromeInventoryUnverified(old.why) ? old.why : kChromeClonesUnverified;
+        return i;
+    }
+    MMClutterTrashCheck *chromeCheck = nil;
     NSString *scopeRoot = ScanMemo().root;
     if (scoped && !ScopedTempMatches(i.kind.isFamily ? i.path.stringByDeletingLastPathComponent : i.path, i.kind, scopeRoot)) return nil;
     if (old.kind.isFamily) {
@@ -2450,11 +2921,20 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     } else {
         struct stat st;
         if (lstat(old.path.fileSystemRepresentation, &st) != 0) return nil;
+        if (chrome) {
+            if (!S_ISDIR(st.st_mode) || st.st_uid != getuid() || ![old.chromeCloneIdentity isEqualToString:ChromeCloneIdentity(&st)]) {
+                i.state = MMClutterKept; i.why = @"it is no longer the same Chrome clone folder";
+                return i;
+            }
+            i.chromeCloneIdentity = old.chromeCloneIdentity;
+            chromeCheck = [[MMClutterTrashCheck alloc] initWithChromeClone:old.path root:&st];
+        }
         i.members = @[old.path];
     }
     if (!i.members.count) return nil;
     [self linkOwner:i projects:projects];
     [self judge:i usage:nil sample:[self sampleForLiveness] captureTrash:scoped || i.kind.isAgedCache];
+    if (chromeCheck && i.state == MMClutterFree) i.trashChecks = @{old.path: chromeCheck};
     [self size:@[i]];
     i.trend = old.trend;
     return i;
@@ -2462,9 +2942,47 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 
 #pragma mark Scanning
 
-- (NSArray<MMClutterItem *> *)scanKinds:(NSArray<MMClutterKind *> *)kinds {
+/// One failed probe or refresh. Keep the last items and scan time, and defer the next scheduled attempt.
+- (BOOL)recordChromeScanFailure {
     [self loadIfNeeded];
-    if (!MMClutterRoot()) return @[];   // a test with no clutter root scans nothing
+    BOOL changed = NO, notify = NO;
+    @synchronized (self) {
+        if (_chromeFailures < kChromeFailuresBeforeNotice) notify = ++_chromeFailures == kChromeFailuresBeforeNotice;
+        _chromeRetryDelay = _chromeRetryDelay ? MIN(_chromeRetryDelay * 2, kChromeRetryMax) : kTimerEvery;
+        _chromeRetryAt = ChromeUptime() + _chromeRetryDelay;
+        NSMutableArray *keep = [_items mutableCopy];
+        for (NSUInteger n = 0; n < _items.count; n++) {
+            MMClutterItem *i = _items[n];
+            if (![i.kind.kindID isEqualToString:kChromeClones] || [i.why isEqualToString:kChromeClonesUnreadable]) continue;
+            NSString *why = _chromeFailures == kChromeFailuresBeforeNotice ? kChromeClonesUnreadable : kChromeClonesUnverified;
+            if ([i.why isEqualToString:why]) continue;
+            MMClutterItem *copy = [MMClutterItem fromJSON:i.json kind:i.kind];
+            copy.state = MMClutterKept;
+            copy.why = why;
+            keep[n] = copy;
+            changed = YES;
+        }
+        if (changed) _items = keep;
+    }
+    if (changed) {
+        [self save];
+        [NSNotificationCenter.defaultCenter postNotificationName:MMClutterDidChangeNotification object:self];
+    }
+    if (notify) MMNotice(@"noonoo", @"Chrome Clones Kept", [kChromeClonesUnreadable stringByAppendingString:@"."]);
+    return changed;
+}
+
+- (void)clearChromeScanFailure {
+    @synchronized (self) {
+        _chromeFailures = 0;
+        _chromeRetryDelay = _chromeRetryAt = 0;
+    }
+}
+
+- (BOOL)scanKinds:(NSArray<MMClutterKind *> *)kinds chromePaths:(NSSet<NSString *> *)chromePaths {
+    __block BOOL chromeFailed = NO;
+    [self loadIfNeeded];
+    if (!kinds.count || !MMClutterRoot()) return YES;
     NSArray *projects = [self currentProjects];
     BOOL temp = MMElevatedEnabled(MMElevatedTempCleanup), trash;
     NSUInteger revocation;
@@ -2476,11 +2994,12 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         if (!IsTrash(k) || trash) [scannedIDs addObject:k.kindID];
     }
     __block NSArray<MMClutterItem *> *found = nil;
-    MMSample *sample = [self sampleForLiveness];
     // One memo of the walls and the checkouts for the whole pass: discovery and judging. inspect:, right before an
     // action, makes its own.
     WithScanMemoProjects(projects, ^{
-        found = [self discover:eligible projects:projects];
+        found = [self discover:eligible projects:projects chromePaths:chromePaths chromeFailed:&chromeFailed];
+        if (!found.count) return;
+        MMSample *sample = [self sampleForLiveness];
         NSMutableArray *candidates = [NSMutableArray new];
         BOOL names = NO;
         for (MMClutterItem *i in found) @autoreleasepool {
@@ -2491,6 +3010,10 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         MMClutterUsage *usage = OpenUnder(candidates, names);
         for (MMClutterItem *i in found) @autoreleasepool { [self judge:i usage:usage sample:sample captureTrash:NO]; }
     });
+    if (chromeFailed) {
+        [scannedIDs removeObject:kChromeClones];
+        [self recordChromeScanFailure];
+    }
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;
     NSMutableArray<MMClutterItem *> *databases = [NSMutableArray new];
@@ -2554,7 +3077,7 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     }
     [self save];
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMClutterDidChangeNotification object:self];
-    return found;
+    return !chromeFailed;
 }
 
 - (void)refreshTrashMeasurement {
@@ -2562,13 +3085,13 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     [self verifyTrashMeasurement];
     BOOL verified;
     @synchronized (self) { verified = _trashVerified; }
-    if (trash && verified) [self scanKinds:@[trash]];
+    if (trash && verified) [self scanKinds:@[trash] chromePaths:nil];
 }
 
 - (void)refreshTempCleanup {
     NSMutableArray *rows = [NSMutableArray new];
     for (MMClutterKind *k in _kinds) if (MMClutterElevatedTemp(k.kindID)) [rows addObject:k];
-    if (rows.count) [self scanKinds:rows];
+    if (rows.count) [self scanKinds:rows chromePaths:nil];
 }
 
 - (MMClutterTrend)volumeTrend {
@@ -2578,8 +3101,19 @@ static NSString *Split(NSArray<NSArray *> *parts) {
 
 - (NSArray<MMClutterItem *> *)scan {
     [self verifyTrashMeasurement];
-    [self scanKinds:_kinds];
-    return self.items;
+    BOOL scoped;
+    NSSet *paths = [self chromeClonePathsScoped:&scoped];
+    BOOL incomplete = scoped && !paths;
+    NSMutableArray *rows = [_kinds mutableCopy];
+    if (incomplete) {
+        [self recordChromeScanFailure];
+        [rows removeObject:[self kind:kChromeClones]];
+    }
+    BOOL complete = [self scanKinds:rows chromePaths:paths] && !incomplete;
+    if (complete) [self clearChromeScanFailure];
+    NSArray *items = self.items;
+    [self publishChromeCloneInventory:complete ? CompareChromeClones(paths, items) : nil];
+    return items;
 }
 
 - (BOOL)scanDue { return [self scanDueWithin:INFINITY]; }
@@ -2588,22 +3122,46 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     BOOL changed = [self verifyTrashMeasurement];
     most = MAX(kMinEvery, most > 0 ? most : INFINITY);
     [self loadIfNeeded];
+    NSArray *items = self.items;
+    BOOL waiting, retryChrome;
+    @synchronized (self) {
+        waiting = ChromeUptime() < _chromeRetryAt;
+        retryChrome = _chromeFailures > 0;
+    }
+    BOOL scoped = NO;
+    NSSet *paths = waiting ? nil : [self chromeClonePathsScoped:&scoped];
+    MMChromeCloneInventory *inventory = CompareChromeClones(paths, items);
+    BOOL incomplete = scoped && !paths;
+    if (incomplete) changed = [self recordChromeScanFailure] || changed;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     NSMutableArray *due = [NSMutableArray new];
     @synchronized (self) {
         // A permission may change while the app is down, so retry cached denials on the shortest scan interval.
         NSMutableSet<NSString *> *denied = [NSMutableSet new];
-        for (MMClutterItem *i in _items) if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
+        for (MMClutterItem *i in _items) {
+            if (i.size.permissionDenied) [denied addObject:i.kind.kindID];
+            if ([i.kind.kindID isEqualToString:kChromeClones] && ChromeInventoryUnverified(i.why)) retryChrome = YES;
+        }
         for (MMClutterKind *k in _kinds) {
             if (IsTrash(k) && !_trashVerified) continue;
+            BOOL chrome = [k.kindID isEqualToString:kChromeClones];
+            if (chrome && (waiting || incomplete)) continue;
             NSTimeInterval every = [denied containsObject:k.kindID] ? kMinEvery : MIN(k.every, most);
-            if (now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
+            if ((chrome && (inventory.stale || retryChrome)) || now - _scanned[k.kindID].doubleValue >= every) [due addObject:k];
         }
     }
-    if (!due.count) return changed;
-    NSArray *before = [self.items valueForKey:@"json"];
-    [self scanKinds:due];
-    return changed || ![before isEqualToArray:[self.items valueForKey:@"json"]];
+    if (!due.count) {
+        [self publishChromeCloneInventory:inventory];
+        return changed;
+    }
+    NSArray *before = [items valueForKey:@"json"];
+    BOOL complete = [self scanKinds:due chromePaths:paths] && !incomplete;
+    MMClutterKind *chrome = [self kind:kChromeClones];
+    if (complete && chrome && [due containsObject:chrome]) [self clearChromeScanFailure];
+    NSArray *after = self.items;
+    // Keep the comparison that prompted a successful early scan so the window can show what changed.
+    [self publishChromeCloneInventory:complete ? (inventory ?: CompareChromeClones(paths, after)) : nil];
+    return changed || ![before isEqualToArray:[after valueForKey:@"json"]];
 }
 
 - (void)start {
@@ -2611,7 +3169,15 @@ static NSString *Split(NSArray<NSArray *> *parts) {
         if (_timer) return;
         dispatch_queue_t q = MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY);
         __weak MMClutterCatalog *weak = self;
-        dispatch_async(q, ^{ [weak verifyTrashMeasurement]; });
+        dispatch_async(q, ^{
+            MMClutterCatalog *catalog = weak;
+            [catalog verifyTrashMeasurement];
+            if (!catalog) return;
+            BOOL scoped;
+            NSSet *paths = [catalog chromeClonePathsScoped:&scoped];
+            if (scoped && !paths) [catalog recordChromeScanFailure];
+            [catalog publishChromeCloneInventory:CompareChromeClones(paths, catalog.items)];
+        });
         _timer = MMTimer(q, kTimerEvery, 60, ^{
             [MMJob run:@"clutter.scan" expert:@"core" on:q budget:900 work:^(MMJob *job) { [weak scanDue]; }];
         });

@@ -133,8 +133,7 @@ MMVerbSpec *MMFindVerb(NSString *program, NSString *verb) {
     return nil;
 }
 
-/// Verbs that always run in this process: they say who this binary is, they are the worker of P4, or they measure
-/// the app from outside, as self does.
+/// Verbs that run in this process even when the app is running.
 static BOOL RunsHere(NSString *verb) {
     return [@[@"version", @"help", @"self", @"_walk", @"_serve"] containsObject:verb] || [verb hasPrefix:@"_"];
 }
@@ -309,6 +308,11 @@ MMSnapshot *MMCLISnapshot(BOOL inApp) {
     return ColdSnapshot(ColdSource());
 }
 
+MMChromeCloneInventory *MMCLIChromeCloneInventory(NSArray<MMClutterItem *> *items) {
+    // This read compares disk paths with the verb's snapshot. It can run while the catalog scan queue is busy.
+    return [MMClutterCatalog.shared readChromeCloneInventoryAgainst:items];
+}
+
 MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
     if (inApp) {
         MMSnapshot *s = AppSnapshot();
@@ -323,24 +327,6 @@ MMSnapshot *MMCLISettledSnapshot(BOOL inApp) {
 
 void MMOnMain(dispatch_block_t block) {
     if (NSThread.isMainThread) block(); else dispatch_sync(dispatch_get_main_queue(), block);
-}
-
-id MMJSONSafe(id v) {
-    if (!v || v == NSNull.null) return NSNull.null;
-    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) return v;
-    if ([v isKindOfClass:NSDate.class]) return @(round([v timeIntervalSince1970]));
-    if ([v isKindOfClass:NSURL.class]) return [v absoluteString];
-    if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSSet.class]) {
-        NSMutableArray *a = [NSMutableArray new];
-        for (id x in v) [a addObject:MMJSONSafe(x)];
-        return a;
-    }
-    if ([v isKindOfClass:NSDictionary.class]) {
-        NSMutableDictionary *d = [NSMutableDictionary new];
-        [v enumerateKeysAndObjectsUsingBlock:^(id k, id x, BOOL *stop) { d[[k description]] = MMJSONSafe(x); }];
-        return d;
-    }
-    return [v description];
 }
 
 #pragma mark - Running a verb
@@ -358,9 +344,13 @@ static NSArray<NSString *> *Resolve(NSString *program, NSArray<NSString *> *word
     return words;
 }
 
+static MMArgs *VerbArgs(MMVerbSpec *spec, NSArray<NSString *> *words) {
+    return [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+}
+
 static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, NSString *cwd, BOOL inApp, BOOL noPerson,
                NSMutableString *out, NSMutableString *err) {
-    MMArgs *args = [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+    MMArgs *args = VerbArgs(spec, words);
     args.program = program; args.inApp = inApp; args.noPerson = noPerson; args.outBuffer = out; args.errBuffer = err;
     if (cwd.length) args.cwd = cwd;
     // A value flag given last, such as "gains --days", would leave the verb on its default. It is a usage error.
@@ -378,6 +368,19 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     // cold run takes those facts and runs no git status for them.
     if (!inApp && gColdReads != MMVerbReadsNoWorktrees) [MMRepoIndex.shared saveCaches];
     return status;
+}
+
+BOOL MMCLIRequestRunsConcurrently(NSDictionary *request) {
+    if (![request[@"verb"] isEqual:@"cli"] || ![request[@"cli"] isKindOfClass:NSArray.class]) return NO;
+    NSArray *words = request[@"cli"];
+    for (id word in words) if (![word isKindOfClass:NSString.class]) return NO;
+    if (!words.count) return NO;
+    NSString *program = MMRecordString(request, @"program") ?: @"minmacs";
+    MMVerbSpec *spec = nil;
+    words = Resolve(program, words, &spec);
+    if (!spec.runsConcurrently) return NO;
+    MMArgs *args = VerbArgs(spec, words);
+    return !args.dryRun && !args.missingValue && spec.runsConcurrently(args);
 }
 
 NSDictionary *MMCLIReply(NSDictionary *request) {
@@ -458,9 +461,21 @@ int MMRunCLI(int argc, const char *argv[]) {
         return MMExitUsage;
     }
     NSString *cwd = NSFileManager.defaultManager.currentDirectoryPath;
-    // Ask the running app first. MINMACS_COLD=1 skips it, for scripts that want Core cold.
+    // Ask the running app first unless the command runs here or the caller sets MINMACS_COLD=1.
     BOOL cold = [NSProcessInfo.processInfo.environment[@"MINMACS_COLD"] isEqualToString:@"1"];
-    NSDictionary *ping = RunsHere(spec.verb) || cold ? nil : [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.2];
+    // Issue #326: the words are checked here, before any ping, so a bad one never reaches the app. An app older than
+    // this CLI ignores a flag it does not know, and would run the verb as if it were not there. A value flag given
+    // last, such as "gains --days", is refused for every verb, as Run refuses it; a verb with validate checks the rest.
+    {
+        NSArray *rest = [resolved subarrayWithRange:NSMakeRange(1, resolved.count - 1)];
+        MMArgs *args = [MMArgs verb:spec.verb words:rest usage:spec.usage];
+        args.program = program;
+        if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
+        if (spec.validate && !spec.validate(args)) return [args usageError];
+        // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
+        if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;
+    }
+    NSDictionary *ping = cold || RunsHere(spec.verb) ? nil : [MMCoreSocket ask:@{@"verb": @"ping"} timeout:0.2];
     if ([ping[@"ok"] boolValue]) {
         NSDictionary *r = [MMCoreSocket ask:@{@"verb": @"cli", @"cli": words, @"program": program, @"cwd": cwd ?: @"",
                                               @"noPerson": @(MMNoPersonAtTerminal())} timeout:600];

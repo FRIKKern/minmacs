@@ -63,12 +63,13 @@ check "old delete: the dry run still saves the ignored files and says Restore re
   "$("$WF" remove "$W/rcm" --dry-run 2>/dev/null | grep -q 'save its ignored files except caches.*Restore recreates it at' && echo yes || echo no)"
 "$WF" remove "$W/untracked" --yes >/dev/null 2>&1;                         check "old delete: a worktree with an untracked file is still refused and stays" "1 yes new" "$? $(wf_has "$W/untracked") $(cat "$W/untracked/new.txt" 2>/dev/null)"
 "$WF" remove "$W/dirty" --yes >/dev/null 2>&1;                             check "old delete: a worktree with uncommitted changes is still refused and stays" "1 yes" "$? $(wf_has "$W/dirty")"
-wf_recovery_before=$(ls -A "$MINMACS_HOME/workforest/recovery" 2>/dev/null | wc -l | tr -d ' ')
 "$WF" remove "$W/rcm" --yes >"$wf/rc-delete.txt" 2>&1;                     check "old delete: a merged, pushed worktree is removed" "0 no" "$? $(wf_has "$W/rcm")"
 check "old delete: the CLI never says it cannot be brought back" no "$(grep -q 'cannot be brought back' "$wf/rc-delete.txt" && echo yes || echo no)"
 check "old delete: the record is not deleted, ignored files neither, and can restore" "trash False False True" "$(wf_last "$wf_what")"
-check "old delete: a recovery copy was made, and the removed list says it can restore" "$((wf_recovery_before + 1)) ['.env'] True False" \
-  "$(ls -A "$MINMACS_HOME/workforest/recovery" 2>/dev/null | wc -l | tr -d ' ') $("$WF" removed --json | json "'%s %s %s' % (j[0]['saved'], j[0]['canRestore'], j[0]['deleted'])")"
+wf_removed=$("$WF" removed --json)
+wf_recovery_id=$(printf '%s\n' "$wf_removed" | json "j[0]['id']")
+check "old delete: a recovery copy was made, and the removed list says it can restore" "RC_SECRET=keep-me ['.env'] True False" \
+  "$(cat "$MINMACS_HOME/workforest/recovery/$wf_recovery_id/.env" 2>/dev/null) $(printf '%s\n' "$wf_removed" | json "'%s %s %s' % (j[0]['saved'], j[0]['canRestore'], j[0]['deleted'])")"
 "$WF" restore "$W/rcm" >/dev/null 2>&1;                                    check "old delete: restore brings it back at its commit, with .env" "0 $RC_HEAD RC_SECRET=keep-me" \
   "$? $(G -C "$W/rcm" rev-parse HEAD 2>/dev/null) $(cat "$W/rcm/.env" 2>/dev/null)"
 "$WF" remove "$W/rcu" --yes >/dev/null 2>&1;                               check "old delete: a worktree with a commit on no remote is removed" "0 no" "$? $(wf_has "$W/rcu")"

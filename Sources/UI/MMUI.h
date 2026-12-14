@@ -3,5 +3,6 @@
 #import "MMFormat.h"
 #import "MMMenuKit.h"
 #import "MMCard.h"
+#import "MMCardFit.h"
 #import "MMStatusItem.h"
 #import "MMRender.h"

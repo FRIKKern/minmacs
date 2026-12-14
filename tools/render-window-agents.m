@@ -62,5 +62,13 @@ static void WindowAgentChecks(void) {
     for (NSString *label in @[@"Recently", @"Runs in", @"Worktree", @"Pull request", @"Cache", @"Processes", @"Last active"]) if ([sparse containsString:label]) none = NO;
     Check([sparse containsString:@"Idle."] && [sparse containsString:@"Codex"] && none && middle.storyPresses.count == 0,
           @"window agents: the sparse story says only what is known, with no press", sparse);
+
+    // A session MinMacs could not read: the story says so and why, and makes up no history in its place, issue #183.
+    v.pointedRow = @"agent:5";
+    NSString *unread = [CachesDrawn(middle) componentsJoinedByString:@" | "];
+    BOOL made = NO;
+    for (NSString *label in @[@"Recently", @"Last active", @"Running", @"Worktree", @"Cache"]) if ([unread containsString:label]) made = YES;
+    Check([unread containsString:@"Session log"] && [unread containsString:@"Not read: macOS did not let MinMacs open its folder"] && !made,
+          @"window agents: a session MinMacs could not read says why, and nothing in its place", unread);
     v.pointedRow = nil;
 }

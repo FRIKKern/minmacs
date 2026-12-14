@@ -354,7 +354,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         dispatch_async(dispatch_get_main_queue(), ^{ [self showSettings:nil]; });
         return @{@"ok": @YES};
     });
-    MMCoreServe(@"cli", ^NSDictionary *(NSDictionary *req) { return MMCLIReply(req); });
+    MMCoreServeConcurrent(@"cli", ^NSDictionary *(NSDictionary *req) { return MMCLIReply(req); },
+                          ^BOOL(NSDictionary *req) { return MMCLIRequestRunsConcurrently(req); });
 #ifdef MM_TESTS
     // Only in a build with MM_TESTS: the window checks open and close the window and ask what it holds.
     MMCoreServe(@"_window", ^NSDictionary *(NSDictionary *req) {
@@ -394,6 +395,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     __weak MMShell *weak = self;
     // Every card's link rows open through here, whichever expert drew the card.
     MMSetLinkOpener(^(NSString *expert, NSString *key) { [weak openLink:expert finding:key]; });
+    // A card's status is fitted off main: the Soak saw main held over 50 ms measuring it on a fresh Mac.
+    MMCardMeasureOffMain(YES);
     self.graphToken = [MMGraph.shared observe:^(MMSnapshot *s) {
         MMShell *me = weak;
         if (!me) return;

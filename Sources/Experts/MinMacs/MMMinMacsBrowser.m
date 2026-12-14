@@ -74,7 +74,9 @@ NSString *MMMinMacsReopenTabs(NSString *bid, NSString *path, NSArray<NSString *>
         (path && (![path isKindOfClass:NSString.class] || (path.length && !path.isAbsolutePath))))
         return @"the record does not say which browser the tabs came from";
     for (id url in urls) if (!MMMinMacsPortOf(url)) return @"its tabs cannot be read";
-    return [MMMinMacsTabBridgeNow() open:urls bundleID:bid appPath:path];
+    NSString *problem = [MMMinMacsTabBridgeNow() open:urls bundleID:bid appPath:path];
+    // Launch Services errors can contain the URLs it was asked to open.
+    return problem && [bid isEqualToString:kSafari] ? @"the Safari tabs would not open" : problem;
 }
 
 /// A test home never sends an Apple event to a real browser. Tests use a fake bridge.

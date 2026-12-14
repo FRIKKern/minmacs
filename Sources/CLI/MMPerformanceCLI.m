@@ -29,8 +29,11 @@ static NSString *Parts(MMPerformanceSideRing *r, NSArray<MMPerformanceGroup *> *
     return [a componentsJoinedByString:@", "];
 }
 
+/// No words, and no flag but --json and --dry-run. performance's validate, before the CLI asks the app, and its run.
+BOOL MMPerformanceValid(MMArgs *a) { return !a.words.count && [a onlyFlags:@[@"--json", @"--dry-run"]]; }
+
 int MMPerformanceVerb(MMArgs *a) {
-    if (a.words.count) return [a usageError];
+    if (!MMPerformanceValid(a)) return [a usageError];
     MMSnapshot *s = a.snapshot;
     MMPerformance *p = [MMPerformance from:s history:a.inApp ? s.history : nil
                                   lookBack:[MMPerformanceLookBack read:MMGains.shared now:NSDate.date]

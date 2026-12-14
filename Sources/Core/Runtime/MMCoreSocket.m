@@ -43,16 +43,61 @@ static BOOL Address(NSString *path, struct sockaddr_un *addr) {
     return YES;
 }
 
+#ifdef MM_TEST_SOCKET
+extern void MMTestSocketBeforeMove(const char *path);
+extern void MMTestSocketRequestQueued(void);
+#endif
+
+static BOOL SocketFolder(NSString *path, char *dir, size_t size) {
+    NSString *template = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@".XXXXXX"];
+    const char *p = template.fileSystemRepresentation;
+    if (!p || strlcpy(dir, p, size) > size - sizeof "/s") { errno = ENAMETOOLONG; return NO; }
+    if (!mkdtemp(dir)) return NO;
+    // A umask the process inherited, such as 0177, takes the folder's x bit, and then nothing can be bound or moved in it.
+    MMOwnerOpensMadeFolder(AT_FDCWD, dir);
+    return YES;
+}
+
+static BOOL SameSocket(const struct stat *entry, const struct stat *expected) {
+    return S_ISSOCK(entry->st_mode) && entry->st_dev == expected->st_dev && entry->st_ino == expected->st_ino;
+}
+
+/// Moves the observed socket out of the public pathname before checking what was actually moved.
+static int RemoveSocket(NSString *path, const struct stat *expected) {
+    const char *p = path.fileSystemRepresentation;
+    struct stat entry;
+    if (lstat(p, &entry) != 0) return errno == ENOENT ? 0 : errno;
+    if (!SameSocket(&entry, expected)) return EEXIST;
+
+    char dir[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    if (!SocketFolder(path, dir, sizeof dir)) return errno;
+    char staged[sizeof dir];
+    snprintf(staged, sizeof staged, "%s/s", dir);
+#ifdef MM_TEST_SOCKET
+    MMTestSocketBeforeMove(p);
+#endif
+    int why = 0;
+    if (renamex_np(p, staged, RENAME_EXCL) != 0) {
+        if (errno != ENOENT) why = errno;
+    } else {
+        if (lstat(staged, &entry) != 0) why = errno;
+        else if (!SameSocket(&entry, expected)) why = EEXIST;
+        else if (unlink(staged) != 0) why = errno;
+        // If someone filled the public pathname again, leave the staged entry where it can be recovered.
+        if (why && renamex_np(staged, p, RENAME_EXCL) != 0)
+            os_log_error(SocketLog(), "could not restore core.sock entry; kept at %{public}s", staged);
+    }
+    rmdir(dir);
+    return why;
+}
+
 /// Prepares a listening socket in a private folder, then publishes it without changing the process's umask.
 static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, struct stat *bound, NSString **why) {
     char dir[sizeof to->sun_path];
-    NSString *template = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@".XXXXXX"];
-    const char *p = template.fileSystemRepresentation;
-    if (!p || strlcpy(dir, p, sizeof dir) > sizeof dir - sizeof "/s") {
-        *why = @"the support folder path is too long for core.sock";
+    if (!SocketFolder(path, dir, sizeof dir)) {
+        *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)];
         return NO;
     }
-    if (!mkdtemp(dir)) { *why = [NSString stringWithFormat:@"core.sock folder: %s", strerror(errno)]; return NO; }
     struct sockaddr_un at = { .sun_family = AF_UNIX };
     snprintf(at.sun_path, sizeof at.sun_path, "%s/s", dir);
     at.sun_len = (uint8_t)SUN_LEN(&at);
@@ -63,8 +108,8 @@ static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, 
     if (ready) {
         struct stat old;
         if (lstat(to->sun_path, &old) == 0) {
-            if (S_ISSOCK(old.st_mode) && old.st_uid == getuid()) ready = unlink(to->sun_path) == 0;
-            else { ready = NO; errno = EEXIST; }
+            errno = S_ISSOCK(old.st_mode) && old.st_uid == getuid() ? RemoveSocket(path, &old) : EEXIST;
+            ready = errno == 0;
         } else ready = errno == ENOENT;
         if (ready) ready = renamex_np(at.sun_path, to->sun_path, RENAME_EXCL) == 0;
         if (!ready) *why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
@@ -72,12 +117,6 @@ static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, 
     unlink(at.sun_path);
     rmdir(dir);
     return ready;
-}
-
-static void RemoveSocket(NSString *path, const struct stat *bound) {
-    struct stat st;
-    const char *p = path.fileSystemRepresentation;
-    if (lstat(p, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_dev == bound->st_dev && st.st_ino == bound->st_ino) unlink(p);
 }
 
 static double Now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / (double)NSEC_PER_SEC; }
@@ -136,11 +175,16 @@ static NSData *Line(NSDictionary *obj) {
     return d;
 }
 
-static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_queue_t socketQueue);
+static void Answer(int c, NSDictionary *(^handler)(NSDictionary *),
+                   BOOL (^concurrentRequest)(NSDictionary *), BOOL (^admit)(void), dispatch_queue_t socketQueue);
 
 NSDictionary *MMCoreSocketBusyReply(NSString *what) {
     NSString *err = [NSString stringWithFormat:@"minmacs: MinMacs is busy with %@ and did not get to this one; try again in a moment.\n", what ?: @"something"];
     return @{@"busy": @YES, @"error": err, @"status": @1, @"out": @"", @"err": err};
+}
+
+static NSDictionary *StoppedReply(void) {
+    return @{@"error": @"Core stopped", @"status": @1, @"out": @"", @"err": @"minmacs: Core stopped\n"};
 }
 
 /// The instance lock this process holds while it serves, or -1. Touched under @synchronized (MMCoreSocket.class).
@@ -161,13 +205,20 @@ static int OpenInstanceLock(void) {
 
 @implementation MMCoreSocket {
     int _listen;
+    _Atomic bool _serving;
     dispatch_source_t _accept;
     NSDictionary *(^_handler)(NSDictionary *);
+    BOOL (^_concurrentRequest)(NSDictionary *);
     NSString *_path;
     struct stat _bound;
 }
 
 + (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler error:(NSString **)error {
+    return [self serve:handler concurrentRequest:nil error:error];
+}
+
++ (instancetype)serve:(NSDictionary *(^)(NSDictionary *request))handler
+    concurrentRequest:(BOOL (^)(NSDictionary *request))concurrentRequest error:(NSString **)error {
     @synchronized (MMCoreSocket.class) {
         if (gLockFd >= 0) { if (error) *error = @"this process already serves core.sock"; return nil; }
         // 1. The instance lock. A second MinMacs stops here, so it never removes the first one's socket.
@@ -181,7 +232,7 @@ static int OpenInstanceLock(void) {
         NSString *path = MMCoreSocketPath();
         struct sockaddr_un addr;
         if (!Address(path, &addr)) { close(lock); if (error) *error = @"the support folder path is too long for core.sock"; return nil; }
-        // 2. The socket. A file left by a crash is replaced, which is safe because the lock is ours.
+        // 2. The socket. The instance lock lets us reclaim a stale socket left by a crash.
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) { close(lock); if (error) *error = [NSString stringWithFormat:@"socket: %s", strerror(errno)]; return nil; }
         // Bound in a folder of its own that only this uid can enter, set to 0600 there, then renamed into place, so
@@ -200,6 +251,7 @@ static int OpenInstanceLock(void) {
         MMCoreSocket *s = [MMCoreSocket new];
         s->_listen = fd;
         s->_handler = [handler copy];
+        s->_concurrentRequest = [concurrentRequest copy];
         s->_path = path;
         s->_bound = bound;
         // Connections are taken on a queue of their own, never the handler's line: a handler that sits in a call
@@ -218,6 +270,7 @@ static int OpenInstanceLock(void) {
         dispatch_source_set_event_handler(s->_accept, ^{ [weak acceptAll]; });
         dispatch_source_set_cancel_handler(s->_accept, ^{ close(fd); });
         gLockFd = lock;
+        atomic_store(&s->_serving, true);
         dispatch_resume(s->_accept);
         return s;
     }
@@ -229,6 +282,12 @@ static int OpenInstanceLock(void) {
 - (void)acceptAll {
     dispatch_queue_t socketQueue = MMQueue(@"core", @"socket", QOS_CLASS_UTILITY);
     NSDictionary *(^handler)(NSDictionary *) = _handler;
+    BOOL (^concurrentRequest)(NSDictionary *) = _concurrentRequest;
+    __weak MMCoreSocket *generation = self;
+    BOOL (^admit)(void) = ^BOOL{
+        MMCoreSocket *server = generation;
+        return server && atomic_load(&server->_serving);
+    };
     for (;;) {
         int c = accept(_listen, NULL, NULL);
         if (c < 0) {
@@ -240,14 +299,15 @@ static int OpenInstanceLock(void) {
             continue;
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool { Answer(c, handler, socketQueue); }
+            @autoreleasepool { Answer(c, handler, concurrentRequest, admit, socketQueue); }
             close(c);
         });
     }
 }
 
 /// 3. The same-uid check, then one request and one reply. The handler runs on socketQueue.
-static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_queue_t socketQueue) {
+static void Answer(int c, NSDictionary *(^handler)(NSDictionary *),
+                   BOOL (^concurrentRequest)(NSDictionary *), BOOL (^admit)(void), dispatch_queue_t socketQueue) {
     uid_t uid = (uid_t)-1; gid_t gid;
     if (getpeereid(c, &uid, &gid) != 0 || uid != getuid()) {
         os_log(SocketLog(), "closed a core.sock peer with uid %d", (int)uid);
@@ -257,13 +317,16 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
     id req = line ? [NSJSONSerialization JSONObjectWithData:line options:0 error:nil] : nil;
     __block NSDictionary *reply;
     if (![req isKindOfClass:NSDictionary.class]) reply = @{@"error": @"the request is not a JSON object"};
+    else if (!admit()) reply = StoppedReply();
     else {
         void (^run)(void) = ^{
+            // Admission and stop are ordered by this generation's flag. Work already admitted can finish.
+            if (!admit()) { reply = StoppedReply(); return; }
             @try { reply = handler ? handler(req) : nil; }
             @catch (NSException *e) { reply = @{@"error": e.reason ?: e.name}; }
         };
-        // ping skips the line, so a long verb in the app never makes the CLI think no app runs.
-        if ([req[@"verb"] isEqual:@"ping"]) run();
+        // Ping and independent restores skip the line, so a slow listener leaves the other verbs responsive.
+        if ([req[@"verb"] isEqual:@"ping"] || (concurrentRequest && concurrentRequest(req))) run();
         else {
             // The line waits at most MMCoreSocketLineWait for its turn. A request that has not started by then is told
             // busy and never runs later, so a change it asks for cannot happen after the CLI gave up on it. One that
@@ -276,9 +339,13 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
                 run();
                 dispatch_semaphore_signal(done);
             });
+#ifdef MM_TEST_SOCKET
+            MMTestSocketRequestQueued();
+#endif
             if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MMCoreSocketLineWait * NSEC_PER_SEC))) != 0) {
                 int waiting = 0;
-                if (atomic_compare_exchange_strong(&state, &waiting, 2)) reply = MMCoreSocketBusyReply(@"another request");
+                if (atomic_compare_exchange_strong(&state, &waiting, 2))
+                    reply = admit() ? MMCoreSocketBusyReply(@"another request") : StoppedReply();
                 else dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
             }
         }
@@ -290,6 +357,7 @@ static void Answer(int c, NSDictionary *(^handler)(NSDictionary *), dispatch_que
 - (void)stop {
     @synchronized (MMCoreSocket.class) {
         if (!_accept) return;
+        atomic_store(&_serving, false);
         dispatch_source_cancel(_accept);
         _accept = nil;
         RemoveSocket(_path, &_bound);

@@ -126,4 +126,45 @@ check "performance: a word after the verb is a usage error" 2 "$?"
 check "performance: help --json lists it as a verb that reads only" "False" \
   "$("$BIN" help --json | json '[v["mutates"] for v in j["verbs"] if v["verb"] == "performance"][0]')"
 
+# Issue #121: realpath calls per scan, Core/Know/MMRealPath.h. test/performance/realpath.m runs on folders it makes
+# inside $MINMACS_HOME: no git, no process and no action. A repeated scan of 60 checkouts under a root that is a link
+# reads no realpath; a renamed checkout, a renamed and relinked root, a relinked folder and a folder in a renamed one's
+# place each resolve fresh.
+echo "-- realpath per scan, issue #121"
+rp_dir="$MINMACS_HOME_P/realpath.$$"
+mkdir -p "$rp_dir/cache" "$rp_dir/scan" "$rp_dir/lean"
+rp_cc="clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes -Werror -DMM_TESTS"
+# shellcheck disable=SC2046
+$rp_cc $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/performance/realpath.m \
+  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$rp_dir/realpath-$$" >"$rp_dir/build.log" 2>&1
+rp_r=$?
+check "realpath: the test binary builds with no warnings" 0 "$rp_r"
+[ "$rp_r" = 0 ] || tail -20 "$rp_dir/build.log"
+
+rp_tab=$(printf '\t')
+rp_run() { # mode [n]
+  perl -e 'alarm shift; exec @ARGV' 120 "$rp_dir/realpath-$$" "$rp_dir/$1" "$@" >"$rp_dir/$1.out" 2>"$rp_dir/$1.err"
+  rp_r=$?
+  check "realpath: $1 ran to the end" "0 END" "$rp_r $(tail -1 "$rp_dir/$1.out")"
+  [ "$rp_r" = 0 ] || tail -10 "$rp_dir/$1.err"
+  while IFS="$rp_tab" read -r rp_tag rp_name rp_want rp_got; do
+    case "$rp_tag" in
+      CHECK) check "$rp_name" "$rp_want" "$rp_got" ;;
+      info) echo "  info  $rp_name" ;;
+    esac
+  done <"$rp_dir/$1.out"
+}
+
+if [ "$rp_r" = 0 ]; then
+  echo "-- the kept answers: a repeat reads nothing, a change reads fresh"
+  rp_run cache
+  echo "-- scans of 60 checkouts, a rename and a relink between them"
+  rp_run scan 60
+  echo "-- scans of 300 checkouts, a session in every 50th, as in the bench"
+  rp_run lean 300
+fi
+
+check "realpath: Wrap Up and the walk call realpath only through MMRealPath" "0 0" \
+  "$(grep -c 'realpath(' Sources/Core/Act/MMWrapUp.m) $(sed -n '/^+ (instancetype)path:(NSString \*)path repo:/,/^}/p' Sources/Core/Know/MMRepoIndex.m | grep -c 'realpath(')"
+
 # ===== end of performance =====

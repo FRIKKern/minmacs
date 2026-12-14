@@ -23,11 +23,53 @@ static NSString *HomeEnv(void) {
     return h && *h ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:h length:strlen(h)] : nil;
 }
 
+BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name) {
+    struct stat st;
+    if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return NO;
+    if ((st.st_mode & S_IRWXU) == S_IRWXU) return YES;
+    // The umask is the whole process's and inherited, so it is never changed here: the bits it took go back on the
+    // folder alone. AT_SYMLINK_NOFOLLOW: should a link take the name after the stat, the link's own mode is what changes.
+    return fchmodat(dirfd, name, (st.st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+BOOL MMMakeFolders(NSString *dir) {
+    if (!dir.length) return NO;
+    struct stat st;
+    if (stat(dir.fileSystemRepresentation, &st) == 0) return S_ISDIR(st.st_mode);
+    NSString *parent = dir.stringByDeletingLastPathComponent;
+    if (parent.length && ![parent isEqualToString:dir] && !MMMakeFolders(parent)) return NO;
+    // 0777 less the umask, as NSFileManager and mkdir -p make it, so a usual umask gives the usual 0755.
+    if (mkdir(dir.fileSystemRepresentation, 0777) != 0)
+        return errno == EEXIST && stat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+    return MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
+}
+
+BOOL MMWriteOwnFile(NSString *path, NSData *data) {
+    if (!path.length || !data) return NO;
+    NSString *tmp = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@".%@.%d.%@.tmp", path.lastPathComponent, (int)getpid(), NSUUID.UUID.UUIDString]];
+    int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    const char *at = data.bytes;
+    size_t left = data.length;
+    BOOL ok = YES;
+    while (ok && left) {
+        ssize_t n = write(fd, at, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) ok = NO;
+        else { at += n; left -= (size_t)n; }
+    }
+    if (close(fd) != 0) ok = NO;
+    if (ok && rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0) return YES;
+    unlink(tmp.fileSystemRepresentation);
+    return NO;
+}
+
 static NSString *MakeDir(NSString *dir) {
     // One stat when the folder is there, issue #52: the tick asks for these paths many times a rebuild.
     struct stat st;
     if (stat(dir.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode)) return dir;
-    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    MMMakeFolders(dir);
     return dir;
 }
 
@@ -127,13 +169,22 @@ int MMLockStoreFileWith(NSString *path, int operation, BOOL create, BOOL owned) 
     int fd = open(path.fileSystemRepresentation, O_RDWR | (create ? O_CREAT : 0) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
     struct stat st;
+    int failed = EPERM;   // not a plain file of the right owner
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (!owned || st.st_uid == getuid())) {
         int rc;
         do { rc = flock(fd, operation); } while (rc < 0 && errno == EINTR);
         if (rc == 0) return fd;
+        failed = errno;
     }
     close(fd);
+    errno = failed;
     return -1;
+}
+
+BOOL MMStoreFileStillAt(NSString *path, int fd) {
+    struct stat held, now;
+    return path.length && fd >= 0 && fstat(fd, &held) == 0 && lstat(path.fileSystemRepresentation, &now) == 0 &&
+        held.st_dev == now.st_dev && held.st_ino == now.st_ino;
 }
 
 NSString *MMPrefsTarget(void) {
@@ -275,32 +326,55 @@ static NSData *MMStateFileJSON(id value) {
     return f;
 }
 
-- (id)read {
-    NSData *d = [NSData dataWithContentsOfFile:_path];
-    return d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
+- (id)read { return [self readWithError:nil]; }
+
+- (id)readWithError:(NSError **)error {
+    NSError *failure = nil;
+    NSData *d = [NSData dataWithContentsOfFile:_path options:0 error:&failure];
+    if (!d && [failure.domain isEqualToString:NSCocoaErrorDomain] &&
+        (failure.code == NSFileReadNoSuchFileError || failure.code == NSFileNoSuchFileError)) failure = nil;
+    id value = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:&failure] : nil;
+    if (error) *error = failure;
+    return value;
+}
+
+- (BOOL)createDataIfMissing:(NSData *)data {
+    NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    if (![data writeToFile:temp atomically:YES]) return NO;
+    if (renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) == 0) return YES;
+    unlink(temp.fileSystemRepresentation);
+    return NO;
 }
 
 - (void)createIfMissing:(id)value {
     MakeDir(_path.stringByDeletingLastPathComponent);
-    NSData *d = MMStateFileJSON(value);
-    NSString *temp = [_path stringByAppendingPathExtension:NSUUID.UUID.UUIDString];
-    if ([d writeToFile:temp atomically:YES] && renamex_np(temp.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL) != 0)
-        unlink(temp.fileSystemRepresentation);
+    [self createDataIfMissing:MMStateFileJSON(value)];
 }
 
 /// flock on a lock file beside the state file, so the app and the CLI take turns. The write goes to a
 /// temp file in the same folder and is renamed over the old one, so a reader never sees half a file.
-- (void)update:(id (^)(id disk))change {
+- (BOOL)update:(id (^)(id disk))change requireReadable:(BOOL)requireReadable {
     MakeDir(_path.stringByDeletingLastPathComponent);
     int fd = MMLockStoreFile([_path stringByAppendingString:@".lock"], YES);
-    if (fd < 0) return;
+    if (fd < 0) return NO;
     @try {
-        NSData *d = MMStateFileJSON(change([self read]));
-        [d writeToFile:_path atomically:YES];
+        NSError *error = nil;
+        id disk = requireReadable ? [self readWithError:&error] : [self read];
+        if (error) return NO;
+        id next = change(disk);
+        // nil from change: update: has nothing to write (YES); updateIfReadable: did not write (NO).
+        if (!next) return !requireReadable;
+        NSData *data = MMStateFileJSON(next);
+        if (!data) return NO;
+        if (requireReadable && !disk) return [self createDataIfMissing:data];
+        return [data writeToFile:_path atomically:YES];
     } @finally {
         close(fd);
     }
 }
+
+- (BOOL)update:(id (^)(id disk))change { return [self update:change requireReadable:NO]; }
+- (BOOL)updateIfReadable:(id (^)(id disk))change { return [self update:change requireReadable:YES]; }
 
 @end
 

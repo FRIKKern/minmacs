@@ -8,6 +8,9 @@
 #import <sys/mount.h>
 #import <sys/sysctl.h>
 #import "Core/Act/MMAct.h"
+#ifdef MM_TESTS
+#import "Core/Act/MMTestSpawned.h"
+#endif
 #import "Core/Store/MMQuiet.h"
 #import "Core/Store/MMGains.h"
 #import "Core/Runtime/MMRuntime.h"
@@ -334,6 +337,9 @@ static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, M
     BOOL ok = NO;
     @try { ok = [action perform:record error:&err]; }
     @catch (NSException *e) { ok = NO; err = e.reason ?: e.name; }
+    // A removal action can report partial success. A moved staging folder must fail the whole Wrap Up.
+    NSString *stagingFailure = parent ? MMRecordString(record.payload, @"stagingFailure") : nil;
+    if (stagingFailure) { ok = NO; err = stagingFailure; }
     uint64_t after = FreeBytes(f.path);
     int64_t freed = after > before ? (int64_t)(after - before) : 0;
     BOOL finished = [MMUndo.shared finish:record ok:ok freed:freed error:ok ? nil : (err ?: @"the action failed")];
@@ -383,6 +389,10 @@ NSString *MMStopWhyNot(MMProcKey key) {
     if ((uint64_t)kp.kp_proc.p_starttime.tv_sec != key.startSec) return @"its pid now belongs to another process";
     if (kp.kp_eproc.e_ucred.cr_uid != getuid()) return @"it belongs to another user";
     if (!MMProcAlive(key)) return @"it has already exited";
+#ifdef MM_TESTS
+    if (len != sizeof kp || !MMTestSpawnedContains(key.pid, kp.kp_proc.p_starttime))
+        return @"the test did not register this process";
+#endif
     return nil;
 }
 
