@@ -23,6 +23,71 @@ jobs:
     steps:
       # The Studio's TMPDIR sits under /var, a symlink; the runner's own per-job temp folder is a plain path.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # Issue #342: an overlong path in a retained workspace can make checkout fail.
+      # Keep this step in sync with the other workflow. Local actions require checkout first.
+      - name: Clear a workspace that checkout cannot
+        if: runner.environment == 'self-hosted'
+        run: |
+          python3 -I - "$GITHUB_WORKSPACE" <<'PY'
+          import os, stat, sys
+
+          def odd(name):
+              return any(ord(c) < 32 for c in name)
+
+          def walk(parent, name, length, *, remove):
+              # Keep one descriptor per level. Relative operations also work past PATH_MAX.
+              stack = []
+
+              def descend(parent, name, length):
+                  fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                  try:
+                      entries = iter(os.listdir(fd))
+                  except OSError:
+                      os.close(fd)
+                      raise
+                  stack.append((parent, name, length, fd, entries))
+
+              try:
+                  descend(parent, name, length)
+                  while stack:
+                      parent, name, length, fd, entries = stack[-1]
+                      entry = next(entries, None)
+                      if entry is None:
+                          stack.pop()
+                          os.close(fd)
+                          if remove:
+                              os.rmdir(name, dir_fd=parent)
+                          continue
+                      entry_length = length + 1 + len(os.fsencode(entry))
+                      if not remove and (odd(entry) or entry_length >= 1000):
+                          return True
+                      mode = os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode
+                      if stat.S_ISDIR(mode):
+                          descend(fd, entry, entry_length)
+                      elif remove:
+                          os.unlink(entry, dir_fd=fd)
+                  return False
+              finally:
+                  for _, _, _, fd, _ in reversed(stack):
+                      os.close(fd)
+
+          ws = sys.argv[1]
+          if os.path.isdir(ws):
+              root = os.open(ws, os.O_RDONLY | os.O_DIRECTORY)
+              try:
+                  for name in os.listdir(root):
+                      mode = os.stat(name, dir_fd=root, follow_symlinks=False).st_mode
+                      tree = stat.S_ISDIR(mode)
+                      length = len(os.fsencode(os.path.join(ws, name)))
+                      if odd(name) or length >= 1000 or (tree and walk(root, name, length, remove=False)):
+                          print("removing %r from the workspace: a path in it is too long or has a control character" % name)
+                          if tree:
+                              walk(root, name, length, remove=True)
+                          else:
+                              os.unlink(name, dir_fd=root)
+              finally:
+                  os.close(root)
+          PY
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
