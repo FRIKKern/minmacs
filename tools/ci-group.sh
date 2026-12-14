@@ -51,42 +51,59 @@ run)
   shift
   # Perl, not a shell trap: a shell cannot trap a signal it started with ignored, and a background job of a script
   # starts with SIGINT ignored. The child calls setsid before exec, so it leads a new session and process group with
-  # its own pid as the id, and gets SIGINT and SIGQUIT back as default.
+  # its own pid as the id, and restores the wrapped command's signal defaults.
   exec perl -MPOSIX=setsid,WNOHANG -e '
     my ($file, @cmd) = @ARGV;
     $| = 1;
+    $SIG{PIPE} = "IGNORE"; # The wrapper must survive a closed log pipe long enough to reap.
+    # Latch cancellation before fork. Only the main loop signals the group.
+    my $got;
+    for my $sig (qw(INT TERM HUP)) {
+      $SIG{$sig} = sub { $got ||= $sig };
+    }
+    pipe(my $ready, my $starting) or die "ci-group: pipe: $!\n";
     my $pid = fork;
     die "ci-group: fork: $!\n" unless defined $pid;
     if (!$pid) {
+      close $ready;
       setsid() != -1 or die "ci-group: setsid: $!\n";
       $ENV{MINMACS_FIXTURE_GROUPS} = "$file.fixtures";
-      $SIG{$_} = "DEFAULT" for qw(INT QUIT TERM HUP);
+      $SIG{$_} = "DEFAULT" for qw(INT QUIT TERM HUP PIPE);
+      close $starting;
       exec { $cmd[0] } @cmd or die "ci-group: exec $cmd[0]: $!\n";
     }
-    my $start = `ps -o lstart= -p $pid`; $start =~ s/^\s+|\s+$//g;
-    open my $f, ">", $file or do { kill "KILL", $pid; die "ci-group: cannot write $file: $!\n" };
-    print $f "$pid $start\n"; close $f;
-    print "ci-group: running $cmd[0] as process group $pid\n";
-    my ($got, $deadline);
-    for my $sig (qw(INT TERM HUP)) {
-      $SIG{$sig} = sub {
-        return if $got;
-        $got = $sig; $deadline = time + 5;
-        print STDERR "ci-group: got SIG$sig, stopping process group $pid\n";
-        # Before setsid has run the group does not exist yet: then the child alone gets it.
-        kill("TERM", -$pid) or kill("TERM", $pid);
-      };
+    close $starting;
+    # EOF means the child has made its group or exited. Either way, the unreaped PID is reserved.
+    while (!defined sysread($ready, my $unused, 1)) {
+      next if $!{EINTR};
+      die "ci-group: reading child readiness: $!\n";
     }
-    my $status;
+    close $ready;
+    my $start = `ps -o lstart= -p $pid`; $start =~ s/^\s+|\s+$//g;
+    open my $f, ">", $file or do { kill "KILL", -$pid; die "ci-group: cannot write $file: $!\n" };
+    unless ((print $f "$pid $start\n") && close $f) {
+      kill "KILL", -$pid;
+      die "ci-group: cannot write $file: $!\n";
+    }
+    print "ci-group: running $cmd[0] as process group $pid\n";
+    my ($deadline, $status);
     while (1) {
+      if ($got && !defined $deadline) {
+        print STDERR "ci-group: got SIG$got, stopping process group $pid\n";
+        kill "TERM", -$pid;
+        $deadline = time + 5;
+      }
       my $r = waitpid($pid, WNOHANG);
       if ($r == $pid) { $status = $?; last }
-      if ($got && time >= $deadline) { kill "KILL", -$pid; $deadline = time + 3600 }
+      if (defined $deadline && time >= $deadline) { kill "KILL", -$pid }
       select(undef, undef, undef, 0.1);
     }
-    # The leader is gone. After a signal, wait up to the deadline for the rest of its group, then KILL it.
+    # A signal can arrive during the final waitpid. At this point only the group may be signalled.
     if ($got) {
-      $deadline = time + 5 if $deadline > time + 5;
+      unless (defined $deadline) {
+        kill "TERM", -$pid;
+        $deadline = time + 5;
+      }
       select(undef, undef, undef, 0.1) while kill(0, -$pid) && time < $deadline;
       if (kill 0, -$pid) { print STDERR "ci-group: group $pid still runs, sending KILL\n"; kill "KILL", -$pid }
       exit({INT => 130, TERM => 143, HUP => 129}->{$got});
