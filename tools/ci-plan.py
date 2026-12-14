@@ -3,13 +3,18 @@
 It checks that every section of test/ but core and soak is in exactly one shard, then picks the shards:
 - the full suite, all five shards with the renders on shard 1 and the bench in shard 5: a push, a run by hand, and a
   pull request from a train/* branch of this repository (merge trains, built by mm-train.sh in barkpark-supervision);
-- any other pull request: shard 5 without the bench as the smoke check, plus shard 2 and/or 3 for the paths it changes
-  (PATH_SHARDS). A path no rule names gets 2, 3 and 5. When the changed paths cannot be read, it gets 2, 3 and 5 too.
+- any other pull request with the macos label (MACOS_LABEL): shard 5 without the bench as the smoke check, plus shard
+  2 and/or 3 for the paths it changes (PATH_SHARDS). A path no rule names gets 2, 3 and 5. When the changed paths
+  cannot be read, it gets 2, 3 and 5 too;
+- any other pull request without that label: no macOS shard at all (suite none). Such a pull request cannot reach
+  main by itself; its changes are tested on the train. The label is read from the run's event, so add it, then push
+  or close and reopen the pull request (a label alone starts no run).
 The gui shards 1 and 4 and the bench run on the train, which must pass before anything reaches main.
 
-It writes to $GITHUB_OUTPUT: matrix (the test job's strategy.matrix), shards ("1 2 3 4 5" or e.g. "3 5"), suite (full
-or review) and head_tested (true when the tree CI tests is the pull request head's own tree, as on a train that holds
-the newest main; always true on a push or a run by hand). The merge-gate job reads suite, shards and head_tested.
+It writes to $GITHUB_OUTPUT: matrix (the test job's strategy.matrix), shards ("1 2 3 4 5", e.g. "3 5", or empty for
+none), suite (full, review or none) and head_tested (true when the tree CI tests is the pull request head's own tree,
+as on a train that holds the newest main; always true on a push or a run by hand). The merge-gate job reads suite,
+shards and head_tested.
 Where a job runs, self-hosted or hosted, is decided in ci.yml from GitHub's own event, never from these outputs.
 
 Runs with python3 -I on ubuntu-latest and on macOS's /usr/bin/python3 (3.9), with only the standard library.
@@ -39,8 +44,11 @@ SHARDS = {
 GUI_SHARDS = {1, 4}       # render-bin's windows and PNGs, the window tests: the Air's mm/gui runners
 RENDER_SHARD = 1
 REVIEW_SHARDS = {2, 3, 5}
-SMOKE_SHARD = 5           # every pull request run, without the bench section
+SMOKE_SHARD = 5           # every pull request run with MACOS_LABEL, without the bench section
 BENCH = "bench"
+# A pull request that is not a train runs macOS shards only with this label: the hosted macOS slots are shared by
+# every repository on the account, and an ordinary pull request reaches main only on a train, which runs them all.
+MACOS_LABEL = "macos"
 
 # Paths to the review shards that test them, besides the smoke shard 5. The first rule that matches wins; fnmatch's *
 # also matches /. An empty set: shard 5 alone (the gui shards and the bench cover the rest on the train).
@@ -100,7 +108,9 @@ def review_shards(path):
     return set(REVIEW_SHARDS)
 
 
-def matrix(full, paths):
+def matrix(full, paths, shards=True):
+    if not shards:
+        return {"include": []}
     selected = set(SHARDS) if full else {SMOKE_SHARD}
     if not full:
         for path in paths:
@@ -159,29 +169,39 @@ def main():
     repository = os.environ["GITHUB_REPOSITORY"]
     output = os.environ["GITHUB_OUTPUT"]
     pr = None
+    labelled = False
     if event == "pull_request":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as source:
             pr = json.load(source)["pull_request"]
         head_sha = pr["head"]["sha"]
         head_repo = (pr["head"].get("repo") or {}).get("full_name")
         train = head_repo == repository and pr["head"]["ref"].startswith("train/")
+        # GitHub's label names are unique ignoring case.
+        labelled = any(isinstance(label, dict) and str(label.get("name", "")).casefold() == MACOS_LABEL
+                       for label in pr.get("labels") or [])
     elif event in ("push", "workflow_dispatch"):
         train = False
     else:
         sys.exit(f"ci-plan: no plan for the event {event!r}")
 
     full = pr is None or train
+    shards_wanted = full or labelled
     paths = []
-    if not full:
+    if shards_wanted and not full:
         paths = changed_paths(head_sha)
         if paths is None:
             paths = ["(unknown)"]   # no rule matches it: every review shard
     tested = True if pr is None else head_tested(head_sha)
 
-    jobs = matrix(full, paths)
+    jobs = matrix(full, paths, shards_wanted)
     shards = " ".join(str(job["shard"]) for job in jobs["include"])
-    suite = "full" if full else "review"
-    print(f"ci-plan: {suite} suite, macOS shards {shards}" + ("" if full else f", from {len(paths)} changed path(s)"))
+    suite = "full" if full else "review" if shards_wanted else "none"
+    if suite == "none":
+        print(f"ci-plan: no macOS shards: a pull request without the {MACOS_LABEL} label (its changes are tested on "
+              "the train; to run the review shards here, add the label, then push or close and reopen it)")
+    else:
+        print(f"ci-plan: {suite} suite, macOS shards {shards}" +
+              ("" if full else f", from {len(paths)} changed path(s)"))
     if pr is not None and train and not tested:
         print("ci-plan: the train does not hold its base's newest commit, so merge-gate will fail: rebuild the train")
     with open(output, "a", encoding="utf-8") as out:
