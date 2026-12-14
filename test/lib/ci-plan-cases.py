@@ -11,6 +11,9 @@ case that ran and got the wrong answer still exits 0: check reports it), and non
   parents (fetch depth 1), a checkout that is not the merge commit, a broken event, and a section in no shard.
 - The gate and merge-gate steps: their scripts, read from ci.yml, with each result a job can have (cancelled
   included).
+- tools/ci-main-skip.sh, which lets a push to main skip the shards: on fixture repositories with a train's merge
+  commit, against a fake gh that serves GitHub's answers from files (or fails, as an API error does). Skips only when
+  main's tree is the passed train head's; every other case, and every error, runs the shards.
 - Who gets merge-gate and a self-hosted runner: the job name, the queue job's if and the test job's runs-on, read from
   ci.yml and worked out here for each kind of event by a small evaluator of GitHub's expression language (literals,
   contexts, ! == != && || and parentheses, startsWith, contains, fromJSON; strings compare ignoring case, as GitHub's do).
@@ -28,6 +31,7 @@ from pathlib import Path
 ROOT = Path(sys.argv[1]).resolve()
 WORK = Path(sys.argv[2]).resolve()
 PLAN = ROOT / "tools" / "ci-plan.py"
+MAIN_SKIP = ROOT / "tools" / "ci-main-skip.sh"
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 REPO = "FRIKKern/minmacs"
 FORK = "someone/minmacs"
@@ -238,6 +242,145 @@ def plan_cases():
     emit("this tree's sections are each in one shard", 0, p.returncode)
 
 
+# --- tools/ci-main-skip.sh: a push to main that merged a train
+
+# The fake gh: "gh api <path>" prints the file named after the path, and fails, as an API error does, when there is
+# none. A file holding only "!fail" fails too.
+FAKE_GH = """#!/bin/sh
+[ "$1" = api ] || exit 2
+f="$FAKE_GH_DIR/$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
+[ -f "$f" ] || { echo "fake gh: no answer for $2" >&2; exit 1; }
+[ "$(cat "$f")" = "!fail" ] && { echo "fake gh: HTTP 502 for $2" >&2; exit 1; }
+cat "$f"
+"""
+
+
+def fake_key(path):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", path)
+
+
+def main_skip(cwd, sha, answers, env=None):
+    """Runs tools/ci-main-skip.sh in cwd for a push of sha, with GitHub's answers ({api path: JSON or None for an
+    error}). Returns (exit status, main_skip output or "unset", what it printed)."""
+    counter[0] += 1
+    d = WORK / f"gh{counter[0]}"
+    d.mkdir()
+    gh = d / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    for path, answer in answers.items():
+        (d / fake_key(path)).write_text("!fail" if answer is None else
+                                        answer if isinstance(answer, str) else json.dumps(answer))
+    out = WORK / f"skip-output{counter[0]}"
+    e = dict(GIT_ENV, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main", GITHUB_SHA=sha, GITHUB_REPOSITORY=REPO,
+             GITHUB_WORKFLOW_REF=f"{REPO}/.github/workflows/ci.yml@refs/heads/main", GITHUB_OUTPUT=str(out),
+             CI_MAIN_SKIP_GH=str(gh), FAKE_GH_DIR=str(d), CI_MAIN_SKIP_TRIES="2", CI_MAIN_SKIP_PAUSE="0")
+    e.update(env or {})
+    e = {k: v for k, v in e.items() if v is not None}
+    p = subprocess.run(["bash", str(MAIN_SKIP)], cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got = "unset"
+    if out.exists():
+        for line in out.read_text().splitlines():
+            if line.startswith("main_skip="):
+                got = line.partition("=")[2]
+    return p.returncode, got, p.stdout.decode() + p.stderr.decode()
+
+
+def train_answers(repo, merge, head, ref="train/12", head_repo=REPO, merge_commit=None, run_status="completed",
+                  conclusion="success", merge_gate="success", older=None, run_repo=None, run_ref=None):
+    """GitHub's answers for a push of merge, the merge of train head on ref: the pull request, the head's commit (with
+    its real tree, from the fixture), the workflow's runs on the head and the newest run's jobs."""
+    tree = git(repo, "rev-parse", head + "^{tree}")
+    runs = [{"id": 900, "head_sha": head, "head_branch": run_ref or ref,
+             "head_repository": {"full_name": run_repo or head_repo},
+             "status": run_status, "conclusion": conclusion if run_status == "completed" else None}]
+    if older:
+        runs.append(dict(runs[0], id=800, status="completed", conclusion=older))
+    jobs = [{"name": "plan", "conclusion": "success"}, {"name": "gate", "conclusion": "success"}]
+    if merge_gate:
+        jobs.append({"name": "merge-gate", "conclusion": merge_gate})
+    return {
+        f"repos/{REPO}/commits/{merge}/pulls": [
+            {"number": 404, "merged_at": "2026-12-13T09:00:53Z", "merge_commit_sha": merge_commit or merge,
+             "base": {"ref": "main"}, "head": {"sha": head, "ref": ref, "repo": {"full_name": head_repo}}}],
+        f"repos/{REPO}/git/commits/{head}": {"sha": head, "tree": {"sha": tree}},
+        f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100":
+            {"total_count": len(runs), "workflow_runs": runs},
+        f"repos/{REPO}/actions/runs/900/jobs?filter=latest&per_page=100": {"total_count": len(jobs), "jobs": jobs},
+    }
+
+
+def main_skip_cases():
+    # A train that holds main's newest commit: main's merge commit has the train head's own tree.
+    repo, head, merge = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
+                                base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]}, train_merges_base=True)
+    emit("main-skip fixture: the merge has the train head's tree", "same",
+         "same" if git(repo, "rev-parse", merge + "^{tree}") == git(repo, "rev-parse", head + "^{tree}") else "differs")
+    good = train_answers(repo, merge, head)
+    rc, got, text = main_skip(repo, merge, good)
+    emit("main-skip: main's tree is the train head's, whose run passed merge-gate: skip", "0 true", f"{rc} {got}")
+    emit("main-skip: and it says which train and run", "yes",
+         "yes" if "merged train #404" in text and "run 900 passed merge-gate" in text else "no")
+
+    def case(name, answers=None, env=None, cwd=repo, sha=merge):
+        rc, got, _ = main_skip(cwd, sha, good if answers is None else answers, env)
+        emit(f"main-skip: {name}: the shards run", "0 false", f"{rc} {got}")
+
+    def changed(path, value):
+        return dict(good, **{path: value})
+
+    pulls = f"repos/{REPO}/commits/{merge}/pulls"
+    commit_path = f"repos/{REPO}/git/commits/{head}"
+    runs_path = f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={head}&event=pull_request&per_page=100"
+    jobs_path = f"repos/{REPO}/actions/runs/900/jobs?filter=latest&per_page=100"
+
+    # A train behind main: GitHub's merge has main's newer files, so its tree is not the head's.
+    brepo, bhead, bmerge = fixture(head_changes={"changes": [("docs/README.md", "y\n")]},
+                                   base_moves={"changes": [("Sources/UI/MMView.m", "main\n")]})
+    emit("main-skip fixture: a train behind main merges to another tree", "differs",
+         "same" if git(brepo, "rev-parse", bmerge + "^{tree}") == git(brepo, "rev-parse", bhead + "^{tree}")
+         else "differs")
+    case("main's tree differs from the train head's", train_answers(brepo, bmerge, bhead), cwd=brepo, sha=bmerge)
+    case("GitHub gives the head another tree", changed(commit_path, {"sha": head, "tree": {"sha": "1" * 40}}))
+    case("GitHub gives the head no tree", changed(commit_path, {"sha": head}))
+    case("reading the head's tree is an API error", changed(commit_path, None))
+    case("the pull request is not from a train/ branch", train_answers(repo, merge, head, ref="feature/x"))
+    case("a train/ branch further in is no train", train_answers(repo, merge, head, ref="x/train/12"))
+    case("the train/ branch is a fork's", train_answers(repo, merge, head, head_repo=FORK))
+    case("the train/ branch is a fork's, though this repository ran the same head",
+         train_answers(repo, merge, head, head_repo=FORK, run_repo=REPO))
+    case("the head's only run is a fork's", train_answers(repo, merge, head, run_repo=FORK))
+    case("the head's only run is of another branch", train_answers(repo, merge, head, run_ref="feature/x"))
+    case("the commit is in the train but not its merge", train_answers(repo, merge, head, merge_commit="2" * 40))
+    case("no pull request merged it (a direct push)", changed(pulls, []))
+    case("two pull requests claim it", changed(pulls, good[pulls] * 2))
+    case("the pull request was never merged", changed(pulls, [dict(good[pulls][0], merged_at=None)]))
+    case("the pull request went to another base",
+         changed(pulls, [dict(good[pulls][0], base={"ref": "dev-integration"})]))
+    case("listing its pull requests is an API error", changed(pulls, None))
+    case("GitHub answers with something not JSON", changed(pulls, "<html>rate limited</html>"))
+    case("the train head has no run of this workflow", changed(runs_path, {"total_count": 0, "workflow_runs": []}))
+    case("the train's run failed", train_answers(repo, merge, head, conclusion="failure"))
+    case("the train's run was cancelled", train_answers(repo, merge, head, conclusion="cancelled"))
+    case("the newest run failed though an older one passed",
+         train_answers(repo, merge, head, conclusion="failure", older="success"))
+    case("the train's run is still going after every look", train_answers(repo, merge, head, run_status="in_progress"))
+    case("the train's run has no merge-gate job", train_answers(repo, merge, head, merge_gate=None))
+    case("the train's merge-gate failed", train_answers(repo, merge, head, merge_gate="failure"))
+    case("the train's merge-gate was skipped", train_answers(repo, merge, head, merge_gate="skipped"))
+    case("listing the train's runs is an API error", changed(runs_path, None))
+    case("listing the run's jobs is an API error", changed(jobs_path, None))
+    case("a pull request run, not a push", env={"GITHUB_EVENT_NAME": "pull_request"})
+    case("a push to another branch", env={"GITHUB_REF": "refs/heads/dev-integration"})
+    case("a push with no GITHUB_SHA", env={"GITHUB_SHA": None})
+    case("the workflow's file cannot be read", env={"GITHUB_WORKFLOW_REF": None})
+    git(repo, "checkout", "-q", "--detach", head)
+    case("the checkout is not the pushed commit")
+    git(repo, "checkout", "-q", "--detach", merge)
+    rc, got, _ = main_skip(repo, merge, good, {"GITHUB_OUTPUT": None})
+    emit("main-skip: with no GITHUB_OUTPUT it still exits 0", "0 unset", f"{rc} {got}")
+
+
 # --- ci.yml's steps and expressions
 
 def job_block(job):
@@ -401,6 +544,8 @@ def call(name, args):
         return str(args[1]).casefold() in str(args[0] or "").casefold()
     if name == "fromjson":
         return json.loads(args[0])
+    if name == "cancelled":
+        return False
     raise ValueError(f"no function {name}")
 
 
@@ -462,6 +607,28 @@ def expression_cases():
     emit("an internal Train/7 is named merge-gate, but the plan runs no full suite on it", "merge-gate",
          evaluate(name, {"github": train_caps}))
 
+    # The shards are skipped only on the plan's main_skip 'true', and the plan's step that writes it runs only on a push
+    # and cannot fail the plan.
+    test_if = field("test", "if")
+    for skip, want in (("true", "no"), ("false", "yes"), ("", "yes"), (None, "yes"), ("TRUE", "no")):
+        needs = {"plan": {"result": "success", "outputs": {"main_skip": skip}}}
+        emit(f"the shards with the plan's main_skip {skip!r} run", want,
+             "yes" if truthy(evaluate(test_if, {"needs": needs})) else "no")
+    emit("the shards with the plan failed run", "no",
+         "yes" if truthy(evaluate(test_if, {"needs": {"plan": {"result": "failure", "outputs": {}}}})) else "no")
+    plan_block = job_block("plan")
+    skip_step = re.search(r"^      - name: [^\n]*\n        id: main-skip\n((?:^        .*\n)+)", plan_block, re.M)
+    emit("the plan's main-skip step runs on a push only, cannot fail the plan, and runs the script",
+         "if push, continue-on-error, tools/ci-main-skip.sh",
+         ", ".join(x for x, pattern in (
+             ("if push", r"^        if: \$\{\{ github\.event_name == 'push' \}\}$"),
+             ("continue-on-error", r"^        continue-on-error: true$"),
+             ("tools/ci-main-skip.sh", r"^        run: tools/ci-main-skip\.sh$"))
+             if skip_step and re.search(pattern, skip_step.group(1), re.M)) or "no such step")
+    emit("the plan's main_skip output is that step's", "yes",
+         "yes" if re.search(r"^      main_skip: \$\{\{ steps\.main-skip\.outputs\.main_skip \}\}$", plan_block, re.M)
+         else "no")
+
     # Only the queue and test jobs may name a self-hosted runner, no runner choice reads the plan's outputs, and a label
     # never starts a run.
     lines = [line.strip() for line in CI.splitlines() if line.strip().startswith("runs-on:")]
@@ -478,6 +645,20 @@ def step_cases():
                                      ("failure", "skipped", 1), ("cancelled", "cancelled", 1), ("", "", 1)):
         emit(f"gate with the plan {plan_result or 'unknown'} and the shards {tests or 'unknown'} exits", want,
              step("gate", {"PLAN": plan_result, "TESTS": tests, "SHARDS": "5"}))
+    # A push to main whose shards ci-main-skip.sh skipped: gate passes on that alone.
+    for event, plan_result, tests, skip, want in (
+            ("push", "success", "skipped", "true", 0),
+            ("push", "success", "skipped", "false", 1),
+            ("push", "success", "skipped", "", 1),
+            ("pull_request", "success", "skipped", "true", 1),
+            ("workflow_dispatch", "success", "skipped", "true", 1),
+            ("push", "success", "failure", "true", 1),
+            ("push", "success", "cancelled", "true", 1),
+            ("push", "failure", "skipped", "true", 1),
+            ("push", "success", "success", "false", 0)):
+        emit(f"gate on a {event} with the plan {plan_result}, the shards {tests}, main_skip {skip or 'unset'} exits",
+             want, step("gate", {"PLAN": plan_result, "TESTS": tests, "SHARDS": "1 2 3 4 5", "EVENT": event,
+                                 "MAIN_SKIP": skip}))
     good = {"CHECK": "merge-gate", "PLAN": "success", "GATE": "success", "SUITE": "full", "SHARDS": "1 2 3 4 5",
             "HEAD_TESTED": "true"}
     emit("merge-gate on a train that passed the full suite on its own head exits", 0, step("train-gate", good))
@@ -498,5 +679,6 @@ if __name__ == "__main__":
         shutil.rmtree(WORK)
     WORK.mkdir(parents=True)
     plan_cases()
+    main_skip_cases()
     step_cases()
     expression_cases()

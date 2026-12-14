@@ -15,6 +15,9 @@ on:
 # - Any other pull request: shard 5 without the bench, as the smoke check, plus shard 2 and/or 3 when the paths it
 #   changes are tested there; a path the plan has no rule for gets 2, 3 and 5. The gui shards 1 and 4 and the bench
 #   run on the train.
+# - A push to main that merged a train runs no shard when main's tree is the train head's own and that head's run passed
+#   merge-gate (tools/ci-main-skip.sh): the full suite already passed on that very tree. Anything else, or any doubt,
+#   runs the full suite. gate passes on that skip, on a push only.
 # main takes a pull request only on a train. The ruleset on main requires gate and merge-gate, and only a pull request
 # from this repository's train/* branch to main publishes a check named merge-gate (the merge-gate job below).
 #
@@ -36,11 +39,15 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # tools/ci-main-skip.sh, on a push: the pull request a commit merged, and the train's run and jobs.
+      actions: read
+      pull-requests: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       shards: ${{ steps.plan.outputs.shards }}
       suite: ${{ steps.plan.outputs.suite }}
       head_tested: ${{ steps.plan.outputs.head_tested }}
+      main_skip: ${{ steps.main-skip.outputs.main_skip }}
     steps:
       # A pull request's checkout is GitHub's merge commit: depth 2 brings its parents, the base and the head, which
       # the plan diffs for the changed paths.
@@ -51,6 +58,15 @@ jobs:
       - name: Every section of test/ in one shard; pick the macOS shards
         id: plan
         run: python3 -I tools/ci-plan.py
+      # Only 'true' skips the shards, and only on a push to main whose tree is the passed train head's. The script
+      # writes false on any doubt; if it fails anyway, the output is unset and the shards run.
+      - name: On a push to main, skip the shards when the train already passed on this tree
+        id: main-skip
+        if: ${{ github.event_name == 'push' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-main-skip.sh
 
   # Pull request runs take turns, so they cannot crowd out main, the merge trains and the hosted macOS slots: this
   # holds a pull request's run until fewer than PR_RUN_CAP (repository variable, default 1; 0 or off: no cap) older
@@ -91,7 +107,7 @@ jobs:
     # Self-hosted only for this repository's own code (GitHub's event, not the plan): the gui shards on the Air's
     # runners, the others on the Studio's when USE_STUDIO_RUNNER is 'true'. Everything else: macos-15.
     needs: [plan, queue]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.main_skip != 'true' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (matrix.gui && vars.GUI_SHARDS_HOSTED != 'true' && fromJSON('["self-hosted","mm","gui"]') || !matrix.gui && vars.USE_STUDIO_RUNNER == 'true' && fromJSON('["self-hosted","mm"]')) || 'macos-15' }}
     timeout-minutes: 50
     strategy:
@@ -204,7 +220,8 @@ jobs:
           pkill -f "^$RUNNER_TEMP/" && sleep 2 && pkill -9 -f "^$RUNNER_TEMP/"; true
 
   # A check to require: green only when the plan ran (every section of test/ in one shard) and every shard it picked
-  # passed. Never skipped: a skipped required check would count as passing.
+  # passed, or, on a push to main only, the shards were skipped because the train passed on main's very tree.
+  # Never skipped: a skipped required check would count as passing.
   gate:
     needs: [plan, test]
     if: always()
@@ -216,11 +233,17 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           TESTS: ${{ needs.test.result }}
           SHARDS: ${{ needs.plan.outputs.shards }}
+          EVENT: ${{ github.event_name }}
+          MAIN_SKIP: ${{ needs.plan.outputs.main_skip }}
         run: |
           echo "plan: $PLAN (macOS shards: ${SHARDS:-none}); the shards: $TESTS"
           if [ "$PLAN" != success ]; then
             echo "::error::the plan job did not pass: a section of test/ in no shard or in two (SHARDS in tools/ci-plan.py), or the plan could not run"
             exit 1
+          fi
+          if [ "$TESTS" = skipped ] && [ "${MAIN_SKIP:-}" = true ] && [ "${EVENT:-}" = push ]; then
+            echo "a push to main whose tree is the train head's that passed merge-gate: the shards were not run again"
+            exit 0
           fi
           if [ "$TESTS" != success ]; then
             echo "::error::a macOS shard did not pass ($TESTS)"
