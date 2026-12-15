@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="768" height="192" viewBox="0 0 384 96" shape-rendering="crispEdges" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="192" viewBox="0 0 830 192" shape-rendering="crispEdges" role="img" aria-labelledby="title desc">
 <title id="title">Jaipur Mughal Garden · Night</title>
 <desc id="desc">Maske sits by a rose lotus. Two strollers pass a carved sandstone bench beside a reflecting pool, with a domed marble pavilion and twin minarets beyond.</desc>
+<g transform="translate(31 0) scale(2)">
 <style>
 .motion{display:none}
 .frame,.wing,.beam{opacity:0}
@@ -75,7 +76,7 @@
 @keyframes twinkle{0%,100%{opacity:.85}5.581207%,33.436501%{opacity:1}10.401339%{opacity:.64}16.997311%{opacity:.84}37.546299%{opacity:.69}79.151657%{opacity:.81}}
 .twinkle{animation:twinkle 19709ms steps(1,end) infinite}
 }
-@media (prefers-reduced-motion:reduce){.motion{display:none}.still{display:inline}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}.motion{display:none}.still{display:inline}}
 </style>
 <defs>
 <clipPath id="park"><path d="M0 0h384v96H0z"/></clipPath>
@@ -108,5 +109,6 @@
 <g class="maske" transform="translate(0 66)"><g class="still"><g transform="translate(198 0)"><g style="transform:translateX(0px) scaleX(1)"><use href="#maske-sit"/></g></g></g><g class="motion"><g class="route"><g class="facing"><g class="frame frame-stride-a"><use href="#maske-stride-a"/></g><g class="frame frame-stride-b"><use href="#maske-stride-b"/></g><g class="frame frame-stride-c"><use href="#maske-stride-c"/></g><g class="frame frame-stride-d"><use href="#maske-stride-d"/></g><g class="frame frame-stand"><use href="#maske-stand"/></g><g class="frame frame-sniff"><use href="#maske-sniff"/></g><g class="frame frame-sit"><use href="#maske-sit"/></g><g class="frame frame-wag"><use href="#maske-wag"/></g><g class="frame frame-breathe"><use href="#maske-breathe"/></g></g></g></g></g>
 <g class="motion"><g transform="translate(60 65)"><g class="mote-0"><path fill="#685841" d="M0 -1h1v1h-1zM0 1h1v1h-1zM-1 0h1v1h-1zM1 0h1v1h-1z"/><path fill="#f9db99" d="M0 0h1v1h-1z"/></g></g><g transform="translate(119 68)"><g class="mote-1"><path fill="#685841" d="M0 -1h1v1h-1zM0 1h1v1h-1zM-1 0h1v1h-1zM1 0h1v1h-1z"/><path fill="#f9db99" d="M0 0h1v1h-1z"/></g></g><g transform="translate(229 72)"><g class="mote-2"><path fill="#685841" d="M0 -1h1v1h-1zM0 1h1v1h-1zM-1 0h1v1h-1zM1 0h1v1h-1z"/><path fill="#f9db99" d="M0 0h1v1h-1z"/></g></g><g transform="translate(281 64)"><g class="mote-3"><path fill="#685841" d="M0 -1h1v1h-1zM0 1h1v1h-1zM-1 0h1v1h-1zM1 0h1v1h-1z"/><path fill="#f9db99" d="M0 0h1v1h-1z"/></g></g><g transform="translate(348 66)"><g class="mote-4"><path fill="#685841" d="M0 -1h1v1h-1zM0 1h1v1h-1zM-1 0h1v1h-1zM1 0h1v1h-1z"/><path fill="#f9db99" d="M0 0h1v1h-1z"/></g></g></g>
 <path fill="#172436" d="M0 87h384v9H0z"/><pattern id="frieze" width="24" height="9" x="0" y="87" patternUnits="userSpaceOnUse"><path fill="#758a95" d="M5 1h1v2h-1zM5 5h1v1h-1zM15 2h1v1h-1zM15 7h1v2h-1zM2 3h1v1h-1zM8 0h1v1h-1zM8 3h1v1h-1zM14 3h1v1h-1zM14 6h1v1h-1zM16 0h1v1h-1zM16 3h1v1h-1zM16 6h1v1h-1zM1 4h1v1h-1zM3 4h1v3h-1zM3 8h1v1h-1zM7 4h1v3h-1zM7 8h1v1h-1zM9 4h1v1h-1zM13 4h1v2h-1zM17 4h1v2h-1zM4 7h3v1h-3zM0 0h1v1h-1zM4 0h1v1h-1zM12 0h1v1h-1zM20 0h1v1h-1zM11 8h1v1h-1zM19 8h1v1h-1zM23 8h1v1h-1z"/><path fill="#98a4ac" d="M15 1h1v1h-1zM15 5h1v1h-1zM4 2h1v1h-1zM4 5h1v1h-1zM6 2h1v1h-1zM6 5h1v1h-1zM14 2h1v1h-1zM14 7h1v1h-1zM16 2h1v1h-1zM16 7h1v1h-1zM5 3h1v2h-1zM13 3h1v1h-1zM13 6h1v1h-1zM17 3h1v1h-1zM17 6h1v1h-1zM2 4h1v2h-1zM8 4h1v2h-1zM12 4h1v2h-1zM18 4h1v2h-1zM21 4h1v1h-1zM4 6h3v1h-3z"/><path fill="#4e6677" d="M21 2h1v1h-1zM21 6h1v1h-1zM21 8h1v1h-1zM20 3h1v1h-1zM20 5h1v1h-1zM22 0h1v1h-1zM22 3h1v1h-1zM22 5h1v1h-1zM1 8h1v1h-1zM5 8h1v1h-1zM9 8h1v1h-1zM13 8h1v1h-1zM17 8h1v1h-1zM2 0h1v1h-1zM6 0h1v1h-1zM10 0h1v1h-1zM14 0h1v1h-1zM18 0h1v1h-1z"/></pattern><path fill="url(#frieze)" d="M0 87h384v9H0z"/>
+</g>
 </g>
 </svg>
