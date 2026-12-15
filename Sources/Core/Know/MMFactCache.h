@@ -26,12 +26,17 @@
 - (V)valueFor:(NSString *)key fingerprint:(NSString *)fingerprint orCompute:(V (^)(void))work wait:(BOOL)wait;
 /// The cached value whatever its fingerprint, or nil.
 - (V)peek:(NSString *)key;
+/// Read the value and its original observation time together when reusing part of a cached answer.
+- (V)peek:(NSString *)key observedAt:(NSTimeInterval *)observedAt;
 /// The subjects currently in the cache, including any read from disk.
 - (NSArray<NSString *> *)keys;
 /// YES when key has no value, or its value was made for another fingerprint.
 - (BOOL)changed:(NSString *)key fingerprint:(NSString *)fingerprint;
 /// Stores value for key now, made for fingerprint. nil removes the key.
 - (void)setValue:(V)value for:(NSString *)key fingerprint:(NSString *)fingerprint;
+/// Take editTime just before sampling so a later invalidation wins even if the sample finishes last.
+- (NSTimeInterval)editTime;
+- (void)setValue:(V)value for:(NSString *)key fingerprint:(NSString *)fingerprint observedAt:(NSTimeInterval)observedAt;
 /// Removes key, so the next read computes it again. A persisted cache forgets it across launches too.
 - (void)drop:(NSString *)key;
 /// Drops every key not in liveKeys, so the cache does not grow with subjects that are gone.

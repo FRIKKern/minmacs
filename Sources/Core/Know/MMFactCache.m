@@ -169,7 +169,12 @@ static NSDictionary *ReadCache(NSString *path) {
 
 - (NSTimeInterval)editTime { return NSDate.date.timeIntervalSince1970; }
 
-- (void)store:(id)value key:(NSString *)key fingerprint:(NSString *)fp {
+- (void)setValue:(id)value for:(NSString *)key fingerprint:(NSString *)fp {
+    [self setValue:value for:key fingerprint:fp observedAt:self.editTime];
+}
+
+- (void)setValue:(id)value for:(NSString *)key fingerprint:(NSString *)fp observedAt:(NSTimeInterval)observedAt {
+    if (!key) return;
     @synchronized (self) {
         [_pending removeObjectForKey:key];
         NSDictionary *old = _entries[key];
@@ -177,8 +182,8 @@ static NSDictionary *ReadCache(NSString *path) {
         // may have added this key since we loaded the file.
         if (!value && !old && !_persist) return;
         if (_maxAge <= 0 && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
-        NSNumber *now = @(self.editTime);
-        NSDictionary *edit = value ? @{@"fp": fp ?: @"", @"at": now, @"value": value} : @{@"deleted": @YES, @"at": now};
+        NSDictionary *edit = value ? @{@"fp": fp ?: @"", @"at": @(observedAt), @"value": value}
+                                   : @{@"deleted": @YES, @"at": @(observedAt)};
         _changed[key] = edit;
         _entries[key] = value ? edit : nil;
         [self saveSoon];
@@ -194,7 +199,7 @@ static NSDictionary *ReadCache(NSString *path) {
     if (fresh || !work) return e[@"value"];
     if (wait) {
         id v = work();
-        [self store:v key:key fingerprint:fingerprint];
+        [self setValue:v for:key fingerprint:fingerprint];
         return v;
     }
     @synchronized (self) {
@@ -205,7 +210,7 @@ static NSDictionary *ReadCache(NSString *path) {
             dispatch_async(_queue, ^{
                 id v = work();
                 @synchronized (self) {
-                    if (self->_pending[key] == pending) [self store:v key:key fingerprint:fp];
+                    if (self->_pending[key] == pending) [self setValue:v for:key fingerprint:fp];
                 }
             });
         }
@@ -214,7 +219,15 @@ static NSDictionary *ReadCache(NSString *path) {
 }
 
 - (id)peek:(NSString *)key {
-    @synchronized (self) { return key ? _entries[key][@"value"] : nil; }
+    return [self peek:key observedAt:NULL];
+}
+
+- (id)peek:(NSString *)key observedAt:(NSTimeInterval *)observedAt {
+    @synchronized (self) {
+        NSDictionary *entry = key ? _entries[key] : nil;
+        if (observedAt) *observedAt = [entry[@"at"] doubleValue];
+        return entry[@"value"];
+    }
 }
 
 - (NSArray<NSString *> *)keys {
@@ -228,12 +241,8 @@ static NSDictionary *ReadCache(NSString *path) {
     }
 }
 
-- (void)setValue:(id)value for:(NSString *)key fingerprint:(NSString *)fingerprint {
-    if (key) [self store:value key:key fingerprint:fingerprint];
-}
-
 - (void)drop:(NSString *)key {
-    if (key) [self store:nil key:key fingerprint:nil];
+    [self setValue:nil for:key fingerprint:nil];
 }
 
 - (void)forget:(NSSet<NSString *> *)liveKeys {

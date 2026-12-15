@@ -37,6 +37,10 @@ if [ "$m0_rc" = 0 ]; then
   MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode locohost --json >"$m0_home/out"
   check "M0: mode locohost reads its configured mode" "0 locohost proactive" \
     "$? $(json "j['expert']+' '+j['mode']" <"$m0_home/out")"
+  MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode noo-noo --json >"$m0_home/out"
+  check "M0: mode noo-noo reads the canonical expert's mode" "0 noonoo proactive" \
+    "$? $(json "j['expert']+' '+j['mode']" <"$m0_home/out")"
+  m0_refused minmacs mode noo-noo eager
   m0_refused minmacs mode locohost eager
   m0_refused minmacs mode idle
   m0_refused minmacs mode locohost workforest

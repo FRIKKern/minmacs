@@ -963,8 +963,9 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     // change that came between the two cost two runs of git status: one for the fingerprint the drop had removed,
     // and one more in the next pass for the drop itself.
     NSDictionary *old;
+    NSTimeInterval observedAt = 0;
     @synchronized (_statusLock) {
-        old = [_git peek:path];
+        old = [_git peek:path observedAt:&observedAt];
         @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; [_dropped removeObject:path]; } }
     }
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
@@ -979,6 +980,8 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #ifdef MM_TESTS
         if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
 #endif
+        // History can finish after another writer invalidates this status.
+        observedAt = _git.editTime;
         status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
     }
     BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
@@ -1003,7 +1006,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
         @synchronized (self) { if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"]; }
-        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
+        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@"" observedAt:observedAt];
     }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (self) { _facts[path] = g ?: NSNull.null; }

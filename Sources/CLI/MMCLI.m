@@ -364,7 +364,8 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
         for (NSUInteger i = start; i < a.all.count; i++) {
             NSString *word = a.all[i];
             if ([@[@"--json", @"--help", @"-h"] containsObject:word]) continue;
-            if (!canNameExpert || !MMExpertNamed(word.lowercaseString)) return YES;
+            NSString *name = word.lowercaseString;
+            if (!canNameExpert || !MMExpertNamed(MMLegacyNames()[name] ?: name)) return YES;
             canNameExpert = NO;
         }
         return NO;

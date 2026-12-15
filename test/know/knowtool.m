@@ -254,6 +254,37 @@ static int DelayedWriter(void) {
     return [[again peek:key] isEqual:clean] ? 0 : 5;
 }
 
+// The other writer invalidates the checkout after status ran but before the index stores its answer.
+static int InFlightStatus(void) {
+    MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:writer forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    __block BOOL dropped = NO;
+    writer.now = 100;
+    MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
+        if (![step isEqual:@"write"]) return;
+        watcher.now = 105;
+        [watcher drop:path];
+        dropped = [watcher saveNow];
+        writer.now = 110;
+    };
+    [index factsFor:tree wait:YES];
+    MMRepoIndexTestStep = nil;
+    if (!dropped || ![writer peek:key][@"sfp"] || ![writer saveNow] || [writer peek:key]) return 1;
+    NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+    if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @105}]) return 2;
+
+    [index factsFor:tree wait:YES];
+    if (![writer saveNow]) return 3;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSTimeInterval at = 0;
+    return [again peek:key observedAt:&at][@"sfp"] && at == 110 ? 0 : 4;
+}
+
 static int Cache(void) {
     __block int computed = 0;
     MMFactCache<NSString *> *c = [[MMFactCache alloc] initWithName:@"know-check" maxAge:0 persist:YES];
@@ -428,6 +459,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         }
         if ([cmd isEqualToString:@"cursor"]) return Cursor();
         if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
+        if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
         if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();
