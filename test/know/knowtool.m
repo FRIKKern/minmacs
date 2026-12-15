@@ -308,6 +308,27 @@ static int PrunedStatusWriters(void) {
     if ([again peek:key] || again.keys.count) return 15;
     [again setValue:clean for:key fingerprint:@"" observedAt:125];
     if (![again saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 125) return 16;
+
+    // The invalidation and identical refresh reach disk together. Only the date distinguishes 110 from 90.
+    key = @"coalesced";
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    if (![watcher saveNow]) return 17;
+    pruner = openCache();
+    pruner.now = 100;
+    [pruner forget:[NSSet set]];
+    [writer setValue:dirty for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+    if ([watcher peek:key observedAt:&at][@"sfp"] || at != 105) return 18;
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:110];
+    if (![watcher saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 19;
+    if (![pruner saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 20;
+    if (![writer saveNow] || [writer peek:key]) return 21;
+    if (![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 22;
+
+    // An identical observation also advances the local date without an intervening invalidation.
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:115];
+    if (![[watcher peek:key observedAt:&at] isEqual:clean] || at != 115) return 23;
     return 0;
 }
 
@@ -606,7 +627,8 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"cache-writer"] && rest.count == 1) {
             MMFactCache *cache = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
             NSString *key = rest.firstObject;
-            [cache setValue:@{@"writer": key, @"sfp": @"clean"} for:key fingerprint:@"same"];
+            // Replaying the same observation must leave the cache file untouched.
+            [cache setValue:@{@"writer": key, @"sfp": @"clean"} for:key fingerprint:@"same" observedAt:100];
             [cache saveIfDue];
             [cache saveNow];
             return 0;

@@ -182,7 +182,8 @@ static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
                 if (next[@"value"]) [rejected addObject:key];
                 continue;
             }
-            if (self->_maxAge <= 0 && next[@"value"] && (!self->_gitDrops || HasStatus(old)) &&
+            if (self->_maxAge <= 0 && next[@"value"] &&
+                (!self->_gitDrops || (HasStatus(old) && [next[@"at"] doubleValue] <= oldAt.doubleValue)) &&
                 [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
             if (next[@"value"] && oldAt.doubleValue > [next[@"at"] doubleValue]) continue;
             out[key] = next;
@@ -216,8 +217,9 @@ static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
         // Even a local miss needs a drop in the locked merge. Another writer
         // may have added this key since we loaded the file.
         if (!value && !old && !_persist && !_gitDrops) return;
-        // A repeated invalidation can advance its timestamp even if its payload is unchanged.
-        if (_maxAge <= 0 && (!_gitDrops || HasStatus(old)) && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
+        // A newer Git observation must survive a stale prune even when its payload is unchanged.
+        if (_maxAge <= 0 && (!_gitDrops || (HasStatus(old) && observedAt <= [old[@"at"] doubleValue])) &&
+            [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
         NSDictionary *edit = value ? @{@"fp": fp ?: @"", @"at": @(observedAt), @"value": value}
                                    : @{@"deleted": @YES, @"at": @(observedAt)};
         if (_gitDrops) {
