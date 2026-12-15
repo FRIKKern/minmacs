@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="830" height="380" viewBox="0 0 830 380" role="img" aria-labelledby="title description">
   <title id="title">MinMacs architecture</title>
   <desc id="description">One Core sampler normally runs every five seconds. It shares a snapshot with MinMacs, LocoHost, WorkForest, Noo-Noo and Insomnia. A shared broker applies rules before asking a model when needed. Core checks actions and records undo before acting. Removed items can be recovered through Git, the Trash or a recovery copy.</desc>
+<g transform="translate(35 0)">
   <style>
     text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; text-anchor: middle; fill: #f3eee4; }
     .heading { font-size: 24px; font-weight: 650; }
@@ -9,6 +10,8 @@
     .box { stroke: #57504a; }
     .shared { fill: #2c2826; }
     .routes { fill: none; stroke: #a89d91; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important } }
   </style>
 
   <rect x=".5" y=".5" width="759" height="379" rx="14" fill="#201e1d" stroke="#46403b"/>
@@ -56,4 +59,5 @@
   <rect class="box shared" x="385" y="285" width="348" height="68" rx="8"/>
   <text class="heading" x="559" y="314">Undo and recovery</text>
   <text class="detail" x="559" y="338">Git, Trash and recovery copies</text>
+</g>
 </svg>
