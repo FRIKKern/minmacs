@@ -339,7 +339,10 @@ check "migrate: 1.2's folder: every folder made is 0700 or 0755, none without x"
 check "migrate: 1.2's folder: it made folders to check" yes "$([ "$(find "$mg_v12s/race" -type d | grep -c .)" -gt 500 ] && echo yes || echo no)"
 check "migrate: 1.2's folder: no folder of the socket is left" "" "$(ls -a "$mg_v12s" | grep -E '^\.s[0-9]+$')"
 check "migrate: 1.2's files stay as they were" "644 644" "$(stat -f '%Lp' "$mg_v12s/rules.json") $(stat -f '%Lp' "$mg_v12s/rules.json.lock")"
-check "migrate: nothing in Core sets the umask" 0 "$(grep -rn 'umask(' Sources | grep -v '^[^:]*:[0-9]*: *//' | grep -c .)"
+# A process-wide umask change can race other threads in MinMacs.app. Rev 3 §3 L82 requires
+# standalone minmacsd to set umask(077) at startup, before it starts any threads.
+check "migrate: nothing in MinMacs.app sets the umask" 0 \
+  "$(grep -rn 'umask(' Sources | grep -v '^Sources/Daemon/minmacsd_main\.c:' | grep -v '^[^:]*:[0-9]*: *//' | grep -c .)"
 
 # ----- The repair at Core's start -----
 # A test home with the folder the owner's Mac had, core at 0600, an expert folder and core/trashed at 0600 below it, a

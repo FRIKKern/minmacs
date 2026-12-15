@@ -32,11 +32,18 @@ int MMOpenFile(int dir, const char *name, int flags) {
     return -1;
 }
 
-static int privateDir(int parent, const char *name) {
+typedef enum { SupportRoot, PrivateState } DirKind;
+
+static int openDir(int parent, const char *name, DirKind kind) {
     if (mkdirat(parent, name, 0700) && errno != EEXIST) return -1;
     int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
-    if (fd >= 0 && !fstat(fd, &st) && owned(st, S_IFDIR)) return fd;
+    if (fd >= 0 && !fstat(fd, &st)) {
+        // MMStore normally creates the support root as 0755. Only v2 must be private.
+        if (kind == SupportRoot) {
+            if (S_ISDIR(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 0022)) return fd;
+        } else if (owned(st, S_IFDIR)) return fd;
+    }
     if (fd >= 0) close(fd);
     return -1;
 }
@@ -228,10 +235,10 @@ bool MMStateOpen(MMState *s, const char *root) {
     if (!*leaf || !strcmp(leaf, ".") || !strcmp(leaf, "..")) return false;
     int parent = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
     if (parent < 0) return false;
-    int r = privateDir(parent, leaf);
+    int r = openDir(parent, leaf, SupportRoot);
     close(parent);
     if (r < 0) return false;
-    s->dir = privateDir(r, "v2");
+    s->dir = openDir(r, "v2", PrivateState);
     close(r);
     if (s->dir < 0) return false;
     s->lock = MMOpenFile(s->dir, "core.lock", O_RDWR | O_CREAT);

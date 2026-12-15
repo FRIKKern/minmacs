@@ -68,3 +68,17 @@ check "daemon: persistent epoch, new run and unverified lookalike retained and r
 v2_stop
 perl -e 'alarm shift; exec @ARGV' 4 "$v2_server" --root "$v2_dir/$(printf '%0110d' 0)"
 check "daemon: refuse an overlong socket path" 73 "$?"
+
+v2_root="$MINMACS_HOME/vp"
+mkdir -m 775 "$v2_root"
+perl -e 'alarm shift; exec @ARGV' 4 "$v2_server" --root "$v2_root"
+check "daemon: refuse a 0775 support root" 73 "$?"
+[ ! -e "$v2_root/v2" ]
+check "daemon: leave the writable support root untouched" 0 "$?"
+chmod 755 "$v2_root"
+v2_start
+fixture_run 10 sh -c 'until [ -s "$1" ]; do sleep 0.05; done' "$0" "$v2_root/v2/system.pulse.v1.json"
+check "daemon: publish a pulse under an existing 0755 support root" 0 "$?"
+check "daemon: preserve the support root and create private state" "755 700" \
+  "$(stat -f '%Lp' "$v2_root") $(stat -f '%Lp' "$v2_root/v2")"
+v2_stop
