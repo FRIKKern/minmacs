@@ -161,7 +161,9 @@ static NSDictionary *ReadCache(NSString *path) {
     @synchronized (self) {
         [_pending removeObjectForKey:key];
         NSDictionary *old = _entries[key];
-        if (!value && !old) return;
+        // Even a local miss needs a drop in the locked merge. Another writer
+        // may have added this key since we loaded the file.
+        if (!value && !old && !_persist) return;
         if (_maxAge <= 0 && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
         NSDate *now = NSDate.date;
         _changed[key] = now;

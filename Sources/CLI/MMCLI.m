@@ -355,6 +355,15 @@ static BOOL FormMutates(MMVerbSpec *spec, NSArray<NSString *> *words);
 static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     if (MMLegacyEffectsAllowed()) return NO;
     if ([spec.verb isEqual:@"_investigate-tools"]) return YES;
+    // Check every argument before the preview exemption. Experts can consume
+    // option values that MMArgs would count as positional words.
+    if ([spec.verb isEqual:@"mode"]) {
+        // Resolve inserts the expert for the WorkForest alias.
+        NSUInteger start = [a.program isEqual:@"workforest"] && [a.all.firstObject isEqual:@"workforest"] ? 1 : 0;
+        for (NSUInteger i = start; i < a.all.count; i++)
+            if (![@[@"--json", @"--help", @"-h"] containsObject:a.all[i]]) return YES;
+        return NO;
+    }
     // Only the bare flag is a preview every verb understands. A valued flag must
     // not exempt a mutating form, including those declared as !--dry-run.
     if (a.dryRun && ![a option:@"--dry-run"]) return NO;
@@ -363,10 +372,12 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     if ([verb isEqual:@"close"] && words.count == 1) return NO; // missing target, print usage
     if ([verb isEqual:@"keep"] && !first) return NO;
     if ([verb isEqual:@"apps"]) return first && ![@[@"list", @"plan", @"classify", @"rules"] containsObject:first];
-    // Core takes an expert then a mode. LocoHost reads the first word alone.
-    if ([verb isEqual:@"mode"]) return MMModeFrom(first) >= 0 || MMModeFrom([a word:1]) >= 0;
     if ([verb isEqual:@"unattended"]) return first != nil;
-    if ([verb isEqual:@"where"]) return [a has:@"--go"];
+    // LocoHost also sees flags after -- and splits valued options at '='.
+    if ([verb isEqual:@"where"]) {
+        for (NSString *word in a.all) if ([word isEqual:@"--go"] || [word hasSuffix:@"=--go"]) return YES;
+        return [a has:@"--go"];
+    }
     if ([verb isEqual:@"open"]) return YES;
     if ([verb isEqual:@"restore"] && !spec.mutatingForms.count && !spec.mutates) return first != nil;
     if ([verb isEqual:@"investigate"]) return [a has:@"--yes"];

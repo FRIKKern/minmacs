@@ -408,6 +408,7 @@ static NSDictionary *PlaceJSON(MMPlace *p) {
 
 static int Where(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost where <port> [--go] [--json]");
+    if (!MMLegacyEffectsAllowed() && !a.dry && [a has:@"--go"]) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) return NoHost(a.arg1);
@@ -641,7 +642,8 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
 
 static int Mode(MMLHArgs *a) {
     MMMode now = MMModeFor(kExpert);
-    if (a.arg1) {
+    if (a.arg1 && ![a.arg1 isEqual:@"-h"]) {
+        if (!MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
         NSInteger m = MMModeFrom(a.arg1);
         if (m < 0) return Usage(@"locohost mode [idle|proactive|eager]");
         if (!a.dry) MMSetMode(kExpert, (MMMode)m, @"cli");

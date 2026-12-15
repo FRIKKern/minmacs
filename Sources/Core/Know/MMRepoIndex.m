@@ -839,6 +839,9 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
             NSMutableDictionary *m = [v mutableCopy];
             [m removeObjectForKey:@"sfp"];
             [_git setValue:m for:w.path fingerprint:@""];
+        } else if (caches) {
+            // A writer with a different snapshot may have saved a clean status.
+            [_git drop:w.path];
         }
     }
     if (!caches) return;

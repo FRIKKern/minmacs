@@ -32,6 +32,9 @@
 @interface MMFactCache (Drain)
 - (void)drain;
 @end
+@interface MMRepoIndex (CursorCheck)
+- (void)dropStatus:(MMWorktree *)tree;
+@end
 BOOL MMWhereCached(MMProcKey key);   // MMWhere.m
 int MMKnowResilience(void);          // resilience.m
 
@@ -189,7 +192,31 @@ static int Cursor(void) {
     if ([[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] != 42) return 4;
     MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
     if ([again peek:@"removed"] || [again peek:@"edited"][@"sfp"]) return 5;
-    return [[again peek:@"other"][@"sfp"] isEqual:@"clean"] ? 0 : 6;
+    if (![[again peek:@"other"][@"sfp"] isEqual:@"clean"]) return 6;
+
+    // The index loaded before a second writer cached this checkout. Its event
+    // must invalidate the on-disk status even though the index has no local row.
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:git forKey:@"git"];
+    [again setValue:@{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}} for:key fingerprint:@""];
+    if (![again saveNow] || [git peek:key]) return 7;
+    NSDictionary *(^disk)(void) = ^{
+        return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:pathOnDisk] options:0 error:nil];
+    };
+    if (![disk()[key][@"value"][@"sfp"] isEqual:@"clean"]) return 8;
+    MMFolderWatch *next = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
+        [index dropStatus:tree];
+    }];
+    [next setValue:[^BOOL{
+        if (![git saveNow]) return NO;
+        NSDictionary *saved = disk();
+        return !saved[key] && [saved[@"other"][@"value"][@"sfp"] isEqual:@"clean"];
+    } copy] forKey:@"beforeSave"];
+    event++;
+    [next handle:1 paths:&path flags:&flags ids:&event];
+    return [[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] == 43 ? 0 : 9;
 }
 
 static int Cache(void) {

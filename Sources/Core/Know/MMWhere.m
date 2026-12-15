@@ -4,6 +4,7 @@
 // exact than the cmux tab that started tmux. Then Terminal and iTerm2 by tty, then the responsible app.
 // AppKit is used for NSRunningApplication and NSWorkspace only, as Sources/Core/README.md allows. Nothing is drawn.
 #import "Core/Know/MMWhere.h"
+#import "Core/MMStabilization.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMGit.h"
@@ -402,6 +403,7 @@ BOOL MMPlaceGoable(MMPlace *w) {
 }
 
 BOOL MMGoTo(MMPlace *w, NSString **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     if (!w) { if (error) *error = @"nowhere to go"; return NO; }
     if (w.kind == MMPlaceCmux) {
         NSString *cmux = CmuxPath();

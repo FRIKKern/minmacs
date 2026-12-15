@@ -28,9 +28,23 @@ if [ "$m0_rc" = 0 ]; then
   }
   m0_refused locohost open 3000 --dry-run=1
   m0_refused locohost open 3000 --dry-run=true
+  m0_refused locohost where 3000 -- --go
+  m0_refused locohost where 3000 --port=--go
+  m0_prefs="$m0_home/Preferences/no.guerrilla.minmacs.plist"
+  cp "$m0_prefs" "$m0_home/prefs-before"
+  m0_refused locohost mode --port 3000 --hours 1 EaGeR
+  cmp -s "$m0_home/prefs-before" "$m0_prefs"
+  check "M0: the mode behind valued options leaves preferences unchanged" 0 "$?"
+  m0_refused locohost mode --port=3000
+  m0_refused locohost mode --dry-run eager
+  m0_refused workforest mode --json=1
   m0_refused locohost mode EaGeR
   m0_refused minmacs mode WorkForest PROACTIVE
   m0_refused minmacs mode WorkForest PROACTIVE --dry-run=1
+  for m0_flag in --json --help -h; do
+    MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" locohost mode "$m0_flag" >"$m0_home/out" 2>"$m0_home/err"
+    check "M0: locohost mode $m0_flag still displays the mode" "0 1" "$? $(grep -c proactive "$m0_home/out")"
+  done
   m0_cli locohost Mode PROACTIVE >"$m0_home/out" 2>"$m0_home/err"
   check "M0: an unknown mixed-case verb stays local" 2 "$?"
   check "M0: bare --dry-run still previews without opening a browser" "would open http://localhost:3000" \
