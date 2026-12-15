@@ -133,7 +133,7 @@ static void record(Daemon *d, MMKernelSample sample, double awake) {
                          .cpuPct = s.cpu >= 0 ? (unsigned)s.cpu : UINT32_MAX, .phase = decision.phase};
         uint64_t previous = d->ring.generation;
         MMSummary summary = MMInventorySummary();
-        if (!MMRingAppend(&d->ring, point, summary.known ? summary.owners : NULL)) {
+        if (!MMRingAppendMeasured(&d->ring, point, summary.known ? summary.owners : NULL, summary.ownerWall)) {
             notice(d, RingAppendFailure, s.monotonic);
             d->changeAt = 0;
             close(d->ring.fd);

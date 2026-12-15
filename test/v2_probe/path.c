@@ -6,15 +6,17 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int links;
+static int links, foreign;
 static int checkedStat(int fd, const char *name, struct stat *st, int flags) {
     assert(flags & AT_SYMLINK_NOFOLLOW);
     assert(strcmp(name,"beyond") && strcmp(name,"git"));
     if (!strcmp(name,"candidate")) links++;
-    return fstatat(fd,name,st,flags);
+    int rc = fstatat(fd,name,st,flags);
+    if (!rc && !strcmp(name,"synthetic-volume")) { foreign++; st->st_dev = -1; }
+    return rc;
 }
 static int checkedOpen(int fd, const char *name, int flags) {
-    assert(strcmp(name,"candidate") && strcmp(name,"beyond"));
+    assert(strcmp(name,"synthetic-volume") && strcmp(name,"candidate") && strcmp(name,"beyond"));
     return openat(fd,name,flags);
 }
 
@@ -28,7 +30,7 @@ static int checkedOpen(int fd, const char *name, int flags) {
 #undef fstatat
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 2 && MMStartupVolumes());
     int dir = open(argv[1],O_DIRECTORY | O_CLOEXEC);
     assert(dir >= 0 && !mkdirat(dir,"synthetic-volume",0700));
     assert(!symlinkat("synthetic-volume",dir,"candidate"));
@@ -36,6 +38,8 @@ int main(int argc, char **argv) {
     assert(snprintf(path,sizeof path,"%s/candidate/beyond/git",argv[1]) < (int)sizeof path);
     struct stat st;
     assert(!candidate(path,&st) && links == 1);
+    assert(snprintf(path,sizeof path,"%s/synthetic-volume/beyond/git",argv[1]) < (int)sizeof path);
+    assert(!candidate(path,&st) && foreign == 1);
     close(dir);
     return 0;
 }

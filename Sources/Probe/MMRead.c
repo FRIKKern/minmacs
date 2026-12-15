@@ -10,40 +10,106 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-// Walk components from an already admitted parent. The only allowed transition
-// at startup is from the sealed root to the startup Data volume.
-int MMDir(int parent, const char *relative, dev_t dev) {
-    char path[PATH_MAX];
-    if (parent < 0 || !*relative || strlcpy(path, relative, sizeof path) >= sizeof path) return -1;
-    if (!dev && (!strncasecmp(relative,"Volumes/",8) ||
-        !strncasecmp(relative,"System/Volumes/",15))) return -1;
-    int fd = fcntl(parent,F_DUPFD_CLOEXEC,0);
-    char *cursor = path, *name;
-    while (fd >= 0 && (name = strsep(&cursor, "/"))) {
-        struct stat st;
-        struct statfs fs;
-        int child = -1;
+// Darwin firmlinks can report the Data device even at the sealed root.
+// Admit only the mounted startup pair, without probing other mount paths.
+static dev_t devices[2];
+
+bool MMStartupVolumes(void) {
+    devices[0] = devices[1] = 0;
+    int count = getfsstat(NULL,0,MNT_NOWAIT);
+    if (count <= 0 || count > 4096) return false;
+    struct statfs *fs = calloc(count+1,sizeof *fs);
+    if (!fs) return false;
+    int n = getfsstat(fs,(count+1)*sizeof *fs,MNT_NOWAIT);
+    if (n <= 0 || n > count) { free(fs); return false; }
+    for (int i = 0; i < n; i++) {
+        if (!(fs[i].f_flags & MNT_LOCAL) || (fs[i].f_flags & MNT_REMOVABLE) ||
+            strcmp(fs[i].f_fstypename,"apfs")) continue;
+        if (!strcmp(fs[i].f_mntonname,"/")) devices[0] = fs[i].f_fsid.val[0];
+        if (!strcmp(fs[i].f_mntonname,"/System/Volumes/Data")) devices[1] = fs[i].f_fsid.val[0];
+    }
+    free(fs);
+    return devices[0] && devices[1];
+}
+
+static bool admitted(dev_t dev) {
+    return dev && (dev == devices[0] || dev == devices[1]);
+}
+
+static int component(int parent, const char *name, const dev_t *fixed, bool directory) {
+    struct stat st, opened;
+    if (!*name || strchr(name,'/') || !strcmp(name,".") || !strcmp(name,"..")) {
         errno = EINVAL;
-        if (*name && strcmp(name, ".") && strcmp(name, "..") &&
-            !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode) &&
-            (!dev || dev == st.st_dev)) {
-            child = openat(fd, name, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            struct stat opened;
-            if (child >= 0 && (fstat(child, &opened) || opened.st_dev != st.st_dev ||
-                opened.st_ino != st.st_ino || fstatfs(child, &fs) || !(fs.f_flags & MNT_LOCAL) ||
-                (fs.f_flags & MNT_REMOVABLE) || (strcmp(fs.f_mntonname, "/") &&
-                strcmp(fs.f_mntonname, "/System/Volumes/Data")))) {
-                close(child);
-                child = -1;
-                errno = EXDEV;
-            }
-        }
+        return -1;
+    }
+    if (fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW)) return -1;
+    if (!admitted(st.st_dev) || (fixed && st.st_dev != *fixed) ||
+        !(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode))) {
+        errno = EXDEV;
+        return -1;
+    }
+    int fd = openat(parent,name,O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (directory ? O_DIRECTORY : O_NONBLOCK));
+    if (fd >= 0 && (fstat(fd,&opened) || opened.st_dev != st.st_dev || opened.st_ino != st.st_ino ||
+                    !(directory ? S_ISDIR(opened.st_mode) : S_ISREG(opened.st_mode)))) {
+        close(fd);
+        errno = EXDEV;
+        return -1;
+    }
+    return fd;
+}
+
+int MMRegular(int dir, const char *name, dev_t dev) {
+    return component(dir,name,&dev,false);
+}
+
+static int descend(int fd, char *path, const dev_t *fixed) {
+    char *name;
+    while (fd >= 0 && (name = strsep(&path,"/"))) {
+        int child = component(fd,name,fixed,true);
         int error = errno;
         close(fd);
         if (child < 0) errno = error;
         fd = child;
     }
     return fd;
+}
+
+// Only startup paths can cross between the two admitted devices.
+int MMStartupDir(const char *absolute) {
+    char path[PATH_MAX];
+    if (*absolute != '/' || !strncasecmp(absolute,"/Volumes/",9) ||
+        !strncasecmp(absolute,"/System/Volumes/",16) ||
+        strlcpy(path,absolute+1,sizeof path) >= sizeof path) return -1;
+    return descend(open("/",O_DIRECTORY | O_CLOEXEC),path,NULL);
+}
+
+int MMDir(int parent, const char *relative, dev_t dev) {
+    char path[PATH_MAX];
+    if (!admitted(dev) || parent < 0 || strlcpy(path,relative,sizeof path) >= sizeof path) return -1;
+    return descend(fcntl(parent,F_DUPFD_CLOEXEC,0),path,&dev);
+}
+
+bool MMHomePath(const MMProbe *p, const char *path) {
+    size_t n = strlen(p->home);
+    if (strncmp(path,p->home,n) || path[n] != '/') return false;
+    const char *blocked[] = {"Desktop/","Documents/","Downloads/","Library/Mobile Documents/","Library/CloudStorage/"};
+    for (unsigned i = 0; i < sizeof blocked/sizeof *blocked; i++)
+        if (!strncasecmp(path+n+1,blocked[i],strlen(blocked[i]))) return false;
+    return true;
+}
+
+bool MMGitPathsForTree(const MMProbe *p, int tree, char admin[PATH_MAX], char common[PATH_MAX]) {
+    char link[PATH_MAX];
+    if (!MMRead(tree,".git",link,sizeof link) || strncmp(link,"gitdir: ",8)) return false;
+    size_t n = strlen(link);
+    if (link[n-1] == '\n') link[n-1] = 0;
+    if (strchr(link,'\n') || !MMHomePath(p,link+8)) return false;
+    strcpy(admin,link+8);
+    char *part = strstr(link+8,"/.git/worktrees/");
+    if (!part || strchr(part+16,'/') || !part[16]) return false;
+    part[5] = 0;
+    strcpy(common,link+8);
+    return true;
 }
 
 bool MMAbsent(int dir, const char *name) {
@@ -56,7 +122,7 @@ bool MMRead(int dir, const char *name, char *out, size_t cap) {
     if (!cap || strchr(name, '/') || fstat(dir, &parent) ||
         fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) ||
         st.st_dev != parent.st_dev || st.st_uid != getuid() || st.st_nlink != 1 || st.st_size < 0 || (size_t)st.st_size >= cap) return false;
-    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = MMRegular(dir,name,parent.st_dev);
     if (fd < 0) return false;
     struct stat end;
     ssize_t n = read(fd, out, cap);
@@ -117,7 +183,7 @@ int MMRun(char *argv[], char *out, size_t cap) {
 // The build ships the validated agent and clutter rows beside this worker.
 // Only reviewed identifiers can select files from those two directories.
 bool MMRegistryHas(MMProbe *p, const char *kind, const char *key) {
-    int fd = open(p->registry,O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    int fd = MMStartupDir(p->registry);
     struct stat st;
     if (fd < 0) return false;
     int dir = fstat(fd,&st) ? -1 : MMDir(fd,kind,st.st_dev);

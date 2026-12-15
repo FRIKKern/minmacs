@@ -44,6 +44,11 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
                 return "overlap";
     }
     qsort(rows,q->count,sizeof *rows,compare);
+    // CWD and read-only opens leave no filesystem event. Sample once for
+    // all candidates, including the containing checkout of a config file.
+    bool occupied[64] = {0}, candidate = false;
+    for (unsigned i = 0; i < q->count; i++) candidate |= *rows[i]->grade != 'V';
+    bool verified = candidate && MMActivity(MMInventoryHome(),rows,q->count,occupied);
     uint64_t now = MMSeconds(), wall = time(NULL), expiry = now+299, bytes = 0;
     char targets[8192] = "", rejected[8192] = "", pending[8192] = "";
     for (unsigned i = 0; i < q->count; i++) {
@@ -52,11 +57,15 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         bool veto = *r->grade == 'V';
         bool permanent = !strcmp(q->mode,"permanent");
         bool deny = !strcmp(why,"contains_config") || (*r->grade == 'R' && (permanent || q->count != 1)) ||
-                    !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
+                    !strcmp(why,"path_case_drift") || !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
                     !strcmp(why,"locked") || !strcmp(why,"ignored_non_p2") || !strcmp(why,"nested_repo");
         if (!veto && (r->expires <= wall || r->observed > now || now-r->observed >= 299)) {
             veto = true;
             why = "expired";
+        }
+        if (!veto && !deny && (!verified || occupied[i])) {
+            deny = true;
+            why = occupied[i] ? "occupied" : "unverified_activity";
         }
         char item[160];
         if (veto || deny) {
@@ -81,6 +90,7 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
             "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","
             "\"targets\":[%s],\"uid\":%u}",expiry,state->host,q->mode,state->run,targets,getuid());
         if (length < 0 || length >= (int)sizeof canonical || expiry <= now || expiry-now >= 300) return "invalid";
+        if (!MMInventoryCurrent(inventory->generation)) return "stale";
         Plan *p = reserve(now,canonical);
         if (!p) return "busy";
         strcpy(p->canonical,canonical);

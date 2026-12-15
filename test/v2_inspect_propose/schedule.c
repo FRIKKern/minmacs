@@ -18,8 +18,8 @@ int main(int argc, char **argv) {
     current.measured = now-7;
     current.index.count = 1;
     MMRow *r = current.index.rows;
-    *r = (MMRow){.id="aa",.kind="trees",.bytes=123456,.observed=now-7,.grade="P",.expires=time(NULL)+600};
-    covered = true;
+    *r = (MMRow){.id="aa",.kind="trees",.bytes=123456,.observed=now-7,.measuredWall=1234,.grade="P",.expires=time(NULL)+600};
+    MMCoverage('S');
     needsScan = false;
     for (unsigned i = 0; i < 5; i++) {
         sample.observation.activityKnown = true;
@@ -54,7 +54,10 @@ int main(int argc, char **argv) {
     MMCoverage('L');
     assert(MMInventorySummary().dirty && !MMInventorySummary().reclaim && !strcmp(r->reason,"pending"));
     MMCoverage('R');
+    assert(watchNeedsRestart && !merge("discover",NULL,&batch,now));
     assert(MMInventorySummary().dirty && !MMInventorySummary().reclaim);
+    MMCoverage('S');
+    assert(!watchNeedsRestart && needsScan && MMInventorySummary().dirty && !MMInventorySummary().reclaim);
     batch.partial = 1;
     assert(!merge("discover",NULL,&batch,now));
     assert(current.index.count == 1 && r->observed == now-7 && r->bytes == 123456 && current.measured == now-7);
@@ -63,11 +66,29 @@ int main(int argc, char **argv) {
     batch.rows[0] = (MMRow){.id="aa",.kind="trees",.bytes=MMUnknownSize,.reason="pending",.grade="V"};
     assert(merge("discover",NULL,&batch,now));
     assert(r->observed == now-7 && r->bytes == 123456 && MMInventorySummary().dirty);
+    assert(MMInventorySummary().ownerWall[0] == 1234);
     batch.rows[0] = (MMRow){.id="aa",.kind="trees",.bytes=10,.grade="P",.expires=time(NULL)+600};
     batch.rows[1] = (MMRow){.id="bb",.kind="trees",.rid="cc",.bytes=3000000,.grade="R",.expires=time(NULL)+600};
     batch.count = 2;
     assert(merge("tree","aa",&batch,now));
     assert(!MMInventorySummary().dirty && MMInventorySummary().reclaim == 10);
+    const char *domains[] = {"ports","staged","disk2"};
+    for (unsigned i = 0; i < 3; i++) {
+        batch.count = 1;
+        batch.rows[0] = (MMRow){.bytes=777,.measuredWall=456};
+        strcpy(batch.rows[0].id,domains[i]);
+        strcpy(batch.rows[0].kind,i == 2 ? "disk" : domains[i]);
+        if (i == 2) strcpy(batch.rows[0].owner,"t3db");
+        assert(merge(domains[i],NULL,&batch,now-7));
+        batch.partial = 1;
+        batch.rows[0].bytes = 0;
+        assert(!merge(domains[i],NULL,&batch,now));
+        MMRow *old = &current.index.rows[current.index.count-1];
+        assert(old->bytes == 777 && old->observed == now-7 && old->measuredWall == 456);
+        batch.partial = 0;
+    }
+    MMSummary summary = MMInventorySummary();
+    assert(summary.owners[2] == 777 && summary.ownerWall[2] == 456);
     MMRequestProof("aa");
     MMRequestProof("aa");
     MMRequestProof("bb");

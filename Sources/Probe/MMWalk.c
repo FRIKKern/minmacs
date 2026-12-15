@@ -10,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/snapshot.h>
 #include <sys/vnode.h>
+#include <time.h>
 #include <unistd.h>
 
 MMRow *MMAdd(MMProbe *p, const char *kind, const char *id, const char *owner) {
@@ -113,6 +114,7 @@ void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]) {
     free(w.seen);
     if (why) { strcpy(row->reason, why); return; }
     row->bytes = w.total;
+    row->measuredWall = time(NULL);
     if (hash) {
         unsigned char sum[32];
         CC_SHA256_Final(sum, &w.digest);
@@ -121,7 +123,7 @@ void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]) {
 }
 
 static bool group(MMProbe *p, int fd) {
-    int copy = openat(fd,".",O_DIRECTORY | O_CLOEXEC);
+    int copy = fcntl(fd,F_DUPFD_CLOEXEC,0);
     if (copy < 0) { p->reply.partial = 1; return false; }
     DIR *dir = fdopendir(copy);
     if (!dir) { close(copy); p->reply.partial = 1; return false; }
@@ -138,11 +140,12 @@ static bool group(MMProbe *p, int fd) {
         if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
         if (entry->d_type == DT_DIR) { children = true; break; }
     }
+    rewinddir(dir);
     closedir(dir);
     return children;
 }
 
-static void scan(MMProbe *p, int fd, const char *root, const char *owner, unsigned depth) {
+static void scan(MMProbe *p, int fd, const char *root, const char *owner, unsigned depth, MMVisit visit) {
     DIR *dir = fdopendir(fd);
     if (!dir) { close(fd); p->reply.partial = 1; return; }
     struct dirent *entry;
@@ -166,7 +169,7 @@ static void scan(MMProbe *p, int fd, const char *root, const char *owner, unsign
         int sub = MMDir(fd,name,p->dev);
         if (sub < 0 && S_ISDIR(st.st_mode)) p->reply.partial = 1;
         if (sub >= 0 && !depth && MMAbsent(sub,".git") && group(p,sub)) {
-            scan(p,sub,path,owner,1);
+            scan(p,sub,path,owner,1,visit);
             continue;
         }
         MMHash(path,strlen(path),hash);
@@ -178,22 +181,15 @@ static void scan(MMProbe *p, int fd, const char *root, const char *owner, unsign
             r->ino = st.st_ino;
             if (sub < 0) strcpy(r->reason,"volume_or_link");
             else if (MMAbsent(sub,".git")) strcpy(r->reason,"unregistered");
-            else if (!*p->select) strcpy(r->reason,"pending");
-            else {
-                char inventory[65];
-                MMMeasure(p,sub,r,inventory);
-                if (r->bytes != MMUnknownSize) MMGitCheck(p,r,sub,path,inventory);
-                else if (!strcmp(r->reason,"incomplete") || !strcmp(r->reason,"unreadable") ||
-                         !strcmp(r->reason,"memory") || !strcmp(r->reason,"volume") ||
-                         strstr(r->reason,"_limit")) p->reply.partial = 1;
-            }
+            else if (visit) visit(p,r,sub,path);
+            else strcpy(r->reason,"pending");
         }
         if (sub >= 0) close(sub);
     }
     closedir(dir);
 }
 
-void MMDiscover(MMProbe *p) {
+void MMDiscover(MMProbe *p, MMVisit visit) {
     const char *roots[] = {"pilot-worktrees",".t3/worktrees"};
     for (int i = 0; i < 2; i++) {
         int fd = MMDir(p->homeFD,roots[i],p->dev);
@@ -203,7 +199,7 @@ void MMDiscover(MMProbe *p) {
         }
         char path[PATH_MAX];
         if (snprintf(path,sizeof path,"%s/%s",p->home,roots[i]) >= (int)sizeof path) { close(fd); p->reply.partial = 1; continue; }
-        scan(p,fd,path,i ? "t3-worktrees" : "pilot-worktrees",0);
+        scan(p,fd,path,i ? "t3-worktrees" : "pilot-worktrees",0,visit);
     }
 }
 

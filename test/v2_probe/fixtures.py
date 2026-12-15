@@ -28,7 +28,7 @@ def git(*args):
 
 
 class Row(c.Structure):
-    _fields_ = [(key, c.c_uint64) for key in ("bytes", "dev", "ino", "expires", "observed")] + [
+    _fields_ = [(key, c.c_uint64) for key in ("bytes", "dev", "ino", "expires", "observed", "measuredWall")] + [
         (key, c.c_char * n) for key, n in zip(("id", "owner", "kind", "reason", "fingerprint", "rid", "grade"),
                                             (33, 24, 12, 48, 65, 65, 2))]
 
@@ -42,6 +42,8 @@ def make(root):
     repo = root / "repo"
     git("init", "-q", "-b", "main", repo)
     (repo / "a").write_text("one")
+    (repo / "Sources").mkdir()
+    (repo / "Sources/File.txt").write_text("two")
     (repo / ".gitignore").write_text(".env\nnode_modules/\nextra\n")
     (repo / "package-lock.json").write_text("{}")
     git("-C", repo, "add", ".")
@@ -111,6 +113,14 @@ def run(root, binary):
     check("verified", "P")
     assert probe("tree", digest(str(other))[:32])[0].grade == b"P"
     assert probe("staged")[0].reason == b"waiting"
+    deep = root / "staged/record-1"
+    for _ in range(49):
+        deep = deep / "sub"
+        deep.mkdir()
+    assert probe("staged", incomplete=True)[0].bytes == 2**64-1
+    for _ in range(49):
+        deep.rmdir()
+        deep = deep.parent
     db = sqlite3.connect(root / "minmacs.sqlite")
     db.execute("insert into rows(rid,tbl,state) values ('record-1','undo','done')")
     db.commit()
@@ -143,6 +153,11 @@ def run(root, binary):
         (path / name).write_text("kept")
         check(reason)
         (path / name).unlink()
+    git("-C", path, "config", "core.ignoreCase", "true")
+    for original_name, changed in (("Sources/File.txt", "Sources/file.txt"), ("Sources", "sources")):
+        (path / original_name).rename(path / changed)
+        check("path_case_drift" if (path / original_name).exists() else "dirty")
+        (path / changed).rename(path / original_name)
     git("-C", path, "config", "core.filemode", "false")
     (path / "a").chmod(0o755)
     assert not git("-C", path, "status", "--porcelain")

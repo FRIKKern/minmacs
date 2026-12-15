@@ -85,14 +85,14 @@ static int fullPath(sqlite3_vfs *v, const char *name, int n, char *out) {
 
 int main(int argc, char **argv) {
     if (argc != 3 || argv[1][0] != '/' || !MMToken(argv[2],64)) return 64;
-    int root = open("/",O_DIRECTORY | O_CLOEXEC);
-    int dir = MMDir(root,argv[1]+1,0);
+    if (!MMStartupVolumes()) return 1;
+    int dir = MMStartupDir(argv[1]);
     const char *names[] = {"minmacs.sqlite","minmacs.sqlite-wal"};
     if (dir < 0 || !MMAbsent(dir,"minmacs.sqlite-journal")) return 1;
     struct stat parent;
     if (fstat(dir,&parent)) return 1;
     for (int i = 0; i < 2; i++) {
-        files[i] = openat(dir,names[i],O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        files[i] = MMRegular(dir,names[i],parent.st_dev);
         if (i && files[i] < 0 && MMAbsent(dir,names[i])) continue;
         struct stat *s = &original[i];
         if (fstat(files[i],s) || !S_ISREG(s->st_mode) || s->st_nlink != 1 || s->st_uid != getuid() ||

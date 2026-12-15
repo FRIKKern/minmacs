@@ -56,6 +56,26 @@ int main(int argc, char **argv) {
         p.reply.version = 1;
         return fwrite(&p.reply,1,MMReplyBytes(0),stdout) == MMReplyBytes(0) ? 0 : 74;
     }
+    if (!strcmp(job,"early-exit")) {
+        pid_t child = fork();
+        if (child < 0) return 71;
+        if (!child) {
+            pid_t grandchild = fork();
+            if (grandchild < 0) _exit(71);
+            if (!grandchild) { close(STDOUT_FILENO); sleep(60); _exit(1); }
+            char file[PATH_MAX];
+            if (snprintf(file,sizeof file,"%s/early-group",p.home) >= (int)sizeof file) _exit(71);
+            int fd = open(file,O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,0600);
+            if (fd < 0) _exit(71);
+            dprintf(fd,"%d %d",getpgrp(),grandchild);
+            close(fd);
+            _exit(0);
+        }
+        int status;
+        if (waitpid(child,&status,0) != child || status) return 71;
+        p.reply.version = 1;
+        return fwrite(&p.reply,1,MMReplyBytes(0),stdout) == MMReplyBytes(0) ? 0 : 74;
+    }
     if (!strcmp(job,"hang")) {
         if (!fork() && !fork()) {
             char file[PATH_MAX];
@@ -82,10 +102,9 @@ int main(int argc, char **argv) {
         >= (int)sizeof p.support) return 78;
 #endif
     if (argc != next || p.home[0] != '/' || !strncasecmp(p.home,"/Volumes/",9)) return 64;
-    int root = open("/",O_DIRECTORY | O_CLOEXEC);
-    p.homeFD = MMDir(root,p.home+1,0);
-    p.supportFD = MMDir(root,p.support+1,0);
-    close(root);
+    if (!MMStartupVolumes()) return 78;
+    p.homeFD = MMStartupDir(p.home);
+    p.supportFD = MMStartupDir(p.support);
     struct stat st;
     if (p.homeFD < 0 || p.supportFD < 0 || fstat(p.homeFD,&st)) return 78;
     p.dev = st.st_dev;
@@ -105,10 +124,10 @@ int main(int argc, char **argv) {
 #endif
             if (!MMGitIdentity(&p)) *p.git = 0;
         }
-        MMDiscover(&p);
+        MMDiscover(&p,tree ? MMGitCheck : NULL);
     } else if (!strcmp(job,"sprint") || !strcmp(job,"sprint-roots")) {
         if (setiopolicy_np(IOPOL_TYPE_DISK,IOPOL_SCOPE_PROCESS,IOPOL_THROTTLE)) return 71;
-        if (!strcmp(job,"sprint-roots")) MMDiscover(&p);
+        if (!strcmp(job,"sprint-roots")) MMDiscover(&p,NULL);
         MMOwners(&p,5);
         struct rusage u;
         if (getrusage(RUSAGE_SELF,&u) || u.ru_utime.tv_sec || u.ru_stime.tv_sec ||

@@ -1,5 +1,6 @@
 #include "Daemon/MMPlan.c"
 #include <assert.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -11,6 +12,16 @@ int main(int argc, char **argv) {
     assert(!MMProbeRun(argv[1],"fixture","large",NULL,&result));
     assert(MMProbeRun(argv[1],"fixture","discover",NULL,&result));
     assert(result.count == 3);
+    assert(MMProbeRun(argv[1],"fixture","early-exit",NULL,&result));
+    char record[1024];
+    assert(snprintf(record,sizeof record,"%s/early-group",argv[1]) < (int)sizeof record);
+    FILE *file = fopen(record,"r");
+    pid_t group, grandchild;
+    assert(file && fscanf(file,"%d %d",&group,&grandchild) == 2);
+    fclose(file);
+    assert(group > 1 && grandchild > 1 && group != grandchild);
+    assert(killpg(group,0) == -1 && errno == ESRCH);
+    assert(kill(grandchild,0) == -1 && errno == ESRCH);
     uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     assert(!MMProbeRun(argv[1],"fixture","childrss",NULL,&result));
     assert(clock_gettime_nsec_np(CLOCK_MONOTONIC)-start < 600000000);
@@ -36,6 +47,11 @@ int main(int argc, char **argv) {
     r->observed = now;
     r->expires = time(NULL);
     assert(!propose(&state,&q,&inventory,out) && strstr(out,"\"planId\":null") && strstr(out,"expired"));
+    // No inventory worker initialized a home in this fixture. Without a
+    // process snapshot even a current release cannot authorize a target.
+    r->expires = time(NULL)+600;
+    assert(!propose(&state,&q,&inventory,out) && strstr(out,"\"planId\":null") &&
+           strstr(out,"unverified_activity"));
     // A daily pulse can precede its first owner slice. A missing owner
     // must not be persisted as zero or block a later successful reading.
     int root = open(argv[1],O_DIRECTORY | O_CLOEXEC);
@@ -47,10 +63,17 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < MMOwnerClasses; i++) s.owners[i] = MMUnknownSize;
     assert(MMRingAppend(&ring,(MMPoint){.time=86400},NULL));
     s.owners[2] = 10 << 20;
-    assert(MMRingAppend(&ring,(MMPoint){.time=86460},s.owners));
+    s.owners[4] = 8 << 20;
+    s.ownerWall[2] = 86460;
+    s.ownerWall[4] = 86413;
+    assert(MMRingAppendMeasured(&ring,(MMPoint){.time=86460},s.owners,s.ownerWall));
+    close(ring.fd);
+    assert(MMRingOpen(&ring,dir) && ring.last == 86460);
     uint64_t bytes;
     assert(MMRingOwner(&ring,2,86460,&bytes) && bytes == s.owners[2]);
     assert(!MMRingOwner(&ring,3,86460,&bytes));
+    assert(MMRingOwnerAt(&ring,4,86413,&bytes) && bytes == s.owners[4]);
+    assert(!MMRingOwnerAt(&ring,4,86460,&bytes));
     s.owners[2] += 3 << 20;
     for (uint64_t t = 86520; t <= 172860; t += 60)
         assert(MMRingAppend(&ring,(MMPoint){.time=t},t == 172860 ? s.owners : NULL));
@@ -58,6 +81,7 @@ int main(int argc, char **argv) {
     int64_t rest = 7;
     MMAttribution(s,&ring,172860,by,retention,&rest);
     assert(!strcmp(by,"[\"t3db\",3]") && rest == 4);
+    assert(strstr(retention,"[\"codex\",null,\"unknown\"]"));
     assert(MMRingAppend(&ring,(MMPoint){.time=172920},s.owners));
     *by = *retention = 0;
     rest = 7;

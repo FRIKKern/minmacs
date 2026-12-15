@@ -11,7 +11,13 @@ void MMStaged(MMProbe *p) {
     DIR *dir = fdopendir(fd);
     if (!dir) { close(fd); p->reply.partial = 1; return; }
     struct dirent *entry;
-    while ((entry = readdir(dir))) {
+    for (;;) {
+        errno = 0;
+        entry = readdir(dir);
+        if (!entry) {
+            if (errno) p->reply.partial = 1;
+            break;
+        }
         const char *rid = entry->d_name;
         if (*rid == '.' || !MMToken(rid,64)) continue;
         int sub = MMDir(fd,rid,p->dev);
@@ -21,8 +27,11 @@ void MMStaged(MMProbe *p) {
         MMRow *r = MMAdd(p,"staged",hash,"legacy");
         if (!r) { close(sub); break; }
         strcpy(r->rid,rid);
-        if (MMRead(sub,".minmacs",marker,sizeof marker) && !strcmp(marker,rid)) {
+        bool readable = MMRead(sub,".minmacs",marker,sizeof marker);
+        if (!readable && !MMAbsent(sub,".minmacs")) p->reply.partial = 1;
+        if (readable && !strcmp(marker,rid)) {
             MMMeasure(p,sub,r,NULL);
+            if (r->bytes == MMUnknownSize) p->reply.partial = 1;
             strcpy(r->reason,"unknown");
             char helper[PATH_MAX], state[48];
             if (MMExecutable(helper,"minmacs-chain")) {
@@ -32,5 +41,5 @@ void MMStaged(MMProbe *p) {
         } else strcpy(r->reason,"unverified");
         close(sub);
     }
-    closedir(dir);
+    if (closedir(dir)) p->reply.partial = 1;
 }

@@ -100,6 +100,16 @@ if mode == "github":
 if mode == "stale":
     propose([a], "stale")
     sys.exit()
+if mode == "ownership":
+    until(lambda: sorted(r["class"] for r in inspect("trees")["rows"]) == ["P", "R", "V", "V"])
+    config = next(r["id"] for r in inspect("trees")["rows"] if r["class"] == "R")
+    for target, path in ((a, root / "pilot-worktrees/pilot/a"), (config, root / ".t3/worktrees/repo/linked/.env")):
+        assert propose([target])["planId"]
+        with path.open("rb"):
+            result = propose([target])
+            assert not result["planId"] and result["rejected"] == [dict(id=target, reason="occupied")], result
+        assert propose([target])["planId"]
+    sys.exit()
 if mode == "events":
     def reason():
         rows = inspect("trees", id=a)["rows"]
@@ -125,6 +135,23 @@ if mode == "events":
         else:
             change.unlink()
         until(lambda: reason() == "verified")
+    hold = state / "root-changed"
+    hold.touch()
+    until(lambda: reason() == "pending")
+    time.sleep(2.2)
+    assert reason() == "pending" and inspect("trees")["incomplete"]
+    assert not propose([a])["targets"]
+    hold.unlink()
+    until(lambda: reason() == "verified")
+    # The event names the ancestor, with no .git component and outside both checkout roots.
+    repo = root / "repo"
+    moved = root / "moved"
+    repo.rename(moved)
+    until(lambda: reason() == "pending")
+    assert inspect("trees")["incomplete"] and not propose([a])["targets"]
+    until(lambda: reason() == "not_linked")
+    moved.rename(repo)
+    until(lambda: reason() == "verified")
     assert (state / "inventory.cursor").stat().st_size == 8
     sys.exit()
 until(lambda: list(root.glob("group-*")))

@@ -41,8 +41,10 @@ static void *watch(void *arg) {
             if (!rc || (rc < 0 && errno == EINTR)) continue;
             char event;
             if (rc < 0 || read(fd.fd,&event,1) != 1) break;
-            if (event != 'R' && event != 'C' && event != 'L') break;
-            MMCoverage(event);
+            // Loss and EOF both retire this helper. Never accept another
+            // heartbeat or readiness message from a stream that lost coverage.
+            if (event != 'R' && event != 'C' && event != 'S') break;
+            if (event != 'R') MMCoverage(event);
             at = MMSeconds();
         }
         MMCoverage('L');

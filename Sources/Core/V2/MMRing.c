@@ -109,8 +109,12 @@ static bool complete(int fd, const Header *h) {
         Block b;
         if (e.index >= Slots ||
             pread(fd, &b, sizeof b, offset(h->active, e.index)) != sizeof b ||
-            b.generation != h->generation || b.index != e.index || b.point.time != h->last ||
+            b.generation != h->generation || b.index != e.index ||
             b.crc != e.crc || b.crc != checksum(&b, sizeof b)) return false;
+        if (e.index < Owners) {
+            if (b.point.time != h->last) return false;
+        } else if (!b.point.time || b.point.time > h->last || b.point.time / 86400 != h->last / 86400 ||
+                   (e.index-Owners) % 90 != b.point.time / 86400 % 90) return false;
     }
     return true;
 }
@@ -203,6 +207,11 @@ bool MMRingSlept(MMMinute previous, MMMinute current) {
 }
 
 bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
+    return MMRingAppendMeasured(r,p,owners,NULL);
+}
+
+bool MMRingAppendMeasured(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses],
+                          const uint64_t measured[MMOwnerClasses]) {
     uint64_t t = p.time;
     if (!t || p.freeBytes > INT64_MAX || r->generation == UINT64_MAX) return false;
     if (r->last && t / 60 == r->last / 60) return true;
@@ -227,8 +236,10 @@ bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
     // complete reading for each owner independently, leaving unknowns absent.
     for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
         uint64_t previous;
-        if (owners[i] == UINT64_MAX || MMRingOwner(r,i,t,&previous)) continue;
-        MMPoint own = {.time = t, .usedBytes = owners[i], .gap = p.gap};
+        uint64_t at = measured ? measured[i] : t;
+        if (!at || at > t || at / 86400 != t / 86400 || owners[i] == UINT64_MAX ||
+            MMRingOwner(r,i,t,&previous)) continue;
+        MMPoint own = {.time = at, .usedBytes = owners[i], .gap = p.gap};
         if (!put(&next, &header, ownerIndex(i, t), own)) return false;
     }
     if (!commit(&next, header)) return false;

@@ -15,4 +15,8 @@ clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mm
   test/v2_probe/path.c Sources/Probe/MMShared.c Sources/Probe/MMActivity.c Sources/Probe/MMFields.c \
   Sources/Probe/MMWalk.c -o "$vp/path" &&
   fixture_run 5 "$vp/path" "$vp"
-check "probe: stop before a Git candidate symlink without accessing the synthetic volume" 0 "$?"
+check "probe: reject a symlink or foreign device before opening a Git candidate" 0 "$?"
+clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources \
+  test/v2_probe/partial.c Sources/Probe/MMShared.c Sources/Probe/MMRead.c Sources/Probe/MMWalk.c -o "$vp/partial" &&
+  fixture_run 5 "$vp/partial" "$vp/home"
+check "probe: incomplete descriptor, socket and staged enumeration batches" 0 "$?"

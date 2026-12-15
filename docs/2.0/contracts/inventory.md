@@ -41,6 +41,12 @@ into `pending`, with a reason. A foreground receipt check runs asynchronously
 when requested. Repeat the query to see its result. An empty target set gives
 null plan ID, hash and expiry.
 
+Before issuing a plan, the daemon takes one fresh snapshot of working
+directories and open vnode paths for the local user. A process in the
+checkout vetoes its tree and any config target as `occupied`. An incomplete
+snapshot rejects candidates as `unverified_activity`. A change to event
+coverage during this check makes the request stale.
+
 The [canonical plan](plan.v1.json) uses whole monotonic seconds. Divide
 `expiresAtMonoMs` by 1000 to recover `expiresAt`. The host, run, uid and policy
 version 1 bind the result. A target fingerprint hashes the filesystem ID,
@@ -122,9 +128,15 @@ The daemon serializes local slices and foreground checks in one worker.
 A local slice has two seconds and a foreground check has five. The worker
 samples the owned process group every 100 ms and cancels above 32 MiB
 aggregate RSS or one second of CPU, including reaped children.
-It limits each reply to 256 KiB
-and the derived index to 640 rows. Three failures within ten minutes pause
+The supervisor keeps the group ID established at spawn even if the
+leader exits first. It allows 500 ms for group cleanup before reporting
+a failed slice. It limits each reply to 256 KiB and the derived index
+to 640 rows. Three failures within ten minutes pause
 the worker for fifteen minutes. Failed checks retain old sizes and ages.
+A partial listener or staged scan leaves the last complete batch intact.
+Owner bytes keep their measurement time in the ring. Attribution requires
+both measurements to coincide with the free-space endpoints. Mixed-time
+worktree totals have no single endpoint.
 The daemon drops the derived index at its 12 MB threshold.
 
 Pressure, unknown activity, Stay Quiet and a sprint with a build cancel
@@ -132,21 +144,28 @@ background probes. A sprint without a build permits a single throttled
 APFS and changed-root check every ten minutes with a 50 ms CPU limit.
 The next ordinary scan verifies any pending checkouts.
 
-The separate `minmacs-events` helper watches the home folder with FSEvents.
-It sends change and coverage signals and keeps its event ID in the private
-`inventory.cursor` file. Checkout, Git administration and evidence changes
-invalidate tree verdicts as a group. A lost stream, a dropped event or an
+The separate `minmacs-events` helper watches the home folder and the
+common Git directories discovered from checkout registrations with
+FSEvents. It checks their ancestors for moves and records the event ID in
+the private `inventory.cursor` file. A lost stream, root change or unmount
+retires the helper. Only a replacement stream that started successfully
+can trigger a fresh scan. Heartbeats report liveness alone.
+Checkout, Git administration and evidence changes invalidate tree verdicts
+as a group. A lost stream, a dropped event or an
 interrupted probe cannot renew evidence. The worker checks the event
-generation before accepting a reply. Every restart begins with an empty
-index and requires discovery and fresh verification.
+generation before accepting a reply. Every daemon restart begins with an
+empty index and requires discovery and fresh verification.
 
 Discovery covers direct and repository-grouped checkouts below
 `~/pilot-worktrees` and `~/.t3/worktrees`. Directory traversal stays on the
 startup filesystem, refuses symlinks and stops at 48 levels or 262,144
-entries per measurement. A startup probe checks the Apple Git signature
+entries per measurement. Each probe enumerates the local, non-removable
+APFS startup pair and checks each path component's device before opening it.
+A startup probe checks the Apple Git signature
 and pins the path, device and inode for the run. Each invocation rechecks
 the identity without following symlinks. The probe compares the registered
-branch and HEAD, index paths, blob hashes and executable bits with disk.
+branch and HEAD, exact on-disk path spelling, blob hashes and executable bits
+with the index. A case-only rename vetoes the checkout as `path_case_drift`.
 It indexes working directories and open vnode paths across both roots for
 the current user and rechecks session records and locks after the snapshot.
 An incomplete process snapshot vetoes eligibility.

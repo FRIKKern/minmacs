@@ -17,13 +17,11 @@
 // and inode for the entire run. Every invocation checks that binding again.
 static bool candidate(const char *path, struct stat *st) {
     char parent[PATH_MAX];
-    if (*path != '/' || strlcpy(parent,path+1,sizeof parent) >= sizeof parent) return false;
+    if (*path != '/' || strlcpy(parent,path,sizeof parent) >= sizeof parent) return false;
     char *name = strrchr(parent,'/');
     if (!name) return false;
     *name++ = 0;
-    int root = open("/",O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int dir = MMDir(root,parent,0);
-    if (root >= 0) close(root);
+    int dir = MMStartupDir(parent);
     if (dir < 0) return false;
     struct stat base;
     bool ok = !fstat(dir,&base) && !fstatat(dir,name,st,AT_SYMLINK_NOFOLLOW) &&
@@ -62,6 +60,7 @@ typedef struct {
     const char *path, *inventory;
     int tree, common, admin;
     char branch[PATH_MAX], releaseHash[65], receiptHash[65], producerHash[65], indexHash[65];
+    bool caseDrift;
     uint64_t generation;
     char origin[192], head[65], commonPath[PATH_MAX];
 } Tree;
@@ -136,15 +135,6 @@ static bool line(int dir, const char *file, char *out, size_t cap) {
     return n && !strchr(out,'\n');
 }
 
-static bool homePath(const MMProbe *p, const char *path) {
-    size_t n = strlen(p->home);
-    if (strncmp(path,p->home,n) || path[n] != '/') return false;
-    const char *blocked[] = {"Desktop/","Documents/","Downloads/","Library/Mobile Documents/","Library/CloudStorage/"};
-    for (unsigned i = 0; i < sizeof blocked/sizeof *blocked; i++)
-        if (!strncasecmp(path+n+1,blocked[i],strlen(blocked[i]))) return false;
-    return true;
-}
-
 // Git may consult the gitdir backlink of another registration while listing
 // worktrees. Admit every parent first, even for registrations outside our roots.
 static bool safeRegistrations(Tree *t) {
@@ -158,7 +148,7 @@ static bool safeRegistrations(Tree *t) {
         if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
         int admin = MMDir(fd,entry->d_name,t->p->dev);
         char back[PATH_MAX];
-        ok = admin >= 0 && line(admin,"gitdir",back,sizeof back) && homePath(t->p,back);
+        ok = admin >= 0 && line(admin,"gitdir",back,sizeof back) && MMHomePath(t->p,back);
         if (admin >= 0) close(admin);
         if (!ok) break;
         char *leaf = strrchr(back,'/');
@@ -177,21 +167,15 @@ static bool safeRegistrations(Tree *t) {
 }
 
 static bool linked(Tree *t) {
-    char link[PATH_MAX], back[PATH_MAX], value[PATH_MAX];
+    char admin[PATH_MAX], back[PATH_MAX], value[PATH_MAX];
     MMProbe *p = t->p;
-    if (!line(t->tree,".git",link,sizeof link) || strncmp(link,"gitdir: ",8)) return false;
-    char *path = link+8;
+    if (!MMGitPathsForTree(p,t->tree,admin,t->commonPath)) return false;
     size_t n = strlen(p->home);
-    if (!homePath(p,path)) return false;
-    char *part = strstr(path,"/.git/worktrees/");
-    if (!part || strchr(part+16,'/') || !part[16]) return false;
-    t->admin = MMDir(p->homeFD,path+n+1,p->dev);
+    t->admin = MMDir(p->homeFD,admin+n+1,p->dev);
     if (t->admin < 0 || !line(t->admin,"commondir",value,sizeof value) || strcmp(value,"../..") ||
         !line(t->admin,"gitdir",back,sizeof back) ||
         snprintf(value,sizeof value,"%s/.git",t->path) >= (int)sizeof value || strcmp(value,back)) return false;
-    part[5] = 0;
-    strcpy(t->commonPath,path);
-    t->common = MMDir(p->homeFD,path+n+1,p->dev);
+    t->common = MMDir(p->homeFD,t->commonPath+n+1,p->dev);
     return t->common >= 0;
 }
 
@@ -323,7 +307,7 @@ static bool generated(Tree *t, char *list, int n) {
     if (!record(t,"v2/producers","json",raw,sizeof raw) || !MMParse(raw,fields) || !gone(pid,start)) return false;
     MMHash(raw,strlen(raw),t->producerHash);
     char registry[4096];
-    int fd = open(t->p->registry,O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    int fd = MMStartupDir(t->p->registry);
     if (fd < 0) return false;
     bool ok = MMRead(fd,"producers.tsv",registry,sizeof registry);
     close(fd);
@@ -351,7 +335,7 @@ static bool generated(Tree *t, char *list, int n) {
         *base++ = 0;
         int parent = MMDir(t->tree,path,t->p->dev);
         if (parent < 0) { ok = false; break; }
-        int file = openat(parent,base,O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        int file = MMRegular(parent,base,t->p->dev);
         close(parent);
         if (file < 0) { ok = false; break; }
         ok = !fstat(file,&st) && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_dev == t->p->dev &&
@@ -393,7 +377,7 @@ static bool ordinary(const unsigned char *p, size_t size) {
 }
 
 static bool safeIndex(Tree *t) {
-    int fd = openat(t->admin,"index",O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = MMRegular(t->admin,"index",t->p->dev);
     if (fd < 0) return false;
     struct stat st;
     bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_dev == t->p->dev &&
@@ -410,8 +394,24 @@ static bool safeIndex(Tree *t) {
 // core.filemode. This reader accepts ordinary SHA-1 blobs only.
 static bool blob(Tree *t, const char *path, unsigned mode, const char *oidText) {
     if (!*path || *path == '/' || strstr(path,"../")) return false;
-    int fd = openat(t->tree,path,O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+    char relative[PATH_MAX], root[PATH_MAX], actual[PATH_MAX];
+    if (strlcpy(relative,path,sizeof relative) >= sizeof relative) return false;
+    char *leaf = strrchr(relative,'/');
+    if (leaf) *leaf++ = 0;
+    int parent = leaf ? MMDir(t->tree,relative,t->p->dev) : t->tree;
+    if (parent < 0) return false;
+    int fd = MMRegular(parent,leaf ? leaf : relative,t->p->dev);
+    if (leaf) close(parent);
     if (fd < 0) return false;
+    // On case-insensitive APFS an open by the index name can succeed
+    // after a case-only rename anywhere along the path.
+    if (fcntl(t->tree,F_GETPATH,root) || fcntl(fd,F_GETPATH,actual)) { close(fd); return false; }
+    size_t prefix = strlen(root);
+    if (strncmp(actual,root,prefix) || actual[prefix] != '/' || strcmp(actual+prefix+1,path)) {
+        t->caseDrift = true;
+        close(fd);
+        return false;
+    }
     struct stat st;
     bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_dev == t->p->dev &&
         st.st_nlink == 1 && mode == ((st.st_mode & S_IXUSR) ? 0100755u : 0100644u);
@@ -548,7 +548,7 @@ static const char *check(Tree *t) {
     if (!MMAbsent(t->common,"packed-refs") &&
         (!MMRead(t->common,"packed-refs",buf,sizeof buf) || strstr(buf," refs/stash"))) return "stash";
     if (git(t,buf,sizeof buf,"status","--porcelain=v1","-z","--untracked-files=all",NULL)) return "dirty";
-    if (!tracked(t)) return "dirty";
+    if (!tracked(t)) return t->caseDrift ? "path_case_drift" : "dirty";
     n = git(t,buf,sizeof buf,"ls-files","-z","--others","--ignored","--exclude-standard");
     bool env = false, local = false;
     if (n < 0 || (n && buf[n-1])) return "ignored_unknown";
@@ -571,8 +571,10 @@ static const char *check(Tree *t) {
     struct statfs fs;
     if (fstat(t->tree,&st) || fstatfs(t->tree,&fs) || st.st_ino != t->row->ino ||
         (uint32_t)st.st_dev != t->row->dev) return "identity_changed";
-    why = MMActivity(t->p,t->row,t->generation);
-    if (why) return why;
+    const MMRow *target = t->row;
+    bool occupied = false;
+    if (!t->generation || !MMActivity(t->p->home,&target,1,&occupied)) return "activity_unknown";
+    if (occupied) return "active";
     // Re-read both sides of the release after the process snapshot. Neither
     // a generation change nor a lock appearing during the walk may pass.
     char digest[65], lock[48], parent[65] = "", branch[65];
@@ -613,7 +615,15 @@ static const char *check(Tree *t) {
     return "verified";
 }
 
-void MMGitCheck(MMProbe *p, MMRow *r, int dir, const char *path, const char *inventory) {
+void MMGitCheck(MMProbe *p, MMRow *r, int dir, const char *path) {
+    char inventory[65];
+    MMMeasure(p,dir,r,inventory);
+    if (r->bytes == MMUnknownSize) {
+        if (!strcmp(r->reason,"incomplete") || !strcmp(r->reason,"unreadable") ||
+            !strcmp(r->reason,"memory") || !strcmp(r->reason,"volume") ||
+            strstr(r->reason,"_limit")) p->reply.partial = 1;
+        return;
+    }
     Tree t = {.p=p,.row=r,.tree=dir,.admin=-1,.common=-1,.path=path,.inventory=inventory};
     strcpy(r->reason,check(&t));
     if (t.admin >= 0) close(t.admin);

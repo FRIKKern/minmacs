@@ -4,6 +4,7 @@
 #include <libproc.h>
 #include <mach/mach_time.h>
 #include <poll.h>
+#include <pwd.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -21,12 +22,14 @@ static pthread_t worker;
 static atomic_bool cancelled;
 static bool stopping, started, scheduled;
 static MMInventory current;
+static char home[PATH_MAX];
 static char support[PATH_MAX], machine[33], binding[96] = "GIT_BIN=none";
 enum { MMProofLimit = 64 };
 static char requested[MMProofLimit][33], checking[33];
 static unsigned queued;
 static uint64_t nextCheck, nextCycle, nextSprint, generation, settleAt;
-static bool covered, normal, sprint, sprintJob, resetCycle;
+static bool watchNeedsRestart = true;
+static bool normal, sprint, sprintJob, resetCycle;
 static bool needsScan = true;
 static MMKernelSample kernel;
 static MMRow history[60];
@@ -79,6 +82,14 @@ static bool withinBudget(pid_t group, uint64_t limit) {
 // Only this thread creates or reaps a probe. Hold its leader through group
 // cancellation, even if stdout closed early or a grandchild kept it open.
 bool MMProbeRun(const char *root, const char *host, const char *job, const char *id, MMReply *result) {
+    // A leader stuck in the kernel may become reapable after the drain
+    // deadline. Do not start another probe until its wait has completed.
+    static pid_t waiting;
+    if (waiting) {
+        pid_t got = waitpid(waiting,NULL,WNOHANG);
+        if (got != waiting && !(got < 0 && errno == ECHILD)) return false;
+        waiting = 0;
+    }
     char path[PATH_MAX];
 #if MM_TEST_MODE
     if (!MMExecutable(path,"minmacs-probe-test")) return false;
@@ -111,19 +122,25 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
         !posix_spawn_file_actions_addopen(&actions,STDIN_FILENO,"/dev/null",O_RDONLY,0) &&
         !posix_spawn_file_actions_addopen(&actions,STDERR_FILENO,"/dev/null",O_WRONLY,0) &&
         !posix_spawn(&pid,path,&actions,&attr,args,env);
+    // SETPGROUP with zero creates a new group named for this child before
+    // exec. An immediate exit can already hide its pgid from Darwin.
+    pid_t owned_pgid = 0;
+    if (launched && pid > 1) {
+        pid_t group = getpgid(pid);
+        if (group == pid || (group < 0 && errno == ESRCH)) owned_pgid = pid;
+    }
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     close(pair[1]);
     if (!launched) { close(pair[0]); return false; }
-    pid_t group = getpgid(pid);
     size_t used = 0;
     bool eof = false, exited = false;
     struct pollfd fd = {.fd=pair[0],.events=POLLIN};
-    while (!cancelled && group == pid && pid > 1) {
+    while (!cancelled && owned_pgid) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
         if (now >= deadline) break;
         if (now >= sampleAt || eof) {
-            if (!withinBudget(group,light ? 50000000 : 1000000000)) break;
+            if (!withinBudget(owned_pgid,light ? 50000000 : 1000000000)) break;
             sampleAt = now+(light ? 5000000 : 100000000);
         }
         if (eof) {
@@ -152,13 +169,23 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
     close(pair[0]);
     // The unreaped spawn is our ownership token. Kill any remaining descendants
     // before releasing it, including after an early leader exit.
-    if (pid > 1 && group == pid && getpgid(pid) == group) killpg(group,SIGKILL);
-    int status;
-    pid_t got;
-    do got = waitpid(pid,&status,0); while (got < 0 && errno == EINTR);
-    if (group == pid && pid > 1)
-        while (killpg(group,0) != -1 || errno != ESRCH) usleep(10000);
-    return exited && !cancelled && got == pid && WIFEXITED(status) && !WEXITSTATUS(status) && valid(result,used);
+    if (owned_pgid) killpg(owned_pgid,SIGKILL);
+    else if (pid > 1) kill(pid,SIGKILL);
+    int status = 0;
+    bool reaped = false;
+    for (unsigned i = 0; i <= 50; i++) {
+        if (!reaped) {
+            pid_t got = waitpid(pid,&status,WNOHANG);
+            if (got < 0 && errno != EINTR) return false;
+            reaped = got == pid;
+        }
+        if (reaped && (!owned_pgid || (killpg(owned_pgid,0) == -1 && errno == ESRCH)))
+            return exited && !cancelled && WIFEXITED(status) && !WEXITSTATUS(status) && valid(result,used);
+        if (i < 50) usleep(10000);
+    }
+    if (!reaped) waiting = pid;
+    fprintf(stderr,"minmacsd: probe group %d did not drain within 500 ms\n",owned_pgid);
+    return false;
 }
 
 static bool treeRow(const MMRow *r) {
@@ -185,15 +212,14 @@ static void invalidate(void) {
 
 void MMCoverage(char event) {
     pthread_mutex_lock(&guard);
-    bool resumed = !covered && event == 'R';
-    if (event == 'L') covered = false;
-    if (event == 'R') covered = true;
-    else {
+    if (event == 'S') watchNeedsRestart = false;
+    if (event == 'C' || event == 'L') {
+        if (event == 'L') watchNeedsRestart = true;
         invalidate();
         // Revoke immediately, then coalesce bursts before starting a walk.
         settleAt = clock_gettime_nsec_np(CLOCK_MONOTONIC)+250000000;
     }
-    if (covered && (event == 'C' || resumed) && needsScan && normal && !stopping && !scheduled) {
+    if (!watchNeedsRestart && (event == 'C' || event == 'S') && needsScan && normal && !stopping) {
         scheduled = true;
         pthread_cond_signal(&wake);
     }
@@ -215,7 +241,7 @@ static bool merge(const char *job, const char *id, MMReply *batch, uint64_t now)
     MMReply *index = &current.index;
     bool discovery = !strcmp(job,"discover");
     if (batch->quota) nextCheck = now+900;
-    if (batch->partial) return false;
+    if (watchNeedsRestart || batch->partial) return false;
     unsigned kept = 0;
     bool drop[MMMaxRows];
     for (unsigned i = 0; i < index->count; i++) {
@@ -228,6 +254,7 @@ static bool merge(const char *job, const char *id, MMReply *batch, uint64_t now)
             if (treeRow(v) && v->bytes == MMUnknownSize && old->bytes != MMUnknownSize) {
                 v->bytes = old->bytes;
                 v->observed = old->observed;
+                v->measuredWall = old->measuredWall;
             }
         }
     }
@@ -243,6 +270,7 @@ static bool merge(const char *job, const char *id, MMReply *batch, uint64_t now)
     }
     if (discovery) {
         current.measured = now;
+        current.discoveryWall = time(NULL);
         current.dirty = current.incomplete = needsScan = false;
     }
     return true;
@@ -260,9 +288,9 @@ static void *run(void *unused) {
     pthread_mutex_lock(&guard);
     while (!stopping) {
         uint64_t now = MMSeconds();
-        bool proof = normal && covered && queued && now >= nextCheck && !needsScan;
-        if ((!scheduled && !proof) || now < current.pauseUntil || (!normal && !sprint) || !covered) {
-            if (queued && normal && covered && !needsScan && now < nextCheck && now >= current.pauseUntil) {
+        bool proof = normal && !watchNeedsRestart && queued && now >= nextCheck && !needsScan;
+        if ((!scheduled && !proof) || now < current.pauseUntil || (!normal && !sprint) || watchNeedsRestart) {
+            if (queued && normal && !watchNeedsRestart && !needsScan && now < nextCheck && now >= current.pauseUntil) {
                 struct timespec delay = {.tv_sec=nextCheck-now};
                 pthread_cond_timedwait_relative_np(&wake,&guard,&delay);
             } else pthread_cond_wait(&wake,&guard);
@@ -330,7 +358,7 @@ static void *run(void *unused) {
             }
             if (ok) continue;
         }
-        if (!covered || epoch != generation) continue;
+        if (watchNeedsRestart || epoch != generation) continue;
         bool discovery = !strcmp(job,"discover");
         if (ok && merge(job,*selected ? selected : NULL,batch,now)) {
             if (discovery) {
@@ -369,6 +397,12 @@ static void *run(void *unused) {
 }
 
 void MMInventoryStart(const char *root, const char *host, int dir) {
+#if MM_TEST_MODE
+    strlcpy(home,root,sizeof home);
+#else
+    struct passwd *user = getpwuid(getuid());
+    if (user && strlen(user->pw_dir) < sizeof home) strcpy(home,user->pw_dir);
+#endif
     strlcpy(support,root,sizeof support);
     strlcpy(machine,host,sizeof machine);
     MMWatchStart(support,dir);
@@ -425,10 +459,20 @@ void MMRequestProof(const char *id) {
     pthread_mutex_unlock(&guard);
 }
 
+const char *MMInventoryHome(void) { return home; }
+
+bool MMInventoryCurrent(uint64_t epoch) {
+    pthread_mutex_lock(&guard);
+    bool valid = !watchNeedsRestart && !needsScan && generation == epoch;
+    pthread_mutex_unlock(&guard);
+    return valid;
+}
+
 void MMInventoryCopy(MMInventory *out) {
     pthread_mutex_lock(&guard);
     *out = current;
-    out->incomplete |= !covered || needsScan;
+    out->generation = generation;
+    out->incomplete |= watchNeedsRestart || needsScan;
     for (unsigned i = 0; i < current.index.count; i++) {
         MMRow *r = &current.index.rows[i];
         if (treeRow(r) && (!strcmp(r->reason,"pending") || !strcmp(r->reason,"activity_unknown")))
@@ -466,14 +510,18 @@ MMSummary MMInventorySummary(void) {
     uint64_t now = MMSeconds(), wall = time(NULL);
     pthread_mutex_lock(&guard);
     s.known = current.measured != 0;
-    s.dirty = current.dirty || !s.known || needsScan || !covered;
+    s.dirty = current.dirty || !s.known || needsScan || watchNeedsRestart;
     s.age = now-current.measured;
+    s.ownerWall[0] = current.discoveryWall;
     for (unsigned i = 1; i < MMOwnerClasses; i++) s.owners[i] = MMUnknownSize;
     for (unsigned i = 0; i < current.index.count; i++) {
         MMRow *r = &current.index.rows[i];
         if (!strcmp(r->kind,"trees")) {
             if (*r->rid) continue;
             if (!strcmp(r->reason,"pending") || !strcmp(r->reason,"activity_unknown")) s.dirty = true;
+            // A sum spanning distinct observations has no single endpoint.
+            if (!s.trees) s.ownerWall[0] = r->measuredWall;
+            else if (s.ownerWall[0] != r->measuredWall) s.ownerWall[0] = 0;
             s.trees++;
             if (r->bytes == MMUnknownSize) { s.dirty = true; s.owners[0] = MMUnknownSize; }
             else if (s.owners[0] != MMUnknownSize) s.owners[0] += r->bytes;
@@ -482,7 +530,10 @@ MMSummary MMInventorySummary(void) {
             if (now-r->observed > s.age) s.age = now-r->observed;
         } else if (!strcmp(r->kind,"disk")) {
             for (unsigned k = 1; k < 5; k++)
-                if (!strcmp(r->owner,k == 1 ? "caches" : owners[k])) s.owners[k] = r->bytes;
+                if (!strcmp(r->owner,k == 1 ? "caches" : owners[k])) {
+                    s.owners[k] = r->bytes;
+                    s.ownerWall[k] = r->measuredWall;
+                }
         }
     }
     pthread_mutex_unlock(&guard);
