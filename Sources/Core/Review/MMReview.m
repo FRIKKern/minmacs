@@ -1,6 +1,7 @@
 // The review broker, patterns P41 and P43 to P47, and the daily budget of decision 10.
 // Ported from WorkForest's Review.m: batches in parallel, the judge through the same batches, and the summary
 // with totals from code. New here: rules first, the fingerprint cache, one block per workstream and the budget.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMReview.h"
 #import "Core/Act/MMAct.h"
 #import "Core/Store/MMStore.h"
@@ -151,11 +152,16 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
 @implementation MMReview
 
 - (NSDictionary *)json {
+    // Rules are recomputed on each pass. Keep their counts and the actual pass time.
+    // Only a model decision can be carried, with its original made_at.
     NSMutableDictionary *v = [NSMutableDictionary new];
-    for (NSString *k in self.verdicts) v[k] = [self.verdicts[k] json];
+    if (MMModelExecutionAllowed()) for (NSString *k in self.verdicts) {
+        MMVerdict *x = self.verdicts[k];
+        if (self.calls.count || [x.decidedBy isEqual:@"model"] || [x.decidedBy isEqual:@"judge"]) v[k] = [x json];
+    }
     NSMutableArray *calls = [NSMutableArray new];
     for (MMUsage *u in self.calls) [calls addObject:u.json];
-    NSMutableDictionary *j = [@{@"at": @(self.at.timeIntervalSince1970), @"mode": @(self.mode), @"verdicts": v, @"calls": calls,
+    NSMutableDictionary *j = [@{@"at": @(self.at.timeIntervalSince1970), @"mode": @(self.mode), @"finding_count": @(self.verdicts.count), @"verdicts": v, @"calls": calls,
                                 @"actions": self.actions ?: @[], @"decided": self.decided ?: @{}, @"sent": @(self.sent)} mutableCopy];
     j[@"expert"] = self.expert; j[@"trigger"] = self.trigger; j[@"summary"] = self.summary; j[@"error"] = self.error;
     j[@"judge_error"] = self.judgeError; j[@"note"] = self.note; j[@"summary_words"] = self.summaryWords;
@@ -218,12 +224,33 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
 
 static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDayForDate:NSDate.date]; }
 
+static BOOL Amount(id value) {
+    NSNumber *n = Num(value);
+    return n && CFGetTypeID((__bridge CFTypeRef)n) != CFBooleanGetTypeID() && n.doubleValue >= 0 && n.doubleValue < 0x1p53;
+}
+
+static BOOL Count(id value) {
+    return Amount(value) && [value doubleValue] == [value integerValue];
+}
+
 - (NSDictionary<NSString *, MMUsage *> *)todayByExpert {
+    NSArray<MMLogEntry *> *rows = nil;
+    if (![MMLog.shared usageSince:StartOfToday() rows:&rows]) return nil;
     NSMutableDictionary *by = [NSMutableDictionary new];
-    for (NSDictionary *row in StoreRows(@"usage", nil, StartOfToday(), 0)) {
-        MMUsage *u = MMReviewStoredUsage(row[@"usage"]);
-        NSString *e = Str(row[@"expert"]) ?: @"";
-        if (u) by[e] = by[e] ? [by[e] adding:u] : u;
+    NSInteger total = 0;
+    for (MMLogEntry *row in rows) {
+        NSDictionary *j = Dict(row.body[@"usage"]);
+        if (![row.expert isEqual:row.body[@"expert"]] || !Amount(row.body[@"at"]) || !Str(j[@"model"]).length ||
+            !Amount(j[@"list_cost_usd"]) || !Amount(j[@"seconds"])) return nil;
+        for (NSString *k in @[@"input", @"cache_write_5m", @"cache_write_1h", @"cache_read", @"output", @"thinking", @"uncached"])
+            if (!Count(j[k])) return nil;
+        MMUsage *u = MMReviewStoredUsage(j);
+        if (!u || u.uncached != [j[@"uncached"] integerValue] || (u.uncached && !u.listCostUSD) ||
+            u.uncached > NSIntegerMax - total) return nil;
+        total += u.uncached;
+        MMUsage *prior = by[row.expert];
+        if (u.cacheRead > NSIntegerMax - prior.cacheRead || u.thinking > NSIntegerMax - prior.thinking) return nil;
+        by[row.expert] = prior ? [prior adding:u] : u;
     }
     return by;
 }
@@ -244,40 +271,62 @@ static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDa
     return [MMStateFile fileNamed:[NSString stringWithFormat:@"holds-%.0f", StartOfToday().timeIntervalSince1970] expert:@"review"];
 }
 
-// Check outstanding reservations as well as receipts, both before queuing and again under
-// the file lock. Round down to the precision of the CLI's --max-budget-usd argument.
-- (double)limitWithHolds:(NSDictionary *)holds {
-    if (!MMLog.shared || self.dailyUncached <= 0 || !isfinite(self.dailyListCostUSD) || self.dailyListCostUSD <= 0 ||
-        [MMLog.shared lastRow:@"usage"] < 0 || (holds && !Dict(holds))) return 0;
-    NSInteger uncached = 0; double cost = 0;
-    for (MMUsage *u in self.todayByExpert.allValues) { uncached += u.uncached; cost += u.listCostUSD; }
-    if (uncached < 0 || uncached >= self.dailyUncached || cost < 0 || !isfinite(cost)) return 0;
-    double left = self.dailyListCostUSD - cost;
-    for (id amount in holds.allValues) {
-        if (!Num(amount) || CFGetTypeID((__bridge CFTypeRef)amount) == CFBooleanGetTypeID() || [amount doubleValue] <= 0) return 0;
-        left -= [amount doubleValue];
+// The cheapest supported uncached token costs at least $1 per million.
+// Reserve at that rate, in whole units of the CLI's $0.0001 precision.
+- (NSInteger)unitsWithHolds:(NSDictionary *)holds {
+    if (!MMModelExecutionAllowed() || self.dailyUncached <= 0 || !isfinite(self.dailyListCostUSD) ||
+        self.dailyListCostUSD <= 0 || (holds && !Dict(holds))) return 0;
+    NSDictionary *usage = self.todayByExpert;
+    if (!usage) return 0;
+    NSInteger tokens = self.dailyUncached;
+    double left = self.dailyListCostUSD;
+    for (MMUsage *u in usage.allValues) {
+        tokens -= u.uncached;
+        left -= u.listCostUSD;
     }
-    return left < 0.0001 ? 0 : floor(MIN(0.25, left) * 10000) / 10000;
+    for (id value in holds.allValues) {
+        NSDictionary *hold = Dict(value);
+        if (!hold) return 0;
+        if (hold[@"completed"]) {
+            if (!Amount(hold[@"completed"]) || hold.count != 1) return 0;
+            continue;
+        }
+        if (!Count(hold[@"units"]) || !Count(hold[@"tokens"])) return 0;
+        NSInteger units = [hold[@"units"] integerValue];
+        if (units < 1 || units > 2500 || [hold[@"tokens"] integerValue] != units * 100 || tokens < units * 100) return 0;
+        tokens -= units * 100;
+        left -= units / 10000.0;
+    }
+    if (tokens < 100 || !isfinite(left) || left < 0.0001) return 0;
+    return MIN(tokens / 100, (NSInteger)floor(MIN(0.25, left) * 10000));
 }
 
 - (BOOL)allows:(NSString *)trigger {
+    if (!MMModelExecutionAllowed()) return NO;
     NSError *error = nil;
     id holds = [self.holdsToday readWithError:&error];
-    return !error && [self limitWithHolds:holds] > 0;
+    return !error && [self unitsWithHolds:holds] > 0;
 }
 
-// MMStateFile serializes the app, cold CLIs and parallel batches. A crash or missing
-// receipt leaves the hold until tomorrow.
+// The same lock covers the complete usage read, both limits and the request identity.
+// Missing receipts hold both budgets until tomorrow. Completed requests cool down for a minute.
 - (double)reserve:(NSString *)key inFile:(MMStateFile *)file {
-    __block double limit = 0;
+    __block NSInteger units = 0;
     BOOL wrote = [file updateIfReadable:^id(id disk) {
-        limit = [self limitWithHolds:disk];
-        if (!limit || disk[key]) return nil;
+        units = [self unitsWithHolds:disk];
+        if (!units || !key.length) return nil;
         NSMutableDictionary *holds = [disk mutableCopy] ?: [NSMutableDictionary new];
-        holds[key] = @(limit);
+        NSDate *(^clock)(void) = MMReviewBroker.shared.clock;
+        double cutoff = (clock ? clock() : NSDate.date).timeIntervalSince1970 - 60;
+        for (NSString *k in disk) {
+            NSNumber *at = disk[k][@"completed"];
+            if (at && at.doubleValue <= cutoff) [holds removeObjectForKey:k];
+        }
+        if (holds[key]) return nil;
+        holds[key] = @{@"units": @(units), @"tokens": @(units * 100)};
         return holds;
     }];
-    return wrote ? limit : 0;
+    return wrote ? units / 10000.0 : 0;
 }
 
 - (BOOL)record:(MMUsage *)usage expert:(NSString *)expert {
@@ -290,12 +339,14 @@ static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDa
 
 // A missing mode still gives local cleanup its existing default. It never authorizes a model call.
 BOOL MMReviewAutomatic(NSString *expert) {
+    if (!MMModelExecutionAllowed()) return NO;
     if (!expert.length) return NO;
     NSString *mode = MMPrefString([expert stringByAppendingString:@".mode"], @"");
     return MMModeFrom(mode) > MMModeIdle;
 }
 
 BOOL MMReviewPermitted(MMReviewRequest *q) {
+    if (!MMModelExecutionAllowed()) return NO;
     return [q.trigger isEqualToString:@"manual"] ||
         ((q.mode == MMModeProactive || q.mode == MMModeEager) && MMReviewAutomatic(q.expert));
 }
@@ -520,6 +571,14 @@ static void *kOnReviewQueue = &kOnReviewQueue;
 
 #pragma mark P46, the wake queue
 
+- (void)skipped:(NSString *)reason expert:(NSString *)expert {
+    MMReview *blocked = [MMReview new];
+    blocked.expert = expert; blocked.trigger = reason; blocked.at = NSDate.date;
+    blocked.summary = @"Review skipped."; blocked.calls = @[]; blocked.verdicts = @{}; blocked.actions = @[];
+    blocked.error = MMModelExecutionAllowed() ? @"Review unavailable. Check the model price and daily budget." : MMM0ReadOnlyReason;
+    [MMGraph.shared saveReview:blocked forExpert:expert];
+}
+
 - (void)wake:(NSString *)reason expert:(NSString *)expert {
     // A signal may arrive on main. Read prefs and the log off main, before queuing a review.
     if (NSThread.isMainThread) {
@@ -528,12 +587,7 @@ static void *kOnReviewQueue = &kOnReviewQueue;
     }
     if (![reason isEqual:@"manual"] && !MMReviewAutomatic(expert)) return;
     if (![MMBudget.shared allows:reason] || !MMReviewPriced(MMPrefString(MMReviewModelKey, @"auto"))) {
-        if ([reason isEqual:@"manual"]) {
-            MMReview *blocked = [MMReview new];
-            blocked.expert = expert; blocked.trigger = reason; blocked.at = NSDate.date;
-            blocked.error = @"Review unavailable. Check the model price and daily budget.";
-            [MMGraph.shared saveReview:blocked forExpert:expert];
-        }
+        if ([reason isEqual:@"manual"]) [self skipped:reason expert:expert];
         return;
     }
     dispatch_async(self.queue, ^{
@@ -557,7 +611,10 @@ static void *kOnReviewQueue = &kOnReviewQueue;
 /// Runs on the review queue.
 - (void)fire:(NSString *)reason expert:(NSString *)expert {
     if (![reason isEqual:@"manual"] && !MMReviewAutomatic(expert)) return;
-    if (![MMBudget.shared allows:reason]) return;
+    if (![MMBudget.shared allows:reason]) {
+        [self skipped:reason expert:expert];
+        return;
+    }
     self.lastWake[expert] = NSDate.date;
     MMReviewRequest *(^maker)(NSString *, MMSnapshot *);
     @synchronized (self) { maker = self.makers[expert]; }
@@ -568,8 +625,8 @@ static void *kOnReviewQueue = &kOnReviewQueue;
     if (!q.expert) q.expert = expert;
     if (!q.trigger.length || [q.trigger isEqualToString:@"manual"]) q.trigger = reason;
     MMReview *review = [self run:q];
-    // A repeated rule-only pass may have no new log row. Tell the graph when a manual wake finishes.
-    if ([reason isEqual:@"manual"]) [MMGraph.shared saveReview:review forExpert:expert];
+    // Deliver in-memory rule verdicts with the terminal result.
+    [MMGraph.shared saveReview:review forExpert:expert];
 }
 
 #pragma mark P43, P44, P47: the run
@@ -1013,15 +1070,7 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
     } else if (batchCount == 0) wordsText = prev.summaryWords;   // no model call, so the last words still hold
     r.summaryWords = wordsText;
     r.summary = [self summaryText:counts words:wordsText];
-    // Rules run afresh, but identical results do not need another copy of every verdict.
-    // Keep the last complete row for cold readers, including each model verdict's original age.
-    BOOL same = !r.calls.count && !r.error && !prev.error && prev && !prev.calls.count &&
-        !prev.actions.count && r.mode == prev.mode && [r.summary isEqual:prev.summary] &&
-        [r.decided isEqual:prev.decided] && r.verdicts.count == prev.verdicts.count;
-    if (same) for (NSString *key in r.verdicts) {
-        if (![[r.verdicts[key] json] isEqual:[prev.verdicts[key] json]]) { same = NO; break; }
-    }
-    if (!same) [r save];
+    [r save];
     return r;
 }
 

@@ -19,11 +19,14 @@
 #import "Core/Know/MMWhere.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMFactCache.h"
+#import "Core/Senses/MMFolders.h"
+#import "Core/Store/MMStore.h"
 #import "Core/Know/MMPulls.h"
 #import "Core/Know/MMRemote.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Runtime/MMRuntime.h"
 #import <sys/resource.h>
+#import <sys/stat.h>
 #import <sys/wait.h>
 
 @interface MMFactCache (Drain)
@@ -158,6 +161,30 @@ static int Events(double seconds) {
 }
 
 static void Line(NSString *name, id value) { printf("%s=%s\n", name.UTF8String, [value description].UTF8String); }
+
+// A failed flush must leave the event replayable, even at the first checkpoint.
+static int Cursor(void) {
+    MMFactCache *git = [[MMFactCache alloc] initWithName:@"cursor" maxAge:0 persist:YES];
+    [git setValue:@"clean" for:@"status" fingerprint:@"head"];
+    if (![git saveNow]) return 1;
+    NSString *lock = [MMSupportDir() stringByAppendingPathComponent:@"cursor.json.lock"];
+    NSString *cursor = [MMSupportDir() stringByAppendingPathComponent:@"cursor.eventid"];
+    if (unlink(lock.fileSystemRepresentation) || mkdir(lock.fileSystemRepresentation, 0700)) return 2;
+    MMFolderWatch *w = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
+        [git drop:@"status"];
+    }];
+    [w setValue:[^BOOL{ return [git saveNow]; } copy] forKey:@"beforeSave"];
+    char *path = "/fixture";
+    FSEventStreamEventFlags flags = 0;
+    FSEventStreamEventId event = 41;
+    [w handle:1 paths:&path flags:&flags ids:&event];
+    if ([NSFileManager.defaultManager fileExistsAtPath:cursor] || rmdir(lock.fileSystemRepresentation)) return 3;
+    event++;
+    [w handle:1 paths:&path flags:&flags ids:&event];
+    if ([[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] != 42) return 4;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"cursor" maxAge:0 persist:YES];
+    return [again peek:@"status"] ? 5 : 0;
+}
 
 static int Cache(void) {
     __block int computed = 0;
@@ -331,6 +358,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             [cache saveNow];
             return 0;
         }
+        if ([cmd isEqualToString:@"cursor"]) return Cursor();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
         if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();

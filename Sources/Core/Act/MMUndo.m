@@ -3,6 +3,7 @@
 // Records go to the log of P38 as append-only rows. Nothing here deletes a file. What goes from the Trash goes through MMTrashPurge.h.
 // The one place Act deletes is MMRemovalApply in MMRemovalApply.m, and MMRemovalDecide never asks it to: everything
 // MinMacs removes keeps a way back.
+#import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
@@ -707,6 +708,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
 }
 
 - (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error {
+    if (!MMLegacyEffectsAllowed()) return nil;
     NSDictionary *identity = nil;
     NSURL *to = [self moveToTrash:item checked:check record:record identity:&identity error:error];
     if (!to) return nil;
@@ -820,6 +822,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
 - (NSInteger)trashMembers:(NSArray<NSString *> *)paths checked:(NSDictionary<NSString *, MMClutterTrashCheck *> *)checks
                  asFolder:(NSString *)name record:(MMUndoRecord *)record
                   refused:(NSMutableArray<NSString *> *)refused error:(NSError **)error {
+    if (!MMLegacyEffectsAllowed()) return 0;
     NSError *(^problem)(NSString *) = ^NSError *(NSString *w) { return [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: w}]; };
     NSString *root = paths.firstObject.stringByDeletingLastPathComponent;
     if (!paths.count || !root.length || !name.length || [name rangeOfString:@"/"].location != NSNotFound || !record.rid.length) {
@@ -1473,6 +1476,7 @@ static NSString *TrashedWhyNot(MMUndoRecord *r, NSDictionary *x) {
 /// Asks no of each entry, and moves back only those it has nothing against. One it refuses stays where it is and is
 /// reported with why, so a record never moves a file that MinMacs did not move away itself.
 - (NSString *)moveBack:(NSArray<NSDictionary *> *)items from:(NSString *)place unless:(NSString *(^)(NSDictionary *entry))no {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     NSMutableArray<NSDictionary *> *may = [NSMutableArray new];
     NSMutableArray<NSString *> *problems = [NSMutableArray new];
     for (NSDictionary *x in items) {
@@ -1727,10 +1731,12 @@ static NSMutableSet<NSString *> *Restoring(void) {
 - (NSString *)restore:(NSString *)rid { return [self restore:rid resumeOnly:NO]; }
 
 - (void)resumeRestartAttempts {
+    if (!MMLegacyEffectsAllowed()) return;
     for (MMUndoRecord *r in RestartRecords()) [self restore:r.rid resumeOnly:YES];
 }
 
 - (NSString *)restore:(NSString *)rid resumeOnly:(BOOL)resume {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (!rid.length) return @"no undo record with that id";
     @synchronized (Restoring()) {
         if ([Restoring() containsObject:rid]) return @"a restore of it is already running";
@@ -1744,6 +1750,7 @@ static NSMutableSet<NSString *> *Restoring(void) {
 }
 
 - (NSString *)moveBackOnly:(NSString *)rid {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (!rid.length) return @"no undo record with that id";
     @synchronized (Restoring()) {
         if ([Restoring() containsObject:rid]) return @"a restore of it is already running";

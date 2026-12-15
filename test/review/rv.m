@@ -9,6 +9,7 @@
 // hold worktrees [{path, head}] and sessions [{cwd, ago, working}] for MMReviewContext.
 #import <Foundation/Foundation.h>
 #import "Core/Review/MMInvestigate.h"
+#import "Core/Graph/MMGraph.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Review/MMReview.h"
 #import "Core/Store/MMLog.h"
@@ -298,7 +299,7 @@ static int Unit(void) {
     Out(@"a verdict made for another instance is dropped", @"no", [r verdictFor:(MMFinding *)(id)f] ? @"yes" : @"no");
     v.instanceKey = nil;
     Out(@"a verdict saved with no instance holds on its fingerprint", @"yes", [r verdictFor:(MMFinding *)(id)f] ? @"yes" : @"no");
-    MMVerdict *keep = [MMVerdict new]; keep.instanceKey = @"7:7"; keep.context = @"g1|a0|z0";
+    MMVerdict *keep = [MMVerdict new]; keep.decidedBy = @"model"; keep.instanceKey = @"7:7"; keep.context = @"g1|a0|z0";
     MMReview *saved = [MMReview new]; saved.expert = @"rvunit"; saved.at = NSDate.date; saved.verdicts = @{@"x": keep};
     saved.decided = @{@"cache": @2}; saved.sent = 3;
     [saved save];
@@ -358,6 +359,7 @@ static int Review(int argc, const char *argv[]) {
         else if ([a isEqualToString:@"--budget"] && next) { MMBudget.shared.dailyUncached = next.integerValue; i++; }
         else if ([a isEqualToString:@"--dollars"] && next) { MMBudget.shared.dailyListCostUSD = next.doubleValue; i++; }
         else if ([a isEqualToString:@"--mode"] && next) { q.mode = next.integerValue; i++; }
+        else if ([a isEqualToString:@"--fresh"]) q.ignoreCache = YES;
         else if ([a isEqualToString:@"--judge"]) q.judge = YES;
         else if ([a isEqualToString:@"--shared"] && next) { q.sharedKeys = [next componentsSeparatedByString:@","]; i++; }
         else if ([a isEqualToString:@"--rules"]) [MMReviewBroker.shared registerRules:@[[RVServiceRule new]] expert:q.expert];
@@ -398,6 +400,23 @@ static int Wake(void) {
     for (int i = 0; i < 200 && [seen() componentsSeparatedByString:@","].count < 3; i++) [NSThread sleepForTimeInterval:0.1];
     [NSThread sleepForTimeInterval:0.3];   // a second review for the two waiting wakes would show by now
     Out(@"the waiting wakes give one review after the gap", @"schedule,manual,new finding", seen());
+
+    // Exhaust the budget after permission, while the accepted wake waits to execute.
+    dispatch_queue_t queue = MMQueue(@"core", @"review", QOS_CLASS_UTILITY);
+    dispatch_suspend(queue);
+    [b wake:@"manual" expert:@"budget-race"];
+    dispatch_sync(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{});
+    NSInteger cap = MMBudget.shared.dailyUncached;
+    MMBudget.shared.dailyUncached = 0;
+    dispatch_resume(queue);
+    dispatch_sync(queue, ^{});
+    MMBudget.shared.dailyUncached = cap;
+    __block MMReview *end;
+    dispatch_sync(MMQueue(@"core", @"graph", QOS_CLASS_UTILITY), ^{
+        end = [MMGraph.shared valueForKey:@"reviews"][@"budget-race"];
+    });
+    Out(@"a queued review ends visibly when the budget runs out", @"skipped",
+        end.at && [end.error containsString:@"budget"] && !end.calls.count ? @"skipped" : @"missing");
     return 0;
 }
 

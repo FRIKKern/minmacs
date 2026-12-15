@@ -33,13 +33,14 @@ typedef struct { NSInteger first, count; BOOL drawn; } MMStripSpan;
 }
 - (MMWindowHour *)memoryWeek { return self.stripState.memoryWeek; }
 - (MMWindowHour *)diskWeek { return self.stripState.diskWeek; }
-- (void)setMemoryWeek:(MMWindowHour *)h { self.stripState.memoryWeek = h; self.needsDisplay = YES; }
-- (void)setDiskWeek:(MMWindowHour *)h { self.stripState.diskWeek = h; self.needsDisplay = YES; }
+- (void)setMemoryWeek:(MMWindowHour *)h { if (!self.row) [self clearTips]; self.stripState.memoryWeek = h; [self placeStripTips]; self.needsDisplay = YES; }
+- (void)setDiskWeek:(MMWindowHour *)h { if (!self.row) [self clearTips]; self.stripState.diskWeek = h; [self placeStripTips]; self.needsDisplay = YES; }
 - (BOOL)stripWeek { return self.stripState.week; }
 - (void)setStripWeek:(BOOL)week {
     MMWindowStripState *st = self.stripState;
     if (st.week != week) { st.side = 0; st.reading = nil; }
     st.week = week;
+    [self placeStripTips];
     st.hourPress.lit = !week; st.weekPress.lit = week;
     st.hourPress.accessibilitySelected = !week; st.weekPress.accessibilitySelected = week;
     st.hourPress.accessibilityValue = week ? @0 : @1; st.weekPress.accessibilityValue = week ? @1 : @0;
@@ -101,19 +102,13 @@ typedef struct { NSInteger first, count; BOOL drawn; } MMStripSpan;
     return NSMakeRect(side == 2 ? 14 + w + gap : 14, kSideTop, w, kSideHeight);
 }
 
-/// Each side's tooltip says in words what its line means, its hour's explain: "Higher means more of the 64 GB is in
-/// use". The words are asked for when the tooltip shows, so a side that changes since keeps its own. Away while a
-/// story stands over the middle; placePresses calls this right after it clears every tooltip.
+/// Strip and story share one view. Retire strip tags before replacing a reading.
 - (void)placeStripTips {
     if (self.row) return;
-    for (NSInteger s = 1; s <= 2; s++) [self addToolTipRect:[self sideRect:s] owner:self userData:(void *)(intptr_t)s];
-}
-
-- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
-    if (!data) return [super view:view stringForToolTip:tag point:point userData:data];
-    NSInteger side = (NSInteger)(intptr_t)data;
-    if (self.row || (side != 1 && side != 2)) return @"";
-    return [self sideHour:side].explain ?: @"";
+    [self clearTips];
+    if (!self.model) return;
+    for (NSInteger side = 1; side <= 2; side++)
+        [self addTip:[self sideHour:side].explain inRect:[self sideRect:side]];
 }
 
 - (MMWindowHour *)sideHour:(NSInteger)side {

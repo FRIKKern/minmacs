@@ -1,6 +1,7 @@
 // Removal, MMRemoval.h: the wall and the only place Act deletes a file. What a Wrap Up stages, and how
 // it is finished, put back and recovered after a crash, is below, since it deletes through the same one call.
 // The real path of an item and the wall's places are in MMRemovalPath.m.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Store/MMStore.h"
@@ -79,6 +80,7 @@ static NSString *WhyNot(NSString *path, MMUndoRecord *record, NSArray<NSString *
 /// Unlinks the item at its real path. NSFileManager removes a symlink itself and never what it points at.
 /// Every delete of a person's file in Act is this one call.
 static BOOL Unlink(NSString *real, NSError **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
     NSError *e = nil;
     BOOL ok = [NSFileManager.defaultManager removeItemAtPath:real error:&e];
     if (!ok && error) *error = e ?: Problem(@"it could not be deleted");
@@ -88,6 +90,7 @@ static BOOL Unlink(NSString *real, NSError **error) {
 static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error);
 
 BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, NSError **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
     if (!path.length || !d || !record) { if (error) *error = Problem(@"cannot verify what to remove"); return NO; }
     if (![path hasPrefix:@"/"]) { if (error) *error = Problem(@"it has no full path"); return NO; }
     // Issue #113: never to the Trash by a path with a "." or ".." name, since MinMacs would not bring it back there.
@@ -115,6 +118,7 @@ BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, 
 
 BOOL MMRemovalApplyCheckedTrash(NSString *path, MMClutterTrashCheck *check, MMRemovalDecision *d,
                                 MMUndoRecord *record, NSError **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
     if (!check || !d || d.deleteNow || !record || ![path hasPrefix:@"/"] ||
         [path.pathComponents containsObject:@".."] || [path.pathComponents containsObject:@"."]) {
         if (error) *error = Problem(@"cannot verify what to move to the Trash");
@@ -126,6 +130,7 @@ BOOL MMRemovalApplyCheckedTrash(NSString *path, MMClutterTrashCheck *check, MMRe
 NSInteger MMRemovalApplyHeld(NSArray<NSString *> *paths, NSDictionary<NSString *, MMClutterTrashCheck *> *checks,
                              NSString *name, MMRemovalDecision *d, MMUndoRecord *record,
                              NSMutableArray<NSString *> *refused, NSError **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
     if (!paths.count || !d || !record) { if (error) *error = Problem(@"cannot verify what to remove"); return 0; }
     // Only to the Trash. A decision that deletes, which only a check's seam makes, takes no family this way.
     if (d.deleteNow) { if (error) *error = Problem(@"a family goes to the Trash or nowhere"); return 0; }
@@ -180,6 +185,7 @@ static NSString *AddedWhyNot(int held, NSTimeInterval movedAt) {
 }
 
 NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone) {
+    if (!dryRun && !MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (freed) *freed = 0;
     if (gone) *gone = NO;
     if (!to.length || ![to hasPrefix:@"/"] || !Spelled(to) || !MMRecordNumber(identity, @"ino")) return @"cannot verify which file it is";
@@ -360,6 +366,7 @@ static int OpenStagingDirectory(NSString *path) {
 /// Removes only the staging folder's own metadata and then the empty directory. A file that arrives after the
 /// listing keeps the directory in place.
 void MMRemovalDropEmptyStagingFolder(NSString *folder, NSString *rid) {
+    if (!MMLegacyEffectsAllowed()) return;
     NSString *f = MMRemovalRealPath(folder);
     if (!f || MMRemovalStagingWhyNot([f stringByAppendingPathComponent:@".minmacs"], f, rid, MMRemovalRealPath(MMSupportDir())) ||
         MMRemovalStagingFolderWhyNot(f, [MMRemovalPlaces placesFor:f])) return;
@@ -642,6 +649,7 @@ static int64_t FinishPart(MMUndoRecord *r, NSString *only, NSString **why) {
 }
 
 int64_t MMRemovalFinishStaged(NSArray<MMUndoRecord *> *parts) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     int64_t freed = 0;
     for (MMUndoRecord *given in parts) {
         MMUndoRecord *r = [MMUndo.shared record:given.rid];
@@ -664,6 +672,7 @@ static NSString *StillRuns(MMUndoRecord *r) {
 }
 
 NSString *MMRemovalDeleteStagedItem(MMUndoRecord *part, NSString *stagedAt, int64_t *freed) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     MMUndoRecord *r = [MMUndo.shared record:part.rid];
     if (!r || !stagedAt.length) return @"the record does not list it";
     NSString *runs = StillRuns(r);
@@ -681,6 +690,7 @@ NSString *MMRemovalDeleteStagedItem(MMUndoRecord *part, NSString *stagedAt, int6
 }
 
 NSString *MMRemovalPutBackStagedItem(MMUndoRecord *part, NSString *stagedAt, NSString *path) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     MMUndoRecord *r = [MMUndo.shared record:part.rid];
     if (!r || !stagedAt.length || !path.length) return @"the record does not list it";
     NSString *runs = StillRuns(r);
@@ -712,6 +722,7 @@ NSString *MMRemovalPutBackStagedItem(MMUndoRecord *part, NSString *stagedAt, NSS
 }
 
 NSString *MMRemovalPutBack(NSArray<MMUndoRecord *> *parts) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     NSMutableArray *problems = [NSMutableArray new];
     for (MMUndoRecord *given in parts.reverseObjectEnumerator) {
         MMUndoRecord *r = [MMUndo.shared record:given.rid];

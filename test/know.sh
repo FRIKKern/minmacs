@@ -433,8 +433,8 @@ check "  for a clone whose twin is outside" "True 1" "$(szs "$SZ/q")"
 check "  for plain files, hard links and clones in and out together" "True 6" "$(szs "$SZ/mix")"
 check "  and plain files share nothing" "True 0" "$(szs "$SZ/plain")"
 
-# Independent cold writers sharing one cache, as the CLI and app do. Only our new temporary
-# names can be attributed to a dead process. A live owner, symlink and unrelated files survive.
+# Independent cold writers sharing one cache, as the CLI and app do. Even a plausible name
+# and a dead pid do not prove the origin of an old file.
 fixture_run 30 python3 -I - "$KT" "$K/cache-$$" <<'PYEOF'
 import json, os, pathlib, subprocess, sys, uuid
 tool, root = sys.argv[1], pathlib.Path(sys.argv[2])
@@ -456,8 +456,8 @@ unrelated = root / "git.json.tmp.0.unrelated"
 unrelated.touch()
 writers = [write(k) for k in range(1, 13)]
 assert all(p.wait() == 0 for p in writers)
-assert not dead.exists() and live.exists() and link.is_symlink() and unrelated.exists()
-for f in (live, link, unrelated):
+assert dead.read_text() == "partial" and live.exists() and link.is_symlink() and unrelated.exists()
+for f in (dead, live, link, unrelated):
     f.unlink()
 cache = root / "git.json"
 assert set(json.loads(cache.read_text())) == {str(i) for i in range(13)}
@@ -466,8 +466,10 @@ assert write(0).wait() == 0
 assert os.path.samestat(before, cache.stat()) and before.st_mtime_ns == cache.stat().st_mtime_ns
 assert not list(root.glob("*.tmp.*")) and not list(root.glob("*.sb-*"))
 PYEOF
-check "concurrent cold writers merge, reap only dead temps and skip an identical write" 0 "$?"
+check "concurrent cold writers merge, leave all old temps alone and skip an identical write" 0 "$?"
 
+"$KT" cursor
+check "git invalidation reaches disk before the folder cursor even after a failed save" 0 "$?"
 C=$("$KT" cache)
 cv() { printf '%s\n' "$C" | sed -n "s/^$1=//p"; }
 check "the fact cache computes with wait YES" v1 "$(cv wait_yes_computes)"

@@ -25,7 +25,10 @@ mode = os.environ.get("ASK_FAKE_MODE", "answer")
 if mode == "sleep":
     time.sleep(20)
 if mode == "fail":
-    print("Not logged in · Please run /login", file=sys.stderr)
+    # A rejected request reports zero usage. Missing receipts are exercised by
+    # the failed launch, timeout and Stop scenarios that follow.
+    print(json.dumps({"type": "result", "is_error": True, "result": "Not logged in · Please run /login",
+                      "total_cost_usd": 0.0, "usage": {}}))
     sys.exit(1)
 turns = data.count("\nQ: ")
 text = "Hello. I can say what MinMacs did, would clean or keeps. I saw %d earlier questions." % turns

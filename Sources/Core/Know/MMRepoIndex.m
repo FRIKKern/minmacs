@@ -344,6 +344,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSMutableArray *_dones;
     BOOL _updating, _updateAgain;
     NSMutableDictionary<NSString *, NSNumber *> *_counts;
+    BOOL _applyingEarly;
     NSArray<MMFolderWatch *> *_watches;
     NSUInteger _watchGen;                                      // moves on every stop
     NSMutableArray<NSArray *> *_early;                         // changes that came before the first walk: [dirs, subtrees]
@@ -370,7 +371,6 @@ MMRepoIndexStep MMRepoIndexTestStep;
         if (_git) return YES;
         if (NSThread.isMainThread) return NO;
         _git = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
-        _git.saveEvery = 5;   // coalesce a burst of status changes; saveCaches flushes a cold run
         _patchIds = [[MMFactCache alloc] initWithName:@"git.patchids" maxAge:0 persist:YES];
         _sizes = [[MMFactCache alloc] initWithName:@"sizes" maxAge:0 persist:YES];
         return YES;
@@ -766,7 +766,7 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     BOOL again, changed;
     NSArray<NSArray *> *early;
     @synchronized (self) {
-        early = [_early copy]; [_early removeAllObjects];
+        early = [_early copy]; [_early removeAllObjects]; _applyingEarly = early.count != 0;
         changed = ![[_trees valueForKey:@"path"] isEqual:[sorted valueForKey:@"path"]] ||
                   ![[_trees valueForKey:@"branch"] isEqual:[sorted valueForKey:@"branch"]] ||
                   ![[_trees valueForKey:@"locked"] isEqual:[sorted valueForKey:@"locked"]];
@@ -801,6 +801,7 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     }
     // A restart's replayed changes may come before the first walk. They apply now that the worktrees are known.
     for (NSArray *e in early) [self invalidate:e[0] == NSNull.null ? nil : e[0] subtrees:[e[1] boolValue]];
+    @synchronized (self) { _applyingEarly = NO; }
     [self count:@"walksDone" by:1];
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
     if (sorted.count) [self updateFacts:nil];
@@ -1150,7 +1151,17 @@ static size_t UpdateWidth(void) {
         if (MMBackgroundReadWhyNot(root)) continue;   // D3: FSEvents opens the root, and macOS would ask first
         if (![NSFileManager.defaultManager fileExistsAtPath:root]) continue;
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
-                                         changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
+                                      beforeSave:^BOOL{
+            MMRepoIndex *me = weak;
+            if (!me) return NO;
+            MMFactCache *git;
+            @synchronized (me) {
+                if (me->_early.count || me->_applyingEarly) return NO;
+                git = me->_git;
+            }
+            // One flush per checkpoint, after the entire batch. Failed writes replay.
+            return !git || [git saveNow];
+        } changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
 #ifdef MM_TESTS
             if (MMRepoIndexTestStep) {

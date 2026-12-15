@@ -1,6 +1,7 @@
 // LocoHost on the shared core. See MMLocoHost.h.
 // Ported from LocoHost's main.m: Candidates, MustKeep, Plan, the judge subjects, AutoStop, watchEvents, the menu and
 // the card. The modes, the judge and the undo record are Core's now, so this file only says what LocoHost knows.
+#import "Core/MMStabilization.h"
 #import <os/lock.h>
 #import <AppKit/AppKit.h>
 #import "Experts/LocoHost/MMLocoHost.h"
@@ -699,6 +700,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
 - (NSArray<MMVerbSpec *> *)verbs { return MMLHVerbs(); }
 
 - (BOOL)openURL:(NSURL *)url {
+    if (!MMLegacyEffectsAllowed()) return NO;
     NSString *c = url.host.lowercaseString ?: @"";
     if ([c isEqualToString:@"review"]) { [self act:@"review" key:nil option:NO snapshot:MMGraph.shared.current present:NO]; return YES; }
     if ([c isEqualToString:@"close-idle"]) { [self closeIdleFromLink:MMGraph.shared.current]; return YES; }
@@ -842,6 +844,7 @@ static void Copy(NSString *s) {
     NSArray<MMFinding *> *findings = [s findingsFor:kExpert];
     MMReview *r = [s reviewFor:kExpert];
     if (_reviewing && r.at && -r.at.timeIntervalSinceNow < 60) { _reviewing = NO; _view = nil; }
+    if (!MMLegacyEffectsAllowed()) return;
     BOOL first = !_learned;
     _learned = YES;
     static const double marks[] = {86400, 3 * 86400, 7 * 86400};

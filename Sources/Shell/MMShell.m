@@ -1,5 +1,6 @@
 // The app delegate and the status items. Ported from the main() and -toggleLogin of LocoHost and WorkForest,
 // and the URL handlers of LocoHost and MinMacs 1.2, now one router in Sources/CLI/MMRouter.
+#import "Core/MMStabilization.h"
 #import "Shell/MMShell.h"
 #import <ServiceManagement/ServiceManagement.h>
 #ifdef MM_TESTS
@@ -368,7 +369,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     Mark(@"core");
 
     BOOL first = !MMPrefBool(kLaunchedKey, NO);
-    if (first) {
+    if (first && MMLegacyEffectsAllowed()) {
         MMStartWatching();
         // With the menu window the welcome asks first, and Start adds the login item: MMWindowController. The mark
         // says the login item was left alone, so the welcome knows "off" is not yet this person's answer.
@@ -382,16 +383,16 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         }
     }
     [self rebuildItems];
-    MMSetPref(kLaunchedKey, @YES);
+    if (MMLegacyEffectsAllowed()) MMSetPref(kLaunchedKey, @YES);
     // D3: on a Mac that runs unattended nobody presses Start, so the welcome's defaults apply now, and again when
     // `minmacs unattended on` runs in this app.
-    if (!self.headless) {
+    if (MMLegacyEffectsAllowed() && !self.headless) {
         [self skipWelcomeIfUnattended];
         [NSNotificationCenter.defaultCenter addObserverForName:MMUnattendedChangedNotification object:nil queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(NSNotification *n) { [self skipWelcomeIfUnattended]; }];
     }
     // Issue #37. The import ran in MMCoreStart. The follow-up asks nobody, D3, and waits for the menu bar.
-    if (!self.headless && MMMigrateWanted(NSProcessInfo.processInfo.environment)) [self followUpMigration];
+    if (MMLegacyEffectsAllowed() && !self.headless && MMMigrateWanted(NSProcessInfo.processInfo.environment)) [self followUpMigration];
     __weak MMShell *weak = self;
     // Every card's link rows open through here, whichever expert drew the card.
     MMSetLinkOpener(^(NSString *expert, NSString *key) { [weak openLink:expert finding:key]; });
@@ -567,6 +568,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 
 - (void)setLogin:(BOOL)on {
     if (!MMMayRegisterLoginItem(NSProcessInfo.processInfo.environment, NSBundle.mainBundle.bundlePath)) return;
+    if (!MMLegacyEffectsAllowed()) return;
     MMSetPref(MMWindowLoginNotAskedKey, nil);   // from here on the login item's state is the person's answer
     if (self.loginEnabled == on) return;
     NSError *e = nil;
@@ -714,6 +716,7 @@ BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqu
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     for (NSURL *u in urls) {
         MMRoute *r = MMRouteURL(u, nil);
+        if (!MMLegacyEffectsAllowed() && r.kind != MMRouteSettings && r.kind != MMRouteAsk) continue;
         switch (r.kind) {
             case MMRouteQuit: [NSApp terminate:nil]; break;
             case MMRouteLoginOn: [self setLogin:YES]; break;

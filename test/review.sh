@@ -10,7 +10,7 @@ rv_dir="$MINMACS_HOME/rv"
 mkdir -p "$rv_dir"
 RV="$rv_dir/rv"
 # The flags of build.sh, for this machine's arch only. Every Core .m goes in, so the merged Store and Graph are used once they land.
-if clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -ISources \
+if clang -DMM_TESTS -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -ISources \
      -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
      $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/review/rv.m -o "$RV" >"$rv_dir/clang.log" 2>&1; then
   check "test/review/rv.m builds with no warnings" 0 "$(grep -c "warning:" "$rv_dir/clang.log")"
@@ -453,34 +453,74 @@ tool, fx, home = sys.argv[1:]
 root = pathlib.Path(home)
 root.mkdir()
 env = dict(os.environ, MINMACS_HOME=home, RV_TEST_SENT=str(root / "sent"), RV_TEST_MISSING_PRICE="1")
-def review():
-    return subprocess.Popen([tool, "review", fx], stdout=subprocess.PIPE, env=env)
-workers = [review() for _ in range(6)]
-for p in workers:
-    assert json.loads(p.communicate()[0])["error"] and p.returncode == 1
-again = review()
-assert json.loads(again.communicate()[0])["sent"] == 0 and again.returncode == 1
-calls = [json.loads(line) for line in (root / "sent.calls").read_text().splitlines()]
+def review(k, *flags):
+    name = root / ("%s.json" % k)
+    if not name.exists():
+        data = json.load(open(fx))
+        data["expert"] = "worker%s" % k
+        name.write_text(json.dumps(data))
+    return subprocess.Popen([tool, "review", str(name), *flags], stdout=subprocess.PIPE, env=env)
+def failed(workers):
+    for p in workers:
+        assert json.loads(p.communicate()[0])["error"] and p.returncode == 1
+failed([review(0) for _ in range(6)])
+log = root / "sent.calls"
+assert len(log.read_text().splitlines()) == 1
+failed([review(k) for k in range(1, 7)])
+calls = [json.loads(line) for line in log.read_text().splitlines()]
+assert len(calls) == 3 and round(sum(c["budget"] for c in calls), 4) == .652
+assert json.loads(review(9).communicate()[0])["sent"] == 0
+env["MINMACS_HOME"] = str(root / "dollars")
+log.unlink()
+failed([review(k, "--budget", "2000000") for k in range(6)])
+calls = [json.loads(line) for line in log.read_text().splitlines()]
 assert len(calls) == 4 and sum(c["budget"] for c in calls) == 1
+env["MINMACS_HOME"] = str(root / "completed")
+del env["RV_TEST_MISSING_PRICE"]
+log.unlink()
+assert review(0, "--fresh").communicate()[0]
+failed([review(0, "--fresh")])
+assert len(log.read_text().splitlines()) == 1
 PYEOF
-check "parallel CLI reviews reserve at most one dollar and a missing receipt keeps the hold" 0 "$?"
+check "parallel workers deduplicate requests and reserve both tokens and dollars until receipted" 0 "$?"
 python3 -I - "$rv_dir/unchanged.json" <<'PYEOF'
 import json, sys
 json.dump(dict(expert="unchanged", findings=[dict(id=str(i), fingerprint="same", facts=dict(kind="service")) for i in range(996)]), open(sys.argv[1], "w"))
 PYEOF
 for rv_pass in 1 2 3; do "$RV" review "$rv_dir/unchanged.json" --rules >"$rv_dir/out.json"; done
-check "three identical 996-finding rule passes keep one full row and all verdicts" "1 996 0" \
+check "three rule passes return 996 verdicts each and record each pass" "3 996 0" \
   "$(rv_get "str(j['history'])+' '+str(len(j['verdicts']))+' '+str(len(j['calls']))")"
+
+python3 -I - "$MINMACS_HOME" "$RV" "$rv_dir/budget.json" <<'PYEOF'
+import json, os, pathlib, sqlite3, subprocess, sys
+home, tool, fx = sys.argv[1:]
+db = pathlib.Path(home) / "minmacs.sqlite"
+with sqlite3.connect(db) as con:
+    passes = [json.loads(b) for b, in con.execute("select body from rows where tbl='review' and expert='unchanged' order by row")]
+    assert len(passes) == 3 and passes[0]["at"] < passes[-1]["at"]
+    assert all(p["finding_count"] == 996 and not p["verdicts"] and len(json.dumps(p)) < 1024 for p in passes)
+root = pathlib.Path(home) / "bad-usage"
+env = dict(os.environ, MINMACS_HOME=str(root), RV_TEST_SENT=str(root / "sent"))
+def run(*args):
+    return subprocess.run([tool, "review", fx, *args], env=env, capture_output=True)
+assert run("--budget", "0").returncode == 1
+with sqlite3.connect(next(root.rglob("minmacs.sqlite"))) as con:
+    con.execute("insert into rows(tbl,rid,expert,at,body) values('usage','bad','test',strftime('%s','now'),?)",
+                (json.dumps(dict(expert="test", usage=dict(input=-1))),))
+assert run().returncode == 1 and not (root / "sent.calls").exists()
+PYEOF
+check "rule summaries are compact and fresh, and malformed accounting denies execution" 0 "$?"
 
 echo "  -- a failed review"
 rv_fx fail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 MINMACS_CODEX=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model auto >"$rv_dir/out.json" 2>&1
 check "the priced model failing exits 1" 1 "$?"
 check "and leaves no verdict" 0 "$(rv_get "len(j['verdicts'])")"
-MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json" 2>&1
+MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model sonnet >"$rv_dir/out.json" 2>&1
 check "review reports failure with exit 1" 1 "$?"
-MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json" 2>&1
+MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model opus >"$rv_dir/out.json" 2>&1
 check "a missing CLI fails, and nothing else is tried" True "$(rv_get "j['error'].startswith('could not start no-such-claude')")"
+rv_fx fail "$rv_app" --move "#api" >/dev/null
 "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json"
 check "a failed review is not carried over" 5 "$(rv_get "j['decided'].get('model')")"
 rv_fx miss "$rv_app" >/dev/null
@@ -506,7 +546,7 @@ mkdir -p "$rd"
 RVD="$rd/rvday"
 rd_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-if clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
+if clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
      -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
      $rd_src test/review/day.m -o "$RVD" >"$rd/clang.log" 2>&1; then
   check "test/review/day.m builds with no warnings" 0 "$(grep -c "warning:" "$rd/clang.log")"

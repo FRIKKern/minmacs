@@ -39,8 +39,8 @@ static const CGFloat kStrip = MMWindowStripHeight;   // the strip, from the midd
     _askBar.asksClaude = claude; [self placePull]; self.needsDisplay = YES; [self placePresses];
     [self takeStripWeek:model.stripWeek];
 }
-- (void)setMemoryHour:(MMWindowHour *)h { _memoryHour = h; self.needsDisplay = YES; }
-- (void)setDiskHour:(MMWindowHour *)h { _diskHour = h; self.needsDisplay = YES; }
+- (void)setMemoryHour:(MMWindowHour *)h { if (!self.row) [self clearTips]; _memoryHour = h; [self placeStripTips]; self.needsDisplay = YES; }
+- (void)setDiskHour:(MMWindowHour *)h { if (!self.row) [self clearTips]; _diskHour = h; [self placeStripTips]; self.needsDisplay = YES; }
 - (void)setRow:(MMWindowRow *)row {
     if (_row == row) return;
     [self clearTips];

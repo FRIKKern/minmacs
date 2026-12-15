@@ -1,11 +1,13 @@
 // The model call of the review broker, patterns P39, P40 and P42.
 // Ported from WorkForest's Review.m, which LocoHost's Review.m shares line for line, with three changes:
 // every call gets its own temp folder, the usage is split as the CLI reports it, and the input is compacted.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMReview.h"
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Runtime/MMRuntime.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -102,6 +104,10 @@ static NSString *FindTool(NSString *name, NSString *envKey, NSString *prefKey, N
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *env = NSProcessInfo.processInfo.environment[envKey];
     if (env.length) return env;
+#ifdef MM_TESTS
+    // A fixture without a tool override must never fall through to an installed CLI.
+    return nil;
+#endif
     id pref = MMPref(prefKey);
     if ([pref isKindOfClass:NSString.class] && [fm isExecutableFileAtPath:pref]) return pref;
     for (NSString *p in paths)
@@ -171,6 +177,7 @@ static NSString *JSONText(id obj) { return [[NSString alloc] initWithData:MMRevi
 @interface MMClaudeCall : NSObject
 @property (copy) NSString *model, *system, *tools, *effort, *ttl, *cwd;
 @property NSDictionary *schema;
+@property id identity;
 @property (copy) NSString *allowed;                     // --allowedTools; nil takes tools
 @property (copy) NSArray<NSString *> *extra;            // more flags, such as --mcp-config
 @property NSTimeInterval timeout;                       // 0 is kTimeout
@@ -187,7 +194,7 @@ BOOL MMReviewPriced(NSString *model) {
 }
 
 static BOOL Allowed(MMClaudeCall *c) {
-    return MMReviewPriced(c.model) && (!c.request || MMReviewPermitted(c.request)) &&
+    return MMModelExecutionAllowed() && MMReviewPriced(c.model) && (!c.request || MMReviewPermitted(c.request)) &&
         [MMBudget.shared allows:c.request.trigger ?: @"manual"];
 }
 
@@ -213,7 +220,7 @@ static NSDictionary *RunClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
     NSData *out, *err; int status; NSString *e = nil;
     a.model = c.model;
     NSDate *start = NSDate.date;
-    if (c.request && !MMReviewPermitted(c.request)) {
+    if (!MMModelExecutionAllowed() || (c.request && !MMReviewPermitted(c.request))) {
         if (dir) [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
         a.error = @"The mode changed before the call.";
         return nil;
@@ -235,6 +242,23 @@ static NSDictionary *RunClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
         a.error = @"The model did not report a price.";
         return nil;
     }
+    NSDictionary *usage = [j[@"usage"] isKindOfClass:NSDictionary.class] ? j[@"usage"] : nil;
+    if (!usage || (![j[@"is_error"] boolValue] && (!usage[@"input_tokens"] || !usage[@"output_tokens"]))) {
+        a.error = @"The model did not report token usage.";
+        return nil;
+    }
+    for (NSString *field in @[@"input_tokens", @"output_tokens", @"cache_read_input_tokens", @"cache_creation_input_tokens",
+                               @"cache_creation.ephemeral_5m_input_tokens", @"cache_creation.ephemeral_1h_input_tokens",
+                               @"output_tokens_details.thinking_tokens"]) {
+        NSArray *path = [field componentsSeparatedByString:@"."];
+        id n = usage[path.firstObject];
+        if (n && path.count == 2) n = [n isKindOfClass:NSDictionary.class] ? n[path.lastObject] : NSNull.null;
+        if (n && (![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID() ||
+                  !isfinite([n doubleValue]) || [n doubleValue] < 0 || [n doubleValue] > INT_MAX || [n doubleValue] != [n integerValue])) {
+            a.error = @"The model returned invalid token usage.";
+            return nil;
+        }
+    }
     MMUsage *u = [MMUsage fromClaude:j ttl:c.ttl];
     u.model = c.model; u.seconds = -start.timeIntervalSinceNow;
     a.usage = u;
@@ -249,12 +273,28 @@ static NSDictionary *RunClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
     return so;
 }
 
+// Hash the logical request, excluding the broker clock, audit filename and
+// process-specific paths. Persist only the digest. A changed finding is a new request.
+static NSString *RequestKey(MMClaudeCall *c) {
+    NSMutableDictionary *versions = [NSMutableDictionary new];
+    for (MMFinding *f in c.request.findings) {
+        if (f.findingID.length) versions[f.findingID] = @[f.instanceKey ?: @"", f.fingerprint ?: @""];
+    }
+    NSArray *parts = @[c.expert, c.model, c.system ?: @"", c.schema ?: @{}, c.effort ?: @"", c.identity, versions];
+    if (![NSJSONSerialization isValidJSONObject:parts]) return nil;
+    NSData *bytes = MMReviewJSON(parts);
+    if (!bytes.length || bytes.length > UINT32_MAX) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+    return [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0];
+}
+
 static NSDictionary *AskClaude(MMAnswer *a, MMClaudeCall *c, NSData *(^prompt)(void)) {
     if (!Allowed(c)) { a.error = @"The model price, mode or review budget does not permit a call."; return nil; }
     NSString *claude = [MMModel claudePath];
     if (!claude) { a.error = @"the claude CLI was not found on this Mac"; return nil; }
     MMStateFile *file = [MMBudget.shared holdsToday];
-    NSString *key = NSUUID.UUID.UUIDString;
+    NSString *key = RequestKey(c);
     double limit = [MMBudget.shared reserve:key inFile:file];
     if (!limit) { a.error = @"The daily review budget is unavailable or used."; return nil; }
     NSDictionary *result = RunClaude(a, claude, c, prompt(), limit);
@@ -262,7 +302,8 @@ static NSDictionary *AskClaude(MMAnswer *a, MMClaudeCall *c, NSData *(^prompt)(v
         [file updateIfReadable:^id(id disk) {
             if (![disk isKindOfClass:NSDictionary.class] || !disk[key]) return nil;
             NSMutableDictionary *holds = [disk mutableCopy];
-            [holds removeObjectForKey:key];
+            NSDate *(^clock)(void) = MMReviewBroker.shared.clock;
+            holds[key] = @{@"completed": @((clock ? clock() : NSDate.date).timeIntervalSince1970)};
             return holds;
         }];
     }
@@ -297,6 +338,9 @@ NSString *const MMModelClaudeFirst = @"haiku";
     c.model = [model isEqual:@"auto"] ? MMModelClaudeFirst : model;
     c.request = request; c.expert = request.expert ?: @"review";
     c.system = system; c.tools = @""; c.effort = effort.length ? effort : @"medium";
+    NSMutableDictionary *identity = [input mutableCopy] ?: [NSMutableDictionary new];
+    if (request) [identity removeObjectForKey:@"now"];
+    c.identity = identity;
     c.ttl = ttl; c.schema = schema ?: @{@"type": @"object"};
     NSDictionary *so = AskClaude(a, c, ^{ return MMReviewPrompt(input, originalIDs); });
     a.json = MMReviewRestoreIDs(so, originalIDs);
@@ -314,7 +358,7 @@ NSString *const MMModelClaudeFirst = @"haiku";
     a.model = model;
     MMClaudeCall *c = [MMClaudeCall new];
     c.model = model; c.system = system; c.tools = @""; c.effort = @"low"; c.schema = nil; c.timeout = timeout; c.stop = stop;
-    c.expert = @"ask";
+    c.expert = @"ask"; c.identity = prompt ?: @"";
     NSDictionary *so = AskClaude(a, c, ^{ return [prompt dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data; });
     if (so && ![so[@"text"] isKindOfClass:NSString.class]) { so = nil; a.error = @"claude gave no answer"; }
     a.json = so;
@@ -346,6 +390,7 @@ NSInteger MMInvestigateTurns(NSString *tier) {
     if (audit.length) [serverArgs addObjectsFromArray:@[@"--audit", audit]];
     NSDictionary *mcp = @{@"mcpServers": @{@"minmacs": @{@"type": @"stdio", @"command": me, @"args": serverArgs, @"env": @{}}}};
     c.system = system; c.tools = @""; c.effort = TierEffort(tier); c.schema = schema;
+    c.identity = @[question ?: @"", folders ?: @[], @(maxTurns)];
     c.allowed = @"mcp__minmacs__Read,mcp__minmacs__Grep,mcp__minmacs__Glob";
     c.extra = @[@"--mcp-config", JSONText(mcp), @"--max-turns", [NSString stringWithFormat:@"%ld", (long)maxTurns]];
     a.json = AskClaude(a, c, ^{ return [MMRedact(question) dataUsingEncoding:NSUTF8StringEncoding]; });

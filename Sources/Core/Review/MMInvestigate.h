@@ -12,7 +12,7 @@
 #import "Core/Review/MMReview.h"
 
 /// The model Investigate asks when the person asks for one.
-extern NSString *const MMInvestigateModel;             // @"opus"
+extern NSString *const MMInvestigateModel;             // @"haiku"
 /// The turn limit passed to claude as --max-turns, so one run cannot read without end.
 extern const NSInteger MMInvestigateMaxTurns;           // 12
 /// The turn limit of a dispatched tier: haiku 6, sonnet 10, opus 16.
@@ -48,10 +48,10 @@ NSArray<NSString *> *MMInvestigateFolders(NSArray<NSString *> *candidates);
 
 /// What a run will likely cost, shown before it runs.
 @interface MMInvestigateEstimate : NSObject
-@property (copy) NSString *model;                       // "opus"
+@property (copy) NSString *model;                       // "haiku"
 @property NSInteger tokens;                             // uncached tokens: the median of the last five runs, or the default
 @property NSInteger basedOn;                            // how many past runs the median uses, 0 for the default
-/// "About 35,000 tokens on Opus, an estimate before the first run." in sentence case.
+/// "About 35,000 tokens on Haiku, an estimate before the first run." in sentence case.
 - (NSString *)sentence;
 - (NSDictionary *)json;
 @end

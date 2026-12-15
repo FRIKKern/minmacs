@@ -1,5 +1,6 @@
 // The support folder, prefs, rules files and state files. Patterns P34 to P37.
 // Ported from LocoHost's LHSupportDir and SaveActivity, WorkForest's WFRules and WFPref, and MinMacs 1.2's wildcards.
+#import "Core/MMStabilization.h"
 #import "Core/Store/MMStore.h"
 #import <sys/file.h>
 #import <stdatomic.h>
@@ -261,6 +262,7 @@ void MMSetPref(NSString *key, id value) {
     if (!key.length) return;
     NSString *path = FilePrefsPath();
     if (path) {
+        if (!MMLegacyEffectsAllowed()) return;
         WithPrefsFile(path, YES, ^{
             NSMutableDictionary *all = [ReadPrefsFile(path) mutableCopy];
             if (value) all[key] = value; else [all removeObjectForKey:key];
@@ -281,6 +283,7 @@ void MMSetPref(NSString *key, id value) {
                 key.UTF8String, MMPrefsDomain.UTF8String);
         _exit(70);
     }
+    if (!MMLegacyEffectsAllowed()) return;
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)MMPrefsDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)MMPrefsDomain);
 }
@@ -461,8 +464,8 @@ void MMRulesCheckNow(void) { atomic_fetch_add(&gRulesWrites, 1); }
     MMRules *r = [self new];
     r->_file = file;
     r->_defaults = wanted;
-    // Writes only when a default is new or the file is missing, so a read-only start leaves the file alone.
-    [r->_file update:^id(id disk) {
+    // During M0, current merges defaults in memory only.
+    if (MMLegacyEffectsAllowed()) [r->_file update:^id(id disk) {
         BOOL changed = ![disk isKindOfClass:NSDictionary.class];
         NSMutableDictionary *j = [r merged:disk changed:&changed];
         if (changed) atomic_fetch_add(&gRulesWrites, 1);
@@ -471,7 +474,8 @@ void MMRulesCheckNow(void) { atomic_fetch_add(&gRulesWrites, 1); }
     id after = FileStamp(file.path);
     @synchronized (made) {
         if (made.count > 64) [made removeAllObjects];
-        if (after) made[file.path] = @[wanted, r, after]; else [made removeObjectForKey:file.path];
+        if (after || !MMLegacyEffectsAllowed()) made[file.path] = @[wanted, r, after ?: NSNull.null];
+        else [made removeObjectForKey:file.path];
     }
     return r;
 }
@@ -542,6 +546,7 @@ static BOOL Matches(NSString *pattern, NSString *value) {
 /// MinMacs 1.2's setVerdict: removed every pattern that matched, so keeping one JetBrains app dropped com.jetbrains.*.
 /// This removes the one entry equal to value, or with the same key field, and nothing else.
 - (void)set:(BOOL)on value:(id)value inList:(NSString *)list key:(NSString *)key {
+    if (!MMLegacyEffectsAllowed()) return;
     if (!value || !list.length) return;
     NSString *ident = Field(value, key);
     @synchronized (self) {

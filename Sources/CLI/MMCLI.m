@@ -1,4 +1,5 @@
 // The verb registry, the legacy names, the hand-over to the app and the cold snapshot. See MMCLI.h.
+#import "Core/MMStabilization.h"
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
 #include <stdio.h>
@@ -348,6 +349,29 @@ static MMArgs *VerbArgs(MMVerbSpec *spec, NSArray<NSString *> *words) {
     return [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
 }
 
+static BOOL FormMutates(MMVerbSpec *spec, NSArray<NSString *> *words);
+
+// Some setters historically run cold, outside the app-only mutatingForms contract.
+static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
+    if (MMLegacyEffectsAllowed()) return NO;
+    if ([spec.verb isEqual:@"_investigate-tools"]) return YES;
+    if (a.dryRun) return NO;
+    NSString *verb = spec.verb, *first = [a word:0];
+    if ([verb isEqual:@"close"] && words.count == 1) return NO; // missing target, print usage
+    if ([verb isEqual:@"keep"] && !first) return NO;
+    if ([verb isEqual:@"apps"]) return first && ![@[@"list", @"plan", @"classify", @"rules"] containsObject:first];
+    if ([verb isEqual:@"mode"]) return [@[@"idle", @"proactive", @"eager"] containsObject:[a word:1] ?: first ?: @""];
+    if ([verb isEqual:@"unattended"]) return first != nil;
+    if ([verb isEqual:@"where"]) return [a has:@"--go"];
+    if ([verb isEqual:@"open"]) return YES;
+    if ([verb isEqual:@"restore"] && !spec.mutatingForms.count && !spec.mutates) return first != nil;
+    if ([verb isEqual:@"investigate"]) return [a has:@"--yes"];
+    if ([verb isEqual:@"review"] && [a option:@"--model"]) return YES;
+    if (([verb isEqual:@"trees"] || [verb isEqual:@"worktrees"]) && [first isEqual:@"prs"]) return [a word:1] != nil;
+    if ([verb isEqual:@"removal"] && ![a has:@"--waiting"]) return NO; // invalid forms get usage
+    return FormMutates(spec, words);
+}
+
 static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, NSString *cwd, BOOL inApp, BOOL noPerson,
                NSMutableString *out, NSMutableString *err) {
     MMArgs *args = VerbArgs(spec, words);
@@ -357,6 +381,7 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
     // A verb that changes things runs in the app. With --dry-run it only reads, so it runs anywhere.
     // A verb whose mutatingForms change things checks those forms itself, after its usage checks.
+    if (BlockedInM0(spec, words, args)) { [args error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     if (spec.mutates && !args.dryRun && !inApp) return [args needsApp];
     // A cold run reads only what the verb needs: no walk for a verb that reads no worktree, and no git for one
     // that takes the cached facts.
@@ -472,6 +497,9 @@ int MMRunCLI(int argc, const char *argv[]) {
         args.program = program;
         if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
         if (spec.validate && !spec.validate(args)) return [args usageError];
+        // An older app could act on these words or ignore a preview flag.
+        if (!MMLegacyEffectsAllowed() && (args.dryRun || BlockedInM0(spec, resolved, args) ||
+            [spec.verb isEqual:@"ask"] || [spec.verb isEqual:@"review"] || [[args word:0] isEqual:@"review"])) cold = YES;
         // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
         if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;
     }

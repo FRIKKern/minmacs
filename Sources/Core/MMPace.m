@@ -1,4 +1,5 @@
 // The pace, MMPace.h: the fit, the decision, and the minute timer that keeps the points and starts the runs.
+#import "Core/MMStabilization.h"
 #import "Core/MMPace.h"
 #import "Core/Graph/MMHistory.h"
 #import "Core/Graph/MMGraph.h"
@@ -265,7 +266,7 @@ static void Run(MMPaceFit fit, MMPaceDecision d, uint64_t freeBytes, NSTimeInter
     });
 }
 
-static void Tick(void) {
+void MMPaceTick(void) {
     MMLog *log = MMLog.shared;
     if (!log) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
@@ -278,6 +279,7 @@ static void Tick(void) {
     os_unfair_lock_lock(&gLock);
     gFit = fit; gDecision = d; gTicked = YES;
     os_unfair_lock_unlock(&gLock);
+    if (!MMLegacyEffectsAllowed()) return;
     // The last run before a restart counts too, so a restart never runs sooner than the interval allows.
     // A row from a clock that ran ahead counts as now, so it holds the next run for the interval and no longer.
     if (!gSeeded) { gSeeded = YES; gLastRun = MIN(MAX(gLastRun, MMPaceLastRunAt(log)), now); }
@@ -295,7 +297,7 @@ static void Tick(void) {
 void MMPaceStart(void) {
     if (gTimer) return;
     dispatch_queue_t q = MMQueue(@"core", @"pace", QOS_CLASS_UTILITY);
-    gTimer = MMTimer(q, 60, 10, ^{ Tick(); });
+    gTimer = MMTimer(q, 60, 10, ^{ MMPaceTick(); });
 }
 
 void MMPaceStop(void) {

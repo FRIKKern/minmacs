@@ -4,40 +4,18 @@
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
 
-#import <signal.h>
 #import <sys/file.h>
-#import <sys/stat.h>
 #import <unistd.h>
 
 // Each cache instance has its own queue. Two instances and a cold CLI can still share one file.
 static BOOL WithCacheLock(NSString *path, BOOL (^body)(void)) {
-    @synchronized (MMFactCache.class) {
-        NSString *lock = [path stringByAppendingString:@".lock"];
-        int fd = MMLockStoreFileWith(lock, LOCK_EX, YES, YES);  // O_NOFOLLOW and O_CLOEXEC
-        if (fd < 0) return NO;
-        BOOL ok = MMStoreFileStillAt(lock, fd) && body();
-        close(fd);
-        return ok;
-    }
-}
-
-// Only exact names made by MMWriteCacheFile. A live or reused pid, a link, and Foundation's
-// old .sb- files with no verifiable owner all stay put.
-static void CleanAbortedWrites(NSString *path) {
-    NSString *dir = path.stringByDeletingLastPathComponent;
-    NSString *prefix = [path.lastPathComponent stringByAppendingString:@".tmp."];
-    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
-        if (![name hasPrefix:prefix]) continue;
-        NSArray<NSString *> *parts = [[name substringFromIndex:prefix.length] componentsSeparatedByString:@"."];
-        if (parts.count != 2 || ![[[NSUUID alloc] initWithUUIDString:parts[1]].UUIDString isEqual:parts[1]]) continue;
-        NSInteger pid = parts[0].integerValue;
-        if (pid <= 1 || pid > INT_MAX || ![parts[0] isEqual:@(pid).stringValue]) continue;
-        if (kill((pid_t)pid, 0) != -1 || errno != ESRCH) continue;
-        NSString *file = [dir stringByAppendingPathComponent:name];
-        struct stat st;
-        if (lstat(file.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_uid == getuid())
-            unlink(file.fileSystemRepresentation);
-    }
+    // Independent opens of the same lock file serialize through flock, including
+    // two instances in this process. Other caches need no shared mutex.
+    NSString *lock = [path stringByAppendingString:@".lock"];
+    int fd = MMLockStoreFileWith(lock, LOCK_EX, YES, YES);
+    if (fd < 0) return NO;
+    @try { return MMStoreFileStillAt(lock, fd) && body(); }
+    @finally { close(fd); }
 }
 
 static NSDictionary *ReadCache(NSString *path) {
@@ -78,7 +56,6 @@ static NSDictionary *ReadCache(NSString *path) {
 
 - (void)load {
     NSString *path = self.path;
-    WithCacheLock(path, ^BOOL{ CleanAbortedWrites(path); return YES; });
     NSDictionary *j = ReadCache(path);   // rename publishes a whole file
     for (NSString *k in j) {
         NSDictionary *e = j[k];
@@ -121,8 +98,13 @@ static NSDictionary *ReadCache(NSString *path) {
     });
 }
 
-- (void)saveNow {
-    dispatch_sync(_queue, ^{ [self save]; });
+- (BOOL)saveNow {
+    __block BOOL saved;
+    dispatch_sync(_queue, ^{
+        [self save];
+        @synchronized (self) { saved = !self->_changed.count; }
+    });
+    return saved;
 }
 
 /// Writes the cache now when it changed since the last write. Values that JSON cannot hold are left out.

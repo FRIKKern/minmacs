@@ -5,6 +5,7 @@
 // and removes the item or runs the tool's own command. Every removed item keeps a way back,
 // Core/Act/MMRemoval.h: the Trash, or a recovery copy for a tool's command.
 // Ported from Noo-Noo 0.7: the dev, caches and leaks modules, the trend and cache velocity math, and its CLI verbs.
+#import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import <os/log.h>
 #import "Experts/NooNoo/MMNooNoo.h"
@@ -617,6 +618,7 @@ static void RunOffMain(dispatch_block_t block) {
 /// The mode comes from what the graph queue prepared for the snapshot, so main reads no pref. A snapshot with
 /// nothing prepared, which only a test makes, acts on nothing.
 - (void)watch:(MMSnapshot *)s {
+    if (!MMLegacyEffectsAllowed()) return;
     MMNNView *prepared = [s preparedFor:kExpert];
     if (![prepared isKindOfClass:MMNNView.class]) return;
     MMReview *r = [s reviewFor:kExpert];

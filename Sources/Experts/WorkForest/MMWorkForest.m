@@ -2,6 +2,7 @@
 // Ported from WorkForest 0.1: WFMustKeep, WFPlan and WFCandidates in Forest.m, the review facts and prompts in Review.m,
 // WFRemove and WFRestore, and the app's watchEvents, decide and notify in main.m. The modes, the judge, the undo record
 // and the git facts are Core's now, so this file only says what WorkForest knows.
+#import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import "Experts/WorkForest/MMWorkForest.h"
 #import "Core/Know/MMTreeDisk.h"
@@ -802,6 +803,9 @@ static NSString *ModelWords(MMReview *r) {
 @implementation MMWorkForestExpert {
     MMWFView *_view;                          // main only, for the snapshot in _viewGen
     uint64_t _viewGen;
+    // Main only. A snapshot owns one generation of finding IDs. Old menus can
+    // finish independently and their cache goes away with the snapshot.
+    NSMapTable<MMSnapshot *, NSMutableDictionary *> *_previews;
     MMReview *_review;                        // graph queue: the newest review seen in the log
     NSDate *_reviewRead;
     BOOL _hooked, _reviewing, _learned, _removing;
@@ -990,8 +994,9 @@ static NSDictionary *WrapUpForCard(MMSnapshot *s, MMFinding *f, MMWFTree *t) {
     if (!f.proposal || !t.merged.length || t.isMain || t.missing) return nil;
     BOOL was = gWrapUpForMenu;
     gWrapUpForMenu = YES;
-    MMWrapUpPlan *plan = MMWrapUpPlanFor(t.path, s);
-    gWrapUpForMenu = was;
+    MMWrapUpPlan *plan;
+    @try { plan = MMWrapUpPlanFor(t.path, s); }
+    @finally { gWrapUpForMenu = was; }
     if (!plan || plan.whyNot) return nil;
     NSUInteger n = plan.servers;
     NSString *back = MMWindowBackText(MMBytes(plan.freedBytes), !plan.freedBytes, plan.freedPartial);
@@ -1040,7 +1045,33 @@ static NSDictionary *WrapUpForCard(MMSnapshot *s, MMFinding *f, MMWFTree *t) {
 
 - (MMCardSpec *)cardFor:(MMFinding *)f snapshot:(MMSnapshot *)s {
     MMWFTree *t = MMWFTreeOf(f);
-    return t ? MMWFCardWithWrapUp(t, [self viewFor:s], WrapUpForCard(s, f, t)) : nil;
+    if (!t) return nil;
+    MMWFView *view = [self viewFor:s];
+    if (!f.proposal || !t.merged.length || t.isMain || t.missing || !f.findingID.length)
+        return MMWFCardWithWrapUp(t, view, nil);
+    if (!NSThread.isMainThread) return MMWFCardWithWrapUp(t, view, WrapUpForCard(s, f, t));
+
+    if (!_previews) _previews = [NSMapTable weakToStrongObjectsMapTable];
+    NSMutableDictionary *cache = [_previews objectForKey:s];
+    if (!cache) { cache = [NSMutableDictionary new]; [_previews setObject:cache forKey:s]; }
+    NSString *key = f.findingID;
+    id entry = cache[key];
+    if (entry == NSNull.null) return MMWFCardWithWrapUp(t, view, nil);
+    if ([entry isKindOfClass:NSDictionary.class]) return MMWFCardWithWrapUp(t, view, entry);
+    MMCardSpec *immediate = MMWFCardWithWrapUp(t, view, nil);
+    if (entry) { [entry addObject:immediate]; return immediate; }
+    NSMutableArray<MMCardSpec *> *waiting = [NSMutableArray arrayWithObject:immediate];
+    cache[key] = waiting;
+    dispatch_async(MMQueue(kExpert, @"wrap-preview", QOS_CLASS_USER_INITIATED), ^{
+        NSDictionary *preview = WrapUpForCard(s, f, t);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cache[key] = preview ?: NSNull.null;
+            for (MMCardSpec *card in waiting) {
+                if (card.onUpdate) card.onUpdate(MMWFCardWithWrapUp(t, view, preview));
+            }
+        });
+    });
+    return immediate;
 }
 
 - (NSString *)badgeFor:(MMSnapshot *)s { return MMWFBadge([self viewFor:s]); }
@@ -1051,6 +1082,7 @@ static NSDictionary *WrapUpForCard(MMSnapshot *s, MMFinding *f, MMWFTree *t) {
 - (NSArray<MMVerbSpec *> *)verbs { return MMWFVerbs(); }
 
 - (BOOL)openURL:(NSURL *)url {
+    if (!MMLegacyEffectsAllowed()) return NO;
     NSString *c = url.host.lowercaseString ?: @"";
     if ([c isEqualToString:@"review"]) { [self act:@"review" key:nil option:NO snapshot:MMGraph.shared.current]; return YES; }
     if ([c isEqualToString:@"clean-up"]) { [self cleanUpFromLink:MMGraph.shared.current]; return YES; }
@@ -1236,6 +1268,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     NSArray<MMFinding *> *findings = MMWFReviewable([s findingsFor:kExpert]);
     MMReview *r = [s reviewFor:kExpert];
     if (_reviewing && r.at && -r.at.timeIntervalSinceNow < 60) { _reviewing = NO; _view = nil; }
+    if (!MMLegacyEffectsAllowed()) return;
     BOOL first = !_learned;
     _learned = YES;
     static const double marks[] = {7 * 86400, 30 * 86400, 90 * 86400};

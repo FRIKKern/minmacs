@@ -1,4 +1,5 @@
 // Investigate, issue #35. MMInvestigate.h says what it does and why the tools are MinMacs's own.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
@@ -9,7 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-NSString *const MMInvestigateModel = @"opus";
+NSString *const MMInvestigateModel = @"haiku";
 const NSInteger MMInvestigateMaxTurns = 12;
 const NSInteger MMInvestigateDefaultEstimate = 35000;
 
@@ -136,7 +137,7 @@ NSArray<NSString *> *MMInvestigateFolders(NSArray<NSString *> *candidates) {
 @implementation MMInvestigateEstimate
 
 - (NSString *)sentence {
-    NSString *model = @"Opus";
+    NSString *model = MMInvestigateModel.capitalizedString;
     if (self.model.length) {
         NSRange first = [self.model rangeOfComposedCharacterSequenceAtIndex:0];
         model = [[self.model substringWithRange:first].uppercaseString stringByAppendingString:[self.model substringFromIndex:NSMaxRange(first)]];
@@ -234,7 +235,7 @@ static BOOL MMInvestigateCountsForEstimate(MMInvestigation *run) {
 
 @implementation MMInvestigations {
     NSMutableDictionary<NSString *, MMInvestigation *> *_latest;
-    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished Opus runs, newest first
+    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished default-model runs, newest first
     BOOL _loaded, _loading;
     dispatch_queue_t _queue;                            // runs, one at a time
     dispatch_queue_t _prepare;                          // loads and estimates, so an alert never waits on a run
@@ -344,6 +345,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 }
 
 - (MMInvestigation *)run:(MMInvestigateSubject *)subject question:(NSString *)question error:(NSString **)error {
+    if (!MMModelExecutionAllowed()) { if (error) *error = MMM0ReadOnlyReason; return nil; }
     if (!subject.folders.count) { if (error) *error = @"there is no folder to look in"; return nil; }
     [self load];
     MMInvestigation *r = [self reserve:subject question:question];
@@ -415,6 +417,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 
 - (void)ask:(NSString *)subjectID snapshot:(MMSnapshot *)s
     confirm:(NSString *(^)(NSString *, NSString *, NSString *))confirm failed:(void (^)(NSString *))failed {
+    if (!MMModelExecutionAllowed()) { if (failed) failed(MMM0ReadOnlyReason); return; }
     [self prepare:subjectID snapshot:s done:^(MMInvestigateSubject *x, MMInvestigateEstimate *e) {
         if (!x) { if (failed) failed(@"it has no folder to look in"); return; }
         NSMutableString *text = [[self costText:x estimate:e] mutableCopy];

@@ -1,4 +1,5 @@
 // Quiet holds. See MMQuiet.h.
+#import "Core/MMStabilization.h"
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <fcntl.h>
 #import <sys/stat.h>
@@ -382,6 +383,7 @@ NSString *MMQuietHold(pid_t pid, NSString *reason, NSDate *until, NSString *by, 
 }
 
 NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     if (why) *why = nil;
     int fd = LockFile();
     if (fd < 0) {
@@ -406,6 +408,7 @@ NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
 }
 
 void MMQuietResume(void) {
+    if (!MMLegacyEffectsAllowed()) return;
     int fd = LockFile();
     if (fd < 0) return;
     NSDictionary *previous = ReadHolds();

@@ -1,0 +1,92 @@
+// Exercise production entry points without launching the app, starting watchers or sampling real processes.
+#import "Core/MMCore.h"
+#import "Core/MMStabilization.h"
+#import "Core/Store/MMMigrate.h"
+#import "CLI/MMCLI.h"
+#import "CLI/MMRouter.h"
+#import "Shell/MMShell.h"
+
+#ifdef MM_TESTS
+#error The M0 check must use production guards
+#endif
+
+#define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "M0 check failed at line %d\n", __LINE__); return 1; } } while (0)
+
+static int Check(NSString *home) {
+    REQUIRE(!MMLegacyEffectsAllowed() && !MMModelExecutionAllowed());
+    REQUIRE([MMPref(@"locohost.mode") isEqual:@"proactive"]);
+    MMSetMode(@"locohost", MMModeEager, @"cli");
+    REQUIRE([MMPref(@"locohost.mode") isEqual:@"proactive"]);
+    NSString *item = [home stringByAppendingPathComponent:@"fixture"];
+    NSString *gitError = nil;
+    REQUIRE(!MMWorktreePrune(home, &gitError) && [gitError isEqual:MMM0ReadOnlyReason]);
+    REQUIRE(!MMWorktreeRemove(home, item, @[], nil, &gitError) && [gitError isEqual:MMM0ReadOnlyReason]);
+    MMRules *rules = [MMRules rulesFor:@"fixture" defaults:@{@"protect": @[@"initial"]}];
+    [rules set:YES value:@"change" inList:@"protect" key:nil];
+    REQUIRE([[rules entries:@"protect"] isEqual:@[@"initial"]]);
+    REQUIRE(![NSFileManager.defaultManager fileExistsAtPath:[MMExpertDir(@"fixture") stringByAppendingPathComponent:@"rules.json"]]);
+    MMUndoRecord *wrap = [MMUndo.shared begin:@"core" kind:@"wrapup" finding:@"fixture" subject:item why:@"fixture"
+                                          by:@"manual" parent:nil payload:@{@"owner": @{@"pid": @(getpid()), @"start": @1}}];
+    REQUIRE(wrap != nil);
+    int64_t before = [MMLog.shared lastRow:@"undo"];
+    MMCoreSettleStaging();
+    REQUIRE(MMRemovalRecoverStaged() == 0 && MMRemovalSweepStaged(NULL) == 0 && MMWorktreeRecoverStagedDeletes() == 0);
+    REQUIRE(MMImportLegacy(home).count == 0 && MMMigrateFollowUpUnasked(home).count == 0);
+    MMRemovalDecision *d = MMRemovalDecide(MMRemovalClutter, [MMRemovalFacts new], @"proactive");
+    NSError *e = nil;
+    REQUIRE(!MMRemovalApply(item, d, wrap, &e) && [e.localizedDescription isEqual:MMM0ReadOnlyReason]);
+    MMPaceTick();
+    MMTrashPurgeResult *purge = MMTrashPurge(NSDate.date.timeIntervalSince1970 + 172800, 3600, YES, NO);
+    REQUIRE(purge && !purge.deleted && !purge.ownDeleted && ![MMLog.shared lastRow:@"purge"]);
+    REQUIRE([MMTrashPurge(NSDate.date.timeIntervalSince1970, 3600, NO, YES).json[@"dryRun"] boolValue]);
+    for (NSString *by in @[@"manual", @"proactive", @"eager", @"url"]) {
+        NSString *error = nil;
+        REQUIRE(!MMRunAction(nil, nil, nil, by, @"fixture", &error) && [error isEqual:MMM0ReadOnlyReason]);
+    }
+    for (NSArray *words in @[@[@"tidy", @"noonoo"], @[@"work", @"wrap-up", item], @[@"restore", wrap.rid],
+                              @[@"removal", @"--waiting", @"--delete", @"fixture"], @[@"investigate", item, @"--yes"],
+                              @[@"review", @"locohost", @"--now"], @[@"trees", @"remove", item]]) {
+        NSDictionary *reply = MMCLIReply(@{@"cli": words, @"noPerson": @YES});
+        REQUIRE([reply[@"status"] intValue] != 0 && [reply[@"err"] containsString:MMM0ReadOnlyReason]);
+    }
+    REQUIRE([MMUndo.shared restore:wrap.rid] && [MMLog.shared lastRow:@"undo"] == before);
+    REQUIRE([MMUndo.shared record:wrap.rid].state == MMUndoPending);
+    MMReviewBroker *broker = MMReviewBroker.shared;
+    for (NSString *wake in @[@"schedule", @"memory pressure", @"pace", @"manual"]) {
+        MMReviewRequest *q = [MMReviewRequest new];
+        q.expert = @"locohost"; q.mode = MMModeProactive; q.trigger = wake;
+        REQUIRE(!MMReviewAutomatic(q.expert) && !MMReviewPermitted(q));
+        [broker wake:wake expert:q.expert];
+        REQUIRE(![broker run:q].calls.count);
+    }
+    NSString *why = nil;
+    MMInvestigateSubject *subject = [MMInvestigateSubject folder:home];
+    REQUIRE(subject && ![MMInvestigations.shared run:subject question:@"Fixture?" error:&why] && why.length);
+    REQUIRE([MMModel askClaude:@"Fixture?" system:@"Fixture" timeout:1 stop:nil].error.length);
+    REQUIRE(MMBudget.shared.listCostToday == 0 && MMBudget.shared.uncachedToday == 0 && ![MMLog.shared lastRow:@"usage"]);
+    return 0;
+}
+
+int main(void) { @autoreleasepool {
+    NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
+    REQUIRE(home.length && [home.lastPathComponent hasPrefix:@"m0-"]);
+    MMRegisterBuiltInExperts();
+    MMShell *shell = [MMShell new];
+    for (NSString *link in @[@"locohost://close-idle", @"minmacs://workforest/clean-up", @"insomnia://lid-on",
+                             @"locohost://review", @"minmacs://workforest/review", @"minmacs://run-now"]) {
+        NSURL *url = [NSURL URLWithString:link];
+        MMRoute *route = MMRouteURL(url, nil);
+        id<MMExpert> expert = MMExpertNamed(route.expert);
+        REQUIRE(expert && route.kind == MMRouteExpert);
+        if ([expert respondsToSelector:@selector(openURL:)]) REQUIRE(![expert openURL:route.url]);
+        [shell application:NSApp openURLs:@[url]];
+    }
+    __block int rc;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"m0-check", QOS_CLASS_UTILITY), ^{
+        rc = Check(home);
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return rc;
+}}

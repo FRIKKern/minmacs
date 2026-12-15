@@ -306,7 +306,10 @@ static void MustKeep(void) {
     T(@"MustKeep: a failed review keeps", @"the last review failed", Or(MMMustKeep(ff, Gather(ff), r, p)));
     r.error = nil; r.at = [NSDate dateWithTimeIntervalSinceNow:-7 * 3600];
     T(@"MustKeep: an old review keeps", @"the last review is 7 hours old", Or(MMMustKeep(ff, Gather(ff), r, p)));
-    r.at = NSDate.date; r.verdicts = @{};
+    r.verdicts[ff.findingID].madeAt = r.at;
+    r.at = NSDate.date;
+    T(@"MustKeep: a fresh pass cannot renew an old verdict", @"the model verdict is too old", Or(MMMustKeep(ff, Gather(ff), r, p)));
+    r.verdicts = @{};
     T(@"MustKeep: a finding not in the review is kept", @"not in the last review", Or(MMMustKeep(ff, Gather(ff), r, p)));
     r = Review(@[Verdict(ff, MMVerdictGo, 0.9)]);
     ff = Remake(ff, ^(MMFindingBuilder *b) { b.fingerprint = @"fp2"; });
@@ -329,8 +332,8 @@ static void MustKeep(void) {
     T(@"MustKeep: a passed keep no longer holds", @"nil", Or(MMMustKeep(ff, Gather(ff), nil, p)));
 
     NSString *rules = [MMExpertDir(gExpert) stringByAppendingPathComponent:@"rules.json"];
-    // gDir can hold a double slash from TMPDIR. A finding's path never does, so the entry uses the standard form.
-    for (NSString *entry in @[ff.stableKey, [gDir.stringByStandardizingPath stringByAppendingString:@"/*"], @"*keep-fi*"]) {
+    // Use the finding's directory. Standardizing gDir can change /private/var into /var.
+    for (NSString *entry in @[ff.stableKey, [ff.path.stringByDeletingLastPathComponent stringByAppendingString:@"/*"], @"*keep-fi*"]) {
         Write(rules, [NSString stringWithFormat:@"{\"protect\": [\"%@\"]}", entry]);
         T([NSString stringWithFormat:@"MustKeep: the protect entry %@ holds", [entry hasPrefix:@"/"] ? @"<dir>/*" : entry], @"protected", Or(MMMustKeep(ff, Gather(ff), nil, p)));
     }

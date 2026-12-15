@@ -3,6 +3,7 @@
 // MinMacs 1.2's Rules.m and its minmacs.closedBundleIDs and minmacs.closedTabs prefs in main.m; WorkForest's
 // Rules.m, Review.m and Forest.m WFRemove; Insomnia's main.m prefs; Noo-Noo's internal/config, internal/store
 // schema.sql and internal/cli/install_cmd.go.
+#import "Core/MMStabilization.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Act/MMAct.h"
@@ -1078,6 +1079,7 @@ static NSInteger MMImportWorkForestRows(MMLog *log, NSDictionary *plan, BOOL *co
 }
 
 NSInteger MMImportLegacyWorkForestRemoved(NSString *dir) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     NSMutableDictionary *plan = EmptyPlan();
     MMPlanWorkForestRemoved(plan, dir, NO);
     return [plan[@"rows"] count] ? MMImportWorkForestRows(MMLog.shared, plan, NULL) : 0;
@@ -1105,6 +1107,7 @@ static BOOL MMImportSourceRows(MMLog *log, NSDictionary *plan) {
 }
 
 NSDictionary *MMImportLegacy(NSString *home) {
+    if (!MMLegacyEffectsAllowed()) return @{};
     home = home.length ? home : NSHomeDirectory();
     NSDictionary *done = Marks();
     NSMutableDictionary *plans = [NSMutableDictionary new];
@@ -1418,6 +1421,7 @@ static NSDictionary *LidPart(NSString *home) {
 }
 
 NSDictionary *MMMigrateFollowUp(NSString *home, MMMigrateAsk ask) {
+    if (!MMLegacyEffectsAllowed()) return @{};
     if (NSThread.isMainThread) return @{@"error": @"the follow-up never runs on the main thread"};
     home = home.length ? home : NSHomeDirectory();
     NSMutableDictionary *out = [NSMutableDictionary new];
@@ -1491,6 +1495,7 @@ NSDictionary *MMMigrateFollowUp(NSString *home, MMMigrateAsk ask) {
 }
 
 NSDictionary *MMMigrateFollowUpUnasked(NSString *home) {
+    if (!MMLegacyEffectsAllowed()) return @{};
     // D3: nobody is asked. Each part keeps a way back, the Trash and an undo record, so the answer is yes.
     NSDictionary *done = MMMigrateFollowUp(home, ^BOOL(NSString *title, NSString *body, NSString *yes, NSString *no) { return YES; });
     NSMutableArray *failed = [NSMutableArray new];

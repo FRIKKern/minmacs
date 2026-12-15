@@ -1,5 +1,7 @@
 # The review
 
+> **M0 stabilization.** M0 disables all model calls, including Ask and Investigate. No saved mode, schedule, link or CLI flag can authorize spending. The behavior below is exercised only in test builds with an isolated home and fake tools.
+
 Some findings need judgment that rules cannot give, such as whether a dev server that has been quiet since lunch is still wanted, or whether a merged worktree with a few files changed last week can go. MinMacs asks a model about those. One review broker in Core does all the asking for every expert. An expert never calls a model itself.
 
 This page says what the broker does and what it cost on a fixture day. [PRIVACY.md](PRIVACY.md) lists every field it sends. The code is `Sources/Core/Review/MMReview.h`, `MMReview.m`, `MMModel.m` and `MMInvestigate.m`. The numbers come from [docs/2.0/MEASUREMENTS.md](2.0/MEASUREMENTS.md), sections Review and Investigate.
@@ -16,7 +18,7 @@ This page says what the broker does and what it cost on a fixture day. [PRIVACY.
 
 - **On a schedule.** A default or Idle expert spends nothing in the background, including on memory pressure and low disk. After you explicitly select Proactive or Eager, Core wakes that expert’s review every hour, the first one a minute after launch. Wakes for one expert are at least 10 minutes apart, and wakes that come in between join the next one.
 - **When asked.** Review Now in a menu, `minmacs review <expert> --now`, or an expert's own review verb. A manual review skips the 10 minute gap.
-- **Within a budget.** The daily limits are 652,000 uncached tokens and $1 at list price. Manual reviews, Ask and Investigate share them. Each call reserves up to $0.25 of the remaining dollars and passes that limit to Claude Code. The reservation stays until usage is recorded or the day ends. A zero limit stops calls.
+- **Within a budget.** The daily limits are 652,000 uncached tokens and $1 at list price. Manual reviews, Ask and Investigate share them. One lock reserves both tokens and up to $0.25 per call. A missing receipt holds both amounts until the day ends. An unreadable ledger or an invalid receipt stops calls. The broker refuses duplicate requests while a call is pending and for one minute after completion.
 
 ## Triage: who decides each finding
 
@@ -37,7 +39,7 @@ On the fixture day, of 3,177 findings that reached the broker:
 
 Another 528 never reached the broker. Insomnia asks for no review. MinMacs and Noo-Noo ask only about findings that propose an action, and their rules, `minmacs.lists` and `noonoo.owner-state`, decide every one of those. So in the current code neither of them sends a finding to the model.
 
-Each saved review records `decided`, the count per rule id plus `cache`, `model` and `judge`, and `sent`, the number of findings sent to the model.
+A rule-only pass saves the time and counts without copying every rule verdict. A reused model verdict keeps its original timestamp. Each saved review records `decided`, the count per rule id plus `cache`, `model` and `judge`, and `sent`, the number of findings sent to the model.
 
 ## Fingerprints
 
@@ -134,4 +136,4 @@ Investigate is one deeper look, only when the person asks, at one finding, one w
 
 In the test, 10 of 15 scripted tool calls try to leave the folder or reach a secret, through an absolute path, `..`, a symlink, a symlinked folder, a sibling folder with the same prefix, `.env`, a Grep through the symlink, a glob with `..`, an absolute glob and a tool named Bash. All 10 are refused, and no byte of the outside files or of `.env` reaches the fake model.
 
-Before a run the confirm, or `minmacs investigate` without `--yes`, shows an estimate. It starts at 35,000 tokens on Opus. Once Opus answers, the estimate is the median uncached tokens of up to five recent Opus runs that answered. One call sends a system prompt of 426 characters, three tool schemas of 1,088 bytes, and a message of 224 to 242 bytes on the fixture. The tokens and time of a real run have not been measured, since that needs a paid call.
+Before a run the confirm, or `minmacs investigate` without `--yes`, shows an estimate. It starts at 35,000 tokens on Haiku. Once Haiku answers, the estimate is the median uncached tokens of up to five recent Haiku runs that answered. One call sends a system prompt of 426 characters, three tool schemas of 1,088 bytes, and a message of 224 to 242 bytes on the fixture. The tokens and time of a real run have not been measured, since that needs a paid call.

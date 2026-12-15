@@ -92,6 +92,9 @@ static int Project(NSString *folder) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        // Independent review scenarios run outside the one-minute duplicate window.
+        NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:61 * [MMLog.shared lastRow:@"review"]];
+        MMReviewBroker.shared.clock = ^NSDate *{ return tick; };
         MMRegisterExpert(MMLocoHost.shared);
         if (argc < 2) { fprintf(stderr, "usage: locohost <verb> [args]\n"); return 2; }
         NSString *verb = @(argv[1]);

@@ -1,5 +1,7 @@
 # What MinMacs sends to the model
 
+> **M0 stabilization.** M0 sends nothing to a model. The inventory below documents the legacy paths exercised with fixture tools.
+
 MinMacs asks a model only through the review broker and Investigate, both in `Sources/Core/Review`, and through Ask MinMacs when its rules have no answer, which uses the broker's own `claude` call, [below](#ask-minmacs). It runs the `claude` CLI on the person's own login, so the data goes where that CLI sends it, under that account. [REVIEW.md](REVIEW.md) says when a call happens and how the broker keeps calls few.
 
 This page lists every field a review sends, per expert, from the code that builds it. `./test.sh review` runs `test/docs/privacy.py`, which reads that code. It fails when an expert sends a key that is not in a table here, or when a table here names a key the code no longer sends. It also fails when a facts function writes a key it cannot name, such as one from a variable or a merged dictionary.

@@ -2,6 +2,7 @@
 // New code. Each expert hands over the parts it owns through -[MMExpert wrapUpParts:snapshot:]. Core orders them,
 // checks every part on fresh facts, writes one record of kind "wrapup", and runs each part through MMRunActionPart
 // with that record as its parent. -[MMUndo restore:] takes the parts back newest first.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMAct.h"
 #import "Core/Act/MMRemoval.h"
 #import "Core/MMExpert.h"
@@ -397,6 +398,7 @@ NSString *MMWrapUpCheck(MMWrapUpPlan *plan) {
 }
 
 MMUndoRecord *MMRunWrapUp(MMWrapUpPlan *plan, NSString *by, NSString **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return nil; }
     if (NSThread.isMainThread) { if (error) *error = @"an action never runs on the main thread"; return nil; }
     NSString *problem = MMWrapUpCheck(plan);
     if (problem) { if (error) *error = problem; return nil; }

@@ -15,7 +15,7 @@ export MINMACS_ROOTS="$pl/code" MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr
 
 pl_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $pl_src test/polish/tool.m -o "$pl/bin/polish-$$" >"$pl/clang.log" 2>&1
 check "polish: test/polish/tool.m builds" 0 "$?"
@@ -55,7 +55,8 @@ P=$("$PORT" free $((43000 + $$ % 6000)))
 for f in "$pl"/pids/server-*; do [ -e "$f" ] && procs="$procs ${f##*server-}"; done
 check "polish: the fixture server listens on :$P" yes "$("$PORT" listening "$P" && echo yes || echo no)"
 # Every mode Idle and no scheduled review, so no watch below wakes a review or acts.
-for e in locohost workforest noonoo minmacs; do MINMACS_COLD=1 "$BIN" mode "$e" idle >/dev/null 2>&1; done
+. "$ROOT/test/lib/legacy-cli.sh"
+for e in locohost workforest noonoo minmacs; do MINMACS_COLD=1 "$fixture_cli" mode "$e" idle >/dev/null 2>&1; done
 python3 - "$pl/Preferences/no.guerrilla.minmacs.plist" <<'PY'
 import plistlib, sys
 p = sys.argv[1]
@@ -70,9 +71,9 @@ check "polish: the main check runs" 0 "$?"
 pm() { json "$1" <"$pl/main.json" 2>/dev/null; }
 check "polish: with nothing prepared, main makes no Wrap Up plan" 0 "$(pm "j['bare']['plansOnMain']")"
 check "polish: and resolves no server folder" 0 "$(pm "j['bare']['serverRealpathsOnMain']")"
-check "polish: prepared off main, the plan is made there" yes "$(pm "'yes' if j['prepared']['plansOff'] > 0 else j['prepared']")"
+check "polish: hover requests one deferred plan and reuses it" yes "$(pm "'yes' if j['prepared']['before'] == 0 and j['prepared']['plansOff'] == 1 and j['prepared']['immediate'] and j['prepared']['cached'] else j['prepared']")"
 check "polish: and main still makes none and resolves none" "0 0" "$(pm "'%d %d' % (j['prepared']['plansOnMain'], j['prepared']['serverRealpathsOnMain'])")"
-check "polish: the card shows Wrap Up and its server from the prepared view" "True True" \
+check "polish: the updated card shows Wrap Up and its server" "True True" \
   "$(pm "'%s %s' % ('Wrap Up…' in j['prepared']['actions'], 'Servers' in j['prepared']['facts'] or 'Server' in j['prepared']['facts'])")"
 check "polish: no watch reads the prefs file on main" "0 0 0" \
   "$(pm "' '.join(str(j['watchPrefReadsOnMain'][e]) for e in ('locohost', 'workforest', 'noonoo'))")"
@@ -111,7 +112,7 @@ ln "$iv/in/a.txt" "$iv/in/sub/b.txt"
 printf 'INSIDE_ONCE_MARK\n' >"$iv/in/notes.txt"
 pl_call() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2"; }
 { pl_call Read '{"file_path":"linked.txt"}'; pl_call Read '{"file_path":"a.txt"}'; pl_call Read '{"file_path":"sub/b.txt"}'
-  pl_call Grep '{"pattern":"MARK|SECRET"}'; } | "$BIN" _investigate-tools --folder "$iv/in" >"$iv/out.txt" 2>"$iv/err.txt"
+  pl_call Grep '{"pattern":"MARK|SECRET"}'; } | "$fixture_cli" _investigate-tools --folder "$iv/in" >"$iv/out.txt" 2>"$iv/err.txt"
 check "polish: the tool server answers four calls" 4 "$(grep -c '"jsonrpc"' "$iv/out.txt")"
 pi() { python3 -c "
 import json, sys
