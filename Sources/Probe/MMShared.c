@@ -4,6 +4,11 @@
 #include <mach-o/dyld.h>
 #include <string.h>
 
+const char *const MMGitPaths[MMGitCount] = {
+    "/Library/Developer/CommandLineTools/usr/bin/git",
+    "/Applications/Xcode.app/Contents/Developer/usr/bin/git"
+};
+
 void MMHash(const void *data, size_t size, char hex[65]) {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data, (CC_LONG)size, digest);

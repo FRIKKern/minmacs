@@ -28,5 +28,6 @@ bool MMRingOpen(MMRing *ring, int dir);
 bool MMRingSlept(MMMinute previous, MMMinute current);
 bool MMRingAppend(MMRing *ring, MMPoint point, const uint64_t owners[MMOwnerClasses]);
 bool MMRingRead(const MMRing *ring, unsigned resolution, uint64_t time, MMPoint *point);
+bool MMRingOwnerAt(const MMRing *ring, unsigned owner, uint64_t time, uint64_t *bytes);
 bool MMRingOwner(const MMRing *ring, unsigned owner, uint64_t time, uint64_t *bytes);
 bool MMRingDrift(const MMRing *ring, unsigned days, MMDrift *drift);

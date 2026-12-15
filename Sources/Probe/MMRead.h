@@ -9,6 +9,7 @@ typedef struct {
     int homeFD, supportFD;
     dev_t dev;
     bool foreground;
+    uint64_t gitDev, gitIno;
     MMReply reply;
 } MMProbe;
 
@@ -21,6 +22,8 @@ void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]);
 void MMDiscover(MMProbe *p);
 void MMOwners(MMProbe *p, unsigned slice);
 void MMGitCheck(MMProbe *p, MMRow *row, int dir, const char *path, const char *inventory);
+const char *MMActivity(MMProbe *p, const MMRow *row, uint64_t generation);
+bool MMGitIdentity(MMProbe *p);
 bool MMGitBinary(MMProbe *p);
 void MMStaged(MMProbe *p);
 void MMPorts(MMProbe *p);

@@ -85,7 +85,7 @@ def snapshot(root):
 def run(root, binary):
     repo, (path, other) = make(root)
     tree = digest(str(path))[:32]
-    def probe(*args, override=None):
+    def probe(*args, override=None, incomplete=False):
         before = snapshot(root)
         cmd = [binary, host, *args, "--root", root]
         if override:
@@ -93,7 +93,7 @@ def run(root, binary):
         result = subprocess.check_output(cmd, timeout=6)
         assert snapshot(root) == before, args
         version, count, partial, _ = struct.unpack("=IIII", result[:16])
-        assert version == 1 and not partial and len(result) == 16+count*c.sizeof(Row)
+        assert version == 1 and bool(partial) == incomplete and len(result) == 16+count*c.sizeof(Row)
         return list((Row*count).from_buffer_copy(result[16:]))
 
     def check(reason, grade="V", job="tree", override=None):
@@ -101,6 +101,13 @@ def run(root, binary):
         assert (row.reason.decode(), row.grade.decode()) == (reason, grade), (reason, row.reason, row.grade)
 
     assert {r.owner for r in probe("discover")} == {b"pilot-worktrees", b"t3-worktrees"}
+    second = root / ".t3/worktrees"
+    second.rename(second.with_name("saved"))
+    assert len(probe("discover")) == 1
+    second.symlink_to("saved")
+    assert len(probe("discover", incomplete=True)) == 1
+    second.unlink()
+    second.with_name("saved").rename(second)
     check("verified", "P")
     assert probe("tree", digest(str(other))[:32])[0].grade == b"P"
     assert probe("staged")[0].reason == b"waiting"
@@ -136,6 +143,12 @@ def run(root, binary):
         (path / name).write_text("kept")
         check(reason)
         (path / name).unlink()
+    git("-C", path, "config", "core.filemode", "false")
+    (path / "a").chmod(0o755)
+    assert not git("-C", path, "status", "--porcelain")
+    check("dirty")
+    (path / "a").chmod(0o644)
+    config.write_text(original)
     git("-C", path, "update-index", "--assume-unchanged", "a")
     check("unsupported_index")
     git("-C", path, "update-index", "--no-assume-unchanged", "a")
@@ -148,7 +161,11 @@ def run(root, binary):
     check("detached_or_unregistered")
     git("-C", path, "switch", "-q", path.name)
     (path / ".env").write_text("preserve")
-    check("local_config", "R")
+    parent, item = probe("tree", tree)
+    st = (path / ".env").stat()
+    assert (parent.grade, parent.reason) == (b"V", b"contains_config")
+    assert (item.grade, item.dev, item.ino, item.bytes) == (b"R", st.st_dev, st.st_ino, st.st_size)
+    assert item.rid.decode() == tree and item.fingerprint != parent.fingerprint
     (path / ".env").unlink()
     (path / "nested/.git").mkdir(parents=True)
     check("nested_repo")
@@ -167,6 +184,20 @@ def run(root, binary):
     write(root / "v2/producers" / (tree+".json"), dict(producer="npm", recipe="npm-ci",
           directory="node_modules", pid=2147483646, startTime=1, outputs=digest(":node_modules/a:"+digest("output"))))
     check("verified", "P")
+    # Port J. An unrelated process can occupy either released checkout,
+    # including a producer's ignored output after the recorded PID exited.
+    for target, cwd, opened in ((path, path, None), (other, root, other / "a"),
+                                (path, root, modules / "a")):
+        with subprocess.Popen([sys.executable, "-I", "-c",
+                               "import sys; f=open(sys.argv[1]) if len(sys.argv)>1 else None; "
+                               "print(1,flush=True); sys.stdin.read()", *([opened] if opened else [])],
+                              cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as active:
+            try:
+                assert active.stdout.readline() == b"1\n"
+                busy, = probe("tree", digest(str(target))[:32])
+                assert (busy.grade, busy.reason) == (b"V", b"active"), busy.reason
+            finally:
+                active.communicate(timeout=3)
     (modules / "a").write_text("unexpected")
     check("ignored_non_p2")
     (modules / "a").unlink()

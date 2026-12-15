@@ -18,7 +18,9 @@ Each example below is the value of `args`.
 is a zero-based offset into matching rows. A page has at most 100 rows.
 `nextCursor` is null at the end. The index may change between reads.
 `ageSec` on the page dates discovery. Individual observations have their own
-ages. Jobs report the worker's busy state, cumulative failures and pause time.
+ages. A page reports `incomplete` during a rescan, on lost event coverage
+or when a slice failed. A missing root is empty. An inaccessible root
+leaves previous sizes and ages in place. Jobs report the worker's busy state, cumulative failures and pause time.
 History keeps up to 60 free-space observations. Ports come from the local
 user's listening sockets. Agent counts come from the daemon's kernel sampler.
 
@@ -26,11 +28,15 @@ user's listening sockets. Agent counts come from the daemon's kernel sampler.
 {"findingIds":["62f4c9df98d00efb4e79ccbc59daf9ee"],"mode":"permanent"}
 ```
 
-`propose` accepts 1 through 64 distinct whole-tree finding IDs. The default
+`propose` accepts 1 through 64 distinct finding IDs. The default
 mode is `reversible`. A stale pulse, an unknown ID or overlapping targets
 fails the request. A protected tree has class `V`. An otherwise verified tree
-holding an ignored `.env` or `.env.local` has class `R` and is excluded from
-permanent proposals. Class `P` may enter either proposal. Missing proof goes
+holding an ignored `.env` or `.env.local` stays protected. Each such file has
+its own class `R` row with the parent tree ID in `rid` and the file's logical
+size in `bytes`. Its ID is the first 32 hexadecimal digits of SHA-256 over
+the tree ID, a slash and the basename. Select a single file by itself in
+reversible mode. Class `P` may enter either proposal. Only complete class
+`P` trees count towards `reclaimMiB`. Missing proof goes
 into `pending`, with a reason. A foreground receipt check runs asynchronously
 when requested. Repeat the query to see its result. An empty target set gives
 null plan ID, hash and expiry.
@@ -38,8 +44,10 @@ null plan ID, hash and expiry.
 The [canonical plan](plan.v1.json) uses whole monotonic seconds. Divide
 `expiresAtMonoMs` by 1000 to recover `expiresAt`. The host, run, uid and policy
 version 1 bind the result. A target fingerprint hashes the filesystem ID,
-device, inode, allocated bytes, directory modification time, inventory
-digest, HEAD, owner record digest, owner class and evidence expiry.
+device, inode, ancestor identities, size, modification time, modes, types,
+inventory and Git metadata digests, HEAD, branch, index, owner class and
+evidence expiry. It also binds the owner and release records and any
+producer or receipt used. A config target adds its own ID and file facts.
 Expiry is bounded by the remaining evidence lifetime and 299 seconds from
 observation. The daemon keeps 32 live plans and returns `busy` when all slots
 are occupied. A retry with exactly the same canonical bytes reuses the plan.
@@ -89,7 +97,8 @@ The owner provisions the credential with read access to pull requests.
 The helper refuses interactive authentication. Its fixed TLS GraphQL query
 sends the owner, repository name and PR number to GitHub. The token stays
 inside the helper. The returned repository ID, base branch, merged state and
-original head OID must match. The worker spaces attempts by ten seconds and
+original head OID must match. The worker queues up to 64 distinct requests,
+spaces attempts by ten seconds and
 backs off for fifteen minutes when ten or fewer requests remain. Network,
 credential or quota failures leave the finding protected.
 
@@ -111,15 +120,37 @@ prevent eligibility.
 
 The daemon serializes local slices and foreground checks in one worker.
 A local slice has two seconds and a foreground check has five. The worker
-samples probe RSS and cancels above 32 MiB. It limits each reply to 256 KiB
+samples the owned process group every 100 ms and cancels above 32 MiB
+aggregate RSS or one second of CPU, including reaped children.
+It limits each reply to 256 KiB
 and the derived index to 640 rows. Three failures within ten minutes pause
 the worker for fifteen minutes. Failed checks retain old sizes and ages.
 The daemon drops the derived index at its 12 MB threshold.
 
+Pressure, unknown activity, Stay Quiet and a sprint with a build cancel
+background probes. A sprint without a build permits a single throttled
+APFS and changed-root check every ten minutes with a 50 ms CPU limit.
+The next ordinary scan verifies any pending checkouts.
+
+The separate `minmacs-events` helper watches the home folder with FSEvents.
+It sends change and coverage signals and keeps its event ID in the private
+`inventory.cursor` file. Checkout, Git administration and evidence changes
+invalidate tree verdicts as a group. A lost stream, a dropped event or an
+interrupted probe cannot renew evidence. The worker checks the event
+generation before accepting a reply. Every restart begins with an empty
+index and requires discovery and fresh verification.
+
 Discovery covers direct and repository-grouped checkouts below
 `~/pilot-worktrees` and `~/.t3/worktrees`. Directory traversal stays on the
 startup filesystem, refuses symlinks and stops at 48 levels or 262,144
-entries per measurement. The checks deliberately protect unsupported Git
+entries per measurement. A startup probe checks the Apple Git signature
+and pins the path, device and inode for the run. Each invocation rechecks
+the identity without following symlinks. The probe compares the registered
+branch and HEAD, index paths, blob hashes and executable bits with disk.
+It indexes working directories and open vnode paths across both roots for
+the current user and rechecks session records and locks after the snapshot.
+An incomplete process snapshot vetoes eligibility.
+The checks deliberately protect unsupported Git
 configuration, nonstandard registrations, unknown index formats, gitlinks,
 skip-worktree paths and assume-unchanged files. Disk estimates deduplicate
 hard links within each walk. They do not predict APFS clone savings.

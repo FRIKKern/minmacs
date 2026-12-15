@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -20,8 +21,13 @@ static pthread_t worker;
 static atomic_bool cancelled;
 static bool stopping, started, scheduled;
 static MMInventory current;
-static char support[PATH_MAX], machine[33], requested[33];
-static uint64_t nextCheck, nextCycle;
+static char support[PATH_MAX], machine[33], binding[96] = "GIT_BIN=none";
+enum { MMProofLimit = 64 };
+static char requested[MMProofLimit][33], checking[33];
+static unsigned queued;
+static uint64_t nextCheck, nextCycle, nextSprint, generation, settleAt;
+static bool covered, normal, sprint, sprintJob, resetCycle;
+static bool needsScan = true;
 static MMKernelSample kernel;
 static MMRow history[60];
 static unsigned samples;
@@ -48,6 +54,28 @@ static bool valid(const MMReply *r, size_t n) {
     return true;
 }
 
+// proc_listpgrppids returns a PID count, unlike proc_listpids (bytes).
+// Count reaped descendants through their live parent, including grandchildren.
+static bool withinBudget(pid_t group, uint64_t limit) {
+    pid_t ids[256];
+    int n = proc_listpgrppids(group,ids,sizeof ids);
+    if (n < 0 || n >= (int)(sizeof ids/sizeof *ids)) return false;
+    uint64_t ticks = 0, rss = 0;
+    mach_timebase_info_data_t timebase;
+    if (mach_timebase_info(&timebase) != KERN_SUCCESS || !timebase.denom) return false;
+    for (int i = 0; i < n; i++) {
+        struct rusage_info_v4 u;
+        if (ids[i] <= 1 || getpgid(ids[i]) != group) continue;
+        if (proc_pid_rusage(ids[i],RUSAGE_INFO_V4,(rusage_info_t *)&u)) {
+            if (errno == ESRCH) continue;
+            return false;
+        }
+        rss += u.ri_resident_size;
+        ticks += u.ri_user_time + u.ri_system_time + u.ri_child_user_time + u.ri_child_system_time;
+    }
+    return rss <= 32*1024*1024 && ticks <= limit*timebase.denom/timebase.numer;
+}
+
 // Only this thread creates or reaps a probe. Hold its leader through group
 // cancellation, even if stdout closed early or a grandchild kept it open.
 bool MMProbeRun(const char *root, const char *host, const char *job, const char *id, MMReply *result) {
@@ -58,7 +86,9 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
     (void)root;
     if (!MMExecutable(path,"minmacs-probe")) return false;
 #endif
-    char *args[8] = {path,(char *)host,(char *)job}, *env[] = {NULL};
+    char *args[8] = {path,(char *)host,(char *)job}, *env[] = {binding,NULL};
+    bool light = !strcmp(job,"sprint") || !strcmp(job,"sprint-roots");
+    uint64_t sampleAt = 0;
     int count = 3;
     if (id) args[count++] = (char *)id;
 #if MM_TEST_MODE
@@ -92,9 +122,10 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
     while (!cancelled && group == pid && pid > 1) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
         if (now >= deadline) break;
-        struct rusage_info_v4 usage;
-        if (!proc_pid_rusage(pid,RUSAGE_INFO_V4,(rusage_info_t *)&usage) &&
-            usage.ri_resident_size > 32*1024*1024) break;
+        if (now >= sampleAt || eof) {
+            if (!withinBudget(group,light ? 50000000 : 1000000000)) break;
+            sampleAt = now+(light ? 5000000 : 100000000);
+        }
         if (eof) {
             siginfo_t info = {0};
             if (waitid(P_PID,pid,&info,WNOHANG | WEXITED | WNOWAIT)) {
@@ -106,7 +137,8 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
             continue;
         }
         int ms = (int)((deadline-now+999999)/1000000);
-        int ready = poll(&fd,1,ms > 20 ? 20 : ms);
+        int interval = light ? 5 : 20;
+        int ready = poll(&fd,1,ms > interval ? interval : ms);
         if (!ready || (ready < 0 && errno == EINTR)) continue;
         if (ready < 0) break;
         char extra;
@@ -129,36 +161,91 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
     return exited && !cancelled && got == pid && WIFEXITED(status) && !WEXITSTATUS(status) && valid(result,used);
 }
 
-static void merge(const char *job, const char *id, MMReply *batch, uint64_t now) {
+static bool treeRow(const MMRow *r) {
+    return !strcmp(r->kind,"trees");
+}
+
+static void pending(MMRow *r) {
+    strcpy(r->grade,"V");
+    strcpy(r->reason,"pending");
+    r->expires = 0;
+    *r->fingerprint = 0;
+}
+
+static void invalidate(void) {
+    generation++;
+    needsScan = current.dirty = true;
+    resetCycle = true;
+    nextCycle = 0;
+    for (unsigned i = 0; i < current.index.count; i++) {
+        MMRow *r = &current.index.rows[i];
+        if (treeRow(r)) pending(r);
+    }
+}
+
+void MMCoverage(char event) {
+    pthread_mutex_lock(&guard);
+    bool resumed = !covered && event == 'R';
+    if (event == 'L') covered = false;
+    if (event == 'R') covered = true;
+    else {
+        invalidate();
+        // Revoke immediately, then coalesce bursts before starting a walk.
+        settleAt = clock_gettime_nsec_np(CLOCK_MONOTONIC)+250000000;
+    }
+    if (covered && (event == 'C' || resumed) && needsScan && normal && !stopping && !scheduled) {
+        scheduled = true;
+        pthread_cond_signal(&wake);
+    }
+    pthread_mutex_unlock(&guard);
+}
+
+static bool replaces(const MMRow *old, const char *job, const char *id, const MMReply *batch) {
+    if (!strcmp(job,"discover") && treeRow(old)) return true;
+    if (id && (!strcmp(id,old->id) || (treeRow(old) && !strcmp(id,old->rid)))) return true;
+    if ((!strcmp(job,"staged") || !strcmp(job,"ports")) && !strcmp(old->kind,job)) return true;
+    for (unsigned j = 0; j < batch->count; j++)
+        if (!strcmp(old->id,batch->rows[j].id)) return true;
+    return false;
+}
+
+// Commit complete batches atomically. A directory match may carry forward
+// the display measurement, never the verdict, expiry or fingerprint.
+static bool merge(const char *job, const char *id, MMReply *batch, uint64_t now) {
     MMReply *index = &current.index;
     bool discovery = !strcmp(job,"discover");
-    if (discovery) current.dirty = batch->partial;
+    if (batch->quota) nextCheck = now+900;
+    if (batch->partial) return false;
     unsigned kept = 0;
+    bool drop[MMMaxRows];
     for (unsigned i = 0; i < index->count; i++) {
         MMRow *old = &index->rows[i];
-        if ((!strcmp(job,"staged") || !strcmp(job,"ports")) && !strcmp(old->kind,job)) continue;
-        if (id && !strcmp(id,old->id)) continue;
-        bool replace = discovery && !strcmp(old->kind,"trees");
+        drop[i] = replaces(old,job,id,batch);
+        if (!drop[i]) { kept++; continue; }
         for (unsigned j = 0; j < batch->count; j++) {
             MMRow *v = &batch->rows[j];
-            if (strcmp(v->id,old->id)) continue;
-            if (discovery && old->dev == v->dev && old->ino == v->ino && !strcmp(v->reason,"pending"))
-                *v = *old;
-            replace = true;
-            break;
+            if (strcmp(v->id,old->id) || old->dev != v->dev || old->ino != v->ino) continue;
+            if (treeRow(v) && v->bytes == MMUnknownSize && old->bytes != MMUnknownSize) {
+                v->bytes = old->bytes;
+                v->observed = old->observed;
+            }
         }
-        if (!replace) index->rows[kept++] = *old;
     }
+    if (kept+batch->count > MMMaxRows) return false;
+    kept = 0;
+    for (unsigned i = 0; i < index->count; i++)
+        if (!drop[i]) index->rows[kept++] = index->rows[i];
     index->count = kept;
     for (unsigned i = 0; i < batch->count; i++) {
         MMRow v = batch->rows[i];
-        if (index->count == MMMaxRows) { current.dirty = true; break; }
         if (!v.observed) v.observed = now;
         index->rows[index->count++] = v;
     }
-    if (batch->partial) current.dirty = true;
-    if (discovery) current.measured = now;
-    if (batch->quota) nextCheck = now+900;
+    if (discovery) {
+        current.measured = now;
+        current.dirty = current.incomplete = needsScan = false;
+    }
+    return true;
 }
 
 static void *run(void *unused) {
@@ -166,27 +253,48 @@ static void *run(void *unused) {
     uint64_t errors[3] = {0};
     unsigned step = 0, cursor = 0, count = 0;
     char trees[MMMaxRows][33];
-    bool caches = false;
+    bool caches = false, resolved = false;
     static const char *jobs[] = {"discover","staged","disk5","ports","disk2","disk3","disk4","disk1"};
     MMReply *batch = calloc(1,sizeof *batch);
     if (!batch) return NULL;
     pthread_mutex_lock(&guard);
     while (!stopping) {
-        while (!stopping && !scheduled && !*requested) pthread_cond_wait(&wake,&guard);
-        if (stopping) break;
-        if (cancelled || current.pauseUntil > MMSeconds()) {
-            scheduled = false;
-            *requested = 0;
+        uint64_t now = MMSeconds();
+        bool proof = normal && covered && queued && now >= nextCheck && !needsScan;
+        if ((!scheduled && !proof) || now < current.pauseUntil || (!normal && !sprint) || !covered) {
+            if (queued && normal && covered && !needsScan && now < nextCheck && now >= current.pauseUntil) {
+                struct timespec delay = {.tv_sec=nextCheck-now};
+                pthread_cond_timedwait_relative_np(&wake,&guard,&delay);
+            } else pthread_cond_wait(&wake,&guard);
             continue;
+        }
+        uint64_t nanos = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (settleAt > nanos) {
+            struct timespec delay = {.tv_nsec=(long)(settleAt-nanos)};
+            pthread_cond_timedwait_relative_np(&wake,&guard,&delay);
+            continue;
+        }
+        if (resetCycle) {
+            step = count = cursor = 0;
+            caches = resetCycle = false;
         }
         char selected[33] = "";
         const char *job;
-        if (*requested) {
-            strcpy(selected,requested);
-            *requested = 0;
+        sprintJob = sprint;
+        if (sprint) {
+            scheduled = false;
+            if (now < nextSprint) continue;
+            nextSprint = now+600;
+            job = needsScan ? "sprint-roots" : "sprint";
+        } else if (!resolved) {
+            job = "resolve";
+        } else if (proof) {
+            strcpy(selected,requested[0]);
+            strcpy(checking,selected);
+            memmove(requested,requested+1,--queued*sizeof *requested);
             job = "github";
-            current.lastCheck = MMSeconds();
-            nextCheck = current.lastCheck+10;
+            current.lastCheck = now;
+            nextCheck = now+10;
         } else if (step < sizeof jobs/sizeof *jobs) job = jobs[step++];
         else if (cursor < count) {
             job = "tree";
@@ -200,40 +308,59 @@ static void *run(void *unused) {
         } else {
             cursor = step = count = 0;
             caches = scheduled = false;
-            nextCycle = MMSeconds()+60;
+            nextCycle = now+60;
             continue;
         }
         current.busy = true;
+        cancelled = false;
+        uint64_t epoch = generation;
         pthread_mutex_unlock(&guard);
         memset(batch,0,sizeof *batch);
         bool ok = MMProbeRun(support,machine,job,*selected ? selected : NULL,batch);
         pthread_mutex_lock(&guard);
         current.busy = false;
-        uint64_t now = MMSeconds();
-        if (cancelled) { step = cursor = count = 0; caches = false; continue; }
-        if (ok && !strcmp(job,"discover")) {
-            count = cursor = 0;
-            for (unsigned i = 0; i < batch->count; i++) {
-                MMRow *r = &batch->rows[i];
-                if (!strcmp(r->reason,"pending")) strcpy(trees[count++],r->id);
+        *checking = 0;
+        now = MMSeconds();
+        if (cancelled) { resetCycle = true; nextCycle = 0; continue; }
+        if (!strcmp(job,"resolve")) {
+            resolved = true;
+            if (ok && batch->count == 1) {
+                MMRow *r = batch->rows;
+                snprintf(binding,sizeof binding,"GIT_BIN=%u:%llu:%llu",!strcmp(r->id,"xcode"),r->dev,r->ino);
             }
+            if (ok) continue;
         }
-        if (ok) merge(job,*selected ? selected : NULL,batch,now);
-        else {
-            current.dirty = true;
-            current.failures++;
-            // Keep the last byte measurement for display, but never issue a
-            // plan from a tree whose verification just failed.
-            if (*selected || !strcmp(job,"discover")) {
-                for (unsigned i = 0; i < current.index.count; i++) {
-                    MMRow *r = &current.index.rows[i];
-                    if (strcmp(r->kind,"trees") || (*selected && strcmp(r->id,selected))) continue;
-                    strcpy(r->grade,"V");
-                    strcpy(r->reason,"probe_failed");
+        if (!covered || epoch != generation) continue;
+        bool discovery = !strcmp(job,"discover");
+        if (ok && merge(job,*selected ? selected : NULL,batch,now)) {
+            if (discovery) {
+                count = cursor = 0;
+                for (unsigned i = 0; i < batch->count; i++) {
+                    MMRow *r = &batch->rows[i];
+                    if (!strcmp(r->reason,"pending")) strcpy(trees[count++],r->id);
                 }
             }
+            continue;
+        }
+        current.dirty = current.incomplete = true;
+        if (discovery) {
+            needsScan = true;
+            count = cursor = 0;
+        }
+        if (*selected || discovery) {
+            for (unsigned i = 0; i < current.index.count; i++) {
+                MMRow *r = &current.index.rows[i];
+                if (treeRow(r) && (discovery || !strcmp(r->id,selected) || !strcmp(r->rid,selected))) pending(r);
+            }
+        }
+        if (!ok) {
+            current.failures++;
             errors[0] = errors[1]; errors[1] = errors[2]; errors[2] = now;
-            if (errors[0] && now-errors[0] <= 600) current.pauseUntil = now+900;
+            if (errors[0] && now-errors[0] <= 600) {
+                current.pauseUntil = now+900;
+                scheduled = false;
+                resetCycle = true;
+            }
         }
     }
     pthread_mutex_unlock(&guard);
@@ -241,50 +368,58 @@ static void *run(void *unused) {
     return NULL;
 }
 
-void MMInventoryStart(const char *root, const char *host) {
+void MMInventoryStart(const char *root, const char *host, int dir) {
     strlcpy(support,root,sizeof support);
     strlcpy(machine,host,sizeof machine);
+    MMWatchStart(support,dir);
     started = !pthread_create(&worker,NULL,run,NULL);
 }
 
 void MMInventoryStop(void) {
-    if (!started) return;
     pthread_mutex_lock(&guard);
     stopping = cancelled = true;
     pthread_cond_signal(&wake);
     pthread_mutex_unlock(&guard);
-    pthread_join(worker,NULL);
+    MMWatchStop();
+    if (started) pthread_join(worker,NULL);
 }
 
-void MMInventoryTick(bool allowed, MMKernelSample sample) {
+void MMInventoryTick(bool allowed, MMKernelSample sample, MMDecision decision, bool stayQuiet) {
     pthread_mutex_lock(&guard);
     kernel = sample;
+    uint64_t now = MMSeconds();
     if (allowed && sample.observation.capacity) {
         MMRow *point = &history[samples++ % 60];
-        *point = (MMRow){.bytes=sample.observation.freeBytes,.observed=MMSeconds(),.kind="history",
+        *point = (MMRow){.bytes=sample.observation.freeBytes,.observed=now,.kind="history",
                          .owner="home",.reason="free_bytes"};
         snprintf(point->id,sizeof point->id,"sample-%u",samples);
     }
-    if (!allowed) {
+    bool live = allowed && !stayQuiet && sample.observation.activityKnown;
+    normal = live && decision.background && (decision.phase == MMNormal || decision.phase == MMIdle);
+    sprint = live && decision.phase == MMSprint && !sample.observation.builds;
+    if (current.busy && !(sprintJob ? sprint : normal)) {
         cancelled = true;
-        scheduled = false;
-        *requested = 0;
-        samples = 0;
+        nextCycle = 0;
+    }
+    if (!normal) scheduled = false;
+    if (!allowed) {
+        queued = samples = 0;
         memset(&current.index,0,sizeof current.index);
         current.measured = 0;
-    } else if (!current.busy && !scheduled && MMSeconds() >= nextCycle) {
-        cancelled = false;
-        scheduled = true;
-        nextCycle = MMSeconds();
-        pthread_cond_signal(&wake);
+        invalidate();
     }
+    if (now >= current.pauseUntil && ((normal && now >= nextCycle) ||
+        (sprint && !current.busy && now >= nextSprint))) scheduled = true;
+    pthread_cond_signal(&wake);
     pthread_mutex_unlock(&guard);
 }
 
 void MMRequestProof(const char *id) {
     pthread_mutex_lock(&guard);
-    if (!cancelled && !*requested && MMSeconds() >= nextCheck && MMSeconds() >= current.pauseUntil) {
-        strcpy(requested,id);
+    unsigned i = 0;
+    while (i < queued && strcmp(requested[i],id)) i++;
+    if (i == queued && queued < MMProofLimit && strcmp(checking,id) && MMToken(id,32)) {
+        strcpy(requested[queued++],id);
         pthread_cond_signal(&wake);
     }
     pthread_mutex_unlock(&guard);
@@ -293,6 +428,12 @@ void MMRequestProof(const char *id) {
 void MMInventoryCopy(MMInventory *out) {
     pthread_mutex_lock(&guard);
     *out = current;
+    out->incomplete |= !covered || needsScan;
+    for (unsigned i = 0; i < current.index.count; i++) {
+        MMRow *r = &current.index.rows[i];
+        if (treeRow(r) && (!strcmp(r->reason,"pending") || !strcmp(r->reason,"activity_unknown")))
+            out->incomplete = true;
+    }
     for (unsigned i = 0; i < samples && i < 60 && out->index.count < MMMaxRows; i++)
         out->index.rows[out->index.count++] = history[(samples-1-i)%60];
     const char *roots[] = {"pilot-worktrees","t3-worktrees"};
@@ -304,7 +445,7 @@ void MMInventoryCopy(MMInventory *out) {
         strcpy(r->owner,roots[i]);
         for (unsigned j = 0; j < current.index.count; j++) {
             MMRow *tree = &current.index.rows[j];
-            if (strcmp(tree->owner,roots[i])) continue;
+            if (*tree->rid || strcmp(tree->owner,roots[i])) continue;
             if (tree->bytes == MMUnknownSize) { r->bytes = MMUnknownSize; break; }
             r->bytes += tree->bytes;
         }
@@ -325,16 +466,18 @@ MMSummary MMInventorySummary(void) {
     uint64_t now = MMSeconds(), wall = time(NULL);
     pthread_mutex_lock(&guard);
     s.known = current.measured != 0;
-    s.dirty = current.dirty || !s.known;
+    s.dirty = current.dirty || !s.known || needsScan || !covered;
     s.age = now-current.measured;
     for (unsigned i = 1; i < MMOwnerClasses; i++) s.owners[i] = MMUnknownSize;
     for (unsigned i = 0; i < current.index.count; i++) {
         MMRow *r = &current.index.rows[i];
         if (!strcmp(r->kind,"trees")) {
+            if (*r->rid) continue;
+            if (!strcmp(r->reason,"pending") || !strcmp(r->reason,"activity_unknown")) s.dirty = true;
             s.trees++;
             if (r->bytes == MMUnknownSize) { s.dirty = true; s.owners[0] = MMUnknownSize; }
             else if (s.owners[0] != MMUnknownSize) s.owners[0] += r->bytes;
-            if (*r->grade == 'V' || r->expires <= wall || now-r->observed >= 300) s.protectedCount++;
+            if (*r->grade != 'P' || r->expires <= wall || now-r->observed >= 300) s.protectedCount++;
             else s.reclaim += r->bytes;
             if (now-r->observed > s.age) s.age = now-r->observed;
         } else if (!strcmp(r->kind,"disk")) {
@@ -349,12 +492,14 @@ MMSummary MMInventorySummary(void) {
 
 void MMAttribution(MMSummary s, const MMRing *ring, uint64_t wall, char by[256], char retention[160], int64_t *rest) {
     if (!s.known) return;
+    MMDrift drift;
+    bool aligned = ring->fd >= 0 && ring->last <= wall && MMRingDrift(ring,1,&drift) && !drift.gap;
     for (unsigned i = 0; i < 5; i++) {
         uint64_t old, recent;
         char item[64], amount[32] = "null";
-        bool known = wall > 86400 && ring->fd >= 0 && s.owners[i] <= INT64_MAX &&
-            MMRingOwner(ring,i,wall,&recent) && recent <= INT64_MAX &&
-            MMRingOwner(ring,i,wall-86400,&old) && old <= INT64_MAX;
+        bool known = aligned && !s.dirty && s.owners[i] <= INT64_MAX &&
+            MMRingOwnerAt(ring,i,ring->last,&recent) && recent <= INT64_MAX &&
+            MMRingOwnerAt(ring,i,ring->last-drift.span,&old) && old <= INT64_MAX;
         if (known) {
             int64_t change = ((int64_t)recent-(int64_t)old)/1048576;
             snprintf(amount,sizeof amount,"%lld",change);

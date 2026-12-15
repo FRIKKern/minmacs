@@ -252,6 +252,7 @@ Sources/Probe/MMFields.c
 Sources/Probe/MMWalk.c
 Sources/Probe/MMPorts.c
 Sources/Probe/MMGit.c
+Sources/Probe/MMActivity.c
 Sources/Probe/MMStaged.c
 '
 DAEMON_SOURCES='
@@ -262,6 +263,7 @@ Sources/Core/V2/MMState.c
 Sources/Daemon/MMSample.c
 Sources/Daemon/MMServer.c
 Sources/Daemon/MMInventory.c
+Sources/Daemon/MMWatch.c
 Sources/Daemon/MMPlan.c
 Sources/Probe/MMShared.c
 Sources/Daemon/minmacsd_main.c
@@ -276,6 +278,8 @@ if ! clang $CFLAGS $TEST_FLAGS $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >"$LOG" 2
        -o "$BUILD_DIR/minmacs-chain" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS Sources/Probe/MMReceipt.c Sources/Probe/MMFields.c -framework Security -framework CoreFoundation \
        -lcurl -o "$BUILD_DIR/minmacs-receipt" >>"$LOG" 2>&1 ||
+   ! clang $CFLAGS $TEST_FLAGS Sources/Daemon/MMEvents.c -framework CoreServices -framework CoreFoundation \
+       -o "$BUILD_DIR/minmacs-events" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS Sources/Daemon/MMInput.c -framework IOKit -framework CoreFoundation \
        -o "$BUILD_DIR/minmacs-input" >>"$LOG" 2>&1 || grep -q "warning:" "$LOG"; then
   cat "$LOG" >&2; exit 1

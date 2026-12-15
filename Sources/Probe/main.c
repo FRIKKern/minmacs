@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 int main(int argc, char **argv) {
@@ -29,6 +31,30 @@ int main(int argc, char **argv) {
     if (argc == next+2 && !strcmp(argv[next],"--git")) {
         if (strlcpy(p.git,argv[next+1],sizeof p.git) >= sizeof p.git) return 64;
         next += 2;
+    }
+    if (!strcmp(job,"childrss") || !strcmp(job,"childcpu")) {
+        bool memory = !strcmp(job,"childrss");
+        for (unsigned i = 0; i < (memory ? 1u : 2u); i++) {
+            pid_t child = fork();
+            if (child < 0) return 71;
+            if (!child) {
+                if (memory) {
+                    volatile unsigned char *pages = malloc(40*1024*1024);
+                    if (!pages) _exit(71);
+                    for (unsigned j = 0; j < 40*1024*1024; j += 4096) pages[j] = 1;
+                    usleep(600000);
+                } else {
+                    uint64_t start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
+                    while (clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)-start < 580000000) {}
+                }
+                _exit(0);
+            }
+            int status;
+            if (waitpid(child,&status,0) != child || status) return 71;
+        }
+        usleep(200000);
+        p.reply.version = 1;
+        return fwrite(&p.reply,1,MMReplyBytes(0),stdout) == MMReplyBytes(0) ? 0 : 74;
     }
     if (!strcmp(job,"hang")) {
         if (!fork() && !fork()) {
@@ -66,8 +92,33 @@ int main(int argc, char **argv) {
     if (!MMExecutable(p.registry,"probe-registry")) return 78;
     p.reply.version = 1;
     if (tree || !strcmp(job,"discover")) {
-        if (tree && !*p.git) MMGitBinary(&p);
+        if (tree) {
+            const char *binding = getenv("GIT_BIN");
+            if (binding) {
+                unsigned slot;
+                char extra;
+                if (sscanf(binding,"%u:%llu:%llu%c",&slot,&p.gitDev,&p.gitIno,&extra) == 3 &&
+                    slot < MMGitCount) strcpy(p.git,MMGitPaths[slot]);
+            }
+#if MM_TEST_MODE
+            else if (!*p.git) MMGitBinary(&p);
+#endif
+            if (!MMGitIdentity(&p)) *p.git = 0;
+        }
         MMDiscover(&p);
+    } else if (!strcmp(job,"sprint") || !strcmp(job,"sprint-roots")) {
+        if (setiopolicy_np(IOPOL_TYPE_DISK,IOPOL_SCOPE_PROCESS,IOPOL_THROTTLE)) return 71;
+        if (!strcmp(job,"sprint-roots")) MMDiscover(&p);
+        MMOwners(&p,5);
+        struct rusage u;
+        if (getrusage(RUSAGE_SELF,&u) || u.ru_utime.tv_sec || u.ru_stime.tv_sec ||
+            u.ru_utime.tv_usec + u.ru_stime.tv_usec > 50000) return 75;
+    } else if (!strcmp(job,"resolve")) {
+        if (MMGitBinary(&p)) {
+            MMRow *r = MMAdd(&p,"binary",!strcmp(p.git,MMGitPaths[0]) ? "clt" : "xcode","apple");
+            r->dev = p.gitDev;
+            r->ino = p.gitIno;
+        }
     } else if (!strcmp(job,"staged")) MMStaged(&p);
     else if (!strcmp(job,"ports")) MMPorts(&p);
     else if (strlen(job) == 5 && !strncmp(job,"disk",4) && job[4] >= '0' && job[4] <= '5')

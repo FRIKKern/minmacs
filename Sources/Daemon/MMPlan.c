@@ -37,10 +37,10 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
             if (!strcmp(q->ids[i],r->id) && !strcmp(r->kind,"trees")) rows[i] = r;
         }
         if (!rows[i]) return "invalid";
-        // Only sibling, non-nested whole-tree findings are issued. Never
-        // admit the same directory under two registrations.
+        // A config target cannot overlap its containing tree.
         for (unsigned j = 0; j < i; j++)
-            if (rows[j] == rows[i] || (rows[i]->dev == rows[j]->dev && rows[i]->ino == rows[j]->ino))
+            if (rows[j] == rows[i] || !strcmp(rows[j]->id,rows[i]->rid) || !strcmp(rows[i]->id,rows[j]->rid) ||
+                (rows[i]->dev == rows[j]->dev && rows[i]->ino == rows[j]->ino))
                 return "overlap";
     }
     qsort(rows,q->count,sizeof *rows,compare);
@@ -51,7 +51,8 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         const char *why = r->reason;
         bool veto = *r->grade == 'V';
         bool permanent = !strcmp(q->mode,"permanent");
-        bool deny = (permanent && *r->grade == 'R') || !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
+        bool deny = !strcmp(why,"contains_config") || (*r->grade == 'R' && (permanent || q->count != 1)) ||
+                    !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
                     !strcmp(why,"locked") || !strcmp(why,"ignored_non_p2") || !strcmp(why,"nested_repo");
         if (!veto && (r->expires <= wall || r->observed > now || now-r->observed >= 299)) {
             veto = true;
@@ -122,7 +123,8 @@ static const char *inspect(const MMRequest *q, const MMInventory *inv, char *out
         used += n;
         count++;
     }
-    snprintf(out+used,64000-used,"],\"ageSec\":%s,\"nextCursor\":%s}",age,next);
+    snprintf(out+used,64000-used,"],\"ageSec\":%s,\"nextCursor\":%s,\"incomplete\":%s}",age,next,
+             inv->incomplete ? "true" : "false");
     return NULL;
 }
 

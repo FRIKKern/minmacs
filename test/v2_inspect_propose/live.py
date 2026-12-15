@@ -15,16 +15,26 @@ from contracts import contract, bind
 root, port, mode = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 if mode == "github-create":
     repo, paths = make(root)
-    tree = digest(str(paths[0]))[:32]
-    owner = root / "v2/owners" / (tree+".json")
-    data = json.loads(owner.read_text())
-    write(root / "v2/receipts" / (tree+".json"),
-          dict(repoId=data["repoId"], baseRefName="main", state="MERGED", headRefOid=data["targetOid"]))
-    write(owner, dict(data, targetOid="", confirmedAt=0))
+    for path in paths:
+        tree = digest(str(path))[:32]
+        owner = root / "v2/owners" / (tree+".json")
+        data = json.loads(owner.read_text())
+        write(root / "v2/receipts" / (tree+".json"),
+              dict(repoId=data["repoId"], baseRefName="main", state="MERGED", headRefOid=data["targetOid"]))
+        write(owner, dict(data, targetOid="", confirmedAt=0))
     sys.exit()
 if mode == "create":
     repo, paths = make(root)
-    (paths[1] / ".env").write_text("local")
+    (paths[1] / ".env").write_bytes(b"x"*1024)
+    (paths[1] / "node_modules").mkdir()
+    for i in range(2):
+        (paths[1] / "node_modules" / str(i)).write_bytes(b"a"*1048576)
+    output = ""
+    for i in range(2):
+        output = digest(output+":node_modules/"+str(i)+":"+digest("a"*1048576))
+    write(root / "v2/producers" / (digest(str(paths[1]))[:32]+".json"),
+          dict(producer="npm", recipe="npm-ci", directory="node_modules", pid=2147483646,
+               startTime=1, outputs=output))
     (root / "pilot-worktrees/unknown").mkdir()
     sys.exit()
 state = root / "v2"
@@ -76,23 +86,53 @@ a = digest(str(root / "pilot-worktrees/pilot"))[:32]
 b = digest(str(root / ".t3/worktrees/repo/linked"))[:32]
 if mode == "github":
     def proof_state():
-        rows = inspect("trees", id=a)["rows"]
-        return rows[0]["reason"] if rows else None
-    until(lambda: proof_state() == "github_pending")
-    pending = propose([a], mode="permanent")
-    assert not pending["targets"] and pending["pending"] == [dict(id=a, reason="github_pending")]
-    until(lambda: proof_state() == "verified")
-    assert propose([a], mode="permanent")["targets"][0]["id"] == a
+        return sorted(row["reason"] for row in inspect("trees")["rows"])
+    until(lambda: proof_state() == ["github_pending"]*2)
+    start = time.monotonic()
+    pending = propose([a, b], mode="permanent")
+    assert not pending["targets"] and sorted(r["id"] for r in pending["pending"]) == sorted([a, b])
+    for _ in range(8):
+        propose([b, a], mode="permanent")
+    until(lambda: proof_state() == ["verified"]*2, 22)
+    assert time.monotonic()-start >= 9
+    assert [r["id"] for r in propose([a, b], mode="permanent")["targets"]] == sorted([a, b])
     sys.exit()
 if mode == "stale":
     propose([a], "stale")
     sys.exit()
+if mode == "events":
+    def reason():
+        rows = inspect("trees", id=a)["rows"]
+        return rows[0]["reason"] if rows else None
+
+    until(lambda: reason() == "verified")
+    owner = state / "owners" / (a+".json")
+    old = json.loads(owner.read_bytes())
+    for change, expected in ((root / "pilot-worktrees/pilot/extra", "ignored_non_p2"),
+                             (state / "releases" / (a+".lock"), "lockfile"),
+                             (root / "repo/.git/worktrees/pilot/locked", "locked"),
+                             (owner, "reopened"), (state / "drop-events", "verified")):
+        if change == owner:
+            write(change, dict(old, generation=2))
+        else:
+            change.write_text("event")
+        until(lambda: reason() == "pending", 10)
+        assert inspect("trees")["incomplete"]
+        assert not propose([a], mode="permanent")["targets"]
+        until(lambda: reason() == expected)
+        if change == owner:
+            write(change, old)
+        else:
+            change.unlink()
+        until(lambda: reason() == "verified")
+    assert (state / "inventory.cursor").stat().st_size == 8
+    sys.exit()
 until(lambda: list(root.glob("group-*")))
 first = send(frame("pulse", {}))
 for domain in ("disk", "trees", "ports", "agents", "history", "jobs", "staged"):
-    assert set(inspect(domain)) == {"ageSec", "rows", "nextCursor"}
+    assert set(inspect(domain)) == {"ageSec", "rows", "nextCursor", "incomplete"}
 rows = inspect("trees")["rows"]
-assert sorted(r["class"] for r in rows) == ["P", "R", "V"], (rows, inspect("jobs"))
+assert sorted(r["class"] for r in rows) == ["P", "R", "V", "V"], (rows, inspect("jobs"))
 assert inspect("staged", id="record-1")["rows"][0]["reason"] == "waiting"
 page = inspect("trees", limit=1)
 assert page["nextCursor"] == 1
@@ -106,8 +146,16 @@ send(frame("inspect", {"domain": "trees", "limit": 101}), "invalid")
 send(frame("inspect", {"domain": "wrong"}), "invalid")
 raw = frame("propose", dict(findingIds=[a]))[4:].replace(b'"findingIds":', b'"mode":"permanent","mode":"reversible","findingIds":')
 send(struct.pack("!I", len(raw))+raw, "invalid")
-plan = propose([b, a])
-assert plan["mode"] == "reversible" and len(plan["targets"]) == 2
+config = next(r for r in rows if r["class"] == "R")
+assert config["rid"] == b and config["bytes"] == 1024
+assert inspect("trees", id=b)["rows"][0]["reason"] == "contains_config"
+assert not propose([b])["targets"]
+assert not propose([config["id"]], mode="permanent")["targets"]
+assert [t["id"] for t in propose([config["id"], a])["targets"]] == [a]
+propose([b, config["id"]], "overlap")
+plan = propose([config["id"]])
+assert plan["mode"] == "reversible" and [r["id"] for r in plan["targets"]] == [config["id"]]
+assert plan["estimateMiB"] == 0
 bound = dict(host=host, run=first["run"], uid=os.getuid(), mode=plan["mode"], policyVersion=1,
              targets=plan["targets"], expiresAt=plan["expiresAtMonoMs"]//1000, planHash=plan["planHash"])
 contract("plan.v1.json", json.dumps(bound).encode())
@@ -115,7 +163,7 @@ contract("plan.v1.json", json.dumps(bound).encode())
 bind(bound, int(time.clock_gettime(time.CLOCK_MONOTONIC)))
 plan = propose([b, a], mode="permanent")
 assert [t["id"] for t in plan["targets"]] == [a] and plan["rejected"][0]["id"] == b
-unknown = next(r["id"] for r in rows if r["class"] == "V")
+unknown = next(r["id"] for r in rows if r["class"] == "V" and r["id"] != b)
 assert propose([unknown])["pending"] and propose([unknown])["planHash"] is None
 for verb, args, budget, worst in (("inspect", {"domain": "trees"}, 20, 150),
                                  ("propose", {"findingIds": [a, b]}, 50, 500), ("pulse", {}, 10, 150)):
@@ -143,7 +191,7 @@ for group in groups:
     except ProcessLookupError:
         pass
 second = send(frame("pulse", {}))
-assert second["seq"] > first["seq"] and second["disk"]["reclaimMiB"] is not None
+assert second["seq"] > first["seq"] and second["disk"]["reclaimMiB"] == 0
 assert second["disk"]["retention"] and second["disk"]["reclaimDirty"]
 contract("system.pulse.v1.json", json.dumps(second).encode())
 contract("hud.state.v1.json", (state / "hud.state.json").read_bytes())

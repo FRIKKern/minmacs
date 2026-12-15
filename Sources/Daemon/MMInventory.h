@@ -8,7 +8,7 @@ extern volatile sig_atomic_t MMStopping;
 typedef struct {
     MMReply index;
     uint64_t measured, pauseUntil, failures, lastCheck;
-    bool dirty, busy;
+    bool dirty, busy, incomplete;
 } MMInventory;
 
 typedef struct {
@@ -19,9 +19,12 @@ typedef struct {
 
 uint64_t MMSeconds(void);
 bool MMProbeRun(const char *root, const char *host, const char *job, const char *id, MMReply *result);
-void MMInventoryStart(const char *root, const char *host);
+void MMWatchStart(const char *root, int dir);
+void MMWatchStop(void);
+void MMCoverage(char event);
+void MMInventoryStart(const char *root, const char *host, int dir);
 void MMInventoryStop(void);
-void MMInventoryTick(bool allowed, MMKernelSample sample);
+void MMInventoryTick(bool allowed, MMKernelSample sample, MMDecision decision, bool stayQuiet);
 void MMInventoryCopy(MMInventory *out);
 void MMRequestProof(const char *id);
 MMSummary MMInventorySummary(void);

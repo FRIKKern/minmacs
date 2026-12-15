@@ -21,6 +21,8 @@ static inline size_t MMReplyBytes(unsigned count) {
     return offsetof(MMReply, rows) + count * sizeof(MMRow);
 }
 
+enum { MMGitCount = 2 };
+extern const char *const MMGitPaths[MMGitCount];
 void MMHash(const void *data, size_t size, char hex[65]);
 bool MMToken(const char *s, size_t max);
 bool MMExecutable(char *path, const char *name);

@@ -187,6 +187,13 @@ bool MMRingOwner(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
     return true;
 }
 
+bool MMRingOwnerAt(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
+    MMPoint p;
+    if (owner >= MMOwnerClasses || !get(r,ownerIndex(owner,t),t,86400,&p) || p.time != t) return false;
+    *bytes = p.usedBytes;
+    return true;
+}
+
 bool MMRingSlept(MMMinute previous, MMMinute current) {
     // CLOCK_MONOTONIC includes sleep, CLOCK_UPTIME_RAW excludes it. Allow
     // for clock slew and the interval between reading the two clocks.

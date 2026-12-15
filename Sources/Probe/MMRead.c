@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 // Walk components from an already admitted parent. The only allowed transition
@@ -22,6 +23,7 @@ int MMDir(int parent, const char *relative, dev_t dev) {
         struct stat st;
         struct statfs fs;
         int child = -1;
+        errno = EINVAL;
         if (*name && strcmp(name, ".") && strcmp(name, "..") &&
             !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISDIR(st.st_mode) &&
             (!dev || dev == st.st_dev)) {
@@ -33,9 +35,12 @@ int MMDir(int parent, const char *relative, dev_t dev) {
                 strcmp(fs.f_mntonname, "/System/Volumes/Data")))) {
                 close(child);
                 child = -1;
+                errno = EXDEV;
             }
         }
+        int error = errno;
         close(fd);
+        if (child < 0) errno = error;
         fd = child;
     }
     return fd;
@@ -96,6 +101,14 @@ int MMRun(char *argv[], char *out, size_t cap) {
     int status;
     pid_t reaped;
     do reaped = waitpid(pid, &status, 0); while (reaped < 0 && errno == EINTR);
+    // A short-lived helper may start and finish between group samples.
+    // Darwin accumulates reaped descendants in RUSAGE_CHILDREN.
+    struct rusage self, children;
+    if (getrusage(RUSAGE_SELF,&self) || getrusage(RUSAGE_CHILDREN,&children)) _exit(75);
+    struct timeval times[] = {self.ru_utime,self.ru_stime,children.ru_utime,children.ru_stime};
+    uint64_t micros = 0;
+    for (unsigned i = 0; i < 4; i++) micros += times[i].tv_sec*1000000ULL+times[i].tv_usec;
+    if (micros > 1000000 || children.ru_maxrss > 32*1024*1024) _exit(75);
     if (reaped != pid || !WIFEXITED(status) || WEXITSTATUS(status) || n == cap) return -1;
     out[n] = 0;
     return (int)n;

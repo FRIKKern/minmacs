@@ -1,6 +1,7 @@
 #include "MMRead.h"
 #include "MMFields.h"
 #include <arpa/inet.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,22 +13,47 @@
 #include <time.h>
 #include <unistd.h>
 
+// Only the resolver job runs codesign. The supervisor pins the returned slot
+// and inode for the entire run. Every invocation checks that binding again.
+static bool candidate(const char *path, struct stat *st) {
+    char parent[PATH_MAX];
+    if (*path != '/' || strlcpy(parent,path+1,sizeof parent) >= sizeof parent) return false;
+    char *name = strrchr(parent,'/');
+    if (!name) return false;
+    *name++ = 0;
+    int root = open("/",O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int dir = MMDir(root,parent,0);
+    if (root >= 0) close(root);
+    if (dir < 0) return false;
+    struct stat base;
+    bool ok = !fstat(dir,&base) && !fstatat(dir,name,st,AT_SYMLINK_NOFOLLOW) &&
+        st->st_dev == base.st_dev && S_ISREG(st->st_mode) && !st->st_uid &&
+        !(st->st_mode & 022) && (st->st_mode & 0111);
+    close(dir);
+    return ok;
+}
+
 bool MMGitBinary(MMProbe *p) {
-    const char *paths[] = {"/Library/Developer/CommandLineTools/usr/bin/git",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin/git"};
-    for (size_t i = 0; i < sizeof paths/sizeof *paths; i++) {
-        struct stat st;
-        char buf[256], resolved[PATH_MAX];
-        if (!realpath(paths[i],resolved) || strcmp(paths[i],resolved) || lstat(resolved,&st) ||
-            !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 022) || access(resolved,X_OK)) continue;
+    for (unsigned i = 0; i < MMGitCount; i++) {
+        struct stat st, end;
+        char buf[256];
+        const char *path = MMGitPaths[i];
+        if (!candidate(path,&st)) continue;
         char *check[] = {"/usr/bin/codesign","--verify","-R=anchor apple and identifier \"com.apple.git\"",
-                         resolved,NULL};
-        if (MMRun(check,buf,sizeof buf) == 0) {
-            strcpy(p->git,resolved);
-            return true;
-        }
+                         (char *)path,NULL};
+        if (MMRun(check,buf,sizeof buf) || !candidate(path,&end) ||
+            end.st_dev != st.st_dev || end.st_ino != st.st_ino) continue;
+        strcpy(p->git,path);
+        p->gitDev = (uint32_t)st.st_dev;
+        p->gitIno = st.st_ino;
+        return true;
     }
     return false;
+}
+
+bool MMGitIdentity(MMProbe *p) {
+    struct stat st;
+    return candidate(p->git,&st) && p->gitDev == (uint32_t)st.st_dev && p->gitIno == st.st_ino;
 }
 
 typedef struct {
@@ -35,10 +61,13 @@ typedef struct {
     MMRow *row;
     const char *path, *inventory;
     int tree, common, admin;
+    char branch[PATH_MAX], releaseHash[65], receiptHash[65], producerHash[65], indexHash[65];
+    uint64_t generation;
     char origin[192], head[65], commonPath[PATH_MAX];
 } Tree;
 
 static int git(Tree *t, char *out, size_t cap, char *verb, char *a, char *b, char *c, char *d) {
+    if (!MMGitIdentity(t->p)) return -1;
     char *argv[] = {t->p->git,"--no-optional-locks","-c","core.fsmonitor=false",
         "-c","core.untrackedCache=false","-c","gc.auto=0","-c","core.hooksPath=/dev/null",
         "-c","protocol.allow=never","--no-replace-objects","-C",(char *)t->path,verb,a,b,c,d,NULL};
@@ -168,18 +197,19 @@ static bool linked(Tree *t) {
 
 static bool registered(Tree *t, char *buf, int n) {
     if (n <= 0 || buf[n-1]) return false;
-    bool first = true, found = false, branch = false;
+    bool first = true, found = false, branch = false, head = false;
     for (char *s = buf; s < buf+n; s += strlen(s)+1) {
         if (!strncmp(s,"worktree ",9)) {
             if (found) break;
             found = !strcmp(s+9,t->path);
             if (found && first) return false;
             first = false;
-        } else if (found && !strncmp(s,"branch refs/heads/",18)) branch = true;
+        } else if (found && !strncmp(s,"branch refs/heads/",18)) branch = !strcmp(s+7,t->branch);
+        else if (found && !strncmp(s,"HEAD ",5)) head = !strcmp(s+5,t->head);
         else if (found && (!strncmp(s,"locked",6) || !strncmp(s,"detached",8) ||
                            !strncmp(s,"prunable",8))) return false;
     }
-    return found && branch;
+    return found && branch && head;
 }
 
 static bool gone(uint64_t pid, uint64_t start) {
@@ -215,6 +245,7 @@ static const char *release(Tree *t, char proof[65]) {
     MMField fields[] = {MMText(host,host),MMText(treeId,tree),MMText(repoId,repo),MMText(head,head),
         MMText(session,session),MMNumber(generation,generation),MMNumber(expiresAt,expires)};
     if (!record(t,"v2/releases","json",raw,sizeof raw)) return "missing_release";
+    MMHash(raw,strlen(raw),t->releaseHash);
     if (!MMParse(raw,fields) || !generation || !id(session) || !id(repo) ||
         strcmp(host,t->p->host) || strcmp(tree,t->row->id)) return "invalid_release";
     if (strcmp(head,t->head)) return "head_changed";
@@ -236,6 +267,7 @@ static const char *release(Tree *t, char proof[65]) {
     MMHash(t->commonPath,strlen(t->commonPath),digest);
     if (strcmp(common,digest) || strcmp(repo,ownerRepo)) return "wrong_repo";
     if (gen != generation || strcmp(current,session)) return "reopened";
+    t->generation = generation;
     if (!gone(pid,start)) return "live_session";
     if (!*target) return "missing_target";
     t->row->expires = expires;
@@ -270,6 +302,7 @@ static const char *release(Tree *t, char proof[65]) {
     char resultRepo[33], base[128], state[32], resultHead[65];
     MMField result[] = {MMText(repoId,resultRepo),MMText(baseRefName,base),MMText(state,state),
                         MMText(headRefOid,resultHead)};
+    MMHash(receipt,strlen(receipt),t->receiptHash);
     if (!MMParse(receipt,result)) return "invalid_receipt";
     if (strcmp(repo,resultRepo)) return "wrong_repo";
     if (strcmp(target,base)) return "wrong_base";
@@ -288,6 +321,7 @@ static bool generated(Tree *t, char *list, int n) {
     MMField fields[] = {MMText(producer,producer),MMText(recipe,recipe),MMText(directory,dir),
         MMText(outputs,expected),MMNumber(pid,pid),MMNumber(startTime,start)};
     if (!record(t,"v2/producers","json",raw,sizeof raw) || !MMParse(raw,fields) || !gone(pid,start)) return false;
+    MMHash(raw,strlen(raw),t->producerHash);
     char registry[4096];
     int fd = open(t->p->registry,O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -366,9 +400,117 @@ static bool safeIndex(Tree *t) {
         st.st_nlink == 1 && st.st_size > 0 && st.st_size <= 8*1024*1024;
     unsigned char *bytes = ok ? malloc(st.st_size) : NULL;
     ok = bytes && read(fd,bytes,st.st_size) == st.st_size && ordinary(bytes,st.st_size);
+    if (ok) MMHash(bytes,st.st_size,t->indexHash);
     free(bytes);
     close(fd);
     return ok;
+}
+
+// Read disk content independently of Git's stat cache, attributes and
+// core.filemode. This reader accepts ordinary SHA-1 blobs only.
+static bool blob(Tree *t, const char *path, unsigned mode, const char *oidText) {
+    if (!*path || *path == '/' || strstr(path,"../")) return false;
+    int fd = openat(t->tree,path,O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_dev == t->p->dev &&
+        st.st_nlink == 1 && mode == ((st.st_mode & S_IXUSR) ? 0100755u : 0100644u);
+    if (ok) {
+        CC_SHA1_CTX ctx;
+        CC_SHA1_Init(&ctx);
+        char data[32768];
+        int n = snprintf(data,sizeof data,"blob %lld",st.st_size);
+        CC_SHA1_Update(&ctx,data,n+1);
+        off_t total = 0;
+        ssize_t got;
+        while ((got = read(fd,data,sizeof data)) > 0) {
+            CC_SHA1_Update(&ctx,data,(CC_LONG)got);
+            total += got;
+        }
+        unsigned char digest[20];
+        CC_SHA1_Final(digest,&ctx);
+        for (unsigned i = 0; i < sizeof digest; i++) snprintf(data+2*i,3,"%02x",digest[i]);
+        ok = !got && total == st.st_size && !memcmp(data,oidText,40);
+    }
+    close(fd);
+    return ok;
+}
+
+static bool tracked(Tree *t) {
+    size_t cap = 2*1024*1024;
+    char *head = malloc(cap), *index = malloc(cap);
+    bool ok = false;
+    if (!head || !index) goto done;
+    int h = git(t,head,cap,"ls-tree","-rz",t->head,NULL,NULL);
+    int n = git(t,index,cap,"ls-files","-sz",NULL,NULL,NULL);
+    if (h < 0 || n < 0 || (h && head[h-1]) || (n && index[n-1])) goto done;
+    // ls-tree: mode SP blob SP oid TAB path. ls-files: mode SP oid SP stage TAB path.
+    int x = 0, y = 0;
+    while (x < h && y < n) {
+        char *a = head+x, *b = index+y;
+        if (strlen(a) <= 53 || strlen(b) <= 50 || memcmp(a,b,7) || memcmp(a+6," blob ",6) ||
+            memcmp(a+12,b+7,40) || a[52] != '\t' || memcmp(b+47," 0\t",3) ||
+            strcmp(a+53,b+50) || !blob(t,a+53,(unsigned)strtoul(a,NULL,8),a+12)) goto done;
+        x += strlen(a)+1;
+        y += strlen(b)+1;
+    }
+    ok = x == h && y == n;
+done:
+    free(head);
+    free(index);
+    return ok;
+}
+
+// Hash fixed-width digests and numeric identities, including every ancestor
+// from the admitted home down to (but excluding) the checkout.
+static bool parents(Tree *t, char hash[65]) {
+    char path[PATH_MAX];
+    if (strlcpy(path,t->path+strlen(t->p->home)+1,sizeof path) >= sizeof path) return false;
+    int fd = dup(t->p->homeFD);
+    char *cursor = path;
+    while (fd >= 0 && strchr(cursor,'/')) {
+        struct stat st;
+        if (fstat(fd,&st)) { close(fd); return false; }
+        char input[128];
+        int n = snprintf(input,sizeof input,"%s:%u:%llu",hash,st.st_dev,st.st_ino);
+        MMHash(input,n,hash);
+        int next = MMDir(fd,strsep(&cursor,"/"),t->p->dev);
+        close(fd);
+        fd = next;
+    }
+    if (fd < 0) return false;
+    struct stat st, tree;
+    bool ok = !fstat(fd,&st) && !fstatat(fd,cursor,&tree,AT_SYMLINK_NOFOLLOW) &&
+        tree.st_ino == t->row->ino && (uint32_t)tree.st_dev == t->row->dev;
+    close(fd);
+    if (!ok) return false;
+    char input[128];
+    int n = snprintf(input,sizeof input,"%s:%u:%llu",hash,st.st_dev,st.st_ino);
+    MMHash(input,n,hash);
+    return true;
+}
+
+static bool configTarget(Tree *t, const char *name) {
+    struct stat st;
+    if (fstatat(t->tree,name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) ||
+        st.st_dev != t->p->dev || st.st_nlink != 1 || st.st_size < 0) return false;
+    char key[256], digest[65];
+    int n = snprintf(key,sizeof key,"%s/%s",t->row->id,name);
+    MMHash(key,n,digest);
+    MMRow *item = MMAdd(t->p,"trees",digest,t->row->owner);
+    if (!item) return false;
+    strcpy(item->rid,t->row->id);
+    strcpy(item->grade,"R");
+    strcpy(item->reason,"local_config");
+    item->bytes = st.st_size;
+    item->dev = (uint32_t)st.st_dev;
+    item->ino = st.st_ino;
+    item->expires = t->row->expires;
+    n = snprintf(key,sizeof key,"%s:%s:%llu:%llu:%u:%llu:%ld.%09ld",
+        t->row->fingerprint,item->id,item->dev,item->ino,st.st_mode,item->bytes,
+        st.st_mtimespec.tv_sec,st.st_mtimespec.tv_nsec);
+    MMHash(key,n,item->fingerprint);
+    return true;
 }
 
 static const char *check(Tree *t) {
@@ -393,24 +535,28 @@ static const char *check(Tree *t) {
     if (!safeRegistrations(t)) return "unsafe_registration";
     if (!*t->p->git) return "git_unavailable";
     char buf[131072];
-    int n = git(t,buf,sizeof buf,"worktree","list","--porcelain","-z",NULL);
-    if (!registered(t,buf,n)) return "detached_or_unregistered";
+    if (!line(t->admin,"HEAD",buf,sizeof buf) || strncmp(buf,"ref: refs/heads/",16) ||
+        strlcpy(t->branch,buf+5,sizeof t->branch) >= sizeof t->branch) return "detached_or_unregistered";
     if (git(t,buf,sizeof buf,"rev-parse","--verify","HEAD",NULL,NULL) <= 0) return "no_head";
     buf[strcspn(buf,"\n")] = 0;
     if (!oid(buf)) return "no_head";
     strcpy(t->head,buf);
+    int n = git(t,buf,sizeof buf,"worktree","list","--porcelain","-z",NULL);
+    if (!registered(t,buf,n)) return "detached_or_unregistered";
     // Check both loose and packed stash refs. A Git error cannot prove absence.
     if (!MMAbsent(t->common,"refs/stash")) return "stash";
     if (!MMAbsent(t->common,"packed-refs") &&
         (!MMRead(t->common,"packed-refs",buf,sizeof buf) || strstr(buf," refs/stash"))) return "stash";
     if (git(t,buf,sizeof buf,"status","--porcelain=v1","-z","--untracked-files=all",NULL)) return "dirty";
+    if (!tracked(t)) return "dirty";
     n = git(t,buf,sizeof buf,"ls-files","-z","--others","--ignored","--exclude-standard");
-    bool local = false;
+    bool env = false, local = false;
     if (n < 0 || (n && buf[n-1])) return "ignored_unknown";
     int kept = 0;
     for (char *s = buf; s < buf+n;) {
         size_t length = strlen(s)+1;
-        if (!strcmp(s,".env") || !strcmp(s,".env.local")) local = true;
+        if (!strcmp(s,".env")) env = true;
+        else if (!strcmp(s,".env.local")) local = true;
         else { memmove(buf+kept,s,length); kept += length; }
         s += length;
     }
@@ -425,13 +571,46 @@ static const char *check(Tree *t) {
     struct statfs fs;
     if (fstat(t->tree,&st) || fstatfs(t->tree,&fs) || st.st_ino != t->row->ino ||
         (uint32_t)st.st_dev != t->row->dev) return "identity_changed";
-    char facts[1024];
-    int len = snprintf(facts,sizeof facts,"%x.%x:%u:%llu:%llu:%ld.%09ld:%s:%s:%s:%s:%llu",
-        fs.f_fsid.val[0],fs.f_fsid.val[1],st.st_dev,st.st_ino,t->row->bytes,st.st_mtimespec.tv_sec,
-        st.st_mtimespec.tv_nsec,t->inventory,t->head,proof,t->row->owner,t->row->expires);
+    why = MMActivity(t->p,t->row,t->generation);
+    if (why) return why;
+    // Re-read both sides of the release after the process snapshot. Neither
+    // a generation change nor a lock appearing during the walk may pass.
+    char digest[65], lock[48], parent[65] = "", branch[65];
+    if (*t->producerHash) {
+        if (!record(t,"v2/producers","json",buf,4096)) return "ignored_non_p2";
+        MMHash(buf,strlen(buf),digest);
+        if (strcmp(digest,t->producerHash)) return "ignored_non_p2";
+    }
+    if (!record(t,"v2/owners","json",buf,4096)) return "missing_owner";
+    MMHash(buf,strlen(buf),digest);
+    if (strcmp(digest,proof) || !record(t,"v2/releases","json",buf,4096)) return "reopened";
+    MMHash(buf,strlen(buf),digest);
+    if (strcmp(digest,t->releaseHash)) return "reopened";
+    snprintf(lock,sizeof lock,"%s.lock",t->row->id);
+    int releases = MMDir(t->p->supportFD,"v2/releases",t->p->dev);
+    bool absent = MMAbsent(releases,lock);
+    if (releases >= 0) close(releases);
+    if (!absent || !MMAbsent(t->admin,"locked") || !MMAbsent(t->admin,"index.lock")) return "lockfile";
+    if (!parents(t,parent) || !line(t->admin,"HEAD",buf,sizeof buf) ||
+        strncmp(buf,"ref: ",5) || strcmp(buf+5,t->branch)) return "identity_changed";
+    MMHash(t->branch,strlen(t->branch),branch);
+    char facts[1536];
+    int len = snprintf(facts,sizeof facts,"%x.%x:%u:%llu:%u:%llu:%ld.%09ld:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%llu",
+        fs.f_fsid.val[0],fs.f_fsid.val[1],st.st_dev,st.st_ino,st.st_mode,t->row->bytes,st.st_mtimespec.tv_sec,
+        st.st_mtimespec.tv_nsec,parent,t->inventory,t->head,branch,t->indexHash,hash,proof,t->releaseHash,
+        t->receiptHash,t->producerHash,t->row->owner,t->row->expires);
+    if (len < 0 || len >= (int)sizeof facts) return "incomplete";
     MMHash(facts,len,t->row->fingerprint);
-    strcpy(t->row->grade,local ? "R" : "P");
-    return local ? "local_config" : "verified";
+    if (env || local) {
+        unsigned before = t->p->reply.count;
+        if ((env && !configTarget(t,".env")) || (local && !configTarget(t,".env.local"))) {
+            t->p->reply.count = before;
+            return "incomplete";
+        }
+        return "contains_config";
+    }
+    strcpy(t->row->grade,"P");
+    return "verified";
 }
 
 void MMGitCheck(MMProbe *p, MMRow *r, int dir, const char *path, const char *inventory) {

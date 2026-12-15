@@ -28,6 +28,7 @@ typedef struct {
     uint64_t notices[Notices];
 #if MM_TEST_MODE
     uint64_t clock;
+    bool fixtureIdle;
 #endif
 } Daemon;
 
@@ -117,6 +118,7 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
 static void record(Daemon *d, MMKernelSample sample, double awake) {
     MMObservation s = sample.observation;
     MMDecision decision = MMPhaseStep(&d->engine, s);
+    MMInventoryTick(!d->budget.dropped && !d->budget.stopJobs,sample,decision,d->quiet);
     MMMinute current = {.wall = s.wall, .monotonic = s.monotonic, .awake = awake};
     if (!d->tracking) {
         if (!d->state.minute.wall) d->state.minute.awake = awake;
@@ -161,8 +163,11 @@ static void tick(void *context) {
         MMCheckBudget(&d->budget, now, usage.ri_phys_footprint, usage.ri_resident_size);
     if (d->budget.exit) _exit(75);
     MMKernelSample sample = MMCollect(d->state.dir, now, wall, !d->budget.dropped && !d->budget.stopJobs);
+#if MM_TEST_MODE
+    if (d->fixtureIdle) sample.observation = (MMObservation){.wall=wall,.monotonic=now,.capacity=1ULL<<39,
+        .freeBytes=1ULL<<37,.memory=MMGreen,.activityKnown=true};
+#endif
     sample.observation.quiet = d->quiet;
-    MMInventoryTick(!d->budget.dropped && !d->budget.stopJobs,sample);
     record(d, sample, awake);
 }
 
@@ -178,6 +183,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--stay-quiet")) daemon.quiet = true;
 #if MM_TEST_MODE
+        else if (!strcmp(argv[i], "--fixture-idle")) daemon.fixtureIdle = true;
         else if (!strcmp(argv[i], "--slow-probe")) { extern bool MMSlowProbe; MMSlowProbe = true; }
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
         else if (!strcmp(argv[i], "--clock") && i + 1 < argc) daemon.clock = strtoull(argv[++i], NULL, 10);
@@ -208,7 +214,7 @@ int main(int argc, char **argv) {
     daemon.ring.fd = -1;
     signal(SIGTERM,stop);
     signal(SIGINT,stop);
-    MMInventoryStart(root,daemon.state.host);
+    MMInventoryStart(root,daemon.state.host,daemon.state.dir);
     dispatch_queue_t queue = dispatch_queue_create("no.guerrilla.minmacs.core.pulse", DISPATCH_QUEUE_SERIAL);
     dispatch_sync_f(queue, &daemon, tick);
     if (!daemon.ready) return 74;

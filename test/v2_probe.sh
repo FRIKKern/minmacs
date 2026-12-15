@@ -11,3 +11,8 @@ clang -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 -mmacosx-version-min
   fixture_run 5 "$vp/receipt" > "$vp/decoded" &&
   grep -q '"repoId":"1234","baseRefName":"main","state":"MERGED","headRefOid":"abc"' "$vp/decoded"
 check "probe: fixed GraphQL selection and remaining quota header without network or Keychain access" 0 "$?"
+clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources \
+  test/v2_probe/path.c Sources/Probe/MMShared.c Sources/Probe/MMActivity.c Sources/Probe/MMFields.c \
+  Sources/Probe/MMWalk.c -o "$vp/path" &&
+  fixture_run 5 "$vp/path" "$vp"
+check "probe: stop before a Git candidate symlink without accessing the synthetic volume" 0 "$?"

@@ -33,7 +33,7 @@ These are kernel counters for the same PID and start time. Background writes can
 advance them. The daemon opens no agent files.
 The isolated inventory supplies reclaimable bytes and age, five daily owner series,
 and retention for T3, Claude and Codex. The three agent data folders are measured
-by metadata alone. A missing daily endpoint gives unknown retention. The HUD also
+by metadata alone. Missing or misaligned endpoints give unknown retention. The HUD also
 counts discovered and protected trees. TCP listener detail is available in
 `inspect`. The pulse keeps its listener summary, T3 and relay health unknown
 until their respective producers can supply those signals.
@@ -69,7 +69,7 @@ The pulse service accepts no action verbs.
 ## Building and sampling
 
 The default build produces a universal app, `minmacsd`, `minmacs-input`,
-`minmacs-probe`, `minmacs-chain`, `minmacs-receipt` and the probe registry.
+`minmacs-events`, `minmacs-probe`, `minmacs-chain`, `minmacs-receipt` and the probe registry.
 Use `MM_ARCH=arm64 ./build.sh --daemon-only` for a local build of these helpers and the daemon.
 The daemon links only libSystem. The input helper links IOKit and CoreFoundation, which
 load additional system frameworks on macOS. It receives one byte per tick, returns HID
@@ -80,7 +80,7 @@ before spawning another, backing off from 5 to 60 seconds on repeated failures.
 The helper never receives a state path or a client request.
 
 The daemon accepts `--stay-quiet`. Only the separate test daemon built with
-`MM_TEST_MODE=1` accepts `--root`, `--slow-probe` and `--clock`. The test executable requires a root.
+`MM_TEST_MODE=1` accepts `--root`, `--slow-probe`, `--fixture-idle` and `--clock`. The test executable requires a root.
 The default build installs and launches nothing.
 
 Under `core.lock`, the daemon persists restart ages in `starts`. A clean launch sets the
@@ -114,4 +114,6 @@ starts with its first available measurement of the day.
 For 24 hours use minute endpoints. For seven days use hour endpoints. The drift API
 returns signed byte loss and decimal GB per day using the actual elapsed seconds.
 Sleep leaves a gap. The pulse omits the estimate across a gap by setting the change
-measurements to null. With no attribution all measured loss goes into `restMiB`.
+measurements to null. An owner contributes only when both of its recorded timestamps
+match the endpoints of the rolling loss window. With no attribution all
+measured loss goes into `restMiB`.
