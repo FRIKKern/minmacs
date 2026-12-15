@@ -20,7 +20,7 @@ def sha(path):
 start = int(datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc).timestamp())
 
 
-def create(root, corrupt=False, scale=False, extra=False):
+def create(root, corrupt=False, scale=False, extra=False, history=None):
     root.mkdir(mode=0o700)
     state = root/"v2"
     state.mkdir(mode=0o700)
@@ -111,6 +111,34 @@ def create(root, corrupt=False, scale=False, extra=False):
 
     def listed(rid, entries):
         write(root/"core/trashed"/(rid+".json"), dict(items=entries))
+
+    if history:
+        tree = root/"from/linked"
+        head = git("-C", repo, "rev-parse", "HEAD")
+        details = dict(worktree=dict(repo=str(repo), worktree=str(tree), head=head), trackedRecovery=["tracked"])
+        git("-C", repo, "worktree", "add", "-q", "--detach", tree, head)
+        recovery = root/"workforest/recovery"
+        if history != "putback":
+            first = recovery/"first.tracked/tracked"
+            first.parent.mkdir(parents=True)
+            os.link(tree/"tracked", first)
+            git("-C", repo, "worktree", "remove", tree)
+            record("first", "done", details, "remove", expert="workforest")
+            git("-C", repo, "worktree", "add", "-q", "--detach", "--no-checkout", tree, head)
+            git("-C", tree, "read-tree", head)
+            os.link(first, tree/"tracked")
+            record("first", "restored", details, "remove", expert="workforest")
+        last = recovery/"last.tracked/tracked"
+        last.parent.mkdir(parents=True)
+        os.link(tree/"tracked", last)
+        if history == "putback":
+            record("last", "failed", details, "remove", expert="workforest")
+        else:
+            git("-C", repo, "worktree", "remove", tree)
+            record("last", "done", details, "remove", expert="workforest")
+        assert last.stat().st_nlink == 2
+        if history == "external":
+            os.link(last, root/"unknown")
 
     if extra or scale:
         tree = root/"from/wrapped"
@@ -209,6 +237,94 @@ def verify_points(state, reference):
 
 def case(name):
     return binary.parent/(name+str(os.getpid()))
+
+
+def refused(service, rid, request):
+    ack = service.call("undo", dict(rid=rid, requestId=request))
+    assert service.done(ack, "failed")["reason"] == "restore_refused"
+
+
+for history in ("repeat", "putback", "external"):
+    root = case(history)
+    create(root, history=history)
+    source = root/"workforest/recovery/last.tracked/tracked"
+    target = root/"from/linked/tracked"
+    saved = source.stat()
+    if history == "external":
+        migrate(root, 74)
+        assert not (root/"v2/migration.done").exists() and source.samefile(root/"unknown")
+        continue
+    migrate(root, 86, "post-done")
+    moved = root/"v2/returns/last/last.tracked/tracked"
+    assert not source.exists() and moved.stat().st_ino == saved.st_ino
+    os.link(moved, root/"unknown")
+    migrate(root, 74)
+    assert not (root/"v2/migration.done").exists()
+    (root/"unknown").unlink()
+    if history == "repeat":
+        # Keeping the total link count while moving one name outside the
+        # recorded directories must not satisfy the sealed alias inventory.
+        first = root/"workforest/recovery/first.tracked/tracked"
+        first.rename(root/"unknown")
+        assert moved.stat().st_nlink == 2
+        migrate(root, 74)
+        (root/"unknown").rename(first)
+    migrate(root)
+    with Service(root) as service:
+        if history == "putback":
+            refused(service, "last", "occupied")
+            assert target.samefile(moved)
+        else:
+            assert moved.samefile(first)
+            os.link(moved, root/"unknown")
+            refused(service, "last", "extra")
+            assert not target.exists()
+            (root/"unknown").unlink()
+            service.done(service.call("undo", dict(rid="last", requestId="retry")), "restored")
+            assert target.samefile(first) and target.stat().st_ino == saved.st_ino
+
+
+def swap(path, spare):
+    before = path.stat()
+    path.rename(spare)
+    if spare.is_dir():
+        # Keep the original member inode so only the holder's identity changes.
+        path.mkdir()
+        (spare/"moved").rename(path/"moved")
+        shutil.copystat(spare, path)
+    else:
+        shutil.copy2(spare, path)
+        assert sha(path) == sha(spare)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (before.st_mtime_ns, before.st_mode) == (after.st_mtime_ns, after.st_mode)
+    assert before.st_ino != after.st_ino
+
+
+for name, rid in ((".Trash/kept", "trash"), (".Trash/holder", "held"),
+                  (".Trash/holder/moved", "held"), ("from/unmoved", "held")):
+    root = case("swap-"+Path(name).name)
+    create(root, extra=True)
+    state = root/"v2"
+    migrate(root, 86, "post-index")
+    path, spare = root/name, root/"spare"
+    manifest = json.loads((state/"legacy-manifests"/rid).read_bytes())
+    saved = manifest["witnesses"].get(str(path)) or next(i for i in manifest["items"] if i["source"] == str(path))
+    st = path.stat()
+    assert (saved["dev"], saved["ino"], saved["mode"]) == (st.st_dev, st.st_ino, st.st_mode)
+    swap(path, spare)
+    migrate(root, 74)
+    assert not (state/"migration.done").exists()
+    if path.is_dir():
+        (path/"moved").rename(spare/"moved")
+        path.rmdir()
+    spare.replace(path)
+    migrate(root)
+    swap(path, spare)
+    with Service(root) as service:
+        refused(service, rid, "replacement")
+    assert path.exists() and not (root/"from"/("trash" if rid == "trash" else "moved")).exists()
+    assert not (state/"returns"/rid/".restored").exists()
 
 
 bad = case("bad")

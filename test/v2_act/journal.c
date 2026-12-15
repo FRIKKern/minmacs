@@ -23,6 +23,8 @@ static void saturation(const char *path,const char *rid) {
         int fd=MMOpenFile(j.dir,name,O_RDWR|O_CREAT);
         for (unsigned k=0;k<slots;k++) {
             batch[k]=*saved;
+            // Pin each slot with a distinct return, keeping the real one last.
+            if (i!=4 || k+1!=slots) snprintf(batch[k].rid,sizeof batch[k].rid,"pin-%u-%u",i,k);
             stamp(batch+k,++j.serial);
         }
         assert(fd>=0 && pwrite(fd,batch,slots*sizeof *batch,0)==slots*sizeof *batch && MMFullSyncFile(fd));
@@ -98,7 +100,7 @@ int main(int argc,char **argv) {
             r->serial=i*slots+k+1;
             r->stage=MMDone;
             r->canRestore=i!=2;
-            snprintf(r->rid,sizeof r->rid,"ref-%u",i);
+            snprintf(r->rid,sizeof r->rid,"ref-%u-%u",i,k);
             r->crc=MMCRC(&r->stage,sizeof *r-offsetof(MMReceipt,stage));
         }
         assert(MMWriteNew(j.dir,name,batch,sizeof(*batch)*(slots-2*(i==5))));
@@ -107,7 +109,7 @@ int main(int argc,char **argv) {
     assert(MMJournalCheck(&j,slots));
     assert(j.sizes[2]==0 && j.sizes[5]==slots-2);
     for (unsigned i=0;i<5;i++) if (i!=2) assert(j.sizes[i]==slots);
-    assert(MMLatest(&j,"ref-1")->canRestore);
+    assert(MMLatest(&j,"ref-1-0")->canRestore);
     assert(!MMJournalCheck(&j,slots+1));
     finish(&j);
 }

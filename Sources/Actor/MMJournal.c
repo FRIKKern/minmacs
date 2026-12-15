@@ -182,6 +182,12 @@ static bool compact(MMJournal *j,unsigned i,bool pressure) {
             ok=false; break;
         }
         MMReceipt *last=MMLatest(j,r->rid);
+        // An unmoved undo reopens the return with a complete new receipt.
+        // Keep that receipt authoritative across every segment rewrite.
+        if (last->stage==MMDone && last->canRestore) {
+            keep[k]=last==known;
+            continue;
+        }
         bool checkpoint=last==known && !strcmp(r->mode,"migration") && !strcmp(r->rid,r->manifest);
         keep[k]=checkpoint || r->serial==j->serial || last->canRestore ||
             (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone) ||

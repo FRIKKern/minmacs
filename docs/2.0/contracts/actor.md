@@ -72,8 +72,10 @@ Refused undo attempts appear in the job cache and use no journal space.
 Under pressure, the worker compacts each segment into a fully synced
 temporary file, renames it over the old segment and syncs the directory.
 It preserves the highest serial and removes closed prefixes before their
-terminal records. Each fixed-size record has a CRC and sequence. Unrestored
-operational returns pin their records. On restart, the actor compares verified originals and
+terminal records. Each fixed-size record has a CRC and sequence. Each open return pins
+its latest complete receipt. If an interrupted undo moved nothing, the
+new restorable receipt supersedes earlier attempts during compaction.
+On restart, the actor compares verified originals and
 returns to determine whether an interrupted move finished. Ambiguous
 outcomes, unreadable evidence and unknown quarantine entries block further
 work with `reconcile_blocked`. No other target in that plan is resumed.
@@ -113,12 +115,20 @@ The mover verifies staging markers and part lists, Trash witnesses in
 `core/trashed`, expert recovery copies and Git bundles. A completed purge
 on the independent list accounts for a missing Trash item. A held member
 still at its original path must match its recorded identity. The other
-members remain available for undo. A recoverable done or failed chain
+members remain available for undo. The inventory and each sealed manifest
+retain the device, inode and mode of each surviving Trash item, held
+directory and member. Both retry and undo recheck those bindings.
+A recoverable done or failed chain
 stays open regardless of age. Staged folders move to `v2/returns` or, for
 closed returns older than 30 days, `v2/archive`. Trash items and ignored
 file copies stay in place until an approved restore.
 
-Tracked recovery folders move under `v2/returns/<root-id>/`. Undo recreates
+Tracked recovery folders move under `v2/returns/<root-id>/`. For a tracked
+file with multiple hard links, the actor counts distinct names in recorded
+recovery folders, including those of restored records, and the registered
+checkout. Every link must be accounted for on import, retry and undo.
+Ordinary v2 targets still require a single link per regular file.
+Undo recreates
 the checkout index at the saved commit, returns the original tracked
 inodes, then checks out the remaining paths. It verifies content and
 metadata before marking the chain restored. A completed Wrap Up may have

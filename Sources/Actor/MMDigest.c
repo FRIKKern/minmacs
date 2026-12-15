@@ -1,4 +1,4 @@
-#include "MMActor.h"
+#include "MMMigration.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <sys/xattr.h>
@@ -8,6 +8,8 @@ typedef struct {
     uint64_t files, bytes;
     dev_t dev;
     bool sync;
+    MMAliasCheck check;
+    void *context;
 } Digest;
 
 static int compare(const void *a,const void *b) {
@@ -62,7 +64,8 @@ static bool hashItem(Digest *d,int parent,const char *name,unsigned depth) {
     struct stat st,end;
     if (depth>64 || fstatat(parent,name,&st,AT_SYMLINK_NOFOLLOW) ||
         st.st_uid!=getuid() || st.st_dev!=d->dev ||
-        !(S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink==1))) return false;
+        !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) return false;
+    if (S_ISREG(st.st_mode) && st.st_nlink!=1 && (!d->check || !d->check(d->context,&st))) return false;
     int fd=openat(parent,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0) return false;
     if (depth) CC_SHA256_Update(&d->ctx,name,(CC_LONG)strlen(name)+1);
@@ -91,10 +94,11 @@ static bool hashItem(Digest *d,int parent,const char *name,unsigned depth) {
     return ok;
 }
 
-bool MMDigest(int parent,const char *name,char digest[65],uint64_t *files,uint64_t *bytes,bool sync) {
+bool MMTrackedDigest(int parent,const char *name,char digest[65],uint64_t *files,uint64_t *bytes,
+                     bool sync,MMAliasCheck check,void *context) {
     struct stat st;
     if (fstat(parent,&st) || strchr(name,'/')) return false;
-    Digest d={.dev=st.st_dev,.sync=sync};
+    Digest d={.dev=st.st_dev,.sync=sync,.check=check,.context=context};
     CC_SHA256_Init(&d.ctx);
     if (!hashItem(&d,parent,name,0)) return false;
     unsigned char hash[32];
@@ -103,4 +107,8 @@ bool MMDigest(int parent,const char *name,char digest[65],uint64_t *files,uint64
     if (files) *files=d.files;
     if (bytes) *bytes=d.bytes;
     return true;
+}
+
+bool MMDigest(int parent,const char *name,char digest[65],uint64_t *files,uint64_t *bytes,bool sync) {
+    return MMTrackedDigest(parent,name,digest,files,bytes,sync,NULL,NULL);
 }

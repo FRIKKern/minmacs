@@ -102,22 +102,46 @@ static bool points(MMActor *a,int archive,char *uri) {
     return ok;
 }
 
-static NSString *digest(NSString *path,bool sync) {
+static bool knownLinks(void *context,const struct stat *st);
+
+static NSString *digestWithLinks(NSString *path,bool sync,NSDictionary *links,uint64_t *files) {
     if (!text(path)) return nil;
     int parent=MMStartupDir(path.stringByDeletingLastPathComponent.fileSystemRepresentation);
     if (parent<0) return nil;
     char hex[65];
-    bool ok=MMDigest(parent,path.lastPathComponent.fileSystemRepresentation,hex,NULL,NULL,sync);
+    bool ok=MMTrackedDigest(parent,path.lastPathComponent.fileSystemRepresentation,hex,files,NULL,sync,
+                            links.count ? knownLinks : NULL,(__bridge void *)links);
     close(parent);
     return ok ? @(hex) : nil;
 }
 
-static bool identity(MMActor *a,int dir,NSString *name,NSDictionary *item) {
+static NSString *digest(NSString *path,bool sync) {
+    return digestWithLinks(path,sync,nil,NULL);
+}
+
+static NSDictionary *binding(const struct stat *st) {
+    return @{@"dev":@(st->st_dev),@"ino":@(st->st_ino),@"mode":@(st->st_mode)};
+}
+
+static bool matches(const struct stat *st,NSDictionary *saved) {
+    return st->st_uid==getuid() && [saved[@"dev"] isEqual:@(st->st_dev)] &&
+        [saved[@"ino"] isEqual:@(st->st_ino)] && [saved[@"mode"] isEqual:@(st->st_mode)];
+}
+
+static bool statPath(NSString *path,struct stat *st) {
+    int parent=MMStartupDir(path.stringByDeletingLastPathComponent.fileSystemRepresentation);
+    if (parent<0) return false;
+    bool ok=!fstatat(parent,path.lastPathComponent.fileSystemRepresentation,st,AT_SYMLINK_NOFOLLOW);
+    close(parent);
+    return ok;
+}
+
+static NSDictionary *identity(MMActor *a,int dir,NSString *name,NSDictionary *item) {
     struct stat st;
     return number(item[@"ino"]) && (item[@"vol"] ? [item[@"vol"] isEqual:@(a->volume)] : (number(item[@"dev"]) && [item[@"dev"] intValue]==a->dev)) &&
         !fstatat(dir,name.fileSystemRepresentation,&st,AT_SYMLINK_NOFOLLOW) && st.st_dev==a->dev &&
         st.st_uid==getuid() && st.st_ino==[item[@"ino"] unsignedLongLongValue] &&
-        (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink==1));
+        (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink==1)) ? binding(&st) : nil;
 }
 
 static bool same(NSDictionary *w,NSDictionary *item) {
@@ -164,18 +188,19 @@ static bool addItem(MMActor *a,NSMutableArray *items,NSString *source,NSString *
     if (!planned(a,target,trees)) return false;
     NSString *sha=digest(source,true);
     if (!sha) return false;
-    if (entry) {
-        int dir=MMStartupDir(source.stringByDeletingLastPathComponent.fileSystemRepresentation);
-        if (dir<0) return false;
-        bool ok=identity(a,dir,source.lastPathComponent,entry);
-        close(dir);
-        if (!ok) return false;
-    }
-    [items addObject:@{@"source":source,@"destination":target,@"sha256":sha,@"kind":kind}];
+    int dir=MMStartupDir(source.stringByDeletingLastPathComponent.fileSystemRepresentation);
+    if (dir<0) return false;
+    NSDictionary *saved=identity(a,dir,source.lastPathComponent,entry);
+    close(dir);
+    if (!saved) return false;
+    NSMutableDictionary *item=[saved mutableCopy];
+    [item addEntriesFromDictionary:@{@"source":source,@"destination":target,@"sha256":sha,@"kind":kind}];
+    [items addObject:item];
     return true;
 }
 
-static bool trash(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutableDictionary *evidence,NSArray *trees) {
+static bool trash(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutableDictionary *evidence,NSArray *trees,
+                  NSMutableDictionary *witnesses) {
     NSString *rid=body[@"rid"];
     NSDictionary *p=body[@"payload"],*held=p[@"held"];
     NSArray *trashed=p[@"trashed"];
@@ -222,9 +247,10 @@ static bool trash(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutableD
         }
         int fd=MMDir(a->homeFD,".Trash",a->dev);
         if (fd<0) return false;
-        bool ok=identity(a,fd,[e[@"to"] lastPathComponent],e);
+        NSDictionary *directory=identity(a,fd,[e[@"to"] lastPathComponent],e);
         close(fd);
-        if (!ok) return false;
+        if (!directory || !S_ISDIR([directory[@"mode"] intValue])) return false;
+        witnesses[e[@"to"]]=directory;
         for (NSDictionary *member in held[@"members"]) {
             if (!dict(member) || !text(member[@"name"]) || !number(member[@"ino"])) return false;
             NSString *name=member[@"name"];
@@ -242,9 +268,10 @@ static bool trash(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutableD
                 char leaf[NAME_MAX+1];
                 int parent=MMRemovalWallWhyNot(a,dst.fileSystemRepresentation,leaf);
                 if (parent<0) return false;
-                bool intact=identity(a,parent,name,idn);
+                NSDictionary *intact=identity(a,parent,name,idn);
                 close(parent);
                 if (!intact) return false;
+                witnesses[dst]=intact;
             } else if (!addItem(a,items,src,dst,idn,@"trash",trees)) return false;
         }
     }
@@ -333,8 +360,111 @@ static bool git(MMActor *a,NSDictionary *b,NSArray *restore) {
     return ok;
 }
 
+static NSString *inodeKey(const struct stat *st) {
+    return [NSString stringWithFormat:@"%d-%llu",st->st_dev,st->st_ino];
+}
+
+// Count directory entries, not spellings. A case-insensitive lookup or two
+// records for one checkout must never stand in for an unknown external link.
+static NSString *aliasEntry(NSString *path,const struct stat *expected) {
+    int fd=MMStartupDir(path.stringByDeletingLastPathComponent.fileSystemRepresentation);
+    if (fd<0) return nil;
+    const char *name=path.lastPathComponent.fileSystemRepresentation;
+    struct stat parent,st;
+    DIR *dir=NULL;
+    if (!fstat(fd,&parent) && !fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW) &&
+        st.st_dev==expected->st_dev && st.st_ino==expected->st_ino && S_ISREG(st.st_mode))
+        dir=fdopendir(fd);
+    if (!dir) { close(fd); return nil; }
+    NSString *entry=nil;
+    struct dirent *e;
+    while ((e=readdir(dir))) if (e->d_ino==st.st_ino && !strcmp(e->d_name,name)) {
+        entry=[NSString stringWithFormat:@"%llu/%@",parent.st_ino,path.lastPathComponent];
+        break;
+    }
+    closedir(dir);
+    return entry;
+}
+
+static bool knownLinks(void *context,const struct stat *st) {
+    NSDictionary *links=(__bridge NSDictionary *)context;
+    NSArray *aliases=links[inodeKey(st)];
+    if (!aliases.count || aliases.count!=st->st_nlink) return false;
+    NSMutableSet *seen=[NSMutableSet set];
+    for (NSArray *locations in aliases) {
+        NSString *entry=nil;
+        for (NSString *path in locations) if ((entry=aliasEntry(path,st))) break;
+        if (!entry || [seen containsObject:entry]) return false;
+        [seen addObject:entry];
+    }
+    return true;
+}
+
+// A put-back checkout must still point into the recorded repository, with
+// the reciprocal Git registration. Never follow an arbitrary checkout link.
+static bool registeredTree(MMActor *a,NSDictionary *b) {
+    NSString *tree=b[@"worktree"],*repo=b[@"repo"];
+    if (!text(repo) || !validDestination(a,tree)) return false;
+    int fd=MMStartupDir(tree.fileSystemRepresentation);
+    if (fd<0) return false;
+    char link[PATH_MAX];
+    bool ok=MMRead(fd,".git",link,sizeof link);
+    close(fd);
+    if (!ok) return false;
+    link[strcspn(link,"\n")]=0;
+    NSString *prefix=[NSString stringWithFormat:@"gitdir: %@/.git/worktrees/",repo];
+    if (![@(link) hasPrefix:prefix] || !token([@(link) substringFromIndex:prefix.length])) return false;
+    fd=MMStartupDir(link+8);
+    if (fd<0) return false;
+    ok=MMRead(fd,"gitdir",link,sizeof link);
+    close(fd);
+    if (!ok) return false;
+    link[strcspn(link,"\n")]=0;
+    return [@(link) isEqual:[tree stringByAppendingPathComponent:@".git"]];
+}
+
+// A restored record no longer offers undo, but its recovery directory can
+// still share a tracked inode with a later removal. Seal the possible names
+// of each link across the inventory rename and subsequent approved undo.
+static bool recoverable(NSDictionary *body,bool parts);
+
+static NSDictionary *trackedLinks(MMActor *a,NSDictionary *latest,NSDictionary *roots) {
+    NSMutableDictionary *links=[NSMutableDictionary dictionary];
+    NSMutableSet *checkouts=[NSMutableSet set];
+    for (NSString *rid in latest) @autoreleasepool {
+        NSDictionary *body=latest[rid],*p=body[@"payload"],*b=p[@"bundle"] ?: p[@"worktree"];
+        if (![body[@"expert"] isEqual:@"workforest"] || !text(b[@"worktree"])) continue;
+        NSString *src=[@(a->root) stringByAppendingFormat:@"/workforest/recovery/%@.tracked",rid];
+        NSString *dst=[@(a->root) stringByAppendingFormat:@"/v2/returns/%@/%@.tracked",roots[rid],rid];
+        bool active=recoverable(body,false);
+        for (NSString *rel in p[@"trackedRecovery"]) {
+            if (!relative(rel)) continue;
+            NSString *file=[src stringByAppendingPathComponent:rel];
+            struct stat st,other;
+            if (!statPath(file,&st) || !S_ISREG(st.st_mode) || st.st_uid!=getuid() ||
+                st.st_dev!=a->dev || st.st_nlink<=1) continue;
+            NSString *key=inodeKey(&st),*target=[b[@"worktree"] stringByAppendingPathComponent:rel];
+            if (!links[key]) links[key]=[NSMutableArray array];
+            NSMutableArray *group=links[key];
+            bool back=validDestination(a,b[@"worktree"]) && statPath(target,&other) &&
+                other.st_dev==st.st_dev && other.st_ino==st.st_ino && registeredTree(a,b);
+            if (back && ![checkouts containsObject:target]) {
+                [checkouts addObject:target];
+                [group addObject:@[target]];
+            }
+            NSMutableArray *names=[NSMutableArray arrayWithObject:file];
+            if (active) {
+                [names addObject:[dst stringByAppendingPathComponent:rel]];
+                if (!back) [names addObject:target];
+            }
+            [group addObject:names];
+        }
+    }
+    return links;
+}
+
 static bool expert(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutableDictionary *evidence,
-                   NSMutableArray *trees,NSMutableArray *moves,NSString *root) {
+                   NSMutableArray *trees,NSMutableArray *moves,NSString *root,NSDictionary *aliases) {
     NSString *rid=body[@"rid"],*owner=body[@"expert"] ?: @"core";
     if (!token(owner)) return false;
     NSDictionary *p=body[@"payload"],*b=p[@"bundle"],*copy=p[@"recovery"];
@@ -356,27 +486,30 @@ static bool expert(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutable
         if (!b || ![owner isEqual:@"workforest"]) return false;
         NSString *src=[base stringByAppendingFormat:@"/recovery/%@",folderName];
         NSString *dst=[@(a->root) stringByAppendingFormat:@"/v2/returns/%@/%@",root,folderName];
-        int dir=MMStartupDir(src.stringByDeletingLastPathComponent.fileSystemRepresentation);
-        if (dir<0) return false;
-        char sha[65];
-        uint64_t files=0;
-        bool ok=MMDigest(dir,folderName.fileSystemRepresentation,sha,&files,NULL,true) && files==tracked.count;
-        close(dir);
-        if (!ok) return false;
-        [moves addObject:@{@"source":src,@"destination":dst,@"sha256":@(sha)}];
+        NSMutableDictionary *links=[NSMutableDictionary dictionary];
         NSMutableSet *seen=[NSMutableSet set];
         for (NSString *rel in tracked) {
             if (!relative(rel) || [seen containsObject:rel]) return false;
             [seen addObject:rel];
             NSString *file=[src stringByAppendingPathComponent:rel];
             NSString *target=[b[@"worktree"] stringByAppendingPathComponent:rel];
-            NSString *sum=digest(file,false);
-            struct stat st;
-            if (!sum || !planned(a,target,trees) || lstat(file.fileSystemRepresentation,&st) ||
-                !S_ISREG(st.st_mode) || st.st_dev!=a->dev) return false;
-            [items addObject:@{@"kind":@"tracked",@"tree":b[@"worktree"],@"relative":rel,@"ino":@(st.st_ino),
-                @"source":[dst stringByAppendingPathComponent:rel],@"destination":target,@"sha256":sum}];
+            struct stat st,other;
+            if (!statPath(file,&st) || !S_ISREG(st.st_mode) || st.st_dev!=a->dev) return false;
+            NSString *key=inodeKey(&st);
+            NSDictionary *group=aliases[key] ? @{key:aliases[key]} : @{};
+            [links addEntriesFromDictionary:group];
+            NSString *sum=digestWithLinks(file,false,group,NULL);
+            if (!sum || (!planned(a,target,trees) && !(group.count && statPath(target,&other) &&
+                other.st_dev==st.st_dev && other.st_ino==st.st_ino && registeredTree(a,b)))) return false;
+            NSMutableDictionary *item=[binding(&st) mutableCopy];
+            [item addEntriesFromDictionary:@{@"kind":@"tracked",@"tree":b[@"worktree"],@"relative":rel,
+                @"source":[dst stringByAppendingPathComponent:rel],@"destination":target,@"sha256":sum,@"links":group}];
+            [items addObject:item];
         }
+        uint64_t files=0;
+        NSString *sha=digestWithLinks(src,true,links,&files);
+        if (!sha || files!=tracked.count) return false;
+        [moves addObject:@{@"source":src,@"destination":dst,@"sha256":sha,@"links":links}];
     } else if (b && [owner isEqual:@"workforest"]) {
         int dir=MMDir(a->supportFD,"workforest/recovery",a->dev);
         if (dir<0 && errno!=ENOENT) return false;
@@ -570,10 +703,11 @@ static bool inventory(MMActor *a,char *uri,Inventory *out) {
         families[root][rid]=latest[rid];
     }
     for (NSString *rid in paths) if (![rid isEqual:roots[rid]]) return false;
+    NSDictionary *aliases=trackedLinks(a,latest,roots);
     for (NSString *root in [families.allKeys sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
         NSDictionary *members=families[root],*body=latest[root];
         NSMutableArray *items=[NSMutableArray array],*trees=[NSMutableArray array];
-        NSMutableDictionary *evidence=[NSMutableDictionary dictionary];
+        NSMutableDictionary *evidence=[NSMutableDictionary dictionary],*witnesses=[NSMutableDictionary dictionary];
         NSMutableArray *moves=[NSMutableArray array],*active=[NSMutableArray array];
         bool open=false,needsFolder=false;
         for (NSString *rid in [members.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
@@ -584,16 +718,16 @@ static bool inventory(MMActor *a,char *uri,Inventory *out) {
             open=true;
             needsFolder|=[payload[@"staged"] count]>0;
             [active addObject:part];
-            if (!expert(a,part,items,evidence,trees,moves,root)) return false;
+            if (!expert(a,part,items,evidence,trees,moves,root,aliases)) return false;
         }
         // A config or cache part can sort before its worktree part.
         for (NSDictionary *part in active)
-            if (!trash(a,part,items,evidence,trees)) return false;
+            if (!trash(a,part,items,evidence,trees,witnesses)) return false;
         if (needsFolder && !paths[root]) return false;
         if (!open && !paths[root]) continue;
         bool closed=!open && [body[@"state"] isEqual:@"restored"];
         NSMutableDictionary *chain=[@{@"rid":root,@"tracked":moves,@"items":items,
-            @"trees":trees,@"evidence":evidence} mutableCopy];
+            @"trees":trees,@"evidence":evidence,@"witnesses":witnesses} mutableCopy];
         if (paths[root]) {
             NSString *source=[@(a->root) stringByAppendingFormat:@"/%@/%@",paths[root],root];
             if (!staged(a,root,source,members,items,closed,trees)) return false;
@@ -678,19 +812,33 @@ static NSString *location(NSDictionary *c,NSDictionary *item) {
     return [c[@"destination"] stringByAppendingPathComponent:[item[@"source"] lastPathComponent]];
 }
 
+// The held directory and already returned members stay in place. Pin
+// them separately from the items that still need an exclusive rename.
+static bool witnessesIntact(NSDictionary *c) {
+    if (!dict(c[@"witnesses"])) return false;
+    for (NSString *path in c[@"witnesses"]) {
+        struct stat st;
+        if (!statPath(path,&st) || !matches(&st,c[@"witnesses"][path]) ||
+            !(S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink==1))) return false;
+    }
+    return true;
+}
+
+static bool verifyItem(NSDictionary *item,NSString *path,bool sync) {
+    struct stat st;
+    return [digestWithLinks(path,sync,item[@"links"],NULL) isEqual:item[@"sha256"]] && ([item[@"kind"] isEqual:@"copy"] ||
+        (statPath(path,&st) && matches(&st,item)));
+}
+
 static bool verify(NSDictionary *c) {
+    if (!witnessesIntact(c)) return false;
     if (c[@"source"] && ![digest(c[@"destination"],false) isEqual:c[@"sha256"]]) return false;
     for (NSDictionary *move in c[@"tracked"])
-        if (![digest(move[@"destination"],false) isEqual:move[@"sha256"]]) return false;
+        if (![digestWithLinks(move[@"destination"],false,move[@"links"],NULL) isEqual:move[@"sha256"]]) return false;
     for (NSString *path in c[@"evidence"])
         if (![digest(path,false) isEqual:c[@"evidence"][path]]) return false;
-    for (NSDictionary *item in c[@"items"]) {
-        NSString *path=location(c,item);
-        if (![digest(path,false) isEqual:item[@"sha256"]]) return false;
-        struct stat st;
-        if (item[@"ino"] && (lstat(path.fileSystemRepresentation,&st) ||
-            st.st_ino!=[item[@"ino"] unsignedLongLongValue])) return false;
-    }
+    for (NSDictionary *item in c[@"items"])
+        if (!verifyItem(item,location(c,item),false)) return false;
     return true;
 }
 
@@ -707,10 +855,10 @@ static bool moveFolder(MMActor *a,int to,NSDictionary *record,bool move) {
     if (from<0) return false;
     const char *name=src.lastPathComponent.fileSystemRepresentation,*leaf=dst.lastPathComponent.fileSystemRepresentation;
     bool moved=MMAbsent(from,name);
-    bool ok=moved!=MMAbsent(to,leaf) && [digest(moved ? dst : src,false) isEqual:record[@"sha256"]];
+    bool ok=moved!=MMAbsent(to,leaf) && [digestWithLinks(moved ? dst : src,false,record[@"links"],NULL) isEqual:record[@"sha256"]];
     if (ok && move) {
         if (!moved) ok=!MMStudioStop(a) && !renameatx_np(from,name,to,leaf,RENAME_EXCL);
-        ok=ok && MMSyncDir(from) && MMSyncDir(to) && [digest(dst,false) isEqual:record[@"sha256"]];
+        ok=ok && MMSyncDir(from) && MMSyncDir(to) && [digestWithLinks(dst,false,record[@"links"],NULL) isEqual:record[@"sha256"]];
         if (ok) MMCrash("post-move");
     }
     close(from);
@@ -771,7 +919,7 @@ bool MMImportPlan(MMActor *a,char *uri,int archive,const char *database,const ch
         MMStudioStop(a) || !points(a,archive,uri)) return false;
     if (!r.stage && !MMRecord(&a->journal,&r,MMPrepared,"prepared")) return false;
     for (NSString *rid in chains) @autoreleasepool {
-        if (MMLatest(&a->journal,rid.UTF8String) || !reconcile(a,archive,chains[rid],false)) return false;
+        if (MMLatest(&a->journal,rid.UTF8String) || !witnessesIntact(chains[rid]) || !reconcile(a,archive,chains[rid],false)) return false;
     }
     if (r.stage==MMPrepared && !MMRecord(&a->journal,&r,MMIsolated,"isolated")) return false;
     if (r.stage==MMIsolated && !MMRecord(&a->journal,&r,MMCommitting,"committing")) return false;
@@ -853,11 +1001,13 @@ static bool restoreItem(MMActor *a,NSDictionary *c,NSDictionary *item) {
     int from=MMStartupDir(source.stringByDeletingLastPathComponent.fileSystemRepresentation);
     const char *name=source.lastPathComponent.fileSystemRepresentation;
     struct stat st;
-    bool ok=from>=0 && (!item[@"ino"] || (!fstatat(from,name,&st,AT_SYMLINK_NOFOLLOW) &&
-        st.st_ino==[item[@"ino"] unsignedLongLongValue])) && MMAbsent(dest,leaf) && [digest(source,false) isEqual:item[@"sha256"]] &&
-        !MMStudioStop(a) && (copy ? !clonefileat(from,name,dest,leaf,CLONE_NOFOLLOW|CLONE_ACL) :
+    NSDictionary *holder=c[@"witnesses"][source.stringByDeletingLastPathComponent];
+    bool ok=from>=0 && MMAbsent(dest,leaf) && [digestWithLinks(source,false,item[@"links"],NULL) isEqual:item[@"sha256"]] &&
+        !MMStudioStop(a) && (!holder || (!fstat(from,&st) && matches(&st,holder))) &&
+        (copy || (!fstatat(from,name,&st,AT_SYMLINK_NOFOLLOW) && matches(&st,item))) &&
+        (copy ? !clonefileat(from,name,dest,leaf,CLONE_NOFOLLOW|CLONE_ACL) :
             !renameatx_np(from,name,dest,leaf,RENAME_EXCL)) && MMSyncDir(from) && MMSyncDir(dest) &&
-        [digest(target,true) isEqual:item[@"sha256"]];
+        verifyItem(item,target,true);
     if (from>=0) close(from);
     close(dest);
     return ok;
@@ -878,11 +1028,11 @@ static NSDictionary *manifest(MMActor *a,MMReceipt *r) {
 bool MMLegacyInterrupted(MMActor *a,MMReceipt *r) {
     NSDictionary *c=manifest(a,r);
     if (!c || [c[@"trees"] count] || ![c[@"items"] count]) return false;
-    bool held=verify(c),back=true;
+    bool held=verify(c),back=witnessesIntact(c);
     for (NSDictionary *item in c[@"items"]) {
         NSString *src=location(c,item),*dst=item[@"destination"];
         held=held && destination(a,dst,false);
-        back=back && [digest(dst,false) isEqual:item[@"sha256"]];
+        back=back && verifyItem(item,dst,false);
         if (back && ![item[@"kind"] isEqual:@"copy"]) {
             int fd=MMStartupDir(src.stringByDeletingLastPathComponent.fileSystemRepresentation);
             back=fd>=0 && MMAbsent(fd,src.lastPathComponent.fileSystemRepresentation);
@@ -950,7 +1100,7 @@ bool MMLegacyRestore(MMActor *a,MMReceipt *r) {
         if (![item[@"kind"] isEqual:@"tracked"]) ok=ok && restoreItem(a,c,item);
     }
     for (NSDictionary *item in c[@"items"])
-        ok=ok && [digest(item[@"destination"],false) isEqual:item[@"sha256"]];
+        ok=ok && verifyItem(item,item[@"destination"],false);
     if (ok) MMCrash("undo-moved");
     ok=ok && MMPublish(dir,".restored",r->manifest,64) && MMRecord(&a->journal,r,MMRestored,"restored");
     if (!ok && r->stage==MMRestoring) a->journal.blocked=true;
