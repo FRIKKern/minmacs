@@ -244,6 +244,7 @@ static int PrunedStatusWriters(void) {
         if (![key isEqual:@"pending"]) {
             if (![watcher saveNow]) return 1;
             pruner = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+            pruner.now = 100;
         }
         watcher.now = 105;
         if ([key isEqual:@"tombstone"]) {
@@ -269,6 +270,44 @@ static int PrunedStatusWriters(void) {
         NSTimeInterval at = 0;
         if (![[again peek:key observedAt:&at] isEqual:clean] || at != 110) return 7;
     }
+
+    // The prune is queued against 90, but reaches disk after both the invalidation and a new status.
+    NSString *key = @"refreshed";
+    NSDictionary *dirty = @{@"sfp": @"dirty", @"status": @{@"dirty": @1, @"untracked": @0}};
+    MMBufferedCache *(^openCache)(void) = ^{
+        return [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    };
+    MMBufferedCache *watcher = openCache(), *writer = openCache();
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    if (![watcher saveNow]) return 8;
+    MMBufferedCache *pruner = openCache();
+    pruner.now = 100;
+    [pruner forget:[NSSet set]];
+    [writer setValue:clean for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+    if (![watcher saveNow]) return 9;
+    [watcher setValue:dirty for:key fingerprint:@"" observedAt:110];
+    if (![watcher saveNow] || ![pruner saveNow] || ![writer saveNow] || [writer peek:key]) return 10;
+    NSTimeInterval at = 0;
+    MMBufferedCache *fresh = openCache();
+    if (![[fresh peek:key observedAt:&at] isEqual:dirty] || at != 110) return 11;
+
+    // A later prune must hide the row while still rejecting a sample taken before the prune.
+    [writer setValue:clean for:key fingerprint:@"" observedAt:115];
+    fresh.now = 120;
+    [fresh forget:[NSSet set]];
+    if ([fresh peek:key] || fresh.keys.count || ![fresh saveNow]) return 12;
+    if (![writer saveNow] || [writer peek:key]) return 13;
+    NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+    if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @120}]) return 14;
+    MMBufferedCache *again = openCache();
+    [again setValue:clean for:key fingerprint:@"" observedAt:120];
+    if ([again peek:key] || again.keys.count) return 15;
+    [again setValue:clean for:key fingerprint:@"" observedAt:125];
+    if (![again saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 125) return 16;
     return 0;
 }
 

@@ -30,12 +30,15 @@ static BOOL HasStatus(NSDictionary *row) {
     return [row[@"value"] isKindOfClass:NSDictionary.class] && row[@"value"][@"sfp"];
 }
 
-// Pruning can discard history, but a missing status fingerprint still dates an invalidation.
-static NSDictionary *GitPrunedRow(NSDictionary *row, NSDictionary *drop) {
+// A prune only covers statuses observed by pruneAt. Keep the date even after discarding
+// the payload, or a delayed writer could repopulate a seemingly empty slot.
+static NSDictionary *GitPrunedRow(NSDictionary *row, NSNumber *pruneAt) {
     NSNumber *at = row[@"at"];
-    if (HasStatus(row) || ![at isKindOfClass:NSNumber.class] || !isfinite(at.doubleValue)) return drop;
-    if (drop && [drop[@"at"] doubleValue] >= at.doubleValue) return drop;
-    return @{@"deleted": @YES, @"at": at};
+    if ([at isKindOfClass:NSNumber.class] && at.doubleValue > pruneAt.doubleValue) {
+        if (HasStatus(row)) return row;
+        pruneAt = at;
+    }
+    return @{@"deleted": @YES, @"at": pruneAt};
 }
 
 // Apply the same ordering before buffering and under the file lock. Only a live status
@@ -56,7 +59,7 @@ static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
     NSMutableDictionary<NSString *, NSDictionary *> *_entries;   // key: {fp, at, value}
     NSMutableDictionary<NSString *, NSObject *> *_pending;
     dispatch_queue_t _queue;
-    NSMutableDictionary<NSString *, NSDictionary *> *_changed; // live row, dated drop, or empty for forget:
+    NSMutableDictionary<NSString *, NSDictionary *> *_changed; // live row, dated drop or prune, empty for non-git forget:
     NSMutableDictionary<NSString *, NSDictionary *> *_gitDrops; // full drops stay out of peek and keys
     NSUInteger _ticket;
     BOOL _saveQueued;
@@ -160,12 +163,16 @@ static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
             NSDictionary *next = changed[key];
             NSNumber *oldAt = [old[@"at"] isKindOfClass:NSNumber.class] ? old[@"at"] : nil;
             BOOL dropped = [old[@"deleted"] isEqual:@YES];
-            if (next.count && ![NSJSONSerialization isValidJSONObject:next])
-                next = self->_gitDrops ? GitPrunedRow(next, nil) : nil;
-            // Another writer may have invalidated a row this writer still saw as live.
-            if (!next.count) {
-                if (dropped || !out[key]) continue;
-                next = self->_gitDrops ? GitPrunedRow(old, nil) : nil;
+            if (next[@"pruned"] || !next.count || ![NSJSONSerialization isValidJSONObject:next]) {
+                if (self->_gitDrops) {
+                    NSNumber *pruneAt = next[@"at"];
+                    if (!pruneAt || !isfinite(pruneAt.doubleValue)) continue;
+                    next = GitPrunedRow(old, pruneAt);
+                    if ([next isEqual:old]) continue;
+                } else {
+                    if (dropped || !out[key]) continue;
+                    next = nil;
+                }
             } else if (self->_gitDrops) {
                 NSDictionary *merged = GitEdit(old, next);
                 if (merged != next && next[@"value"]) [rejected addObject:key];
@@ -282,9 +289,17 @@ static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
 - (void)forget:(NSSet<NSString *> *)liveKeys {
     @synchronized (self) {
         NSUInteger before = _entries.count;
+        NSNumber *pruneAt = _gitDrops ? @(self.editTime) : nil;
         for (NSString *k in _entries.allKeys) if (![liveKeys containsObject:k]) {
-            if (_gitDrops) _gitDrops[k] = GitPrunedRow(_entries[k], _gitDrops[k]);
-            _changed[k] = _gitDrops[k] ?: @{};
+            if (_gitDrops) {
+                NSDictionary *drop = GitPrunedRow(_entries[k], pruneAt);
+                if (drop == _entries[k]) continue;
+                _gitDrops[k] = drop;
+                // A prune may yield to a newer live row under the lock. An explicit drop never does.
+                _changed[k] = @{@"deleted": @YES, @"at": drop[@"at"], @"pruned": @YES};
+            } else {
+                _changed[k] = @{};
+            }
             [_entries removeObjectForKey:k];
         }
         for (NSString *k in _pending.allKeys) if (![liveKeys containsObject:k]) [_pending removeObjectForKey:k];
