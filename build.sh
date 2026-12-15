@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds a universal MinMacs.app from every .m under Sources/.
-# Usage: ./build.sh [--install | --no-install]
+# Builds MinMacs.app, minmacsd and its IOKit sampler. MM_ARCH=arm64 for local builds.
+# Usage: ./build.sh [--install | --no-install | --daemon-only]
 #   BUILD_DIR=dir    output folder, default build. Give each parallel build its own.
 #   DEBUG=1          a debug build: -O0 -g and MM_DEBUG, which turns on the main-thread watchdog of Sources/Shell.
 #   MINMACS_SIGN_IDENTITY=name or hash   override signing identity. Use - for ad hoc.
@@ -11,33 +11,264 @@
 set -eu
 cd "$(dirname "$0")"
 INSTALL=0
+DAEMON_ONLY=0
 for a in "$@"; do
   case "$a" in
+    --daemon-only) DAEMON_ONLY=1 ;;
     --install) INSTALL=1 ;;
     --no-install) INSTALL=0 ;;
-    *) echo "usage: ./build.sh [--install | --no-install]" >&2; exit 2 ;;
+    *) echo "usage: ./build.sh [--install | --no-install | --daemon-only]" >&2; exit 2 ;;
   esac
 done
 BUILD_DIR="${BUILD_DIR:-build}"
 APP="$BUILD_DIR/MinMacs.app"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 
-rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$BUILD_DIR"
+case "${MM_ARCH:-universal}" in
+  universal) ARCHS="-arch arm64 -arch x86_64" ;;
+  arm64) ARCHS="-arch arm64" ;;
+  *) echo "MM_ARCH must be universal or arm64" >&2; exit 2 ;;
+esac
+DAEMON=minmacsd
+TEST_FLAGS=""
+if [ "${MM_TEST_MODE:-0}" = 1 ]; then
+  [ "$DAEMON_ONLY" = 1 ] && [ "$INSTALL" = 0 ] &&
+    { [ "${CI:-}" = true ] || [ -n "${MINMACS_PREFS_TRIPWIRE:-}" ]; } ||
+    { echo "test mode requires --daemon-only under test.sh or CI" >&2; exit 2; }
+  DAEMON=minmacsd-test
+  TEST_FLAGS=-DMM_TEST_MODE=1
+fi
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Its TMPDIR is a private folder, removed at exit.
 CC_TMP=$(mktemp -d "$BUILD_DIR/clang-tmp.XXXXXX")
 trap 'rm -rf "$CC_TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 clang() { TMPDIR="$CC_TMP" command clang "$@"; }
 # Sorted, so the link order is the same on every machine. Source paths must not hold spaces.
-SOURCES=$(find Sources -name '*.m' | LC_ALL=C sort)
+SOURCES='
+Sources/CLI/MMArgs.m
+Sources/CLI/MMCLI.m
+Sources/CLI/MMCoreVerbs.m
+Sources/CLI/MMDeviceCLI.m
+Sources/CLI/MMDeviceReady.m
+Sources/CLI/MMGainsCLI.m
+Sources/CLI/MMHistoryCLI.m
+Sources/CLI/MMInvestigateCLI.m
+Sources/CLI/MMPerformanceCLI.m
+Sources/CLI/MMRouter.m
+Sources/CLI/MMSelfCLI.m
+Sources/Core/Act/MMAct.m
+Sources/Core/Act/MMClutterAct.m
+Sources/Core/Act/MMGainsAct.m
+Sources/Core/Act/MMLid.m
+Sources/Core/Act/MMNotice.m
+Sources/Core/Act/MMRemoval.m
+Sources/Core/Act/MMRemovalApply.m
+Sources/Core/Act/MMRemovalPath.m
+Sources/Core/Act/MMRemovalRecover.m
+Sources/Core/Act/MMRemovalStaging.m
+Sources/Core/Act/MMRemovalTrashList.m
+Sources/Core/Act/MMRemovalTrashStranded.m
+Sources/Core/Act/MMRemovalWaiting.m
+Sources/Core/Act/MMTrashPurge.m
+Sources/Core/Act/MMUndo.m
+Sources/Core/Act/MMWorktreeAct.m
+Sources/Core/Act/MMWrapUp.m
+Sources/Core/Graph/MMFinding.m
+Sources/Core/Graph/MMGraph.m
+Sources/Core/Graph/MMHistory.m
+Sources/Core/Graph/MMHistoryWeek.m
+Sources/Core/Know/MMAppInsides.m
+Sources/Core/Know/MMClutter.m
+Sources/Core/Know/MMCmuxInsides.m
+Sources/Core/Know/MMFactCache.m
+Sources/Core/Know/MMGit.m
+Sources/Core/Know/MMGitConfig.m
+Sources/Core/Know/MMGitConfigValues.m
+Sources/Core/Know/MMGitFacts.m
+Sources/Core/Know/MMGitOutside.m
+Sources/Core/Know/MMPulls.m
+Sources/Core/Know/MMRealPath.m
+Sources/Core/Know/MMRegistry.m
+Sources/Core/Know/MMRemote.m
+Sources/Core/Know/MMRepoIndex.m
+Sources/Core/Know/MMRun.m
+Sources/Core/Know/MMSessions.m
+Sources/Core/Know/MMSizer.m
+Sources/Core/Know/MMTreeDisk.m
+Sources/Core/Know/MMWhere.m
+Sources/Core/MMCore.m
+Sources/Core/MMPace.m
+Sources/Core/MMPerformance.m
+Sources/Core/MMRest.m
+Sources/Core/MMRestTable.m
+Sources/Core/MMSpecs.m
+Sources/Core/Review/MMInvestigate.m
+Sources/Core/Review/MMModel.m
+Sources/Core/Review/MMModelStop.m
+Sources/Core/Review/MMReview.m
+Sources/Core/Review/MMReviewPrivacy.m
+Sources/Core/Runtime/MMCoreSocket.m
+Sources/Core/Runtime/MMPlainFile.m
+Sources/Core/Runtime/MMRuntime.m
+Sources/Core/Runtime/MMSelfCost.m
+Sources/Core/Runtime/MMStall.m
+Sources/Core/Runtime/MMTCPPort.m
+Sources/Core/Runtime/MMWorker.m
+Sources/Core/Senses/MMAwakeOthers.m
+Sources/Core/Senses/MMDisplay.m
+Sources/Core/Senses/MMFolders.m
+Sources/Core/Senses/MMNet.m
+Sources/Core/Senses/MMPermDock.m
+Sources/Core/Senses/MMPermProbe.m
+Sources/Core/Senses/MMPermissions.m
+Sources/Core/Senses/MMSenses.m
+Sources/Core/Senses/MMVolumes.m
+Sources/Core/Store/MMGains.m
+Sources/Core/Store/MMLog.m
+Sources/Core/Store/MMMigrate.m
+Sources/Core/Store/MMQuiet.m
+Sources/Core/Store/MMStore.m
+Sources/Experts/Insomnia/MMINActions.m
+Sources/Experts/Insomnia/MMINCLI.m
+Sources/Experts/Insomnia/MMINGuards.m
+Sources/Experts/Insomnia/MMINMenu.m
+Sources/Experts/Insomnia/MMINServing.m
+Sources/Experts/Insomnia/MMInsomniaExpert.m
+Sources/Experts/LocoHost/MMLHCLI.m
+Sources/Experts/LocoHost/MMLHHost.m
+Sources/Experts/LocoHost/MMLHPorts.m
+Sources/Experts/LocoHost/MMLHScan.m
+Sources/Experts/LocoHost/MMLocoHost.m
+Sources/Experts/MinMacs/MMMinMacsBrowser.m
+Sources/Experts/MinMacs/MMMinMacsExpert.m
+Sources/Experts/MinMacs/MMMinMacsRules.m
+Sources/Experts/MinMacs/MMMinMacsSpecs.m
+Sources/Experts/MinMacs/MMMinMacsWrapUp.m
+Sources/Experts/NooNoo/MMNNMenu.m
+Sources/Experts/NooNoo/MMNooNooExpert.m
+Sources/Experts/WorkForest/MMWFCLI.m
+Sources/Experts/WorkForest/MMWFExplain.m
+Sources/Experts/WorkForest/MMWFLegacy.m
+Sources/Experts/WorkForest/MMWFTree.m
+Sources/Experts/WorkForest/MMWorkForest.m
+Sources/Shell/MMAsk.m
+Sources/Shell/MMAskCLI.m
+Sources/Shell/MMAskClaude.m
+Sources/Shell/MMAskGains.m
+Sources/Shell/MMFixRunner.m
+Sources/Shell/MMKeepCLI.m
+Sources/Shell/MMPermsCLI.m
+Sources/Shell/MMPermsController.m
+Sources/Shell/MMShell.m
+Sources/Shell/MMWatchdog.m
+Sources/Shell/MMWindowActs.m
+Sources/Shell/MMWindowAgent.m
+Sources/Shell/MMWindowCLI.m
+Sources/Shell/MMWindowController.m
+Sources/Shell/MMWindowControllerInsides.m
+Sources/Shell/MMWindowControllerPresses.m
+Sources/Shell/MMWindowDesk.m
+Sources/Shell/MMWindowFeed.m
+Sources/Shell/MMWindowInsides.m
+Sources/Shell/MMWindowJSON.m
+Sources/Shell/MMWindowLog.m
+Sources/Shell/MMWindowLogFold.m
+Sources/Shell/MMWindowLogRun.m
+Sources/Shell/MMWindowLogVerb.m
+Sources/Shell/MMWindowMenu.m
+Sources/Shell/MMWindowRestFeed.m
+Sources/Shell/MMWindowRows.m
+Sources/Shell/MMWindowRules.m
+Sources/UI/MMCard.m
+Sources/UI/MMCardFit.m
+Sources/UI/MMConfirm.m
+Sources/UI/MMFormat.m
+Sources/UI/MMInvestigateUI.m
+Sources/UI/MMMenuKit.m
+Sources/UI/MMRender.m
+Sources/UI/MMSettings.m
+Sources/UI/MMSpecMenu.m
+Sources/UI/MMStatusItem.m
+Sources/UI/Window/MMPermsControls.m
+Sources/UI/Window/MMPermsFixture.m
+Sources/UI/Window/MMPermsGhost.m
+Sources/UI/Window/MMPermsModel.m
+Sources/UI/Window/MMPermsView.m
+Sources/UI/Window/MMWindowAnswer.m
+Sources/UI/Window/MMWindowAsk.m
+Sources/UI/Window/MMWindowButton.m
+Sources/UI/Window/MMWindowCollapse.m
+Sources/UI/Window/MMWindowCounts.m
+Sources/UI/Window/MMWindowDock.m
+Sources/UI/Window/MMWindowDockNumbers.m
+Sources/UI/Window/MMWindowFixture.m
+Sources/UI/Window/MMWindowFixtureAsk.m
+Sources/UI/Window/MMWindowFixtureLog.m
+Sources/UI/Window/MMWindowFixtureMore.m
+Sources/UI/Window/MMWindowFixtureRest.m
+Sources/UI/Window/MMWindowFixtureRows.m
+Sources/UI/Window/MMWindowFixtureWeek.m
+Sources/UI/Window/MMWindowHolder.m
+Sources/UI/Window/MMWindowIcons.m
+Sources/UI/Window/MMWindowList.m
+Sources/UI/Window/MMWindowListInput.m
+Sources/UI/Window/MMWindowListMenu.m
+Sources/UI/Window/MMWindowListProjects.m
+Sources/UI/Window/MMWindowLogView.m
+Sources/UI/Window/MMWindowMiddle.m
+Sources/UI/Window/MMWindowMiddleRest.m
+Sources/UI/Window/MMWindowMiddleSpoken.m
+Sources/UI/Window/MMWindowModel.m
+Sources/UI/Window/MMWindowMotion.m
+Sources/UI/Window/MMWindowPanel.m
+Sources/UI/Window/MMWindowRest.m
+Sources/UI/Window/MMWindowRestDraw.m
+Sources/UI/Window/MMWindowRing.m
+Sources/UI/Window/MMWindowRow.m
+Sources/UI/Window/MMWindowRun.m
+Sources/UI/Window/MMWindowSelf.m
+Sources/UI/Window/MMWindowServing.m
+Sources/UI/Window/MMWindowSettings.m
+Sources/UI/Window/MMWindowStrip.m
+Sources/UI/Window/MMWindowStyle.m
+Sources/UI/Window/MMWindowTree.m
+Sources/UI/Window/MMWindowView.m
+Sources/UI/Window/MMWindowViewAsk.m
+Sources/UI/Window/MMWindowViewKeys.m
+Sources/UI/Window/MMWindowViewMenu.m
+Sources/UI/Window/MMWindowWelcome.m
+Sources/UI/Window/MMWindowWelcomeControl.m
+Sources/UI/Window/MMWindowWords.m
+Sources/main.m
+'
+DAEMON_SOURCES='
+Sources/Core/V2/MMPhaseEngine.c
+Sources/Core/V2/MMRing.c
+Sources/Core/V2/MMPulse.c
+Sources/Core/V2/MMState.c
+Sources/Daemon/MMSample.c
+Sources/Daemon/MMServer.c
+Sources/Daemon/minmacsd_main.c
+'
 LOG="$BUILD_DIR/clang.log"
 OPT="-O2"; [ "${DEBUG:-}" = 1 ] && OPT="-O0 -g -DMM_DEBUG"
+CFLAGS="-std=c11 -D_DARWIN_C_SOURCE -ISources -Wall -Wextra -Werror -mmacosx-version-min=14.0 $OPT $ARCHS"
+# CoreFoundation and IOKit bring in storage and UI frameworks transitively. Keep them in the sensor process.
+if ! clang $CFLAGS $TEST_FLAGS $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >"$LOG" 2>&1 ||
+   ! clang $CFLAGS Sources/Daemon/MMInput.c -framework IOKit -framework CoreFoundation \
+       -o "$BUILD_DIR/minmacs-input" >>"$LOG" 2>&1 || grep -q "warning:" "$LOG"; then
+  cat "$LOG" >&2; exit 1
+fi
+echo "Built $BUILD_DIR/$DAEMON ($(lipo -archs "$BUILD_DIR/$DAEMON"))"
+[ "$DAEMON_ONLY" = 0 ] || exit 0
+rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
-if ! clang -fobjc-arc $OPT -Wall -mmacosx-version-min=14.0 -arch arm64 -arch x86_64 \
+if ! clang -fobjc-arc $OPT -Wall -mmacosx-version-min=14.0 $ARCHS \
     -ISources -DMM_VERSION="\"$VERSION\"" \
     -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications \
     -framework QuartzCore -lsqlite3 \
-    $SOURCES -o "$APP/Contents/MacOS/MinMacs" >"$LOG" 2>&1; then
+    $SOURCES -o "$APP/Contents/MacOS/MinMacs" >>"$LOG" 2>&1; then
   cat "$LOG" >&2; echo "build failed" >&2; exit 1
 fi
 if grep -q "warning:" "$LOG"; then

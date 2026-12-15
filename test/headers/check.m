@@ -2,6 +2,10 @@
 // It imports every header under Sources/Core one by one, then uses the main types once,
 // so a header that does not parse, warns, or declares a type it cannot use fails the check.
 // check.sh also fails when a header under Sources/Core is missing from this list.
+#import "Core/V2/MMPhaseEngine.h"
+#import "Core/V2/MMRing.h"
+#import "Core/V2/MMPulse.h"
+#import "Core/V2/MMState.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Runtime/MMCoreSocket.h"

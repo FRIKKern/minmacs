@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "system.pulse.v1.json",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": "system.pulse.v1"
+    },
+    "host": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "staleAfterSec": {
+      "const": 15
+    },
+    "phase": {
+      "enum": [
+        "pressure",
+        "sprint",
+        "idle",
+        "normal",
+        null
+      ]
+    },
+    "cpuPct": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "indexDrops": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "mem": {
+      "type": "object",
+      "properties": {
+        "pressure": {
+          "enum": [
+            "normal",
+            "warning",
+            "critical",
+            null
+          ]
+        },
+        "usedMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "totalMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      },
+      "required": [
+        "pressure",
+        "usedMiB",
+        "totalMiB"
+      ],
+      "additionalProperties": false
+    },
+    "disk": {
+      "type": "object",
+      "properties": {
+        "vol": {
+          "enum": [
+            "home",
+            null
+          ]
+        },
+        "freeMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "totalMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "reclaimMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "reclaimAgeSec": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "reclaimDirty": {
+          "type": "boolean"
+        },
+        "change": {
+          "type": "object",
+          "properties": {
+            "age": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "span": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "lossMiB": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": -9223372036854775808,
+              "maximum": 9223372036854775807
+            },
+            "by": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "owner": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 31
+                  },
+                  "lossMiB": {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  }
+                },
+                "required": [
+                  "owner",
+                  "lossMiB"
+                ],
+                "additionalProperties": false
+              },
+              "maxItems": 6,
+              "minItems": 0
+            },
+            "restMiB": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": -9223372036854775808,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "age",
+            "span",
+            "lossMiB",
+            "by",
+            "restMiB"
+          ],
+          "additionalProperties": false
+        },
+        "retention": {
+          "enum": [
+            "ok",
+            "limited",
+            null
+          ]
+        }
+      },
+      "required": [
+        "vol",
+        "freeMiB",
+        "totalMiB",
+        "reclaimMiB",
+        "reclaimAgeSec",
+        "reclaimDirty",
+        "change",
+        "retention"
+      ],
+      "additionalProperties": false
+    },
+    "work": {
+      "type": "object",
+      "properties": {
+        "age": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "builds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "agents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "unknown": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "age",
+        "builds",
+        "agents",
+        "unknown"
+      ],
+      "additionalProperties": false
+    },
+    "tcp": {
+      "type": "object",
+      "properties": {
+        "age": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "listen": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "maxItems": 4,
+          "minItems": 0
+        },
+        "more": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      },
+      "required": [
+        "age",
+        "listen",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "t3": {
+      "enum": [
+        "up",
+        "down",
+        null
+      ]
+    },
+    "relay": {
+      "enum": [
+        "up",
+        "down",
+        null
+      ]
+    }
+  },
+  "required": [
+    "v",
+    "host",
+    "epoch",
+    "run",
+    "seq",
+    "ts",
+    "staleAfterSec",
+    "phase",
+    "cpuPct",
+    "indexDrops",
+    "mem",
+    "disk",
+    "work",
+    "tcp",
+    "t3",
+    "relay"
+  ],
+  "additionalProperties": false,
+  "x-maxBytes": 2048
+}

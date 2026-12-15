@@ -1,0 +1,10 @@
+{
+  "host": "air",
+  "uid": 501,
+  "run": "run_1",
+  "mode": "idle",
+  "policyVersion": 1,
+  "targets": [],
+  "expiresAt": 1299,
+  "hash": "284260ea165b6abfb9763423e26005fdfc53dfdf2bc39b346dd5b2e6fb1db8d3"
+}
