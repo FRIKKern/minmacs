@@ -31,13 +31,18 @@ establish activity. Independently, a rise in an agent's logical writes or comple
 child time counts as turn activity for 120 seconds, covering quiet waits for inference.
 These are kernel counters for the same PID and start time. Background writes can also
 advance them. The daemon opens no agent files.
-Reclaim, attribution, the four-listener inventory, retention, T3 and relay need later
-producers. The daemon publishes empty lists and `["unknown", null]` health tuples until
-those measurements arrive. No paths, arguments or prose travel in a pulse.
+The isolated inventory supplies reclaimable bytes and age, five daily owner series,
+and retention for T3, Claude and Codex. The three agent data folders are measured
+by metadata alone. A missing daily endpoint gives unknown retention. The HUD also
+counts discovered and protected trees. TCP listener detail is available in
+`inspect`. The pulse keeps its listener summary, T3 and relay health unknown
+until their respective producers can supply those signals.
 
 Each socket message starts with a four-byte big-endian byte length in 1 through 65536.
 A request has exactly `v` (1), `id` (unsigned integer or 1 to 64 ASCII letters, digits, dots, dashes
-or underscores), `verb` (`pulse`), `execution_host_id` (matching the local host), and empty `args`.
+or underscores), `verb`, `execution_host_id` (matching the local host), and `args`.
+The `pulse` verb takes an empty object. See [Inventory and proposals](inventory.md)
+for the arguments of `inspect` and `propose`.
 A reply has `v`, `id`, `run`, `seq`, `ok`, `result` and `error`. A rejected envelope gets
 `invalid`. A bad frame length closes the connection. The socket advances only after the
 pulse file has been published. During a publication failure it returns `unavailable`
@@ -63,8 +68,9 @@ The pulse service accepts no action verbs.
 
 ## Building and sampling
 
-The default build produces a universal app, `minmacsd` and a sibling `minmacs-input`.
-Use `MM_ARCH=arm64 ./build.sh --daemon-only` for a local build of the two executables.
+The default build produces a universal app, `minmacsd`, `minmacs-input`,
+`minmacs-probe`, `minmacs-chain`, `minmacs-receipt` and the probe registry.
+Use `MM_ARCH=arm64 ./build.sh --daemon-only` for a local build of these helpers and the daemon.
 The daemon links only libSystem. The input helper links IOKit and CoreFoundation, which
 load additional system frameworks on macOS. It receives one byte per tick, returns HID
 idle time and the current power source, and stops at EOF. A missing reply leaves those
@@ -73,8 +79,8 @@ If its child is still running at the next retry, it sends SIGKILL. It reaps the 
 before spawning another, backing off from 5 to 60 seconds on repeated failures.
 The helper never receives a state path or a client request.
 
-The daemon accepts `--stay-quiet`. Only the separate test executable built with
-`MM_TEST_MODE=1` accepts `--root` and `--clock`. The test executable requires a root.
+The daemon accepts `--stay-quiet`. Only the separate test daemon built with
+`MM_TEST_MODE=1` accepts `--root`, `--slow-probe` and `--clock`. The test executable requires a root.
 The default build installs and launches nothing.
 
 Under `core.lock`, the daemon persists restart ages in `starts`. A clean launch sets the
@@ -101,7 +107,9 @@ trigger a rate-limited notice.
 
 The 4 MiB file has 2880 minute, 840 hour, 365 day and 32 × 90 owner slots.
 An owner series is written when the caller has an actual measurement. The daemon
-leaves owner slots empty until attribution is available.
+leaves owner slots empty until attribution is available. Slots zero through four
+hold worktrees, caches, T3 data, Claude and Codex respectively. Each series
+starts with its first available measurement of the day.
 
 For 24 hours use minute endpoints. For seven days use hour endpoints. The drift API
 returns signed byte loss and decimal GB per day using the actual elapsed seconds.

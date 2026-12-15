@@ -31,11 +31,13 @@ case "${MM_ARCH:-universal}" in
   *) echo "MM_ARCH must be universal or arm64" >&2; exit 2 ;;
 esac
 DAEMON=minmacsd
+PROBE=minmacs-probe
 TEST_FLAGS=""
 if [ "${MM_TEST_MODE:-0}" = 1 ]; then
   [ "$DAEMON_ONLY" = 1 ] && [ "$INSTALL" = 0 ] &&
     { [ "${CI:-}" = true ] || [ -n "${MINMACS_PREFS_TRIPWIRE:-}" ]; } ||
     { echo "test mode requires --daemon-only under test.sh or CI" >&2; exit 2; }
+  PROBE=minmacs-probe-test
   DAEMON=minmacsd-test
   TEST_FLAGS=-DMM_TEST_MODE=1
 fi
@@ -242,6 +244,16 @@ Sources/UI/Window/MMWindowWelcomeControl.m
 Sources/UI/Window/MMWindowWords.m
 Sources/main.m
 '
+PROBE_SOURCES='
+Sources/Probe/main.c
+Sources/Probe/MMRead.c
+Sources/Probe/MMShared.c
+Sources/Probe/MMFields.c
+Sources/Probe/MMWalk.c
+Sources/Probe/MMPorts.c
+Sources/Probe/MMGit.c
+Sources/Probe/MMStaged.c
+'
 DAEMON_SOURCES='
 Sources/Core/V2/MMPhaseEngine.c
 Sources/Core/V2/MMRing.c
@@ -249,6 +261,9 @@ Sources/Core/V2/MMPulse.c
 Sources/Core/V2/MMState.c
 Sources/Daemon/MMSample.c
 Sources/Daemon/MMServer.c
+Sources/Daemon/MMInventory.c
+Sources/Daemon/MMPlan.c
+Sources/Probe/MMShared.c
 Sources/Daemon/minmacsd_main.c
 '
 LOG="$BUILD_DIR/clang.log"
@@ -256,9 +271,19 @@ OPT="-O2"; [ "${DEBUG:-}" = 1 ] && OPT="-O0 -g -DMM_DEBUG"
 CFLAGS="-std=c11 -D_DARWIN_C_SOURCE -ISources -Wall -Wextra -Werror -mmacosx-version-min=14.0 $OPT $ARCHS"
 # CoreFoundation and IOKit bring in storage and UI frameworks transitively. Keep them in the sensor process.
 if ! clang $CFLAGS $TEST_FLAGS $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >"$LOG" 2>&1 ||
+   ! clang $CFLAGS $TEST_FLAGS $PROBE_SOURCES -o "$BUILD_DIR/$PROBE" >>"$LOG" 2>&1 ||
+   ! clang $CFLAGS Sources/Probe/MMChain.c Sources/Probe/MMRead.c Sources/Probe/MMShared.c -lsqlite3 \
+       -o "$BUILD_DIR/minmacs-chain" >>"$LOG" 2>&1 ||
+   ! clang $CFLAGS Sources/Probe/MMReceipt.c Sources/Probe/MMFields.c -framework Security -framework CoreFoundation \
+       -lcurl -o "$BUILD_DIR/minmacs-receipt" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS Sources/Daemon/MMInput.c -framework IOKit -framework CoreFoundation \
        -o "$BUILD_DIR/minmacs-input" >>"$LOG" 2>&1 || grep -q "warning:" "$LOG"; then
   cat "$LOG" >&2; exit 1
+fi
+if [ -f registry/producers.tsv ]; then
+  mkdir -p "$BUILD_DIR/probe-registry"
+  cp registry/producers.tsv "$BUILD_DIR/probe-registry/"
+  cp -R registry/agents registry/clutter "$BUILD_DIR/probe-registry/"
 fi
 echo "Built $BUILD_DIR/$DAEMON ($(lipo -archs "$BUILD_DIR/$DAEMON"))"
 [ "$DAEMON_ONLY" = 0 ] || exit 0

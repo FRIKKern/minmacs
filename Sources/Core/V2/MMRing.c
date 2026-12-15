@@ -215,10 +215,14 @@ bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
         MMPoint daily = p;
         daily.gap |= r->lastGap && r->lastGap / 86400 == r->last / 86400;
         if (!put(&next, &header, Minutes + Hours + t / 86400 % Days, daily)) return false;
-        for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
-            MMPoint own = {.time = t, .usedBytes = owners[i], .gap = daily.gap};
-            if (!put(&next, &header, ownerIndex(i, t), own)) return false;
-        }
+    }
+    // The first inventory may arrive after today's first pulse. Keep the first
+    // complete reading for each owner independently, leaving unknowns absent.
+    for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
+        uint64_t previous;
+        if (owners[i] == UINT64_MAX || MMRingOwner(r,i,t,&previous)) continue;
+        MMPoint own = {.time = t, .usedBytes = owners[i], .gap = p.gap};
+        if (!put(&next, &header, ownerIndex(i, t), own)) return false;
     }
     if (!commit(&next, header)) return false;
     *r = next;

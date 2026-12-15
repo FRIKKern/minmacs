@@ -1,4 +1,4 @@
-#include "MMDaemon.h"
+#include "MMInventory.h"
 #include "Core/V2/MMPulse.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -13,10 +13,11 @@
 #include <time.h>
 #include <unistd.h>
 
+volatile sig_atomic_t MMStopping;
 enum { Clients = 16 };
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static char latest[2049];
-static uint64_t sequence;
+static uint64_t sequence, published, wall;
 static bool ready;
 
 void MMSetPulse(const char *bytes, size_t length, uint64_t seq) {
@@ -26,6 +27,9 @@ void MMSetPulse(const char *bytes, size_t length, uint64_t seq) {
         memcpy(latest, bytes, length);
         latest[length] = 0;
         sequence = seq;
+        published = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        MMPulse p;
+        wall = MMPulseValidate(bytes,length,&p) ? p.ts : 0;
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -51,19 +55,29 @@ int MMListen(int dir) {
 typedef struct {
     uint64_t deadline;
     size_t used, need, sent, length;
-    char frame[4 + 65536], reply[2500];
+    char frame[4 + 65536], reply[65540];
 } Client;
 
 static bool respond(Client *c, const MMState *s) {
     char id[67] = "null";
-    bool valid = MMPulseRequest(c->frame + 4, c->need - 4, s->host, id);
+    MMRequest q;
+    bool valid = MMParseRequest(c->frame+4,c->need-4,s->host,id,&q);
+    char pulse[2049];
+    static char result[64000];
     pthread_mutex_lock(&mutex);
-    bool ok = valid && ready;
-    int n = snprintf(c->reply + 4, sizeof c->reply - 4,
-        "{\"v\":1,\"id\":%s,\"run\":\"%s\",\"seq\":%llu,\"ok\":%s,\"result\":%s,\"error\":%s}",
-        id, s->run, sequence, ok ? "true" : "false", ok ? latest : "null",
-        ok ? "null" : valid ? "\"unavailable\"" : "\"invalid\"");
+    uint64_t seq = sequence, now = time(NULL);
+    bool available = ready;
+    bool fresh = wall <= now && now-wall <= 15 &&
+        clock_gettime_nsec_np(CLOCK_MONOTONIC)-published <= 15000000000ULL;
+    memcpy(pulse,latest,sizeof pulse);
     pthread_mutex_unlock(&mutex);
+    const char *error = !valid ? "invalid" : !available ? "unavailable" : NULL;
+    bool simple = valid && !strcmp(q.verb,"pulse");
+    if (!error && !simple) error = MMQuery(s,&q,fresh,result);
+    int n = snprintf(c->reply + 4, sizeof c->reply - 4,
+        "{\"v\":1,\"id\":%s,\"run\":\"%s\",\"seq\":%llu,\"ok\":%s,\"result\":%s,\"error\":%s%s%s}",
+        id,s->run,seq,error ? "false" : "true",error ? "null" : simple ? pulse : result,
+        error ? "\"" : "",error ? error : "null",error ? "\"" : "");
     if (n < 0 || (size_t)n >= sizeof c->reply - 4) return false;
     uint32_t size = htonl(n);
     memcpy(c->reply, &size, 4);
@@ -106,7 +120,7 @@ void MMServe(int listener, const MMState *s) {
     struct pollfd fds[Clients + 1];
     for (int i = 0; i < Clients; i++) fds[i].fd = -1;
     fds[Clients] = (struct pollfd){.fd = listener, .events = POLLIN};
-    for (;;) {
+    while (!MMStopping) {
         if (poll(fds, Clients + 1, 1000) < 0) {
             if (errno == EINTR) continue;
             return;

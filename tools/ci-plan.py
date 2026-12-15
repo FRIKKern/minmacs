@@ -36,7 +36,7 @@ from pathlib import Path
 # Each shard runs ./test.sh with its sections, and test.sh runs core first. soak runs in soak.yml, nightly and by hand.
 SHARDS = {
     1: "locohost ask",
-    2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring",
+    2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring v2_probe v2_inspect_propose",
     3: "investigate linked migrate quiet settling shell wire workforest provision release review perms stuck",
     4: "docs gains know noonoo senses window wrapup store ui unsized",
     5: "act bench device history insomnia minmacs polish unattended",
@@ -159,7 +159,8 @@ def head_tested(head_sha):
 
 def main():
     check_coverage()
-    if sys.argv[1:] == ["--check-coverage"]:
+    local = not sys.argv[1:] and "GITHUB_EVENT_NAME" not in os.environ and "GITHUB_ACTIONS" not in os.environ
+    if local or sys.argv[1:] == ["--check-coverage"]:
         print("ci-plan: every section of test/ is in exactly one shard")
         return
     if sys.argv[1:]:

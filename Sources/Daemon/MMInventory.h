@@ -1,0 +1,29 @@
+#pragma once
+#include "MMDaemon.h"
+#include <signal.h>
+extern volatile sig_atomic_t MMStopping;
+#include "Core/V2/MMRing.h"
+#include "Probe/MMProbe.h"
+
+typedef struct {
+    MMReply index;
+    uint64_t measured, pauseUntil, failures, lastCheck;
+    bool dirty, busy;
+} MMInventory;
+
+typedef struct {
+    uint64_t owners[MMOwnerClasses], reclaim, age;
+    unsigned trees, protectedCount;
+    bool known, dirty;
+} MMSummary;
+
+uint64_t MMSeconds(void);
+bool MMProbeRun(const char *root, const char *host, const char *job, const char *id, MMReply *result);
+void MMInventoryStart(const char *root, const char *host);
+void MMInventoryStop(void);
+void MMInventoryTick(bool allowed, MMKernelSample sample);
+void MMInventoryCopy(MMInventory *out);
+void MMRequestProof(const char *id);
+MMSummary MMInventorySummary(void);
+void MMAttribution(MMSummary s, const MMRing *ring, uint64_t wall, char by[256], char retention[160], int64_t *rest);
+const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char result[64000]);

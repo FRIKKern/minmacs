@@ -1,0 +1,135 @@
+#include "MMInventory.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    uint64_t expires;
+    char id[33], hash[65], canonical[9216];
+} Plan;
+
+// Owned by the socket thread. Only live plans with a complete binding occupy
+// slots. A retry in the same second may reuse an identical plan.
+static Plan plans[32];
+
+static Plan *reserve(uint64_t now, const char *canonical) {
+    Plan *oldest = NULL;
+    for (unsigned i = 0; i < 32; i++) {
+        Plan *p = &plans[i];
+        if (p->expires > now) {
+            if (!strcmp(p->canonical,canonical)) return p;
+        } else if (!oldest || oldest->expires > p->expires) oldest = p;
+    }
+    return oldest;
+}
+
+static int compare(const void *left, const void *right) {
+    return strcmp((*(const MMRow *const *)left)->id,(*(const MMRow *const *)right)->id);
+}
+
+static const char *propose(const MMState *state, const MMRequest *q, const MMInventory *inventory, char *out) {
+    const MMRow *rows[64] = {0};
+    for (unsigned i = 0; i < q->count; i++) {
+        for (unsigned j = 0; j < inventory->index.count; j++) {
+            const MMRow *r = &inventory->index.rows[j];
+            if (!strcmp(q->ids[i],r->id) && !strcmp(r->kind,"trees")) rows[i] = r;
+        }
+        if (!rows[i]) return "invalid";
+        // Only sibling, non-nested whole-tree findings are issued. Never
+        // admit the same directory under two registrations.
+        for (unsigned j = 0; j < i; j++)
+            if (rows[j] == rows[i] || (rows[i]->dev == rows[j]->dev && rows[i]->ino == rows[j]->ino))
+                return "overlap";
+    }
+    qsort(rows,q->count,sizeof *rows,compare);
+    uint64_t now = MMSeconds(), wall = time(NULL), expiry = now+299, bytes = 0;
+    char targets[8192] = "", rejected[8192] = "", pending[8192] = "";
+    for (unsigned i = 0; i < q->count; i++) {
+        const MMRow *r = rows[i];
+        const char *why = r->reason;
+        bool veto = *r->grade == 'V';
+        bool permanent = !strcmp(q->mode,"permanent");
+        bool deny = (permanent && *r->grade == 'R') || !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
+                    !strcmp(why,"locked") || !strcmp(why,"ignored_non_p2") || !strcmp(why,"nested_repo");
+        if (!veto && (r->expires <= wall || r->observed > now || now-r->observed >= 299)) {
+            veto = true;
+            why = "expired";
+        }
+        char item[160];
+        if (veto || deny) {
+            if (!strcmp(why,"github_pending") || !strcmp(why,"offline") || !strcmp(why,"rate_limited") ||
+                !strcmp(why,"missing_token")) MMRequestProof(r->id);
+            char *list = deny ? rejected : pending;
+            snprintf(item,sizeof item,"%s{\"id\":\"%s\",\"reason\":\"%s\"}",*list ? "," : "",r->id,why);
+            strlcat(list,item,8192);
+            continue;
+        }
+        if (expiry-now > r->expires-wall) expiry = now+(r->expires-wall);
+        if (expiry > r->observed+299) expiry = r->observed+299;
+        snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",*targets ? "," : "",
+                 r->fingerprint,r->id);
+        strlcat(targets,item,sizeof targets);
+        bytes += r->bytes;
+    }
+    char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
+    if (*targets) {
+        char canonical[9216];
+        int length = snprintf(canonical,sizeof canonical,
+            "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","
+            "\"targets\":[%s],\"uid\":%u}",expiry,state->host,q->mode,state->run,targets,getuid());
+        if (length < 0 || length >= (int)sizeof canonical || expiry <= now || expiry-now >= 300) return "invalid";
+        Plan *p = reserve(now,canonical);
+        if (!p) return "busy";
+        strcpy(p->canonical,canonical);
+        MMHash(canonical,length,p->hash);
+        strlcpy(p->id,p->hash,sizeof p->id);
+        p->expires = expiry;
+        snprintf(binding,sizeof binding,"\"planId\":\"%s\",\"planHash\":\"%s\",\"expiresAtMonoMs\":%llu",
+                 p->id,p->hash,expiry*1000);
+    }
+    snprintf(out,64000,"{%s,\"mode\":\"%s\",\"estimateMiB\":%llu,\"targets\":[%s],"
+             "\"rejected\":[%s],\"pending\":[%s]}",binding,q->mode,bytes>>20,targets,rejected,pending);
+    return NULL;
+}
+
+static const char *inspect(const MMRequest *q, const MMInventory *inv, char *out) {
+    const char *domains[] = {"disk","trees","ports","agents","history","jobs","staged",NULL};
+    unsigned k = 0;
+    while (domains[k] && strcmp(domains[k],q->domain)) k++;
+    if (!domains[k]) return "invalid";
+    uint64_t now = MMSeconds();
+    char next[32] = "null", age[32] = "null";
+    if (inv->measured) snprintf(age,sizeof age,"%llu",now-inv->measured);
+    size_t used = snprintf(out,64000,"{\"rows\":[");
+    unsigned count = 0, offset = 0;
+    if (k == 5 && !q->cursor && (!*q->filter || !strcmp(q->filter,"probe"))) {
+        used += snprintf(out+used,64000-used,"{\"id\":\"probe\",\"busy\":%s,\"failures\":%llu,\"pauseSec\":%llu}",
+            inv->busy ? "true" : "false",inv->failures,inv->pauseUntil > now ? inv->pauseUntil-now : 0);
+    }
+    for (unsigned i = 0; i < inv->index.count; i++) {
+        const MMRow *r = &inv->index.rows[i];
+        if (strcmp(q->domain,r->kind) || (*q->filter && strcmp(q->filter,r->id) && strcmp(q->filter,r->rid))) continue;
+        if (offset++ < q->cursor) continue;
+        if (count == q->limit) { snprintf(next,sizeof next,"%llu",q->cursor+count); break; }
+        char size[32] = "null";
+        if (r->bytes != MMUnknownSize) snprintf(size,sizeof size,"%llu",r->bytes);
+        int n = snprintf(out+used,64000-used,"%s{\"id\":\"%s\",\"owner\":\"%s\",\"class\":\"%s\","
+            "\"reason\":\"%s\",\"rid\":\"%s\",\"%s\":%s,\"ageSec\":%llu}",count ? "," : "",r->id,
+            r->owner,r->grade,r->reason,r->rid,k == 3 ? "count" : k == 2 ? "port" : "bytes",size,now-r->observed);
+        if (n < 0 || n >= (int)(64000-used)) return "unavailable";
+        used += n;
+        count++;
+    }
+    snprintf(out+used,64000-used,"],\"ageSec\":%s,\"nextCursor\":%s}",age,next);
+    return NULL;
+}
+
+const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char result[64000]) {
+    MMInventory snapshot;
+    MMInventoryCopy(&snapshot);
+    if (!strcmp(q->verb,"inspect")) return inspect(q,&snapshot,result);
+    if (!fresh) return "stale";
+    return propose(state,q,&snapshot,result);
+}
