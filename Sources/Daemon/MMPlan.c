@@ -87,7 +87,8 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         bytes += r->bytes;
     }
     char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
-    if (*targets) {
+    // Keep the diagnostic partition, but never mint a partial permanent plan.
+    if (*targets && (strcmp(q->mode,"permanent") || count==q->count)) {
         char canonical[9216];
         int length = snprintf(canonical,sizeof canonical,
             "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","

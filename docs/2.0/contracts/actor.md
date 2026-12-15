@@ -1,4 +1,4 @@
-# Reversible actions and returns
+# Actor approval, removal and recovery
 
 M3a adds a separate actor to the [local service](README.md). The default build installs
 nothing. `./build.sh --actor-only` builds the C11 archive and the Foundation
@@ -40,9 +40,9 @@ signing identifier, active architecture, CDHash, hardened runtime and
 entitlements. Test approvals and alternative lists exist only in the separate
 fixture executable.
 
-Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. M3a accepts
-only reversible execution. A matching permanent plan is denied and the
-jobs page reports `permanent_not_enabled`. Pass `rid` and a new `requestId`
+Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal. A permanent request with any
+pending or rejected target has no executable plan. The approval explicitly
+says "permanent · cannot be undone". Pass `rid` and a new `requestId`
 to `undo`. A successful acknowledgement gives a job ID and
 `pending_approval`. Inspect `jobs` with that ID on the daemon for the
 outcome. A retry with the same request and arguments returns the original
@@ -54,7 +54,35 @@ peer, challenge and plan hash, or the return ID and manifest hash. The worker
 checks monotonic expiry again after approval and checks the release, Git
 state, occupation and inventory before removal.
 
-## Recovery
+## Permanent removal
+
+A permanent receipt stores the full plan hash in the request digest slot.
+The consent byte and operation kind use the previous record's padding.
+The actor checks the entire plan again after approval, then each target
+at execution. A permanent job reports `outcome: "deleted"` and
+`canRestore: false` only after confirming absence. Its byte counts are
+available space on the target filesystem immediately before and after.
+Other writers and APFS snapshots may affect the difference.
+
+For a producer directory the actor writes a synced, read-back manifest
+inside a private per-rid directory on the source volume. The manifest
+binds the original parent, volume UUID, plan hash and ordered inventory.
+An exclusive rename isolates the payload. Before committing, recovery
+can only move the intact payload back to a free original path. After
+committing, the actor removes entries in reverse order. A restart accepts
+only a verified prefix of the same inventory. A second checkpoint records
+verified absence before the manifest itself goes away. An ambiguous
+remnant blocks the actor. Recovery never starts the next target.
+
+A linked checkout may include a producer directory whose exact outputs
+were approved through the checkout fingerprint. It gets a separate rid.
+The actor rechecks the remaining checkout under host and repository locks
+and watches only its root, HEAD and index through one kqueue. It verifies
+the remaining inventory, release, merge evidence and process activity
+again before plain Git worktree removal. An uncertain Git outcome blocks
+the actor and is never retried automatically.
+
+## Reversible recovery
 
 A linked checkout has a verified APFS copy of the tree and its Git
 administration directory plus a Git bundle. The actor retains the original

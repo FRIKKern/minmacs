@@ -117,8 +117,7 @@ def fixture(index, kind, decision="approve", *flags):
     with Service(root, decision, *flags) as service:
         if index == 0:
             permanent = service.plan(digest(str(other))[:32], "permanent")
-            service.call("act", permanent, "denied")
-            assert service.inspect("jobs", id=permanent["planId"])[0]["reason"] == "permanent_not_enabled"
+            service.call("act", dict(permanent, reclaim="reversible"), "invalid")
             parallel = service.plan(digest(str(other))[:32])
         q = service.plan(target)
         assert (root/"v2/act.sock").stat().st_mode & 0o777 == 0o600

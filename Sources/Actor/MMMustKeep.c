@@ -17,8 +17,12 @@ bool MMStudioStop(const MMActor *a) {
 }
 
 void MMEndFacts(MMActFacts *f) {
-    for (unsigned i=0; i<3; i++) if (f->watches[i]>=0) close(f->watches[i]);
+    for (unsigned i=0; i<3; i++) {
+        if (f->watches[i]>=0) close(f->watches[i]);
+        f->watches[i]=-1;
+    }
     if (f->queue>=0) close(f->queue);
+    f->queue=-1;
 }
 
 bool MMUnchanged(MMActFacts *f) {
@@ -50,7 +54,7 @@ static bool watchTree(MMActFacts *f, int tree, int admin) {
     return true;
 }
 
-bool MMMustKeep(MMActor *a, const MMTarget *t, MMActFacts *f) {
+bool MMRecheckTree(MMActor *a,const MMTarget *t,MMActFacts *f,const MMGitProof *original) {
     memset(f,0,sizeof *f);
     f->queue=-1;
     for (unsigned i=0; i<3; i++) f->watches[i]=-1;
@@ -93,9 +97,20 @@ bool MMMustKeep(MMActor *a, const MMTarget *t, MMActFacts *f) {
     if (tree>=0) close(tree);
     for (unsigned i=0; i<p->reply.count; i++) {
         MMRow *r=p->reply.rows+i;
-        if (!strcmp(r->id,t->row.id) && !strcmp(r->fingerprint,t->row.fingerprint) &&
-            !strcmp(r->grade,t->row.grade) && r->dev==t->row.dev && r->ino==t->row.ino &&
-            r->bytes==t->row.bytes && !p->reply.partial && MMUnchanged(f)) return false;
+        if (strcmp(r->id,t->row.id) || strcmp(r->grade,t->row.grade) ||
+            r->dev!=t->row.dev || r->ino!=t->row.ino || r->expires!=t->row.expires ||
+            p->reply.partial || !MMUnchanged(f)) continue;
+        if (original) {
+            // The root timestamp and size changed when we removed the approved output.
+            // The caller independently checks every remaining inventory entry.
+            return *t->row.rid || *p->outputDir || strcmp(r->grade,"P") ||
+                memcmp(&p->proof,original,sizeof *original);
+        }
+        if (!strcmp(r->fingerprint,t->row.fingerprint) && r->bytes==t->row.bytes) return false;
     }
     return true;
+}
+
+bool MMMustKeep(MMActor *a,const MMTarget *t,MMActFacts *f) {
+    return MMRecheckTree(a,t,f,NULL);
 }

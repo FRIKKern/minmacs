@@ -626,6 +626,15 @@ static const char *check(Tree *t) {
         t->receiptHash,t->producerHash,t->row->owner,t->row->expires);
     if (len < 0 || len >= (int)sizeof facts) return "incomplete";
     MMHash(facts,len,t->row->fingerprint);
+    MMGitProof *binding=&t->p->proof;
+    strcpy(binding->owner,proof);
+    strcpy(binding->release,t->releaseHash);
+    strcpy(binding->head,t->head);
+    strcpy(binding->branch,t->branch);
+    strcpy(binding->metadata,hash);
+    strcpy(binding->receipt,t->receiptHash);
+    strcpy(binding->ancestors,parent);
+    strcpy(t->p->outputDir,t->outputDir);
     if (env || local) {
         unsigned before = t->p->reply.count;
         if ((env && !childTarget(t,".env",false)) || (local && !childTarget(t,".env.local",false))) {

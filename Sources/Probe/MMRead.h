@@ -4,6 +4,12 @@
 #include <sys/stat.h>
 
 typedef struct {
+    char owner[65], release[65], head[65], branch[PATH_MAX], metadata[65], receipt[65], ancestors[65];
+} MMGitProof;
+
+typedef struct {
+    MMGitProof proof;
+    char outputDir[48];
     char home[PATH_MAX], support[PATH_MAX], host[33], git[PATH_MAX], registry[PATH_MAX];
     char select[33];
     int homeFD, supportFD;

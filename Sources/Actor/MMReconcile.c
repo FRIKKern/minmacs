@@ -14,6 +14,11 @@ static bool reconcileVolume(MMActor *a,int fd,bool ok) {
             if (!e) { if (errno) ok=false; break; }
             if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
             MMReceipt *r=ok ? MMLatest(&a->journal,e->d_name) : NULL;
+            if (r && r->stage==MMCommitting && !strcmp(r->mode,"permanent")) {
+                MMReceipt copy=*r;
+                ok=MMQuarantineRecover(a,&copy,fd);
+                continue;
+            }
             if (!r || (r->stage!=MMPrepared && r->stage!=MMIsolated)) { ok=false; continue; }
             MMReceipt record=*r;
             if (!MMRemovalPutBack(a,&record,fd,e->d_name)) ok=false;
@@ -29,12 +34,7 @@ bool MMReconcile(MMActor *a) {
     // must never turn a prepared migration receipt into a failed action.
     bool inventory=!MMAbsent(a->dir,MMPlanName) || !MMAbsent(a->dir,"migrate-plan.json");
     if (!a->migrating && inventory && MMAbsent(a->dir,"migration.done")) ok=false;
-    int fd;
-#ifdef MM_TEST_MODE
-    if (a->quarantine) fd=MMStartupDir(a->quarantine);
-    else
-#endif
-    fd=MMPrivateDir(a->homeFD,".minmacs-quarantine",false);
+    int fd=MMQuarantineRoot(a,a->dev,false);
     ok=reconcileVolume(a,fd,ok);
     for (unsigned i=0;i<a->volumes;i++) {
         char name[64];
@@ -56,6 +56,17 @@ bool MMReconcile(MMActor *a) {
         MMReceipt r=a->journal.records[i];
         if (MMLatest(&a->journal,r.rid)->serial!=r.serial) continue;
         if (a->migrating && inventory && !strcmp(r.mode,"migration")) continue;
+        if (!strcmp(r.mode,"permanent")) {
+            if (r.kind=='Q' && (!strcmp(r.reason,"payload_absent") || !strcmp(r.reason,"original_intact"))) {
+                // All enrolled roots were scanned. A crash after rmdir left
+                // only the durable, verified terminal checkpoint.
+                bool deleted=r.stage==MMCommitting;
+                ok=r.permanentConsent==1 && !strcmp(r.host,a->host) &&
+                    MMRecord(&a->journal,&r,deleted ? MMDone : MMRestored,deleted ? "deleted" : "put_back");
+            } else if (r.stage==MMPrepared) ok=MMRecord(&a->journal,&r,MMFailed,"interrupted");
+            else if (r.stage==MMCommitting || r.stage==MMIsolated || r.stage==MMUnknown) ok=false;
+            continue;
+        }
         if (r.stage==MMCommitting || r.stage==MMRestoring) ok=MMInterrupted(a,&r);
         if (r.stage==MMUnknown || r.stage==MMPartial) ok=false;
         if (r.stage==MMPrepared || r.stage==MMIsolated) {

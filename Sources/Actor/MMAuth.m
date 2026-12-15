@@ -107,7 +107,7 @@ static bool evaluate(MMActor *a,const MMApproval *b) {
     LAContext *context=[[LAContext alloc] init];
     if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) return false;
     NSString *reason=[NSString stringWithFormat:@"MinMacs on %s · %u targets · %s · %.12s",
-        a->host,b->count,b->mode,*b->rid ? b->rid : b->hash];
+        a->host,b->count,!strcmp(b->mode,"permanent") ? "permanent · cannot be undone" : b->mode,*b->rid ? b->rid : b->hash];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block BOOL success=NO;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason

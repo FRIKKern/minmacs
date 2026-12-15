@@ -41,6 +41,7 @@ SHARDS = {
     4: "docs gains know noonoo senses window wrapup store ui unsized",
     5: "act bench device history insomnia minmacs polish unattended",
 }
+SHARDS[2] += " v2_permanent"
 GUI_SHARDS = {1, 4}       # render-bin's windows and PNGs, the window tests: the Air's mm/gui runners
 RENDER_SHARD = 1
 REVIEW_SHARDS = {2, 3, 5}

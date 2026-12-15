@@ -14,11 +14,13 @@ int main(int argc,char **argv) {
         reads=0;
         before=1000+(i==1 ? 300 : i==0 ? 299 : 0);
         after=1000+(i==2 ? 300 : 299);
-        MMApproval b={.started=1000,.expires=1300,.count=1,.request="one",.hash="fingerprint"};
+        MMApproval b={.mode="permanent",.started=1000,.expires=1300,.count=1,.request="one",.hash="fingerprint"};
         assert(MMApprove(&a,&b)==(i==0 || i==3));
         if (i==1) assert(reads==1);
         else {
             assert(b.monoApprovedAt==after && reads==2);
+            unsigned char zero[32]={0};
+            assert(!memcmp(b.challenge,zero,sizeof zero));
             assert(!MMApprove(&a,&b));
         }
     }
