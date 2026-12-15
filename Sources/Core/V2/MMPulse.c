@@ -11,7 +11,7 @@
 typedef struct { const char *p, *end; } Reader;
 typedef enum {
     Version, Host, Run, Epoch, Seq, Timestamp, Stale, Phase, CPU, Unsigned, Signed,
-    Memory, Pressure, Disk, Volume, Change, Causes, Owner, Retention, Work, TCP,
+    Memory, Pressure, Disk, Volume, Change, Causes, Builds, Agents, Retention, Work, TCP,
     Ports, Status, Boolean, One, ID, Verb, Args
 } Kind;
 typedef struct { const char *key; Kind kind; bool nullable; } Field;
@@ -22,18 +22,27 @@ static const Field pulseFields[] = {
     KEY(v,Version), KEY(host,Host), KEY(epoch,Epoch), KEY(run,Run), KEY(seq,Seq),
     KEY(ts,Timestamp), KEY(staleAfterSec,Stale), MAYBE(phase,Phase), MAYBE(cpuPct,CPU),
     KEY(indexDrops,Unsigned), KEY(mem,Memory), KEY(disk,Disk), KEY(work,Work), KEY(tcp,TCP),
-    MAYBE(t3,Status), MAYBE(relay,Status)
+    KEY(t3,Status), KEY(relay,Status)
 };
 static const Field memory[] = {MAYBE(pressure,Pressure), MAYBE(usedMiB,Unsigned), MAYBE(totalMiB,Unsigned)};
 static const Field disk[] = {
     MAYBE(vol,Volume), MAYBE(freeMiB,Unsigned), MAYBE(totalMiB,Unsigned), MAYBE(reclaimMiB,Unsigned),
-    MAYBE(reclaimAgeSec,Unsigned), KEY(reclaimDirty,Boolean), KEY(change,Change), MAYBE(retention,Retention)
+    MAYBE(reclaimAgeSec,Unsigned), KEY(reclaimDirty,Boolean), KEY(change,Change), KEY(retention,Retention)
 };
 static const Field change[] = {
     MAYBE(age,Unsigned), MAYBE(span,Unsigned), MAYBE(lossMiB,Signed), KEY(by,Causes), MAYBE(restMiB,Signed)
 };
-static const Field cause[] = {KEY(owner,Owner), KEY(lossMiB,Signed)};
-static const Field work[] = {MAYBE(age,Unsigned), KEY(builds,Unsigned), KEY(agents,Unsigned), KEY(unknown,Boolean)};
+const char *const MMBuildTokens[] = {"clang", "swift", "xcodebuild", "rustc", "ninja", "make"};
+const char *const MMAgentTokens[] = {"claude", "codex", "gemini"};
+static const char *const kinds[] = {"worktree", "cache", "t3db", "snapshot", "claude", "codex", "other"};
+static const char *const tags[] = {"apfs.MSUPrepareUpdate", "apfs.TimeMachine", "apfs.other"};
+static const char *const sources[] = {"t3db", "claude", "codex"};
+static const char *const states[] = {"ok", "warn", "unknown"};
+static const char *const health[] = {"ok", "down", "unknown"};
+static const char *const services[] = {
+    "vite", "next", "node", "python", "ruby", "postgres", "redis", "http", "https", "other", "unknown"
+};
+static const Field work[] = {MAYBE(age,Unsigned), KEY(builds,Builds), KEY(agents,Agents), KEY(unknown,Unsigned)};
 static const Field tcp[] = {MAYBE(age,Unsigned), KEY(listen,Ports), KEY(more,Unsigned)};
 static const Field envelope[] = {KEY(v,One), KEY(id,ID), KEY(verb,Verb), KEY(execution_host_id,Host), KEY(args,Args)};
 
@@ -99,6 +108,40 @@ static bool object(Reader *r, const Field *fields, unsigned count, Output out) {
 }
 #define OBJECT(fields) object(r, fields, sizeof(fields)/sizeof(*fields), out)
 
+static int choice(Reader *r, const char *const names[], unsigned count) {
+    char name[33];
+    if (token(r, name, sizeof name, false))
+        for (unsigned i = 0; i < count; i++) if (!strcmp(name, names[i])) return (int)i;
+    return -1;
+}
+#define MATCH(names) (choice(r, names, sizeof(names)/sizeof(*names)) >= 0)
+
+static bool counts(Reader *r, const char *const names[], unsigned count) {
+    if (!take(r, '{')) return false;
+    if (take(r, '}')) return true;
+    unsigned seen = 0;
+    do {
+        int index = choice(r, names, count);
+        uint64_t n;
+        if (index < 0 || (seen & (1u << index)) || !take(r, ':') || !integer(r, &n)) return false;
+        seen |= 1u << index;
+    } while (take(r, ','));
+    return take(r, '}');
+}
+
+static bool tuple(Reader *r, Kind kind, Output out) {
+    uint64_t n;
+    if (!take(r, '[')) return false;
+    if (kind == Ports)
+        return integer(r, &n) && n && n <= 65535 && take(r, ',') && MATCH(services) && take(r, ']');
+    if (kind == Status)
+        return MATCH(health) && take(r, ',') && (literal(r, "null") || integer(r, &n)) && take(r, ']');
+    if (!(kind == Causes ? MATCH(kinds) : MATCH(sources)) || !take(r, ',') ||
+        !(literal(r, "null") || value(r, Signed, out))) return false;
+    if (kind == Retention) return take(r, ',') && MATCH(states) && take(r, ']');
+    return take(r, ']') || (take(r, ',') && MATCH(tags) && take(r, ']'));
+}
+
 static bool value(Reader *r, Kind kind, Output out) {
     MMPulse *p = out.pulse;
     uint64_t n;
@@ -128,19 +171,19 @@ static bool value(Reader *r, Kind kind, Output out) {
         case Boolean: return literal(r, "true") || literal(r, "false");
         case Pressure: return literal(r, "\"normal\"") || literal(r, "\"warning\"") || literal(r, "\"critical\"");
         case Volume: return literal(r, "\"home\"");
-        case Retention: return literal(r, "\"ok\"") || literal(r, "\"limited\"");
-        case Status: return literal(r, "\"up\"") || literal(r, "\"down\"");
-        case Owner: return integer(r, &n) && n < 32;
+        case Builds: return counts(r, MMBuildTokens, MMBuildKinds);
+        case Agents: return counts(r, MMAgentTokens, MMAgentKinds);
+        case Status: return tuple(r, Status, out);
+        case Retention:
         case Causes:
         case Ports:
             if (!take(r, '[')) return false;
             if (take(r, ']')) return true;
-            for (int i = 0; i < (kind == Causes ? 6 : 4); i++) {
-                if (i && !take(r, ',')) return false;
-                if (kind == Causes ? !OBJECT(cause) : (!integer(r, &n) || !n || n > 65535)) return false;
+            for (unsigned i = 0; ; i++) {
+                if ((kind == Causes && i >= 6) || (kind == Ports && i >= 4)) return false;
+                if ((i && !take(r, ',')) || !tuple(r, kind, out)) return false;
                 if (take(r, ']')) return true;
             }
-            return false;
         case One: return integer(r, &n) && n == 1;
         case ID: {
             spaces(r);
@@ -175,7 +218,11 @@ bool MMPulseValidate(const char *bytes, size_t size, MMPulse *p) {
     Output out = {p, NULL};
     if (!OBJECT(pulseFields)) return false;
     spaces(r);
-    return r->p == r->end;
+    if (r->p != r->end) return false;
+    if (bytes != p->bytes) memmove(p->bytes, bytes, size);
+    p->bytes[size] = 0;
+    p->size = size;
+    return true;
 }
 
 MMPulseAge MMPulseReadFile(int dir, const char *host, uint64_t now, MMPulse *cursor) {

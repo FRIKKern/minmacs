@@ -10,13 +10,13 @@ typedef struct {
     uint64_t wall, freeBytes, capacity;
     double cpu, agentCPU, hidIdle; // negative means unavailable
     MMPressureLevel memory;
-    unsigned builds, turns;
-    bool unknownJobs, quiet;
+    unsigned builds, turns, unknownJobs;
+    bool activityKnown, quiet;
 } MMObservation;
 
 typedef struct {
     double previous, hotSince, safeSince, restSince, idleSince;
-    bool started, pressure, sprint, warning, busy;
+    bool started, pressure, sprint, warning, busy, agentBusy;
 } MMPhaseEngine;
 
 typedef struct {

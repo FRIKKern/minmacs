@@ -1,4 +1,4 @@
-#include "Core/V2/MMPhaseEngine.h"
+#include "Daemon/MMDaemon.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -8,7 +8,7 @@ static const uint64_t gib = 1ULL << 30;
 
 static void reset(void) {
     s = (MMObservation){.freeBytes = 30 * gib, .capacity = 953 * gib, .memory = MMGreen,
-                        .cpu = 10, .hidIdle = 120, .wall = 10000};
+                        .activityKnown = true, .cpu = 10, .hidIdle = 120, .wall = 10000};
     e = (MMPhaseEngine){0};
 }
 
@@ -68,8 +68,15 @@ int main(void) {
     expect(MMNormal, 1);
     expect(MMSprint, 1);
     reset();
+    s.agentCPU = 4.99; // sleeping or housekeeping, no verified turn
+    expect(MMNormal, 3);
     s.turns = 1;
     expect(MMSprint, 1);
+    reset();
+    s.activityKnown = false;
+    expect(MMUnknown, 3);
+    s.memory = MMCritical;
+    expect(MMPressure, 1);
     reset();
     s.agentCPU = 5;
     expect(MMNormal, 1);
@@ -107,12 +114,15 @@ int main(void) {
     s.monotonic += 180;
     expect(MMNormal, 1);
 
+    assert(MMAgentCPU(250000000, 1, 1, 5) == 5);
+    assert(MMAgentCPU(6000000, 125, 3, 5) == 5);
+    assert(MMAgentCPU(UINT64_MAX, 125, 3, 5) > 1e13);
     MMResourceBudget b = {0};
-    MMCheckBudget(&b, 0, 11999999, 0);
+    MMCheckBudget(&b, 0, 16000000, 11999999);
     assert(!b.dropped);
-    MMCheckBudget(&b, 1, 12000000, 0);
+    MMCheckBudget(&b, 1, 9000000, 12000000);
     assert(b.dropped && !b.stopJobs && b.indexDrops == 1);
-    MMCheckBudget(&b, 2, 15000000, 0);
+    MMCheckBudget(&b, 2, 9000000, 15000000);
     assert(b.stopJobs && b.indexDrops == 1 && !b.exit);
     MMCheckBudget(&b, 600, 0, 0);
     assert(b.dropped);
@@ -120,7 +130,9 @@ int main(void) {
     assert(b.dropped);
     MMCheckBudget(&b, 602, 0, 9999999);
     assert(!b.dropped);
-    MMCheckBudget(&b, 603, 64000000, 0);
-    assert(b.exit && b.stopJobs && b.indexDrops == 2);
+    MMCheckBudget(&b, 603, 65000000, 9000000);
+    assert(b.exit && !b.stopJobs && b.indexDrops == 1);
+    MMCheckBudget(&b, 604, 9000000, 16000000);
+    assert(!b.exit && b.stopJobs && b.indexDrops == 2);
     return 0;
 }

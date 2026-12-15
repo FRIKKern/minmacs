@@ -67,7 +67,17 @@ int main(int argc, char **argv) {
     }
     assert(argc == 2 && MMStateOpen(&state, argv[1]));
     int dir = state.dir;
-    FILE *file = fopen("docs/2.0/contracts/valid/system.pulse.v1.json", "r");
+    FILE *file = fopen("docs/2.0/contracts/valid/system.pulse.rev3.json", "r");
+    char supplied[2049];
+    assert(file);
+    size_t length = fread(supplied, 1, sizeof supplied, file);
+    fclose(file);
+    MMPulse parsed = {0}, roundtrip = {0};
+    assert(MMPulseValidate(supplied, length, &parsed) && parsed.size == length);
+    assert(MMStatePublish(&state, MMPulseFile, parsed.bytes, parsed.size));
+    assert(mm_pulse_read_file(dir, "host_air_01", 1797282000, &roundtrip) == MMFreshPulse);
+    assert(roundtrip.seq == 418 && roundtrip.size == length && !memcmp(supplied, roundtrip.bytes, length));
+    file = fopen("docs/2.0/contracts/valid/system.pulse.v1.json", "r");
     assert(file && fread(golden, 1, 2048, file) > 0);
     fclose(file);
     MMPulse cursor = {0};
@@ -83,7 +93,16 @@ int main(int argc, char **argv) {
         {"\"cpuPct\": 18","\"cpuPct\": 19"}, {"system.pulse.v1","system.pulse.v2"},
         {"\"seq\": 8","\"seq\": 9,\"seq\": 9"}, {"\"by\"","\"argv\""},
         {"\"pressure\"","\"arbitrary text\""}, {"\"home\"","\"/Users/foo\""},
-        {"\"unknown\": false","\"unknown\": 1"}, {"\"cpuPct\": 18","\"cpuPct\": 101"},
+        {"\"unknown\": 0","\"unknown\": false"}, {"\"agents\": {}","\"agents\": 1"},
+        {"\"agents\": {}","\"agents\": {\"claude\":1,\"claude\":2}"},
+        {"\"swift\": 1","\"swift\": -1"}, {"\"swift\": 1","\"argv\": 2"},
+        {"\"builds\": {\n      \"swift\": 1\n    }","\"builds\": 1"},
+        {"\"t3\": [\n    \"ok\",\n    1\n  ]","\"t3\": \"up\""},
+        {"\"relay\": [\n    \"unknown\",\n    null\n  ]","\"relay\": null"},
+        {"\"codex\",\n        -1","\"codex\",\n        false"},
+        {"\"cache\"","\"somewhere\""}, {"\"https\"","\"/tmp/service\""},
+        {"\"unknown\",","\"alive\","}, {"\"ok\",\n    1","\"ok\", -1"},
+        {"\"agents\": {}","\"agents\": {\"codex\":true}"}, {"443","65536"}, {"443","0"}, {"\"cpuPct\": 18","\"cpuPct\": 101"},
         {"\"seq\": 8","\"seq\": 18446744073709551616"}, {"run_1","R"}, {"air","a"},
         {"443","1,2,3,4,5"}, {"\"seq\": 8","\"seq\": 9,\"note\": 2"}
     };
@@ -100,20 +119,32 @@ int main(int argc, char **argv) {
     const char *begin = strstr(golden, "\"by\": [");
     assert(begin);
     char original[256];
-    size_t n = strchr(begin, ']') - begin + 1;
+    size_t n = strstr(begin, "],") - begin + 1;
     assert(n < sizeof original);
     memcpy(original, begin, n);
     original[n] = 0;
     for (int i = 1; i <= 7; i++) {
         strcat(causes, i == 1 ? "\"by\": [" : ",");
-        strcat(causes, "{\"owner\":1,\"lossMiB\":1}");
+        strcat(causes, "[\"cache\",1]");
         char list[520];
         snprintf(list, sizeof list, "%s]", causes);
         replace(text, original, list);
         assert(MMPulseValidate(text, strlen(text), &(MMPulse){0}) == (i <= 6));
     }
-    replace(text, "443", "1,2,3,65535");
+    replace(text, original, "\"by\":[{\"owner\":1,\"lossMiB\":1}]");
+    assert(!MMPulseValidate(text, strlen(text), &(MMPulse){0}));
+    begin = strstr(golden, "\"listen\": [");
+    assert(begin);
+    n = strstr(begin, "],") - begin + 1;
+    assert(n < sizeof original);
+    memcpy(original, begin, n);
+    original[n] = 0;
+    replace(text, original, "\"listen\":[[1,\"vite\"],[2,\"vite\"],[3,\"vite\"],[65535,\"vite\"]]");
     assert(MMPulseValidate(text, strlen(text), &(MMPulse){0}));
+    replace(text, original, "\"listen\":[[1,\"vite\"],[2,\"vite\"],[3,\"vite\"],[4,\"vite\"],[5,\"vite\"]]");
+    assert(!MMPulseValidate(text, strlen(text), &(MMPulse){0}));
+    replace(text, original, "\"listen\":[443]");
+    assert(!MMPulseValidate(text, strlen(text), &(MMPulse){0}));
     memset(text, ' ', sizeof text);
     memcpy(text, golden, strlen(golden));
     assert(MMStatePublish(&state, MMPulseFile, text, 2048));
@@ -138,7 +169,8 @@ int main(int argc, char **argv) {
     assert(!pthread_create(&thread, NULL, writer, NULL));
     while (!atomic_load(&done) || atomic_load(&reads) < 10000) {
         assert(mm_pulse_read_file(dir, "air", 1000, &cursor) == MMFreshPulse);
-        atomic_fetch_add(&reads, 1);
+        // Avoid spinning on the same snapshot during the provenance flush.
+        if (atomic_fetch_add(&reads, 1) % 32 == 0) usleep(500);
     }
     pthread_join(thread, NULL);
     assert(mm_pulse_read_file(dir, "air", 1000, &cursor) == MMFreshPulse && cursor.seq == 10008);

@@ -47,12 +47,40 @@ int main(int argc, char **argv) {
     assert(!MMRingOwner(&r, 31, p.time - 90 * base, &owners[0]));
     assert(MMRingOwner(&r, 31, p.time - 89 * base, &owners[0]));
     assert(!fstat(r.fd, &st) && st.st_size == MMRingBytes);
+    uint64_t previous = r.generation;
+    uint64_t last = p.time;
+    p.time += 3 * base;
+    assert(MMRingAppend(&r, p, owners) && r.lastGap == p.time);
+    p.time = last + 60;
+    assert(MMRingAppend(&r, p, owners) && r.generation == previous + 2);
+    assert(MMRingRead(&r, 60, p.time, &readback) && readback.gap);
+    p.time += 10;
+    assert(MMRingAppend(&r, p, owners) && r.generation == previous + 2);
+    p.time += 50;
+    assert(MMRingAppend(&r, p, owners) && r.generation == previous + 3);
+    assert(MMRingRead(&r, 60, p.time, &readback) && !readback.gap);
+
+    // Leave the newest header intact but tear the last owner point in its batch.
+    previous = r.generation;
+    p.time = last + base;
+    assert(MMRingAppend(&r, p, owners));
+    unsigned slot = 2880 + 840 + 365 + 31 * 90 + p.time / base % 90;
+    unsigned copy = (r.active[slot / 8] >> (slot % 8)) & 1;
+    off_t offset = 8192 + (2 * slot + copy) * 56 + 32;
+    unsigned char byte;
+    assert(pread(r.fd, &byte, 1, offset) == 1);
+    byte ^= 1;
+    assert(pwrite(r.fd, &byte, 1, offset) == 1);
+    close(r.fd);
+    assert(MMRingOpen(&r, dir) && r.generation == previous && r.last == last + 120);
+    assert(!MMRingRead(&r, 60, p.time, &readback));
+    assert(MMRingAppend(&r, p, owners));
     uint64_t generation = r.generation;
     unsigned char bad = 0xff;
     assert(pwrite(r.fd, &bad, 1, 4096 * (generation & 1) + 4) == 1);
     close(r.fd);
     assert(MMRingOpen(&r, dir) && r.generation == generation - 1);
-    assert(MMRingRead(&r, 60, p.time - base, &readback));
+    assert(MMRingRead(&r, 60, last + 120, &readback));
     // Flip one bit of the stored free-space value without changing the index,
     // timestamp or generation. Only the point CRC distinguishes this from a valid sample.
     uint64_t bytes = readback.freeBytes;
@@ -66,10 +94,10 @@ int main(int argc, char **argv) {
             assert(pwrite(r.fd, page + i, 1, pos + i) == 1);
             flipped = true;
         }
-        if (!MMRingRead(&r, 60, p.time - base, &readback)) break;
+        if (!MMRingRead(&r, 60, last + 120, &readback)) break;
     }
     assert(flipped);
-    assert(!MMRingRead(&r, 60, p.time - base, &readback));
+    assert(!MMRingRead(&r, 60, last + 120, &readback));
     assert(pwrite(r.fd, &bad, 1, 4096 * (r.generation & 1) + 4) == 1);
     close(r.fd);
     assert(!MMRingOpen(&r, dir));

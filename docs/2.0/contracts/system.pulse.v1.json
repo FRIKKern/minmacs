@@ -163,27 +163,41 @@
             "by": {
               "type": "array",
               "items": {
-                "type": "object",
-                "properties": {
-                  "owner": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 31
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "enum": [
+                      "worktree",
+                      "cache",
+                      "t3db",
+                      "snapshot",
+                      "claude",
+                      "codex",
+                      "other"
+                    ]
                   },
-                  "lossMiB": {
-                    "type": "integer",
+                  {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
                     "minimum": -9223372036854775808,
                     "maximum": 9223372036854775807
+                  },
+                  {
+                    "enum": [
+                      "apfs.MSUPrepareUpdate",
+                      "apfs.TimeMachine",
+                      "apfs.other"
+                    ]
                   }
-                },
-                "required": [
-                  "owner",
-                  "lossMiB"
                 ],
-                "additionalProperties": false
+                "items": false,
+                "minItems": 2,
+                "maxItems": 3
               },
-              "maxItems": 6,
-              "minItems": 0
+              "minItems": 0,
+              "maxItems": 6
             },
             "restMiB": {
               "type": [
@@ -204,11 +218,38 @@
           "additionalProperties": false
         },
         "retention": {
-          "enum": [
-            "ok",
-            "limited",
-            null
-          ]
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "enum": [
+                  "t3db",
+                  "claude",
+                  "codex"
+                ]
+              },
+              {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": -9223372036854775808,
+                "maximum": 9223372036854775807
+              },
+              {
+                "enum": [
+                  "ok",
+                  "warn",
+                  "unknown"
+                ]
+              }
+            ],
+            "items": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 0
         }
       },
       "required": [
@@ -235,17 +276,66 @@
           "maximum": 18446744073709551615
         },
         "builds": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 18446744073709551615
+          "type": "object",
+          "properties": {
+            "clang": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "swift": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "xcodebuild": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "rustc": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "ninja": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "make": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "additionalProperties": false
         },
         "agents": {
+          "type": "object",
+          "properties": {
+            "claude": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "codex": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "gemini": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "additionalProperties": false
+        },
+        "unknown": {
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709551615
-        },
-        "unknown": {
-          "type": "boolean"
         }
       },
       "required": [
@@ -270,12 +360,35 @@
         "listen": {
           "type": "array",
           "items": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 65535
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              {
+                "enum": [
+                  "vite",
+                  "next",
+                  "node",
+                  "python",
+                  "ruby",
+                  "postgres",
+                  "redis",
+                  "http",
+                  "https",
+                  "other",
+                  "unknown"
+                ]
+              }
+            ],
+            "items": false,
+            "minItems": 2,
+            "maxItems": 2
           },
-          "maxItems": 4,
-          "minItems": 0
+          "minItems": 0,
+          "maxItems": 4
         },
         "more": {
           "type": "integer",
@@ -291,18 +404,50 @@
       "additionalProperties": false
     },
     "t3": {
-      "enum": [
-        "up",
-        "down",
-        null
-      ]
+      "type": "array",
+      "prefixItems": [
+        {
+          "enum": [
+            "ok",
+            "down",
+            "unknown"
+          ]
+        },
+        {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
     },
     "relay": {
-      "enum": [
-        "up",
-        "down",
-        null
-      ]
+      "type": "array",
+      "prefixItems": [
+        {
+          "enum": [
+            "ok",
+            "down",
+            "unknown"
+          ]
+        },
+        {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
     }
   },
   "required": [

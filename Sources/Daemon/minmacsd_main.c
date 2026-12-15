@@ -13,6 +13,8 @@
 #include <time.h>
 #include <unistd.h>
 
+typedef enum { PulseFailure, HUDFailure, RingOpenFailure, RingAppendFailure, MissingMinutes, Notices } Notice;
+
 typedef struct {
     MMState state;
     MMPhaseEngine engine;
@@ -20,11 +22,36 @@ typedef struct {
     MMRing ring;
     uint64_t seq, changeAt;
     MMDrift change;
-    bool quiet, ready;
+    bool quiet, ready, tracking;
+    double nextNotice[Notices], lastPointAwake;
+    uint64_t notices[Notices];
 #if MM_TEST_MODE
     uint64_t clock;
 #endif
 } Daemon;
+
+static void notice(Daemon *d, Notice kind, double now) {
+    static const char *const messages[] = {
+        "pulse publication failed", "HUD publication failed", "ring open failed",
+        "ring append failed", "two or more awake minutes missing"
+    };
+    if (now < d->nextNotice[kind]) return;
+    d->nextNotice[kind] = now + 300;
+    d->notices[kind]++;
+    fprintf(stderr, "minmacsd: %s\n", messages[kind]);
+}
+
+static bool counts(char buffer[256], const char *const keys[], const unsigned values[], unsigned count) {
+    size_t used = 0;
+    buffer[0] = 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (!values[i]) continue;
+        int n = snprintf(buffer + used, 256 - used, "%s\"%s\":%u", used ? "," : "", keys[i], values[i]);
+        if (n < 0 || (size_t)n >= 256 - used) return false;
+        used += n;
+    }
+    return true;
+}
 
 static const char *number(char buffer[24], bool known, uint64_t n) {
     if (!known) return "null";
@@ -37,9 +64,13 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
     static const char *phases[] = {"null", "\"normal\"", "\"idle\"", "\"sprint\"", "\"pressure\""};
     static const char *levels[] = {"null", "\"normal\"", "\"warning\"", "\"critical\""};
     char common[512], cpu[24], used[24], total[24], freeDisk[24], capacity[24];
-    snprintf(common, sizeof common,
+    char builds[256], agents[256];
+    if (!counts(builds, MMBuildTokens, sample.builds, MMBuildKinds) ||
+        !counts(agents, MMAgentTokens, sample.agents, MMAgentKinds)) return false;
+    int c = snprintf(common, sizeof common,
         "\"host\":\"%s\",\"epoch\":%llu,\"run\":\"%s\",\"seq\":%llu,\"ts\":%llu,\"staleAfterSec\":15",
         d->state.host, d->state.epoch, d->state.run, ++d->seq, s.wall);
+    if (c < 0 || (size_t)c >= sizeof common) return false;
     const char *pct = number(cpu, s.cpu >= 0, s.cpu >= 0 ? (unsigned)(s.cpu + 0.5) : 0);
     const char *available = number(freeDisk, s.capacity, s.freeBytes >> 20);
     char pulse[2049], hud[4096], age[24], span[24], loss[24] = "null";
@@ -51,15 +82,14 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
         "\"mem\":{\"pressure\":%s,\"usedMiB\":%s,\"totalMiB\":%s},"
         "\"disk\":{\"vol\":\"home\",\"freeMiB\":%s,\"totalMiB\":%s,\"reclaimMiB\":null,"
         "\"reclaimAgeSec\":null,\"reclaimDirty\":true,\"change\":{\"age\":%s,\"span\":%s,"
-        "\"lossMiB\":%s,\"by\":[],\"restMiB\":%s},\"retention\":null},"
-        "\"work\":{\"age\":0,\"builds\":%u,\"agents\":%u,\"unknown\":%s},"
-        "\"tcp\":{\"age\":null,\"listen\":[],\"more\":0},\"t3\":null,\"relay\":null}",
+        "\"lossMiB\":%s,\"by\":[],\"restMiB\":%s},\"retention\":[]},"
+        "\"work\":{\"age\":%s,\"builds\":{%s},\"agents\":{%s},\"unknown\":%u},"
+        "\"tcp\":{\"age\":null,\"listen\":[],\"more\":0},\"t3\":[\"unknown\",null],\"relay\":[\"unknown\",null]}",
         common, phases[decision.phase], pct, d->budget.indexDrops, levels[s.memory],
         number(used, sample.total, sample.used >> 20), number(total, sample.total, sample.total >> 20),
         available, number(capacity, s.capacity, s.capacity >> 20),
         number(age, measured, s.wall - d->changeAt), number(span, measured, d->change.span),
-        loss, loss, s.builds, s.turns,
-        s.unknownJobs ? "true" : "false");
+        loss, loss, s.activityKnown ? "0" : "null", builds, agents, s.unknownJobs);
     int h = snprintf(hud, sizeof hud,
         "{\"v\":\"hud.state.v1\",%s,\"summary\":{\"phase\":%s,\"cpuPct\":%s,\"freeMiB\":%s,"
         "\"battery\":%s,\"quiet\":%s},\"rows\":[{\"kind\":\"builds\",\"count\":%u},"
@@ -68,12 +98,43 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
         sample.battery < 0 ? "null" : sample.battery ? "true" : "false",
         decision.notices ? "false" : "true", s.builds, s.turns);
     MMPulse check;
-    if (n <= 0 || !MMPulseValidate(pulse, n, &check) || h <= 0 || (size_t)h >= sizeof hud) return false;
+    if (n <= 0 || (size_t)n >= sizeof pulse || !MMPulseValidate(pulse, n, &check) ||
+        !MMStatePublish(&d->state, MMPulseFile, pulse, n)) return false;
     MMSetPulse(pulse, n, d->seq);
-    bool ok = MMStatePublish(&d->state, MMPulseFile, pulse, n);
-    // HUD availability never gates pulse publication.
-    MMStatePublish(&d->state, MMHUDFile, hud, h);
-    return ok;
+    if (h <= 0 || (size_t)h >= sizeof hud || !MMStatePublish(&d->state, MMHUDFile, hud, h))
+        notice(d, HUDFailure, s.monotonic);
+    return true;
+}
+
+static void record(Daemon *d, MMKernelSample sample, double awake) {
+    MMObservation s = sample.observation;
+    MMDecision decision = MMPhaseStep(&d->engine, s);
+    if (!d->tracking) {
+        d->lastPointAwake = awake;
+        d->tracking = true;
+    }
+    if (awake - d->lastPointAwake >= 120) notice(d, MissingMinutes, s.monotonic);
+    if (d->ring.fd < 0 && !MMRingOpen(&d->ring, d->state.dir)) {
+        notice(d, RingOpenFailure, s.monotonic);
+    } else if (s.capacity) {
+        MMPoint point = {.time = s.wall, .freeBytes = s.freeBytes, .usedBytes = sample.used,
+                         .cpuPct = s.cpu >= 0 ? (unsigned)s.cpu : UINT32_MAX, .phase = decision.phase};
+        uint64_t previous = d->ring.generation;
+        if (!MMRingAppend(&d->ring, point, NULL)) {
+            notice(d, RingAppendFailure, s.monotonic);
+            d->changeAt = 0;
+            close(d->ring.fd);
+            d->ring.fd = -1;
+        } else if (previous != d->ring.generation) {
+            d->lastPointAwake = awake;
+            d->changeAt = MMRingDrift(&d->ring, 1, &d->change) ? s.wall : 0;
+        }
+    }
+    d->ready = publish(d, sample, decision);
+    if (!d->ready) {
+        MMSetPulse(NULL, 0, 0);
+        notice(d, PulseFailure, s.monotonic);
+    }
 }
 
 static void tick(void *context) {
@@ -89,16 +150,7 @@ static void tick(void *context) {
     if (d->budget.exit) _exit(75);
     MMKernelSample sample = MMCollect(d->state.dir, now, wall, !d->budget.dropped && !d->budget.stopJobs);
     sample.observation.quiet = d->quiet;
-    MMDecision decision = MMPhaseStep(&d->engine, sample.observation);
-    if (d->ring.fd >= 0 && sample.observation.capacity) {
-        MMPoint point = {.time = wall, .freeBytes = sample.observation.freeBytes, .usedBytes = sample.used,
-                         .cpuPct = sample.observation.cpu >= 0 ? (unsigned)sample.observation.cpu : UINT32_MAX,
-                         .phase = decision.phase};
-        uint64_t previous = d->ring.generation;
-        if (MMRingAppend(&d->ring, point, NULL) && previous != d->ring.generation)
-            d->changeAt = MMRingDrift(&d->ring, 1, &d->change) ? wall : 0;
-    }
-    d->ready = publish(d, sample, decision);
+    record(d, sample, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9);
 }
 
 int main(int argc, char **argv) {
@@ -123,14 +175,18 @@ int main(int argc, char **argv) {
     root = path;
 #endif
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGCHLD, SIG_IGN);
     setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_THROTTLE);
     nice(10);
     if (!MMStateOpen(&daemon.state, root)) return 73;
-    MMStartInput();
+    MMStartDecision start;
+    do {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC) / NSEC_PER_SEC;
+        if (!MMStateStart(&daemon.state, now, time(NULL), &start)) return 74;
+        while (start.delay) start.delay = sleep(start.delay);
+    } while (start.cooldown);
     int listener = MMListen(daemon.state.dir);
     if (listener < 0) return 71;
-    MMRingOpen(&daemon.ring, daemon.state.dir);
+    daemon.ring.fd = -1;
     dispatch_queue_t queue = dispatch_queue_create("no.guerrilla.minmacs.core.pulse", DISPATCH_QUEUE_SERIAL);
     dispatch_sync_f(queue, &daemon, tick);
     if (!daemon.ready) return 74;

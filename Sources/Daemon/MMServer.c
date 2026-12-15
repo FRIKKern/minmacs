@@ -17,12 +17,16 @@ enum { Clients = 16 };
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static char latest[2049];
 static uint64_t sequence;
+static bool ready;
 
 void MMSetPulse(const char *bytes, size_t length, uint64_t seq) {
     pthread_mutex_lock(&mutex);
-    memcpy(latest, bytes, length);
-    latest[length] = 0;
-    sequence = seq;
+    ready = bytes != NULL;
+    if (ready) {
+        memcpy(latest, bytes, length);
+        latest[length] = 0;
+        sequence = seq;
+    }
     pthread_mutex_unlock(&mutex);
 }
 
@@ -50,18 +54,21 @@ typedef struct {
     char frame[4 + 65536], reply[2500];
 } Client;
 
-static void respond(Client *c, const MMState *s) {
+static bool respond(Client *c, const MMState *s) {
     char id[67] = "null";
-    bool ok = MMPulseRequest(c->frame + 4, c->need - 4, s->host, id);
+    bool valid = MMPulseRequest(c->frame + 4, c->need - 4, s->host, id);
     pthread_mutex_lock(&mutex);
+    bool ok = valid && ready;
     int n = snprintf(c->reply + 4, sizeof c->reply - 4,
         "{\"v\":1,\"id\":%s,\"run\":\"%s\",\"seq\":%llu,\"ok\":%s,\"result\":%s,\"error\":%s}",
         id, s->run, sequence, ok ? "true" : "false", ok ? latest : "null",
-        ok ? "null" : "\"invalid_request\"");
+        ok ? "null" : valid ? "\"unavailable\"" : "\"invalid\"");
     pthread_mutex_unlock(&mutex);
+    if (n < 0 || (size_t)n >= sizeof c->reply - 4) return false;
     uint32_t size = htonl(n);
     memcpy(c->reply, &size, 4);
     c->length = n + 4;
+    return true;
 }
 
 static bool advance(struct pollfd *p, Client *c, const MMState *s) {
@@ -88,7 +95,7 @@ static bool advance(struct pollfd *p, Client *c, const MMState *s) {
         if (!ntohl(size) || ntohl(size) > 65536) return false;
         c->need += ntohl(size);
     } else if (c->used == c->need) {
-        respond(c, s);
+        if (!respond(c, s)) return false;
         p->events = POLLOUT;
     }
     return true;

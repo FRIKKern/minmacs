@@ -9,18 +9,22 @@
 // Each logical slot has two copies. The other header remains a complete snapshot
 // while new points are written, even when the minute ring wraps.
 enum { Minutes = 2880, Hours = 840, Days = 365, Owners = Minutes + Hours + Days,
-       Slots = Owners + 90 * MMOwnerClasses, Page = 4096, Magic = 0x4d4d5231 };
+       Slots = Owners + 90 * MMOwnerClasses, Page = 4096, Magic = 0x4d4d5232 };
+typedef struct { uint32_t index, crc; } Entry;
 typedef struct {
     uint32_t crc, magic;
     uint64_t generation, last, lastGap;
-    unsigned char active[sizeof(((MMRing *)0)->active)];
+    uint8_t active[sizeof(((MMRing *)0)->active)], count;
+    Entry written[3 + MMOwnerClasses];
 } Header;
 typedef struct {
     uint32_t crc, index;
     uint64_t generation;
     MMPoint point;
 } Block;
-_Static_assert(sizeof(Block) <= 256 && Slots * 2 * sizeof(Block) + Page * 2 <= MMRingBytes, "ring bounds");
+_Static_assert(sizeof(MMPoint) == 40 && sizeof(Block) == 56, "point layout");
+_Static_assert(sizeof(Header) == 1184 && sizeof(Entry) == 8, "header layout");
+_Static_assert(Slots * 2 * sizeof(Block) + Page * 2 <= MMRingBytes, "ring bounds");
 _Static_assert(sizeof(Header) <= Page && sizeof(((Header *)0)->active) * 8 >= Slots, "header bounds");
 
 static uint32_t checksum(const void *data, size_t n) {
@@ -33,16 +37,42 @@ static uint32_t checksum(const void *data, size_t n) {
     return ~crc;
 }
 
-static bool commit(const MMRing *r) {
-    Header h = {.magic = Magic, .generation = r->generation, .last = r->last, .lastGap = r->lastGap};
+static bool commit(const MMRing *r, Header h) {
+    // The previous header must stay usable until every new copy is durable.
+    if (fsync(r->fd)) return false;
+    h.magic = Magic;
+    h.generation = r->generation;
+    h.last = r->last;
+    h.lastGap = r->lastGap;
     memcpy(h.active, r->active, sizeof h.active);
     h.crc = checksum(&h, sizeof h);
-    return pwrite(r->fd, &h, sizeof h, (h.generation & 1) * Page) == sizeof h;
+    return pwrite(r->fd, &h, sizeof h, (h.generation & 1) * Page) == sizeof h && !fsync(r->fd);
 }
 
 static bool initialize(MMRing *r) {
     fstore_t request = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = MMRingBytes};
-    return !fcntl(r->fd, F_PREALLOCATE, &request) && !ftruncate(r->fd, MMRingBytes) && commit(r);
+    return !fcntl(r->fd, F_PREALLOCATE, &request) && !ftruncate(r->fd, MMRingBytes) && commit(r, (Header){0});
+}
+
+static off_t offset(const uint8_t *active, unsigned i) {
+    unsigned copy = (active[i / 8] >> (i % 8)) & 1;
+    return 2 * Page + (2 * i + copy) * sizeof(Block);
+}
+
+// Check the entire transaction, including hourly, daily and owner points.
+// Checking only the minute would accept a torn write in any other series.
+static bool complete(int fd, const Header *h) {
+    if (!h->generation) return !h->count && !h->last;
+    if (!h->count || h->count > 3 + MMOwnerClasses || !h->last) return false;
+    for (unsigned j = 0; j < h->count; j++) {
+        Entry e = h->written[j];
+        Block b;
+        if (e.index >= Slots ||
+            pread(fd, &b, sizeof b, offset(h->active, e.index)) != sizeof b ||
+            b.generation != h->generation || b.index != e.index || b.point.time != h->last ||
+            b.crc != e.crc || b.crc != checksum(&b, sizeof b)) return false;
+    }
+    return true;
 }
 
 bool MMRingOpen(MMRing *r, int dir) {
@@ -56,7 +86,8 @@ bool MMRingOpen(MMRing *r, int dir) {
     for (unsigned i = 0; i < 2; i++) {
         Header h;
         if (pread(r->fd, &h, sizeof h, Page * i) != sizeof h || h.magic != Magic ||
-            h.crc != checksum(&h, sizeof h) || (h.generation & 1) != i || h.generation < r->generation) continue;
+            h.crc != checksum(&h, sizeof h) || (h.generation & 1) != i || h.generation < r->generation ||
+            !complete(r->fd, &h)) continue;
         found = true;
         r->generation = h.generation;
         r->last = h.last;
@@ -70,21 +101,18 @@ fail:
     return false;
 }
 
-static off_t offset(const MMRing *r, unsigned i) {
-    unsigned copy = (r->active[i / 8] >> (i % 8)) & 1;
-    return 2 * Page + (2 * i + copy) * sizeof(Block);
-}
-
-static bool put(MMRing *r, unsigned i, MMPoint p) {
+static bool put(MMRing *r, Header *h, unsigned i, MMPoint p) {
+    if (h->count >= 3 + MMOwnerClasses) return false;
     Block b = {.index = i, .generation = r->generation, .point = p};
     b.crc = checksum(&b, sizeof b);
+    h->written[h->count++] = (Entry){i, b.crc};
     r->active[i / 8] ^= 1 << (i % 8);
-    return pwrite(r->fd, &b, sizeof b, offset(r, i)) == sizeof b;
+    return pwrite(r->fd, &b, sizeof b, offset(r->active, i)) == sizeof b;
 }
 
 static bool get(const MMRing *r, unsigned i, uint64_t time, unsigned period, MMPoint *p) {
     Block b;
-    if (pread(r->fd, &b, sizeof b, offset(r, i)) != sizeof b || !b.generation ||
+    if (pread(r->fd, &b, sizeof b, offset(r->active, i)) != sizeof b || !b.generation ||
         b.generation > r->generation || b.index != i || b.crc != checksum(&b, sizeof b) ||
         b.point.time / period != time / period) return false;
     *p = b.point;
@@ -114,28 +142,29 @@ bool MMRingOwner(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
 bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
     uint64_t t = p.time;
     if (!t || p.freeBytes > INT64_MAX || r->generation == UINT64_MAX) return false;
-    if (r->last && t / 60 <= r->last / 60) return true;
-    p.gap |= r->last && (t / 60 > r->last / 60 + 1 || t - r->last > 90);
+    if (r->last && t / 60 == r->last / 60) return true;
+    p.gap |= r->last && (t < r->last || t / 60 > r->last / 60 + 1 || t - r->last > 90);
     MMRing next = *r;
+    Header header = {0};
     next.generation++;
     next.last = t;
     if (p.gap) next.lastGap = t;
-    if (!put(&next, t / 60 % Minutes, p)) return false;
-    if (!r->last || t / 3600 != r->last / 3600) {
+    if (!put(&next, &header, t / 60 % Minutes, p)) return false;
+    if (!r->last || t < r->last || t / 3600 != r->last / 3600) {
         MMPoint hourly = p;
         hourly.gap |= r->lastGap && r->lastGap / 3600 == r->last / 3600;
-        if (!put(&next, Minutes + t / 3600 % Hours, hourly)) return false;
+        if (!put(&next, &header, Minutes + t / 3600 % Hours, hourly)) return false;
     }
-    if (!r->last || t / 86400 != r->last / 86400) {
+    if (!r->last || t < r->last || t / 86400 != r->last / 86400) {
         MMPoint daily = p;
         daily.gap |= r->lastGap && r->lastGap / 86400 == r->last / 86400;
-        if (!put(&next, Minutes + Hours + t / 86400 % Days, daily)) return false;
+        if (!put(&next, &header, Minutes + Hours + t / 86400 % Days, daily)) return false;
         for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
             MMPoint own = {.time = t, .usedBytes = owners[i], .gap = daily.gap};
-            if (!put(&next, ownerIndex(i, t), own)) return false;
+            if (!put(&next, &header, ownerIndex(i, t), own)) return false;
         }
     }
-    if (!commit(&next)) return false;
+    if (!commit(&next, header)) return false;
     *r = next;
     return true;
 }

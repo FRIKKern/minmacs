@@ -11,7 +11,7 @@ MMDecision MMPhaseStep(MMPhaseEngine *e, MMObservation s) {
     // A gap cannot establish continuous recovery or inactivity.
     if (!e->started || now < e->previous || now - e->previous > 7.5) {
         e->hotSince = e->safeSince = e->restSince = e->idleSince = -1;
-        e->warning = e->busy = false;
+        e->warning = e->busy = e->agentBusy = false;
     }
     e->started = true;
     e->previous = now;
@@ -29,11 +29,14 @@ MMDecision MMPhaseStep(MMPhaseEngine *e, MMObservation s) {
     if (sustained(&e->safeSince, known && s.freeBytes > limit * 5 / 4 &&
                   s.memory == MMGreen && s.cpu < 85, now, 60)) e->pressure = false;
 
+    known = known && s.activityKnown;
     bool work = s.builds || s.turns;
-    bool busy = s.agentCPU >= 5 || (cpu && s.cpu >= 70);
-    if (work || (busy && e->busy)) e->sprint = true;
+    bool agentBusy = s.activityKnown && s.agentCPU >= 5;
+    bool busy = cpu && s.cpu >= 70;
+    if (work || (busy && e->busy) || (agentBusy && e->agentBusy)) e->sprint = true;
     e->busy = busy;
-    if (sustained(&e->restSince, !work && !busy && cpu && s.cpu < 50, now, 30)) e->sprint = false;
+    e->agentBusy = agentBusy;
+    if (sustained(&e->restSince, known && !work && !busy && !agentBusy && s.cpu < 50, now, 30)) e->sprint = false;
     bool idle = sustained(&e->idleSince, known && s.cpu <= 10 && s.memory == MMGreen &&
                           !work && !s.unknownJobs && s.agentCPU >= 0 && s.agentCPU < 5 &&
                           s.hidIdle >= 0, now, 120) && s.hidIdle >= 120;
@@ -45,12 +48,12 @@ MMDecision MMPhaseStep(MMPhaseEngine *e, MMObservation s) {
 void MMCheckBudget(MMResourceBudget *b, double now, uint64_t footprint, uint64_t rss) {
     const uint64_t mb = 1000000;
     b->exit = footprint >= 64 * mb;
-    b->stopJobs = footprint >= 15 * mb;
-    if (footprint >= 12 * mb && !b->dropped) {
+    b->stopJobs = rss >= 15 * mb;
+    if (rss >= 12 * mb && !b->dropped) {
         b->indexDrops++;
         b->dropped = true;
         b->droppedAt = now;
-    } else if (b->dropped && now - b->droppedAt >= 600 && rss < 10 * mb && footprint < 12 * mb) {
+    } else if (b->dropped && now - b->droppedAt >= 600 && rss < 10 * mb) {
         b->dropped = false;
     }
 }

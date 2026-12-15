@@ -27,11 +27,13 @@ def snapshot():
 
 
 def wait_for_new(seq, epoch):
-    end = time.monotonic() + 12
+    end = time.monotonic() + 16
     while time.monotonic() < end:
         if pulse.exists() and hud.exists() and sock.is_socket():
             data = snapshot()
-            if (data["epoch"], data["seq"]) > (epoch, seq):
+            info = json.loads(hud.read_bytes())
+            if ((data["epoch"], data["seq"]) > (epoch, seq)
+                    and (info["epoch"], info["seq"]) == (data["epoch"], data["seq"])):
                 return data
         time.sleep(.025)
     raise AssertionError("no new pulse")
@@ -54,7 +56,8 @@ if mode == "restart":
     old = json.loads((root / "old").read_bytes())
     new = wait_for_new(2**64, old["epoch"])
     assert new["epoch"] == old["epoch"] + 1 and old["run"] != new["run"] and old["host"] == new["host"]
-    assert not list(state.glob(".mm-*.tmp")) and (state / "other.tmp").read_text() == "unrelated"
+    assert (state / (".mm-" + old["host"] + "-system.pulse.v1.json.tmp")).read_text() == "partial"
+    assert (state / "other.tmp").read_text() == "unrelated"
     sys.exit()
 
 first = wait_for_new(0, 0)
@@ -79,7 +82,8 @@ subprocess.run([reader, str(state), second["host"], pid], check=True, timeout=10
 request = dict(v=1, id="test-1", verb="pulse", execution_host_id=second["host"], args={})
 for bad in (dict(v=2), dict(id=False), dict(args=[]), dict(args={"unknown": 1}), dict(verb="erase"),
             dict(execution_host_id="other"), dict(extra=1)):
-    assert send({**request, **bad})["ok"] is False
+    reply = send({**request, **bad})
+    assert reply["ok"] is False and reply["error"] == "invalid"
 for bad in (b'{"v":1,' + json.dumps(request).encode()[1:], b'{"v":1,', b'\xff', b'{}'):
     assert send(bad)["ok"] is False
 

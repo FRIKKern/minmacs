@@ -1,5 +1,6 @@
 #include "MMState.h"
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,31 +58,123 @@ static void identifier(char out[33]) {
     snprintf(out, 33, "%016llx%016llx", random[0], random[1]);
 }
 
-// The lock holds a permanent random namespace. Never glob or remove arbitrary siblings.
-static void tempName(const MMState *s, const char *name, char temp[96]) {
-    snprintf(temp, 96, ".mm-%s-%s.tmp", s->host, name);
+typedef struct {
+    uint64_t epoch, device, inode;
+    char run[33], name[128];
+} Pending;
+
+static void tempName(const MMState *s, const char *run, uint64_t epoch, const char *name, char temp[128]) {
+    snprintf(temp, 128, ".mm-%s-%s-%llu-%s.tmp", s->host, run, epoch, name);
 }
 
-static bool sameTemp(int dir, const char *name, const struct stat *created) {
+static bool sameTemp(int dir, const Pending *p) {
     struct stat current;
-    return !fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) && owned(current, S_IFREG) &&
-           current.st_dev == created->st_dev && current.st_ino == created->st_ino;
+    return !fstatat(dir, p->name, &current, AT_SYMLINK_NOFOLLOW) && owned(current, S_IFREG) &&
+           (uint64_t)current.st_dev == p->device && current.st_ino == p->inode;
+}
+
+static bool matches(const MMState *s, const Pending *p) {
+    if (p->run[32] || strspn(p->run, "0123456789abcdef") != 32 || p->name[127]) return false;
+    const char *names[] = {"epoch", "starts", MMPulseFile, MMHUDFile};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        char expected[128];
+        // The epoch replacement itself is the only pending write for the next epoch.
+        if (p->epoch != s->epoch + !strcmp(names[i], "epoch")) continue;
+        tempName(s, p->run, p->epoch, names[i], expected);
+        if (!strcmp(expected, p->name)) return sameTemp(s->dir, p);
+    }
+    return false;
+}
+
+static bool recover(const MMState *s) {
+    int fd = MMOpenFile(s->dir, "pending", O_RDWR | O_CREAT);
+    if (fd < 0) return false;
+    struct stat st;
+    Pending p;
+    bool ok = !fstat(fd, &st);
+    if (ok && st.st_size) {
+        if (st.st_size == sizeof p && read(fd, &p, sizeof p) == sizeof p && matches(s, &p))
+            ok = !unlinkat(s->dir, p.name, 0);
+        if (ok) ok = !ftruncate(fd, 0) && !fcntl(fd, F_FULLFSYNC);
+    }
+    if (close(fd) || !ok || fsync(s->dir)) return false;
+    // A crash before the identity was recorded leaves an ambiguous file.
+    // Report once, without copying a potentially private name into the log.
+    int copy = dup(s->dir);
+    if (copy < 0) return false;
+    DIR *dir = fdopendir(copy);
+    if (!dir) { close(copy); return false; }
+    struct dirent *ent;
+    while ((ent = readdir(dir))) {
+        size_t len = strlen(ent->d_name);
+        if (len > 8 && !strncmp(ent->d_name, ".mm-", 4) && !strcmp(ent->d_name + len - 4, ".tmp")) {
+            fprintf(stderr, "minmacsd: retained unverified publication remnant\n");
+            break;
+        }
+    }
+    closedir(dir);
+    return true;
 }
 
 static bool replace(const MMState *s, const char *name, const void *bytes, size_t size, bool durable) {
-    char temp[96];
-    tempName(s, name, temp);
-    int fd = MMOpenFile(s->dir, temp, O_CREAT | O_EXCL | O_WRONLY);
-    if (fd < 0) return false;
+    Pending p = {.epoch = s->epoch};
+    memcpy(p.run, s->run, sizeof p.run);
+    tempName(s, p.run, p.epoch, name, p.name);
+    int journal = MMOpenFile(s->dir, "pending", O_RDWR);
+    if (journal < 0) return false;
+    int fd = MMOpenFile(s->dir, p.name, O_CREAT | O_EXCL | O_WRONLY);
     struct stat created;
-    if (fstat(fd, &created)) { close(fd); return false; }
-    bool ok = writeAll(fd, bytes, size) && (!durable || fcntl(fd, F_FULLFSYNC) == 0);
+    if (fd < 0 || fstat(fd, &created)) {
+        if (fd >= 0) close(fd);
+        close(journal);
+        return false;
+    }
+    p.device = created.st_dev;
+    p.inode = created.st_ino;
+    bool ok = writeAll(journal, &p, sizeof p) && !fcntl(journal, F_FULLFSYNC);
+    if (ok) ok = writeAll(fd, bytes, size) && (!durable || !fcntl(fd, F_FULLFSYNC));
     if (close(fd)) ok = false;
-    if (ok && MMPrivateFile(s->dir, name, S_IFREG, true) &&
-        sameTemp(s->dir, temp, &created) && !renameat(s->dir, temp, s->dir, name))
-        return !durable || fsync(s->dir) == 0;
-    if (sameTemp(s->dir, temp, &created)) unlinkat(s->dir, temp, 0);
-    return false;
+    bool renamed = ok && MMPrivateFile(s->dir, name, S_IFREG, true) && sameTemp(s->dir, &p) &&
+                   !renameat(s->dir, p.name, s->dir, name);
+    if (!renamed && sameTemp(s->dir, &p)) unlinkat(s->dir, p.name, 0);
+    bool cleared = !ftruncate(journal, 0) && !fsync(journal);
+    if (close(journal)) cleared = false;
+    return renamed && cleared && (!durable || !fsync(s->dir));
+}
+
+// Ages survive a restart. Darwin CLOCK_MONOTONIC includes sleep. Only use
+// bounded wall elapsed time when uptime reset across a reboot.
+typedef struct {
+    uint64_t monotonic, wall;
+    uint32_t age[4], count, cooldown;
+} Starts;
+
+bool MMStateStart(const MMState *s, uint64_t now, uint64_t wall, MMStartDecision *decision) {
+    Starts prior = {0}, next = {.monotonic = now, .wall = wall};
+    struct stat st;
+    if (!fstatat(s->dir, "starts", &st, AT_SYMLINK_NOFOLLOW)) {
+        int fd = MMOpenFile(s->dir, "starts", O_RDONLY);
+        if (fd < 0) return false;
+        bool ok = st.st_size == sizeof prior && read(fd, &prior, sizeof prior) == sizeof prior;
+        if (close(fd) || !ok || prior.count > 4 || prior.cooldown > 900) return false;
+    } else if (errno != ENOENT) return false;
+    uint64_t elapsed = now >= prior.monotonic ? now - prior.monotonic :
+                       wall >= prior.wall ? wall - prior.wall : 0;
+    if (elapsed > 900) elapsed = 900;
+    for (unsigned i = 0; i < prior.count; i++) {
+        uint64_t age = prior.age[i] + elapsed;
+        if (age < 600) next.age[next.count++] = (uint32_t)age;
+    }
+    static const unsigned backoff[] = {0, 10, 30, 60};
+    if (prior.cooldown > elapsed || next.count == 4) {
+        next.cooldown = prior.cooldown > elapsed ? prior.cooldown - (unsigned)elapsed : 900;
+        next.count = 0;
+        *decision = (MMStartDecision){.delay = next.cooldown, .cooldown = true};
+    } else {
+        *decision = (MMStartDecision){.delay = backoff[next.count]};
+        next.age[next.count++] = 0;
+    }
+    return replace(s, "starts", &next, sizeof next, true);
 }
 
 bool MMStatePublish(const MMState *s, const char *name, const void *bytes, size_t size) {
@@ -115,15 +208,10 @@ bool MMStateOpen(MMState *s, const char *root) {
         if (!writeAll(s->lock, s->host, 32) || fcntl(s->lock, F_FULLFSYNC) || fsync(s->dir)) goto fail;
     } else if (st.st_size != 32 || pread(s->lock, s->host, 32, 0) != 32 ||
                strspn(s->host, "0123456789abcdef") != 32) goto fail;
-    if (!MMPrivateFile(s->dir, "telemetry.ring", S_IFREG, true) ||
-        !MMPrivateFile(s->dir, "core.sock", S_IFSOCK, true)) goto fail;
-    const char *files[] = {"epoch", MMPulseFile, MMHUDFile};
-    for (unsigned i = 0; i < sizeof files / sizeof *files; i++) {
-        char temp[96];
-        tempName(s, files[i], temp);
-        if (!MMPrivateFile(s->dir, files[i], S_IFREG, true)) goto fail;
-        if (MMPrivateFile(s->dir, temp, S_IFREG, false) && unlinkat(s->dir, temp, 0)) goto fail;
-    }
+    if (!MMPrivateFile(s->dir, "core.sock", S_IFSOCK, true) ||
+        !MMPrivateFile(s->dir, "epoch", S_IFREG, true) ||
+        !MMPrivateFile(s->dir, MMPulseFile, S_IFREG, true) ||
+        !MMPrivateFile(s->dir, MMHUDFile, S_IFREG, true)) goto fail;
     if (!fstatat(s->dir, "epoch", &st, AT_SYMLINK_NOFOLLOW)) {
         int fd = MMOpenFile(s->dir, "epoch", O_RDONLY);
         if (fd < 0) goto fail;
@@ -131,6 +219,7 @@ bool MMStateOpen(MMState *s, const char *root) {
         close(fd);
         if (!ok || !s->epoch || s->epoch == UINT64_MAX) goto fail;
     } else if (errno != ENOENT || !fstatat(s->dir, MMPulseFile, &st, AT_SYMLINK_NOFOLLOW)) goto fail;
+    if (!recover(s)) goto fail;
     s->epoch++;
     identifier(s->run);
     if (replace(s, "epoch", &s->epoch, sizeof s->epoch, true)) return true;

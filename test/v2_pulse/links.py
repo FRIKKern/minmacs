@@ -4,9 +4,14 @@ import subprocess
 import sys
 
 binary = sys.argv[1]
-direct = subprocess.check_output(["otool", "-L", binary], text=True)
-assert "libSystem" in direct
-for flag in ("--root", "--clock"):
+for arch in ("arm64", "x86_64"):
+    direct = subprocess.check_output(["otool", "-arch", arch, "-L", binary], text=True)
+    linked = subprocess.check_output(["dyld_info", "-arch", arch, "-linked_dylibs", binary], text=True)
+    assert "[" + arch + "]" in linked
+    expected = ["/usr/lib/libSystem.B.dylib"]
+    assert re.findall(r"^\s+(\S+)", direct, re.M) == expected
+    assert re.findall(r"^\s+(/\S+)$", linked, re.M) == expected
+for flag in ("--root", "--clock", "--test-cdhash-file", "--quarantine-root"):
     assert flag.encode() not in open(binary, "rb").read()
     assert subprocess.run([binary, flag, "invalid"], timeout=3).returncode == 64
 

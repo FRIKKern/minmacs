@@ -1,5 +1,6 @@
 #pragma once
 #include "Core/V2/MMState.h"
+#include "Core/V2/MMPulse.h"
 #include "Core/V2/MMPhaseEngine.h"
 
 typedef struct {
@@ -10,10 +11,12 @@ typedef struct {
 typedef struct {
     MMObservation observation;
     uint64_t used, total;
+    unsigned builds[MMBuildKinds], agents[MMAgentKinds];
     int battery;
 } MMKernelSample;
 
-void MMStartInput(void);
+double MMAgentCPU(uint64_t ticks, uint32_t numer, uint32_t denom, double elapsed);
+bool MMReadInput(int fd, MMInput *result, unsigned timeoutMS);
 MMKernelSample MMCollect(int dir, double now, uint64_t wall, bool indexAllowed);
 int MMListen(int dir);
 void MMServe(int listener, const MMState *state);

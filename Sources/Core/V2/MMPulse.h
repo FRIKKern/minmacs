@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { MMBuildKinds = 6, MMAgentKinds = 3 };
+extern const char *const MMBuildTokens[MMBuildKinds];
+extern const char *const MMAgentTokens[MMAgentKinds];
+
 typedef enum { MMInvalidPulse, MMFreshPulse, MMStalePulse, MMExpiredPulse } MMPulseAge;
 typedef struct {
     uint64_t epoch, seq, ts;
@@ -13,5 +17,6 @@ typedef struct {
 
 // Keep one zero-initialized cursor per host. A rejected read leaves the cursor unchanged.
 MMPulseAge MMPulseReadFile(int dir, const char *host, uint64_t now, MMPulse *cursor);
+// Retain the exact validated wire bytes for lossless forwarding.
 bool MMPulseValidate(const char *bytes, size_t size, MMPulse *pulse);
 bool MMPulseRequest(const char *bytes, size_t size, const char *host, char id[67]);

@@ -7,13 +7,13 @@
 typedef struct {
     uint64_t time, freeBytes, usedBytes;
     uint32_t cpuPct, phase;
-    bool gap;
+    uint8_t gap, reserved[7];
 } MMPoint;
 
 typedef struct {
     int fd;
     uint64_t generation, last, lastGap;
-    unsigned char active[871];
+    uint8_t active[871];
 } MMRing;
 
 typedef struct {

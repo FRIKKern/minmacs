@@ -26,30 +26,47 @@
       "span": 86400,
       "lossMiB": 9,
       "by": [
-        {
-          "owner": 1,
-          "lossMiB": 12
-        }
+        [
+          "cache",
+          12
+        ]
       ],
       "restMiB": -3
     },
-    "retention": "ok"
+    "retention": [
+      [
+        "codex",
+        -1,
+        "ok"
+      ]
+    ]
   },
   "work": {
     "age": 0,
-    "builds": 1,
-    "agents": 0,
-    "unknown": false
+    "builds": {
+      "swift": 1
+    },
+    "agents": {},
+    "unknown": 0
   },
   "tcp": {
     "age": 1,
     "listen": [
-      443
+      [
+        443,
+        "https"
+      ]
     ],
     "more": 0
   },
-  "t3": "up",
-  "relay": null,
+  "t3": [
+    "ok",
+    1
+  ],
+  "relay": [
+    "unknown",
+    null
+  ],
   "argv": [
     "/tmp/app"
   ]
