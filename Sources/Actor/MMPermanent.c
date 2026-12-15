@@ -11,33 +11,66 @@ bool MMCurrent(MMActor *a,const MMTarget *t,uint64_t expires) {
         !strcmp(a->approvalPulse.run,a->run);
 }
 
-static bool reservation(MMActor *a,const MMTarget *t,const MMGitProof *proof) {
+bool MMReservation(MMActor *a,const char *id,const char *owner,const char *release) {
     char file[64],buf[4096],hash[65];
     int releases=MMDir(a->dir,"releases",a->dev),owners=MMDir(a->dir,"owners",a->dev);
-    snprintf(file,sizeof file,"%s.json",t->row.id);
+    snprintf(file,sizeof file,"%s.json",id);
     bool ok=MMRead(owners,file,buf,sizeof buf);
     if (ok) {
         MMHash(buf,strlen(buf),hash);
-        ok=!strcmp(hash,proof->owner) && MMRead(releases,file,buf,sizeof buf);
+        ok=!strcmp(hash,owner) && MMRead(releases,file,buf,sizeof buf);
     }
     if (ok) {
         MMHash(buf,strlen(buf),hash);
-        snprintf(file,sizeof file,"%s.lock",t->row.id);
-        ok=!strcmp(hash,proof->release) && MMAbsent(releases,file) && t->row.expires>(uint64_t)time(NULL);
+        snprintf(file,sizeof file,"%s.lock",id);
+        ok=!strcmp(hash,release) && MMAbsent(releases,file);
     }
     if (releases>=0) close(releases);
     if (owners>=0) close(owners);
     return ok;
 }
 
-static bool git(MMProbe *p,const MMTarget *t,bool remove,uint64_t expires) {
-    char buf[4096];
+typedef struct {
+    MMActor *actor;
+    MMReceipt *receipt;
+} Observation;
+
+static void overtime(void *context) {
+    Observation *o=context;
+    MMReceipt *r=o->receipt;
+    if (!MMRecord(&o->actor->journal,r,MMUnknown,"git_overtime")) {
+        o->actor->journal.blocked=true;
+        r->stage=MMUnknown;
+        strcpy(r->reason,"git_overtime");
+    }
+    if (o->actor->publish) o->actor->publish(r);
+}
+
+// Only the live, approved path supplies an observation. Recovery can
+// query refs and registrations but never enters the removal path.
+static bool git(MMProbe *p,const MMTarget *t,Observation *o,uint64_t expires) {
+    char buf[4096],commit[PATH_MAX+16];
+    snprintf(commit,sizeof commit,"%s^{commit}",p->proof.branch);
     char *args[]={p->git,"--no-optional-locks","-c","core.fsmonitor=false","-c","core.untrackedCache=false",
         "-c","gc.auto=0","-c","core.hooksPath=/dev/null","-c","protocol.allow=never","--no-replace-objects",
-        "--git-dir",(char *)t->common,remove ? "worktree" : "rev-parse",remove ? "remove" : "--verify",
-        remove ? "--" : p->proof.branch,remove ? (char *)t->path : NULL,NULL};
-    if (!MMGitIdentity(p) || (remove && MMNow()>=expires) || MMRun(args,buf,sizeof buf)<0) return false;
-    if (remove) return true;
+        "--git-dir",(char *)t->common,o ? "worktree" : "rev-parse",o ? "remove" : "--verify",
+        o ? "--" : commit,o ? (char *)t->path : NULL,NULL};
+    if (!MMGitIdentity(p)) return false;
+    if (o) {
+        uint64_t deadline=expires*1000000000ULL;
+#ifdef MM_TEST_MODE
+        if (MMFault && !strcmp(MMFault,"slow-git")) {
+            char helper[PATH_MAX];
+            if (!MMExecutable(helper,"slow-git")) return false;
+            char *slow[sizeof args/sizeof *args+1];
+            slow[0]=helper;
+            memcpy(slow+1,args,sizeof args);
+            return MMRunObserved(slow,clock_gettime_nsec_np(CLOCK_MONOTONIC)+300000000,overtime,o);
+        }
+#endif
+        return MMRunObserved(args,deadline,overtime,o);
+    }
+    if (MMRun(args,buf,sizeof buf)<0) return false;
     buf[strcspn(buf,"\n")]=0;
     return !strcmp(buf,p->proof.head);
 }
@@ -49,14 +82,9 @@ static bool pinned(int fd,const char *path) {
         !lstat(path,&b) && a.st_ino==b.st_ino && a.st_dev==b.st_dev;
 }
 
-static bool metadata(MMProbe *p,const MMTarget *t,int registrations) {
+static bool metadata(MMProbe *p,const MMTarget *t,int common,int registrations) {
     char path[PATH_MAX],hash[65];
-    int common=MMStartupDir(t->common);
-    if (common<0) return false;
-    MMRow row={.bytes=MMUnknownSize};
-    MMMeasure(p,common,&row,hash);
-    close(common);
-    return row.bytes!=MMUnknownSize && !strcmp(hash,p->proof.metadata) &&
+    return MMGitMetadata(p,common,strrchr(t->admin,'/')+1,hash) && !strcmp(hash,p->proof.metadata) &&
         snprintf(path,sizeof path,"%s/worktrees",t->common)<PATH_MAX && pinned(registrations,path);
 }
 
@@ -76,7 +104,9 @@ static bool output(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,MM
     MMHash(key,n,hash);
     memset(part.rid,0,sizeof part.rid);
     strlcpy(part.rid,hash,33);
-    return MMRunAction(a,&child,&part,expires);
+    bool ok=MMRunAction(a,&child,&part,expires);
+    if (a->publish && part.stage) a->publish(&part);
+    return ok;
 }
 
 static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
@@ -102,8 +132,8 @@ static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     MMEndFacts(f);
     if (MMRecheckTree(a,t,f,*skip ? &proof : NULL) || *f->probe.outputDir ||
         !MMFreeBytes(parent,&r->beforeBytes)) goto end;
-    strcpy(r->manifest,fingerprint);
     if (!MMRecord(&a->journal,r,MMPrepared,"prepared") ||
+        !MMSaveWorktree(a,t,r,&proof,parent,leaf,admin) ||
         !MMRecord(&a->journal,r,MMCommitting,"committing")) goto end;
 #ifdef MM_TEST_MODE
     if (MMFault && !strcmp(MMFault,"check-watch")) {
@@ -120,37 +150,63 @@ static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
         if (sub<0 || !MMWriteNew(sub,".env","late",4)) abort();
         close(sub);
     }
+    if (MMFault && !strcmp(MMFault,"watch-event")) {
+        int fd=MMStartupDir(t->path);
+        if (fd<0 || !MMWriteNew(fd,"transient","",0) || unlinkat(fd,"transient",0)) abort();
+        // Restore stat values so the veto must come from EVFILT_VNODE.
+        struct timespec times[2]={f->watched[0].st_atimespec,f->watched[0].st_mtimespec};
+        if (futimens(fd,times)) abort();
+        close(fd);
+    }
     if (MMFault && !strcmp(MMFault,"lost-watch")) { close(f->queue); f->queue=-1; }
 #endif
     why="active";
     if (!MMActivity(a->home,&row,1,&occupied) || occupied) goto end;
     why="late_change";
     if (!pinned(repo,t->common) || !pinned(f->watches[0],t->path) ||
-        !metadata(&f->probe,t,registrations) || !git(&f->probe,t,false,expires) ||
+        !metadata(&f->probe,t,repo,registrations) || !git(&f->probe,t,NULL,expires) ||
         !MMInventoryHash(parent,leaf,*skip ? skip : NULL,digest) || strcmp(fingerprint,digest) ||
         (*skip && !MMAbsent(f->watches[0],skip)) ||
-        !reservation(a,t,&proof) || !MMCurrent(a,t,expires) ||
+        !MMReservation(a,row->id,proof.owner,proof.release) || !MMCurrent(a,t,expires) ||
         fstatat(parent,leaf,&st,AT_SYMLINK_NOFOLLOW) || st.st_ino!=row->ino ||
         (uint32_t)st.st_dev!=row->dev || !MMUnchanged(f)) goto end;
     started=true;
-    // The actor build waits for Git even on overtime. Never signal the child.
-    bool removed=git(&f->probe,t,true,expires);
+    MMCrash("p1-before");
+    Observation observation={a,r};
+    bool removed=git(&f->probe,t,&observation,expires);
+    MMCrash("p1-after");
+#ifdef MM_TEST_MODE
+    if (MMFault && !strcmp(MMFault,"post-reservation")) {
+        char name[48];
+        snprintf(name,sizeof name,"%s.lock",row->id);
+        int releases=MMDir(a->dir,"releases",a->dev);
+        if (releases<0 || !MMWriteNew(releases,name,"",0)) abort();
+        close(releases);
+    }
+#endif
     bool synced=MMSyncDir(parent) && MMSyncDir(registrations) && MMSyncDir(repo);
     ok=removed && synced && MMAbsent(parent,leaf) && MMAbsent(registrations,admin) &&
         lstat(t->path,&st)<0 && errno==ENOENT && MMFreeBytes(parent,&r->afterBytes) &&
-        reservation(a,t,&proof) && git(&f->probe,t,false,expires) && MMNow()<expires;
+        MMReservation(a,row->id,proof.owner,proof.release) && row->expires>(uint64_t)time(NULL) &&
+        git(&f->probe,t,NULL,expires) && !MMStudioStop(a);
 end:
     close(registrations);
+    if (started && r->stage==MMUnknown) {
+        if (!a->journal.blocked && MMRecoverWorktree(a,r)) return r->stage==MMDone;
+        ok=false;
+    }
     if (started && !ok) {
         MMRecord(&a->journal,r,MMUnknown,"reconcile_blocked");
         a->journal.blocked=true;
         return false;
     }
     if (!ok) {
-        MMRecord(&a->journal,r,changed ? MMPartial : MMFailed,why);
+        if (MMRecord(&a->journal,r,changed ? MMPartial : MMFailed,why)) MMForgetWorktree(a,r);
         return false;
     }
-    return MMRecord(&a->journal,r,MMDone,"deleted");
+    if (!MMRecord(&a->journal,r,MMDone,"deleted")) return false;
+    MMForgetWorktree(a,r);
+    return true;
 }
 
 static bool MMRemovalDecide(const MMTarget *t,const MMReceipt *r) {
@@ -158,15 +214,53 @@ static bool MMRemovalDecide(const MMTarget *t,const MMReceipt *r) {
         strlen(r->planHash)==64 && !strcmp(t->row.grade,"P") && !strcmp(t->row.reason,"verified");
 }
 
+bool MMRepositoryBind(MMActor *a,const char *common,MMRepository *binding) {
+    struct stat st;
+    if (!pinned(a->repo,common) || fstat(a->repo,&st) || st.st_uid!=getuid()) return false;
+    strcpy(binding->common,common);
+    binding->dev=(uint32_t)st.st_dev;
+    binding->ino=st.st_ino;
+    return true;
+}
+
+// The host lock covers the actor lifetime. A nested operation borrows the
+// worker's open file description and must prove it names the same directory.
+bool MMRepositoryLock(MMActor *a,const MMRepository *binding) {
+    if (binding->common[PATH_MAX-1] || !binding->ino) return false;
+    bool inherited=a->repo>=0;
+    if (!inherited) {
+        a->repo=MMStartupDir(binding->common);
+        if (a->repo<0) return false;
+        if (flock(a->repo,LOCK_EX|LOCK_NB)) { MMRepositoryUnlock(a); return false; }
+    }
+    MMRepository live;
+    if (MMRepositoryBind(a,binding->common,&live) && live.dev==binding->dev &&
+        live.ino==binding->ino) return true;
+    if (!inherited) MMRepositoryUnlock(a);
+    return false;
+}
+
+void MMRepositoryUnlock(MMActor *a) {
+    close(a->repo);
+    a->repo=-1;
+}
+
 bool MMRemovalApply(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
                     MMActFacts *f,int parent,const char *leaf) {
     if (!MMRemovalDecide(t,r) || !MMCurrent(a,t,expires)) return false;
-    if (*t->row.rid) return MMQuarantine(a,t,r,expires,f,parent,leaf);
-    int repo=MMStartupDir(t->common);
-    if (repo<0) return false;
-    bool ok=!flock(repo,LOCK_EX|LOCK_NB) && pinned(repo,t->common) &&
-        worktree(a,t,r,expires,f,parent,leaf,repo);
-    // Hold both locks on an uncertain Git outcome until the actor exits.
-    if (!a->journal.blocked) close(repo);
+    bool inherited=a->repo>=0;
+    if (!inherited) {
+        a->repo=MMStartupDir(t->common);
+        if (a->repo<0) return false;
+        if (flock(a->repo,LOCK_EX|LOCK_NB)) {
+            MMRepositoryUnlock(a);
+            MMRecord(&a->journal,r,MMFailed,"repository_busy");
+            return false;
+        }
+    }
+    bool ok=pinned(a->repo,t->common) && (*t->row.rid ?
+        MMQuarantine(a,t,r,expires,f,parent,leaf) :
+        worktree(a,t,r,expires,f,parent,leaf,a->repo));
+    if (!inherited && !a->journal.blocked) MMRepositoryUnlock(a);
     return ok;
 }

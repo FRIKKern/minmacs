@@ -38,7 +38,8 @@ typedef struct {
 } MMAllowedVolume;
 
 typedef struct {
-    int dir, supportFD, homeFD, returns, lock;
+    int dir, supportFD, homeFD, returns, lock, repo;
+    void (*publish)(const MMReceipt *);
     char root[PATH_MAX], home[PATH_MAX], host[33], run[33], volume[37];
     dev_t dev;
     bool migrating;
@@ -98,6 +99,18 @@ bool MMDigest(int parent, const char *name, char digest[65], uint64_t *files, ui
 bool MMRunAction(MMActor *a, const MMTarget *t, MMReceipt *r, uint64_t expires);
 bool MMRemovalApply(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
                     MMActFacts *f,int parent,const char *leaf);
+typedef struct {
+    char common[PATH_MAX];
+    uint64_t dev, ino;
+} MMRepository;
+bool MMRepositoryBind(MMActor *a,const char *common,MMRepository *binding);
+bool MMRepositoryLock(MMActor *a,const MMRepository *binding);
+void MMRepositoryUnlock(MMActor *a);
+bool MMReservation(MMActor *a,const char *id,const char *owner,const char *release);
+bool MMSaveWorktree(MMActor *a,const MMTarget *t,MMReceipt *r,const MMGitProof *proof,
+                    int parent,const char *leaf,const char *registration);
+void MMForgetWorktree(MMActor *a,const MMReceipt *r);
+bool MMRecoverWorktree(MMActor *a,MMReceipt *r);
 bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
                   MMActFacts *f,int parent,const char *leaf);
 bool MMQuarantineRecover(MMActor *a,MMReceipt *r,int q);

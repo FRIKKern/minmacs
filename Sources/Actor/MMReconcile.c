@@ -63,8 +63,12 @@ bool MMReconcile(MMActor *a) {
                 bool deleted=r.stage==MMCommitting;
                 ok=r.permanentConsent==1 && !strcmp(r.host,a->host) &&
                     MMRecord(&a->journal,&r,deleted ? MMDone : MMRestored,deleted ? "deleted" : "put_back");
-            } else if (r.stage==MMPrepared) ok=MMRecord(&a->journal,&r,MMFailed,"interrupted");
-            else if (r.stage==MMCommitting || r.stage==MMIsolated || r.stage==MMUnknown) ok=false;
+            } else if (r.kind=='W' && (r.stage==MMCommitting || r.stage==MMUnknown)) {
+                ok=MMRecoverWorktree(a,&r);
+            } else if (r.stage==MMPrepared) {
+                ok=MMRecord(&a->journal,&r,MMFailed,"interrupted");
+                if (ok && r.kind=='W') MMForgetWorktree(a,&r);
+            } else if (r.stage==MMCommitting || r.stage==MMIsolated || r.stage==MMUnknown) ok=false;
             continue;
         }
         if (r.stage==MMCommitting || r.stage==MMRestoring) ok=MMInterrupted(a,&r);

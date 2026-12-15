@@ -46,13 +46,14 @@ typedef struct {
     uint64_t *seen, total;
     unsigned count;
     bool tree;
+    const char *registration;
     dev_t dev;
     CC_SHA256_CTX digest;
 } Walk;
 
 // One device per walk, so inode alone completes the key. Refuse a partial
 // traversal as a source of eligibility, even when some bytes were measurable.
-static const char *walk(Walk *w, int dir, unsigned depth) {
+static const char *walk(Walk *w,int dir,unsigned depth,bool registrations,bool refs) {
     if (depth > 48) return "depth_limit";
     struct attrlist attrs = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
@@ -79,24 +80,49 @@ static const char *walk(Walk *w, int dir, unsigned depth) {
                 if (w->tree) return "link_or_special";
                 continue;
             }
+            // Still validate every registration before invoking Git. Only
+            // this checkout contributes to the hash, and sibling removal
+            // changes the container mtime even when our admin is unchanged.
+            bool container=w->registration && !depth && !strcmp(name,"worktrees");
+            bool exclude=(registrations && strcmp(name,w->registration)) ||
+                (container && !*w->registration);
+            CC_SHA256_CTX saved;
+            if (exclude) saved=w->digest;
             CC_SHA256_Update(&w->digest, name, (CC_LONG)strlen(name)+1);
             CC_SHA256_Update(&w->digest, &e->type, sizeof e->type);
-            CC_SHA256_Update(&w->digest, &e->mtime, sizeof e->mtime);
+            if (!container) CC_SHA256_Update(&w->digest, &e->mtime, sizeof e->mtime);
             CC_SHA256_Update(&w->digest, &e->mode, sizeof e->mode);
             CC_SHA256_Update(&w->digest, &e->ino, sizeof e->ino);
             if (e->type == VDIR) {
                 int child = MMDir(dir, name, w->dev);
                 if (child < 0) return "volume";
-                const char *why = walk(w, child, depth+1);
+                const char *why = walk(w,child,depth+1,container,refs || !strcmp(name,"refs"));
                 close(child);
                 if (why) return why;
                 CC_SHA256_Update(&w->digest, "\0", 1);
+                if (exclude) w->digest=saved;
                 continue;
             }
+            if (exclude) return "incomplete";
             if (e->length < sizeof *e || (e->got.fileattr & attrs.fileattr) != attrs.fileattr || !e->ino || e->allocated < 0)
                 return "incomplete";
             if (w->tree && e->links != 1) return "hardlink";
             CC_SHA256_Update(&w->digest, &e->size, sizeof e->size);
+            if (w->registration && (refs || !strcmp(name,"HEAD") || !strcmp(name,"packed-refs") ||
+                !strcmp(name,"config") || !strcmp(name,"config.worktree"))) {
+                int fd=MMRegular(dir,name,w->dev);
+                if (fd<0) return "unreadable";
+                char data[8192];
+                off_t left=e->size;
+                while (left>0) {
+                    ssize_t got=read(fd,data,sizeof data);
+                    if (got<=0 || got>left) break;
+                    CC_SHA256_Update(&w->digest,data,(CC_LONG)got);
+                    left-=got;
+                }
+                close(fd);
+                if (left) return "incomplete";
+            }
             unsigned slot = (e->ino * 2654435761u) & (Slots-1);
             while (w->seen[slot] && w->seen[slot] != e->ino) slot = (slot+1) & (Slots-1);
             if (!w->seen[slot]) {
@@ -107,10 +133,10 @@ static const char *walk(Walk *w, int dir, unsigned depth) {
     }
 }
 
-void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]) {
-    Walk w = {.dev=p->dev, .tree=hash != NULL, .seen=calloc(Slots, sizeof(uint64_t))};
+static void measure(MMProbe *p,int dir,MMRow *row,char hash[65],const char *registration) {
+    Walk w = {.registration=registration, .dev=p->dev, .tree=hash != NULL, .seen=calloc(Slots, sizeof(uint64_t))};
     CC_SHA256_Init(&w.digest);
-    const char *why = w.seen ? walk(&w, dir, 0) : "memory";
+    const char *why = w.seen ? walk(&w,dir,0,false,false) : "memory";
     free(w.seen);
     if (why) { strcpy(row->reason, why); return; }
     row->bytes = w.total;
@@ -120,6 +146,19 @@ void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]) {
         CC_SHA256_Final(sum, &w.digest);
         MMHash(sum, sizeof sum, hash);
     } else strcpy(row->reason, "metadata_only");
+}
+
+void MMMeasure(MMProbe *p,int dir,MMRow *row,char hash[65]) {
+    measure(p,dir,row,hash,NULL);
+}
+
+bool MMGitMetadata(MMProbe *p,int common,const char *registration,char hash[65]) {
+    MMRow row={.bytes=MMUnknownSize};
+    int fd=openat(common,".",O_DIRECTORY|O_CLOEXEC);
+    if (fd<0) return false;
+    measure(p,fd,&row,hash,registration);
+    close(fd);
+    return row.bytes!=MMUnknownSize;
 }
 
 static bool group(MMProbe *p, int fd) {

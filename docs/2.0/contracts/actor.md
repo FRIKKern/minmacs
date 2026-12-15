@@ -64,23 +64,60 @@ at execution. A permanent job reports `outcome: "deleted"` and
 available space on the target filesystem immediately before and after.
 Other writers and APFS snapshots may affect the difference.
 
-For a producer directory the actor writes a synced, read-back manifest
-inside a private per-rid directory on the source volume. The manifest
-binds the original parent, volume UUID, plan hash and ordered inventory.
-An exclusive rename isolates the payload. Before committing, recovery
-can only move the intact payload back to a free original path. After
-committing, the actor removes entries in reverse order. A restart accepts
-only a verified prefix of the same inventory. A second checkpoint records
-verified absence before the manifest itself goes away. An ambiguous
-remnant blocks the actor. Recovery never starts the next target.
+The actor owns the host lock on the private v2 directory. It also locks
+the checkout's common Git directory for each permanent operation, including
+standalone producer output. Nested output borrows the checkout's lock.
+The journal binds each manifest by SHA-256. Both kinds of manifest record
+the common Git path, device and inode. Recovery requires that same lock and
+identity before touching a payload or reconciling a checkout. Contention
+refuses a live action and blocks recovery.
 
-A linked checkout may include a producer directory whose exact outputs
-were approved through the checkout fingerprint. It gets a separate rid.
-The actor rechecks the remaining checkout under host and repository locks
-and watches only its root, HEAD and index through one kqueue. It verifies
-the remaining inventory, release, merge evidence and process activity
-again before plain Git worktree removal. An uncertain Git outcome blocks
-the actor and is never retried automatically.
+For a producer directory (P2), the actor writes a synced, read-back manifest
+inside a private per-rid directory on the source volume. It binds the
+original parent, volume UUID, plan hash and ordered inventory. An exclusive
+rename isolates the payload. Before committing, recovery can only move the
+intact payload back to a free original path.
+
+After full sync and read-back of the committing receipt, the actor writes
+that receipt to a new private file, full-syncs and verifies it, renames it
+exclusively to `Q/<rid>/commit` and full-syncs its directory. A committing
+record without this matching seal blocks recovery. Live and restarted
+deletion both require the exact receipt, including permanent consent,
+serial and manifest digest. The actor removes entries in reverse order.
+A restart accepts only a verified prefix of the inventory. A checkpoint
+records verified absence before the seal and manifest are retired. Recovery
+never starts the next target.
+
+For a linked checkout (P1), the fingerprint covers the checkout's own
+registration and shared Git metadata. Removing a sibling registration
+does not invalidate it. An approved output directory gets a separate rid
+and a separate receipt in the same job, visible live and after restart.
+The actor watches the checkout root, HEAD and index through one kqueue.
+It rechecks the remaining inventory, release, merge evidence and process
+activity before plain Git worktree removal.
+
+Before committing, the actor full-syncs and verifies
+`v2/journal/<rid>.p1.manifest`. This records the checkout path and identity,
+inventory hash, registration name, branch, HEAD, repository evidence and
+consent. If Git runs past the monotonic deadline, the actor journals and
+publishes `unknown` with reason `git_overtime`. It keeps both locks and
+waits for Git to exit without sending a signal. Reconciliation checks
+the checkout, registration directory, Git's NUL-delimited worktree list
+and branch commit. Verified absence with the branch and commit intact
+means deleted. An intact, unchanged, registered checkout means failed
+with reason `interrupted`. Conflicting evidence or Studio DELETE STOP
+blocks recovery. Startup never runs the removal command.
+
+## M3b scope and pending M6 trials
+
+Discovery and live actions currently cover the home volume only. Startup
+also scans quarantine on all enrolled additional internal APFS volumes.
+An unverifiable repository or remnant blocks recovery. Wiring and verifying
+live targets on enrolled secondary volumes awaits the authorized Air/Studio
+M6 trial. That trial still needs a physical isolated 2 GiB APFS volume for
+space accounting, interactive Touch ID on Air and the Studio screen-sharing
+password dialog. The software fixtures use disposable repositories, local
+bare remotes, simulated GitHub replies and test-only authentication decisions.
 
 ## Reversible recovery
 

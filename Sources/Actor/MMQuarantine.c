@@ -13,6 +13,7 @@ typedef struct {
 
 typedef struct {
     char rid[65], host[33], path[PATH_MAX], planHash[65], volume[37], inventory[65];
+    MMRepository repo;
     uint64_t parent, q, dev;
     uint32_t count, permanentConsent;
     Item items[];
@@ -214,12 +215,47 @@ static bool erase(MMActor *a,int dir,const Inventory *m,unsigned count) {
     return MMAbsent(dir,"payload") && MMSyncDir(dir);
 }
 
+// Only a successful, synced and read-back MMRecord reaches this point.
+// Bind the entire receipt (including serial, consent, rid and manifest).
+static bool seal(int dir,const MMReceipt *r) {
+    if (!MMWriteNew(dir,"commit.tmp",r,sizeof *r)) return false;
+    return !renameatx_np(dir,"commit.tmp",dir,"commit",RENAME_EXCL) &&
+        MMSyncDir(dir) && MMFullSyncFile(dir);
+}
+
+static bool sealed(int dir,const MMReceipt *r) {
+    int fd=MMOpenFile(dir,"commit",O_RDONLY);
+    if (fd<0) return false;
+    MMReceipt proof;
+    struct stat st;
+    bool ok=!fstat(fd,&st) && st.st_size==sizeof proof &&
+        read(fd,&proof,sizeof proof)==sizeof proof && !memcmp(&proof,r,sizeof proof) &&
+        MMFullSyncFile(fd) && MMFullSyncFile(dir);
+    close(fd);
+    return ok;
+}
+
+// The absence checkpoint has a new serial. Compare its remaining seal
+// with the original consented receipt before retiring either witness.
+static bool retireSeal(MMActor *a,int dir,const MMReceipt *checkpoint) {
+    for (unsigned i=a->journal.count;i;i--) {
+        const MMReceipt *r=a->journal.records+i-1;
+        if (r->serial>=checkpoint->serial || strcmp(r->rid,checkpoint->rid)) continue;
+        return r->stage==MMCommitting && r->permanentConsent==1 && r->kind=='Q' &&
+            !strcmp(r->reason,"committing") && !strcmp(r->manifest,checkpoint->manifest) &&
+            !strcmp(r->planHash,checkpoint->planHash) && sealed(dir,r) && !MMStudioStop(a) &&
+            !unlinkat(dir,"commit",0) && MMSyncDir(dir);
+    }
+    return false;
+}
+
 static bool tidy(MMActor *a,MMReceipt *r,int q,int dir,bool deleted) {
     if (MMStudioStop(a)) return false;
     if (dir>=0) {
         struct stat st,entry;
         if (fstat(dir,&st) || fstatat(q,r->rid,&entry,AT_SYMLINK_NOFOLLOW) ||
             st.st_dev!=entry.st_dev || st.st_ino!=entry.st_ino || !MMAbsent(dir,"payload")) return false;
+        if (!MMAbsent(dir,"commit") && (!deleted || !retireSeal(a,dir,r))) return false;
         if (!MMAbsent(dir,"manifest")) {
             Inventory *m=readManifest(dir,r);
             if (!m) return false;
@@ -243,7 +279,7 @@ static bool knownEntries(int dir) {
         struct dirent *e=readdir(list);
         if (!e) { ok=!errno; break; }
         const char *s=e->d_name;
-        ok=!strcmp(s,".") || !strcmp(s,"..") || !strcmp(s,"manifest") || !strcmp(s,"payload");
+        ok=!strcmp(s,".") || !strcmp(s,"..") || !strcmp(s,"manifest") || !strcmp(s,"payload") || !strcmp(s,"commit");
     }
     closedir(list);
     return ok;
@@ -255,11 +291,13 @@ static bool finish(MMActor *a,MMReceipt *r,int q,int dir,int parent,const char *
     if (!knownEntries(dir) || !same(parent,m->parent,m->dev) || !same(q,m->q,m->dev) || MMStudioStop(a)) return false;
     bool deleted=r->stage==MMCommitting;
     struct stat st;
+    if (!MMRepositoryLock(a,&m->repo)) return false;
     if (deleted) {
-        if (!MMAbsent(parent,leaf) || !verify(m,dir,"payload",resume,&count) ||
+        if (!sealed(dir,r) || !MMAbsent(parent,leaf) || !verify(m,dir,"payload",resume,&count) ||
             !erase(a,dir,m,count) || !MMAbsent(parent,leaf) ||
             !lstat(m->path,&st) || errno!=ENOENT) return false;
     } else {
+        if (!MMAbsent(dir,"commit")) return false;
         if (!MMAbsent(dir,"payload") &&
             (!MMAbsent(parent,leaf) || !verify(m,dir,"payload",false,&count) || MMStudioStop(a) ||
              renameatx_np(dir,"payload",parent,leaf,RENAME_EXCL))) return false;
@@ -278,20 +316,22 @@ bool MMQuarantineRecover(MMActor *a,MMReceipt *r,int q) {
         r->stage!=MMCommitting)) return false;
     int dir=MMPrivateDir(q,r->rid,false);
     bool deleted=r->stage==MMCommitting;
-    bool ok=false;
-    if (!strcmp(r->reason,deleted ? "payload_absent" : "original_intact") &&
-        (dir>=0 || MMAbsent(q,r->rid))) ok=tidy(a,r,q,dir,deleted);
-    else if (dir>=0) {
-        Inventory *m=readManifest(dir,r);
-        if (m) {
-            char leaf[NAME_MAX+1],uuid[37];
-            int parent=MMRemovalWallWhyNot(a,m->path,leaf);
-            ok=parent>=0 && MMVolume(q,uuid) && !strcmp(uuid,m->volume) &&
-                finish(a,r,q,dir,parent,leaf,m,true);
-            if (parent>=0) close(parent);
-            free(m);
-        }
+    bool checkpoint=!strcmp(r->reason,deleted ? "payload_absent" : "original_intact");
+    bool inherited=a->repo>=0,ok=false;
+    Inventory *m=dir>=0 ? readManifest(dir,r) : NULL;
+    if (m && MMRepositoryLock(a,&m->repo)) {
+        char leaf[NAME_MAX+1],uuid[37];
+        int parent=MMRemovalWallWhyNot(a,m->path,leaf);
+        ok=parent>=0 && knownEntries(dir) && MMVolume(q,uuid) && !strcmp(uuid,m->volume) &&
+            same(q,m->q,m->dev) && same(parent,m->parent,m->dev) &&
+            (checkpoint ? tidy(a,r,q,dir,deleted) : finish(a,r,q,dir,parent,leaf,m,true));
+        if (parent>=0) close(parent);
+        if (!inherited) MMRepositoryUnlock(a);
+    } else if (checkpoint && dir>=0 && MMAbsent(dir,"manifest") && MMAbsent(dir,"commit")) {
+        // Only the empty private directory can remain after witness cleanup.
+        ok=tidy(a,r,q,dir,deleted);
     }
+    free(m);
     if (dir>=0) close(dir);
     return ok;
 }
@@ -307,7 +347,8 @@ bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     const MMRow *row=&t->row;
     bool occupied=false;
     r->kind='Q';
-    if (!m || !*row->rid || strcmp(f->probe.outputDir,leaf) || !MMCurrent(a,t,expires) ||
+    if (!m || !MMRepositoryBind(a,t->common,&m->repo) || !*row->rid ||
+        strcmp(f->probe.outputDir,leaf) || !MMCurrent(a,t,expires) ||
         fstat(parent,&st) || (uint32_t)st.st_dev!=row->dev) goto end;
     m->parent=st.st_ino;
     m->dev=row->dev;
@@ -337,7 +378,7 @@ bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     MMEndFacts(f);
     if (MMMustKeep(a,t,f) || !verify(saved,parent,leaf,false,&count) ||
         !MMActivity(a->home,&row,1,&occupied) || occupied || !MMUnchanged(f) ||
-        !MMCurrent(a,t,expires) || fstatat(parent,leaf,&st,AT_SYMLINK_NOFOLLOW) ||
+        !MMRepositoryLock(a,&saved->repo) || !MMCurrent(a,t,expires) || fstatat(parent,leaf,&st,AT_SYMLINK_NOFOLLOW) ||
         st.st_ino!=row->ino || (uint32_t)st.st_dev!=m->dev ||
         renameatx_np(parent,leaf,dir,"payload",RENAME_EXCL)) goto end;
     MMCrash("q-renamed");
@@ -347,7 +388,9 @@ bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     free(saved);
     saved=readManifest(dir,r);
     if (!saved || !verify(saved,dir,"payload",false,&count) || !MMAbsent(parent,leaf) ||
-        !MMCurrent(a,t,expires) || !MMRecord(&a->journal,r,MMCommitting,"committing")) goto end;
+        !MMCurrent(a,t,expires) || !MMRecord(&a->journal,r,MMCommitting,"committing") ||
+        !seal(dir,r)) goto end;
+    MMCrash("committing");
     ok=finish(a,r,q,dir,parent,leaf,saved,false);
 end:
     if (!ok && created) {

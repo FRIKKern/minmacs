@@ -104,12 +104,26 @@ static void publish(const MMReceipt *r) {
         return;
     }
     appendJob(r);
+    // Keep the aggregate first in reverse enumeration, including while
+    // approval is pending. Restart naturally sees nested receipts first.
+    if (active && jobCount>1 && !strcmp(jobs[jobCount-2].rid,work.receipt.rid) &&
+        !strcmp(r->job,work.receipt.job)) {
+        jobs[jobCount-1]=jobs[jobCount-2];
+        jobs[jobCount-2]=*r;
+        requests[@(work.receipt.request)]=@(jobCount-1);
+    }
+}
+
+static void progress(const MMReceipt *r) {
+    pthread_mutex_lock(&mutex);
+    publish(r);
+    pthread_mutex_unlock(&mutex);
 }
 
 static unsigned reservationSize(const MMApproval *b) {
     if (*b->rid) return 0;
     // A P1 can require one separate five-record producer transaction.
-    return (!strcmp(b->mode,"permanent") ? 8 : 4)*b->count+2;
+    return (!strcmp(b->mode,"permanent") ? 9 : 4)*b->count+2;
 }
 
 static bool stillCurrent(bool undo) {
@@ -176,6 +190,13 @@ static void execute(void) {
         for (unsigned i=0;i<work.plan.count;i++) {
             MMReceipt target=work.receipt;
             if (i) newID(target.rid);
+#ifdef MM_TEST_MODE
+            if (i && MMFault && !strcmp(MMFault,"between-trees")) {
+                if (!MMWriteNew(actor.dir,"first-done","",0)) abort();
+                for (unsigned k=0;k<1000 && MMAbsent(actor.dir,"continue");k++) usleep(10000);
+                if (MMAbsent(actor.dir,"continue")) abort();
+            }
+#endif
             target.permanentConsent=!strcmp(work.approval.mode,"permanent");
             bool ok=MMRunAction(&actor,work.plan.targets+i,&target,work.plan.expires);
             if (!ok && target.stage>=MMPrepared && target.stage<=MMCommitting) {
@@ -184,14 +205,14 @@ static void execute(void) {
                 strcpy(target.reason,"reconcile_blocked");
             }
             if (!target.stage) { target.stage=MMFailed; strcpy(target.reason,"kept"); }
-            if (i) {
-                pthread_mutex_lock(&mutex);
-                publish(&target);
-                pthread_mutex_unlock(&mutex);
-            }
+            if (i) progress(&target);
             if (!i) result=target;
             if (!ok) {
-                if (i) { result.stage=MMPartial; strcpy(result.reason,"kept"); }
+                if (i) {
+                    result.stage=MMPartial;
+                    strcpy(result.reason,"kept");
+                    MMRecord(&actor.journal,&result,MMPartial,"kept");
+                }
                 break;
             }
         }
@@ -343,6 +364,7 @@ static bool bridge(void) {
         strcpy(actor.host,p->host);
         strcpy(actor.run,p->run);
         requests=[NSMutableDictionary dictionary];
+        actor.publish=progress;
         if (!MMStudioStop(&actor)) {
             actor.returns=MMPrivateDir(actor.dir,"returns",true);
             bool journal=MMJournalOpen(&actor.journal,actor.dir);
