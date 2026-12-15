@@ -133,7 +133,9 @@ aggregate RSS or one second of CPU, including reaped children.
 The supervisor keeps the group ID established at spawn even if the
 leader exits first. It allows 500 ms for group cleanup before reporting
 a failed slice. The next probe can start only after the leader has been
-reaped and the old group has disappeared. The supervisor limits each reply
+reaped and the old group has disappeared. Once the leader is reaped,
+the supervisor only checks for group existence because the ID may have
+been reused. The supervisor limits each reply
 to 256 KiB and the derived index to 640 rows. Three failures within ten minutes pause
 the worker for fifteen minutes. Failed checks retain old sizes and ages.
 A partial listener or staged scan leaves the last complete batch intact.
@@ -154,6 +156,9 @@ the private `inventory.cursor` file. A lost stream, root change or unmount
 retires the helper. The supervisor sends SIGTERM to the helper's group.
 If the helper is still running after 100 ms, the supervisor sends SIGKILL
 to the group and polls for exit for up to another 500 ms.
+The watch thread keeps up to four late children and checks for exit
+without blocking during normal operation and once more at shutdown.
+If all four slots are occupied, a replacement waits for a free slot.
 Only a replacement stream that started successfully
 can trigger a fresh scan. Heartbeats report liveness alone.
 Checkout, Git administration and evidence changes invalidate tree verdicts

@@ -91,10 +91,9 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
         waiting = 0;
     }
     if (waiting_pgid) {
-        if (killpg(waiting_pgid,0) != -1 || errno != ESRCH) {
-            killpg(waiting_pgid,SIGKILL);
-            return false;
-        }
+        // Once reaped, the leader no longer pins this number. Even an
+        // unrelated group blocks a new probe, but must never be signalled.
+        if (killpg(waiting_pgid,0) != -1 || errno != ESRCH) return false;
         waiting_pgid = 0;
     }
     char path[PATH_MAX];

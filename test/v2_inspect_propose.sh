@@ -61,17 +61,20 @@ clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mm
 check "probes: pressure, build, unknown, quiet, SPRINT quota, coverage loss and partial ages" 0 "$?"
 
 vi_fixture() {
+  vi_target=$2
+  set -- "test/v2_inspect_propose/$1.c"
+  # The watch driver includes MMWatch.c to delay one helper's exit.
+  if [ "$1" != test/v2_inspect_propose/watch.c ]; then set -- "$@" Sources/Daemon/MMWatch.c; fi
   clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources \
-    "test/v2_inspect_propose/$1.c" Sources/Daemon/MMWatch.c Sources/Core/V2/MMRing.c \
-    Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c Sources/Probe/MMShared.c -o "$2"
+    "$@" Sources/Core/V2/MMRing.c Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c Sources/Probe/MMShared.c -o "$vi_target"
 }
 mkdir "$vi/watch" && vi_fixture watch "$vi/watch/driver" &&
   ln "$vi/watch/driver" "$vi/watch/minmacs-events" &&
   fixture_run 12 "$vi/watch/driver" "$vi/watch"
-check "watch: retire and reap stopped helpers on heartbeat loss and shutdown" 0 "$?"
+check "watch: reap a late exit during the next stream and bound shutdown" 0 "$?"
 mkdir "$vi/drain-home" && vi_fixture drain "$vi/drain" &&
   fixture_run 8 "$vi/drain" "$vi/drain-home"
-check "probe: keep a surviving group after the leader is reaped until ESRCH" 0 "$?"
+check "probe: block until ESRCH without signalling a surviving or recycled group" 0 "$?"
 vi_fixture freshness "$vi/freshness" && fixture_run 5 "$vi/freshness"
 check "propose: reject replaced, changed or missing proof during the activity scan" 0 "$?"
 mkdir "$vi/chain" && cp "$vi/minmacs-probe-test" "$vi/minmacs-chain" "$vi/chain/" &&

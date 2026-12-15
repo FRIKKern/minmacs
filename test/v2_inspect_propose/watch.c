@@ -10,6 +10,20 @@
 #include <unistd.h>
 
 static atomic_uint starts, losses;
+static atomic_int delayed;
+
+// Leave the first helper stopped until its replacement has started.
+static int delayExit(pid_t group, int sig) {
+    assert(group > 1 && group != getpgrp());
+    if (sig == SIGKILL && !delayed) {
+        delayed = group;
+        return 0;
+    }
+    return killpg(group,sig);
+}
+#define killpg delayExit
+#include "Daemon/MMWatch.c"
+#undef killpg
 
 uint64_t MMSeconds(void) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000000000;
@@ -37,7 +51,7 @@ static pid_t stopped(int dir, unsigned number) {
     return pid;
 }
 
-static void retired(pid_t pid) {
+static void checkRetired(pid_t pid) {
     assert(waitpid(pid,NULL,WNOHANG) == -1 && errno == ECHILD);
     assert(killpg(pid,0) == -1 && errno == ESRCH);
 }
@@ -46,6 +60,7 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     if (strstr(argv[0],"/minmacs-events")) {
         pid_t pid = getpid();
+        signal(SIGTERM,SIG_IGN);
         assert(pwrite(3,&pid,sizeof pid,0) == sizeof pid);
         assert(write(STDOUT_FILENO,"S",1) == 1);
         raise(SIGSTOP);
@@ -56,12 +71,21 @@ int main(int argc, char **argv) {
     MMWatchStart(argv[1],dir);
     pid_t first = stopped(dir,1);
     pid_t second = stopped(dir,2);
-    assert(losses == 1 && first != second);
-    retired(first);
+    assert(losses == 1 && first != second && delayed == first);
+    assert(getpgid(first) == first && !kill(first,SIGCONT));
+    // Observe without consuming the exit. The active watch must reap it
+    // before another stream loss or shutdown.
+    for (unsigned i = 0; i < 150; i++) {
+        siginfo_t info = {0};
+        if (waitid(P_PID,first,&info,WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD) break;
+        usleep(10000);
+    }
+    checkRetired(first);
+    assert(losses == 1);
     uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     MMWatchStop();
     assert(clock_gettime_nsec_np(CLOCK_MONOTONIC)-start < 1500000000 && losses == 2);
-    retired(second);
+    checkRetired(second);
     close(dir);
     return 0;
 }

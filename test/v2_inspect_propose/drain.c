@@ -1,23 +1,31 @@
 // Keep a real grandchild alive across the drain deadline by withholding
-// SIGKILL. All existence checks and the eventual group kill go to Darwin.
+// SIGKILL. Once it exits, simulate reuse before the next daemon check.
 #include <assert.h>
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <unistd.h>
 
 static pid_t held;
-static unsigned attempts;
+static unsigned signals, reuseChecks, launches;
+static int reused;
 static int delayKill(pid_t group, int sig) {
     assert(group > 1 && group != getpgrp());
-    if (sig == SIGKILL && (!held || group == held)) {
-        held = group;
-        attempts++;
+    if (!held && sig == SIGKILL) held = group;
+    if (group == held && sig) {
+        signals++;
+        return 0;
+    }
+    if (group == held && reused) {
+        reuseChecks++;
         return 0;
     }
     return killpg(group,sig);
 }
 #define killpg delayKill
+#define posix_spawn(...) (launches++, posix_spawn(__VA_ARGS__))
 #include "Daemon/MMInventory.c"
+#undef posix_spawn
 #undef killpg
 
 int main(int argc, char **argv) {
@@ -32,11 +40,18 @@ int main(int argc, char **argv) {
     fclose(f);
     assert(group == held && group > 1 && child > 1 && getpgid(child) == group);
     assert(waitpid(group,NULL,WNOHANG) == -1 && errno == ECHILD);
+    assert(signals == 1);
+    signals = 0;
     bool overlapped = MMProbeRun(argv[1],"fixture","discover",NULL,&reply);
-    assert(!killpg(group,SIGKILL));
+    assert(getpgid(child) == group && !kill(child,SIGKILL));
     for (unsigned i = 0; i < 100 && !killpg(group,0); i++) usleep(10000);
     assert(killpg(group,0) == -1 && errno == ESRCH);
-    assert(!overlapped && attempts >= 2);
+    assert(!overlapped && launches == 1 && !signals);
+    reused = 1;
+    assert(!MMProbeRun(argv[1],"fixture","discover",NULL,&reply));
+    assert(reuseChecks && launches == 1 && !signals);
+    reused = 0;
     assert(MMProbeRun(argv[1],"fixture","discover",NULL,&reply));
+    assert(launches == 2 && !signals);
     return 0;
 }
