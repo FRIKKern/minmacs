@@ -159,10 +159,10 @@ Flags: `--json`.
 
 #### `mode`
 
-Show or set an expert's mode.
+Show every expert's mode, or read or set one.
 
 ```
-mode <expert> [idle|proactive|eager] [--dry-run] [--json]
+mode [<expert> [idle|proactive|eager]] [--dry-run] [--json]
 ```
 
 Flags: `--dry-run`, `--json`.

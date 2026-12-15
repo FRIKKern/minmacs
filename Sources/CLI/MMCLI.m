@@ -358,10 +358,15 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     // Check every argument before the preview exemption. Experts can consume
     // option values that MMArgs would count as positional words.
     if ([spec.verb isEqual:@"mode"]) {
-        // Resolve inserts the expert for the WorkForest alias.
+        // Only the top-level query takes an expert. Resolve supplies WorkForest's own ID.
+        BOOL canNameExpert = [a.program isEqual:@"minmacs"];
         NSUInteger start = [a.program isEqual:@"workforest"] && [a.all.firstObject isEqual:@"workforest"] ? 1 : 0;
-        for (NSUInteger i = start; i < a.all.count; i++)
-            if (![@[@"--json", @"--help", @"-h"] containsObject:a.all[i]]) return YES;
+        for (NSUInteger i = start; i < a.all.count; i++) {
+            NSString *word = a.all[i];
+            if ([@[@"--json", @"--help", @"-h"] containsObject:word]) continue;
+            if (!canNameExpert || !MMExpertNamed(word.lowercaseString)) return YES;
+            canNameExpert = NO;
+        }
         return NO;
     }
     // Only the bare flag is a preview every verb understands. A valued flag must

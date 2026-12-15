@@ -32,9 +32,18 @@ if [ "$m0_rc" = 0 ]; then
   m0_refused locohost where 3000 --port=--go
   m0_prefs="$m0_home/Preferences/no.guerrilla.minmacs.plist"
   cp "$m0_prefs" "$m0_home/prefs-before"
+  MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode --json >"$m0_home/out"
+  check "M0: mode lists all experts" "0 5" "$? $(json "len(j['experts'])" <"$m0_home/out")"
+  MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode locohost --json >"$m0_home/out"
+  check "M0: mode locohost reads its configured mode" "0 locohost proactive" \
+    "$? $(json "j['expert']+' '+j['mode']" <"$m0_home/out")"
+  m0_refused minmacs mode locohost eager
+  m0_refused minmacs mode idle
+  m0_refused minmacs mode locohost workforest
+  m0_refused minmacs mode locohost --port 3000
   m0_refused locohost mode --port 3000 --hours 1 EaGeR
   cmp -s "$m0_home/prefs-before" "$m0_prefs"
-  check "M0: the mode behind valued options leaves preferences unchanged" 0 "$?"
+  check "M0: mode queries and refused setters leave preferences unchanged" 0 "$?"
   m0_refused locohost mode --port=3000
   m0_refused locohost mode --dry-run eager
   m0_refused workforest mode --json=1

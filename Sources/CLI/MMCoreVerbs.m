@@ -684,6 +684,17 @@ static int Restore(MMArgs *a) {
 }
 
 static int Mode(MMArgs *a) {
+    if ([a has:@"--help"] || [a.words containsObject:@"-h"]) { [a print:@"%@", a.usage]; return 0; }
+    if (!a.words.count && [a.program isEqual:@"minmacs"]) {
+        NSMutableArray *experts = [NSMutableArray new];
+        for (id<MMExpert> e in MMExperts()) {
+            NSString *mode = MMModeName(MMModeFor(e.expertID));
+            if (a.json) [experts addObject:@{@"expert": e.expertID, @"mode": mode}];
+            else [a print:@"%@ %@", Pad(PlainName(e.expertID, e.name), 12), mode];
+        }
+        if (a.json) [a printJSON:@{@"experts": experts}];
+        return 0;
+    }
     NSString *w = [a word:0].lowercaseString;
     if (!w.length || a.words.count > 2) return [a usageError];
     // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
@@ -865,7 +876,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil), MMGainsValid),
             Checked(Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
                   MMVerbReadsCachedGit, nil), MMPerformanceValid),
-            Reads([MMVerbSpec verb:@"mode" usage:@"mode <expert> [idle|proactive|eager] [--dry-run] [--json]   show or set an expert's mode" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
+            Reads([MMVerbSpec verb:@"mode" usage:@"mode [<expert> [idle|proactive|eager]] [--dry-run] [--json]   show every expert's mode, or read or set one" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],
                   MMVerbReadsNoWorktrees, @[@"--delete", @"--put-back", @"--close"]),
