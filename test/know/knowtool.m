@@ -231,6 +231,47 @@ static int Cursor(void) {
 - (void)saveSoon {}
 @end
 
+// Prune either the pending status drop itself or an older snapshot after the drop reached disk.
+static int PrunedStatusWriters(void) {
+    NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    for (NSString *key in @[@"pending", @"persisted", @"tombstone", @"older-drop"]) {
+        MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        MMBufferedCache *pruner = watcher;
+        [writer setValue:clean for:key fingerprint:@"" observedAt:102];
+        [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+        if (![key isEqual:@"pending"]) {
+            if (![watcher saveNow]) return 1;
+            pruner = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        }
+        watcher.now = 105;
+        if ([key isEqual:@"tombstone"]) {
+            [watcher drop:key];
+        } else {
+            MMRepoIndex *index = [MMRepoIndex new];
+            [index setValue:watcher forKey:@"git"];
+            [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+        }
+        if (pruner != watcher && ![watcher saveNow]) return 2;
+        if ([key isEqual:@"older-drop"])
+            [pruner setValue:@{@"status": clean[@"status"]} for:key fingerprint:@"" observedAt:100];
+        [pruner forget:[NSSet set]];
+        if (![pruner saveNow]) return 3;
+        if (pruner == watcher) [pruner setValue:clean for:key fingerprint:@"" observedAt:102];
+        if ([pruner peek:key] || [pruner.keys containsObject:key]) return 3;
+        if (![writer saveNow] || [writer peek:key]) return 4;
+        NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+        if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @105}]) return 5;
+        [writer setValue:clean for:key fingerprint:@"" observedAt:110];
+        if (![writer saveNow]) return 6;
+        MMBufferedCache *again = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        NSTimeInterval at = 0;
+        if (![[again peek:key observedAt:&at] isEqual:clean] || at != 110) return 7;
+    }
+    return 0;
+}
+
 // A status-only drop keeps the rest of the row. Neither delayed sample may replace it.
 static int DelayedStatusWriters(void) {
     MMBufferedCache *a = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
@@ -534,6 +575,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"cursor"]) return Cursor();
         if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
         if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
+        if ([cmd isEqualToString:@"pruned-status-writers"]) return PrunedStatusWriters();
         if ([cmd isEqualToString:@"history-refresh"]) return HistoryRefresh();
         if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
