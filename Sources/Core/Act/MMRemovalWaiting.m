@@ -2,6 +2,7 @@
 // person's two ways out, delete it now or put it back. Nothing here deletes or moves a file itself: the one delete is
 // MMRemovalDeleteStagedItem and the one move is MMRemovalPutBackStagedItem, both in MMRemovalApply.m. Every field of a
 // record is read through the checked reader of MMUndo.h.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
 #include <fts.h>
@@ -243,6 +244,7 @@ NSString *MMRemovalPutBackWaitingWhyNot(MMRemovalWaitingItem *i, NSString *path)
 }
 
 NSString *MMRemovalDeleteWaiting(NSString *itemID, int64_t *freed) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (freed) *freed = 0;
     MMRemovalWaitingItem *i = MMRemovalWaitingFind(itemID);
     NSString *no = MMRemovalDeleteWaitingWhyNot(i);
@@ -250,6 +252,7 @@ NSString *MMRemovalDeleteWaiting(NSString *itemID, int64_t *freed) {
 }
 
 NSString *MMRemovalPutBackWaiting(NSString *itemID, NSString *path) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     MMRemovalWaitingItem *i = MMRemovalWaitingFind(itemID);
     NSString *no = MMRemovalPutBackWaitingWhyNot(i, path);
     return no ?: MMRemovalPutBackStagedItem([MMUndo.shared record:i.partRid], i.stagedAt, path.length ? path : i.oldPath);

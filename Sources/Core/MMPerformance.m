@@ -404,14 +404,19 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
 
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
          includeTrash:(BOOL)includeTrash {
+    return [self from:s history:history lookBack:lookBack includeTrash:includeTrash wrapUpPaths:nil];
+}
+
++ (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+         includeTrash:(BOOL)includeTrash wrapUpPaths:(NSSet<NSString *> *)paths {
     BOOL was = MMWrapUpOnSnapshot;
     MMWrapUpOnSnapshot = YES;
-    @try { return [self build:s history:history lookBack:lookBack includeTrash:includeTrash]; }
+    @try { return [self build:s history:history lookBack:lookBack includeTrash:includeTrash wrapUpPaths:paths]; }
     @finally { MMWrapUpOnSnapshot = was; }
 }
 
 + (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
-          includeTrash:(BOOL)includeTrash {
+          includeTrash:(BOOL)includeTrash wrapUpPaths:(NSSet<NSString *> *)paths {
     MMPerformance *m = [MMPerformance new];
     MMFacts *facts = s.facts;
     MMSample *sample = facts.sample;
@@ -450,6 +455,7 @@ static double PressureWeight(MMPower *p) { return p.memoryPressure >= 4 ? 2.5 : 
     NSMutableArray<NSString *> *removedTrees = [NSMutableArray new];
     NSMutableSet<NSString *> *planned = [NSMutableSet new];   // issue #101: a folder the index names twice plans once
     for (MMWorktree *w in facts.worktrees) {
+        if (paths && ![paths containsObject:w.path]) continue;
         if (w.isMain || w.missing || !w.path.length || [facts gitFor:w].merged == MMMergedNone) continue;
         if ([planned containsObject:w.realPath ?: w.path]) continue;
         [planned addObject:w.realPath ?: w.path];

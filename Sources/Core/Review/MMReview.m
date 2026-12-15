@@ -1,7 +1,9 @@
 // The review broker, patterns P41 and P43 to P47, and the daily budget of decision 10.
 // Ported from WorkForest's Review.m: batches in parallel, the judge through the same batches, and the summary
 // with totals from code. New here: rules first, the fingerprint cache, one block per workstream and the budget.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMReview.h"
+#import "Core/Act/MMAct.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Store/MMLog.h"
@@ -15,7 +17,7 @@ const double MMSureConfidence = 0.8;
 
 @interface MMModel (MMBroker)
 + (MMAnswer *)ask:(NSString *)model system:(NSString *)system schema:(NSDictionary *)schema
-            input:(NSDictionary *)input effort:(NSString *)effort ttl:(NSString *)ttl;
+            input:(NSDictionary *)input effort:(NSString *)effort ttl:(NSString *)ttl request:(MMReviewRequest *)request;
 @end
 
 @interface MMUsage (MMBroker)
@@ -150,11 +152,16 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
 @implementation MMReview
 
 - (NSDictionary *)json {
+    // Rules are recomputed on each pass. Keep their counts and the actual pass time.
+    // Only a model decision can be carried, with its original made_at.
     NSMutableDictionary *v = [NSMutableDictionary new];
-    for (NSString *k in self.verdicts) v[k] = [self.verdicts[k] json];
+    if (MMModelExecutionAllowed()) for (NSString *k in self.verdicts) {
+        MMVerdict *x = self.verdicts[k];
+        if (self.calls.count || [x.decidedBy isEqual:@"model"] || [x.decidedBy isEqual:@"judge"]) v[k] = [x json];
+    }
     NSMutableArray *calls = [NSMutableArray new];
     for (MMUsage *u in self.calls) [calls addObject:u.json];
-    NSMutableDictionary *j = [@{@"at": @(self.at.timeIntervalSince1970), @"mode": @(self.mode), @"verdicts": v, @"calls": calls,
+    NSMutableDictionary *j = [@{@"at": @(self.at.timeIntervalSince1970), @"mode": @(self.mode), @"finding_count": @(self.verdicts.count), @"verdicts": v, @"calls": calls,
                                 @"actions": self.actions ?: @[], @"decided": self.decided ?: @{}, @"sent": @(self.sent)} mutableCopy];
     j[@"expert"] = self.expert; j[@"trigger"] = self.trigger; j[@"summary"] = self.summary; j[@"error"] = self.error;
     j[@"judge_error"] = self.judgeError; j[@"note"] = self.note; j[@"summary_words"] = self.summaryWords;
@@ -211,18 +218,39 @@ static NSString *const kKinds[] = {@"unsure", @"keep", @"go"};
 
 + (instancetype)shared {
     static MMBudget *b; static dispatch_once_t once;
-    dispatch_once(&once, ^{ b = [MMBudget new]; b.dailyUncached = 652000; });
+    dispatch_once(&once, ^{ b = [MMBudget new]; b.dailyUncached = 652000; b.dailyListCostUSD = 1; });
     return b;
 }
 
 static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDayForDate:NSDate.date]; }
 
+static BOOL Amount(id value) {
+    NSNumber *n = Num(value);
+    return n && CFGetTypeID((__bridge CFTypeRef)n) != CFBooleanGetTypeID() && n.doubleValue >= 0 && n.doubleValue < 0x1p53;
+}
+
+static BOOL Count(id value) {
+    return Amount(value) && [value doubleValue] == [value integerValue];
+}
+
 - (NSDictionary<NSString *, MMUsage *> *)todayByExpert {
+    NSArray<MMLogEntry *> *rows = nil;
+    if (![MMLog.shared usageSince:StartOfToday() rows:&rows]) return nil;
     NSMutableDictionary *by = [NSMutableDictionary new];
-    for (NSDictionary *row in StoreRows(@"usage", nil, StartOfToday(), 0)) {
-        MMUsage *u = MMReviewStoredUsage(row[@"usage"]);
-        NSString *e = Str(row[@"expert"]) ?: @"";
-        if (u) by[e] = by[e] ? [by[e] adding:u] : u;
+    NSInteger total = 0;
+    for (MMLogEntry *row in rows) {
+        NSDictionary *j = Dict(row.body[@"usage"]);
+        if (![row.expert isEqual:row.body[@"expert"]] || !Amount(row.body[@"at"]) || !Str(j[@"model"]).length ||
+            !Amount(j[@"list_cost_usd"]) || !Amount(j[@"seconds"])) return nil;
+        for (NSString *k in @[@"input", @"cache_write_5m", @"cache_write_1h", @"cache_read", @"output", @"thinking", @"uncached"])
+            if (!Count(j[k])) return nil;
+        MMUsage *u = MMReviewStoredUsage(j);
+        if (!u || u.uncached != [j[@"uncached"] integerValue] || (u.uncached && !u.listCostUSD) ||
+            u.uncached > NSIntegerMax - total) return nil;
+        total += u.uncached;
+        MMUsage *prior = by[row.expert];
+        if (u.cacheRead > NSIntegerMax - prior.cacheRead || u.thinking > NSIntegerMax - prior.thinking) return nil;
+        by[row.expert] = prior ? [prior adding:u] : u;
     }
     return by;
 }
@@ -239,22 +267,93 @@ static NSDate *StartOfToday(void) { return [NSCalendar.currentCalendar startOfDa
     return c;
 }
 
-- (BOOL)allows:(NSString *)trigger {
-    if ([trigger isEqualToString:@"manual"]) return YES;
-    NSDictionary *by = self.todayByExpert;
-    NSInteger uncached = 0; double cost = 0;
-    for (MMUsage *u in by.allValues) { uncached += u.uncached; cost += u.listCostUSD; }
-    if (self.dailyUncached > 0 && uncached >= self.dailyUncached) return NO;
-    if (self.dailyListCostUSD > 0 && cost >= self.dailyListCostUSD) return NO;
-    return YES;
+- (MMStateFile *)holdsToday {
+    return [MMStateFile fileNamed:[NSString stringWithFormat:@"holds-%.0f", StartOfToday().timeIntervalSince1970] expert:@"review"];
 }
 
-- (void)record:(MMUsage *)usage expert:(NSString *)expert {
-    if (!usage) return;
-    StoreAppend(@"usage", expert, @{@"at": @(NSDate.date.timeIntervalSince1970), @"expert": expert ?: @"", @"usage": usage.json});
+// The cheapest supported uncached token costs at least $1 per million.
+// Reserve at that rate, in whole units of the CLI's $0.0001 precision.
+- (NSInteger)unitsWithHolds:(NSDictionary *)holds {
+    if (!MMModelExecutionAllowed() || self.dailyUncached <= 0 || !isfinite(self.dailyListCostUSD) ||
+        self.dailyListCostUSD <= 0 || (holds && !Dict(holds))) return 0;
+    NSDictionary *usage = self.todayByExpert;
+    if (!usage) return 0;
+    NSInteger tokens = self.dailyUncached;
+    double left = self.dailyListCostUSD;
+    for (MMUsage *u in usage.allValues) {
+        tokens -= u.uncached;
+        left -= u.listCostUSD;
+    }
+    for (id value in holds.allValues) {
+        NSDictionary *hold = Dict(value);
+        if (!hold) return 0;
+        if (hold[@"completed"]) {
+            if (!Amount(hold[@"completed"]) || hold.count != 1) return 0;
+            continue;
+        }
+        if (!Count(hold[@"units"]) || !Count(hold[@"tokens"])) return 0;
+        NSInteger units = [hold[@"units"] integerValue];
+        if (units < 1 || units > 2500 || [hold[@"tokens"] integerValue] != units * 100 || tokens < units * 100) return 0;
+        tokens -= units * 100;
+        left -= units / 10000.0;
+    }
+    if (tokens < 100 || !isfinite(left) || left < 0.0001) return 0;
+    return MIN(tokens / 100, (NSInteger)floor(MIN(0.25, left) * 10000));
+}
+
+- (BOOL)allows:(NSString *)trigger {
+    if (!MMModelExecutionAllowed()) return NO;
+    NSError *error = nil;
+    id holds = [self.holdsToday readWithError:&error];
+    return !error && [self unitsWithHolds:holds] > 0;
+}
+
+// The same lock covers the complete usage read, both limits and the request identity.
+// Missing receipts hold both budgets until tomorrow. Completed requests cool down for a minute.
+- (double)reserve:(NSString *)key inFile:(MMStateFile *)file {
+    __block NSInteger units = 0;
+    BOOL wrote = [file updateIfReadable:^id(id disk) {
+        units = [self unitsWithHolds:disk];
+        if (!units || !key.length) return nil;
+        NSMutableDictionary *holds = [disk mutableCopy] ?: [NSMutableDictionary new];
+        NSDate *(^clock)(void) = MMReviewBroker.shared.clock;
+        double cutoff = (clock ? clock() : NSDate.date).timeIntervalSince1970 - 60;
+        for (NSString *k in disk) {
+            NSNumber *at = disk[k][@"completed"];
+            if (at && at.doubleValue <= cutoff) [holds removeObjectForKey:k];
+        }
+        if (holds[key]) return nil;
+        holds[key] = @{@"units": @(units), @"tokens": @(units * 100)};
+        return holds;
+    }];
+    return wrote ? units / 10000.0 : 0;
+}
+
+- (BOOL)record:(MMUsage *)usage expert:(NSString *)expert {
+    if (!usage) return NO;
+    return [MMLog.shared append:@"usage" rid:nil expert:expert subject:nil state:nil
+                          body:@{@"at": @(NSDate.date.timeIntervalSince1970), @"expert": expert ?: @"", @"usage": usage.json}] != nil;
 }
 
 @end
+
+// A missing mode still gives local cleanup its existing default. It never authorizes a model call.
+BOOL MMReviewAutomatic(NSString *expert) {
+    if (!MMModelExecutionAllowed()) return NO;
+    if (!expert.length) return NO;
+    NSString *mode = MMPrefString([expert stringByAppendingString:@".mode"], @"");
+    return MMModeFrom(mode) > MMModeIdle;
+}
+
+BOOL MMReviewPermitted(MMReviewRequest *q) {
+    if (!MMModelExecutionAllowed()) return NO;
+    return [q.trigger isEqualToString:@"manual"] ||
+        ((q.mode == MMModeProactive || q.mode == MMModeEager) && MMReviewAutomatic(q.expert));
+}
+
+static BOOL CanCall(MMReviewRequest *q) {
+    return MMReviewPermitted(q) && MMReviewPriced(q.model) && [MMBudget.shared allows:q.trigger];
+}
 
 #pragma mark - Request
 
@@ -472,7 +571,25 @@ static void *kOnReviewQueue = &kOnReviewQueue;
 
 #pragma mark P46, the wake queue
 
+- (void)skipped:(NSString *)reason expert:(NSString *)expert {
+    MMReview *blocked = [MMReview new];
+    blocked.expert = expert; blocked.trigger = reason; blocked.at = NSDate.date;
+    blocked.summary = @"Review skipped."; blocked.calls = @[]; blocked.verdicts = @{}; blocked.actions = @[];
+    blocked.error = MMModelExecutionAllowed() ? @"Review unavailable. Check the model price and daily budget." : MMM0ReadOnlyReason;
+    [MMGraph.shared saveReview:blocked forExpert:expert];
+}
+
 - (void)wake:(NSString *)reason expert:(NSString *)expert {
+    // A signal may arrive on main. Read prefs and the log off main, before queuing a review.
+    if (NSThread.isMainThread) {
+        dispatch_async(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{ [self wake:reason expert:expert]; });
+        return;
+    }
+    if (![reason isEqual:@"manual"] && !MMReviewAutomatic(expert)) return;
+    if (![MMBudget.shared allows:reason] || !MMReviewPriced(MMPrefString(MMReviewModelKey, @"auto"))) {
+        if ([reason isEqual:@"manual"]) [self skipped:reason expert:expert];
+        return;
+    }
     dispatch_async(self.queue, ^{
         BOOL manual = [reason isEqualToString:@"manual"];
         NSDate *last = self.lastWake[expert];
@@ -493,6 +610,11 @@ static void *kOnReviewQueue = &kOnReviewQueue;
 
 /// Runs on the review queue.
 - (void)fire:(NSString *)reason expert:(NSString *)expert {
+    if (![reason isEqual:@"manual"] && !MMReviewAutomatic(expert)) return;
+    if (![MMBudget.shared allows:reason]) {
+        [self skipped:reason expert:expert];
+        return;
+    }
     self.lastWake[expert] = NSDate.date;
     MMReviewRequest *(^maker)(NSString *, MMSnapshot *);
     @synchronized (self) { maker = self.makers[expert]; }
@@ -502,12 +624,28 @@ static void *kOnReviewQueue = &kOnReviewQueue;
     if (!q) return;
     if (!q.expert) q.expert = expert;
     if (!q.trigger.length || [q.trigger isEqualToString:@"manual"]) q.trigger = reason;
-    [self runHere:q];
+    MMReview *review = [self run:q];
+    // Deliver in-memory rule verdicts with the terminal result.
+    [MMGraph.shared saveReview:review forExpert:expert];
 }
 
 #pragma mark P43, P44, P47: the run
 
 - (MMReview *)run:(MMReviewRequest *)q {
+    NSMutableSet *ids = [NSMutableSet new];
+    for (MMFinding *f in q.findings) {
+        if (!f.findingID.length || [ids containsObject:f.findingID]) break;
+        [ids addObject:f.findingID];
+    }
+    BOOL duplicate = ids.count != q.findings.count;
+    if (duplicate || !CanCall(q)) {
+        MMReview *r = [MMReview new];
+        r.expert = q.expert; r.trigger = q.trigger; r.mode = q.mode; r.at = NSDate.date;
+        r.verdicts = @{}; r.calls = @[]; r.actions = @[]; r.summary = @"Review skipped.";
+        r.error = duplicate ? @"A finding ID is empty or duplicated." :
+            !MMReviewPriced(q.model) ? @"The model price is unknown." : @"The review mode or daily budget does not allow a call.";
+        return r;
+    }
     if (dispatch_get_specific(kOnReviewQueue)) return [self runHere:q];
     __block MMReview *r;
     dispatch_sync(self.queue, ^{ r = [self runHere:q]; });
@@ -743,6 +881,7 @@ static void GrowNumberTables(void) {
                   parse:(void (^)(NSDictionary *so, NSArray<MMFinding *> *batch))parse
                  errors:(NSMutableArray<NSString *> *)errors
              batchesOut:(NSArray<NSArray<MMFinding *> *> **)batchesOut {
+    if (!CanCall(q)) { [errors addObject:@"The review mode or budget changed."]; return [NSIndexSet indexSet]; }
     NSUInteger size = q.batchSize ?: 25;
     // Findings of one workstream stay together, so their block is sent once. A batch takes whole blocks while they fit,
     // and only a block larger than a batch is split.
@@ -771,9 +910,9 @@ static void GrowNumberTables(void) {
     GrowNumberTables();
     dispatch_apply(batches.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
         dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
-        MMAnswer *a = [MMModel ask:q.model system:system schema:schema input:input(batches[i]) effort:@"medium" ttl:ttl];
+        MMAnswer *a = CanCall(q) ? [MMModel ask:q.model system:system schema:schema input:input(batches[i])
+                                       effort:@"medium" ttl:ttl request:q] : nil;
         dispatch_semaphore_signal(gate);
-        [MMBudget.shared record:a.usage expert:q.expert];
         @synchronized (r) {
             if (a.usage) [calls addObject:a.usage];
             if (a.note && !r.note) r.note = a.note;
@@ -781,7 +920,7 @@ static void GrowNumberTables(void) {
             if (answer) parse(answer, batches[i]);
             else {
                 [failed addIndex:i];
-                [errors addObject:batches.count > 1 ? [NSString stringWithFormat:@"batch %zu of %lu: %@", i + 1, (unsigned long)batches.count, a.error]
+                [errors addObject:batches.count > 1 ? [NSString stringWithFormat:@"batch %zu of %lu: %@", i + 1, (unsigned long)batches.count, a.error ?: @"review budget exhausted"]
                                                     : a.error ?: @"the model did not answer"];
             }
         }
@@ -855,9 +994,8 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
     NSMutableArray<NSString *> *summaries = [NSMutableArray new];
     NSUInteger batchCount = 0;
     NSMutableDictionary<NSString *, NSDictionary *> *dispatches = nil;
-    if (send.count && ![MMBudget.shared allows:q.trigger]) {
-        r.error = [NSString stringWithFormat:@"The daily review budget is used: %ld of %ld uncached tokens. A manual review still runs.",
-                   (long)MMBudget.shared.uncachedToday, (long)MMBudget.shared.dailyUncached];
+    if (send.count && !CanCall(q)) {
+        r.error = @"The review mode or daily budget does not allow a call.";
     } else if (send.count) {
         r.sent = (NSInteger)send.count;   // a review the budget stops sends nothing
         NSMutableDictionary<NSString *, id> *results = [NSMutableDictionary new];
@@ -892,7 +1030,7 @@ NSTimeInterval MMVerdictMaxAgeNow(void) {
         if (!r.error && answered < send.count)
             r.error = [NSString stringWithFormat:@"the answer covered %lu of %lu finding%@", (unsigned long)answered, (unsigned long)send.count, send.count == 1 ? @"" : @"s"];
     }
-    // Opus's call: who looks into which finding before its verdict stands.
+    // The first pass decides who looks into which finding before its verdict stands.
     if (dispatches.count && !r.error) {
         NSInteger looked = [self dispatch:dispatches request:q review:r verdicts:v contexts:contexts now:now];
         if (looked) decided[@"investigated"] = @(looked);
@@ -965,15 +1103,13 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
 }
 
 /// Runs the looks the first pass asked for, at most DispatchMax, three at a time, and writes what they decide into v.
-/// Haiku's evidence goes back to the review's model in one more call. On Codex every tier is Sol. Returns how many
+/// Haiku's evidence goes back to the review's model in one more call. Returns how many
 /// verdicts a look changed or confirmed.
 - (NSInteger)dispatch:(NSDictionary<NSString *, NSDictionary *> *)dispatches request:(MMReviewRequest *)q review:(MMReview *)r
              verdicts:(NSMutableDictionary<NSString *, MMVerdict *> *)v contexts:(NSDictionary *)contexts now:(NSDate *)now {
     NSInteger max = DispatchMax();
-    if (max <= 0 || ![MMBudget.shared allows:q.trigger]) return 0;
+    if (max <= 0 || !CanCall(q)) return 0;
     MMVerdictWords *words = WordsFor(q);
-    BOOL onSol = NO;
-    for (MMUsage *u in r.calls) if ([u.model hasPrefix:@"gpt-"]) onSol = YES;
     // Opus first, then Sonnet, then Haiku, in the order the findings came, so the cap keeps the hardest questions.
     // Only a finding with a folder to read counts against the cap.
     NSMutableArray<MMFinding *> *picked = [NSMutableArray new];
@@ -981,6 +1117,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     for (NSString *tier in @[@"opus", @"sonnet", @"haiku"])
         for (MMFinding *f in q.findings) {
             if (![dispatches[f.findingID][@"to"] isEqualToString:tier] || f.kept || (NSInteger)picked.count >= max) continue;
+            if ([tier isEqual:@"opus"] && ![q.model isEqual:@"opus"]) continue;
             MMInvestigateSubject *x = [MMInvestigateSubject finding:f snapshot:nil];
             if (!x) continue;
             [picked addObject:f]; [subjects addObject:x];
@@ -992,6 +1129,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     dispatch_semaphore_t gate = dispatch_semaphore_create(3);
     GrowNumberTables();
     dispatch_apply(picked.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
+        if (!CanCall(q)) return;
         MMFinding *f = picked[i];
         NSString *tier = dispatches[f.findingID][@"to"];
         BOOL gather = [tier isEqualToString:@"haiku"];
@@ -1003,7 +1141,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
                               first.confidence * 100, first.reason ?: @""];
         dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
         NSDictionary *so = nil; NSString *err = nil;
-        MMInvestigation *run = [MMInvestigations.shared dispatch:subject tier:onSol ? MMModelCodexFirst : tier question:question
+        MMInvestigation *run = [MMInvestigations.shared dispatch:subject request:q tier:tier question:question
                                                          system:gather ? kEvidenceSystem : [(q.system ?: @"") stringByAppendingString:kConcludeNote]
                                                          schema:gather ? EvidenceSchema() : ConcludeSchema(words) json:&so error:&err];
         dispatch_semaphore_signal(gate);
@@ -1050,7 +1188,7 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
         id result = results[findingID];
         if (!result || v[findingID] != firsts[findingID]) continue;
         MMVerdict *w = VerdictFromReviewRow(result, f, words, contexts[findingID], now);
-        w.evidence = evidence[findingID]; w.investigatedBy = onSol ? MMModelCodexFirst : @"haiku";
+        w.evidence = evidence[findingID]; w.investigatedBy = @"haiku";
         v[findingID] = w;
         if (Dict(result)) looked++;
     }
@@ -1115,14 +1253,14 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
 #pragma mark P45, the summary
 
 - (NSString *)summarize:(MMReview *)r counts:(NSDictionary<NSString *, NSNumber *> *)counts request:(MMReviewRequest *)q {
+    if (!CanCall(q)) return [self summaryText:counts words:r.summaryWords];
     NSMutableArray *lines = [NSMutableArray new];
     for (MMFinding *f in q.findings) {
         MMVerdict *w = r.verdicts[f.findingID];
         [lines addObject:@{@"id": f.findingID, @"title": f.title ?: @"", @"verdict": w.word ?: @"none", @"about": w.about ?: @""}];
     }
-    MMAnswer *a = [MMModel ask:q.model system:SummarySystem(q) schema:SummarySchema() input:@{@"lines": lines} effort:@"low" ttl:@"1h"];
-    [MMBudget.shared record:a.usage expert:q.expert];
-    r.calls = [r.calls ?: @[] arrayByAddingObject:a.usage];
+    MMAnswer *a = [MMModel ask:q.model system:SummarySystem(q) schema:SummarySchema() input:@{@"lines": lines} effort:@"low" ttl:@"1h" request:q];
+    if (a.usage) r.calls = [r.calls ?: @[] arrayByAddingObject:a.usage];
     NSString *words = Str(a.json[@"summary"]);
     if (words.length) r.summaryWords = words;
     NSMutableDictionary *all = [counts mutableCopy];

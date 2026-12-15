@@ -1,5 +1,6 @@
 // The Trash, emptied of what MinMacs may answer for, MMTrashPurge.h. This file decides; the one call in
 // MMRemovalApply.m, MMRemovalPurgeTrashed, checks the file once more and does it.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMTrashPurge.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
@@ -177,6 +178,7 @@ MMTrashPurgeResult *MMTrashPurge(NSTimeInterval now, NSTimeInterval window, BOOL
     res.window = MAX(window, MMPaceTrashWindowFloor);
     res.own = own;
     res.dryRun = dryRun;
+    if (!dryRun && !MMLegacyEffectsAllowed()) return res;
     NSMutableSet<NSString *> *listed = [NSMutableSet new];
     Ours(res, now, listed);
     if (own) Theirs(res, now, listed);

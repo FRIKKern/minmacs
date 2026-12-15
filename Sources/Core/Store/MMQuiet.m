@@ -1,4 +1,5 @@
 // Quiet holds. See MMQuiet.h.
+#import "Core/MMStabilization.h"
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <fcntl.h>
 #import <sys/stat.h>
@@ -275,6 +276,7 @@ static void FinishPruned(NSDictionary *previous, NSDictionary<NSString *, NSStri
 /// Ends each hold whose time ran out. Takes the file's lock only when one did, so a read blocks on no other process
 /// otherwise. The keeper's timer calls it at the time, and every read of the holds after it.
 static void Expire(void) {
+    if (!MMLegacyEffectsAllowed()) return;  // MMQuietHolders still filters expired entries in memory.
     BOOL any = NO;
     for (NSDictionary *e in ReadHolds().allValues) any = any || TimeRanOut(e);
     if (!any) return;
@@ -382,6 +384,7 @@ NSString *MMQuietHold(pid_t pid, NSString *reason, NSDate *until, NSString *by, 
 }
 
 NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     if (why) *why = nil;
     int fd = LockFile();
     if (fd < 0) {
@@ -406,6 +409,7 @@ NSUInteger MMQuietRelease(pid_t pid, NSString *by, NSString **why) {
 }
 
 void MMQuietResume(void) {
+    if (!MMLegacyEffectsAllowed()) return;
     int fd = LockFile();
     if (fd < 0) return;
     NSDictionary *previous = ReadHolds();

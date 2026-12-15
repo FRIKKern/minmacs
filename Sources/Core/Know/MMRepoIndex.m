@@ -344,6 +344,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSMutableArray *_dones;
     BOOL _updating, _updateAgain;
     NSMutableDictionary<NSString *, NSNumber *> *_counts;
+    BOOL _applyingEarly;
     NSArray<MMFolderWatch *> *_watches;
     NSUInteger _watchGen;                                      // moves on every stop
     NSMutableArray<NSArray *> *_early;                         // changes that came before the first walk: [dirs, subtrees]
@@ -765,7 +766,7 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     BOOL again, changed;
     NSArray<NSArray *> *early;
     @synchronized (self) {
-        early = [_early copy]; [_early removeAllObjects];
+        early = [_early copy]; [_early removeAllObjects]; _applyingEarly = early.count != 0;
         changed = ![[_trees valueForKey:@"path"] isEqual:[sorted valueForKey:@"path"]] ||
                   ![[_trees valueForKey:@"branch"] isEqual:[sorted valueForKey:@"branch"]] ||
                   ![[_trees valueForKey:@"locked"] isEqual:[sorted valueForKey:@"locked"]];
@@ -800,6 +801,7 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     }
     // A restart's replayed changes may come before the first walk. They apply now that the worktrees are known.
     for (NSArray *e in early) [self invalidate:e[0] == NSNull.null ? nil : e[0] subtrees:[e[1] boolValue]];
+    @synchronized (self) { _applyingEarly = NO; }
     [self count:@"walksDone" by:1];
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
     if (sorted.count) [self updateFacts:nil];
@@ -837,6 +839,9 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
             NSMutableDictionary *m = [v mutableCopy];
             [m removeObjectForKey:@"sfp"];
             [_git setValue:m for:w.path fingerprint:@""];
+        } else if (caches) {
+            // A writer with a different snapshot may have saved a clean status.
+            [_git drop:w.path];
         }
     }
     if (!caches) return;
@@ -958,8 +963,9 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     // change that came between the two cost two runs of git status: one for the fingerprint the drop had removed,
     // and one more in the next pass for the drop itself.
     NSDictionary *old;
+    NSTimeInterval observedAt = 0;
     @synchronized (_statusLock) {
-        old = [_git peek:path];
+        old = [_git peek:path observedAt:&observedAt];
         @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; [_dropped removeObject:path]; } }
     }
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
@@ -974,6 +980,8 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #ifdef MM_TESTS
         if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
 #endif
+        // History can finish after another writer invalidates this status.
+        observedAt = _git.editTime;
         status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
     }
     BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
@@ -998,7 +1006,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
         @synchronized (self) { if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"]; }
-        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
+        if (!statusOK || ![value isEqual:old]) [_git setValue:value for:path fingerprint:@"" observedAt:observedAt];
     }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (self) { _facts[path] = g ?: NSNull.null; }
@@ -1149,7 +1157,17 @@ static size_t UpdateWidth(void) {
         if (MMBackgroundReadWhyNot(root)) continue;   // D3: FSEvents opens the root, and macOS would ask first
         if (![NSFileManager.defaultManager fileExistsAtPath:root]) continue;
         MMFolderWatch *fw = [MMFolderWatch watch:@[root] name:[@"repos." stringByAppendingString:RootHash(root)] skip:WatchSkip()
-                                         changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
+                                      beforeSave:^BOOL{
+            MMRepoIndex *me = weak;
+            if (!me) return NO;
+            MMFactCache *git;
+            @synchronized (me) {
+                if (me->_early.count || me->_applyingEarly) return NO;
+                git = me->_git;
+            }
+            // One flush per checkpoint, after the entire batch. Failed writes replay.
+            return !git || [git saveNow];
+        } changed:^(NSSet<NSString *> *dirs, BOOL rescan) {
             MMRepoIndex *me = weak;
 #ifdef MM_TESTS
             if (MMRepoIndexTestStep) {

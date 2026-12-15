@@ -1,22 +1,24 @@
 # The review
 
+> **M0 stabilization.** M0 disables all model calls, including Ask and Investigate. No saved mode, schedule, link or CLI flag can authorize spending. The behavior below is exercised only in test builds with an isolated home and fake tools.
+
 Some findings need judgment that rules cannot give, such as whether a dev server that has been quiet since lunch is still wanted, or whether a merged worktree with a few files changed last week can go. MinMacs asks a model about those. One review broker in Core does all the asking for every expert. An expert never calls a model itself.
 
 This page says what the broker does and what it cost on a fixture day. [PRIVACY.md](PRIVACY.md) lists every field it sends. The code is `Sources/Core/Review/MMReview.h`, `MMReview.m`, `MMModel.m` and `MMInvestigate.m`. The numbers come from [docs/2.0/MEASUREMENTS.md](2.0/MEASUREMENTS.md), sections Review and Investigate.
 
 ## Which model, and how
 
-- **The CLI on the person's own login.** The broker runs `claude -p` with Opus, Claude Code's alias for its newest Opus (Opus 5.5 today), at medium effort. When `claude` is missing, signed out, out of usage or fails another way, it runs `codex exec` with the newest Sol model the account offers (gpt-6.1-sol today). The `review.model` pref picks auto, opus, sol, sonnet or haiku, and auto is the default. OpenAI is always Sol: an older pref that names luna, or any other GPT model, asks Sol. MinMacs asks the strongest models because a verdict is only as good as the judgment behind it: a cheap model that answers unsure on every quiet server tells the person nothing.
-- **No tools.** Every call to `claude` passes `--tools ""`, `--strict-mcp-config`, `--setting-sources ""` and `--no-session-persistence`, and runs in a fresh empty folder, so no project file is picked up. `codex` runs with every tool off and a read-only sandbox.
+- **The CLI on your own login.** Auto runs `claude -p` with Haiku. You can also choose Haiku, Sonnet or Opus explicitly. MinMacs refuses a model without a known price, including Sol. A failed call ends without a fallback.
+- **No tools.** Every call to `claude` passes `--tools ""`, `--strict-mcp-config`, `--setting-sources ""` and `--no-session-persistence`, and runs in a fresh empty folder, so no project file is picked up.
 - **No API key.** `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the variables of a Claude Code session that launched MinMacs are removed from the call's environment.
 - **A JSON schema.** The answer must match a schema in the expert's own words: for LocoHost the verdicts are `in_use`, `idle` and `unsure`, for WorkForest `active`, `stale` and `unsure`. Core stores keep, go and unsure underneath.
 - **Confidence.** Below 0.6 a verdict counts as unsure. At 0.8 or above a mode may act on it by itself.
 
 ## When it runs
 
-- **On a schedule.** Core wakes each expert's review every hour, the first one a minute after launch. Wakes for one expert are at least 10 minutes apart, and wakes that come in between join the next one.
+- **On a schedule.** A default or Idle expert spends nothing in the background, including on memory pressure and low disk. After you explicitly select Proactive or Eager, Core wakes that expert’s review every hour, the first one a minute after launch. Wakes for one expert are at least 10 minutes apart, and wakes that come in between join the next one.
 - **When asked.** Review Now in a menu, `minmacs review <expert> --now`, or an expert's own review verb. A manual review skips the 10 minute gap.
-- **Within a budget.** By default the day allows 652,000 uncached tokens, a fifth of the 3.26M that research F measured for the old apps. Once the day is over, a scheduled review waits. A manual review still runs.
+- **Within a budget.** The daily limits are 652,000 uncached tokens and $1 at list price. Manual reviews, Ask and Investigate share them. One lock reserves both tokens and up to $0.25 per call. A missing receipt holds both amounts until the day ends. An unreadable ledger or an invalid receipt stops calls. The broker refuses duplicate requests while a call is pending and for one minute after completion.
 
 ## Triage: who decides each finding
 
@@ -37,7 +39,7 @@ On the fixture day, of 3,177 findings that reached the broker:
 
 Another 528 never reached the broker. Insomnia asks for no review. MinMacs and Noo-Noo ask only about findings that propose an action, and their rules, `minmacs.lists` and `noonoo.owner-state`, decide every one of those. So in the current code neither of them sends a finding to the model.
 
-Each saved review records `decided`, the count per rule id plus `cache`, `model` and `judge`, and `sent`, the number of findings sent to the model.
+A rule-only pass saves the time and counts without copying every rule verdict. A reused model verdict keeps its original timestamp. Each saved review records `decided`, the count per rule id plus `cache`, `model` and `judge`, and `sent`, the number of findings sent to the model.
 
 ## Fingerprints
 
@@ -79,21 +81,20 @@ These bytes were measured while false and zero were still dropped. Since they ar
 
 In the broker's day, `ws` saved 70 uncached tokens: 56,916 without it, 56,846 with it. Only LocoHost's two servers in one worktree shared a block.
 
-## Dispatch: Opus sends the looks
+## How the first pass requests a closer look
 
 The first pass is a triage. Next to each verdict, the review's model returns `dispatch`: who should look into the finding's folders before the verdict stands, and one concrete question for them.
 
 ```
-first pass (Opus, no tools)        each finding: verdict + dispatch {to, question}
+first pass (no tools)        each finding: verdict + dispatch {to, question}
   to = none    the facts settle it, which is most findings
-  to = haiku   Haiku gathers fast evidence, no verdict  ──► Opus decides again with it, one call per batch
+  to = haiku   Haiku gathers fast evidence, no verdict  ──► the review model decides again with it, one call per batch
   to = sonnet  Sonnet gathers evidence and concludes
-  to = opus    Opus looks itself, where Sonnet may not be smart enough
-on Codex       every tier runs on Sol, at low, medium or high effort
+  to = opus    Opus looks only when you chose Opus for the review
 ```
 
-- **Tools.** A look has only MinMacs's Read, Grep and Glob, scoped to the finding's folders, as Investigate below. On Codex the same MCP server is the only tool: the shell and every other tool are off.
-- **Effort and turns.** Haiku runs at low effort with 6 turns, Sonnet at medium with 10, Opus and Sol at high with 16.
+- **Tools.** A look has only MinMacs's Read, Grep and Glob, scoped to the finding's folders, as Investigate below.
+- **Effort and turns.** Haiku runs at low effort with 6 turns, Sonnet at medium with 10, Opus at high with 16.
 - **Cap.** One review sends at most `review.dispatchMax` looks, 5 by default, and 0 turns dispatch off. Opus's questions go first, then Sonnet's, then Haiku's. A finding with no folder to read, or one the person keeps, is not looked into. Looks count against the daily budget, and none run when it is used.
 - **What a look sends.** The question, the finding's facts as the review sent them, compacted and redacted, and the first verdict. What it reads comes from the tools, one call at a time.
 - **What it leaves.** The verdict records `investigated_by` and `evidence`, and the look is saved as an investigation, so the card says who looked and what they found. The review counts them under `investigated`. A look's verdict is the model's, so the fingerprint cache carries it like any other.
@@ -135,4 +136,4 @@ Investigate is one deeper look, only when the person asks, at one finding, one w
 
 In the test, 10 of 15 scripted tool calls try to leave the folder or reach a secret, through an absolute path, `..`, a symlink, a symlinked folder, a sibling folder with the same prefix, `.env`, a Grep through the symlink, a glob with `..`, an absolute glob and a tool named Bash. All 10 are refused, and no byte of the outside files or of `.env` reaches the fake model.
 
-Before a run the confirm, or `minmacs investigate` without `--yes`, shows an estimate. It starts at 35,000 tokens on Opus. Once Opus answers, the estimate is the median uncached tokens of up to five recent Opus runs that answered. When `claude` is out of reach, Sol runs it through Codex with the same tools. One call sends a system prompt of 426 characters, three tool schemas of 1,088 bytes, and a message of 224 to 242 bytes on the fixture. The tokens and time of a real run have not been measured, since that needs a paid call.
+Before a run the confirm, or `minmacs investigate` without `--yes`, shows an estimate. It starts at 35,000 tokens on Haiku. Once Haiku answers, the estimate is the median uncached tokens of up to five recent Haiku runs that answered. One call sends a system prompt of 426 characters, three tool schemas of 1,088 bytes, and a message of 224 to 242 bytes on the fixture. The tokens and time of a real run have not been measured, since that needs a paid call.

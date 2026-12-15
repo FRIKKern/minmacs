@@ -1,3 +1,4 @@
+#import "Core/MMStabilization.h"
 // Compile check for the Core headers, issue #11. test/headers/check.sh compiles this file and never links it.
 // It imports every header under Sources/Core one by one, then uses the main types once,
 // so a header that does not parse, warns, or declares a type it cannot use fails the check.

@@ -439,6 +439,10 @@ static int Review(MMArgs *a) {
     if ([a has:@"--now"]) {
         int r = [a needsApp];
         if (r) return r;
+        if (!MMReviewPriced(MMPrefString(MMReviewModelKey, @"auto")) || ![MMBudget.shared allows:@"manual"]) {
+            [a error:@"Review unavailable. Check the model price and daily budget."];
+            return MMExitFailed;
+        }
         for (id<MMExpert> e in experts) [MMReviewBroker.shared wake:@"manual" expert:e.expertID];
         if (a.json) { [a printJSON:@{@"started": [experts valueForKey:@"expertID"]}]; return 0; }
         for (id<MMExpert> e in experts) [a print:@"Review started for %@.", PlainName(e.expertID, e.name)];
@@ -680,6 +684,17 @@ static int Restore(MMArgs *a) {
 }
 
 static int Mode(MMArgs *a) {
+    if ([a has:@"--help"] || [a.words containsObject:@"-h"]) { [a print:@"%@", a.usage]; return 0; }
+    if (!a.words.count && [a.program isEqual:@"minmacs"]) {
+        NSMutableArray *experts = [NSMutableArray new];
+        for (id<MMExpert> e in MMExperts()) {
+            NSString *mode = MMModeName(MMModeFor(e.expertID));
+            if (a.json) [experts addObject:@{@"expert": e.expertID, @"mode": mode}];
+            else [a print:@"%@ %@", Pad(PlainName(e.expertID, e.name), 12), mode];
+        }
+        if (a.json) [a printJSON:@{@"experts": experts}];
+        return 0;
+    }
     NSString *w = [a word:0].lowercaseString;
     if (!w.length || a.words.count > 2) return [a usageError];
     // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
@@ -847,7 +862,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"work" usage:@"work [path] [--here] [--json] | work wrap-up <id> [--dry-run] [--json]   each workstream, or Wrap Up of a finished one" mutates:NO run:^(MMArgs *a) { return Work(a); }],
                   MMVerbReadsAll, @[@"wrap-up"]),
-            Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
+            Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
                   MMVerbReadsCachedGit, @[@"--now"]),
             [MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }],
             Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
@@ -861,7 +876,7 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsNoWorktrees, nil), MMGainsValid),
             Checked(Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
                   MMVerbReadsCachedGit, nil), MMPerformanceValid),
-            Reads([MMVerbSpec verb:@"mode" usage:@"mode <expert> [idle|proactive|eager] [--dry-run] [--json]   show or set an expert's mode" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
+            Reads([MMVerbSpec verb:@"mode" usage:@"mode [<expert> [idle|proactive|eager]] [--dry-run] [--json]   show every expert's mode, or read or set one" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
                   MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],
                   MMVerbReadsNoWorktrees, @[@"--delete", @"--put-back", @"--close"]),

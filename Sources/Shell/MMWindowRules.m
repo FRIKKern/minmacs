@@ -6,6 +6,7 @@
 // for that mode. test/window.sh checks the lines against the experts' sources, so a changed rule fails there.
 // No mode acts in the first day of watching, MMWatchedLongEnough, and the badge of the cleanup card says so while that
 // holds, once for every rule: the day is one for every expert.
+#import "Core/MMStabilization.h"
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMFormat.h"
 #import "UI/MMSettings.h"
@@ -15,6 +16,7 @@
 #import "Core/Senses/MMPermissions.h"
 
 BOOL MMWindowSetElevatedSwitch(NSString *switchID, BOOL on, NSString *by) {
+    if (!MMLegacyEffectsAllowed()) return NO;
     MMElevatedScope scope;
     if ([switchID isEqualToString:MMSettingsMeasureTrash]) scope = MMElevatedTrashMeasurement;
     else if ([switchID isEqualToString:MMSettingsTempCleanup]) scope = MMElevatedTempCleanup;
@@ -129,6 +131,7 @@ static NSString *Listed(NSArray<NSString *> *words) {
 
 /// Each fact is true of the code named beside it, and is left out or said another way when it would not be.
 MMWindowWelcome *MMWindowWelcomeNow(BOOL loginNow) {
+    if (!MMLegacyEffectsAllowed()) return nil;
     // D3: on a Mac that runs unattended nobody would press Start. The shell applies its defaults instead.
     if (MMPrefBool(MMWindowWelcomedKey, NO) || MMUnattended()) return nil;
     NSMutableArray<MMWindowFact *> *facts = [NSMutableArray new];

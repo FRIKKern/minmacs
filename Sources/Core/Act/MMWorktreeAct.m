@@ -1,4 +1,5 @@
 // Worktree removal, part of P52. See MMWorktreeAct.h. Ported from WFRemove and SaveIgnored in WorkForest's Forest.m.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMRuntime.h"
@@ -134,6 +135,7 @@ NSArray<NSString *> *MMWorktreeSecretsUnder(NSString *worktree, NSString *rel, B
 }
 
 BOOL MMWorktreePrune(NSString *repo, NSString **output) {
+    if (!MMLegacyEffectsAllowed()) { if (output) *output = MMM0ReadOnlyReason; return NO; }
     if (!repo.length) return NO;
     return Git(repo, @[@"worktree", @"prune", @"--verbose"], 30, output) == 0;
 }
@@ -696,6 +698,7 @@ static NSString *SettleWorktree(MMUndoRecord *record, BOOL *deleted) {
 }
 
 NSInteger MMWorktreeRecoverStagedDeletes(void) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     __attribute__((objc_precise_lifetime)) NSFileHandle *lock = WorktreeStagingLock();
     if (!lock) return 0;
     NSInteger settled = 0;
@@ -888,6 +891,7 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cach
 }
 
 BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     if (!repo.length || !worktree.length || [RealOrSame(repo) isEqualToString:RealOrSame(worktree)]) {
         if (error) *error = @"a main checkout is never removed";
         return NO;

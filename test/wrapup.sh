@@ -194,6 +194,7 @@ check "wrapup: minmacs help lists work wrap-up" yes "$("$BIN" help 2>/dev/null |
 
 echo "-- the card"
 C=$("$T" card "$F")
+check "wrapup: snapshot preparation left the merged tree for its card to plan" True "$(echo "$C" | json "j['deferred']")"
 check "wrapup: the merged worktree's card offers Wrap Up…" yes "$(echo "$C" | json "'yes' if any(a['title'] == 'Wrap Up…' for a in j['actions']) else [a['title'] for a in j['actions']]")"
 check "wrapup: its gray tail counts the server and the size" yes "$(echo "$C" | json "'yes' if [a['tail'] for a in j['actions'] if a['title'] == 'Wrap Up…'][0].startswith('1 server, ') else j")"
 check "wrapup: Wrap Up sits among the card's first four actions" yes "$(echo "$C" | json "'yes' if [a['title'] for a in j['actions']][:4].count('Wrap Up…') == 1 else j")"

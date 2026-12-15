@@ -2,6 +2,7 @@
 // Ported from WorkForest 0.1: WFMustKeep, WFPlan and WFCandidates in Forest.m, the review facts and prompts in Review.m,
 // WFRemove and WFRestore, and the app's watchEvents, decide and notify in main.m. The modes, the judge, the undo record
 // and the git facts are Core's now, so this file only says what WorkForest knows.
+#import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import "Experts/WorkForest/MMWorkForest.h"
 #import "Core/Know/MMTreeDisk.h"
@@ -802,6 +803,9 @@ static NSString *ModelWords(MMReview *r) {
 @implementation MMWorkForestExpert {
     MMWFView *_view;                          // main only, for the snapshot in _viewGen
     uint64_t _viewGen;
+    // Main only. A snapshot owns one generation of finding IDs. Old menus can
+    // finish independently and their cache goes away with the snapshot.
+    NSMapTable<MMSnapshot *, NSMutableDictionary *> *_previews;
     MMReview *_review;                        // graph queue: the newest review seen in the log
     NSDate *_reviewRead;
     BOOL _hooked, _reviewing, _learned, _removing;
@@ -970,7 +974,7 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
 - (id)prepareFor:(MMSnapshot *)s { return [self makeView:s review:[s reviewFor:kExpert]]; }
 
 /// On main, what the graph queue prepared. A snapshot made by hand, as in a test, has none, and then main builds a
-/// view without the parts that read disk: no Wrap Up plan and no server links, since both run off main only.
+/// view without the parts that read disk: no server links, since those run off main only.
 /// Any other queue, such as the CLI's, builds the whole view and reads the log for the review.
 - (MMWFView *)viewFor:(MMSnapshot *)s {
     if (NSThread.isMainThread) {
@@ -984,23 +988,19 @@ static uint64_t WFStr(NSString *s, uint64_t salt) { return WFMix((s ? s.hash ^ (
     return [self makeView:s review:[s reviewFor:kExpert] ?: MMWFLastReview()];
 }
 
-/// The Wrap Up tails of the merged worktrees, by findingID. Each plan reads every expert's parts and their keeps,
-/// and the server links resolve each server's folder with realpath, so neither runs on main.
-static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
-    if (NSThread.isMainThread) return @{};
-    NSMutableDictionary *wraps = [NSMutableDictionary new];
+/// Only a requested card needs this preview. Snapshot planning uses cached facts, including the
+/// nonblocking check for config files. A press builds its own plan off main before confirmation.
+static NSDictionary *WrapUpForCard(MMSnapshot *s, MMFinding *f, MMWFTree *t) {
+    if (!f.proposal || !t.merged.length || t.isMain || t.missing) return nil;
+    BOOL was = gWrapUpForMenu;
     gWrapUpForMenu = YES;
-    for (MMFinding *f in findings) {
-        MMWFTree *t = MMWFTreeOf(f);
-        if (!f.proposal || !t.merged.length || t.isMain || t.missing) continue;
-        MMWrapUpPlan *plan = MMWrapUpPlanFor(t.path, s);
-        if (plan.whyNot) continue;
-        NSUInteger n = plan.servers;   // a part not measured yet is no 0: "or more", or "not measured yet", issue #100
-        NSString *back = MMWindowBackText(MMBytes(plan.freedBytes), !plan.freedBytes, plan.freedPartial);
-        wraps[f.findingID] = @{@"tail": n ? [NSString stringWithFormat:@"%@, %@", MMPlural(n, @"server"), back] : back, @"parts": @(plan.parts.count)};
-    }
-    gWrapUpForMenu = NO;
-    return wraps;
+    MMWrapUpPlan *plan;
+    @try { plan = MMWrapUpPlanFor(t.path, s); }
+    @finally { gWrapUpForMenu = was; }
+    if (!plan || plan.whyNot) return nil;
+    NSUInteger n = plan.servers;
+    NSString *back = MMWindowBackText(MMBytes(plan.freedBytes), !plan.freedBytes, plan.freedPartial);
+    return @{@"tail": n ? [NSString stringWithFormat:@"%@, %@", MMPlural(n, @"server"), back] : back, @"parts": @(plan.parts.count)};
 }
 
 - (MMWFView *)makeView:(MMSnapshot *)s review:(MMReview *)r {
@@ -1028,12 +1028,9 @@ static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
     NSMutableSet *protectedPaths = [NSMutableSet new];
     for (MMFinding *f in findings) if ([MMKeep isProtected:f.stableKey expert:kExpert] || [MMKeep isProtected:f.path expert:kExpert]) [protectedPaths addObject:f.findingID];
     v.protectedPaths = protectedPaths;
-    // Both read disk, so they are made on the graph queue in prepareFor:, and on main they stay empty.
+    // Server links resolve folders off main. Wrap Up planning waits for a card or an explicit command.
     v.links = NSThread.isMainThread ? @{} : ServersIn(s, findings);
-    // Wrap Up shows on a merged worktree's card only when every part passes MustKeep on the snapshot's facts.
-    // Running it checks every part on fresh facts first, and each part again right before it runs.
-    v.wrapUps = WrapUpsIn(s, findings);
-    v.reviewMinutes = MMPrefInt(@"workforest.reviewMinutes", 120);
+    v.reviewMinutes = MMReviewAutomatic(kExpert) ? MMPrefInt(@"workforest.reviewMinutes", 120) : 0;
     v.removed = MMWFRemoved(6);
     v.watchingLeft = MMWatchingLeft(kExpert);
     __weak MMWorkForestExpert *weak = self;
@@ -1048,7 +1045,33 @@ static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
 
 - (MMCardSpec *)cardFor:(MMFinding *)f snapshot:(MMSnapshot *)s {
     MMWFTree *t = MMWFTreeOf(f);
-    return t ? MMWFCard(t, [self viewFor:s]) : nil;
+    if (!t) return nil;
+    MMWFView *view = [self viewFor:s];
+    if (!f.proposal || !t.merged.length || t.isMain || t.missing || !f.findingID.length)
+        return MMWFCardWithWrapUp(t, view, nil);
+    if (!NSThread.isMainThread) return MMWFCardWithWrapUp(t, view, WrapUpForCard(s, f, t));
+
+    if (!_previews) _previews = [NSMapTable weakToStrongObjectsMapTable];
+    NSMutableDictionary *cache = [_previews objectForKey:s];
+    if (!cache) { cache = [NSMutableDictionary new]; [_previews setObject:cache forKey:s]; }
+    NSString *key = f.findingID;
+    id entry = cache[key];
+    if (entry == NSNull.null) return MMWFCardWithWrapUp(t, view, nil);
+    if ([entry isKindOfClass:NSDictionary.class]) return MMWFCardWithWrapUp(t, view, entry);
+    MMCardSpec *immediate = MMWFCardWithWrapUp(t, view, nil);
+    if (entry) { [entry addObject:immediate]; return immediate; }
+    NSMutableArray<MMCardSpec *> *waiting = [NSMutableArray arrayWithObject:immediate];
+    cache[key] = waiting;
+    dispatch_async(MMQueue(kExpert, @"wrap-preview", QOS_CLASS_USER_INITIATED), ^{
+        NSDictionary *preview = WrapUpForCard(s, f, t);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cache[key] = preview ?: NSNull.null;
+            for (MMCardSpec *card in waiting) {
+                if (card.onUpdate) card.onUpdate(MMWFCardWithWrapUp(t, view, preview));
+            }
+        });
+    });
+    return immediate;
 }
 
 - (NSString *)badgeFor:(MMSnapshot *)s { return MMWFBadge([self viewFor:s]); }
@@ -1059,6 +1082,7 @@ static NSDictionary *WrapUpsIn(MMSnapshot *s, NSArray<MMFinding *> *findings) {
 - (NSArray<MMVerbSpec *> *)verbs { return MMWFVerbs(); }
 
 - (BOOL)openURL:(NSURL *)url {
+    if (!MMLegacyEffectsAllowed()) return NO;
     NSString *c = url.host.lowercaseString ?: @"";
     if ([c isEqualToString:@"review"]) { [self act:@"review" key:nil option:NO snapshot:MMGraph.shared.current]; return YES; }
     if ([c isEqualToString:@"clean-up"]) { [self cleanUpFromLink:MMGraph.shared.current]; return YES; }
@@ -1244,6 +1268,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     NSArray<MMFinding *> *findings = MMWFReviewable([s findingsFor:kExpert]);
     MMReview *r = [s reviewFor:kExpert];
     if (_reviewing && r.at && -r.at.timeIntervalSinceNow < 60) { _reviewing = NO; _view = nil; }
+    if (!MMLegacyEffectsAllowed()) return;
     BOOL first = !_learned;
     _learned = YES;
     static const double marks[] = {7 * 86400, 30 * 86400, 90 * 86400};
@@ -1263,7 +1288,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     if (s.facts.power.diskFree > 0 && s.facts.power.diskFree < 15ull * 1000 * 1000 * 1000)
         _pending = [NSString stringWithFormat:@"low disk: %@ free", MMBytes(s.facts.power.diskFree)];
     NSInteger every = prepared.reviewMinutes;
-    if (every > 0 && findings.count && !_reviewing && !_removing) {
+    if (every > 0 && MMModeFrom(prepared.mode) > MMModeIdle && findings.count && !_reviewing && !_removing) {
         if (!r || -r.at.timeIntervalSinceNow >= every * 60) [MMReviewBroker.shared wake:@"schedule" expert:kExpert];
         else if (_pending && (!_lastEvent || -_lastEvent.timeIntervalSinceNow >= kEventGap)) {
             _lastEvent = NSDate.date;

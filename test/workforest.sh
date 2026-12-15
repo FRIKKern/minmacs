@@ -21,7 +21,7 @@ unset WORKFOREST_PROACTIVE_HOURS WORKFOREST_RECENT_HOURS WORKFOREST_BATCH
 # The CLI: every .m under Sources but main.m, with test/workforest/wfcli.m, which runs verbs as the app does.
 wf_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $wf_src test/workforest/wfcli.m test/workforest/freshkeep.m -o "$wf/bin/MinMacs" >"$wf/clang.log" 2>&1
 check "test/workforest/wfcli.m builds" 0 "$?"
@@ -191,9 +191,9 @@ grep -q "SUPERSECRETVALUE123" "$RV_TEST_SENT" "$wf/would.json";           check 
 grep -q "hunter2" "$RV_TEST_SENT" "$wf/would.json";                       check "no .env content or session prompt is sent" 1 "$?"
 grep -q "try a thing" "$wf/would.json";                                   check "the rest of the title is in the facts a review builds" 0 "$?"
 ANTHROPIC_API_KEY=sk-ant-test "$WF" review --model haiku --mode idle --fresh >/dev/null 2>&1; check "an API key never reaches claude" 0 "$?"
-r=$(RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$WF" review --model auto --mode idle --fresh --json | json "j['model']")
-                                                                          check "out of Opus usage, Sol answers without the key" gpt-6.1-sol "$r"
-MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false "$WF" review --model auto --fresh >/dev/null 2>&1; check "both models failing exits 1" 1 "$?"
+r=$(RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$WF" review --model auto --mode idle --fresh --json | json "'usage limit' in j['error']")
+                                                                          check "out of usage, auto refuses an unpriced fallback" True "$r"
+MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false "$WF" review --model sonnet --fresh >/dev/null 2>&1; check "a failed model exits 1" 1 "$?"
 r=$("$WF" auto --mode eager --dry-run --json | json "sum(p['remove'] for p in j['plan'])"); check "and after a failed review nothing goes" 0 "$r"
 
 echo "== proactive: merged and a week quiet"
@@ -411,7 +411,7 @@ check "ident: Remove refuses because of ident and keeps the expanded bytes" '1 y
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $wf_src test/workforest/treedisk.m -o "$wf/bin/treedisk" >"$wf/treedisk-clang.log" 2>&1
 check "test/workforest/treedisk.m builds with no warnings" 0 "$(grep -c 'warning:' "$wf/treedisk-clang.log"; [ -x "$wf/bin/treedisk" ] || echo 1)"
