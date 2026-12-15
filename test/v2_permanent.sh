@@ -8,7 +8,7 @@ if mkdir -m 700 "$perm"; then
   perm_status=$?
   check "permanent: isolated actor and process identity helper" 0 "$perm_status"
   if [ "$perm_status" = 0 ]; then
-    for suite in reclaim proof watch approval recovery durability locks interrupted overtime siblings; do
+    for suite in reclaim proof watch approval recovery durability locks interrupted overtime orphan siblings reversible nested; do
       fixture_run 180 python3 -IB test/v2_permanent/permanent.py "$perm/bin" "$PORT" "$suite" "$BIN"
       check "permanent: $suite" 0 "$?"
     done

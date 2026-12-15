@@ -2,6 +2,7 @@
 #include <sys/file.h>
 #ifdef MM_TEST_MODE
 #include <sys/resource.h>
+#include <signal.h>
 #endif
 
 bool MMCurrent(MMActor *a,const MMTarget *t,uint64_t expires) {
@@ -44,6 +45,15 @@ static void overtime(void *context) {
         strcpy(r->reason,"git_overtime");
     }
     if (o->actor->publish) o->actor->publish(r);
+#ifdef MM_TEST_MODE
+    // Only the fixture actor signals itself, after the child has entered
+    // the barrier. The driver never needs to signal a pid read from disk.
+    if (MMFault && !strcmp(MMFault,"orphan-git")) {
+        for (int i=0;i<500 && MMAbsent(o->actor->dir,"git-pid");i++) usleep(10000);
+        if (MMAbsent(o->actor->dir,"git-pid") || !MMWriteNew(o->actor->dir,"fault-hit",MMFault,strlen(MMFault))) abort();
+        raise(SIGKILL);
+    }
+#endif
 }
 
 // Only the live, approved path supplies an observation. Recovery can
@@ -59,16 +69,17 @@ static bool git(MMProbe *p,const MMTarget *t,Observation *o,uint64_t expires) {
     if (o) {
         uint64_t deadline=expires*1000000000ULL;
 #ifdef MM_TEST_MODE
-        if (MMFault && !strcmp(MMFault,"slow-git")) {
+        if (MMFault && (!strcmp(MMFault,"slow-git") || !strcmp(MMFault,"orphan-git"))) {
             char helper[PATH_MAX];
             if (!MMExecutable(helper,"slow-git")) return false;
             char *slow[sizeof args/sizeof *args+1];
             slow[0]=helper;
             memcpy(slow+1,args,sizeof args);
-            return MMRunObserved(slow,clock_gettime_nsec_np(CLOCK_MONOTONIC)+300000000,overtime,o);
+            return MMRunObserved(slow,o->actor->lock,o->actor->repo,
+                clock_gettime_nsec_np(CLOCK_MONOTONIC)+300000000,overtime,o);
         }
 #endif
-        return MMRunObserved(args,deadline,overtime,o);
+        return MMRunObserved(args,o->actor->lock,o->actor->repo,deadline,overtime,o);
     }
     if (MMRun(args,buf,sizeof buf)<0) return false;
     buf[strcspn(buf,"\n")]=0;
@@ -84,7 +95,7 @@ static bool pinned(int fd,const char *path) {
 
 static bool metadata(MMProbe *p,const MMTarget *t,int common,int registrations) {
     char path[PATH_MAX],hash[65];
-    return MMGitMetadata(p,common,strrchr(t->admin,'/')+1,hash) && !strcmp(hash,p->proof.metadata) &&
+    return MMGitMetadata(p,common,NULL,hash,NULL) && !strcmp(hash,p->proof.metadata) &&
         snprintf(path,sizeof path,"%s/worktrees",t->common)<PATH_MAX && pinned(registrations,path);
 }
 
@@ -98,6 +109,8 @@ static bool output(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,MM
     child.row=p->reply.rows[1];
     if (snprintf(child.path,PATH_MAX,"%s/%s",t->path,p->outputDir)>=PATH_MAX) return false;
     MMReceipt part=*r;
+    part.serial=part.stage=0;
+    part.kind=0;
     char key[65],hash[65];
     int n=snprintf(key,sizeof key,"%s%s",r->rid,child.row.id);
     if (n!=64) return false;
@@ -126,13 +139,15 @@ static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     if (*skip) {
         // Close the first watch before starting the child's four-fd watch.
         MMEndFacts(f);
+        if (!MMRecord(&a->journal,r,MMPrepared,"nested")) goto end;
         if (!output(a,t,r,expires,f)) { why="output_refused"; goto end; }
+        MMCrash("nested-done");
         changed=true;
     }
     MMEndFacts(f);
     if (MMRecheckTree(a,t,f,*skip ? &proof : NULL) || *f->probe.outputDir ||
         !MMFreeBytes(parent,&r->beforeBytes)) goto end;
-    if (!MMRecord(&a->journal,r,MMPrepared,"prepared") ||
+    if ((!*skip && !MMRecord(&a->journal,r,MMPrepared,"prepared")) ||
         !MMSaveWorktree(a,t,r,&proof,parent,leaf,admin) ||
         !MMRecord(&a->journal,r,MMCommitting,"committing")) goto end;
 #ifdef MM_TEST_MODE

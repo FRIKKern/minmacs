@@ -61,6 +61,8 @@ bool MMRecheckTree(MMActor *a,const MMTarget *t,MMActFacts *f,const MMGitProof *
     if (MMStudioStop(a) || t->row.expires<=(uint64_t)time(NULL)) return true;
     MMProbe *p=&f->probe;
     p->dev=a->dev; p->homeFD=a->homeFD; p->supportFD=a->supportFD;
+    p->removed=a->removed;
+    p->removedCount=a->removedCount;
     p->foreground=true; p->outputTargets=true;
     strcpy(p->home,a->home);
     strcpy(p->support,a->root);

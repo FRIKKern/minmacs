@@ -558,9 +558,22 @@ static const char *check(Tree *t) {
     // Validate the metadata graph too, before Git could follow an alternate or
     // an index/config symlink. Oversized or unverified metadata stays protected.
     char hash[65];
-    if (!MMGitMetadata(t->p,t->common,t->registration,hash) || !MMAbsent(t->common,"objects/info/alternates") ||
+    if (!MMGitMetadata(t->p,t->common,t->registration,hash,
+                       t->p->removed ? t->p->proof.afterRemoval : NULL) || !MMAbsent(t->common,"objects/info/alternates") ||
         !MMAbsent(t->common,"objects/info/http-alternates") || !MMAbsent(t->common,"info/grafts"))
         return "unsafe_metadata";
+    // Keep the real digest for the last locked check and crash recovery.
+    // Reconstruct the approved fingerprint only through exact, contiguous
+    // before/after pairs for this repository. A reappearing entry vetoes it.
+    strcpy(t->p->proof.metadata,hash);
+    for (unsigned i=t->p->removedCount;i;i--) {
+        const MMRemovedRegistration *entry=t->p->removed+i-1;
+        if (strcmp(entry->common,t->commonPath)) continue;
+        char path[NAME_MAX+16];
+        if (snprintf(path,sizeof path,"worktrees/%s",entry->registration)>=(int)sizeof path ||
+            !MMAbsent(t->common,path) || strcmp(entry->after,hash)) return "identity_changed";
+        strcpy(hash,entry->before);
+    }
     if (!safeIndex(t)) return "unsupported_index";
     if (!safeRegistrations(t)) return "unsafe_registration";
     if (!*t->p->git) return "git_unavailable";
@@ -638,7 +651,6 @@ static const char *check(Tree *t) {
     strcpy(binding->release,t->releaseHash);
     strcpy(binding->head,t->head);
     strcpy(binding->branch,t->branch);
-    strcpy(binding->metadata,hash);
     strcpy(binding->receipt,t->receiptHash);
     strcpy(binding->ancestors,parent);
     strcpy(t->p->outputDir,t->outputDir);

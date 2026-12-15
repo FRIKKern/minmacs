@@ -389,7 +389,13 @@ def crash(step, variant=""):
             if step in ("prepared", "q-manifest", "q-renamed", "isolated"):
                 assert snapshot(output) == original and output.stat().st_ino == st.st_ino
             else:
-                assert not output.exists() and rows[0]["outcome"] == "deleted" and not rows[0]["canRestore"], rows
+                if step == "mid-delete":
+                    aggregate, target = rows
+                    assert aggregate["status"] == "partial" and not aggregate["canRestore"], rows
+                    assert aggregate["rid"] != target["rid"]
+                else:
+                    target, = rows
+                assert not output.exists() and target["outcome"] == "deleted" and not target["canRestore"], rows
     print("  restart", step, variant or "verified", flush=True)
 
 
@@ -408,7 +414,7 @@ def blocked(s):
 
 
 def durability():
-    for fault in ("committing-sync", "before-seal", "directory-sync"):
+    for fault in ("committing-sync", "before-seal", "directory-sync", "commit-directory-sync"):
         setup(fault)
         produce()
         original = snapshot(output)
@@ -421,15 +427,25 @@ def durability():
                 s.done(ack, "unknown")
         folder, = q.iterdir()
         held = folder/"payload"
-        assert held.stat().st_ino == inode and not (folder/"commit").exists()
+        renamed = fault == "commit-directory-sync"
+        assert held.stat().st_ino == inode and (folder/"commit").exists() == renamed
+        assert (folder/"commit.tmp").exists() == (fault == "directory-sync")
         assert {held/k.relative_to(output): v for k, v in original.items()} == snapshot(held)
         assert b"committing\0" in (state/"journal/0").read_bytes()
         preserved = snapshot(q)
         for _ in range(2):
             with Service(root) as s:
-                blocked(s)
-                assert preserved == snapshot(q) and not output.exists()
-        print("  unsealed payload preserved twice", fault, flush=True)
+                if renamed:
+                    # The seal survived. Reconciliation must verify and
+                    # sync it before finishing the consented transaction.
+                    row, = s.inspect("jobs", id=ack["jobId"])
+                    assert row["outcome"] == "deleted" and not row["canRestore"], row
+                    assert not list(q.iterdir()) and not s.inspect("jobs", id="actor")
+                else:
+                    blocked(s)
+                    assert preserved == snapshot(q)
+                assert not output.exists()
+        print("  two restarts after", fault, flush=True)
 
 
 def lock(path):
@@ -484,21 +500,32 @@ def locks():
 
 
 def interrupted():
-    for case in ("completed", "intact", "partial", "registration", "studio", "branch", "manifest", "repo-lock"):
+    for case in ("completed", "intact", "partial", "registration", "studio", "branch", "manifest",
+                 "repo-lock", "missing-before", "missing-after", "prepared-only", "last", "sibling"):
         setup("p1"+case)
+        if case == "last":
+            git("-C", repo, "worktree", "remove", "--", other)
         original = snapshot(tree)
-        step = "p1-after" if case in ("completed", "branch") else "p1-before"
+        step = "p1-after" if case in ("completed", "branch", "missing-after", "last", "sibling") else "p1-before"
         with Service(root, "approve", "--fault", step) as s:
             ack = s.call("act", s.plan(ident, "permanent"))
             wait((state/"fault-hit").exists)
         manifest, = (state/"journal").glob("*.p1.manifest")
         assert str(tree).encode() in manifest.read_bytes()
-        if case == "manifest":
+        if case.startswith("missing-"):
+            for segment in (state/"journal").glob("[0-5]"):
+                segment.unlink()
+        elif case == "prepared-only":
+            with (state/"journal/0").open("r+b") as journal:
+                journal.truncate(432)
+        elif case == "manifest":
             manifest.write_bytes(b"broken")
         elif case == "partial":
             (tree/"a").unlink()
         elif case == "registration":
             tree.rename(root/"moved")
+        elif case == "sibling":
+            (repo/".git/worktrees"/other.name/"config.worktree").write_text("[core]\nfilemode = false\n")
         elif case == "branch":
             git("-C", repo, "commit", "--allow-empty", "-qm", "advance")
             git("-C", repo, "update-ref", "refs/heads/"+tree.name, "main")
@@ -506,20 +533,22 @@ def interrupted():
             (state/"DELETE_STOP").touch()
         elif case == "repo-lock":
             fd = lock(repo/".git")
+        evidence = snapshot(state/"journal")
         before = snapshot(tree), snapshot(repo/".git"), tree.exists()
         try:
             for _ in range(2):
                 with Service(root) as s:
-                    if case in ("completed", "intact"):
+                    if case in ("completed", "intact", "last"):
                         row, = s.inspect("jobs", id=ack["jobId"])
                         assert not row["canRestore"]
-                        if case == "completed":
+                        if case in ("completed", "last"):
                             assert row["outcome"] == "deleted" and not tree.exists(), row
                         else:
                             assert row["status"] == "failed" and row["reason"] == "interrupted", row
                             assert original == snapshot(tree)
                     else:
                         blocked(s)
+                        assert evidence == snapshot(state/"journal")
                     assert before == (snapshot(tree), snapshot(repo/".git"), tree.exists())
         finally:
             if case == "repo-lock":
@@ -571,23 +600,122 @@ def overtime():
         assert recovered["outcome"] == "deleted" and not recovered["canRestore"]
 
 
+def orphan():
+    setup("orphan")
+    try:
+        with Service(root, "approve", "--fault", "orphan-git") as s:
+            ack = s.call("act", s.plan(ident, "permanent"))
+            wait((state/"fault-hit").exists)
+            assert (state/"fault-hit").read_text() == "orphan-git"
+            pid = int((state/"git-pid").read_text())
+            identity = start_time(pid)
+        manifest, = (state/"journal").glob("*.p1.manifest")
+        evidence = snapshot(state/"journal")
+        with Service(root) as replacement:
+            # The host lock refuses startup even before repo reconciliation.
+            replacement.call("inspect", dict(domain="jobs"), "unavailable")
+            assert_locked(state)
+            assert_locked(repo/".git")
+            assert start_time(pid) == identity and tree.is_dir()
+            assert manifest.exists() and snapshot(state/"journal") == evidence
+    finally:
+        (state/"git-continue").touch()
+
+    def finished():
+        try:
+            os.close(lock(state))
+            os.close(lock(repo/".git"))
+            return not tree.exists()
+        except BlockingIOError:
+            return False
+    wait(finished)
+    assert not (state/"git-signal").exists()
+    for _ in range(2):
+        with Service(root) as s:
+            assert not s.inspect("jobs", id="actor") and not manifest.exists()
+            row, = s.inspect("jobs", id=ack["jobId"])
+            assert row["outcome"] == "deleted" and not row["canRestore"], row
+
+
+def nested():
+    setup("nested")
+    produce()
+    with Service(root, "approve", "--fault", "nested-done") as s:
+        ack = s.call("act", s.plan(ident, "permanent"))
+        wait((state/"fault-hit").exists)
+    assert tree.is_dir() and not output.exists()
+    before = snapshot(tree)
+    for _ in range(2):
+        with Service(root) as s:
+            parent, part = s.inspect("jobs", id=ack["jobId"])
+            assert parent["status"] == "partial" and parent["reason"] == "interrupted", parent
+            assert parent["rid"] != part["rid"] and part["outcome"] == "deleted", part
+            assert not parent["canRestore"] and not part["canRestore"]
+            assert not s.inspect("jobs", id="actor") and before == snapshot(tree)
+
+
+def pair(s, mode):
+    ids = sorted((ident, digest(str(other))[:32]))
+    for target in ids:
+        s.plan(target, mode)
+    plan = s.call("propose", dict(mode=mode, findingIds=ids))
+    assert [item["id"] for item in plan["targets"]] == ids, plan
+    return s.call("act", dict(reclaim=mode, planId=plan["planId"],
+                  planHash=plan["planHash"], requestId="pair"))
+
+
+def reversible():
+    for restart in (False, True):
+        setup("undo"+str(restart))
+        first, second = sorted((tree, other), key=lambda path: digest(str(path))[:32])
+
+        def undo(s):
+            assert not s.inspect("jobs", id="actor")
+            rows = s.inspect("jobs", id=ack["jobId"])
+            assert len({r["rid"] for r in rows}) == 3 and rows[0]["status"] == "partial", rows
+            assert rows[0]["rid"] == ack["jobId"] and not rows[0]["canRestore"]
+            success, = [r for r in rows if r["canRestore"]]
+            assert success["status"] == "done" and any(r["status"] == "failed" for r in rows)
+            s.done(s.call("undo", dict(rid=success["rid"], requestId="undo")), "restored")
+            assert (first/"a").read_text() == "one" and (second/"a").read_text() == "keep"
+
+        with Service(root, "approve", "--fault", "between-trees") as s:
+            ack = pair(s, "reversible")
+            wait((state/"first-done").exists)
+            assert not first.exists()
+            (second/"a").write_text("keep")
+            (state/"continue").touch()
+            s.done(ack, "partial")
+            if not restart:
+                undo(s)
+        with Service(root) as s:
+            if restart:
+                undo(s)
+            assert not s.inspect("jobs", id="actor") and first.is_dir()
+
+
 def siblings():
-    for change in ("", "config", "refs", "HEAD"):
+    for change in ("", "config", "refs", "HEAD", "third-HEAD", "third-config"):
         setup("pair"+change)
-        ids = sorted((ident, digest(str(other))[:32]))
+        third = root/"unrelated"
+        git("-C", repo, "worktree", "add", "-qb", "unrelated", third)
+        admin = repo/".git/worktrees"/third.name
         first, second = sorted((tree, other), key=lambda path: digest(str(path))[:32])
         original = snapshot(second)
         flags = ("--fault", "between-trees") if change else ()
         with Service(root, "approve", *flags) as s:
-            for target in ids:
-                s.plan(target, "permanent")
-            plan = s.call("propose", dict(mode="permanent", findingIds=ids))
-            ack = s.call("act", dict(reclaim="permanent", planId=plan["planId"],
-                         planHash=plan["planHash"], requestId="pair"))
+            ack = pair(s, "permanent")
             if change:
                 wait((state/"first-done").exists)
                 assert not first.exists() and second.is_dir()
-                if change == "config":
+                if change == "third-HEAD":
+                    head = admin/"HEAD"
+                    old = head.stat()
+                    head.write_bytes(head.read_bytes().replace(b"unrelated", b"elsewhere"))
+                    os.utime(head, ns=(old.st_atime_ns, old.st_mtime_ns))
+                elif change == "third-config":
+                    (admin/"config.worktree").write_text("[core]\nfilemode = false\n")
+                elif change == "config":
                     git("-C", repo, "config", "user.name", "Changed")
                 elif change == "refs":
                     git("-C", repo, "branch", "unexpected")
@@ -597,11 +725,12 @@ def siblings():
                 (state/"continue").touch()
             def finished():
                 rows = s.inspect("jobs", id=ack["jobId"])
-                return len(rows) == 2 and all(r["status"] != "pending_approval" for r in rows) and rows
+                return len(rows) == 3 and all(r["status"] != "pending_approval" for r in rows) and rows
             rows = wait(finished)
-            assert not first.exists() and all(not r["canRestore"] for r in rows)
+            assert not first.exists() and third.is_dir() and all(not r["canRestore"] for r in rows)
+            assert len({r["rid"] for r in rows}) == 3 and rows[0]["rid"] == ack["jobId"]
             if change:
-                assert snapshot(second) == original and {r["status"] for r in rows} == {"failed", "partial"}, rows
+                assert snapshot(second) == original and {r["status"] for r in rows} == {"done", "failed", "partial"}, rows
                 assert any(r["reason"] == "identity_changed" for r in rows)
             else:
                 assert not second.exists() and all(r["outcome"] == "deleted" for r in rows), rows

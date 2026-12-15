@@ -219,8 +219,11 @@ static bool erase(MMActor *a,int dir,const Inventory *m,unsigned count) {
 // Bind the entire receipt (including serial, consent, rid and manifest).
 static bool seal(int dir,const MMReceipt *r) {
     if (!MMWriteNew(dir,"commit.tmp",r,sizeof *r)) return false;
-    return !renameatx_np(dir,"commit.tmp",dir,"commit",RENAME_EXCL) &&
-        MMSyncDir(dir) && MMFullSyncFile(dir);
+    if (renameatx_np(dir,"commit.tmp",dir,"commit",RENAME_EXCL)) return false;
+#ifdef MM_TEST_MODE
+    if (MMFault && !strcmp(MMFault,"commit-directory-sync")) { errno=EIO; return false; }
+#endif
+    return MMSyncDir(dir) && MMFullSyncFile(dir);
 }
 
 static bool sealed(int dir,const MMReceipt *r) {

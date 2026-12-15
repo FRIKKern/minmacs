@@ -28,10 +28,9 @@ bool MMSaveWorktree(MMActor *a,const MMTarget *t,MMReceipt *r,const MMGitProof *
     Worktree m={.dev=t->row.dev,.ino=t->row.ino,.permanentConsent=r->permanentConsent};
     struct stat st;
     char name[64];
-    MMProbe p={.dev=a->dev};
     if (!filename(r,name) || !MMRepositoryBind(a,t->common,&m.repo) || fstat(parent,&st) ||
-        !MMInventoryHash(parent,leaf,NULL,m.inventoryHash) ||
-        !MMGitMetadata(&p,a->repo,"",m.shared)) return false;
+        !MMInventoryHash(parent,leaf,NULL,m.inventoryHash)) return false;
+    strcpy(m.shared,proof->afterRemoval);
     m.parent=st.st_ino;
     strcpy(m.rid,r->rid);
     strcpy(m.path,t->path);
@@ -61,6 +60,12 @@ static bool load(MMActor *a,const MMReceipt *r,Worktree *m) {
         *m->registration && !strchr(m->registration,'/') && !m->branch[PATH_MAX-1] &&
         !strncmp(m->branch,"refs/heads/",11) && !m->head[64] && !m->owner[64] &&
         !m->release[64] && !m->shared[64] && !m->metadata[64] && m->dev==(uint32_t)a->dev;
+}
+
+bool MMWorktreeWitness(MMActor *a,const MMReceipt *r) {
+    Worktree m;
+    return (r->stage==MMCommitting || r->stage==MMUnknown || r->stage==MMDone ||
+            r->stage==MMFailed || r->stage==MMPartial) && load(a,r,&m);
 }
 
 static bool registered(MMProbe *p,Worktree *m,bool absent) {
@@ -100,7 +105,7 @@ static bool inspect(MMActor *a,Worktree *m,int parent,const char *leaf,bool abse
     char digest[65],admin[PATH_MAX],common[PATH_MAX],expected[PATH_MAX];
     struct stat st;
     if (fstat(parent,&st) || st.st_ino!=m->parent ||
-        !MMGitMetadata(&p,a->repo,"",digest) || strcmp(digest,m->shared) ||
+        !MMGitMetadata(&p,a->repo,NULL,digest,NULL) || strcmp(digest,absent ? m->shared : m->metadata) ||
         !MMGitRecoverySafe(&p,a->repo) || !MMGitBinary(&p)) return false;
     if (absent) {
         int registrations=MMDir(a->repo,"worktrees",a->dev);
@@ -118,8 +123,7 @@ static bool inspect(MMActor *a,Worktree *m,int parent,const char *leaf,bool abse
         bool intact=!fstat(tree,&st) && st.st_ino==m->ino && (uint32_t)st.st_dev==m->dev &&
             MMGitPathsForTree(&p,tree,admin,common) && !strcmp(common,m->repo.common) &&
             snprintf(expected,sizeof expected,"%s/worktrees/%s",common,m->registration)<PATH_MAX &&
-            !strcmp(admin,expected) && MMGitMetadata(&p,a->repo,m->registration,digest) &&
-            !strcmp(digest,m->metadata);
+            !strcmp(admin,expected);
         close(tree);
         if (!intact) return false;
     }

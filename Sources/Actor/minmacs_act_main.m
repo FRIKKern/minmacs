@@ -104,13 +104,15 @@ static void publish(const MMReceipt *r) {
         return;
     }
     appendJob(r);
-    // Keep the aggregate first in reverse enumeration, including while
-    // approval is pending. Restart naturally sees nested receipts first.
-    if (active && jobCount>1 && !strcmp(jobs[jobCount-2].rid,work.receipt.rid) &&
-        !strcmp(r->job,work.receipt.job)) {
-        jobs[jobCount-1]=jobs[jobCount-2];
-        jobs[jobCount-2]=*r;
-        requests[@(work.receipt.request)]=@(jobCount-1);
+    // Keep the aggregate first in reverse enumeration, including when
+    // replay starts with its prepared receipt before any child.
+    if (jobCount<2) return;
+    MMReceipt *prior=jobs+jobCount-2;
+    if (!strcmp(prior->job,r->job) && (prior->kind=='J' ||
+        (prior->kind=='W' && r->kind=='Q') || (active && !strcmp(prior->rid,work.receipt.rid)))) {
+        jobs[jobCount-1]=*prior;
+        *prior=*r;
+        requests[@(r->request)]=@(jobCount-1);
     }
 }
 
@@ -187,9 +189,18 @@ static void execute(void) {
         result.stage=MMFailed;
         if (!*result.reason) strcpy(result.reason,"unverified");
     } else {
-        for (unsigned i=0;i<work.plan.count;i++) {
+        bool multi=work.plan.count>1;
+        result.permanentConsent=!strcmp(work.approval.mode,"permanent");
+        if (multi && !MMRecord(&actor.journal,&result,MMPrepared,"job")) {
+            result.stage=MMFailed;
+            strcpy(result.reason,"journal");
+        }
+        for (unsigned i=0;result.stage!=MMFailed && i<work.plan.count;i++) {
             MMReceipt target=work.receipt;
-            if (i) newID(target.rid);
+            if (multi) {
+                newID(target.rid);
+                target.kind=0;
+            }
 #ifdef MM_TEST_MODE
             if (i && MMFault && !strcmp(MMFault,"between-trees")) {
                 if (!MMWriteNew(actor.dir,"first-done","",0)) abort();
@@ -205,18 +216,28 @@ static void execute(void) {
                 strcpy(target.reason,"reconcile_blocked");
             }
             if (!target.stage) { target.stage=MMFailed; strcpy(target.reason,"kept"); }
-            if (i) progress(&target);
-            if (!i) result=target;
-            if (!ok) {
-                if (i) {
-                    result.stage=MMPartial;
-                    strcpy(result.reason,"kept");
-                    MMRecord(&actor.journal,&result,MMPartial,"kept");
+            if (!multi) { result=target; break; }
+            if (!target.serial && target.stage==MMFailed)
+                MMRecord(&actor.journal,&target,MMFailed,target.reason);
+            progress(&target);
+            if (!i) result.beforeBytes=target.beforeBytes;
+            result.afterBytes=target.afterBytes;
+            if (!ok || i+1==work.plan.count) {
+                // A target put back during a refusal has its own restored
+                // receipt. The job itself never owns a return.
+                MMStage stage=ok ? MMDone : MMFailed;
+                if (!ok && (i || target.stage==MMPartial)) stage=MMPartial;
+                const char *why=(!ok && i) ? "kept" : target.reason;
+                if (!MMRecord(&actor.journal,&result,stage,why)) {
+                    result.stage=MMUnknown;
+                    strcpy(result.reason,"reconcile_blocked");
+                    actor.journal.blocked=true;
                 }
                 break;
             }
         }
     }
+    actor.removedCount=0;
     // A refusal is visible in the job cache. It neither closes the return
     // nor competes with a real restore for the reserved journal segment.
     if (result.stage==MMFailed && undo) {
@@ -306,6 +327,10 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
     }
     newID(job);
     strcpy(r.job,job);
+    if (!undo && b.count>1) {
+        r.kind='J';
+        strcpy(r.rid,job);
+    }
     strcpy(r.request,q->request);
     strcpy(r.payload,digest);
     strcpy(b.mode,q->mode);

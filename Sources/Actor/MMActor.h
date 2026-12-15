@@ -46,6 +46,8 @@ typedef struct {
     MMAllowedVolume extra[16];
     unsigned volumes;
     MMJournal journal;
+    MMRemovedRegistration removed[64];
+    unsigned removedCount;
     MMPulse approvalPulse;
     struct MMLegacyIndex *legacy;
     size_t legacyCount;
@@ -110,6 +112,7 @@ bool MMReservation(MMActor *a,const char *id,const char *owner,const char *relea
 bool MMSaveWorktree(MMActor *a,const MMTarget *t,MMReceipt *r,const MMGitProof *proof,
                     int parent,const char *leaf,const char *registration);
 void MMForgetWorktree(MMActor *a,const MMReceipt *r);
+bool MMWorktreeWitness(MMActor *a,const MMReceipt *r);
 bool MMRecoverWorktree(MMActor *a,MMReceipt *r);
 bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
                   MMActFacts *f,int parent,const char *leaf);

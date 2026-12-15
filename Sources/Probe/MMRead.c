@@ -143,7 +143,7 @@ int MMRun(char *argv[], char *out, size_t cap) {
     return MMRunTimed(argv,out,cap,0);
 }
 
-static pid_t spawn(char *argv[],int output) {
+static pid_t spawn(char *argv[],int output,int host,int repo) {
     char *env[] = {"GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
         "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "HOME=/dev/null", "LC_ALL=C", NULL};
     posix_spawn_file_actions_t actions;
@@ -155,6 +155,9 @@ static pid_t spawn(char *argv[],int output) {
         !posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) &&
         !posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) &&
         !posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) &&
+        // Git must outlive neither lock, even if its parent dies in waitpid.
+        (host<0 || (!posix_spawn_file_actions_addinherit_np(&actions,host) &&
+                    !posix_spawn_file_actions_addinherit_np(&actions,repo))) &&
         !posix_spawn(&pid, argv[0], &actions, &attr, argv, env);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
@@ -164,10 +167,11 @@ static pid_t spawn(char *argv[],int output) {
 #ifdef MM_ACTOR_BUILD
 // Removal has no stdout contract. A child can fill a pipe or close it
 // early, so observe process exit independently and never signal it.
-bool MMRunObserved(char *argv[],uint64_t deadline,void (*overtime)(void *),void *context) {
+bool MMRunObserved(char *argv[],int host,int repo,uint64_t deadline,void (*overtime)(void *),void *context) {
+    if (host<=STDERR_FILENO || repo<=STDERR_FILENO || host==repo) return false;
     int output=open("/dev/null",O_WRONLY|O_CLOEXEC);
     if (output<0) return false;
-    pid_t pid=clock_gettime_nsec_np(CLOCK_MONOTONIC)<deadline ? spawn(argv,output) : -1;
+    pid_t pid=clock_gettime_nsec_np(CLOCK_MONOTONIC)<deadline ? spawn(argv,output,host,repo) : -1;
     close(output);
     if (pid<=0) return false;
     for (;;) {
@@ -195,7 +199,7 @@ int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS*1000000ULL;
     int pair[2];
     if (pipe(pair)) return -1;
-    pid_t pid=spawn(argv,pair[1]);
+    pid_t pid=spawn(argv,pair[1],-1,-1);
     close(pair[1]);
     bool ok=pid>0;
     size_t n = 0;

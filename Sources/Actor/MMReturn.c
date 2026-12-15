@@ -150,6 +150,15 @@ static bool ready(MMActor *a,const MMTarget *t,MMActFacts *facts,int parent,cons
         MMNow()<expires && !MMStudioStop(a) && MMUnchanged(facts);
 }
 
+static void completedTree(MMActor *a,const MMTarget *t,const MMGitProof *proof) {
+    if (*t->row.rid || a->removedCount>=64) return;
+    MMRemovedRegistration *entry=a->removed+a->removedCount++;
+    entry->common=t->common;
+    entry->registration=strrchr(t->admin,'/')+1;
+    strcpy(entry->before,proof->metadata);
+    strcpy(entry->after,proof->afterRemoval);
+}
+
 bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     char leaf[NAME_MAX+1],out[4096];
     int parent=MMRemovalWallWhyNot(a,t->path,leaf);
@@ -174,6 +183,7 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     }
     if (!strcmp(r->mode,"permanent")) {
         ok=MMRemovalApply(a,t,r,expires,f,parent,leaf);
+        if (ok) completedTree(a,t,&f->probe.proof);
         MMEndFacts(f);
         free(f);
         close(parent);
@@ -218,6 +228,7 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     ok=MMAbsent(parent,leaf) && MMSyncDir(parent);
     if (ok) MMCrash("post-move");
 finish:
+    if (ok) completedTree(a,t,&f->probe.proof);
     if (f) { MMEndFacts(f); free(f); }
     close(parent);
     if (dir>=0) close(dir);

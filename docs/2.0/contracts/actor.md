@@ -48,6 +48,11 @@ to `undo`. A successful acknowledgement gives a job ID and
 outcome. A retry with the same request and arguments returns the original
 job ID. A second request cannot spend the same plan again.
 
+For a multi-target plan, the first row is the job summary. Its rid is the
+job ID and it owns no return. Each target has a separate rid. If a later
+target is refused, the summary reports `partial` and each completed
+reversible target keeps its own undo receipt across restarts.
+
 The serial worker uses a new device-owner approval for each job. A cancelled
 or unavailable approval never moves a target. The approval binds the request,
 peer, challenge and plan hash, or the return ID and manifest hash. The worker
@@ -88,10 +93,17 @@ A restart accepts only a verified prefix of the inventory. A checkpoint
 records verified absence before the seal and manifest are retired. Recovery
 never starts the next target.
 
-For a linked checkout (P1), the fingerprint covers the checkout's own
-registration and shared Git metadata. Removing a sibling registration
-does not invalidate it. An approved output directory gets a separate rid
-and a separate receipt in the same job, visible live and after restart.
+For a linked checkout (P1), the fingerprint covers shared Git metadata
+and every worktree registration. One walk also computes the digest expected
+after removing just that checkout's registration. The serial worker keeps
+the before and after digests for completed checkouts in this plan. Each
+later target must match every step for its repository, with those exact
+registrations absent. A change to any other registration vetoes the action.
+
+The actor records the parent as prepared before starting an approved output
+directory. The child gets a separate rid in the same job. If the actor stops
+after deleting the output, recovery shows the interrupted parent and the
+completed child and leaves the checkout in place.
 The actor watches the checkout root, HEAD and index through one kqueue.
 It rechecks the remaining inventory, release, merge evidence and process
 activity before plain Git worktree removal.
@@ -101,7 +113,11 @@ Before committing, the actor full-syncs and verifies
 inventory hash, registration name, branch, HEAD, repository evidence and
 consent. If Git runs past the monotonic deadline, the actor journals and
 publishes `unknown` with reason `git_overtime`. It keeps both locks and
-waits for Git to exit without sending a signal. Reconciliation checks
+waits for Git to exit without sending a signal. The removal process inherits
+both lock descriptors so they remain held through Git exit even if the actor
+dies. Startup scans the journal directory for every P1 manifest. Missing
+segments or a receipt that cannot authenticate a surviving manifest block
+recovery. Reconciliation checks
 the checkout, registration directory, Git's NUL-delimited worktree list
 and branch commit. Verified absence with the branch and commit intact
 means deleted. An intact, unchanged, registered checkout means failed

@@ -198,7 +198,8 @@ static bool compact(MMJournal *j,unsigned i,bool pressure) {
         }
         bool checkpoint=last==known && !strcmp(r->mode,"migration") && !strcmp(r->rid,r->manifest);
         keep[k]=checkpoint || r->serial==j->serial || last->canRestore ||
-            (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone) ||
+            (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone &&
+             !(last->stage==MMPartial && (last->kind=='J' || last->kind=='W'))) ||
             (!pressure && last->ts+30*86400>=(uint64_t)time(NULL));
         if (!keep[k] && last->serial==r->serial) {
             unsigned n=upper(j,r->rid);
