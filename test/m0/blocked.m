@@ -17,6 +17,7 @@ static int CheckReviewCommands(void) {
     // Both a socket client and a direct invocation of the registered handler
     // must be refused before they can replace an expert's current review.
     for (NSArray *command in @[@[@"locohost", @"review"], @[@"minmacs", @"trees", @"review"],
+                                @[@"locohost", @"close-idle", @"--review"],
                                 @[@"minmacs", @"review", @"--now"], @[@"minmacs", @"review", @"--model", @"opus"]]) {
         NSString *program = command[0];
         NSArray *words = [command subarrayWithRange:NSMakeRange(1, command.count - 1)];

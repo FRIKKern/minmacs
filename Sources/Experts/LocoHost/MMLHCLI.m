@@ -680,6 +680,7 @@ static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
 
 static int Idle(MMLHArgs *a, BOOL close) {
     if (!PortOptOK(a)) return Usage([(close ? @"locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]" : @"locohost idle [--port p] [--json]") stringByAppendingString:kPortRule]);
+    if (close && !a.dry && [a has:@"--review"] && !MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     if (close && !a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
     MMReview *r = [s reviewFor:kExpert];
