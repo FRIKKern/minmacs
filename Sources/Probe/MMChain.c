@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         -1,SQLITE_PREPARE_NO_VTAB,&q,NULL) || sqlite3_bind_text(q,1,argv[2],-1,SQLITE_STATIC) ||
         sqlite3_step(q) != SQLITE_ROW) return 1;
     const char *state = (const char *)sqlite3_column_text(q,0);
-    if (!state || !MMToken(state,47)) return 1;
+    if (!state || !MMToken(state,47) || (size_t)sqlite3_column_bytes(q,0) != strlen(state)) return 1;
     for (int i = 0; i < 2; i++) {
         if (files[i] < 0 && MMAbsent(dir,names[i])) continue;
         struct stat s, before = original[i];

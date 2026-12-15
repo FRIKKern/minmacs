@@ -82,13 +82,20 @@ static bool withinBudget(pid_t group, uint64_t limit) {
 // Only this thread creates or reaps a probe. Hold its leader through group
 // cancellation, even if stdout closed early or a grandchild kept it open.
 bool MMProbeRun(const char *root, const char *host, const char *job, const char *id, MMReply *result) {
-    // A leader stuck in the kernel may become reapable after the drain
-    // deadline. Do not start another probe until its wait has completed.
-    static pid_t waiting;
+    // Reaping the leader and draining its group are independent. Keep both
+    // obligations across calls, even when only a descendant outlives the deadline.
+    static pid_t waiting, waiting_pgid;
     if (waiting) {
         pid_t got = waitpid(waiting,NULL,WNOHANG);
         if (got != waiting && !(got < 0 && errno == ECHILD)) return false;
         waiting = 0;
+    }
+    if (waiting_pgid) {
+        if (killpg(waiting_pgid,0) != -1 || errno != ESRCH) {
+            killpg(waiting_pgid,SIGKILL);
+            return false;
+        }
+        waiting_pgid = 0;
     }
     char path[PATH_MAX];
 #if MM_TEST_MODE
@@ -172,18 +179,20 @@ bool MMProbeRun(const char *root, const char *host, const char *job, const char 
     if (owned_pgid) killpg(owned_pgid,SIGKILL);
     else if (pid > 1) kill(pid,SIGKILL);
     int status = 0;
-    bool reaped = false;
+    waiting = pid;
+    waiting_pgid = owned_pgid;
     for (unsigned i = 0; i <= 50; i++) {
-        if (!reaped) {
+        if (waiting) {
             pid_t got = waitpid(pid,&status,WNOHANG);
             if (got < 0 && errno != EINTR) return false;
-            reaped = got == pid;
+            if (got == pid) waiting = 0;
         }
-        if (reaped && (!owned_pgid || (killpg(owned_pgid,0) == -1 && errno == ESRCH)))
+        if (!waiting && (!waiting_pgid || (killpg(waiting_pgid,0) == -1 && errno == ESRCH))) {
+            waiting_pgid = 0;
             return exited && !cancelled && WIFEXITED(status) && !WEXITSTATUS(status) && valid(result,used);
+        }
         if (i < 50) usleep(10000);
     }
-    if (!reaped) waiting = pid;
     fprintf(stderr,"minmacsd: probe group %d did not drain within 500 ms\n",owned_pgid);
     return false;
 }
@@ -259,6 +268,7 @@ static bool merge(const char *job, const char *id, MMReply *batch, uint64_t now)
         }
     }
     if (kept+batch->count > MMMaxRows) return false;
+    generation++;
     kept = 0;
     for (unsigned i = 0; i < index->count; i++)
         if (!drop[i]) index->rows[kept++] = index->rows[i];
@@ -376,6 +386,7 @@ static void *run(void *unused) {
             count = cursor = 0;
         }
         if (*selected || discovery) {
+            generation++;
             for (unsigned i = 0; i < current.index.count; i++) {
                 MMRow *r = &current.index.rows[i];
                 if (treeRow(r) && (discovery || !strcmp(r->id,selected) || !strcmp(r->rid,selected))) pending(r);
@@ -461,11 +472,35 @@ void MMRequestProof(const char *id) {
 
 const char *MMInventoryHome(void) { return home; }
 
-bool MMInventoryCurrent(uint64_t epoch) {
+bool MMInventoryLockTargets(const MMInventory *snapshot, const MMRow *const targets[], unsigned count,
+                            uint64_t expiry) {
     pthread_mutex_lock(&guard);
-    bool valid = !watchNeedsRestart && !needsScan && generation == epoch;
+    uint64_t now = MMSeconds(), wall = time(NULL);
+    if (watchNeedsRestart || needsScan || generation != snapshot->generation || expiry <= now) goto stale;
+    for (unsigned i = 0; i < count; i++) {
+        const MMRow *old = targets[i];
+        // Every merge advances the generation, so the path-derived ID must
+        // still occupy the same slot, including a config file's parent ID.
+        size_t slot = old-snapshot->index.rows;
+        if (slot >= current.index.count) goto stale;
+        const MMRow *r = &current.index.rows[slot];
+        if (!treeRow(r) || strcmp(r->id,old->id) || strcmp(r->rid,old->rid) ||
+            r->dev != old->dev || r->ino != old->ino || strcmp(r->grade,old->grade) ||
+            !((!strcmp(r->grade,"P") && !strcmp(r->reason,"verified")) ||
+              (!strcmp(r->grade,"R") && !strcmp(r->reason,"local_config"))) ||
+            strcmp(r->reason,old->reason) || strcmp(r->owner,old->owner) || r->bytes != old->bytes ||
+            !*r->fingerprint || strcmp(r->fingerprint,old->fingerprint) ||
+            r->expires != old->expires || r->expires <= wall || r->observed != old->observed ||
+            r->observed > now || now-r->observed >= 299) goto stale;
+    }
+    return true;
+stale:
     pthread_mutex_unlock(&guard);
-    return valid;
+    return false;
+}
+
+void MMInventoryUnlockTargets(void) {
+    pthread_mutex_unlock(&guard);
 }
 
 void MMInventoryCopy(MMInventory *out) {

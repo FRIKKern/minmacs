@@ -49,6 +49,8 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
     bool occupied[64] = {0}, candidate = false;
     for (unsigned i = 0; i < q->count; i++) candidate |= *rows[i]->grade != 'V';
     bool verified = candidate && MMActivity(MMInventoryHome(),rows,q->count,occupied);
+    const MMRow *selected[64];
+    unsigned count = 0;
     uint64_t now = MMSeconds(), wall = time(NULL), expiry = now+299, bytes = 0;
     char targets[8192] = "", rejected[8192] = "", pending[8192] = "";
     for (unsigned i = 0; i < q->count; i++) {
@@ -81,6 +83,7 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",*targets ? "," : "",
                  r->fingerprint,r->id);
         strlcat(targets,item,sizeof targets);
+        selected[count++] = r;
         bytes += r->bytes;
     }
     char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
@@ -90,13 +93,16 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
             "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","
             "\"targets\":[%s],\"uid\":%u}",expiry,state->host,q->mode,state->run,targets,getuid());
         if (length < 0 || length >= (int)sizeof canonical || expiry <= now || expiry-now >= 300) return "invalid";
-        if (!MMInventoryCurrent(inventory->generation)) return "stale";
+        if (!MMInventoryLockTargets(inventory,selected,count,expiry)) return "stale";
         Plan *p = reserve(now,canonical);
+        if (p) {
+            strcpy(p->canonical,canonical);
+            MMHash(canonical,length,p->hash);
+            strlcpy(p->id,p->hash,sizeof p->id);
+            p->expires = expiry;
+        }
+        MMInventoryUnlockTargets();
         if (!p) return "busy";
-        strcpy(p->canonical,canonical);
-        MMHash(canonical,length,p->hash);
-        strlcpy(p->id,p->hash,sizeof p->id);
-        p->expires = expiry;
         snprintf(binding,sizeof binding,"\"planId\":\"%s\",\"planHash\":\"%s\",\"expiresAtMonoMs\":%llu",
                  p->id,p->hash,expiry*1000);
     }

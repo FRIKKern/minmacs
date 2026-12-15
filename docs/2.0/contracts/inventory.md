@@ -45,7 +45,9 @@ Before issuing a plan, the daemon takes one fresh snapshot of working
 directories and open vnode paths for the local user. A process in the
 checkout vetoes its tree and any config target as `occupied`. An incomplete
 snapshot rejects candidates as `unverified_activity`. A change to event
-coverage during this check makes the request stale.
+coverage or a replacement of inventory rows during this check makes the
+request stale. The daemon checks the inventory generation, target identity,
+class, fingerprint and expiry under the same lock it holds to store the plan.
 
 The [canonical plan](plan.v1.json) uses whole monotonic seconds. Divide
 `expiresAtMonoMs` by 1000 to recover `expiresAt`. The host, run, uid and policy
@@ -130,8 +132,9 @@ samples the owned process group every 100 ms and cancels above 32 MiB
 aggregate RSS or one second of CPU, including reaped children.
 The supervisor keeps the group ID established at spawn even if the
 leader exits first. It allows 500 ms for group cleanup before reporting
-a failed slice. It limits each reply to 256 KiB and the derived index
-to 640 rows. Three failures within ten minutes pause
+a failed slice. The next probe can start only after the leader has been
+reaped and the old group has disappeared. The supervisor limits each reply
+to 256 KiB and the derived index to 640 rows. Three failures within ten minutes pause
 the worker for fifteen minutes. Failed checks retain old sizes and ages.
 A partial listener or staged scan leaves the last complete batch intact.
 Owner bytes keep their measurement time in the ring. Attribution requires
@@ -148,7 +151,10 @@ The separate `minmacs-events` helper watches the home folder and the
 common Git directories discovered from checkout registrations with
 FSEvents. It checks their ancestors for moves and records the event ID in
 the private `inventory.cursor` file. A lost stream, root change or unmount
-retires the helper. Only a replacement stream that started successfully
+retires the helper. The supervisor sends SIGTERM to the helper's group.
+If the helper is still running after 100 ms, the supervisor sends SIGKILL
+to the group and polls for exit for up to another 500 ms.
+Only a replacement stream that started successfully
 can trigger a fresh scan. Heartbeats report liveness alone.
 Checkout, Git administration and evidence changes invalidate tree verdicts
 as a group. A lost stream, a dropped event or an
@@ -177,5 +183,7 @@ Preboot and snapshot private sizes remain null.
 
 The separate chain reader can access only the two read-only database and
 WAL descriptors through its SQLite VFS. Its WAL index is private memory.
-A changed input, invalid marker or unreadable chain produces an unknown or
-unverified staged row. The worker never recovers or modifies a staged entry.
+An invalid marker produces an unverified staged row. A changed input,
+missing reader, failed read, malformed reply or 500 ms reader timeout
+leaves the last complete staged batch and its observation times intact.
+The worker never recovers or modifies a staged entry.

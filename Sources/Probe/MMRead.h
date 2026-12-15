@@ -20,6 +20,7 @@ int MMDir(int parent, const char *relative, dev_t dev);
 bool MMRead(int dir, const char *name, char *out, size_t cap);
 bool MMAbsent(int dir, const char *name);
 int MMRun(char *argv[], char *out, size_t cap);
+int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS);
 MMRow *MMAdd(MMProbe *p, const char *kind, const char *id, const char *owner);
 void MMMeasure(MMProbe *p, int dir, MMRow *row, char hash[65]);
 typedef void (*MMVisit)(MMProbe *p, MMRow *row, int dir, const char *path);

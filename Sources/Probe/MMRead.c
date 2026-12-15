@@ -1,6 +1,8 @@
 #include "MMRead.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -8,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 // Darwin firmlinks can report the Data device even at the sealed root.
@@ -137,6 +140,11 @@ bool MMRead(int dir, const char *name, char *out, size_t cap) {
 // Descendants remain in the probe's group. No parent environment, shell,
 // inherited stdin, credential helper or executable search.
 int MMRun(char *argv[], char *out, size_t cap) {
+    return MMRunTimed(argv,out,cap,0);
+}
+
+int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS*1000000ULL;
     char *env[] = {"GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
         "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "HOME=/dev/null", "LC_ALL=C", NULL};
     int pair[2];
@@ -156,6 +164,14 @@ int MMRun(char *argv[], char *out, size_t cap) {
     close(pair[1]);
     size_t n = 0;
     while (ok && n < cap) {
+        if (timeoutMS) {
+            struct pollfd fd = {.fd=pair[0],.events=POLLIN};
+            uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+            if (now >= deadline) { n = cap; break; }
+            int ready = poll(&fd,1,(int)((deadline-now+999999)/1000000));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) { n = cap; break; }
+        }
         ssize_t got = read(pair[0], out+n, cap-n);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0) n = cap;
@@ -166,7 +182,22 @@ int MMRun(char *argv[], char *out, size_t cap) {
     if (!ok) return -1;
     int status;
     pid_t reaped;
-    do reaped = waitpid(pid, &status, 0); while (reaped < 0 && errno == EINTR);
+    // Closing stdout is not proof of exit. Bound both waits so a stalled
+    // chain reader can still report a partial batch within the slice.
+    for (;;) {
+        reaped = waitpid(pid,&status,timeoutMS ? WNOHANG : 0);
+        if (reaped == pid || (reaped < 0 && errno != EINTR)) break;
+        if (!timeoutMS) continue;
+        if (n == cap || clock_gettime_nsec_np(CLOCK_MONOTONIC) >= deadline) {
+            if (pid > 1) kill(pid,SIGKILL);
+            for (unsigned i = 0; i < 50; i++) {
+                if (waitpid(pid,NULL,WNOHANG) == pid) break;
+                usleep(1000);
+            }
+            return -1;
+        }
+        usleep(1000);
+    }
     // A short-lived helper may start and finish between group samples.
     // Darwin accumulates reaped descendants in RUSAGE_CHILDREN.
     struct rusage self, children;

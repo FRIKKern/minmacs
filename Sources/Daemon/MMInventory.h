@@ -26,7 +26,11 @@ void MMInventoryStart(const char *root, const char *host, int dir);
 void MMInventoryStop(void);
 void MMInventoryTick(bool allowed, MMKernelSample sample, MMDecision decision, bool stayQuiet);
 const char *MMInventoryHome(void);
-bool MMInventoryCurrent(uint64_t epoch);
+// Targets point into the supplied snapshot. Success holds the inventory
+// lock until the socket thread finishes storing the plan.
+bool MMInventoryLockTargets(const MMInventory *snapshot, const MMRow *const targets[], unsigned count,
+                            uint64_t expiry);
+void MMInventoryUnlockTargets(void);
 void MMInventoryCopy(MMInventory *out);
 void MMRequestProof(const char *id);
 MMSummary MMInventorySummary(void);

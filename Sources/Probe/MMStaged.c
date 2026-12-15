@@ -5,6 +5,20 @@
 #include <string.h>
 #include <unistd.h>
 
+static bool chainState(MMProbe *p, MMRow *r) {
+    char helper[PATH_MAX], state[48];
+    if (!MMExecutable(helper,"minmacs-chain")) return false;
+    char *args[] = {helper,p->support,r->rid,NULL};
+    int n = MMRunTimed(args,state,sizeof state,500);
+    if (n <= 0 || (size_t)n != strlen(state)) return false;
+    // Both legacy staging states and the current undo states are complete
+    // replies. A truncated word or an unknown token is not evidence.
+    if (strcmp(state,"started") && strcmp(state,"waiting") && strcmp(state,"pending") &&
+        strcmp(state,"done") && strcmp(state,"failed") && strcmp(state,"restored")) return false;
+    strcpy(r->reason,state);
+    return true;
+}
+
 void MMStaged(MMProbe *p) {
     int fd = MMDir(p->supportFD,"staged",p->dev);
     if (fd < 0) { if (errno != ENOENT) p->reply.partial = 1; return; }
@@ -33,11 +47,7 @@ void MMStaged(MMProbe *p) {
             MMMeasure(p,sub,r,NULL);
             if (r->bytes == MMUnknownSize) p->reply.partial = 1;
             strcpy(r->reason,"unknown");
-            char helper[PATH_MAX], state[48];
-            if (MMExecutable(helper,"minmacs-chain")) {
-                char *args[] = {helper,p->support,r->rid,NULL};
-                if (MMRun(args,state,sizeof state) > 0 && MMToken(state,47)) strcpy(r->reason,state);
-            }
+            if (!chainState(p,r)) p->reply.partial = 1;
         } else strcpy(r->reason,"unverified");
         close(sub);
     }

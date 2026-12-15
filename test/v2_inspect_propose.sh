@@ -1,5 +1,9 @@
 vi="$MINMACS_HOME/query$$"
-MM_TEST_MODE=1 MM_ARCH=arm64 BUILD_DIR="$vi" ./build.sh --daemon-only
+MM_TEST_MODE=1 MM_ARCH=arm64 BUILD_DIR="$vi" ./build.sh --daemon-only &&
+  # Every daemon here uses --fixture-idle. Keep the real IOKit reader out
+  # of the activity sample: a cold start past 200 ms leaves an exited child
+  # until the next tick. The phase and pulse sections cover input recovery.
+  mv "$vi/minmacs-input" "$vi/unused-input"
 check "inspect: build fixture daemon" 0 "$?"
 fixture_run 20 python3 -IB test/v2_inspect_propose/live.py "$vi/home" "$PORT" create
 check "inspect: isolated linked trees and release records" 0 "$?"
@@ -55,3 +59,21 @@ clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mm
   Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c Sources/Probe/MMShared.c Sources/Probe/MMActivity.c -o "$vi/schedule" &&
   fixture_run 12 "$vi/schedule" "$vi/home"
 check "probes: pressure, build, unknown, quiet, SPRINT quota, coverage loss and partial ages" 0 "$?"
+
+vi_fixture() {
+  clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources \
+    "test/v2_inspect_propose/$1.c" Sources/Daemon/MMWatch.c Sources/Core/V2/MMRing.c \
+    Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c Sources/Probe/MMShared.c -o "$2"
+}
+mkdir "$vi/watch" && vi_fixture watch "$vi/watch/driver" &&
+  ln "$vi/watch/driver" "$vi/watch/minmacs-events" &&
+  fixture_run 12 "$vi/watch/driver" "$vi/watch"
+check "watch: retire and reap stopped helpers on heartbeat loss and shutdown" 0 "$?"
+mkdir "$vi/drain-home" && vi_fixture drain "$vi/drain" &&
+  fixture_run 8 "$vi/drain" "$vi/drain-home"
+check "probe: keep a surviving group after the leader is reaped until ESRCH" 0 "$?"
+vi_fixture freshness "$vi/freshness" && fixture_run 5 "$vi/freshness"
+check "propose: reject replaced, changed or missing proof during the activity scan" 0 "$?"
+mkdir "$vi/chain" && cp "$vi/minmacs-probe-test" "$vi/minmacs-chain" "$vi/chain/" &&
+  vi_fixture staged "$vi/chain/staged" && fixture_run 10 "$vi/chain/staged" "$vi/home"
+check "staged: failed, malformed, missing and stalled chain readers preserve evidence and age" 0 "$?"
