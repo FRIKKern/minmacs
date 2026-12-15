@@ -472,6 +472,8 @@ MINMACS_HOME="$K/cursor-$$" "$KT" cursor
 check "git drops and status invalidations precede the folder cursor after a clock rollback and failed save" 0 "$?"
 MINMACS_HOME="$K/delayed-$$" "$KT" delayed-writer
 check "a persisted git drop rejects delayed and equal-time status writes but accepts a fresh one" 0 "$?"
+MINMACS_HOME="$K/delayed-status-$$" "$KT" delayed-status-writers
+check "a git status drop at 105 survives writers at 100, 102 and 105, then accepts 110" 0 "$?"
 git init -q -b main "$K/in-flight-$$/checkout" && MINMACS_HOME="$K/in-flight-$$" "$KT" within 15 in-flight-status
 check "a git drop at 105 survives a status sampled at 100 and stored at 110, then a new sample at 110 wins" 0 "$?"
 C=$("$KT" cache)

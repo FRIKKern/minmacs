@@ -137,19 +137,15 @@ static NSDictionary *ReadCache(NSString *path) {
             if (!next.count || ![NSJSONSerialization isValidJSONObject:next]) {
                 if (dropped || !out[key]) continue;
                 next = nil;
-            } else if (dropped && oldAt && oldAt.doubleValue >= [next[@"at"] doubleValue]) {
-                // A delayed writer may have sampled before the folder event was acknowledged.
+            } else if (oldAt && oldAt.doubleValue >= [next[@"at"] doubleValue] && (dropped || [self.name isEqual:@"git"])) {
+                // A delayed status must leave the newer row intact, including a status-only drop.
                 if (next[@"value"]) [rejected addObject:key];
-                continue;
+                if (dropped || ([next[@"value"] isKindOfClass:NSDictionary.class] && next[@"value"][@"sfp"])) continue;
+                // Even after a clock rollback, invalidate without moving the timestamp back.
+                next = @{@"deleted": @YES, @"at": oldAt};
             }
             if (self->_maxAge <= 0 && next[@"value"] && [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
-            // Drops always win. After a clock rollback we cannot tell which Git
-            // status is current. Force a fresh read before acknowledging the event.
-            if (next[@"value"] && oldAt.doubleValue > [next[@"at"] doubleValue]) {
-                if (![self.name isEqual:@"git"]) continue;
-                next = @{@"deleted": @YES, @"at": next[@"at"]};
-                [rejected addObject:key];
-            }
+            if (next[@"value"] && oldAt.doubleValue > [next[@"at"] doubleValue]) continue;
             out[key] = next;
             dirty = YES;
         }

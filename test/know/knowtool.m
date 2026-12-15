@@ -205,7 +205,10 @@ static int Cursor(void) {
     NSDictionary *(^disk)(void) = ^{
         return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:pathOnDisk] options:0 error:nil];
     };
-    if (![disk()[key][@"value"][@"sfp"] isEqual:@"clean"]) return 8;
+    NSDictionary *before = disk();
+    NSNumber *at = before[@"other"][@"at"];
+    if (![before[@"removed"][@"at"] isEqual:at] || ![before[@"edited"][@"at"] isEqual:at]) return 10;
+    if (![before[key][@"value"][@"sfp"] isEqual:@"clean"]) return 8;
     MMFolderWatch *next = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
         [index dropStatus:tree];
     }];
@@ -227,6 +230,41 @@ static int Cursor(void) {
 - (NSTimeInterval)editTime { return self.now; }
 - (void)saveSoon {}
 @end
+
+// A status-only drop keeps the rest of the row. Neither delayed sample may replace it.
+static int DelayedStatusWriters(void) {
+    MMBufferedCache *a = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *b = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    [a setValue:clean for:key fingerprint:@"" observedAt:100];
+    [b setValue:clean for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    [index dropStatus:tree];
+    if (![watcher saveNow]) return 1;
+
+    NSDictionary *(^readRow)(void) = ^{
+        NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+        return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil][key];
+    };
+    NSDictionary *invalidated = readRow();
+    if (![invalidated[@"at"] isEqual:@105] || !invalidated[@"value"] || invalidated[@"value"][@"sfp"]) return 2;
+    if (![a saveNow] || [a peek:key] || ![readRow() isEqual:invalidated]) return 3;
+    if (![b saveNow] || [b peek:key] || ![readRow() isEqual:invalidated]) return 4;
+    [b setValue:clean for:key fingerprint:@"" observedAt:105];
+    if (![b saveNow] || [b peek:key] || ![readRow() isEqual:invalidated]) return 5;
+
+    MMBufferedCache *c = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    [c setValue:clean for:key fingerprint:@"" observedAt:110];
+    if (![c saveNow]) return 6;
+    NSDictionary *fresh = readRow();
+    return [fresh[@"at"] isEqual:@110] && [fresh[@"value"] isEqual:clean] ? 0 : 7;
+}
 
 static int DelayedWriter(void) {
     MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
@@ -459,6 +497,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         }
         if ([cmd isEqualToString:@"cursor"]) return Cursor();
         if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
+        if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
         if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
