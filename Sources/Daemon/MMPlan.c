@@ -13,9 +13,6 @@ typedef struct {
 // Owned by the socket thread. Only live plans with a complete binding occupy
 // slots. A retry in the same second may reuse an identical plan.
 static Plan plans[32];
-#ifdef MM_ACT_BRIDGE
-bool MMBridge(const MMState *, const MMRequest *, const char *, uint64_t, const MMRow **, unsigned, char *);
-#endif
 
 static Plan *reserve(uint64_t now, const char *canonical) {
     Plan *oldest = NULL;

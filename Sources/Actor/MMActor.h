@@ -20,7 +20,7 @@ typedef struct {
     int dir;
     unsigned count, sizes[6];
     uint64_t serial;
-    MMReceipt *records;
+    MMReceipt *records, **byRid;
     bool blocked;
 } MMJournal;
 
@@ -38,6 +38,8 @@ typedef struct {
     MMAllowedVolume extra[16];
     unsigned volumes;
     MMJournal journal;
+    struct MMLegacyIndex *legacy;
+    size_t legacyCount;
 #ifdef MM_TEST_MODE
     const char *allow, *decision, *quarantine;
     bool stop;
@@ -59,7 +61,15 @@ typedef struct {
 
 static inline uint64_t MMNow(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000000000; }
 static inline bool MMName(const char *s) { return MMToken(s,64) && strcmp(s,".") && strcmp(s,".."); }
-bool MMSync(int fd);
+bool MMFullSyncFile(int fd);
+bool MMSyncDir(int fd);
+#ifdef MM_TEST_MODE
+extern const char *MMFault;
+extern int MMFaultDir;
+void MMCrash(const char *step);
+#else
+#define MMCrash(step) ((void)0)
+#endif
 uint32_t MMCRC(const void *data, size_t length);
 bool MMWriteNew(int dir, const char *name, const void *data, size_t size);
 int MMPrivateDir(int parent, const char *name, bool create);
@@ -85,8 +95,7 @@ bool MMReconcile(MMActor *a);
 bool MMMigrateV2(MMActor *a);
 bool MMLegacyCheck(MMActor *a);
 bool MMLegacyRestore(MMActor *a, MMReceipt *r);
-typedef struct {
-    char name[NAME_MAX+1], path[PATH_MAX], hash[65];
-    uint64_t dev, ino;
-} MMLegacyItem;
-int MMLegacyItems(int dir, const char *volume, MMLegacyItem **items);
+bool MMInterrupted(MMActor *a,MMReceipt *r);
+bool MMLegacyLookup(const MMActor *a,const MMReceipt *r);
+const char *MMLegacyRoot(const MMActor *a,const char *rid);
+bool MMLegacyInterrupted(MMActor *a,MMReceipt *r);

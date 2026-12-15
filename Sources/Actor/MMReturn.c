@@ -59,7 +59,7 @@ static bool verifyTree(int dir,const MMManifest *m) {
     char hash[65];
     return matches(dir,"tree",m,false,true) && MMDigest(dir,"admin",hash,NULL,NULL,true) &&
         !strcmp(hash,m->gitDigest) && MMDigest(dir,"commits.bundle",hash,NULL,NULL,true) &&
-        !strcmp(hash,m->bundle) && MMSync(dir);
+        !strcmp(hash,m->bundle) && MMSyncDir(dir);
 }
 
 static bool secure(MMActor *a,MMProbe *p,const MMTarget *t,int parent,const char *leaf,int dir,MMManifest *m) {
@@ -116,7 +116,7 @@ bool MMReadManifest(MMActor *a,const MMReceipt *r,MMManifest *m) {
     int dir=MMPrivateDir(a->returns,r->rid,false);
     if (dir<0) return false;
     int fd=MMOpenFile(dir,"manifest",O_RDONLY);
-    if (fd<0 && r->stage==MMIsolated && MMAbsent(dir,"manifest"))
+    if (fd<0 && (r->stage==MMIsolated || r->stage==MMCommitting) && MMAbsent(dir,"manifest"))
         fd=MMOpenFile(dir,"trash-list",O_RDONLY);
     close(dir);
     if (fd<0) return false;
@@ -126,6 +126,13 @@ bool MMReadManifest(MMActor *a,const MMReceipt *r,MMManifest *m) {
     if (!ok) return false;
     char hash[65];
     MMHash(m,sizeof *m,hash);
+    if (r->stage==MMCommitting && m->kind=='T' && *m->source) {
+        // The committing receipt covers the pre-move list. Verify the
+        // resulting Trash name independently before publishing its new hash.
+        MMManifest prior=*m;
+        memset(prior.source,0,sizeof prior.source);
+        MMHash(&prior,sizeof prior,hash);
+    }
     return !strcmp(hash,r->manifest) && !memcmp(r->rid,m->rid,sizeof m->rid) &&
         !m->host[32] && !m->path[PATH_MAX-1] && !m->source[PATH_MAX-1] && !m->admin[PATH_MAX-1] &&
         !m->digest[64] && !m->bundle[64] && !m->gitDigest[64] &&
@@ -166,25 +173,33 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
         if (!secure(a,&f->probe,t,parent,leaf,dir,&m) || !MMWriteNew(dir,"manifest",&m,sizeof m)) goto finish;
     } else if (!MMWriteNew(dir,"trash-list",&m,sizeof m)) goto finish;
     MMHash(&m,sizeof m,r->manifest);
-    if (!MMRecord(&a->journal,r,MMIsolated,"verified") || !ready(a,t,f,parent,leaf,&m,expires) ||
+    if (!MMRecord(&a->journal,r,MMIsolated,"isolated") || !ready(a,t,f,parent,leaf,&m,expires) ||
         !MMRecord(&a->journal,r,MMCommitting,"committing") || !MMUnchanged(f) ||
         MMStudioStop(a) || MMNow()>=expires || t->row.expires<=(uint64_t)time(NULL) ||
         fstatat(parent,leaf,&st,AT_SYMLINK_NOFOLLOW) || st.st_ino!=m.ino ||
         (uint32_t)st.st_dev!=m.dev) goto finish;
     changed=true;
     if (m.kind=='W') {
-        if (!git(&f->probe,t,"worktree","remove","--",m.path,out,sizeof out) ||
-            !verifyTree(dir,&m)) goto finish;
+        // Pin both directories before Git changes the registration.
+        int common=MMStartupDir(t->common);
+        int registrations=MMDir(common,"worktrees",a->dev);
+        bool removed=registrations>=0 && !fstat(registrations,&st) && st.st_ino==m.adminParent &&
+            git(&f->probe,t,"worktree","remove","--",m.path,out,sizeof out) &&
+            MMSyncDir(registrations) && MMSyncDir(common) && verifyTree(dir,&m);
+        if (registrations>=0) close(registrations);
+        if (common>=0) close(common);
+        if (!removed) goto finish;
     } else {
         if (!MMTrash(a,m.path,m.source)) goto finish;
         int from=-1;
         const char *name=NULL;
-        bool verified=!MMRemovalTrashListWhyNot(a,dir,&m,&from,&name) && MMSync(from);
+        bool verified=!MMRemovalTrashListWhyNot(a,dir,&m,&from,&name) && MMSyncDir(from);
         if (from>=0) close(from);
         if (!verified || !MMWriteNew(dir,"manifest",&m,sizeof m)) goto finish;
         MMHash(&m,sizeof m,r->manifest);
     }
-    ok=MMAbsent(parent,leaf) && MMSync(parent);
+    ok=MMAbsent(parent,leaf) && MMSyncDir(parent);
+    if (ok) MMCrash("post-move");
 finish:
     if (f) { MMEndFacts(f); free(f); }
     close(parent);
@@ -202,7 +217,7 @@ finish:
 static bool put(MMActor *a,int from,const char *name,int dest,const char *leaf,uint64_t parent) {
     struct stat st;
     return !fstat(dest,&st) && st.st_ino==parent && MMAbsent(dest,leaf) && !MMStudioStop(a) &&
-        !renameatx_np(from,name,dest,leaf,RENAME_EXCL) && MMSync(from) && MMSync(dest);
+        !renameatx_np(from,name,dest,leaf,RENAME_EXCL) && MMSyncDir(from) && MMSyncDir(dest);
 }
 
 bool MMRemovalPutBack(MMActor *a,MMReceipt *r,int from,const char *name) {
@@ -302,13 +317,14 @@ bool MMRestore(MMActor *a,MMReceipt *r) {
             if (!MMStudioStop(a) && !MMAbsent(dir,"tree") &&
                 MMDigest(gitParent,admin,hash,NULL,NULL,false) && !strcmp(hash,m.gitDigest) &&
                 !renameatx_np(gitParent,admin,dir,"admin",RENAME_EXCL)) {
-                MMSync(dir);
-                MMSync(gitParent);
+                MMSyncDir(dir);
+                MMSyncDir(gitParent);
             }
             goto end;
         }
     } else if (!put(a,from,name,dest,leaf,m.parent)) goto end;
     r->afterBytes=m.bytes;
+    MMCrash("undo-moved");
     ok=matches(dest,leaf,&m,m.kind=='T',false) && MMRecord(&a->journal,r,MMRestored,"restored");
 end:
     if (gitParent>=0) close(gitParent);
@@ -317,4 +333,51 @@ end:
     if (from>=0) close(from);
     if (!ok && r->stage==MMRestoring) a->journal.blocked=true;
     return ok;
+}
+
+// Resolve only provable outcomes. Never replay a command after a crash.
+bool MMInterrupted(MMActor *a,MMReceipt *r) {
+    MMManifest m;
+    if (!MMReadManifest(a,r,&m)) return r->stage==MMRestoring && MMLegacyInterrupted(a,r);
+    char leaf[NAME_MAX+1];
+    int dest=MMRemovalWallWhyNot(a,m.path,leaf);
+    if (dest<0) return false;
+    struct stat st;
+    bool intact=!fstat(dest,&st) && st.st_ino==m.parent;
+    bool original=intact && matches(dest,leaf,&m,m.kind=='T' || r->stage==MMCommitting,false);
+    bool absent=intact && MMAbsent(dest,leaf);
+    close(dest);
+    if (original && r->stage==MMCommitting)
+        return MMRecord(&a->journal,r,MMFailed,"interrupted");
+    if (m.kind=='W') {
+        char admin[NAME_MAX+1],digest[65];
+        int gitParent=MMRemovalWallWhyNot(a,m.admin,admin);
+        int dir=MMPrivateDir(a->returns,r->rid,false);
+        bool pinned=gitParent>=0 && dir>=0 && !fstat(gitParent,&st) && st.st_ino==m.adminParent;
+        bool ready=pinned && absent && MMAbsent(gitParent,admin) && verifyTree(dir,&m);
+        bool back=pinned && original && r->stage==MMRestoring && MMAbsent(dir,"tree") &&
+            MMAbsent(dir,"admin") && MMDigest(gitParent,admin,digest,NULL,NULL,false) &&
+            !strcmp(digest,m.gitDigest);
+        if (gitParent>=0) close(gitParent);
+        if (dir>=0) close(dir);
+        if (back) return MMRecord(&a->journal,r,MMRestored,"restored");
+        if (!ready) return false;
+        r->canRestore=true;
+        strcpy(r->mode,"reversible");
+        return MMRecord(&a->journal,r,MMDone,"verified");
+    }
+    if (m.kind!='T') return false;
+    int dir=MMPrivateDir(a->returns,r->rid,false),from=-1;
+    const char *name=NULL;
+    bool held=dir>=0 && !MMRemovalTrashListWhyNot(a,dir,&m,&from,&name);
+    bool restored=original && from>=0 && name && MMAbsent(from,name);
+    if (dir>=0) close(dir);
+    if (from>=0) close(from);
+    if (r->stage==MMRestoring && restored)
+        return MMRecord(&a->journal,r,MMRestored,"restored");
+    if (!absent || !held) return false;
+    MMHash(&m,sizeof m,r->manifest);
+    r->canRestore=true;
+    strcpy(r->mode,"reversible");
+    return MMRecord(&a->journal,r,MMDone,"verified");
 }

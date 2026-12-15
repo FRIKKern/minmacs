@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
 #if MM_TEST_MODE
         else if (options < 10 && !strcmp(argv[i],"--studio-stop")) MMActorOptions[options++] = argv[i];
         else if (options < 10 && i+1 < argc && (!strcmp(argv[i],"--test-cdhash-file") ||
-                 !strcmp(argv[i],"--test-la-decision") || !strcmp(argv[i],"--quarantine-root"))) {
+                 !strcmp(argv[i],"--test-la-decision") || !strcmp(argv[i],"--quarantine-root") || !strcmp(argv[i],"--fault"))) {
             MMActorOptions[options++] = argv[i];
             MMActorOptions[options++] = argv[++i];
         }
@@ -230,6 +230,12 @@ int main(int argc, char **argv) {
     dispatch_queue_t queue = dispatch_queue_create("no.guerrilla.minmacs.core.pulse", DISPATCH_QUEUE_SERIAL);
     dispatch_sync_f(queue, &daemon, tick);
     if (!daemon.ready) return 74;
+#ifdef MM_ACT_BRIDGE
+    // The actor validates its host/run against the first durable pulse.
+    // A blocked return must not prevent read-only pulse service.
+    MMRequest startup={0};
+    (void)MMBridge(&daemon.state,&startup,NULL,0,NULL,0,NULL);
+#endif
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     dispatch_set_context(timer, &daemon);
     dispatch_source_set_event_handler_f(timer, tick);

@@ -61,10 +61,13 @@ static MMDelivery plans[32],incoming;
 static MMPulse pulse;
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake=PTHREAD_COND_INITIALIZER;
-static bool active,blocked,quit;
+static bool active,blocked,quit,journalFull;
 enum { JobCapacity=6000000/sizeof(MMReceipt) };
 static MMReceipt jobs[JobCapacity];
 static unsigned jobCount;
+// Request replay is independent of the journal and of legacy population.
+// Entries point into the bounded jobs array, all under the request mutex.
+static NSMutableDictionary<NSString *,NSNumber *> *requests;
 static struct {
     MMDelivery plan;
     MMApproval approval;
@@ -77,6 +80,20 @@ static void newID(char out[33]) {
     for (unsigned i=0;i<16;i++) snprintf(out+2*i,3,"%02x",bytes[i]);
 }
 
+static void appendJob(const MMReceipt *r) {
+    if (jobCount==JobCapacity) {
+        memmove(jobs,jobs+1,(JobCapacity-1)*sizeof *jobs);
+        jobCount--;
+        [requests removeAllObjects];
+        for (unsigned i=0;i<jobCount;i++) {
+            const char *key=jobs[i].request;
+            if (*key && !requests[@(key)]) requests[@(key)]=@(i);
+        }
+    }
+    if (*r->request && !requests[@(r->request)]) requests[@(r->request)]=@(jobCount);
+    jobs[jobCount++]=*r;
+}
+
 static void publish(const MMReceipt *r) {
     if (r->stage==MMRestored) {
         for (unsigned i=0;i<jobCount;i++) if (!strcmp(jobs[i].rid,r->rid)) jobs[i].canRestore=false;
@@ -85,11 +102,7 @@ static void publish(const MMReceipt *r) {
         jobs[i]=*r;
         return;
     }
-    if (jobCount==JobCapacity) {
-        memmove(jobs,jobs+1,(JobCapacity-1)*sizeof *jobs);
-        jobCount--;
-    }
-    jobs[jobCount++]=*r;
+    appendJob(r);
 }
 
 static bool stillCurrent(bool undo) {
@@ -98,7 +111,7 @@ static bool stillCurrent(bool undo) {
     pthread_mutex_unlock(&mutex);
     MMApproval *b=&work.approval;
     if (!live || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
-        !MMJournalCheck(&actor.journal,4*b->count+2)) return false;
+        !MMJournalCheck(&actor.journal,undo ? 0 : 4*b->count+2)) return false;
     if (undo) {
         MMReceipt *r=MMLatest(&actor.journal,b->rid);
         return r && r->canRestore && r->stage==MMDone && !strcmp(r->manifest,b->hash) &&
@@ -112,7 +125,7 @@ static bool stillCurrent(bool undo) {
 static void execute(void) {
     MMReceipt result=work.receipt;
     bool undo=*work.approval.rid;
-    if (!MMJournalCheck(&actor.journal,4*work.approval.count+2)) {
+    if (!MMJournalCheck(&actor.journal,undo ? 0 : 4*work.approval.count+2)) {
         result.stage=MMFailed;
         strcpy(result.reason,"journal");
     } else if (!MMApprove(&actor,&work.approval)) {
@@ -132,9 +145,11 @@ static void execute(void) {
             if (i) newID(target.rid);
             bool ok=MMRunAction(&actor,work.plan.targets+i,&target,work.plan.expires);
             if (!target.stage) { target.stage=MMFailed; strcpy(target.reason,"kept"); }
-            pthread_mutex_lock(&mutex);
-            publish(&target);
-            pthread_mutex_unlock(&mutex);
+            if (i) {
+                pthread_mutex_lock(&mutex);
+                publish(&target);
+                pthread_mutex_unlock(&mutex);
+            }
             if (!i) result=target;
             if (!ok) {
                 if (i) { result.stage=MMPartial; strcpy(result.reason,"kept"); }
@@ -153,7 +168,9 @@ static void execute(void) {
         }
         MMRecord(&actor.journal,&failure,MMFailed,result.reason);
     }
+    bool full=!MMJournalCheck(&actor.journal,6);
     pthread_mutex_lock(&mutex);
+    journalFull=full;
     publish(&result);
     blocked|=actor.journal.blocked;
     active=false;
@@ -179,31 +196,29 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
     char payload[240],digest[65];
     int length=snprintf(payload,sizeof payload,"%s/%s/%s/%s",q->plan,q->hash,q->mode,q->rid);
     MMHash(payload,length,digest);
-    for (unsigned i=0;i<jobCount;i++) {
-        MMReceipt *r=jobs+i;
-        if (!strcmp(r->request,q->request)) {
-            if (strcmp(r->payload,digest)) return "conflict";
-            strcpy(job,r->job);
-            return NULL;
-        }
-        if (!undo && !strcmp(r->payload,digest)) return "conflict";
+    NSNumber *existing=requests[@(q->request)];
+    if (existing) {
+        MMReceipt *prior=jobs+existing.unsignedIntValue;
+        if (strcmp(prior->payload,digest)) return "conflict";
+        strcpy(job,prior->job);
+        return NULL;
     }
+    if (!undo) for (unsigned i=0;i<jobCount;i++)
+        if (!strcmp(jobs[i].payload,digest)) return "conflict";
     if (active) return "busy";
-    if (blocked || MMStudioStop(&actor)) return "denied";
+    if (blocked || (!undo && MMStudioStop(&actor))) return "denied";
+    if (!undo && journalFull) return "unavailable";
     uint64_t now=MMNow();
     MMApproval b={.peer=peer,.started=now,.expires=now+300,.count=1};
     MMReceipt r={0};
     if (undo) {
-        MMReceipt *prior=MMLatest(&actor.journal,q->rid);
+        MMReceipt *prior=MMLatest(&actor.journal,MMLegacyRoot(&actor,q->rid));
         if (!prior || !prior->canRestore || prior->stage!=MMDone || strcmp(prior->host,actor.host)) return "conflict";
         r=*prior;
-        if (!strcmp(r.mode,"migration")) {
-            if (!MMLegacyCheck(&actor)) return "denied";
-        } else {
-            MMManifest m;
-            if (!MMReadManifest(&actor,&r,&m)) return "denied";
-        }
-        strcpy(b.rid,q->rid);
+        // The worker owns both indices while active. No disk reads, journal
+        // walks or manifest verification on the acknowledgement path.
+        if (!strcmp(r.mode,"migration") && !MMLegacyLookup(&actor,&r)) return "denied";
+        strcpy(b.rid,r.rid);
         strcpy(b.hash,r.manifest);
     } else {
         MMDelivery *p=NULL;
@@ -239,7 +254,7 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
     r.stage=0; r.ts=time(NULL); r.canRestore=false;
     if (undo) strcpy(r.mode,"undo");
     strcpy(r.reason,"pending_approval");
-    publish(&r);
+    appendJob(&r);
     active=true;
     pthread_cond_signal(&wake);
     return NULL;
@@ -287,10 +302,12 @@ static bool bridge(void) {
         if (MMPulseReadFile(actor.dir,p->host,time(NULL),&pulse)==MMInvalidPulse || strcmp(p->run,pulse.run)) return false;
         strcpy(actor.host,p->host);
         strcpy(actor.run,p->run);
+        requests=[NSMutableDictionary dictionary];
         if (!MMStudioStop(&actor)) {
             actor.returns=MMPrivateDir(actor.dir,"returns",true);
             bool journal=MMJournalOpen(&actor.journal,actor.dir);
             blocked=!MMReconcile(&actor) || !journal || actor.returns<0 || !MMLegacyCheck(&actor);
+            if (!blocked) journalFull=!MMJournalCheck(&actor.journal,6);
             if (!blocked) for (unsigned i=0;i<actor.journal.count;i++) publish(actor.journal.records+i);
         } else blocked=true;
     }
@@ -367,10 +384,11 @@ static int serve(void) {
     if (strlen(actor.root)+sizeof "/v2/act.sock">sizeof addr.sun_path || fchdir(actor.dir) ||
         !MMPrivateFile(actor.dir,name,S_IFSOCK,true) || (unlinkat(actor.dir,name,0) && errno!=ENOENT)) return 73;
     strcpy(addr.sun_path,name);
+    if (!bridge()) return 71;
     int listener=socket(AF_UNIX,SOCK_STREAM,0);
     if (listener<0 || fcntl(listener,F_SETFD,FD_CLOEXEC) || bind(listener,(struct sockaddr *)&addr,sizeof addr) ||
         fchmodat(actor.dir,name,0600,AT_SYMLINK_NOFOLLOW) || !MMPrivateFile(actor.dir,name,S_IFSOCK,false) ||
-        listen(listener,16) || !bridge()) return 71;
+        listen(listener,16)) return 71;
     pthread_t thread;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -417,6 +435,7 @@ int main(int argc,char **argv) {
         else if (i+1>=argc) return 64;
         else if (!strcmp(argv[i],"--test-cdhash-file")) actor.allow=argv[++i];
         else if (!strcmp(argv[i],"--test-la-decision")) actor.decision=argv[++i];
+        else if (!strcmp(argv[i],"--fault")) MMFault=argv[++i];
         else if (!strcmp(argv[i],"--quarantine-root")) actor.quarantine=argv[++i];
         else if (!strcmp(argv[i],"--root")) {
             if (strlcpy(actor.root,argv[++i],PATH_MAX)>=PATH_MAX) return 64;
@@ -430,6 +449,9 @@ int main(int argc,char **argv) {
         actor.migrating=!strcmp(argv[1],"migrate");
         if (!MMActorOpen(&actor)) return 73;
         if (actor.migrating) return MMMigrateV2(&actor) ? 0 : 74;
+#ifdef MM_TEST_MODE
+        MMFaultDir=actor.dir;
+#endif
         return serve();
     }
 }

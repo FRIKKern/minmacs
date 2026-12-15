@@ -86,7 +86,7 @@ static bool hashItem(Digest *d,int parent,const char *name,unsigned depth) {
         free(value);
     }
     ok=ok && (S_ISDIR(st.st_mode) ? children(d,fd,depth) : contents(d,fd,st.st_size)) &&
-        !fstat(fd,&end) && !memcmp(&st.st_ctimespec,&end.st_ctimespec,sizeof st.st_ctimespec) && (!d->sync || MMSync(fd));
+        !fstat(fd,&end) && !memcmp(&st.st_ctimespec,&end.st_ctimespec,sizeof st.st_ctimespec) && (!d->sync || (S_ISDIR(st.st_mode) ? MMSyncDir(fd) : MMFullSyncFile(fd)));
     close(fd);
     return ok;
 }

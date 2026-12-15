@@ -33,6 +33,8 @@ for arch in ("arm64", "x86_64"):
         assert "["+arch+"]" in dyld and direct == {p for _, p in links(dyld)}, dyld
         assert system in direct and direct <= (allowed if binary == actor else {system}), direct
         batch.update(direct)
+    linkmap = (root / f"minmacs-act-{arch}.map").read_text()
+    assert "MMRunAction" in linkmap and not re.search("MMGraph|MMReview|MMStore|sqlite3_", linkmap)
     for path in (actor, archive):
         symbols = run("nm", "-arch", arch, path)
         assert symbols and not re.search("MMGraph|MMReview|MMStore|sqlite3_| _kill$", symbols, re.M), path
@@ -45,7 +47,9 @@ while batch:
     batch = {p for attrs, p in links(output) if attrs.strip() in ("", "re-export", "weak-link")} - seen
 bad = [p for p in seen if re.search("AppKit|UserNotifications", p)]
 assert len(seen) > 10 and not bad, bad
-for flag in ("--root", "--clock", "--test-cdhash-file", "--quarantine-root", "--test-la-decision", "--studio-stop"):
+for flag in ("--root", "--clock", "--test-cdhash-file", "--quarantine-root", "--test-la-decision", "--studio-stop", "--fault"):
     assert flag.encode() not in actor.read_bytes(), flag
     assert sp.run([actor, flag, "invalid"], timeout=3).returncode == 64
+    for verb in ("serve", "migrate"):
+        assert sp.run([actor, verb, flag, "invalid"], timeout=3).returncode == 64
 print("  actor: both slices, archive, signing, release flags and", len(seen), "eager images")

@@ -1,16 +1,24 @@
 # Reversible actions and returns
 
-M3a adds a separate actor to the [local service](README.md). The HUD and
-CLI still use their existing execution paths. The default build installs
+M3a adds a separate actor to the [local service](README.md). The default build installs
 nothing. `./build.sh --actor-only` builds the C11 archive and the Foundation
 host. The host owns code-signing checks, LocalAuthentication and the Trash
 adapter. The daemon and probe have no UI dependencies.
 
+## M3a to M4
+
+M3a keeps `Sources/Core/Act/*.m`, `Sources/Experts/` and `Sources/CLI/`
+compiled. M0 (#417) enforces the production read-only lockdown while the
+five existing CI shards continue to exercise the legacy fixtures. Removing
+those entry points here would overlap M0 and strand the HUD, CLI and 30
+legacy `test/*.sh` suites. M4 migrates those callers and suites together
+and removes the legacy execution paths under Rev 3 §7, lines 298 and 314.
+
 ## Proposal and approval
 
-A proposal with verified targets starts the actor on demand. An inspection
-of jobs or staged items also starts it. Only the inherited socketpair carries
-paths, registrations and complete proposal bindings. The actor reconstructs
+After its first pulse, minmacsd starts the actor and requests reconciliation
+before serving any client. The bridge can restart a disconnected actor.
+Only the inherited socketpair carries paths, registrations and complete proposal bindings. The actor reconstructs
 the canonical bytes before accepting a plan. Public callers cannot supply a
 path. The public socket is `v2/act.sock`, with the same framing, envelope and
 host requirements as the pulse socket.
@@ -57,16 +65,20 @@ resulting name, volume, inode and digest must still match before undo.
 Neither path overwrites an occupied destination.
 
 The six journal segments are bounded to 1,000,000 bytes each. The sixth
-is for closing records. Each fixed-size record has a CRC and sequence.
-Unrestored returns pin their records. On restart, an interrupted commitment,
-unreadable evidence or unknown quarantine entry blocks further work with
-`reconcile_blocked`. No other target in that plan is resumed.
+reserves space for in-flight completions and undo. When all ordinary slots
+are pinned, the actor refuses new actions and accepts undo. Rotation keeps
+a terminal receipt while an older receipt for that return survives elsewhere.
+Each fixed-size record has a CRC and sequence. Unrestored returns pin
+their records. On restart, the actor compares verified originals and
+returns to determine whether an interrupted move finished. Ambiguous
+outcomes, unreadable evidence and unknown quarantine entries block further
+work with `reconcile_blocked`. No other target in that plan is resumed.
 
-The home quarantine is `v2/quarantine`. Optional additional internal APFS
+The home quarantine is `~/.minmacs-quarantine`. Optional additional internal APFS
 volumes are enrolled in `allowed-volumes.json` beside the peer list, with
 the same ownership and mode. Each array entry has a `name` below `/Volumes`
 and an uppercase `uuid`. The mount, internal flag and UUID must all match.
-The actor checks `.minmacs-quarantine-<uid>` on each enrolled volume. A
+The actor checks `<mountpoint>/.minmacs-quarantine/<uid>` on each enrolled volume. A
 `DELETE_STOP` marker in the support root or its v2 directory blocks moves
 and put-back. Studio hosts are also stopped independently of the marker.
 
@@ -75,14 +87,31 @@ and put-back. Studio hosts are also stopped independently of the marker.
 Run `minmacs-act migrate` with both writers stopped. The mover locks the
 service and legacy database, clones the database and any WAL and shared
 memory files, checkpoints the copy, and reads its immutable URI with
-`/usr/bin/sqlite3`. No SQLite API is linked into the actor. Hourly memory
-and disk readings use the existing ring format. Sorted daily owner series
-use slots 5 through 27, reserving 0 through 4 for live inventory.
+`/usr/bin/sqlite3`. No SQLite API is linked into the actor.
+The single checkpointed snapshot at
+`v2/archive/legacy-staging/` is reused on retry and accounted as archive
+storage with zero bytes reclaimed.
 
-The mover matches the folders in `staged` and `returns` to the latest
-undo records and verifies their own `.minmacs` markers and
-`.minmacs-items` lists. Open folders and recent returns go under
-`v2/returns`. Older closed folders go to `v2/archive` and count as zero
-bytes reclaimed. The checksummed `legacy-undo.idx` and a separate restored
-marker protect the one-time undo. The completion marker binds the whole
-index. A repeat import verifies it without appending duplicate points.
+The ring keeps hourly memory and disk independently. Missing fields have
+explicit flags. Daily volume has a separate slot. Sorted Noo-Noo kind IDs
+map to slots 1 through 32 in `v2/owner-map.json` in a region separate from
+live inventory. Unmapped series are reported and saved with all readings
+in `v2/archive/unknown-series.json`.
+
+Before the first move, `v2/migrate-plan.json` records the undo history,
+parent and child IDs, return paths and SHA-256 digests. The mover verifies
+staging markers and part lists, Trash witnesses in `core/trashed`, expert
+recovery copies and Git bundles. A recoverable done or failed chain stays
+open regardless of age. Staged folders move to `v2/returns` or, for
+closed returns older than 30 days, `v2/archive`. Trash items and expert
+copies stay in place until an approved restore. The actor never runs a restart, relaunch or expert
+command from legacy JSON. Those records remain available as data.
+
+A retry checks the original database and WAL fingerprints and accepts
+exactly one matching location for each move. Both locations, neither
+location or a different digest stop the import. The mover publishes the
+index and completion marker separately by full-syncing a temporary file,
+renaming it exclusively and syncing its parent. The actor verifies the
+index at startup and looks up return IDs in memory. After acknowledgement,
+the serial worker checks the manifest and source files before restoring.
+A restored marker prevents a second restore after journal rotation.

@@ -8,7 +8,7 @@
 typedef struct {
     uint64_t time, freeBytes, usedBytes;
     uint32_t cpuPct, phase;
-    uint8_t gap, reserved[7];
+    uint8_t gap, missing, reserved[6];
 } MMPoint;
 
 typedef struct {
@@ -33,3 +33,11 @@ bool MMRingRead(const MMRing *ring, unsigned resolution, uint64_t time, MMPoint 
 bool MMRingOwnerAt(const MMRing *ring, unsigned owner, uint64_t time, uint64_t *bytes);
 bool MMRingOwner(const MMRing *ring, unsigned owner, uint64_t time, uint64_t *bytes);
 bool MMRingDrift(const MMRing *ring, unsigned days, MMDrift *drift);
+
+// Legacy buckets use a disjoint region so live owner 0..4 and the fixed
+// import map 1..32 can never alias. A missing reading is distinct from zero.
+enum { MMMissingMemory=1, MMMissingDisk=2 };
+bool MMRingImportHour(MMRing *ring, MMPoint point);
+bool MMRingImportDay(MMRing *ring, unsigned slot, uint64_t time, uint64_t bytes);
+bool MMRingVolume(const MMRing *ring, uint64_t time, uint64_t *bytes);
+bool MMRingImportedOwner(const MMRing *ring, unsigned slot, uint64_t time, uint64_t *bytes);

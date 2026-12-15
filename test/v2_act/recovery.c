@@ -7,16 +7,31 @@ bool MMTrash(MMActor *a,const char *path,char result[PATH_MAX]) {
 }
 bool MMLegacyRestore(MMActor *a,MMReceipt *r) { (void)a; (void)r; abort(); }
 
+bool MMLegacyInterrupted(MMActor *a,MMReceipt *r) { (void)a; (void)r; abort(); }
+
 int main(int argc,char **argv) {
     assert(argc==2);
-    for (unsigned i=0;i<8;i++) {
+    for (unsigned k=0;k<18;k++) {
+        unsigned i=k%9;
         MMActor a={.host="fixture"};
-        assert(snprintf(a.root,PATH_MAX,"%s/%u",argv[1],i)<PATH_MAX);
+        assert(snprintf(a.root,PATH_MAX,"%s/%u",argv[1],k)<PATH_MAX);
         assert(!mkdir(a.root,0700));
         int root=open(a.root,O_DIRECTORY);
         assert(root>=0 && !mkdirat(root,"v2",0700) && MMActorOpen(&a));
         a.returns=MMPrivateDir(a.dir,"returns",true);
-        int q=MMPrivateDir(a.dir,"quarantine",true),dest=MMPrivateDir(root,"dest",true);
+        int q=MMPrivateDir(a.homeFD,".minmacs-quarantine",true),dest=MMPrivateDir(root,"dest",true);
+        if (k>=9) {
+            close(q);
+            int mount=MMPrivateDir(root,"mount",true);
+            int base=MMPrivateDir(mount,".minmacs-quarantine",true);
+            char uid[32];
+            snprintf(uid,sizeof uid,"%u",getuid());
+            q=MMPrivateDir(base,uid,true);
+            close(base);
+            a.volumes=1;
+            a.extra[0].fd=mount;
+            a.extra[0].dev=a.dev;
+        }
         assert(a.returns>=0 && q>=0 && dest>=0 && MMJournalOpen(&a.journal,a.dir));
         MMReceipt r={.rid="item",.host="fixture"};
         MMManifest m={.rid="item",.host="fixture",.dev=(uint32_t)a.dev};
@@ -45,6 +60,7 @@ int main(int argc,char **argv) {
         MMHash(&m,sizeof m,r.manifest);
         if (i!=3) assert(MMRecord(&a.journal,&r,i==0 ? MMPrepared : i==2 ? MMCommitting : MMIsolated,"boundary"));
         assert(!renameatx_np(dest,"file",q,r.rid,RENAME_EXCL));
+        if (i==8) assert(!unlinkat(dir,"manifest",0));
         if (i==5) a.stop=true;
         if (i==6) assert(MMWriteNew(dest,"file","occupied",8));
         if (i==7) a.journal.blocked=true;
@@ -55,6 +71,7 @@ int main(int argc,char **argv) {
             assert(MMRead(dest,"file",bytes,sizeof bytes));
             assert(!strcmp(bytes,i==6 ? "occupied" : "payload"));
         } else assert(MMAbsent(dest,"file"));
+        if (a.volumes) close(a.extra[0].fd);
         free(a.journal.records);
         close(dir); close(q); close(dest); close(root); close(a.journal.dir);
         close(a.dir); close(a.returns); close(a.homeFD); close(a.supportFD); close(a.lock);

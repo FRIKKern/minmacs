@@ -85,7 +85,7 @@ int MMRemovalWallWhyNot(const MMActor *a, const char *path, char leaf[NAME_MAX+1
         if (base<0) return -1;
     }
     if (!strchr(path+n+1,'/') || !strncasecmp(path+n+1,".Trash/",7) ||
-        !strncasecmp(path+n+1,".Trashes/",9) || !strncasecmp(path+n+1,".minmacs-quarantine-",20)) return -1;
+        !strncasecmp(path+n+1,".Trashes/",9) || !strncasecmp(path+n+1,".minmacs-quarantine/",20)) return -1;
 #ifdef MM_TEST_MODE
     if (!strncasecmp(path+n+1,"v2/",3) || !strncasecmp(path+n+1,"staged/",7)) return -1;
 #else

@@ -25,24 +25,38 @@ static bool reconcileVolume(MMActor *a,int fd,bool ok) {
 
 bool MMReconcile(MMActor *a) {
     bool ok=!a->journal.blocked && !MMStudioStop(a);
+    // Only migrate may continue an unsealed inventory. A daemon restart
+    // must never turn a prepared migration receipt into a failed action.
+    if (!a->migrating && !MMAbsent(a->dir,"migrate-plan.json") && MMAbsent(a->dir,"migration.done")) ok=false;
     int fd;
 #ifdef MM_TEST_MODE
     if (a->quarantine) fd=MMStartupDir(a->quarantine);
     else
 #endif
-    fd=MMPrivateDir(a->dir,"quarantine",false);
+    fd=MMPrivateDir(a->homeFD,".minmacs-quarantine",false);
     ok=reconcileVolume(a,fd,ok);
     for (unsigned i=0;i<a->volumes;i++) {
         char name[64];
-        snprintf(name,sizeof name,".minmacs-quarantine-%u",getuid());
-        fd=MMPrivateDir(a->extra[i].fd,name,false);
+        snprintf(name,sizeof name,"%u",getuid());
+        int base=openat(a->extra[i].fd,".minmacs-quarantine",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        fd=-1;
+        if (base>=0) {
+            struct stat st;
+            if (fstat(base,&st) || st.st_dev!=a->extra[i].dev ||
+                (st.st_uid!=0 && st.st_uid!=getuid()) || (st.st_mode&022)) ok=false;
+            else fd=MMPrivateDir(base,name,false);
+            int saved=errno;
+            close(base);
+            errno=saved;
+        }
         ok=reconcileVolume(a,fd,ok);
     }
     for (unsigned i=0;ok && i<a->journal.count;i++) {
         MMReceipt r=a->journal.records[i];
         if (MMLatest(&a->journal,r.rid)->serial!=r.serial) continue;
-        if (r.stage==MMCommitting || r.stage==MMUnknown || r.stage==MMPartial || r.stage==MMRestoring)
-            ok=false;
+        if (a->migrating && !strcmp(r.mode,"migration") && !MMAbsent(a->dir,"migrate-plan.json")) continue;
+        if (r.stage==MMCommitting || r.stage==MMRestoring) ok=MMInterrupted(a,&r);
+        if (r.stage==MMUnknown || r.stage==MMPartial) ok=false;
         if (r.stage==MMPrepared || r.stage==MMIsolated) {
             if (r.stage==MMIsolated) {
                 MMManifest m;

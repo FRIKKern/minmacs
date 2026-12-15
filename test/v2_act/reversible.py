@@ -37,6 +37,10 @@ class Service:
                      self.allow, "--test-la-decision", decision, *flags]
 
     def __enter__(self):
+        # Restart the same actor state without the daemon's independent
+        # 10/30/60-second restart backoff or a stale readiness signal.
+        for name in ("starts", "system.pulse.v1.json"):
+            (self.state/name).unlink(missing_ok=True)
         self.process = sp.Popen(self.args)
         wait(lambda: (self.state/"system.pulse.v1.json").is_file())
         time.sleep(.9)

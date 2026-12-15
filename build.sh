@@ -291,7 +291,7 @@ if [ -z "${MINMACS_SIGN_IDENTITY+x}" ] && [ -t 0 ] && [ "${MINMACS_UNATTENDED:-0
     }' | LC_ALL=C sort | awk 'NR == 1 {print $2}')
 fi
 SIGN_IDENTITY=${SIGN_IDENTITY:--}
-# Keep the pure C archive and the three Objective-C boundaries out of the app.
+# Keep the pure C archive and the Objective-C boundaries out of the app.
 : >"$LOG"
 ACTLIB="$BUILD_DIR/libminmacs-act.a"
 [ -z "$TEST_FLAGS" ] || ACTLIB="$BUILD_DIR/libminmacs-act-test.a"
@@ -302,9 +302,15 @@ for src in Sources/Actor/*.c Sources/Probe/MMShared.c Sources/Probe/MMRead.c Sou
     { cat "$LOG" >&2; exit 1; }
 done
 libtool -static -o "$ACTLIB" "$CC_TMP"/*.o
-if ! clang $CFLAGS $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc Sources/Actor/*.m "$ACTLIB" \
-    -framework Foundation -framework Security -framework LocalAuthentication -o "$BUILD_DIR/$ACTOR" >>"$LOG" 2>&1 ||
+# A separate map per slice also covers dead-stripped symbols.
+for arch in arm64 x86_64; do
+  [ "$arch" = arm64 ] || [ "${MM_ARCH:-universal}" = universal ] || continue
+  if ! clang ${CFLAGS%"$ARCHS"} -arch "$arch" $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc Sources/Actor/*.m "$ACTLIB" \
+    -Xlinker -map -Xlinker "$BUILD_DIR/$ACTOR-$arch.map" \
+    -framework Foundation -framework Security -framework LocalAuthentication -o "$CC_TMP/$ACTOR-$arch" >>"$LOG" 2>&1 ||
     grep -q 'warning:' "$LOG"; then cat "$LOG" >&2; exit 1; fi
+done
+lipo -create "$CC_TMP/$ACTOR-"* -output "$BUILD_DIR/$ACTOR"
 codesign --force -o runtime --sign "$SIGN_IDENTITY" "$BUILD_DIR/$ACTOR"
 [ "$ACTOR_ONLY" = 0 ] || exit 0
 # CoreFoundation and IOKit bring in storage and UI frameworks transitively. Keep them in the sensor process.
