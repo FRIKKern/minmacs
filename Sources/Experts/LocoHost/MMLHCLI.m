@@ -543,6 +543,7 @@ static void WouldReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *scope)
 }
 
 static int Review(MMLHArgs *a) {
+    if (!MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--dry-run] [--json]";
     if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
     if (ModeOpt(a) < 0) return Usage(usage);
@@ -592,6 +593,7 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     if (modeN < 0) return Usage(usage);
     MMMode mode = (MMMode)modeN;
     BOOL dry = summaryOnly || a.dry;
+    if (!dry && [a has:@"--review"] && !MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     // Its words are checked above, so a wrong one gets its usage, cold or not. A round that stops servers runs in the app.
     if (!dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);

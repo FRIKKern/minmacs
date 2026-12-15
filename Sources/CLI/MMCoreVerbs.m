@@ -4,6 +4,7 @@
 // Experts add hosts, apps and their other verbs through -[MMExpert verbs].
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 #import "Core/Runtime/MMWorker.h"
@@ -425,28 +426,46 @@ static BOOL ValidExpert(MMArgs *a) {
 }
 
 static BOOL ReviewValid(MMArgs *a) {
+    if (!MMModelExecutionAllowed() && [a.words isEqual:@[@"-h"]]) return YES;
     if (!ValidExpert(a)) return NO;
     if (![a has:@"--model"] || [MMReviewModelNames() containsObject:[a option:@"--model"].lowercaseString ?: @""]) return YES;
     [a error:@"the models are %@", [MMReviewModelNames() componentsJoinedByString:@", "]];
     return NO;
 }
 
+static int ShowReviews(MMArgs *a, NSArray<id<MMExpert>> *experts, MMSnapshot *s);
+
+int MMReadOnlyReview(MMArgs *a, NSString *expert) {
+    if ([a has:@"--help"] || [a.words containsObject:@"-h"]) {
+        [a print:@"usage: %@ %@\nDuring M0 use --last, --list or --status to read saved reviews, or --dry-run to preview.", a.program, a.usage];
+        return 0;
+    }
+    NSArray<id<MMExpert>> *experts = ExpertsFrom(expert);
+    if (a.dryRun) {
+        if ([a.program isEqual:@"minmacs"] && [a.verb isEqual:@"review"] && [a has:@"--model"]) {
+            NSString *model = [a option:@"--model"].lowercaseString;
+            if (a.json) [a printJSON:@{@"model": model, @"dryRun": @YES}];
+            else [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
+            return 0;
+        }
+        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
+        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
+        return 0;
+    }
+    return ShowReviews(a, experts, MMGraph.shared.latest);
+}
+
 static int Review(MMArgs *a) {
     if (!ReviewValid(a)) return [a usageError];
+    if (!MMModelExecutionAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
+    if (a.dryRun && ([a has:@"--model"] || [a has:@"--now"])) return MMReadOnlyReview(a, [a word:0]);
     // The model every review asks, the pref review.model. A pref, as mode and removal are, so it needs no app.
     if ([a has:@"--model"]) {
         NSString *model = [a option:@"--model"].lowercaseString;
-        if (!a.dryRun) MMSetSetting(MMReviewModelKey, model, @"cli");
-        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @(a.dryRun)}];
-        else if (a.dryRun) [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
+        MMSetSetting(MMReviewModelKey, model, @"cli");
+        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @NO}];
         else [a print:@"Reviews ask %@.", model];
-        return 0;
-    }
-    // A dry run of --now names the reviews it would start and starts none, so it needs no app.
-    if ([a has:@"--now"] && a.dryRun) {
-        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
-        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
         return 0;
     }
     if ([a has:@"--now"]) {
@@ -461,10 +480,15 @@ static int Review(MMArgs *a) {
         for (id<MMExpert> e in experts) [a print:@"Review started for %@.", PlainName(e.expertID, e.name)];
         return 0;
     }
-    MMSnapshot *s = a.snapshot;
+    return ShowReviews(a, experts, a.snapshot);
+}
+
+static int ShowReviews(MMArgs *a, NSArray<id<MMExpert>> *experts, MMSnapshot *s) {
+    // Opening the log for the first time would create it even for a query.
+    BOOL hasLog = [NSFileManager.defaultManager fileExistsAtPath:[MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"]];
     NSMutableArray *out = [NSMutableArray new];
     for (id<MMExpert> e in experts) {
-        MMReview *r = [s reviewFor:e.expertID] ?: [MMReview lastFor:e.expertID];
+        MMReview *r = [s reviewFor:e.expertID] ?: (hasLog ? [MMReview lastFor:e.expertID] : nil);
         NSMutableDictionary *j = [@{@"expert": e.expertID, @"name": e.name ?: e.expertID} mutableCopy];
         if (r) {
             NSMutableDictionary *counts = [NSMutableDictionary new];
@@ -625,9 +649,21 @@ static NSString *RestoreExpert(MMArgs *a) {
     return (w.length ? ExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqual:@"core"] || [w isEqual:@"minmacs"] ? w : nil);
 }
 
+// integerValue accepts a prefix such as the 5 in "5x". Check the entire word before IPC.
+static NSInteger RestoreLimit(MMArgs *a) {
+    if (![a has:@"--limit"]) return 20;
+    NSScanner *sc = [NSScanner scannerWithString:[a option:@"--limit"] ?: @""];
+    NSInteger n;
+    return [sc scanInteger:&n] && sc.isAtEnd && n > 0 ? n : 0;
+}
+
 static BOOL RestoreValid(MMArgs *a) {
     if ([a has:@"--expert"] && !RestoreExpert(a)) {
         [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()];
+        return NO;
+    }
+    if (!RestoreLimit(a)) {
+        [a error:@"--limit takes a whole number from 1 up"];
         return NO;
     }
     return a.words.count <= 1;
@@ -638,19 +674,7 @@ static int Restore(MMArgs *a) {
     MMUndo *u = MMUndo.shared;
     NSString *expert = [a has:@"--expert"] ? RestoreExpert(a) : nil;
     if ([a has:@"--list"]) {
-        // integerValue reads 'x' as 0 and '5x' as 5, so a typo quietly listed some other count.
-        NSInteger limit = 20;
-        NSString *lim = [a option:@"--limit"];
-        if (lim || [a has:@"--limit"]) {
-            NSScanner *sc = lim ? [NSScanner scannerWithString:lim] : nil;
-            NSInteger n = 0;
-            if (!sc || ![sc scanInteger:&n] || !sc.isAtEnd || n < 1) {
-                [a error:@"--limit takes a whole number from 1 up"];
-                return [a usageError];
-            }
-            limit = n;
-        }
-        NSArray *recs = [u recent:expert limit:(NSUInteger)limit];
+        NSArray *recs = [u recent:expert limit:(NSUInteger)RestoreLimit(a)];
         NSMutableArray *j = [NSMutableArray new];
         for (MMUndoRecord *r in recs) [j addObject:RecordJSON(r)];
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }

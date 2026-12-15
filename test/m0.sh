@@ -20,7 +20,8 @@ if [ "$m0_rc" = 0 ]; then
   check "M0: startup, pace, automation, CLI, URLs, migrated preferences, Ask and Investigate stay read-only" 0 "$?"
   check "M0: no model ran" no "$([ -e "$m0_home/sent.calls" ] && echo yes || echo no)"
   m0_cli() {
-    MINMACS_HOME="$m0_home" MINMACS_COLD=0 MINMACS_UNATTENDED=1 perl -e 'alarm 10; exec @ARGV' "$m0_home/blocked" "$@"
+    MINMACS_HOME="${m0_cli_home:-$m0_home}" MINMACS_COLD=0 MINMACS_UNATTENDED=1 MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false \
+      perl -e 'alarm 10; exec @ARGV' "$m0_home/blocked" "$@"
   }
   m0_refused() {
     m0_cli "$@" >"$m0_home/out" 2>"$m0_home/err"
@@ -44,6 +45,9 @@ if [ "$m0_rc" = 0 ]; then
   m0_usage minmacs investigate --yes
   m0_usage minmacs where --port 65536 --go
   m0_usage minmacs restore --expert unknown
+  m0_usage minmacs restore --list --limit 0
+  m0_usage minmacs restore --list --limit=-1
+  m0_usage minmacs restore --list --limit 5x
   m0_usage minmacs unattended invalid
   m0_usage minmacs apps quit
   m0_usage minmacs trees remove
@@ -51,6 +55,36 @@ if [ "$m0_rc" = 0 ]; then
   m0_usage locohost close
   m0_usage locohost restart 65536
   m0_usage locohost keep 3000 --hours bad
+  # An empty home makes any cache or SQLite creation visible. The fixture
+  # exits immediately on a socket request, snapshot read or graph review save.
+  m0_cli_home="$m0_home/m0-reviews-$$"
+  mkdir "$m0_cli_home"
+  m0_cli check-reviews
+  check "M0: socket requests and direct review handlers refuse before snapshots or writes" 0 "$?"
+  m0_usage locohost review --port 0
+  m0_usage minmacs trees review --mode bad
+  m0_refused locohost review
+  m0_refused minmacs trees review
+  m0_refused minmacs worktrees review --fresh
+  m0_refused workforest review
+  m0_refused noonoo review
+  m0_refused minmacs review
+  m0_refused minmacs review --now --last
+  m0_refused minmacs review --model opus
+  m0_refused locohost review --dry-run=1
+  m0_refused minmacs trees review --dry-run=true
+  for m0_flag in --last --list --status --help -h; do
+    m0_cli locohost review "$m0_flag" >"$m0_home/out"
+    check "M0: locohost review $m0_flag reads without a snapshot" 0 "$?"
+  done
+  check "M0: a named expert's saved review is still readable" locohost \
+    "$(m0_cli minmacs review locohost --json | json "j['reviews'][0]['expert']")"
+  check "M0: trees review previews without sampling" workforest \
+    "$(m0_cli minmacs trees review --dry-run --json | json "j['wouldStart'][0]")"
+  check "M0: locohost review previews without sampling" locohost \
+    "$(m0_cli locohost review --dry-run --json | json "j['wouldStart'][0]")"
+  check "M0: review requests, queries and previews created no cache or SQLite files" "" "$(ls -A "$m0_cli_home")"
+  unset m0_cli_home
   m0_refused minmacs clean "$m0_home/fixture"
   m0_refused minmacs clean --undo
   m0_refused minmacs clean --finished

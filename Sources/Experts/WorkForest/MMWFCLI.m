@@ -3,6 +3,7 @@
 // MMRunAction or MMUndo. A command that changes things needs the app, unless it is given --dry-run.
 #import "Experts/WorkForest/MMWorkForest.h"
 #import "CLI/MMArgs.h"
+#import "Core/MMStabilization.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Senses/MMVolumes.h"
 #import "Core/Act/MMWorktreeAct.h"
@@ -179,6 +180,7 @@ static int Explain(MMArgs *a, NSString *arg) {
 }
 
 static int Review(MMArgs *a) {
+    if (!MMLegacyEffectsAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     NSInteger m = ModeArg(a);
     if (m < 0) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     MMSnapshot *s = Snapshot(a);
@@ -220,6 +222,7 @@ static int Plan(MMArgs *a, BOOL act) {
     MMMode mode = (MMMode)m;
     BOOL dry = !act || a.dryRun;
     if (!dry) {
+        if ([a has:@"--review"] && !MMLegacyEffectsAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
         int needs = [a needsApp];
         if (needs) return needs;
         // A mode acts only when it is the mode set, as MMRunAction checks again right before it removes anything.

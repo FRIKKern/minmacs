@@ -13,6 +13,23 @@
 
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "M0 check failed at line %d\n", __LINE__); return 1; } } while (0)
 
+static int CheckReviewCommands(void) {
+    // Both a socket client and a direct invocation of the registered handler
+    // must be refused before they can replace an expert's current review.
+    for (NSArray *command in @[@[@"locohost", @"review"], @[@"minmacs", @"trees", @"review"],
+                                @[@"minmacs", @"review", @"--now"], @[@"minmacs", @"review", @"--model", @"opus"]]) {
+        NSString *program = command[0];
+        NSArray *words = [command subarrayWithRange:NSMakeRange(1, command.count - 1)];
+        NSDictionary *reply = MMCLIReply(@{@"program": program, @"cli": words});
+        REQUIRE([reply[@"status"] intValue] == MMExitNeedsApp && [reply[@"err"] containsString:MMM0ReadOnlyReason]);
+        MMVerbSpec *spec = MMFindVerb(program, words.firstObject);
+        MMArgs *args = [MMArgs verb:spec.verb words:[words subarrayWithRange:NSMakeRange(1, words.count - 1)] usage:spec.usage];
+        args.program = program; args.inApp = YES; args.errBuffer = [NSMutableString new];
+        REQUIRE(spec.run(args) == MMExitNeedsApp && [args.errBuffer containsString:MMM0ReadOnlyReason]);
+    }
+    return 0;
+}
+
 static int Check(NSString *home) {
     REQUIRE(!MMLegacyEffectsAllowed() && !MMModelExecutionAllowed());
     REQUIRE([MMPref(@"locohost.mode") isEqual:@"proactive"]);
@@ -84,6 +101,19 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
         // Fail even on a ping to an older app.
         method_setImplementation(class_getClassMethod(MMCoreSocket.class, @selector(ask:timeout:)),
                                  imp_implementationWithBlock(^NSDictionary *(id socket, NSDictionary *request, double timeout) { _exit(91); }));
+        if ([home.lastPathComponent hasPrefix:@"m0-reviews-"]) {
+            // The empty review home needs no database, snapshot or cache flush.
+            for (NSString *name in @[@"snapshot", @"settledSnapshot"])
+                method_setImplementation(class_getInstanceMethod(MMArgs.class, NSSelectorFromString(name)),
+                                         imp_implementationWithBlock(^MMSnapshot *(id args) { _exit(93); }));
+            method_setImplementation(class_getInstanceMethod(MMGraph.class, @selector(saveReview:forExpert:)),
+                                     imp_implementationWithBlock(^(id graph, MMReview *review, NSString *expert) { _exit(94); }));
+            method_setImplementation(class_getInstanceMethod(MMRepoIndex.class, @selector(saveCaches)),
+                                     imp_implementationWithBlock(^(id index) { _exit(95); }));
+            method_setImplementation(class_getClassMethod(MMLog.class, @selector(shared)),
+                                     imp_implementationWithBlock(^MMLog *(id log) { _exit(96); }));
+            if (argc == 2 && [@(argv[1]) isEqual:@"check-reviews"]) return CheckReviewCommands();
+        }
         return MMRunCLI(argc - 1, argv + 1);
     }
     MMVerbSpec *open = MMFindVerb(@"locohost", @"open");

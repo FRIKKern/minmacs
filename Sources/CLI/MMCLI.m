@@ -351,8 +351,26 @@ static MMArgs *VerbArgs(MMVerbSpec *spec, NSArray<NSString *> *words) {
 
 static BOOL FormMutates(MMVerbSpec *spec, NSArray<NSString *> *words);
 
+// Resolve has already expanded workforest review to trees review. LocoHost
+// registers review itself, so it never goes through the legacy --now alias.
+static BOOL M0Review(MMArgs *a) {
+    if (MMModelExecutionAllowed() && MMLegacyEffectsAllowed()) return NO;
+    return [a.verb isEqual:@"review"] ||
+        (([a.verb isEqual:@"trees"] || [a.verb isEqual:@"worktrees"]) && [[a word:0] isEqual:@"review"]);
+}
+
+static BOOL ReviewQuery(MMArgs *a) {
+    if (a.dryRun) return ![a option:@"--dry-run"];
+    if (![a onlyFlags:@[@"--last", @"--list", @"--status", @"--help", @"--json"]]) return NO;
+    if ([a has:@"--last"] || [a has:@"--list"] || [a has:@"--status"] ||
+        [a has:@"--help"] || [a.words containsObject:@"-h"]) return YES;
+    // Core's review <expert> displays that expert's last review.
+    return [a.program isEqual:@"minmacs"] && [a.verb isEqual:@"review"] && a.words.count == 1;
+}
+
 // Some setters historically run cold, outside the app-only mutatingForms contract.
 static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
+    if (M0Review(a)) return !ReviewQuery(a);
     if (MMLegacyEffectsAllowed()) return NO;
     if ([spec.verb isEqual:@"_investigate-tools"]) return YES;
     // Check every argument before the preview exemption. Experts can consume
@@ -386,7 +404,6 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     if ([verb isEqual:@"open"]) return YES;
     if ([verb isEqual:@"restore"] && !spec.mutatingForms.count && !spec.mutates) return first != nil;
     if ([verb isEqual:@"investigate"]) return [a has:@"--yes"];
-    if ([verb isEqual:@"review"] && [a option:@"--model"]) return YES;
     if (([verb isEqual:@"trees"] || [verb isEqual:@"worktrees"]) && [first isEqual:@"prs"]) return [a word:1] != nil;
     return FormMutates(spec, words);
 }
@@ -408,6 +425,12 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     // Check the exact arguments being dispatched, including those sent by a socket client.
     int error = CheckArguments(spec, words, args);
     if (error) return error;
+    // Even cold dispatch sets up the catalog and flushes Git caches. A review
+    // query or preview needs neither, and must never enter an expert's runner.
+    if (M0Review(args)) {
+        NSString *expert = [args.verb isEqual:@"review"] ? (ExpertOfProgram(program) ?: [args word:0]) : @"workforest";
+        return MMReadOnlyReview(args, expert);
+    }
     // A verb that changes things runs in the app. With --dry-run it only reads, so it runs anywhere.
     // A verb whose mutatingForms change things checks those forms itself, after its usage checks.
     if (spec.mutates && !args.dryRun && !inApp) return [args needsApp];
@@ -525,8 +548,7 @@ int MMRunCLI(int argc, const char *argv[]) {
         int error = CheckArguments(spec, resolved, args);
         if (error) return error;
         // An older app could act on these words or ignore a preview flag.
-        if (!MMLegacyEffectsAllowed() && (args.dryRun ||
-            [spec.verb isEqual:@"ask"] || [spec.verb isEqual:@"review"] || [[args word:0] isEqual:@"review"])) cold = YES;
+        if (M0Review(args) || (!MMLegacyEffectsAllowed() && (args.dryRun || [spec.verb isEqual:@"ask"]))) cold = YES;
         // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
         if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;
     }
