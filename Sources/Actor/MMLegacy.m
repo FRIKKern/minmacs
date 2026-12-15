@@ -482,6 +482,7 @@ static bool expert(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutable
     }
     NSArray *tracked=p[@"trackedRecovery"];
     NSString *folderName=[rid stringByAppendingString:@".tracked"];
+    bool putBack=false;
     if (tracked.count) {
         if (!b || ![owner isEqual:@"workforest"]) return false;
         NSString *src=[base stringByAppendingFormat:@"/recovery/%@",folderName];
@@ -499,8 +500,12 @@ static bool expert(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutable
             NSDictionary *group=aliases[key] ? @{key:aliases[key]} : @{};
             [links addEntriesFromDictionary:group];
             NSString *sum=digestWithLinks(file,false,group,NULL);
-            if (!sum || (!planned(a,target,trees) && !(group.count && statPath(target,&other) &&
-                other.st_dev==st.st_dev && other.st_ino==st.st_ino && registeredTree(a,b)))) return false;
+            if (!sum) return false;
+            if (!planned(a,target,trees)) {
+                if (!group.count || !statPath(target,&other) || other.st_dev!=st.st_dev ||
+                    other.st_ino!=st.st_ino || !registeredTree(a,b)) return false;
+                putBack=[body[@"state"] isEqual:@"failed"] && [body[@"kind"] isEqual:@"remove"];
+            }
             NSMutableDictionary *item=[binding(&st) mutableCopy];
             [item addEntriesFromDictionary:@{@"kind":@"tracked",@"tree":b[@"worktree"],@"relative":rel,
                 @"source":[dst stringByAppendingPathComponent:rel],@"destination":target,@"sha256":sum,@"links":group}];
@@ -524,14 +529,22 @@ static bool expert(MMActor *a,NSDictionary *body,NSMutableArray *items,NSMutable
     if (![folder isEqual:copy[@"dir"]] || !text(copy[@"root"]) || !array(copy[@"saved"])) return false;
     NSString *sha=digest(folder,true);
     if (!sha) return false;
-    evidence[folder]=sha;
+    // A failed removal can put the registered checkout back with its ignored
+    // files. Keep the independent snapshot beside the verified tracked links.
+    NSString *saved=folder;
+    if (putBack) {
+        saved=[@(a->root) stringByAppendingFormat:@"/v2/returns/%@/%@.ignored",root,rid];
+        [moves addObject:@{@"source":folder,@"destination":saved,@"sha256":sha}];
+    } else evidence[folder]=sha;
     for (NSString *rel in copy[@"saved"]) {
         if (!relative(rel)) return false;
         NSString *src=[folder stringByAppendingPathComponent:rel],*dst=[copy[@"root"] stringByAppendingPathComponent:rel];
         NSString *sum=digest(src,true);
-        if (!sum || ![dst hasPrefix:[@(a->home) stringByAppendingString:@"/"]] ||
-            (b && (![copy[@"root"] isEqual:b[@"worktree"]] || !planned(a,dst,trees)))) return false;
-        [items addObject:@{@"kind":@"copy",@"source":src,@"destination":dst,@"sha256":sum}];
+        if (!sum || ![dst hasPrefix:[@(a->home) stringByAppendingString:@"/"]]) return false;
+        if (b && (![copy[@"root"] isEqual:b[@"worktree"]] ||
+            (!planned(a,dst,trees) && !(putBack && validDestination(a,dst))))) return false;
+        [items addObject:@{@"kind":@"copy",@"source":[saved stringByAppendingPathComponent:rel],
+                           @"destination":dst,@"sha256":sum}];
     }
     return true;
 }

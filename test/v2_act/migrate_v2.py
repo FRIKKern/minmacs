@@ -113,12 +113,13 @@ def create(root, corrupt=False, scale=False, extra=False, history=None):
         write(root/"core/trashed"/(rid+".json"), dict(items=entries))
 
     if history:
+        putback = history in ("putback", "occupied-done")
         tree = root/"from/linked"
         head = git("-C", repo, "rev-parse", "HEAD")
         details = dict(worktree=dict(repo=str(repo), worktree=str(tree), head=head), trackedRecovery=["tracked"])
         git("-C", repo, "worktree", "add", "-q", "--detach", tree, head)
         recovery = root/"workforest/recovery"
-        if history != "putback":
+        if not putback:
             first = recovery/"first.tracked/tracked"
             first.parent.mkdir(parents=True)
             os.link(tree/"tracked", first)
@@ -131,8 +132,16 @@ def create(root, corrupt=False, scale=False, extra=False, history=None):
         last = recovery/"last.tracked/tracked"
         last.parent.mkdir(parents=True)
         os.link(tree/"tracked", last)
-        if history == "putback":
-            record("last", "failed", details, "remove", expert="workforest")
+        if putback:
+            (repo/".git/info/exclude").write_text(".env\n")
+            (tree/".env").write_text("saved before removal")
+            ignored = recovery/"last"
+            ignored.mkdir()
+            shutil.copy2(tree/".env", ignored/".env")
+            (tree/".env").write_text("edited after put-back")
+            details["recovery"] = dict(dir=str(ignored), root=str(tree), saved=[".env"], skipped=[])
+            status = "failed" if history == "putback" else "done"
+            record("last", status, details, "remove", expert="workforest")
         else:
             git("-C", repo, "worktree", "remove", tree)
             record("last", "done", details, "remove", expert="workforest")
@@ -244,12 +253,31 @@ def refused(service, rid, request):
     assert service.done(ack, "failed")["reason"] == "restore_refused"
 
 
-for history in ("repeat", "putback", "external"):
+for history in ("repeat", "putback", "occupied-done", "external"):
     root = case(history)
     create(root, history=history)
     source = root/"workforest/recovery/last.tracked/tracked"
     target = root/"from/linked/tracked"
     saved = source.stat()
+    if history == "occupied-done":
+        migrate(root, 74)
+        assert not (root/"v2/migrate-plan.ndjson").exists() and source.samefile(target)
+        continue
+    if history == "putback":
+        live = target.with_name(".env")
+        original = live.stat()
+        ignored = root/"workforest/recovery/last/.env"
+        recovered = root/"v2/returns/last/last.ignored/.env"
+        saved_copy = ignored.stat()
+        live.rename(root/"spare")
+        live.symlink_to(root/"spare")
+        migrate(root, 74)
+        assert not (root/"v2/migrate-plan.ndjson").exists()
+        (root/"spare").replace(live)
+        os.link(ignored, root/"unknown")
+        migrate(root, 74)
+        assert not (root/"v2/migrate-plan.ndjson").exists()
+        (root/"unknown").unlink()
     if history == "external":
         migrate(root, 74)
         assert not (root/"v2/migration.done").exists() and source.samefile(root/"unknown")
@@ -261,6 +289,12 @@ for history in ("repeat", "putback", "external"):
     migrate(root, 74)
     assert not (root/"v2/migration.done").exists()
     (root/"unknown").unlink()
+    if history == "putback":
+        recovered.write_text("changed after migration")
+        migrate(root, 74)
+        assert not (root/"v2/migration.done").exists()
+        recovered.write_text("saved before removal")
+        os.utime(recovered, ns=(saved_copy.st_atime_ns, saved_copy.st_mtime_ns))
     if history == "repeat":
         # Keeping the total link count while moving one name outside the
         # recorded directories must not satisfy the sealed alias inventory.
@@ -270,10 +304,20 @@ for history in ("repeat", "putback", "external"):
         migrate(root, 74)
         (root/"unknown").rename(first)
     migrate(root)
+    if history == "putback":
+        manifest = root/"v2/legacy-manifests/last"
+        before = sha(manifest)
+        migrate(root)
+        assert sha(manifest) == before and not ignored.parent.exists()
+        copy = next(i for i in json.loads(manifest.read_bytes())["items"] if i["kind"] == "copy")
+        assert copy["source"] == str(recovered) and copy["destination"] == str(live)
+        assert recovered.stat().st_ino == saved_copy.st_ino and recovered.read_text() == "saved before removal"
     with Service(root) as service:
         if history == "putback":
             refused(service, "last", "occupied")
             assert target.samefile(moved)
+            assert live.stat().st_ino == original.st_ino and live.read_text() == "edited after put-back"
+            assert recovered.read_text() == "saved before removal" and not (root/"v2/returns/last/.restored").exists()
         else:
             assert moved.samefile(first)
             os.link(moved, root/"unknown")

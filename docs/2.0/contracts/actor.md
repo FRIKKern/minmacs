@@ -120,13 +120,17 @@ retain the device, inode and mode of each surviving Trash item, held
 directory and member. Both retry and undo recheck those bindings.
 A recoverable done or failed chain
 stays open regardless of age. Staged folders move to `v2/returns` or, for
-closed returns older than 30 days, `v2/archive`. Trash items and ignored
-file copies stay in place until an approved restore.
+closed returns older than 30 days, `v2/archive`. Trash items stay in place
+until an approved restore. Ignored file copies normally do too.
 
 Tracked recovery folders move under `v2/returns/<root-id>/`. For a tracked
 file with multiple hard links, the actor counts distinct names in recorded
 recovery folders, including those of restored records, and the registered
 checkout. Every link must be accounted for on import, retry and undo.
+When a failed removal leaves a tracked inode linked to the registered
+checkout, the mover also saves the ignored copies as `<rid>.ignored` beside
+`<rid>.tracked`. The originals may still occupy their paths if they pass
+the removal wall. Undo still requires the checkout path to be free.
 Ordinary v2 targets still require a single link per regular file.
 Undo recreates
 the checkout index at the saved commit, returns the original tracked
