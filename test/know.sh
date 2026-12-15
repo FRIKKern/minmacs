@@ -478,6 +478,8 @@ MINMACS_HOME="$K/pruned-status-$$" "$KT" pruned-status-writers
 check "pruning preserves pending and persisted git drops at 105, rejects 102 and accepts 110" 0 "$?"
 MINMACS_HOME="$K/history-refresh-$$" "$KT" history-refresh
 check "a history refresh keeps the live git status observation time across a flush" 0 "$?"
+git init -q -b main "$K/identical-$$/checkout" && MINMACS_HOME="$K/identical-$$" "$KT" within 15 identical-status-refresh
+check "an unchanged git status refreshed from 90 to 110 rejects a delayed writer at 102" 0 "$?"
 git init -q -b main "$K/in-flight-$$/checkout" && MINMACS_HOME="$K/in-flight-$$" "$KT" within 15 in-flight-status
 check "a git drop at 105 survives a status sampled at 100 and stored at 110, then a new sample at 110 wins" 0 "$?"
 C=$("$KT" cache)

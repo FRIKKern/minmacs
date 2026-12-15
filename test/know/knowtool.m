@@ -429,6 +429,37 @@ static int DelayedWriter(void) {
     return [[again peek:key] isEqual:clean] ? 0 : 5;
 }
 
+// Another writer drops the status on disk while the index still holds the original clean row.
+static int IdenticalStatusRefresh(void) {
+    MMBufferedCache *(^openCache)(void) = ^{
+        return [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    };
+    MMBufferedCache *writer = openCache();
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:writer forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    writer.now = 90;
+    if (![index factsFor:tree wait:YES] || ![writer saveNow]) return 1;
+    MMBufferedCache *delayed = openCache();
+    NSTimeInterval at = 0;
+    NSDictionary *clean = [delayed peek:key observedAt:&at];
+    if (!clean[@"sfp"] || at != 90) return 2;
+    delayed.now = 100;
+    [delayed drop:key];
+    if (![delayed saveNow]) return 3;
+    NSMutableDictionary *dirty = [clean mutableCopy];
+    dirty[@"status"] = @{@"dirty": @1, @"untracked": @0};
+    [delayed setValue:dirty for:key fingerprint:@"" observedAt:102];
+    if (![[delayed peek:key observedAt:&at] isEqual:dirty] || at != 102) return 4;
+
+    writer.now = 110;
+    if (![index factsFor:tree wait:YES] || ![writer saveNow]) return 5;
+    if (![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 6;
+    if (![delayed saveNow] || [delayed peek:key]) return 7;
+    return [[openCache() peek:key observedAt:&at] isEqual:clean] && at == 110 ? 0 : 8;
+}
+
 // The other writer invalidates the checkout after status ran but before the index stores its answer.
 static int InFlightStatus(void) {
     MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
@@ -638,6 +669,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
         if ([cmd isEqualToString:@"pruned-status-writers"]) return PrunedStatusWriters();
         if ([cmd isEqualToString:@"history-refresh"]) return HistoryRefresh();
+        if ([cmd isEqualToString:@"identical-status-refresh"]) return IdenticalStatusRefresh();
         if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();

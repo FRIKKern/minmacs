@@ -1006,7 +1006,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
         @synchronized (self) { if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"]; }
-        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@"" observedAt:observedAt];
+        if (!statusOK || ![value isEqual:old]) [_git setValue:value for:path fingerprint:@"" observedAt:observedAt];
     }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     @synchronized (self) { _facts[path] = g ?: NSNull.null; }
