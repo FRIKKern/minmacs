@@ -3,6 +3,7 @@
 // `minmacs _investigate-tools --folder <path>...` is the MCP server of Review/MMInvestigate.h. claude starts it.
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +98,7 @@ int MMInvestigateVerb(MMArgs *a) {
 }
 
 int MMInvestigateToolsVerb(MMArgs *a) {
+    if (!MMLegacyEffectsAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     NSMutableArray *candidates = [NSMutableArray new];
     NSString *audit = nil;
     NSArray *all = a.all;

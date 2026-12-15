@@ -810,6 +810,7 @@ static NSString *Line(id obj) {
 }
 
 int MMInvestigateServeTools(NSArray<NSString *> *folders, NSString *audit, MMInvestigateReadLine readLine, MMInvestigateWriteLine write) {
+    if (!MMLegacyEffectsAllowed()) return 3; // Read-only, before opening the audit file or reading stdin.
     // Only keep original, canonical directories and count overlapping roots once.
     NSMutableArray *roots = [NSMutableArray new];
     for (NSString *folder in MMInvestigateFolders(folders)) if ([folders containsObject:folder]) [roots addObject:folder];

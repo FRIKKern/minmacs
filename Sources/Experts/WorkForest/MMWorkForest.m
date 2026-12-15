@@ -1165,6 +1165,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     MMFinding *f = key ? [s finding:key] : nil;
     MMWFTree *t = f ? MMWFTreeOf(f) : nil;
     if ([what isEqualToString:@"review"]) {
+        if (!MMLegacyEffectsAllowed()) return;
         _reviewing = YES; _view = nil;
         [MMReviewBroker.shared wake:@"manual" expert:kExpert];
     } else if ([what isEqualToString:@"clean-up"]) {

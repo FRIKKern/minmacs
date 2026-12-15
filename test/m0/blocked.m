@@ -4,6 +4,9 @@
 #import "Core/Store/MMMigrate.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
+#import "Experts/LocoHost/MMLocoHost.h"
+#import "Experts/WorkForest/MMWorkForest.h"
+#import "Shell/MMPermsController.h"
 #import "Shell/MMShell.h"
 #import <objc/runtime.h>
 
@@ -12,6 +15,97 @@
 #endif
 
 #define REQUIRE(x) do { if (!(x)) { fprintf(stderr, "M0 check failed at line %d\n", __LINE__); return 1; } } while (0)
+
+@interface FixtureFacts : NSObject <MMFactSource>
+@end
+@implementation FixtureFacts
+- (MMFacts *)factsFor:(uint64_t)generation {
+    return [MMFacts generation:generation sample:nil power:nil agents:@[] sessions:@[] worktrees:@[] clutter:@[] git:@{}];
+}
+- (MMFacts *)freshFactsFor:(MMFinding *)finding { _exit(93); }
+@end
+
+static int CheckMenuReviews(NSString *home) {
+    // Publish the saved reviews with fixture facts before registering any live expert.
+    MMGraph *graph = MMGraph.shared;
+    [graph stop];
+    NSArray *experts = @[@"locohost", @"workforest"];
+    for (NSString *expert in experts) {
+        MMReview *r = [MMReview new];
+        r.expert = expert; r.at = NSDate.date; r.summary = @"Existing review";
+        [r save];
+        [graph saveReview:r forExpert:expert];
+    }
+    dispatch_queue_t queue = MMQueue(@"core", @"graph", QOS_CLASS_UTILITY);
+    dispatch_sync(queue, ^{});
+    graph.source = [FixtureFacts new];
+    [graph start];
+    dispatch_sync(queue, ^{});
+    MMSnapshot *s = graph.latest;
+    int64_t before = [MMLog.shared lastRow:@"review"];
+    REQUIRE(s && before > 0);
+    method_setImplementation(class_getInstanceMethod(MMGraph.class, @selector(saveReview:forExpert:)),
+                             imp_implementationWithBlock(^(id g, MMReview *r, NSString *e) { _exit(94); }));
+
+    MMLHView *lh = [MMLocoHost.shared viewFor:s];
+    MMLHHost *host = [MMLHHost new];
+    host.kind = @"dev"; host.findingID = @"fixture"; host.ports = @[@3000]; host.cwd = home;
+    lh.hosts = @[host];
+    MMWFView *wf = [MMWorkForestExpert.shared viewFor:s];
+    MMWFTree *tree = [MMWFTree new];
+    tree.repo = home; tree.path = [home stringByAppendingPathComponent:@"tree"]; tree.findingID = @"fixture";
+    wf.trees = @[tree];
+    // Catch even a wake that the broker would itself refuse.
+    Method wake = class_getInstanceMethod(MMReviewBroker.class, @selector(wake:expert:));
+    IMP original = method_setImplementation(wake, imp_implementationWithBlock(^(id b, NSString *why, NSString *e) { _exit(97); }));
+    for (MMMenuSpec *menu in @[MMLHMenu(lh), MMWFMenu(wf)]) {
+        MMActionSpec *review = menu.actions.lastObject;
+        REQUIRE([review.title isEqual:@"Review Now"] && review.run);
+        review.run(NO);
+    }
+    method_setImplementation(wake, original);
+    REQUIRE(![MMLocoHost.shared viewFor:s].reviewing && ![MMWorkForestExpert.shared viewFor:s].reviewing);
+    for (NSString *expert in experts) [MMReviewBroker.shared wake:@"manual" expert:expert];
+    dispatch_sync(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{});
+    dispatch_sync(MMQueue(@"core", @"review", QOS_CLASS_UTILITY), ^{});
+    for (NSString *expert in experts) {
+        REQUIRE([[graph.latest reviewFor:expert].summary isEqual:@"Existing review"]);
+        REQUIRE([[MMReview lastFor:expert].summary isEqual:@"Existing review"]);
+    }
+    REQUIRE([MMLog.shared lastRow:@"review"] == before);
+    return 0;
+}
+
+static int CheckPermissions(void) {
+    method_setImplementation(class_getClassMethod(MMPermsController.class, @selector(shared)),
+                             imp_implementationWithBlock(^MMPermsController *(id cls) { _exit(98); }));
+    MMVerbSpec *permissions = MMPermsVerbSpec();
+    for (NSArray *words in @[@[@"open"], @[@"open", @"full-disk"]]) {
+        MMArgs *a = [MMArgs verb:permissions.verb words:words usage:permissions.usage];
+        a.inApp = YES; a.errBuffer = [NSMutableString new];
+        REQUIRE(permissions.run(a) == MMExitNeedsApp && [a.errBuffer containsString:MMM0ReadOnlyReason]);
+    }
+    MMArgs *status = [MMArgs verb:permissions.verb words:@[@"--json"] usage:permissions.usage];
+    status.outBuffer = [NSMutableString new];
+    REQUIRE(permissions.run(status) == MMExitOK && [status.outBuffer containsString:@"permissions"]);
+    MMArgs *preview = [MMArgs verb:permissions.verb words:@[@"open", @"--dry-run", @"--json"] usage:permissions.usage];
+    preview.inApp = YES; preview.outBuffer = [NSMutableString new];
+    REQUIRE(permissions.run(preview) == MMExitOK && [preview.outBuffer containsString:@"opened"]);
+    return 0;
+}
+
+static int CheckInvestigateTools(NSString *home) {
+    NSString *audit = [home stringByAppendingPathComponent:@"audit.jsonl"];
+    MMVerbSpec *tools = MMFindVerb(@"minmacs", @"_investigate-tools");
+    REQUIRE(tools.run);
+    MMArgs *a = [MMArgs verb:tools.verb words:@[@"--folder", home, @"--audit", audit] usage:tools.usage];
+    a.inApp = YES; a.errBuffer = [NSMutableString new];
+    REQUIRE(tools.run(a) == MMExitNeedsApp && [a.errBuffer containsString:MMM0ReadOnlyReason]);
+    REQUIRE(![NSFileManager.defaultManager fileExistsAtPath:audit]);
+    REQUIRE(MMInvestigateServeTools(@[home], audit, ^NSString *{ _exit(99); }, ^(NSString *line) { _exit(99); }) == MMExitNeedsApp);
+    REQUIRE(![NSFileManager.defaultManager fileExistsAtPath:audit]);
+    return 0;
+}
 
 static int CheckReviewCommands(void) {
     // Both a socket client and a direct invocation of the registered handler
@@ -94,6 +188,7 @@ static int Check(NSString *home) {
 int main(int argc, const char *argv[]) { @autoreleasepool {
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     REQUIRE(home.length && [home.lastPathComponent hasPrefix:@"m0-"]);
+    if (argc == 2 && [@(argv[1]) isEqual:@"check-menus"]) return CheckMenuReviews(home);
     MMRegisterBuiltInExperts();
     // Never let a regression open a browser, even when calling the handler directly.
     method_setImplementation(class_getInstanceMethod(NSWorkspace.class, @selector(openURL:)),
@@ -102,6 +197,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
         // Fail even on a ping to an older app.
         method_setImplementation(class_getClassMethod(MMCoreSocket.class, @selector(ask:timeout:)),
                                  imp_implementationWithBlock(^NSDictionary *(id socket, NSDictionary *request, double timeout) { _exit(91); }));
+        if (argc == 2 && [@(argv[1]) isEqual:@"check-permissions"]) return CheckPermissions();
         if ([home.lastPathComponent hasPrefix:@"m0-reviews-"]) {
             // The empty review home needs no database, snapshot or cache flush.
             for (NSString *name in @[@"snapshot", @"settledSnapshot"])
@@ -114,6 +210,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
             method_setImplementation(class_getClassMethod(MMLog.class, @selector(shared)),
                                      imp_implementationWithBlock(^MMLog *(id log) { _exit(96); }));
             if (argc == 2 && [@(argv[1]) isEqual:@"check-reviews"]) return CheckReviewCommands();
+            if (argc == 2 && [@(argv[1]) isEqual:@"check-tools"]) return CheckInvestigateTools(home);
         }
         return MMRunCLI(argc - 1, argv + 1);
     }

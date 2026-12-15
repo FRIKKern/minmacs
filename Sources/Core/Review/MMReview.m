@@ -572,14 +572,17 @@ static void *kOnReviewQueue = &kOnReviewQueue;
 #pragma mark P46, the wake queue
 
 - (void)skipped:(NSString *)reason expert:(NSString *)expert {
+    if (!MMModelExecutionAllowed()) return;
     MMReview *blocked = [MMReview new];
     blocked.expert = expert; blocked.trigger = reason; blocked.at = NSDate.date;
     blocked.summary = @"Review skipped."; blocked.calls = @[]; blocked.verdicts = @{}; blocked.actions = @[];
-    blocked.error = MMModelExecutionAllowed() ? @"Review unavailable. Check the model price and daily budget." : MMM0ReadOnlyReason;
+    blocked.error = @"Review unavailable. Check the model price and daily budget.";
     [MMGraph.shared saveReview:blocked forExpert:expert];
 }
 
 - (void)wake:(NSString *)reason expert:(NSString *)expert {
+    // M0 leaves the current review in place, even for a manual wake.
+    if (!MMModelExecutionAllowed()) return;
     // A signal may arrive on main. Read prefs and the log off main, before queuing a review.
     if (NSThread.isMainThread) {
         dispatch_async(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{ [self wake:reason expert:expert]; });

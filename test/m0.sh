@@ -55,12 +55,18 @@ if [ "$m0_rc" = 0 ]; then
   m0_usage locohost close
   m0_usage locohost restart 65536
   m0_usage locohost keep 3000 --hours bad
+  m0_cli check-menus
+  check "M0: both Review Now menus and manual wakes preserve graph and stored reviews" 0 "$?"
+  m0_cli check-permissions
+  check "M0: direct permissions reads and previews work, but opening System Settings is refused" 0 "$?"
   # An empty home makes any cache or SQLite creation visible. The fixture
   # exits immediately on a socket request, snapshot read or graph review save.
   m0_cli_home="$m0_home/m0-reviews-$$"
   mkdir "$m0_cli_home"
   m0_cli check-reviews
   check "M0: socket requests and direct review handlers refuse before snapshots or writes" 0 "$?"
+  m0_cli check-tools </dev/null
+  check "M0: direct Investigate tools refuse without reading input or creating an audit" 0 "$?"
   m0_usage locohost review --port 0
   m0_usage minmacs trees review --mode bad
   m0_refused locohost review

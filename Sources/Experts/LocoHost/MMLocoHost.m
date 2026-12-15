@@ -774,6 +774,7 @@ static void Copy(NSString *s) {
     } else if ([what isEqualToString:@"close-idle"]) {
         [self closeIdle:MMLHCandidates([s findingsFor:kExpert], [s reviewFor:kExpert]) by:@"manual" why:@"Close Idle"];
     } else if ([what isEqualToString:@"review"]) {
+        if (!MMLegacyEffectsAllowed()) return;
         _reviewing = YES; _view = nil;
         [MMReviewBroker.shared wake:@"manual" expert:kExpert];
     } else if ([what isEqualToString:@"restart"] && key) {
