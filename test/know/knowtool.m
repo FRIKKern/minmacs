@@ -246,6 +246,14 @@ static int DelayedStatusWriters(void) {
     [b setValue:clean for:key fingerprint:@"" observedAt:102];
     watcher.now = 105;
     [index dropStatus:tree];
+    // The same index finishes a sample after the drop, before either edit is flushed.
+    // RepoIndex strips sfp in this case but keeps the original observation time.
+    NSDictionary *pending = [watcher peek:key];
+    [watcher setValue:@{@"history": @{@"merged": @"old"}} for:key fingerprint:@"" observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:105];
+    NSTimeInterval at = 0;
+    if (![[watcher peek:key observedAt:&at] isEqual:pending] || at != 105) return 8;
     if (![watcher saveNow]) return 1;
 
     NSDictionary *(^readRow)(void) = ^{
@@ -260,10 +268,33 @@ static int DelayedStatusWriters(void) {
     if (![b saveNow] || [b peek:key] || ![readRow() isEqual:invalidated]) return 5;
 
     MMBufferedCache *c = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    [c setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([c peek:key][@"sfp"]) return 9;
+    [c setValue:pending for:key fingerprint:@"" observedAt:107];
+    if (![c saveNow] || ![readRow()[@"at"] isEqual:@107]) return 10;
     [c setValue:clean for:key fingerprint:@"" observedAt:110];
     if (![c saveNow]) return 6;
     NSDictionary *fresh = readRow();
     return [fresh[@"at"] isEqual:@110] && [fresh[@"value"] isEqual:clean] ? 0 : 7;
+}
+
+// A history refresh reuses the status sample's timestamp, both before and after a flush.
+static int HistoryRefresh(void) {
+    MMBufferedCache *cache = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *key = @"checkout";
+    NSDictionary *live = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    [cache setValue:live for:key fingerprint:@"" observedAt:100];
+    NSMutableDictionary *updated = [live mutableCopy];
+    updated[@"history"] = @{@"unpushed": @1};
+    [cache setValue:[updated copy] for:key fingerprint:@"" observedAt:100];
+    if (![[cache peek:key] isEqual:updated] || ![cache saveNow]) return 1;
+    updated[@"history"] = @{@"unpushed": @2};
+    [cache setValue:updated for:key fingerprint:@"" observedAt:100];
+    [cache setValue:live for:key fingerprint:@"" observedAt:99];
+    if (![[cache peek:key] isEqual:updated] || ![cache saveNow]) return 2;
+    MMBufferedCache *again = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSTimeInterval at = 0;
+    return [[again peek:key observedAt:&at] isEqual:updated] && at == 100 ? 0 : 3;
 }
 
 static int DelayedWriter(void) {
@@ -278,9 +309,14 @@ static int DelayedWriter(void) {
     [writer setValue:clean for:key fingerprint:@""];
     watcher.now = 105;
     [index dropStatus:tree];
+    [watcher setValue:nil for:key fingerprint:nil observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([watcher peek:key]) return 6;
     if (![watcher saveNow] || ![writer saveNow]) return 1;
     MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
     if ([writer peek:key] || [again peek:key] || [again.keys containsObject:key]) return 2;
+    [again setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([again peek:key]) return 7;
 
     writer.now = 105;
     [writer setValue:clean for:key fingerprint:@""];
@@ -490,7 +526,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"cache-writer"] && rest.count == 1) {
             MMFactCache *cache = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
             NSString *key = rest.firstObject;
-            [cache setValue:@{@"writer": key} for:key fingerprint:@"same"];
+            [cache setValue:@{@"writer": key, @"sfp": @"clean"} for:key fingerprint:@"same"];
             [cache saveIfDue];
             [cache saveNow];
             return 0;
@@ -498,6 +534,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"cursor"]) return Cursor();
         if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
         if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
+        if ([cmd isEqualToString:@"history-refresh"]) return HistoryRefresh();
         if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();

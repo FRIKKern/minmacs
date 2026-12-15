@@ -26,6 +26,22 @@ static NSDictionary *ReadCache(NSString *path) {
     return [j isKindOfClass:NSDictionary.class] ? j : @{};
 }
 
+static BOOL HasStatus(NSDictionary *row) {
+    return [row[@"value"] isKindOfClass:NSDictionary.class] && row[@"value"][@"sfp"];
+}
+
+// Apply the same ordering before buffering and under the file lock. Only a live status
+// can share its observation time with a history refresh. A drop wins even on clock rollback.
+static NSDictionary *GitEdit(NSDictionary *old, NSDictionary *next) {
+    NSNumber *at = old[@"at"];
+    double incoming = [next[@"at"] doubleValue];
+    if (![at isKindOfClass:NSNumber.class] || incoming > at.doubleValue) return next;
+    if ([old[@"deleted"] isEqual:@YES]) return nil;
+    if (HasStatus(next)) return incoming == at.doubleValue && HasStatus(old) ? next : nil;
+    if (next[@"value"] && !HasStatus(old)) return nil;  // keep the existing status-only drop
+    return @{@"deleted": @YES, @"at": at};
+}
+
 @implementation MMFactCache {
     NSTimeInterval _maxAge;
     BOOL _persist;
@@ -33,6 +49,7 @@ static NSDictionary *ReadCache(NSString *path) {
     NSMutableDictionary<NSString *, NSObject *> *_pending;
     dispatch_queue_t _queue;
     NSMutableDictionary<NSString *, NSDictionary *> *_changed; // live row, dated drop, or empty for forget:
+    NSMutableDictionary<NSString *, NSDictionary *> *_gitDrops; // full drops stay out of peek and keys
     NSUInteger _ticket;
     BOOL _saveQueued;
     uint64_t _savedAt;                                          // CLOCK_UPTIME_RAW ns of the last write
@@ -47,6 +64,7 @@ static NSDictionary *ReadCache(NSString *path) {
         _entries = [NSMutableDictionary new];
         _pending = [NSMutableDictionary new];
         _queue = MMQueue(@"core", [@"cache." stringByAppendingString:name], QOS_CLASS_UTILITY);
+        if ([name isEqual:@"git"]) _gitDrops = [NSMutableDictionary new];
         if (persist) { _changed = [NSMutableDictionary new]; [self load]; }
     }
     return self;
@@ -59,10 +77,11 @@ static NSDictionary *ReadCache(NSString *path) {
     NSDictionary *j = ReadCache(path);   // rename publishes a whole file
     for (NSString *k in j) {
         NSDictionary *e = j[k];
-        if (![e isKindOfClass:NSDictionary.class] || [e[@"deleted"] isEqual:@YES]) continue;
-        if (![e[@"fp"] isKindOfClass:NSString.class] || !e[@"value"]) continue;
+        if (![e isKindOfClass:NSDictionary.class]) continue;
         NSNumber *at = e[@"at"];
         if (![at isKindOfClass:NSNumber.class] || !isfinite(at.doubleValue)) continue;
+        if ([e[@"deleted"] isEqual:@YES]) { _gitDrops[k] = e; continue; }
+        if (![e[@"fp"] isKindOfClass:NSString.class] || !e[@"value"]) continue;
         _entries[k] = e;
     }
 }
@@ -137,14 +156,17 @@ static NSDictionary *ReadCache(NSString *path) {
             if (!next.count || ![NSJSONSerialization isValidJSONObject:next]) {
                 if (dropped || !out[key]) continue;
                 next = nil;
-            } else if (oldAt && oldAt.doubleValue >= [next[@"at"] doubleValue] && (dropped || [self.name isEqual:@"git"])) {
-                // A delayed status must leave the newer row intact, including a status-only drop.
+            } else if (self->_gitDrops) {
+                NSDictionary *merged = GitEdit(old, next);
+                if (merged != next && next[@"value"]) [rejected addObject:key];
+                if (!merged) continue;
+                next = merged;
+            } else if (dropped && oldAt && oldAt.doubleValue >= [next[@"at"] doubleValue]) {
                 if (next[@"value"]) [rejected addObject:key];
-                if (dropped || ([next[@"value"] isKindOfClass:NSDictionary.class] && next[@"value"][@"sfp"])) continue;
-                // Even after a clock rollback, invalidate without moving the timestamp back.
-                next = @{@"deleted": @YES, @"at": oldAt};
+                continue;
             }
-            if (self->_maxAge <= 0 && next[@"value"] && [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
+            if (self->_maxAge <= 0 && next[@"value"] && (!self->_gitDrops || HasStatus(old)) &&
+                [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
             if (next[@"value"] && oldAt.doubleValue > [next[@"at"] doubleValue]) continue;
             out[key] = next;
             dirty = YES;
@@ -176,12 +198,18 @@ static NSDictionary *ReadCache(NSString *path) {
         NSDictionary *old = _entries[key];
         // Even a local miss needs a drop in the locked merge. Another writer
         // may have added this key since we loaded the file.
-        if (!value && !old && !_persist) return;
-        if (_maxAge <= 0 && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
+        if (!value && !old && !_persist && !_gitDrops) return;
+        // A repeated invalidation can advance its timestamp even if its payload is unchanged.
+        if (_maxAge <= 0 && (!_gitDrops || HasStatus(old)) && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
         NSDictionary *edit = value ? @{@"fp": fp ?: @"", @"at": @(observedAt), @"value": value}
                                    : @{@"deleted": @YES, @"at": @(observedAt)};
+        if (_gitDrops) {
+            edit = GitEdit(_changed[key] ?: old ?: _gitDrops[key], edit);
+            if (!edit) return;
+            _gitDrops[key] = edit[@"deleted"] ? edit : nil;
+        }
         _changed[key] = edit;
-        _entries[key] = value ? edit : nil;
+        _entries[key] = edit[@"value"] ? edit : nil;
         [self saveSoon];
     }
 }
