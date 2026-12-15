@@ -19,7 +19,7 @@ for arch in ("arm64", "x86_64"):
     assert not forbidden.search(direct), direct
     assert re.findall(r"^\s+(\S+)", direct, re.M) == [system], direct
     assert dependencies(linked) == [("", system)], linked
-for flag in ("--root", "--clock", "--test-cdhash-file", "--quarantine-root"):
+for flag in ("--root", "--clock", "--git", "--slow-probe", "--test-cdhash-file", "--quarantine-root"):
     assert flag.encode() not in open(binary, "rb").read()
     assert subprocess.run([binary, flag, "invalid"], timeout=3).returncode == 64
 
