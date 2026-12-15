@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -75,7 +76,7 @@ static bool sameTemp(int dir, const Pending *p) {
 
 static bool matches(const MMState *s, const Pending *p) {
     if (p->run[32] || strspn(p->run, "0123456789abcdef") != 32 || p->name[127]) return false;
-    const char *names[] = {"epoch", "starts", MMPulseFile, MMHUDFile};
+    const char *names[] = {"epoch", "starts", "minute", MMPulseFile, MMHUDFile};
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
         char expected[128];
         // The epoch replacement itself is the only pending write for the next epoch.
@@ -139,20 +140,27 @@ static bool replace(const MMState *s, const char *name, const void *bytes, size_
     if (!renamed && sameTemp(s->dir, &p)) unlinkat(s->dir, p.name, 0);
     bool cleared = !ftruncate(journal, 0) && !fsync(journal);
     if (close(journal)) cleared = false;
-    return renamed && cleared && (!durable || !fsync(s->dir));
+    // Rename is the publication point. A leftover journal cannot undo it.
+    static bool warned;
+    if (renamed && !cleared && !warned)
+        fprintf(stderr, "minmacsd: published file but failed to clear pending journal\n");
+    warned = !cleared;
+    return renamed && (!durable || !fsync(s->dir));
 }
 
 // Ages survive a restart. Darwin CLOCK_MONOTONIC includes sleep. Only use
 // bounded wall elapsed time when uptime reset across a reboot.
 typedef struct {
     uint64_t monotonic, wall;
+    // Retain the old four-slot layout on disk. New records hold only restarts.
     uint32_t age[4], count, cooldown;
 } Starts;
 
 bool MMStateStart(const MMState *s, uint64_t now, uint64_t wall, MMStartDecision *decision) {
     Starts prior = {0}, next = {.monotonic = now, .wall = wall};
     struct stat st;
-    if (!fstatat(s->dir, "starts", &st, AT_SYMLINK_NOFOLLOW)) {
+    bool existing = !fstatat(s->dir, "starts", &st, AT_SYMLINK_NOFOLLOW);
+    if (existing) {
         int fd = MMOpenFile(s->dir, "starts", O_RDONLY);
         if (fd < 0) return false;
         bool ok = st.st_size == sizeof prior && read(fd, &prior, sizeof prior) == sizeof prior;
@@ -165,11 +173,14 @@ bool MMStateStart(const MMState *s, uint64_t now, uint64_t wall, MMStartDecision
         uint64_t age = prior.age[i] + elapsed;
         if (age < 600) next.age[next.count++] = (uint32_t)age;
     }
-    static const unsigned backoff[] = {0, 10, 30, 60};
-    if (prior.cooldown > elapsed || next.count == 4) {
+    static const unsigned backoff[] = {10, 30, 60};
+    if (prior.cooldown > elapsed || next.count >= 3) {
         next.cooldown = prior.cooldown > elapsed ? prior.cooldown - (unsigned)elapsed : 900;
         next.count = 0;
         *decision = (MMStartDecision){.delay = next.cooldown, .cooldown = true};
+    } else if (!existing || prior.cooldown || elapsed >= 600) {
+        // A clean launch establishes the baseline, never a restart slot.
+        *decision = (MMStartDecision){0};
     } else {
         *decision = (MMStartDecision){.delay = backoff[next.count]};
         next.age[next.count++] = 0;
@@ -180,6 +191,30 @@ bool MMStateStart(const MMState *s, uint64_t now, uint64_t wall, MMStartDecision
 bool MMStatePublish(const MMState *s, const char *name, const void *bytes, size_t size) {
     return size && ((!strcmp(name, MMPulseFile) && size <= 2048) ||
                     (!strcmp(name, MMHUDFile) && size < 65536)) && replace(s, name, bytes, size, false);
+}
+
+// Uptime timestamps can be compared across daemon runs only on the same boot.
+typedef struct { MMMinute minute; char boot[37]; } Checkpoint;
+
+static void loadMinute(MMState *s) {
+    size_t size = sizeof s->boot;
+    if (sysctlbyname("kern.bootsessionuuid", s->boot, &size, NULL, 0)) {
+        s->boot[0] = 0;
+        return;
+    }
+    int fd = MMOpenFile(s->dir, "minute", O_RDONLY);
+    if (fd < 0) return;
+    Checkpoint saved;
+    if (read(fd, &saved, sizeof saved) == sizeof saved && !memcmp(saved.boot, s->boot, sizeof s->boot))
+        s->minute = saved.minute;
+    close(fd);
+}
+
+bool MMStateRecordMinute(MMState *s, MMMinute minute) {
+    s->minute = minute;
+    Checkpoint saved = {.minute = minute};
+    memcpy(saved.boot, s->boot, sizeof saved.boot);
+    return s->boot[0] && replace(s, "minute", &saved, sizeof saved, true);
 }
 
 bool MMStateOpen(MMState *s, const char *root) {
@@ -220,6 +255,7 @@ bool MMStateOpen(MMState *s, const char *root) {
         if (!ok || !s->epoch || s->epoch == UINT64_MAX) goto fail;
     } else if (errno != ENOENT || !fstatat(s->dir, MMPulseFile, &st, AT_SYMLINK_NOFOLLOW)) goto fail;
     if (!recover(s)) goto fail;
+    loadMinute(s);
     s->epoch++;
     identifier(s->run);
     if (replace(s, "epoch", &s->epoch, sizeof s->epoch, true)) return true;

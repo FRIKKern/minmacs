@@ -86,6 +86,11 @@ int main(int argc, char **argv) {
     assert(mm_pulse_read_file(dir, "air", 1016, &cursor) == MMStalePulse);
     assert(mm_pulse_read_file(dir, "air", 1060, &cursor) == MMStalePulse);
     assert(mm_pulse_read_file(dir, "air", 1061, &cursor) == MMExpiredPulse);
+    assert(cursor.ts == 1000 && mm_pulse_read_file(dir, "air", 1010, &cursor) == MMExpiredPulse);
+    MMPulse sleeping = {0};
+    assert(mm_pulse_read_file(dir, "air", 1010, &sleeping) == MMFreshPulse);
+    sleeping.observedMonoSec -= 51;
+    assert(mm_pulse_read_file(dir, "air", 1010, &sleeping) == MMExpiredPulse);
     assert(mm_pulse_read_file(dir, "air", 999, &cursor) == MMInvalidPulse);
     assert(mm_pulse_read_file(dir, "other", 1000, &cursor) == MMInvalidPulse);
     const char *invalid[][2] = {
@@ -165,6 +170,10 @@ int main(int argc, char **argv) {
     assert(!symlinkat(MMPulseFile, dir, MMHUDFile));
     assert(!MMStatePublish(&state, MMHUDFile, golden, strlen(golden)));
     assert(!unlinkat(dir, MMHUDFile, 0));
+    // A newer sequence starts its own age even after the clock moved back.
+    replace(text, "\"seq\": 8", "\"seq\": 9");
+    assert(MMStatePublish(&state, MMPulseFile, text, strlen(text)));
+    assert(mm_pulse_read_file(dir, "air", 1000, &cursor) == MMFreshPulse);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, writer, NULL));
     while (!atomic_load(&done) || atomic_load(&reads) < 10000) {

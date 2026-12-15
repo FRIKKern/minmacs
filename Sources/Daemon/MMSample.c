@@ -6,10 +6,12 @@
 #include <mach/mach_time.h>
 #include <mach-o/dyld.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -19,13 +21,19 @@
 static int channel = -1;
 static pid_t helper;
 
+// This queue is the only reaper. A live, unreaped child still owns its pid.
+static void stopInput(int sig) {
+    if (helper <= 1) return;
+    pid_t result;
+    do result = waitpid(helper, NULL, WNOHANG); while (result < 0 && errno == EINTR);
+    if (result == helper || (result < 0 && errno == ECHILD)) helper = 0;
+    else if (!result) kill(helper, sig);
+}
+
 static void startInput(void) {
-    // Never spawn another helper while the previous one is still unwinding.
-    if (helper > 0) {
-        pid_t result = waitpid(helper, NULL, WNOHANG);
-        if (!result || (result < 0 && errno != ECHILD)) return;
-    }
-    helper = 0;
+    // A second request, at least one tick after SIGTERM, handles a wedged helper.
+    stopInput(SIGKILL);
+    if (helper) return;
     char path[PATH_MAX];
     uint32_t size = sizeof path;
     if (_NSGetExecutablePath(path, &size) || !strrchr(path, '/')) return;
@@ -72,17 +80,23 @@ bool MMReadInput(int fd, MMInput *result, unsigned timeoutMS) {
 
 static MMInput input(double now) {
     static double retry;
-    if (channel < 0 && now >= retry) {
-        startInput();
-        retry = now + 5;
-    }
+    static unsigned backoff = 5;
+    MMInput missing = {.idle = -1, .battery = -1};
+    if (channel < 0 && now < retry) return missing;
+    if (channel < 0) startInput();
     if (channel >= 0) {
         MMInput next;
-        if (write(channel, "?", 1) == 1 && MMReadInput(channel, &next, 200)) return next;
+        if (write(channel, "?", 1) == 1 && MMReadInput(channel, &next, 200)) {
+            backoff = 5;
+            return next;
+        }
         close(channel);
         channel = -1;
+        stopInput(SIGTERM);
     }
-    return (MMInput){.idle = -1, .battery = -1};
+    retry = now + backoff;
+    if (backoff < 60) backoff = backoff > 30 ? 60 : backoff * 2;
+    return missing;
 }
 
 double MMAgentCPU(uint64_t ticks, uint32_t numer, uint32_t denom, double elapsed) {
@@ -91,11 +105,32 @@ double MMAgentCPU(uint64_t ticks, uint32_t numer, uint32_t denom, double elapsed
     return (double)ns * 100.0 / (elapsed * 1e9);
 }
 
-typedef struct { pid_t pid; uint64_t start, cpu; bool busy; } Agent;
+typedef struct {
+    pid_t pid;
+    uint64_t start, cpu, writes, childTime;
+    double turnUntil;
+    bool busy, usageKnown;
+} Agent;
 enum { MaxAgents = 128 };
 static Agent *previous;
 static unsigned count;
 static double last;
+
+// A request can spend most of a turn waiting for a reply. Keep evidence
+// of new writes or completed child work through a quiet interval. Lifetime
+// totals on first sight, counter resets and idle timer wakeups don't qualify.
+static void agentStep(MMKernelSample *sample, unsigned kind, Agent *a, Agent old, double cpu) {
+    MMObservation *s = &sample->observation;
+    if (cpu > s->agentCPU) s->agentCPU = cpu;
+    a->busy = cpu >= 5;
+    a->turnUntil = old.turnUntil;
+    if (a->usageKnown && old.usageKnown && (a->writes > old.writes || a->childTime > old.childTime))
+        a->turnUntil = s->monotonic + 120;
+    if (s->monotonic < a->turnUntil || (a->busy && old.busy)) {
+        sample->agents[kind]++;
+        s->turns++;
+    }
+}
 
 static void activity(MMKernelSample *sample, bool allowed) {
     MMObservation *s = &sample->observation;
@@ -147,6 +182,12 @@ static void activity(MMKernelSample *sample, bool allowed) {
         }
         Agent a = {.pid = pids[i], .start = b->pbi_start_tvsec * 1000000 + b->pbi_start_tvusec,
                    .cpu = info.ptinfo.pti_total_user + info.ptinfo.pti_total_system};
+        struct rusage_info_v4 usage;
+        if (!proc_pid_rusage(a.pid, RUSAGE_INFO_V4, (rusage_info_t *)&usage)) {
+            a.usageKnown = true;
+            a.writes = usage.ri_logical_writes;
+            a.childTime = usage.ri_child_elapsed_abstime;
+        }
         bool found = false;
         for (unsigned j = 0; j < count; j++) {
             Agent old = previous[j];
@@ -154,12 +195,7 @@ static void activity(MMKernelSample *sample, bool allowed) {
             double elapsed = s->monotonic - last;
             if (elapsed <= 0 || elapsed > 7.5) break;
             double cpu = MMAgentCPU(a.cpu - old.cpu, tb.numer, tb.denom, elapsed);
-            if (cpu > s->agentCPU) s->agentCPU = cpu;
-            a.busy = cpu >= 5;
-            if (a.busy && old.busy) {
-                sample->agents[kind]++;
-                s->turns++;
-            }
+            agentStep(sample, kind, &a, old, cpu);
             found = true;
             break;
         }

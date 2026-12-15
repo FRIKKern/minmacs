@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <pthread.h>
 
-static enum { Normal, Interrupt, FailWrite, FailClose, FailRename } fault;
+static enum { Normal, Interrupt, FailWrite, FailClose, FailRename, FailClear } fault;
 static const char payload[] = "{\"v\":\"system.pulse.v1\"";
 static int pulseFD = -1;
 
@@ -34,6 +34,12 @@ static int fixtureRename(int dir, const char *temp, int dest, const char *name) 
     return renameat(dir, temp, dest, name);
 }
 
+static int fixtureClear(int fd, off_t size) {
+    if (fault == FailClear && !size) { errno = EIO; return -1; }
+    return ftruncate(fd, size);
+}
+
+#define ftruncate fixtureClear
 #define write fixtureWrite
 #define close fixtureClose
 #define renameat fixtureRename
@@ -41,6 +47,7 @@ static int fixtureRename(int dir, const char *temp, int dest, const char *name) 
 #undef write
 #undef close
 #undef renameat
+#undef ftruncate
 
 static void channels(Daemon *d, uint64_t expected, bool available) {
     MMPulse p = {0};
@@ -89,6 +96,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     partialInput();
+    const unsigned boundary[] = {0, 500, 520, 560, 630};
+    const unsigned expected[] = {0, 10, 30, 60, 900};
+    for (unsigned i = 0; i < sizeof boundary / sizeof *boundary; i++) {
+        MMStartDecision start;
+        assert(MMStateStart(&d.state, boundary[i], boundary[i], &start));
+        assert(start.delay == expected[i] && start.cooldown == (i == 4));
+    }
+    assert(!unlinkat(d.state.dir, "starts", 0));
     const unsigned clock[] = {0, 1, 12, 43, 104, 505, 1004, 1005, 1605};
     const unsigned delays[] = {0, 10, 30, 60, 900, 499, 0, 10, 0};
     for (unsigned i = 0; i < sizeof clock / sizeof *clock; i++) {
@@ -112,11 +127,14 @@ int main(int argc, char **argv) {
         channels(&d, 1, false);
     }
     assert(d.notices[PulseFailure] == 1);
-    fault = Normal;
+    fault = FailClear;
     assert(!fchmodat(dir, MMHUDFile, 0644, 0));
     record(&d, sample, 10);
     channels(&d, 5, true);
+    struct stat pending;
+    assert(!fstatat(dir, "pending", &pending, AT_SYMLINK_NOFOLLOW) && pending.st_size == sizeof(Pending));
     assert(d.notices[HUDFailure] == 1);
+    fault = Normal;
     assert(!fchmodat(dir, MMHUDFile, 0600, 0));
     // A read-only descriptor makes the next point write fail in the kernel.
     close(d.ring.fd);
@@ -133,5 +151,27 @@ int main(int argc, char **argv) {
     sample.observation.monotonic += 300;
     record(&d, sample, 550);
     assert(d.notices[MissingMinutes] == 2);
+    // A restart after a 15-minute cooldown must still notice the outage,
+    // even if the first sample immediately commits another minute.
+    close(d.ring.fd);
+    close(d.state.lock);
+    close(d.state.dir);
+    d = (Daemon){.ring.fd = -1};
+    assert(MMStateOpen(&d.state, argv[1]));
+    assert(d.state.minute.wall == 1060 && d.state.minute.awake == 125);
+    sample.observation.wall += 900;
+    sample.observation.monotonic = 4500;
+    record(&d, sample, 1025);
+    assert(d.notices[MissingMinutes] == 1 && !d.notices[CheckpointFailure]);
+    MMPoint point;
+    sample.observation.wall += 60;
+    sample.observation.monotonic += 60;
+    record(&d, sample, 1085);
+    assert(MMRingRead(&d.ring, 60, sample.observation.wall, &point) && !point.gap);
+    // Only 40 of the next 60 seconds elapsed awake, in adjacent buckets.
+    sample.observation.wall += 60;
+    sample.observation.monotonic += 60;
+    record(&d, sample, 1125);
+    assert(MMRingRead(&d.ring, 60, sample.observation.wall, &point) && point.gap);
     return 0;
 }

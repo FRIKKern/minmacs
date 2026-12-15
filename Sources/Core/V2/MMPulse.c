@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 // The wire vocabulary contains only ASCII tokens, integers, booleans and null.
@@ -257,6 +258,16 @@ MMPulseAge MMPulseReadFile(int dir, const char *host, uint64_t now, MMPulse *cur
         (strcmp(p.run, cursor->run) || p.seq < cursor->seq ||
          (p.seq == cursor->seq && (p.size != cursor->size || memcmp(p.bytes, cursor->bytes, p.size))))))
         return MMInvalidPulse;
+    // Darwin's monotonic clock includes sleep. Keep whole clock seconds so
+    // repeated subsecond reads cannot discard the passage of a second.
+    p.observedMonoSec = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000000;
+    p.ageSec = now - p.ts;
+    if (p.epoch == cursor->epoch && p.seq == cursor->seq) {
+        uint64_t elapsed = p.observedMonoSec > cursor->observedMonoSec ?
+                           p.observedMonoSec - cursor->observedMonoSec : 0;
+        uint64_t age = elapsed > UINT64_MAX - cursor->ageSec ? UINT64_MAX : cursor->ageSec + elapsed;
+        if (age > p.ageSec) p.ageSec = age;
+    }
     *cursor = p;
-    return now - p.ts <= 15 ? MMFreshPulse : now - p.ts <= 60 ? MMStalePulse : MMExpiredPulse;
+    return p.ageSec <= 15 ? MMFreshPulse : p.ageSec <= 60 ? MMStalePulse : MMExpiredPulse;
 }

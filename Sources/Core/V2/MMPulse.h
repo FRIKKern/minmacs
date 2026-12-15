@@ -13,6 +13,7 @@ typedef struct {
     char run[33], host[33];
     char bytes[2049];
     size_t size;
+    uint64_t observedMonoSec, ageSec;
 } MMPulse;
 
 // Keep one zero-initialized cursor per host. A rejected read leaves the cursor unchanged.

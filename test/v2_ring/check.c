@@ -2,12 +2,58 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <string.h>
 #include <unistd.h>
+
+static bool interrupt;
+static int fixtureTruncate(int fd, off_t size) {
+    int result = ftruncate(fd, size);
+    if (!result && interrupt && size == MMRingBytes) _exit(76);
+    return result;
+}
+
+#define ftruncate fixtureTruncate
+#include "Core/V2/MMRing.c"
+#undef ftruncate
+
+static void creation(int dir) {
+    MMRing ring;
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        interrupt = true;
+        MMRingOpen(&ring, dir);
+        _exit(1);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 76);
+    struct stat st;
+    assert(fstatat(dir, ringName, &st, AT_SYMLINK_NOFOLLOW) && errno == ENOENT);
+    assert(MMRingOpen(&ring, dir) && !ring.generation);
+    assert(!fstat(ring.fd, &st) && st.st_size == MMRingBytes);
+    Header h;
+    for (int i = 0; i < 2; i++) {
+        assert(pread(ring.fd, &h, sizeof h, i * Page) == sizeof h);
+        assert(h.magic == Magic && h.crc == checksum(&h, sizeof h) && !h.generation);
+    }
+    assert(pwrite(ring.fd, "bad", 3, 0) == 3);
+    close(ring.fd);
+    assert(MMRingOpen(&ring, dir) && !ring.generation); // initial B alone
+    assert(!ftruncate(ring.fd, 0));
+    close(ring.fd);
+    assert(MMRingOpen(&ring, dir));
+    assert(pwrite(ring.fd, "bad", 3, Page) == 3);
+    close(ring.fd);
+    assert(MMRingOpen(&ring, dir) && !ring.generation); // initial A alone
+    assert(!ftruncate(ring.fd, 0) && !ftruncate(ring.fd, MMRingBytes));
+    close(ring.fd);
+}
 
 int main(int argc, char **argv) {
     assert(argc == 2);
     int dir = open(argv[1], O_RDONLY | O_DIRECTORY);
+    creation(dir);
     MMRing r;
     assert(MMRingOpen(&r, dir));
     struct stat st;

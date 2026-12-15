@@ -13,7 +13,8 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef enum { PulseFailure, HUDFailure, RingOpenFailure, RingAppendFailure, MissingMinutes, Notices } Notice;
+typedef enum { PulseFailure, HUDFailure, RingOpenFailure, RingAppendFailure, MissingMinutes,
+               CheckpointFailure, Notices } Notice;
 
 typedef struct {
     MMState state;
@@ -23,7 +24,7 @@ typedef struct {
     uint64_t seq, changeAt;
     MMDrift change;
     bool quiet, ready, tracking;
-    double nextNotice[Notices], lastPointAwake;
+    double nextNotice[Notices];
     uint64_t notices[Notices];
 #if MM_TEST_MODE
     uint64_t clock;
@@ -33,7 +34,7 @@ typedef struct {
 static void notice(Daemon *d, Notice kind, double now) {
     static const char *const messages[] = {
         "pulse publication failed", "HUD publication failed", "ring open failed",
-        "ring append failed", "two or more awake minutes missing"
+        "ring append failed", "two or more awake minutes missing", "minute checkpoint failed"
     };
     if (now < d->nextNotice[kind]) return;
     d->nextNotice[kind] = now + 300;
@@ -109,15 +110,17 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
 static void record(Daemon *d, MMKernelSample sample, double awake) {
     MMObservation s = sample.observation;
     MMDecision decision = MMPhaseStep(&d->engine, s);
+    MMMinute current = {.wall = s.wall, .monotonic = s.monotonic, .awake = awake};
     if (!d->tracking) {
-        d->lastPointAwake = awake;
+        if (!d->state.minute.wall) d->state.minute.awake = awake;
         d->tracking = true;
     }
-    if (awake - d->lastPointAwake >= 120) notice(d, MissingMinutes, s.monotonic);
+    if (awake - d->state.minute.awake >= 120) notice(d, MissingMinutes, s.monotonic);
     if (d->ring.fd < 0 && !MMRingOpen(&d->ring, d->state.dir)) {
         notice(d, RingOpenFailure, s.monotonic);
     } else if (s.capacity) {
         MMPoint point = {.time = s.wall, .freeBytes = s.freeBytes, .usedBytes = sample.used,
+                         .gap = MMRingSlept(d->state.minute, current),
                          .cpuPct = s.cpu >= 0 ? (unsigned)s.cpu : UINT32_MAX, .phase = decision.phase};
         uint64_t previous = d->ring.generation;
         if (!MMRingAppend(&d->ring, point, NULL)) {
@@ -126,7 +129,7 @@ static void record(Daemon *d, MMKernelSample sample, double awake) {
             close(d->ring.fd);
             d->ring.fd = -1;
         } else if (previous != d->ring.generation) {
-            d->lastPointAwake = awake;
+            if (!MMStateRecordMinute(&d->state, current)) notice(d, CheckpointFailure, s.monotonic);
             d->changeAt = MMRingDrift(&d->ring, 1, &d->change) ? s.wall : 0;
         }
     }
@@ -140,6 +143,7 @@ static void record(Daemon *d, MMKernelSample sample, double awake) {
 static void tick(void *context) {
     Daemon *d = context;
     double now = clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9;
+    double awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
     uint64_t wall = time(NULL);
 #if MM_TEST_MODE
     if (d->clock) wall = d->clock;
@@ -150,7 +154,7 @@ static void tick(void *context) {
     if (d->budget.exit) _exit(75);
     MMKernelSample sample = MMCollect(d->state.dir, now, wall, !d->budget.dropped && !d->budget.stopJobs);
     sample.observation.quiet = d->quiet;
-    record(d, sample, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9);
+    record(d, sample, awake);
 }
 
 int main(int argc, char **argv) {

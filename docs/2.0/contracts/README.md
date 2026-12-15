@@ -12,6 +12,8 @@ in `core.lock` and advances a durable unsigned 64-bit epoch at each start. Compa
 sequence. Within one epoch the run ID cannot change. Two readings of one sequence must match byte
 for byte. Wall time is Unix seconds. Reject future samples. Ages up to 15 seconds are fresh,
 16 through 60 are stale, and older readings are expired. A clock correction never orders samples.
+For an unchanged sequence, the cursor advances its previous age by elapsed monotonic
+seconds including sleep, and uses wall age only when it is greater.
 
 Read `system.pulse.v1.json` (at most 2048 bytes) with `mm_pulse_read_file` using an open directory
 descriptor, expected host, current time and a zero-initialized cursor per host. Use
@@ -24,8 +26,11 @@ The ring keeps numeric owner classes internally. Only schema vocabulary tokens c
 
 Builds and active agents are count maps. `unknown` counts jobs whose activity could not be
 measured. A missing inventory gives work a null age and blocks background work. Without
-known pressure, the phase is then null. A verified turn or two consecutive samples at
-5 percent agent CPU establish activity. M1 obtains agent activity from CPU deltas.
+known pressure, the phase is then null. Two consecutive samples at 5 percent agent CPU
+establish activity. Independently, a rise in an agent's logical writes or completed
+child time counts as turn activity for 120 seconds, covering quiet waits for inference.
+These are kernel counters for the same PID and start time. Background writes can also
+advance them. The daemon opens no agent files.
 Reclaim, attribution, the four-listener inventory, retention, T3 and relay need later
 producers. The daemon publishes empty lists and `["unknown", null]` health tuples until
 those measurements arrive. No paths, arguments or prose travel in a pulse.
@@ -36,7 +41,8 @@ or underscores), `verb` (`pulse`), `execution_host_id` (matching the local host)
 A reply has `v`, `id`, `run`, `seq`, `ok`, `result` and `error`. A rejected envelope gets
 `invalid`. A bad frame length closes the connection. The socket advances only after the
 pulse file has been published. During a publication failure it returns `unavailable`
-with a null result until the next success. HUD and ring failures leave the pulse available.
+with a null result until the next success. A journal cleanup failure after rename logs a
+warning and the socket serves the visible pulse. HUD and ring failures leave the pulse available.
 The daemon reports each failing channel to stderr at most once every five minutes.
 
 ## Release and plan
@@ -62,27 +68,36 @@ Use `MM_ARCH=arm64 ./build.sh --daemon-only` for a local build of the two execut
 The daemon links only libSystem. The input helper links IOKit and CoreFoundation, which
 load additional system frameworks on macOS. It receives one byte per tick, returns HID
 idle time and the current power source, and stops at EOF. A missing reply leaves those
-signals unknown. After a timeout the daemon closes the channel and retries on a later
-tick once the old helper exits. The helper never receives a state path or a client request.
+signals unknown. After a timeout the daemon closes the channel and sends SIGTERM.
+If its child is still running at the next retry, it sends SIGKILL. It reaps the child
+before spawning another, backing off from 5 to 60 seconds on repeated failures.
+The helper never receives a state path or a client request.
 
 The daemon accepts `--stay-quiet`. Only the separate test executable built with
 `MM_TEST_MODE=1` accepts `--root` and `--clock`. The test executable requires a root.
 The default build installs and launches nothing.
 
-Under `core.lock`, the daemon persists start ages in `starts`. Three restarts inside ten
-minutes wait 10, 30 and 60 seconds. A further attempt waits 15 minutes. Interrupting that
+Under `core.lock`, the daemon persists restart ages in `starts`. A clean launch sets the
+baseline. Three restarts inside a rolling ten minutes wait 10, 30 and 60 seconds.
+A further attempt waits 15 minutes. Interrupting that
 pause preserves the remaining delay. Each atomic replacement records the temporary name,
 device, inode, run and epoch in `pending` before writing the payload. Startup removes only a
 matching remnant and reports unverified files without removing them.
 
+The first ring is allocated and synced with two checksummed headers in a private
+sibling file, then renamed into place and the directory synced. Only an empty or
+entirely zero-filled old allocation can be initialized again.
 A minute point records the first observation in that minute. The hour and day series
 take the first point in their respective buckets. Each slot has two copies, with the
 active copy selected by a bit in the newest valid header. Each header and point has a
 CRC32. Before publishing the alternate header the writer syncs the new blocks. It then
 syncs the header, which binds the generation to the indices and CRCs of every new block.
 Recovery skips a generation if any of those blocks fails validation. A backwards jump
-into an earlier minute starts a new bucket with a gap. Two minutes without a point
-on the awake clock trigger a rate-limited notice.
+into an earlier minute starts a new bucket with a gap. The `minute` checkpoint keeps
+both monotonic and awake times of the last committed point across daemon runs on the
+same boot. A difference of over half a second between those elapsed times marks a
+sleep gap even in adjacent buckets. Two minutes without a point on the awake clock
+trigger a rate-limited notice.
 
 The 4 MiB file has 2880 minute, 840 hour, 365 day and 32 × 90 owner slots.
 An owner series is written when the caller has an actual measurement. The daemon

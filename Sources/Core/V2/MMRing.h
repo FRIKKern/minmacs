@@ -1,4 +1,5 @@
 #pragma once
+#include "MMState.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -24,6 +25,7 @@ typedef struct {
 } MMDrift;
 
 bool MMRingOpen(MMRing *ring, int dir);
+bool MMRingSlept(MMMinute previous, MMMinute current);
 bool MMRingAppend(MMRing *ring, MMPoint point, const uint64_t owners[MMOwnerClasses]);
 bool MMRingRead(const MMRing *ring, unsigned resolution, uint64_t time, MMPoint *point);
 bool MMRingOwner(const MMRing *ring, unsigned owner, uint64_t time, uint64_t *bytes);

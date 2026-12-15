@@ -1,7 +1,10 @@
 #include "MMRing.h"
 #include "MMState.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -49,9 +52,46 @@ static bool commit(const MMRing *r, Header h) {
     return pwrite(r->fd, &h, sizeof h, (h.generation & 1) * Page) == sizeof h && !fsync(r->fd);
 }
 
-static bool initialize(MMRing *r) {
+static const char ringName[] = "telemetry.ring";
+
+// Only a zero-length file or an entirely blank allocation can be left by
+// the old in-place initializer. Preserve every other damaged ring for recovery.
+static bool blank(int fd, off_t size) {
+    if (!size) return true;
+    if (size != MMRingBytes) return false;
+    unsigned char bytes[Page];
+    static const unsigned char zeros[Page];
+    for (off_t pos = 0; pos < size; pos += Page)
+        if (pread(fd, bytes, Page, pos) != Page || memcmp(bytes, zeros, Page)) return false;
+    return true;
+}
+
+static bool initialize(int dir, const struct stat *empty) {
+    char temp[64];
+    snprintf(temp, sizeof temp, ".mm-ring-%08x%08x.tmp", arc4random(), arc4random());
+    int fd = MMOpenFile(dir, temp, O_WRONLY | O_CREAT | O_EXCL);
+    if (fd < 0) return false;
+    // Extending a new file with ftruncate zero-fills the allocated range.
     fstore_t request = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = MMRingBytes};
-    return !fcntl(r->fd, F_PREALLOCATE, &request) && !ftruncate(r->fd, MMRingBytes) && commit(r, (Header){0});
+    Header h = {.magic = Magic};
+    h.crc = checksum(&h, sizeof h);
+    struct stat created, current;
+    if (fstat(fd, &created)) { close(fd); return false; }
+    bool ok = !fcntl(fd, F_PREALLOCATE, &request) && !ftruncate(fd, MMRingBytes) &&
+              pwrite(fd, &h, sizeof h, 0) == sizeof h && pwrite(fd, &h, sizeof h, Page) == sizeof h && !fsync(fd);
+    if (close(fd)) ok = false;
+    if (fstatat(dir, temp, &current, AT_SYMLINK_NOFOLLOW) || current.st_ino != created.st_ino ||
+        current.st_dev != created.st_dev) return false;
+    if (ok && empty)
+        ok = !fstatat(dir, ringName, &current, AT_SYMLINK_NOFOLLOW) && current.st_dev == empty->st_dev &&
+             current.st_ino == empty->st_ino && current.st_size == empty->st_size &&
+             current.st_ctimespec.tv_sec == empty->st_ctimespec.tv_sec &&
+             current.st_ctimespec.tv_nsec == empty->st_ctimespec.tv_nsec;
+    if (!ok || renameatx_np(dir, temp, dir, ringName, empty ? 0 : RENAME_EXCL)) {
+        unlinkat(dir, temp, 0);
+        return false;
+    }
+    return !fsync(dir);
 }
 
 static off_t offset(const uint8_t *active, unsigned i) {
@@ -76,17 +116,20 @@ static bool complete(int fd, const Header *h) {
 }
 
 bool MMRingOpen(MMRing *r, int dir) {
-    *r = (MMRing){.fd = MMOpenFile(dir, "telemetry.ring", O_RDWR | O_CREAT)};
-    if (r->fd < 0) return false;
+    *r = (MMRing){.fd = -1};
     struct stat st;
+    if (fstatat(dir, ringName, &st, AT_SYMLINK_NOFOLLOW) && (errno != ENOENT || !initialize(dir, NULL)))
+        return false;
+    r->fd = MMOpenFile(dir, ringName, O_RDWR);
+    if (r->fd < 0) return false;
     if (fstat(r->fd, &st)) goto fail;
-    if (st.st_size == 0 && initialize(r)) return true;
-    if (st.st_size != MMRingBytes) goto fail;
+    if (st.st_size && st.st_size != MMRingBytes) goto fail;
     bool found = false;
     for (unsigned i = 0; i < 2; i++) {
         Header h;
         if (pread(r->fd, &h, sizeof h, Page * i) != sizeof h || h.magic != Magic ||
-            h.crc != checksum(&h, sizeof h) || (h.generation & 1) != i || h.generation < r->generation ||
+            h.crc != checksum(&h, sizeof h) || (h.generation && (h.generation & 1) != i) ||
+            h.generation < r->generation ||
             !complete(r->fd, &h)) continue;
         found = true;
         r->generation = h.generation;
@@ -95,6 +138,11 @@ bool MMRingOpen(MMRing *r, int dir) {
         memcpy(r->active, h.active, sizeof r->active);
     }
     if (found) return true;
+    if (blank(r->fd, st.st_size) && initialize(dir, &st)) {
+        close(r->fd);
+        r->fd = MMOpenFile(dir, ringName, O_RDWR);
+        return r->fd >= 0;
+    }
 fail:
     close(r->fd);
     r->fd = -1;
@@ -137,6 +185,14 @@ bool MMRingOwner(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
     if (owner >= MMOwnerClasses || !get(r, ownerIndex(owner, t), t, 86400, &p)) return false;
     *bytes = p.usedBytes;
     return true;
+}
+
+bool MMRingSlept(MMMinute previous, MMMinute current) {
+    // CLOCK_MONOTONIC includes sleep, CLOCK_UPTIME_RAW excludes it. Allow
+    // for clock slew and the interval between reading the two clocks.
+    double elapsed = current.monotonic - previous.monotonic;
+    double awake = current.awake - previous.awake;
+    return previous.wall && (elapsed < 0 || awake < 0 || elapsed > 90 || elapsed - awake > 0.5);
 }
 
 bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {

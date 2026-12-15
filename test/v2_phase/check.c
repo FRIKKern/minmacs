@@ -1,4 +1,5 @@
 #include "Daemon/MMDaemon.h"
+#include "Daemon/MMSample.c"
 #include <assert.h>
 #include <stdio.h>
 
@@ -24,7 +25,67 @@ static void expect(MMPhase phase, int ticks) {
     }
 }
 
-int main(void) {
+static void lowCPU(bool working) {
+    reset();
+    Agent old = {.usageKnown = true, .writes = 100};
+    for (int tick = 0; tick < 50; tick++) {
+        MMKernelSample sample = {.observation = s};
+        sample.observation.turns = 0;
+        Agent next = {.usageKnown = true, .writes = old.writes, .childTime = old.childTime};
+        if (working && !tick) next.writes++;
+        if (working && tick == 23) next.childTime++;
+        agentStep(&sample, 0, &next, old, working ? 0.2 : 0.1);
+        s = sample.observation;
+        bool turn = working && tick < 47;
+        assert(s.turns == turn && sample.agents[0] == turn);
+        expect(working ? MMSprint : tick < 24 ? MMNormal : MMIdle, 1);
+        old = next;
+    }
+}
+
+static void hungInput(void) {
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    helper = fork();
+    assert(helper >= 0);
+    if (!helper) {
+        close(pair[0]);
+        signal(SIGTERM, SIG_IGN);
+        alarm(5);
+        assert(write(pair[1], "!", 1) == 1);
+        for (;;) pause();
+    }
+    close(pair[1]);
+    channel = pair[0];
+    char ready;
+    assert(read(channel, &ready, 1) == 1);
+    pid_t stuck = helper;
+    assert(input(0).idle == -1 && channel == -1);
+    assert(input(4).battery == -1 && helper == stuck);
+    assert(input(5).idle == -1);
+    // Wait for exit without consuming the status the sampler must reap.
+    siginfo_t info;
+    assert(!waitid(P_PID, stuck, &info, WEXITED | WNOWAIT));
+    assert(info.si_code == CLD_KILLED && info.si_status == SIGKILL);
+    assert(input(14).idle == -1);
+    MMInput reply = input(15);
+    assert(reply.idle == 42 && reply.battery == 1);
+    assert(waitpid(stuck, NULL, WNOHANG) < 0 && errno == ECHILD);
+    close(channel);
+    assert(helper > 1 && waitpid(helper, NULL, 0) == helper);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 1);
+    if (strstr(argv[0], "/minmacs-input")) {
+        char request;
+        MMInput reply = {.idle = 42, .battery = 1};
+        while (read(0, &request, 1) == 1) assert(write(1, &reply, sizeof reply) == sizeof reply);
+        return 0;
+    }
+    hungInput();
+    lowCPU(true);
+    lowCPU(false);
     reset();
     s.freeBytes = 18 * gib;
     s.builds = 1;
