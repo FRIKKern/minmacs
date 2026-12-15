@@ -19,6 +19,43 @@ if [ "$m0_rc" = 0 ]; then
     RV_TEST_SENT="$m0_home/sent" MINMACS_UNATTENDED=1 "$m0_home/blocked"
   check "M0: startup, pace, automation, CLI, URLs, migrated preferences, Ask and Investigate stay read-only" 0 "$?"
   check "M0: no model ran" no "$([ -e "$m0_home/sent.calls" ] && echo yes || echo no)"
+  m0_cli() {
+    MINMACS_HOME="$m0_home" MINMACS_COLD=0 MINMACS_UNATTENDED=1 perl -e 'alarm 10; exec @ARGV' "$m0_home/blocked" "$@"
+  }
+  m0_refused() {
+    m0_cli "$@" >"$m0_home/out" 2>"$m0_home/err"
+    check "M0: $* refused before a socket request or browser launch" "3 1" "$? $(grep -c 'read-only during M0' "$m0_home/err")"
+  }
+  m0_refused locohost open 3000 --dry-run=1
+  m0_refused locohost open 3000 --dry-run=true
+  m0_refused locohost mode EaGeR
+  m0_refused minmacs mode WorkForest PROACTIVE
+  m0_refused minmacs mode WorkForest PROACTIVE --dry-run=1
+  m0_cli locohost Mode PROACTIVE >"$m0_home/out" 2>"$m0_home/err"
+  check "M0: an unknown mixed-case verb stays local" 2 "$?"
+  check "M0: bare --dry-run still previews without opening a browser" "would open http://localhost:3000" \
+    "$(m0_cli locohost open 3000 --dry-run)"
+
+  fixture_run 30 python3 -I - "$m0_home" "$BIN" <<'PY'
+import json, os, pathlib, sqlite3, subprocess, sys, time
+home, binary = pathlib.Path(sys.argv[1]), sys.argv[2]
+env = dict(os.environ, MINMACS_HOME=str(home), MINMACS_COLD="1", MINMACS_UNATTENDED="1")
+holds = home / "quiet/holds.json"
+holds.parent.mkdir(exist_ok=True)
+started = subprocess.check_output(["ps", "-p", str(os.getpid()), "-o", "lstart="], text=True, env=dict(env, LC_ALL="C"))
+key = f"{os.getpid()}:{int(time.mktime(time.strptime(started.strip())))}"
+holds.write_text(json.dumps({"holds": {key: {"since": 1, "until": 2, "reason": "expired"}}}))
+db = sqlite3.connect((home / "minmacs.sqlite").as_uri() + "?mode=ro", uri=True)
+def state():
+    return holds.read_bytes(), holds.stat().st_mtime_ns, db.execute("select count(*) from rows").fetchone()
+before = state()
+for verb in ("quiet", "device"):
+    report = json.loads(subprocess.check_output([binary, verb, "--json"], env=env, timeout=10))
+    quiet = report if verb == "quiet" else report["quiet"]
+    assert quiet["active"] is False and quiet["holders"] == [], quiet
+    assert state() == before, verb
+PY
+  check "M0: quiet and device hide expired holds without changing bytes, mtime or SQLite row count" 0 "$?"
   for m0_item in fixture Trash/old staged/fixture/item; do
     check "M0: $m0_item is still at its original path" keep "$(cat "$m0_home/$m0_item")"
   done

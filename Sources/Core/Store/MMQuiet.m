@@ -276,6 +276,7 @@ static void FinishPruned(NSDictionary *previous, NSDictionary<NSString *, NSStri
 /// Ends each hold whose time ran out. Takes the file's lock only when one did, so a read blocks on no other process
 /// otherwise. The keeper's timer calls it at the time, and every read of the holds after it.
 static void Expire(void) {
+    if (!MMLegacyEffectsAllowed()) return;  // MMQuietHolders still filters expired entries in memory.
     BOOL any = NO;
     for (NSDictionary *e in ReadHolds().allValues) any = any || TimeRanOut(e);
     if (!any) return;

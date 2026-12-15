@@ -5,6 +5,7 @@
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
 #import "Shell/MMShell.h"
+#import <objc/runtime.h>
 
 #ifdef MM_TESTS
 #error The M0 check must use production guards
@@ -67,10 +68,25 @@ static int Check(NSString *home) {
     return 0;
 }
 
-int main(void) { @autoreleasepool {
+int main(int argc, const char *argv[]) { @autoreleasepool {
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     REQUIRE(home.length && [home.lastPathComponent hasPrefix:@"m0-"]);
     MMRegisterBuiltInExperts();
+    // Never let a regression open a browser, even when calling the handler directly.
+    method_setImplementation(class_getInstanceMethod(NSWorkspace.class, @selector(openURL:)),
+                             imp_implementationWithBlock(^BOOL(id workspace, NSURL *url) { _exit(92); }));
+    if (argc > 1) {
+        // Fail even on a ping to an older app.
+        method_setImplementation(class_getClassMethod(MMCoreSocket.class, @selector(ask:timeout:)),
+                                 imp_implementationWithBlock(^NSDictionary *(id socket, NSDictionary *request, double timeout) { _exit(91); }));
+        return MMRunCLI(argc - 1, argv + 1);
+    }
+    MMVerbSpec *open = MMFindVerb(@"locohost", @"open");
+    REQUIRE(open.run);
+    MMArgs *preview = [MMArgs verb:open.verb words:@[@"3000", @"--dry-run=1"] usage:open.usage];
+    preview.outBuffer = [NSMutableString new];
+    REQUIRE(open.run(preview) == 0 && [preview.outBuffer containsString:@"would open"]);
+    REQUIRE(open.run([MMArgs verb:open.verb words:@[@"3000"] usage:open.usage]) != 0);
     MMShell *shell = [MMShell new];
     for (NSString *link in @[@"locohost://close-idle", @"minmacs://workforest/clean-up", @"insomnia://lid-on",
                              @"locohost://review", @"minmacs://workforest/review", @"minmacs://run-now"]) {

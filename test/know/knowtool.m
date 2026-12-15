@@ -163,15 +163,20 @@ static int Events(double seconds) {
 static void Line(NSString *name, id value) { printf("%s=%s\n", name.UTF8String, [value description].UTF8String); }
 
 // A failed flush must leave the event replayable, even at the first checkpoint.
+// Simulate a clock rollback before both a full drop and RepoIndex's status-only edit.
 static int Cursor(void) {
-    MMFactCache *git = [[MMFactCache alloc] initWithName:@"cursor" maxAge:0 persist:YES];
-    [git setValue:@"clean" for:@"status" fingerprint:@"head"];
-    if (![git saveNow]) return 1;
-    NSString *lock = [MMSupportDir() stringByAppendingPathComponent:@"cursor.json.lock"];
+    NSString *pathOnDisk = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    NSDictionary *future = @{@"fp": @"", @"at": @(NSDate.date.timeIntervalSince1970 + 86400),
+                             @"value": @{@"sfp": @"clean", @"hfp": @"head"}};
+    NSData *seed = [NSJSONSerialization dataWithJSONObject:@{@"removed": future, @"edited": future, @"other": future} options:0 error:nil];
+    if (![seed writeToFile:pathOnDisk atomically:YES]) return 1;
+    MMFactCache *git = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *lock = [pathOnDisk stringByAppendingString:@".lock"];
     NSString *cursor = [MMSupportDir() stringByAppendingPathComponent:@"cursor.eventid"];
-    if (unlink(lock.fileSystemRepresentation) || mkdir(lock.fileSystemRepresentation, 0700)) return 2;
+    if (mkdir(lock.fileSystemRepresentation, 0700)) return 2;
     MMFolderWatch *w = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
-        [git drop:@"status"];
+        [git drop:@"removed"];
+        [git setValue:@{@"hfp": @"head"} for:@"edited" fingerprint:@""];
     }];
     [w setValue:[^BOOL{ return [git saveNow]; } copy] forKey:@"beforeSave"];
     char *path = "/fixture";
@@ -182,8 +187,9 @@ static int Cursor(void) {
     event++;
     [w handle:1 paths:&path flags:&flags ids:&event];
     if ([[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] != 42) return 4;
-    MMFactCache *again = [[MMFactCache alloc] initWithName:@"cursor" maxAge:0 persist:YES];
-    return [again peek:@"status"] ? 5 : 0;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    if ([again peek:@"removed"] || [again peek:@"edited"][@"sfp"]) return 5;
+    return [[again peek:@"other"][@"sfp"] isEqual:@"clean"] ? 0 : 6;
 }
 
 static int Cache(void) {

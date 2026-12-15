@@ -134,10 +134,15 @@ static NSDictionary *ReadCache(NSString *path) {
         BOOL dirty = NO;
         for (NSString *key in changed) {
             NSDictionary *old = [out[key] isKindOfClass:NSDictionary.class] ? out[key] : nil;
-            if ([old[@"at"] isKindOfClass:NSNumber.class] && [old[@"at"] doubleValue] > changed[key].timeIntervalSince1970) continue;
             NSDictionary *next = updates[key];
             if (!next && !out[key]) continue;
             if (self->_maxAge <= 0 && next && [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
+            // Drops always win. After a clock rollback we cannot tell which Git
+            // status is current. Force a fresh read before acknowledging the event.
+            if (next && [old[@"at"] isKindOfClass:NSNumber.class] && [old[@"at"] doubleValue] > changed[key].timeIntervalSince1970) {
+                if (![self.name isEqual:@"git"]) continue;
+                next = nil;
+            }
             out[key] = next;
             dirty = YES;
         }

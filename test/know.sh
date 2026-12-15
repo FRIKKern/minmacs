@@ -468,8 +468,8 @@ assert not list(root.glob("*.tmp.*")) and not list(root.glob("*.sb-*"))
 PYEOF
 check "concurrent cold writers merge, leave all old temps alone and skip an identical write" 0 "$?"
 
-"$KT" cursor
-check "git invalidation reaches disk before the folder cursor even after a failed save" 0 "$?"
+MINMACS_HOME="$K/cursor-$$" "$KT" cursor
+check "git drops and status invalidations precede the folder cursor after a clock rollback and failed save" 0 "$?"
 C=$("$KT" cache)
 cv() { printf '%s\n' "$C" | sed -n "s/^$1=//p"; }
 check "the fact cache computes with wait YES" v1 "$(cv wait_yes_computes)"

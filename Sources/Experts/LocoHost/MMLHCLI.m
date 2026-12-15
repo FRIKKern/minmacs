@@ -10,6 +10,7 @@
 #import "Experts/LocoHost/MMLHScan.h"
 #import "Experts/LocoHost/MMLHPorts.h"
 #import "Core/Runtime/MMTCPPort.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #import "CLI/MMArgs.h"
 
@@ -64,7 +65,7 @@ static MMLHArgs *Parse(MMArgs *raw) {
         if (![w hasPrefix:@"--"]) [pos addObject:w];
     }
     a.arg1 = pos.count > 0 ? pos[0] : nil; a.arg2 = pos.count > 1 ? pos[1] : nil;
-    a.json = [a has:@"--json"]; a.dry = [a has:@"--dry-run"]; a.yes = [a has:@"--yes"]; a.force = [a has:@"--force"];
+    a.json = [a has:@"--json"]; a.dry = raw.dryRun; a.yes = [a has:@"--yes"]; a.force = [a has:@"--force"];
     return a;
 }
 
@@ -728,7 +729,7 @@ static int Open(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost open <port> [--dry-run] [--json]");
     if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port> [--dry-run] [--json]" stringByAppendingString:kPortRule]);
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)port]];
-    BOOL opened = !a.dry && [NSWorkspace.sharedWorkspace openURL:u];
+    BOOL opened = !a.dry && MMLegacyEffectsAllowed() && [NSWorkspace.sharedWorkspace openURL:u];
     if (a.json) PrintJSON(@{@"url": u.absoluteString, @"opened": @(opened), @"dryRun": @(a.dry)});
     else if (a.dry) Print([@"would open " stringByAppendingString:u.absoluteString]);
     return a.dry || opened ? 0 : 1;

@@ -273,6 +273,32 @@ static NSDictionary *RunClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
     return so;
 }
 
+// BatchInput may move equal ages into all or ws as they round. Reassemble the
+// facts for the hash only, leaving the model's prompt and policy thresholds intact.
+static NSDictionary *ReviewIdentity(NSDictionary *input) {
+    if (!input[@"blocks"]) return input;
+    NSArray *ages = @[@"uptime_minutes", @"minutes_since_activity", @"watched_minutes", @"repo_touched_minutes_ago",
+                      @"last_commit_days_ago", @"created_days_ago", @"newest_file_days_ago", @"quiet_days"];
+    NSMutableArray *blocks = [NSMutableArray new];
+    for (NSDictionary *block in input[@"blocks"]) {
+        NSMutableArray *findings = [NSMutableArray new];
+        for (NSDictionary *finding in block[@"f"]) {
+            NSMutableDictionary *facts = [NSMutableDictionary dictionaryWithDictionary:input[@"all"] ?: @{}];
+            [facts addEntriesFromDictionary:block[@"ws"] ?: @{}];
+            [facts addEntriesFromDictionary:finding];
+            [facts removeObjectsForKeys:ages];
+            if ([facts[@"agent_session"] isKindOfClass:NSDictionary.class]) {
+                NSMutableDictionary *session = [facts[@"agent_session"] mutableCopy];
+                [session removeObjectsForKeys:@[@"started_minutes_ago", @"last_active_minutes_ago"]];
+                facts[@"agent_session"] = session;
+            }
+            [findings addObject:facts];
+        }
+        [blocks addObject:@{@"w": block[@"w"] ?: NSNull.null, @"f": findings}];
+    }
+    return @{@"blocks": blocks};
+}
+
 // Hash the logical request, excluding the broker clock, audit filename and
 // process-specific paths. Persist only the digest. A changed finding is a new request.
 static NSString *RequestKey(MMClaudeCall *c) {
@@ -338,9 +364,7 @@ NSString *const MMModelClaudeFirst = @"haiku";
     c.model = [model isEqual:@"auto"] ? MMModelClaudeFirst : model;
     c.request = request; c.expert = request.expert ?: @"review";
     c.system = system; c.tools = @""; c.effort = effort.length ? effort : @"medium";
-    NSMutableDictionary *identity = [input mutableCopy] ?: [NSMutableDictionary new];
-    if (request) [identity removeObjectForKey:@"now"];
-    c.identity = identity;
+    c.identity = request ? ReviewIdentity(input) : input ?: @{};
     c.ttl = ttl; c.schema = schema ?: @{@"type": @"object"};
     NSDictionary *so = AskClaude(a, c, ^{ return MMReviewPrompt(input, originalIDs); });
     a.json = MMReviewRestoreIDs(so, originalIDs);

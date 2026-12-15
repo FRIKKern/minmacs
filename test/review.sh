@@ -481,8 +481,32 @@ log.unlink()
 assert review(0, "--fresh").communicate()[0]
 failed([review(0, "--fresh")])
 assert len(log.read_text().splitlines()) == 1
+fixture = root / "0.json"
+data = json.loads(fixture.read_text())
+for i, finding in enumerate(data["findings"]):
+    facts = finding["facts"]
+    facts.update(uptime_minutes=90+i, minutes_since_activity=15, watched_minutes=30, repo_touched_minutes_ago=20,
+                 last_commit_days_ago=2, created_days_ago=3, newest_file_days_ago=1, quiet_days=1,
+                 agent_session=dict(title="same", started_minutes_ago=10, last_active_minutes_ago=5))
+fixture.write_text(json.dumps(data))
+p = review(0, "--fresh", "--shared", "agent_session")
+assert p.communicate()[0] and p.returncode == 0
+for i, finding in enumerate(data["findings"]):
+    facts = finding["facts"]
+    for key in list(facts):
+        if key.endswith(("_ago", "_days")) or key in ("uptime_minutes", "minutes_since_activity", "watched_minutes"):
+            facts[key] += i + 1
+    facts["agent_session"].update(started_minutes_ago=11+i, last_active_minutes_ago=6+i)
+fixture.write_text(json.dumps(data))
+failed([review(0, "--fresh", "--shared", "agent_session")])
+assert len(log.read_text().splitlines()) == 2
+data["findings"][0]["fingerprint"] = "changed"
+fixture.write_text(json.dumps(data))
+p = review(0, "--fresh", "--shared", "agent_session")
+assert p.communicate()[0] and p.returncode == 0
+assert len(log.read_text().splitlines()) == 3
 PYEOF
-check "parallel workers deduplicate requests and reserve both tokens and dollars until receipted" 0 "$?"
+check "parallel workers reserve tokens and dollars, deduplicate changing ages and honor changed fingerprints" 0 "$?"
 python3 -I - "$rv_dir/unchanged.json" <<'PYEOF'
 import json, sys
 json.dump(dict(expert="unchanged", findings=[dict(id=str(i), fingerprint="same", facts=dict(kind="service")) for i in range(996)]), open(sys.argv[1], "w"))

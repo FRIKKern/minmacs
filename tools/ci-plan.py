@@ -37,7 +37,7 @@ from pathlib import Path
 SHARDS = {
     1: "locohost ask",
     2: "git graph idle links net performance removal fixes headers log harness",
-    3: "investigate linked migrate quiet settling shell wire workforest provision release review perms stuck",
+    3: "investigate linked migrate quiet settling shell wire workforest provision release review m0 perms stuck",
     4: "docs gains know noonoo senses window wrapup store ui unsized",
     5: "act bench device history insomnia minmacs polish unattended",
 }
