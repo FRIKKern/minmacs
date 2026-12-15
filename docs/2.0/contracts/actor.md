@@ -68,8 +68,12 @@ The six journal segments are bounded to 1,000,000 bytes each. The sixth
 reserves space for in-flight completions and undo. When all ordinary slots
 are pinned, the actor refuses new actions and accepts undo. Rotation keeps
 a terminal receipt while an older receipt for that return survives elsewhere.
-Each fixed-size record has a CRC and sequence. Unrestored returns pin
-their records. On restart, the actor compares verified originals and
+Refused undo attempts appear in the job cache and use no journal space.
+Under pressure, the worker compacts each segment into a fully synced
+temporary file, renames it over the old segment and syncs the directory.
+It preserves the highest serial and removes closed prefixes before their
+terminal records. Each fixed-size record has a CRC and sequence. Unrestored
+operational returns pin their records. On restart, the actor compares verified originals and
 returns to determine whether an interrupted move finished. Ambiguous
 outcomes, unreadable evidence and unknown quarantine entries block further
 work with `reconcile_blocked`. No other target in that plan is resumed.
@@ -98,13 +102,29 @@ map to slots 1 through 32 in `v2/owner-map.json` in a region separate from
 live inventory. Unmapped series are reported and saved with all readings
 in `v2/archive/unknown-series.json`.
 
-Before the first move, `v2/migrate-plan.json` records the undo history,
-parent and child IDs, return paths and SHA-256 digests. The mover verifies
-staging markers and part lists, Trash witnesses in `core/trashed`, expert
-recovery copies and Git bundles. A recoverable done or failed chain stays
-open regardless of age. Staged folders move to `v2/returns` or, for
-closed returns older than 30 days, `v2/archive`. Trash items and expert
-copies stay in place until an approved restore. The actor never runs a restart, relaunch or expert
+Before the first move, the mover writes each history row once to
+`v2/migrate-plan.ndjson`, followed by root mappings, chain manifests and
+a SHA-256 footer. It syncs and publishes the file, then reads it through
+the same streaming verifier used on restart. One journal checkpoint binds
+the import to that digest. The CRC-protected records of `v2/legacy-undo.idx`
+hold the open returns outside journal rotation.
+
+The mover verifies staging markers and part lists, Trash witnesses in
+`core/trashed`, expert recovery copies and Git bundles. A completed purge
+on the independent list accounts for a missing Trash item. A held member
+still at its original path must match its recorded identity. The other
+members remain available for undo. A recoverable done or failed chain
+stays open regardless of age. Staged folders move to `v2/returns` or, for
+closed returns older than 30 days, `v2/archive`. Trash items and ignored
+file copies stay in place until an approved restore.
+
+Tracked recovery folders move under `v2/returns/<root-id>/`. Undo recreates
+the checkout index at the saved commit, returns the original tracked
+inodes, then checks out the remaining paths. It verifies content and
+metadata before marking the chain restored. A completed Wrap Up may have
+no checkout left. The mover checks its planned root and existing ancestors
+before accepting paths below it, then checks each destination again during
+restore. The actor never runs a restart, relaunch or expert
 command from legacy JSON. Those records remain available as data.
 
 A retry checks the original database and WAL fingerprints and accepts

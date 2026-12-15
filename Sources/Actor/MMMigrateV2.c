@@ -73,32 +73,48 @@ static int compare(const void *x,const void *y) {
     return strcmp(((const MMEntry *)x)->rid,((const MMEntry *)y)->rid);
 }
 
-const char *MMLegacyRoot(const MMActor *a,const char *rid) {
+static MMEntry *entry(const MMActor *a,const char *rid) {
     MMEntry key={0};
-    if (!a->legacyCount) return rid;
+    if (!a->legacyCount || !MMName(rid)) return NULL;
     strcpy(key.rid,rid);
-    MMEntry *e=bsearch(&key,a->legacy,a->legacyCount,sizeof key,compare);
-    return e && e->open ? e->root : rid;
+    return bsearch(&key,a->legacy,a->legacyCount,sizeof key,compare);
+}
+
+// The immutable index is the authority for imported returns. Only the
+// in-memory root changes when its durable .restored marker is written.
+bool MMLegacyReceipt(const MMActor *a,const char *rid,MMReceipt *r) {
+    MMEntry *e=entry(a,rid);
+    if (!e || !e->open) return false;
+    e=entry(a,e->root);
+    if (!e || !e->open) return false;
+    *r=(MMReceipt){.mode="migration",.canRestore=true,.stage=MMDone,.reason="migrated"};
+    strcpy(r->rid,e->root);
+    strcpy(r->host,e->host);
+    strcpy(r->manifest,e->digest);
+    strlcpy(r->job,e->digest,sizeof r->job);
+    return true;
 }
 
 bool MMLegacyLookup(const MMActor *a,const MMReceipt *r) {
-    MMEntry key={0};
-    if (!a->legacyCount) return false;
-    strcpy(key.rid,r->rid);
-    MMEntry *e=bsearch(&key,a->legacy,a->legacyCount,sizeof key,compare);
-    return e && e->open && !strcmp(e->digest,r->manifest);
+    MMReceipt current;
+    return MMLegacyReceipt(a,r->rid,&current) && !strcmp(current.rid,r->rid) &&
+        !strcmp(current.manifest,r->manifest) && !strcmp(current.host,r->host);
+}
+
+void MMLegacyClosed(MMActor *a,const MMReceipt *r) {
+    if (MMLegacyLookup(a,r)) entry(a,r->rid)->open=false;
 }
 
 bool MMLegacyCheck(MMActor *a) {
     if (MMAbsent(a->dir,"legacy-undo.idx")) {
         for (unsigned i=0;i<a->journal.count;i++)
             if (!strcmp(a->journal.records[i].mode,"migration")) return false;
-        return MMAbsent(a->dir,"migration.done") && MMAbsent(a->dir,"migrate-plan.json");
+        return MMAbsent(a->dir,"migration.done") && MMAbsent(a->dir,MMPlanName) && MMAbsent(a->dir,"migrate-plan.json");
     }
     int fd=MMOpenFile(a->dir,"legacy-undo.idx",O_RDONLY);
     if (fd<0) return false;
     struct stat st;
-    bool ok=!fstat(fd,&st) && st.st_size>=0 && st.st_size<=256*1024*1024 && !(st.st_size%sizeof(MMEntry));
+    bool ok=!fstat(fd,&st) && st.st_size>=0 && (uint64_t)st.st_size<SIZE_MAX && !(st.st_size%sizeof(MMEntry));
     MMEntry *entries=ok ? malloc(st.st_size+1) : NULL;
     ok=entries && read(fd,entries,st.st_size)==st.st_size;
     close(fd);
@@ -116,12 +132,15 @@ bool MMLegacyCheck(MMActor *a) {
         MMReceipt *latest=MMLatest(&a->journal,e->rid);
         int dir=MMPrivateDir(a->returns,e->rid,false);
         if (dir<0) { ok=false; break; }
+        ok=strlen(e->digest)==64 && (!latest || (!strcmp(latest->manifest,e->digest) &&
+            !strcmp(latest->host,e->host)));
         if (MMAbsent(dir,".restored"))
-            ok=latest && latest->stage==MMDone && latest->canRestore && !strcmp(latest->manifest,e->digest);
+            ok=ok && (!latest || (latest->stage==MMDone && latest->canRestore && !strcmp(latest->mode,"migration")));
         else {
             char restored[65];
-            ok=MMRead(dir,".restored",restored,sizeof restored) && !strcmp(restored,e->digest) &&
+            ok=ok && MMRead(dir,".restored",restored,sizeof restored) && !strcmp(restored,e->digest) &&
                 (!latest || latest->stage==MMRestored);
+            e->open=false;
         }
         close(dir);
     }

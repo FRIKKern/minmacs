@@ -42,7 +42,8 @@ static void mixed(int root) {
                       {.stage=MMDone,.rid="B",.canRestore=true},
                       {.stage=MMRestored,.rid="B"},{.stage=MMDone,.rid="C",.canRestore=true}};
     for (unsigned i=0;i<4;i++) stamp(rows+i,i+1);
-    assert(MMWriteNew(j.dir,"0",rows,2*sizeof *rows) && MMWriteNew(j.dir,"1",rows+2,sizeof *rows) &&
+    // The closing receipt is scanned before the segment with its live prefix.
+    assert(MMWriteNew(j.dir,"1",rows,2*sizeof *rows) && MMWriteNew(j.dir,"0",rows+2,sizeof *rows) &&
            MMWriteNew(j.dir,"2",rows+3,sizeof *rows));
     assert(MMJournalCheck(&j,6));
     finish(&j);

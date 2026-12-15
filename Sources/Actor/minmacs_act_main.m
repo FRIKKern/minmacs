@@ -1,6 +1,7 @@
 #ifdef MM_ACTOR_BUILD
 #import <Foundation/Foundation.h>
 #include "MMAuth.h"
+#include "MMMigration.h"
 #include "Core/V2/MMPulse.h"
 #include "Probe/MMFields.h"
 #include <arpa/inet.h>
@@ -113,6 +114,9 @@ static bool stillCurrent(bool undo) {
     if (!live || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
         !MMJournalCheck(&actor.journal,undo ? 0 : 4*b->count+2)) return false;
     if (undo) {
+        if (!strcmp(work.receipt.mode,"migration"))
+            return !strcmp(work.receipt.rid,b->rid) && !strcmp(work.receipt.manifest,b->hash) &&
+                MMLegacyLookup(&actor,&work.receipt);
         MMReceipt *r=MMLatest(&actor.journal,b->rid);
         return r && r->canRestore && r->stage==MMDone && !strcmp(r->manifest,b->hash) &&
             !strcmp(r->rid,work.receipt.rid) && !strcmp(r->host,actor.host);
@@ -157,19 +161,17 @@ static void execute(void) {
             }
         }
     }
-    if (result.stage==MMFailed && (!result.serial || undo)) {
-        // A refused undo must leave the original return reference live.
-        MMReceipt failure=result;
-        failure.canRestore=false;
-        if (undo) {
-            strcpy(result.mode,"undo");
-            strcpy(failure.mode,"undo");
-            strcpy(failure.rid,result.job);
-        }
-        MMRecord(&actor.journal,&failure,MMFailed,result.reason);
+    // A refusal is visible in the job cache. It neither closes the return
+    // nor competes with a real restore for the reserved journal segment.
+    if (result.stage==MMFailed && undo) {
+        result.canRestore=false;
+        strcpy(result.mode,"undo");
+    } else if (result.stage==MMFailed && !result.serial) {
+        MMRecord(&actor.journal,&result,MMFailed,result.reason);
     }
     bool full=!MMJournalCheck(&actor.journal,6);
     pthread_mutex_lock(&mutex);
+    if (undo && result.stage==MMRestored) MMLegacyClosed(&actor,&result);
     journalFull=full;
     publish(&result);
     blocked|=actor.journal.blocked;
@@ -212,12 +214,12 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
     MMApproval b={.peer=peer,.started=now,.expires=now+300,.count=1};
     MMReceipt r={0};
     if (undo) {
-        MMReceipt *prior=MMLatest(&actor.journal,MMLegacyRoot(&actor,q->rid));
-        if (!prior || !prior->canRestore || prior->stage!=MMDone || strcmp(prior->host,actor.host)) return "conflict";
-        r=*prior;
-        // The worker owns both indices while active. No disk reads, journal
-        // walks or manifest verification on the acknowledgement path.
-        if (!strcmp(r.mode,"migration") && !MMLegacyLookup(&actor,&r)) return "denied";
+        if (!MMLegacyReceipt(&actor,q->rid,&r)) {
+            MMReceipt *prior=MMLatest(&actor.journal,q->rid);
+            if (!prior || !prior->canRestore || prior->stage!=MMDone ||
+                !strcmp(prior->mode,"migration") || strcmp(prior->host,actor.host)) return "conflict";
+            r=*prior;
+        }
         strcpy(b.rid,r.rid);
         strcpy(b.hash,r.manifest);
     } else {
@@ -319,8 +321,16 @@ static bool bridge(void) {
     pthread_mutex_lock(&mutex);
     unsigned offset=0,limit=p->limit;
     if (!p->count && blocked && (!*p->filter || !strcmp(p->filter,"actor"))) n=snprintf(out,sizeof out,"{\"id\":\"actor\",\"reason\":\"reconcile_blocked\"}");
-    for (unsigned i=jobCount; !p->count && i && limit && n<sizeof out-1024;i--) {
-        MMReceipt *r=jobs+i-1;
+    // Enumerate imported roots separately, without evicting jobs or
+    // allocating one operational receipt for every legacy record.
+    for (size_t i=0; !p->count && i<jobCount+actor.legacyCount && limit && n<sizeof out-1024;i++) {
+        MMReceipt imported,*r;
+        if (i<jobCount) r=jobs+jobCount-i-1;
+        else {
+            MMEntry *e=actor.legacy+(i-jobCount);
+            if (!e->open || strcmp(e->rid,e->root) || !MMLegacyReceipt(&actor,e->rid,&imported)) continue;
+            r=&imported;
+        }
         if (*p->filter && strcmp(p->filter,r->job) && strcmp(p->filter,r->rid)) continue;
         if (offset++<p->cursor) continue;
         limit--;

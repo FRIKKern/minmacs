@@ -12,11 +12,17 @@ va_tool() {
 }
 mkdir -m 700 "$va/j" && va_tool journal && fixture_run 20 "$va/bin/journal" "$va/j"
 check "actor: full disk, short writes, sync failure, corruption, rotation and completion reserve" 0 "$?"
+mkdir -m 700 "$va/stress" &&
+  clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -DMM_TEST_SLOTS=32 -Wall -Wextra -Werror -O2 \
+    -mmacosx-version-min=14.0 -ISources test/v2_act/stress.c Sources/Actor/MMJournal.c \
+    "$va/bin/libminmacs-act-test.a" -o "$va/bin/stress" &&
+  fixture_run 30 "$va/bin/stress" "$va/stress"
+check "actor: pinned segments, refused undo, interrupted compaction and repeated restores" 0 "$?"
 mkdir -m 700 "$va/r" && va_tool recovery && fixture_run 20 "$va/bin/recovery" "$va/r"
 check "actor: crash boundaries, unknown Q, identity, occupied destination and Studio stop" 0 "$?"
 fixture_run 120 python3 -IB test/v2_act/reversible.py "$va/bin" "$PORT"
 check "actor: authenticated asynchronous act, lossless P1, P2 and R undo, refusal and replay" 0 "$?"
-va_tool ringcheck && fixture_run 180 python3 -IB test/v2_act/migrate_v2.py "$va/bin" "$PORT"
+va_tool ringcheck && fixture_run 360 python3 -IB test/v2_act/migrate_v2.py "$va/bin" "$PORT"
 check "actor: WAL import, gaps, 23 owners, archive, index CRC and oldest open undo once" 0 "$?"
 clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 \
   -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va/bin/libminmacs-act-test.a" \

@@ -27,7 +27,8 @@ bool MMReconcile(MMActor *a) {
     bool ok=!a->journal.blocked && !MMStudioStop(a);
     // Only migrate may continue an unsealed inventory. A daemon restart
     // must never turn a prepared migration receipt into a failed action.
-    if (!a->migrating && !MMAbsent(a->dir,"migrate-plan.json") && MMAbsent(a->dir,"migration.done")) ok=false;
+    bool inventory=!MMAbsent(a->dir,MMPlanName) || !MMAbsent(a->dir,"migrate-plan.json");
+    if (!a->migrating && inventory && MMAbsent(a->dir,"migration.done")) ok=false;
     int fd;
 #ifdef MM_TEST_MODE
     if (a->quarantine) fd=MMStartupDir(a->quarantine);
@@ -54,7 +55,7 @@ bool MMReconcile(MMActor *a) {
     for (unsigned i=0;ok && i<a->journal.count;i++) {
         MMReceipt r=a->journal.records[i];
         if (MMLatest(&a->journal,r.rid)->serial!=r.serial) continue;
-        if (a->migrating && !strcmp(r.mode,"migration") && !MMAbsent(a->dir,"migrate-plan.json")) continue;
+        if (a->migrating && inventory && !strcmp(r.mode,"migration")) continue;
         if (r.stage==MMCommitting || r.stage==MMRestoring) ok=MMInterrupted(a,&r);
         if (r.stage==MMUnknown || r.stage==MMPartial) ok=false;
         if (r.stage==MMPrepared || r.stage==MMIsolated) {

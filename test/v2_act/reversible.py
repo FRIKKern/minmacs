@@ -43,7 +43,13 @@ class Service:
             (self.state/name).unlink(missing_ok=True)
         self.process = sp.Popen(self.args)
         wait(lambda: (self.state/"system.pulse.v1.json").is_file())
-        time.sleep(.9)
+        # A pulse precedes reconciliation. In particular, validating thousands
+        # of return markers can outlast the inventory worker's initial tick.
+        # Do not send a request to wake the actor during startup recovery.
+        if (self.state/"migration.done").is_file():
+            wait(lambda: sp.run([port, "unix", self.state/"act.sock"], input=b"", timeout=5).returncode == 0)
+        else:
+            time.sleep(.9)
         return self
 
     def __exit__(self, *args):

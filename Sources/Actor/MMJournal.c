@@ -1,7 +1,12 @@
 #include "MMActor.h"
 #include <dirent.h>
 
-enum { SegmentBytes=1000000, Slots=SegmentBytes/sizeof(MMReceipt), Closing=5 };
+#if defined(MM_TEST_MODE) && defined(MM_TEST_SLOTS)
+enum { SegmentBytes=MM_TEST_SLOTS*sizeof(MMReceipt) };
+#else
+enum { SegmentBytes=1000000 };
+#endif
+enum { Slots=SegmentBytes/sizeof(MMReceipt), Closing=5 };
 #ifdef MM_TEST_MODE
 int MMJournalFault;
 int MMFaultDir=-1;
@@ -118,6 +123,8 @@ static bool scan(MMJournal *j) {
         if (!e) { ok=!errno; break; }
         const char *name=e->d_name;
         if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        // An interrupted rewrite leaves the original numbered segment authoritative.
+        if (!strcmp(name,".compact") && MMPrivateFile(fd,name,S_IFREG,false)) continue;
         if (strlen(name)!=1 || !strchr("012345",*name)) { ok=false; break; }
         int f=MMOpenFile(fd,name,O_RDONLY);
         if (f<0) { ok=false; break; }
@@ -153,56 +160,75 @@ bool MMJournalOpen(MMJournal *j, int dir) {
     return !j->blocked;
 }
 
-// Drop only whole closed chains. All records for a rid must have a
-// terminal, non-restorable last state. Never discard the high-water mark.
-static bool rotate(MMJournal *j, unsigned i, bool pressure) {
+// Rewrite one segment at a time. A terminal can disappear only after
+// every older receipt for its rid has gone or leaves in this same rename.
+// Thus every prefix of a compaction is itself a safe restart point.
+static bool compact(MMJournal *j,unsigned i,bool pressure) {
+    unsigned count=j->sizes[i];
+    if (!count) return true;
     char name[]={(char)('0'+i),0};
-    int f=MMOpenFile(j->dir,name,O_RDWR);
-    if (f<0) return false;
-    // A segment may lose a prefix, never the last word on a surviving rid.
-    MMReceipt *rows=calloc(j->sizes[i],sizeof *rows);
-    size_t bytes=j->sizes[i]*sizeof *rows;
-    bool safe=rows && read(f,rows,bytes)==(ssize_t)bytes;
-    if (safe) qsort(rows,j->sizes[i],sizeof *rows,order);
-    for (unsigned k=0; safe && k<j->sizes[i]; k++) {
-        MMReceipt r=rows[k];
-        safe=r.crc==checksum(&r);
-        MMReceipt *last=safe ? MMLatest(j,r.rid) : NULL;
-        safe=last && !last->canRestore && (last->stage==MMRestored || last->stage==MMFailed ||
-            last->stage==MMDone) && r.serial!=j->serial &&
-            (pressure || last->ts+30*86400 < (uint64_t)time(NULL));
-        if (safe && last->serial==r.serial) {
-            unsigned n=upper(j,r.rid);
-            while (safe && n && !strcmp(j->byRid[n-1]->rid,r.rid))
-                safe=bsearch(j->byRid[--n],rows,j->sizes[i],sizeof *rows,order)!=NULL;
+    int fd=MMOpenFile(j->dir,name,O_RDONLY);
+    MMReceipt *rows=malloc(count*sizeof *rows);
+    size_t bytes=count*sizeof *rows;
+    bool ok=fd>=0 && rows && read(fd,rows,bytes)==(ssize_t)bytes;
+    if (fd>=0) close(fd);
+    unsigned kept=0;
+    // Decide against the original segment before packing the survivors.
+    bool keep[Slots];
+    for (unsigned k=0;ok && k<count;k++) {
+        MMReceipt *r=rows+k;
+        MMReceipt *known=bsearch(r,j->records,j->count,sizeof *r,order);
+        if (!known || memcmp(known,r,sizeof *r) || (k && rows[k-1].serial>=r->serial)) {
+            ok=false; break;
+        }
+        MMReceipt *last=MMLatest(j,r->rid);
+        bool checkpoint=last==known && !strcmp(r->mode,"migration") && !strcmp(r->rid,r->manifest);
+        keep[k]=checkpoint || r->serial==j->serial || last->canRestore ||
+            (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone) ||
+            (!pressure && last->ts+30*86400>=(uint64_t)time(NULL));
+        if (!keep[k] && last->serial==r->serial) {
+            unsigned n=upper(j,r->rid);
+            while (n && !strcmp(j->byRid[n-1]->rid,r->rid)) {
+                if (!bsearch(j->byRid[--n],rows,count,sizeof *rows,order)) { keep[k]=true; break; }
+            }
         }
     }
+    if (ok) for (unsigned k=0;k<count;k++) if (keep[k]) rows[kept++]=rows[k];
+    if (ok && kept<count) {
+        const char *tmp=".compact";
+        ok=MMPrivateFile(j->dir,tmp,S_IFREG,true) && (!unlinkat(j->dir,tmp,0) || errno==ENOENT) &&
+            MMWriteNew(j->dir,tmp,rows,kept*sizeof *rows);
+        if (ok) MMCrash("compact-synced");
+        ok=ok && !renameat(j->dir,tmp,j->dir,name) && MMSyncDir(j->dir) && scan(j);
+    }
     free(rows);
-    if (safe && (ftruncate(f,0) || !MMFullSyncFile(f) || !MMSyncDir(j->dir) || !scan(j))) j->blocked=true;
-    close(f);
-    return safe && !j->blocked;
+    return ok;
 }
 
 bool MMJournalCheck(MMJournal *j, unsigned reserve) {
     if (j->blocked || !scan(j)) { j->blocked=true; return false; }
     unsigned free=Closing*Slots-(j->count-j->sizes[Closing]);
-    for (unsigned i=0; i<Closing && !j->blocked; i++) {
-        unsigned n=j->sizes[i];
-        if (n && (n==Slots || j->count>=5000 || free<reserve ||
-                  j->records[0].ts+30*86400<(uint64_t)time(NULL)) &&
-            rotate(j,i,j->count>=5000 || free<reserve)) free+=n;
+    bool closingFull=Slots-j->sizes[Closing]<2;
+    bool pressure=closingFull || free<reserve || j->count>=5000;
+    if (pressure || (j->count && j->records[0].ts+30*86400<(uint64_t)time(NULL))) {
+        // Clear closed prefixes in ordinary segments before retiring their
+        // closing receipts. A second pass releases cross-segment terminals.
+        for (unsigned pass=0;pass<2;pass++) {
+            unsigned before=j->count;
+            for (unsigned i=0;i<=Closing;i++) {
+                if (i==Closing && !closingFull) continue;
+                if (!compact(j,i,pressure)) { j->blocked=true; return false; }
+            }
+            free=Closing*Slots-(j->count-j->sizes[Closing]);
+            if (j->count==before || (free>=reserve && Slots-j->sizes[Closing]>=2)) break;
+        }
     }
-    // The worker is serial. Reserve zero means an undo, which needs both
-    // restoring and its terminal receipt even if every ordinary slot is pinned.
-    if (j->sizes[Closing] && Slots-j->sizes[Closing]<2)
-        (void)rotate(j,Closing,true);
     unsigned closing=Slots-j->sizes[Closing];
-    if (!reserve) return !j->blocked && free+closing>=2;
-    return !j->blocked && free>=reserve && closing>=2;
+    return reserve ? free>=reserve && closing>=2 : free+closing>=2;
 }
 
 bool MMRecord(MMJournal *j, MMReceipt *r, MMStage stage, const char *reason) {
-    if (j->blocked || !MMName(r->rid)) return false;
+    if (j->blocked || !MMName(r->rid) || (stage==MMFailed && !strcmp(r->mode,"undo"))) return false;
     if ((stage==MMPrepared || stage==MMCommitting || stage==MMRestoring) && !scan(j)) {
         j->blocked=true;
         return false;
@@ -211,7 +237,7 @@ bool MMRecord(MMJournal *j, MMReceipt *r, MMStage stage, const char *reason) {
     while (i<Closing && j->sizes[i]==Slots) i++;
     if (i==Closing && (stage==MMPrepared || stage==MMIsolated || stage==MMCommitting ||
                        j->sizes[i]==Slots || (stage==MMRestoring && j->sizes[i]+2>Slots) ||
-                       (stage==MMFailed && !r->serial && strcmp(r->mode,"undo")))) return false;
+                       (stage==MMFailed && !r->serial))) return false;
     char name[]={(char)('0'+i),0};
     int fd=MMOpenFile(j->dir,name,O_CREAT|O_RDWR);
     MMReceipt next=*r;

@@ -97,5 +97,7 @@ bool MMLegacyCheck(MMActor *a);
 bool MMLegacyRestore(MMActor *a, MMReceipt *r);
 bool MMInterrupted(MMActor *a,MMReceipt *r);
 bool MMLegacyLookup(const MMActor *a,const MMReceipt *r);
-const char *MMLegacyRoot(const MMActor *a,const char *rid);
+bool MMLegacyReceipt(const MMActor *a,const char *rid,MMReceipt *r);
+void MMLegacyClosed(MMActor *a,const MMReceipt *r);
+#define MMPlanName "migrate-plan.ndjson"
 bool MMLegacyInterrupted(MMActor *a,MMReceipt *r);

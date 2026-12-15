@@ -20,7 +20,7 @@ def sha(path):
 start = int(datetime.datetime(2026, 12, 5, tzinfo=datetime.timezone.utc).timestamp())
 
 
-def create(root, corrupt=False, scale=False):
+def create(root, corrupt=False, scale=False, extra=False):
     root.mkdir(mode=0o700)
     state = root/"v2"
     state.mkdir(mode=0o700)
@@ -57,7 +57,8 @@ def create(root, corrupt=False, scale=False):
         if parent:
             body["parentRid"] = parent
         db.execute("insert into rows(rid,tbl,expert,subject,state,at,body) values (?,'undo',?,?,?,?,?)",
-                   (rid, expert, rid, status, timestamp, json.dumps(body)))
+                   (rid, expert, "/"*3600 if scale and rid.startswith("closed") else rid,
+                    status, timestamp, json.dumps(body)))
 
     def staged(rid, status, standalone=False):
         part = rid if standalone else rid+"-part"
@@ -105,7 +106,66 @@ def create(root, corrupt=False, scale=False):
     git("-C", repo, "bundle", "create", bundle, "HEAD")
     record("git", "failed", dict(bundle=dict(path=str(bundle), repo=str(repo), worktree=str(root/"from/tree"),
             head=git("-C", repo, "rev-parse", "HEAD"), commits=1)), "worktree", expert="workforest")
+    def entry_for(source, dest):
+        return dict(to=str(source), **{"from": str(dest)}, ino=source.stat().st_ino, dev=source.stat().st_dev)
+
+    def listed(rid, entries):
+        write(root/"core/trashed"/(rid+".json"), dict(items=entries))
+
+    if extra or scale:
+        tree = root/"from/wrapped"
+        head = git("-C", repo, "rev-parse", "HEAD")
+        git("-C", repo, "worktree", "add", "-q", "--detach", tree, head)
+        tracked = root/"workforest/recovery/w-tree.tracked/tracked"
+        tracked.parent.mkdir(parents=True)
+        os.link(tree/"tracked", tracked)
+        with (tree/"tracked").open("ab") as descriptor:
+            git("-C", repo, "worktree", "remove", tree)
+            descriptor.write(b"\0late write")
+        tracked.chmod(0o640)
+        sp.run(["/usr/bin/xattr", "-w", "fixture.late", "metadata", tracked], check=True, timeout=5)
+        assert not tree.exists()
+        recovery = root/"workforest/recovery/w-tree"
+        recovery.mkdir()
+        (recovery/".env").write_text("ignored")
+        record("wrap", "done", dict(finishing=True), "wrapup", expert="core")
+        record("w-tree", "done", dict(worktree=dict(repo=str(repo), worktree=str(tree), head=head),
+               trackedRecovery=["tracked"], recovery=dict(dir=str(recovery), root=str(tree), saved=[".env"])),
+               "remove", "wrap", "workforest")
+        config = root/".Trash/config"
+        config.write_text("config")
+        cache = root/".Trash/modules"
+        cache.mkdir()
+        (cache/"package").write_text("cached")
+        entries = [entry_for(config, tree/".env.local"), entry_for(cache, tree/"nested/node_modules")]
+        listed("w-config", entries)
+        record("w-config", "done", dict(trashed=entries), parent="wrap")
+
+        holder = root/".Trash/holder"
+        holder.mkdir()
+        held = entry_for(holder, root/"from/holder")
+        listed("held", [held])
+        moved, unmoved = holder/"moved", root/"from/unmoved"
+        moved.write_text("returned")
+        unmoved.write_text("intact")
+        members = [dict(name=f.name, ino=f.stat().st_ino) for f in (moved, unmoved)]
+        record("held", "pending", dict(heldCheckpoint=True, held=dict(held, memberDev=held["dev"], members=members)))
+
+        gone, kept = root/".Trash/gone", root/".Trash/survivor"
+        gone.write_text("purged")
+        kept.write_text("survived")
+        entries = [entry_for(f, root/"from"/f.name) for f in (gone, kept)]
+        listed("purge", [dict(entries[0], purged=timestamp+86400), entries[1]])
+        gone.unlink()
+        record("purge", "done", dict(trashed=entries))
     if scale:
+        for i in range(4000):
+            rid = "live%04d" % i
+            f = root/".Trash"/rid
+            f.write_bytes(rid.encode())
+            entries = [entry_for(f, root/"from"/rid)]
+            listed(rid, entries)
+            record(rid, "done", dict(trashed=entries))
         count = db.execute("select count(*) from rows").fetchone()[0]
         for i in range(42912-count):
             record("closed%05d" % i, "restored", dict(movedBack=["fixture"]))
@@ -123,7 +183,7 @@ def migrate(root, code=0, fault=None):
     args = [binary/"minmacs-act-test", "migrate", "--root", root]
     if fault:
         args.extend(["--fault", fault])
-    result = sp.run(args, timeout=60, capture_output=True)
+    result = sp.run(args, timeout=150, capture_output=True)
     assert result.returncode == code, (root, fault, result)
     if not code:
         report = json.loads(result.stdout)
@@ -161,17 +221,38 @@ for missing in ("core/trashed/trash.json", "workforest/bundles/git.bundle", "noo
     (root/missing).unlink()
     migrate(root, 74)
     assert (root/"staged/a-old/0.kept").is_file() and not (root/"v2/migration.done").exists()
-for step in ("inventory", "prepared", "isolated", "committing", "post-move", "post-done", "post-index"):
+for missing in ("from/unmoved", ".Trash/holder/moved", ".Trash/survivor", "workforest/recovery/w-tree.tracked/tracked"):
+    root = case("absent-"+Path(missing).name)
+    create(root, extra=True)
+    (root/missing).unlink()
+    migrate(root, 74)
+    assert (root/"staged/a-old/0.kept").exists()
+
+for step in ("inventory-checksum", "inventory", "inventory-verified", "prepared", "isolated", "committing", "post-move", "post-done", "post-index"):
     root = case(step)
     original, _ = create(root)
     state = root/"v2"
     migrate(root, 86, step)
     assert not (state/"migration.done").exists()
-    plan = json.loads((state/"migrate-plan.json").read_bytes())
-    history = [row["body"] for row in plan["rows"] if row["rid"] == "a-old"]
+    plan = state/"migrate-plan.ndjson"
+    if step == "inventory-checksum":
+        assert not plan.exists() and (state/".migrate-plan.pending").is_file()
+        assert (root/"staged/a-old").exists()
+        migrate(root)
+        continue
+    lines = plan.read_bytes().splitlines(keepends=True)
+    assert hashlib.sha256(b"".join(lines[:-1])).hexdigest() == json.loads(lines[-1])["sha256"]
+    records = [json.loads(line) for line in lines[:-1]]
+    history = [row["body"] for row in records if "body" in row and row["rid"] == "a-old"]
     assert [b["state"] for b in history] == ["pending", "failed"]
-    chain = plan["chains"]["a-old"]
-    assert chain["members"]["a-old-part"]["parentRid"] == "a-old" and chain["open"]
+    chain = next(r["chain"] for r in records if r.get("chain", {}).get("rid") == "a-old")
+    assert "members" not in chain and chain["open"] and dict(rid="a-old-part", root="a-old") in records
+    if step in ("inventory", "inventory-verified"):
+        assert Path(chain["source"]).exists() and not Path(chain["destination"]).exists()
+        plan.write_bytes(b"".join(lines[:-1]))
+        migrate(root, 74)
+        assert Path(chain["source"]).exists()
+        plan.write_bytes(b"".join(lines))
     if step in ("post-move", "post-done", "post-index"):
         assert not Path(chain["source"]).exists() and Path(chain["destination"]).exists()
     if step == "prepared":
@@ -209,7 +290,18 @@ for step in ("both", "digest"):
 root = case("upgrade")
 db, reference = create(root, scale=True)
 state = root/"v2"
+tracked = root/"workforest/recovery/w-tree.tracked/tracked"
+saved = tracked.stat()
+unmoved = (root/"from/unmoved").stat()
+migrate(root, 86, "inventory-verified")
+plan = state/"migrate-plan.ndjson"
+assert plan.stat().st_size > 256*1024*1024, plan.stat()
+assert tracked.exists() and (root/"staged/a-old").exists() and not list((state/"journal").iterdir())
+migrate(root, 86, "post-move")
+assert not (root/"staged/a-old").exists()
 assert b"unknown.fixture" in migrate(root)
+assert not tracked.exists() and (state/"returns/wrap/w-tree.tracked/tracked").stat().st_ino == saved.st_ino
+assert sum(p.stat().st_size for p in (state/"journal").iterdir()) < 2048
 ring = sha(state/"telemetry.ring")
 migrate(root)
 assert sha(state/"telemetry.ring") == ring and all(sha(p) == old for p, old in db.items())
@@ -218,20 +310,23 @@ assert (state/"returns/standalone/0.kept").exists() and (state/"archive/archive/
 idx = state/"legacy-undo.idx"
 good = idx.read_bytes()
 assert len(good) == 42912*236, len(good)
+open_roots = sum(good[i+232] and good[i+4:i+69] == good[i+69:i+134] for i in range(0, len(good), 236))
+assert open_roots >= 4000
 idx.write_bytes(good[:-1]+bytes([good[-1]^1]))
 migrate(root, 74)
 idx.write_bytes(good)
 with Service(root) as service:
     assert service.inspect("jobs", id="a-old")[0]["canRestore"]
     timings = []
-    for rid in ["a-old", "standalone", "trash", "copy", "git"] + ["sample%02d" % i for i in range(20)]:
+    for rid in ["a-old", "standalone", "trash", "copy", "git", "w-config", "held", "purge",
+                "live0000", "live2000", "live3999"] + ["sample%02d" % i for i in range(20)]:
         t = time.monotonic()
         ack = service.call("undo", dict(rid=rid, requestId="restore-"+rid))
         timings.append(1000*(time.monotonic()-t))
         service.done(ack, "restored")
         service.call("undo", dict(rid=rid, requestId="again-"+rid), "conflict")
-    print("  42,912 rows, %d undo acks, p95 %.2f ms, max %.2f ms" %
-          (len(timings), sorted(timings)[-2], max(timings)), flush=True)
+    print("  42,912 rows, %d open chains, %d MiB plan, %d undo acks, p95 %.2f ms, max %.2f ms" %
+          (open_roots, plan.stat().st_size//2**20, len(timings), sorted(timings)[-2], max(timings)), flush=True)
     assert max(timings) < 100
     assert (root/"from/a-old").read_bytes() == b"a-old\n"
     assert (root/"from/a-old").stat().st_mode & 0o777 == 0o640
@@ -240,5 +335,19 @@ with Service(root) as service:
     assert (root/"from/nested/config").read_bytes() == b"nested\0data"
     assert (root/"from/tree/tracked").read_text() == "saved commit"
     assert (state/"returns/a-old/.restored").exists()
+    tree = root/"from/wrapped"
+    assert git("-C", tree, "rev-parse", "HEAD") == git("-C", root/"repo", "rev-parse", "HEAD")
+    original = tree/"tracked"
+    assert original.read_bytes() == b"saved commit\0late write"
+    restored = original.stat()
+    assert (restored.st_ino, restored.st_mode, restored.st_mtime_ns) == (saved.st_ino, saved.st_mode, saved.st_mtime_ns)
+    assert sp.check_output(["/usr/bin/xattr", "-p", "fixture.late", original], timeout=5).strip() == b"metadata"
+    assert (tree/".env").read_text() == "ignored" and (tree/".env.local").read_text() == "config"
+    assert (tree/"nested/node_modules/package").read_text() == "cached"
+    assert (root/"from/unmoved").stat().st_ino == unmoved.st_ino and (root/"from/unmoved").read_text() == "intact"
+    assert (root/"from/moved").read_text() == "returned"
+    assert (root/"from/survivor").read_text() == "survived" and not (root/"from/gone").exists()
+    for rid in ("live0000", "live2000", "live3999"):
+        assert (root/"from"/rid).read_text() == rid
 with Service(root) as service:
     service.call("undo", dict(rid="a-old-part", requestId="twice"), "conflict")

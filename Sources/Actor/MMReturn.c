@@ -191,6 +191,7 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
         if (!removed) goto finish;
     } else {
         if (!MMTrash(a,m.path,m.source)) goto finish;
+        MMCrash("trash-renamed");
         int from=-1;
         const char *name=NULL;
         bool verified=!MMRemovalTrashListWhyNot(a,dir,&m,&from,&name) && MMSyncDir(from);

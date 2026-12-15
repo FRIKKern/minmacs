@@ -25,6 +25,14 @@ def run(fault):
         sp.run([binary/"journal", state, rid], check=True, timeout=10)
         with Service(root) as server:
             server.call("act", server.plan(digest(str(other))[:32]), "unavailable")
+            target.write_bytes(b"occupied")
+            for i in range(32):
+                args = dict(rid=rid, requestId="refused%d" % i)
+                ack = server.call("undo", args)
+                assert server.done(ack, "failed")["reason"] == "restore_refused"
+                assert server.call("undo", args) == ack
+            assert not (state/"journal/5").exists() and target.read_bytes() == b"occupied"
+            target.unlink()
             server.done(server.call("undo", dict(rid=rid, requestId="recover")), "restored")
             assert (state/"journal/5").stat().st_size > 0
     else:
@@ -38,6 +46,17 @@ def run(fault):
             else:
                 wait(lambda: (state/"fault-hit").exists())
                 assert (state/"fault-hit").read_text() == fault
+        if fault == "trash-renamed":
+            folder, = (state/"returns").iterdir()
+            witness = (folder/"trash-list").read_bytes()
+            saved = root/".Trash"/target.name
+            assert not target.exists() and not (folder/"manifest").exists()
+            with Service(root) as server:
+                assert server.inspect("jobs", id="actor")[0]["reason"] == "reconcile_blocked"
+                assert (folder/"trash-list").read_bytes() == witness
+                assert not target.exists() and saved.stat().st_ino == identity and saved.read_bytes() == b"original"
+            print("  blocked safely after Trash rename", flush=True)
+            return
         if fault == "isolated":
             # Model an orphan after isolation. Nothing contacts either
             # service socket until startup alone has put the target back.
@@ -61,6 +80,6 @@ def run(fault):
     print("  restarted", fault, flush=True)
 
 
-for step in ("journal-write", "journal-sync", "prepared", "isolated", "committing", "post-move",
+for step in ("journal-write", "journal-sync", "prepared", "isolated", "committing", "trash-renamed", "post-move",
              "restoring", "undo-moved", "saturated"):
     run(step)
