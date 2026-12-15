@@ -2,7 +2,7 @@
 <title id="title">MinMacs milestones</title>
 <desc id="desc">1.2 is available. The 2.0 preview has all five experts. Release and performance work are in progress.</desc>
 <style>
-svg{--ink:#ededed;--paper:#1f1f1f;--soft:#181818;--bar:#2c2c2c;--edge:#555;--line:#444;--muted:#bebebe;--ok:#3fcf8e;--amber:#f5bf54;--hot:#d29922;--pressed:#bababa}
+svg{--ink:#ededed;--paper:#1f1f1f;--soft:#181818;--bar:#2c2c2c;--edge:#444444;--line:#444;--muted:#bebebe;--ok:#3fcf8e;--amber:#f5bf54;--hot:#d29922;--pressed:#bababa}
 text{font:600 17px system-ui,sans-serif}
 .wake{opacity:0;animation:wake 6s steps(1,end) infinite}.rest{animation:rest 6s steps(1,end) infinite}
 @keyframes wake{0%,52%,100%{opacity:0}12%,48%{opacity:1}}

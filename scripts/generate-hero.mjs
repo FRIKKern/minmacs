@@ -1,5 +1,5 @@
 // Run with Node, with --check in CI. No browser or build dependencies.
-// The example uses tenths of a GiB so the gauge, menu, receipts and totals
+// The example uses tenths of a GB so the gauge, menu, receipts and totals
 // always agree. The active editor and worktree never enter the reclaim sum.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,7 +13,7 @@ const edge = 'var(--edge)', soft = 'var(--soft)', line = 'var(--line)';
 const ok = 'var(--ok)', amber = 'var(--amber)';
 const palette = {
   light: '--ink:#141414;--paper:#fff;--soft:#f7f7f7;--bar:#efefef;--edge:#c1c1c1;--line:#d4d4d4;--muted:#555;--ok:#187340;--amber:#985800;--hot:#d29922;--pressed:#393939',
-  dark: '--ink:#ededed;--paper:#1f1f1f;--soft:#181818;--bar:#2c2c2c;--edge:#555;--line:#444;--muted:#bebebe;--ok:#3fcf8e;--amber:#f5bf54;--hot:#d29922;--pressed:#bababa',
+  dark: '--ink:#ededed;--paper:#1f1f1f;--soft:#181818;--bar:#2c2c2c;--edge:#444444;--line:#444;--muted:#bebebe;--ok:#3fcf8e;--amber:#f5bf54;--hot:#d29922;--pressed:#bababa',
 };
 function theme(mode) {
   const vars = (which) => 'svg{' + palette[which] + '}';
@@ -45,7 +45,9 @@ function knit(x, y, w, h, color, border) {
   return border ? shape(x, y, w, h, border) + shape(x + 1, y + 1, w - 2, h - 2, color) : shape(x, y, w, h, color);
 }
 
-const length = 22, still = 18, open = 3.16, press = 8.4, start = 8.56, close = 20.44;
+const length = 18, open = 3.16, press = 6.24, start = press + .16;
+const nodeDone = 8.8, browserDone = 11.2, finish = 13.6;
+const still = finish + 2.2, close = finish + 3.2;
 const glide = 'cubic-bezier(.2,.8,.2,1)';
 const css = [];
 // Every track has a real resting style drawn from the same finished frame.
@@ -74,28 +76,28 @@ const show = (name, a, b, svg) => group(track(name, 'opacity', [[0, 0], [a, 1], 
 const move = (x, y) => `translate(${x}px,${y}px)`;
 const poses = [
   [0, 'sleep'], [0.64, 'breath'], [1.32, 'sleep'], [1.72, 'drowsy'], [1.94, 'peek'], [2.1, 'awake'],
-  [6.34, 'blink'], [6.48, 'awake'], [11.54, 'blink'], [11.68, 'awake'],
-  [15.58, 'peek'], [15.84, 'drowsy'], [16.18, 'sleep'], [17.06, 'breath'], [18, 'sleep'],
-  [19.48, 'breath'], [20.38, 'sleep'],
+  [5.54, 'blink'], [5.68, 'awake'], [10.14, 'blink'], [10.28, 'awake'],
+  [finish, 'perk'], [finish + .44, 'awake'], [finish + .86, 'peek'],
+  [finish + 1.08, 'drowsy'], [finish + 1.36, 'sleep'], [16.1, 'breath'], [17, 'sleep'],
 ];
 const expression = (pose) => pose === 'breath' ? 'sleep' : pose === 'blink' ? 'awake' : pose;
 function minnie() {
   const z = pixel(222, 250, ['#####', '...##', '..##.', '.##..', '#####'], ink, 4);
   const drift = track('drift', 'transform', [
     [0, move(0, 0)], [0.48, move(4, -6)], [0.96, move(8, -12)], [1.4, move(12, -18)],
-    [16.5, move(-8, 12)], [16.9, move(-4, 6)], [17.3, move(0, 0)], [17.7, move(4, -6)],
-    [18.1, move(8, -12)], [18.5, move(12, -18)], [19, move(16, -24)], [21.6, move(0, 0)],
+    [15.2, move(-8, 12)], [15.6, move(-4, 6)], [16, move(0, 0)], [16.4, move(4, -6)],
+    [16.8, move(8, -12)], [17.2, move(12, -18)], [17.8, move(0, 0)],
   ]);
   return box(34, 398, 212, 16, '#14141444', 8)
     + swap('pug', poses, pose => puppy(expression(pose), pose === 'breath', pose === 'blink'))
-    + swap('snore', [[0, 1], [1.64, null], [16.5, 1], [19.42, null], [21.6, 1]], () => group(drift, z));
+    + swap('snore', [[0, 1], [1.64, null], [15.2, 1], [17.6, null], [17.8, 1]], () => group(drift, z));
 }
 
 const processes = [
   // name, footprint, reason, action, receipt, time of receipt
-  ['node', 41, 'Idle · agent exited', 'Stopping', 'Stopped', 10.34],
-  ['Chromium', 21, 'Idle browser', 'Quitting', 'Quit', 12.24],
-  ['Simulator', 6, 'Idle device', 'Quitting', 'Quit', 14.14],
+  ['node', 41, 'Idle · agent exited', 'Stopping', 'Stopped', nodeDone],
+  ['Chromium', 21, 'Idle browser', 'Quitting', 'Quit', browserDone],
+  ['Simulator', 6, 'Idle device', 'Quitting', 'Quit', finish],
   ['Xcode', 18, 'Used by agent'],
 ];
 const initial = 142, capacity = 160;
@@ -110,7 +112,7 @@ for (const [, size, , , , end] of processes) {
     if (next !== used.at(-1)[1]) used.push([end + offset, next]);
   }
 }
-const amount = n => (n / 10).toFixed(1) + ' GiB';
+const amount = n => (n / 10).toFixed(1) + ' GB';
 
 function menuBar() {
   const selected = show('selected', open - .14, close + .2, box(488, 2, 152, 42, 'var(--line)', 8));
@@ -166,37 +168,36 @@ function row([name, size, reason, action, receipt, end], i) {
 
 function gauge() {
   const dial = draw('M296 104a16 16 0 1 1 30 0', muted, 4)
-    + swap('needle', [[0, 'M311 99l10-12'], [10.34, 'M311 99l2-14'], [12.24, 'M311 99l-5-13'], [14.14, 'M311 99l-9-9']],
+    + swap('needle', [[0, 'M311 99l10-12'], [nodeDone, 'M311 99l2-14'], [browserDone, 'M311 99l-5-13'], [finish, 'M311 99l-9-9']],
       d => draw(d, '#e5577a', 4)) + box(307, 95, 8, 8, ink, 4);
   const slots = fill => Array.from({ length: 54 }, (_, i) => box(294 + i * 9, 120, 7, 12, fill)).join('');
   const readings = used.filter(([time]) => time >= 2.1);
   readings[0] = [0, initial];
   const progress = track('meter', 'transform', readings.map(([time, value]) =>
     [time, move(-9 * (54 - Math.round(54 * value / capacity)), 0)]));
-  const heat = track('heat', 'fill', [[0, 'var(--hot)'], [10.34, ok]]);
-  return dial + text(340, 104, 'MinMacs', 'major')
+  const heat = track('heat', 'fill', [[0, 'var(--hot)'], [nodeDone, ok]]);
+  return dial + text(340, 102, 'MinMacs', 'major')
     + text(590, 102, 'Memory', 'label', muted, 'end')
-    + swap('amount', readings, n => text(778, 103, (n / 10).toFixed(1) + ' / 16 GiB', 'mono title', ink, 'end'))
+    + swap('amount', readings, n => text(778, 103, (n / 10).toFixed(1) + ' / 16 GB', 'mono title', ink, 'end'))
     + slots(line) + `<g clip-path="url(#track)">` + group(progress, group(heat, slots('inherit'))) + '</g>';
 }
 
 function dock() {
-  const end = used.at(-1)[0];
   const button = (label, fill, color) =>
     box(604, 416, 174, 42, fill, 21) + text(691, 443, label, 'title', color, 'middle');
   const before = box(294, 431, 12, 12, 'var(--hot)', 6) + text(318, 443, 'High memory pressure', 'title', amber);
-  const final = pixel(294, 430, check, ok) + text(324, 444, amount(total) + ' reclaimed', 'major', ink);
+  const final = pixel(294, 430, check, ok) + text(324, 443, amount(total) + ' reclaimed', 'major', ink);
   const steps = [[0, 'review'], [start, 0], ...used.filter(([t]) => t > start).map(([t, n]) => [t, initial - n])];
   return box(269, 400, 534, 1, line)
     + swap('result', steps, n => {
       if (n === 'review') return before;
       if (n === total) return final;
-      return text(294, 444, amount(n) + ' reclaimed', 'major');
+      return text(294, 443, amount(n) + ' reclaimed', 'major');
     })
-    + swap('button', [[0, 'ready'], [press, 'pressed'], [start, 'busy'], [end, 'done']], state => {
+    + swap('button', [[0, 'ready'], [press, 'pressed'], [start, 'busy'], [finish, 'done']], state => {
       if (state === 'done') return button('Restore', ink, paper);
       if (state === 'busy') return button('Reclaiming', 'var(--bar)', muted);
-      const label = 'Reclaim ' + amount(total);
+      const label = 'Fix Everything';
       return state === 'pressed' ? at(0, 2, button(label, 'var(--pressed)', paper)) : button(label, ink, paper);
     });
 }
@@ -226,10 +227,12 @@ function panel() {
 function pointer() {
   const cursor = '<path d="M1 1v24l6-6 5 11 5-2-5-11h9Z" fill="#141414" stroke="white" stroke-width="2" stroke-linejoin="round"/>';
   return group(track('pointer', 'transform', [
-    [0, move(846, 286)], [2.34, move(846, 286), glide], [2.62, move(606, 118), glide],
-    [2.9, move(524, 28)], [3.58, move(524, 28), glide], [3.86, move(648, 212)],
-    [7.76, move(648, 212), glide], [8.04, move(734, 448)], [press, move(734, 448), glide],
-    [start, move(734, 450)], [8.88, move(734, 450), glide], [9.16, move(842, 484)],
+    [0, move(846, 286)], [2.24, move(846, 286), glide], [2.92, move(524, 28)],
+    [4.58, move(524, 28), glide], [5.36, move(750, 444)],
+    [press, move(750, 444), glide], [start, move(750, 446)],
+    [start + .16, move(750, 446), glide], [start + .54, move(846, 484)],
+    [close - .8, move(846, 116), glide], [close - .16, move(524, 28)],
+    [close + .26, move(524, 28), glide], [close + .92, move(846, 286)],
   ]), cursor);
 }
 
@@ -238,15 +241,15 @@ function hero(mode) {
   const backdrop = mode === 'auto'
     ? group('day', landscape('light')) + group('night', landscape('dark')) : landscape(mode);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="830" height="500" viewBox="0 0 830 500" role="img" aria-labelledby="title desc">
-<title id="title">MinMacs frees 6.8 GiB while an agent keeps working</title>
-<desc id="desc">Minnie wakes up as memory use climbs to 14.2 GiB. One click stops a runaway node server left by a finished agent and quits Chromium and Simulator. Xcode and the active fix-search worktree stay protected. Memory settles at 7.4 GiB, Restore is ready and Minnie falls asleep.</desc>
+<title id="title">MinMacs frees ${amount(total)} while an agent keeps working</title>
+<desc id="desc">Minnie wakes as memory use climbs to ${amount(initial)}. Fix Everything stops an idle node server after its agent exits and quits Chromium and Simulator. Xcode and the active fix-search worktree stay protected. Memory settles at ${amount(initial - total)}. Restore is ready and Minnie perks up, then falls asleep.</desc>
 <!-- Generated by scripts/generate-hero.mjs. Geist and Geist Mono, SIL OFL 1.1, scripts/hero/Geist-OFL.txt. -->
 <style>
 ${fonts}
 .night{display:none}
 ${theme(mode)}
 text{font:500 15px Geist,system-ui,sans-serif}
-.label{font-size:15px}.title{font-size:16px;font-weight:600}.major{font-size:20px;font-weight:650}
+.label{font-size:15px}.title,.major{font-size:16px;font-weight:600}
 .mono{font-family:"Geist Mono",monospace;font-weight:500}
 .turn{animation:turn .6s steps(4,end) infinite}@keyframes turn{to{transform:rotate(360deg)}}
 ${css.join('\n')}

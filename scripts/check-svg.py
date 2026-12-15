@@ -18,8 +18,10 @@ def check(path):
     if root.tag != SVG + "svg":
         raise ValueError("expected an SVG root")
     x, y, width, height = map(int, root.get("viewBox", "").split())
-    if (x, y, width) != (0, 0, 830) or height <= 0:
-        raise ValueError("expected a 0 0 830 H viewBox")
+    if (x, y) != (0, 0) or width <= 0 or height <= 0:
+        raise ValueError("expected a 0 0 W H viewBox with positive dimensions")
+    if path.name in {"hero.svg", "hero-light.svg", "hero-dark.svg"} and width != 830:
+        raise ValueError("expected a 0 0 830 H viewBox for the hero")
     for tag in ("title", "desc"):
         if not root.findtext(SVG + tag, "").strip():
             raise ValueError("missing " + tag)

@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="830" height="134" viewBox="0 0 830 134" role="img" aria-labelledby="bp-title bp-desc" shape-rendering="crispEdges">
+<svg xmlns="http://www.w3.org/2000/svg" width="609" height="134" viewBox="0 0 609 134" role="img" aria-labelledby="bp-title bp-desc" shape-rendering="crispEdges">
   <title id="bp-title">MinMacs</title>
   <desc id="bp-desc">A knitted gauge and the MinMacs wordmark, a Barkpark project.</desc>
-<g transform="translate(110 0)">
   <g data-emblem="" aria-hidden="true">
     <path d="M81 40h6v6h-6zM87 40h6v6h-6zM87 46h6v6h-6zM93 46h6v6h-6zM93 52h6v6h-6zM93 58h6v6h-6zM93 64h6v6h-6z" fill="#a69b95" />
     <path d="M39 88h6v6h-6zM45 88h6v6h-6z" fill="#514b48" />
@@ -14,5 +13,4 @@
     @media (prefers-reduced-motion: reduce) { * { animation: none !important } }
   </style>
   <text x="140" y="117" fill="#61584f" font-size="17" font-weight="400" text-anchor="start">a Barkpark project</text>
-</g>
 </svg>

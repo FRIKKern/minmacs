@@ -41,25 +41,44 @@ const head = [
   '........######........',
 ];
 
+// For the last checkmark, the tips of both ears pop above her head.
+const earsUp = [
+  '.#ee##############ee#.',
+  '#eemm#affffffffa#mmee#',
+  '#eemm#fffaaffffaf#mee#',
+  '#emm#tfattaaattaft#me#',
+  '#ee#tafaaffffaafat#ee#',
+  '.##taffftfffftfffat##.',
+  '..#tfattatfftattaft#..',
+  '..#aaaaaaffffaaaaaa#..',
+  '..#taaaaaffffaaaaat#..',
+  ...head.slice(9),
+];
+
 const eyes = {
   awake: ['.###.', '##w##', '#####', '.###.'],
+  perk:  ['.....', '.###.', '##.##', '#...#'],
   peek:  ['.....', '.###.', '#####', '.###.'],
   drowsy:['.....', '.....', '#####', '.###.'],
   sleep: ['.....', '.....', '#...#', '.###.'],
 };
 
 export function face(pose, x, y, size) {
-  const rows = head.map((row, j) => {
+  const rows = (pose === 'perk' ? earsUp : head).map((row, j) => {
     if (j < 7 || j > 10) return row;
     const eye = eyes[pose][j - 7];
     const overlay = '....' + eye + '....' + eye + '....';
     return [...row].map((cell, i) => overlay[i] === '.' ? cell : overlay[i]).join('');
   });
-  // A lifted ear and an open mouth belong to the alert frame only.
   if (pose === 'awake') {
     rows[1] = '...###affffffffa####..';
     rows[2] = '..#ee#fffaaffffafeme#.';
     rows[14] = '....#ta##erre##at#....';
+  } else if (pose === 'perk') {
+    rows[14] = '....#ta##erre##at#....';
+    rows[15] = '.....#ta##rr##at#.....';
+    rows.unshift('.###..............###.');
+    y -= size;
   }
   return stitches(rows, x, y, size, wool);
 }
@@ -89,12 +108,19 @@ const body = [
   '.......#######################......',
 ];
 const paw = ['..####..', '.#cccc#.', '#ffafff#', '#atataa#', '.######.'];
+const tailUp = [
+  '...####...', '.##afff##.', '#af####fa#', '#af#...#a#',
+  '#af#.##aa#', '#af##aat#f', '.#aaaa##af', '..####taff',
+  '.....#afff', '.....#afff', '.....#taff',
+];
 
 export function puppy(pose, breath = false, blink = false) {
-  const lift = { sleep: 0, drowsy: 2, peek: 5, awake: 7 }[pose];
+  const lift = { sleep: 0, drowsy: 2, peek: 5, awake: 7, perk: 8 }[pose];
   const back = body.slice();
   if (breath) back.splice(7, 0, back[6]);
-  if (lift === 7) {
+  if (pose === 'perk') {
+    tailUp.forEach((row, j) => { back[j] = row + back[j].slice(row.length); });
+  } else if (pose === 'awake') {
     back[3] = '.....##........##afffffffffffffffa#.';
     back[4] = '...##aa##....##afffffffffffffffffa#.';
   }

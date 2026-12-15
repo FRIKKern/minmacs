@@ -29,12 +29,10 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/hero-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="docs/images/brand/hero-light.svg">
-      <img src="docs/images/brand/hero-light.svg" width="830" alt="Minnie the pug wakes as memory use hits 14.2 GiB. MinMacs frees 6.8 GiB from idle processes and keeps the agent’s active worktree. Restore is ready and Minnie falls asleep.">
+      <img src="docs/images/brand/hero-light.svg" width="830" alt="Minnie the pug wakes as memory use reaches 14.2 GB. Fix Everything frees 6.8 GB from idle processes and protects Xcode and the active worktree. At 7.4 GB, Restore is ready and Minnie falls asleep.">
     </picture>
   </a>
 </p>
-
-*Minnie illustrates a cleanup with sample numbers. In the 2.0 window, the button is called **Fix Everything**.*
 
 ## Run it
 
