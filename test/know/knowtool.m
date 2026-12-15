@@ -212,11 +212,46 @@ static int Cursor(void) {
     [next setValue:[^BOOL{
         if (![git saveNow]) return NO;
         NSDictionary *saved = disk();
-        return !saved[key] && [saved[@"other"][@"value"][@"sfp"] isEqual:@"clean"];
+        return [saved[key][@"deleted"] isEqual:@YES] && !saved[key][@"value"] && [saved[@"other"][@"value"][@"sfp"] isEqual:@"clean"];
     } copy] forKey:@"beforeSave"];
     event++;
     [next handle:1 paths:&path flags:&flags ids:&event];
     return [[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] == 43 ? 0 : 9;
+}
+
+// Control edit times and flush order independently, without racing the 0.2 s timer.
+@interface MMBufferedCache : MMFactCache
+@property NSTimeInterval now;
+@end
+@implementation MMBufferedCache
+- (NSTimeInterval)editTime { return self.now; }
+- (void)saveSoon {}
+@end
+
+static int DelayedWriter(void) {
+    MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    writer.now = 100;
+    [writer setValue:clean for:key fingerprint:@""];
+    watcher.now = 105;
+    [index dropStatus:tree];
+    if (![watcher saveNow] || ![writer saveNow]) return 1;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    if ([writer peek:key] || [again peek:key] || [again.keys containsObject:key]) return 2;
+
+    writer.now = 105;
+    [writer setValue:clean for:key fingerprint:@""];
+    if (![writer saveNow] || [writer peek:key]) return 3;
+    writer.now = 110;
+    [writer setValue:clean for:key fingerprint:@""];
+    if (![writer saveNow]) return 4;
+    again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    return [[again peek:key] isEqual:clean] ? 0 : 5;
 }
 
 static int Cache(void) {
@@ -392,6 +427,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             return 0;
         }
         if ([cmd isEqualToString:@"cursor"]) return Cursor();
+        if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
         if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();

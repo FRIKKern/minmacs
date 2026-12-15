@@ -470,6 +470,8 @@ check "concurrent cold writers merge, leave all old temps alone and skip an iden
 
 MINMACS_HOME="$K/cursor-$$" "$KT" cursor
 check "git drops and status invalidations precede the folder cursor after a clock rollback and failed save" 0 "$?"
+MINMACS_HOME="$K/delayed-$$" "$KT" delayed-writer
+check "a persisted git drop rejects delayed and equal-time status writes but accepts a fresh one" 0 "$?"
 C=$("$KT" cache)
 cv() { printf '%s\n' "$C" | sed -n "s/^$1=//p"; }
 check "the fact cache computes with wait YES" v1 "$(cv wait_yes_computes)"

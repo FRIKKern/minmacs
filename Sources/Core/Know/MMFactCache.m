@@ -32,7 +32,7 @@ static NSDictionary *ReadCache(NSString *path) {
     NSMutableDictionary<NSString *, NSDictionary *> *_entries;   // key: {fp, at, value}
     NSMutableDictionary<NSString *, NSObject *> *_pending;
     dispatch_queue_t _queue;
-    NSMutableDictionary<NSString *, NSDate *> *_changed;       // time of the last edit, including drops
+    NSMutableDictionary<NSString *, NSDictionary *> *_changed; // live row, dated drop, or empty for forget:
     NSUInteger _ticket;
     BOOL _saveQueued;
     uint64_t _savedAt;                                          // CLOCK_UPTIME_RAW ns of the last write
@@ -59,10 +59,11 @@ static NSDictionary *ReadCache(NSString *path) {
     NSDictionary *j = ReadCache(path);   // rename publishes a whole file
     for (NSString *k in j) {
         NSDictionary *e = j[k];
-        if (![e isKindOfClass:NSDictionary.class] || ![e[@"fp"] isKindOfClass:NSString.class] || !e[@"value"]) continue;
+        if (![e isKindOfClass:NSDictionary.class] || [e[@"deleted"] isEqual:@YES]) continue;
+        if (![e[@"fp"] isKindOfClass:NSString.class] || !e[@"value"]) continue;
         NSNumber *at = e[@"at"];
         if (![at isKindOfClass:NSNumber.class] || !isfinite(at.doubleValue)) continue;
-        _entries[k] = @{ @"fp": e[@"fp"], @"at": [NSDate dateWithTimeIntervalSince1970:at.doubleValue], @"value": e[@"value"] };
+        _entries[k] = e;
     }
 }
 
@@ -110,8 +111,7 @@ static NSDictionary *ReadCache(NSString *path) {
 /// Writes the cache now when it changed since the last write. Values that JSON cannot hold are left out.
 - (void)save {
     if (!_persist) return;
-    NSDictionary<NSString *, NSDate *> *changed;
-    NSMutableDictionary *updates = [NSMutableDictionary new];
+    NSDictionary<NSString *, NSDictionary *> *changed;
     @synchronized (self) {
         if (!_changed.count) return;
         _saveQueued = NO;
@@ -119,12 +119,8 @@ static NSDictionary *ReadCache(NSString *path) {
         _savedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         changed = [_changed copy];
         [_changed removeAllObjects];
-        for (NSString *k in changed) {
-            NSDictionary *e = _entries[k];
-            if (e && [NSJSONSerialization isValidJSONObject:@[e[@"value"]]])
-                updates[k] = @{@"fp": e[@"fp"], @"at": @([e[@"at"] timeIntervalSince1970]), @"value": e[@"value"]};
-        }
     }
+    NSMutableArray *rejected = [NSMutableArray new];
     NSString *path = self.path;
     BOOL ok = WithCacheLock(path, ^BOOL{
         // Merge only this writer's edits. An older process may have loaded before another writer
@@ -134,14 +130,25 @@ static NSDictionary *ReadCache(NSString *path) {
         BOOL dirty = NO;
         for (NSString *key in changed) {
             NSDictionary *old = [out[key] isKindOfClass:NSDictionary.class] ? out[key] : nil;
-            NSDictionary *next = updates[key];
-            if (!next && !out[key]) continue;
-            if (self->_maxAge <= 0 && next && [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
+            NSDictionary *next = changed[key];
+            NSNumber *oldAt = [old[@"at"] isKindOfClass:NSNumber.class] ? old[@"at"] : nil;
+            BOOL dropped = [old[@"deleted"] isEqual:@YES];
+            // Pruning dead subjects must neither accumulate markers nor erase a pending invalidation.
+            if (!next.count || ![NSJSONSerialization isValidJSONObject:next]) {
+                if (dropped || !out[key]) continue;
+                next = nil;
+            } else if (dropped && oldAt && oldAt.doubleValue >= [next[@"at"] doubleValue]) {
+                // A delayed writer may have sampled before the folder event was acknowledged.
+                if (next[@"value"]) [rejected addObject:key];
+                continue;
+            }
+            if (self->_maxAge <= 0 && next[@"value"] && [old[@"fp"] isEqual:next[@"fp"]] && [old[@"value"] isEqual:next[@"value"]]) continue;
             // Drops always win. After a clock rollback we cannot tell which Git
             // status is current. Force a fresh read before acknowledging the event.
-            if (next && [old[@"at"] isKindOfClass:NSNumber.class] && [old[@"at"] doubleValue] > changed[key].timeIntervalSince1970) {
+            if (next[@"value"] && oldAt.doubleValue > [next[@"at"] doubleValue]) {
                 if (![self.name isEqual:@"git"]) continue;
-                next = nil;
+                next = @{@"deleted": @YES, @"at": next[@"at"]};
+                [rejected addObject:key];
             }
             out[key] = next;
             dirty = YES;
@@ -150,12 +157,17 @@ static NSDictionary *ReadCache(NSString *path) {
     });
     @synchronized (self) {
         _saveFailures = ok ? 0 : _saveFailures + 1;
-        if (!ok) {
+        if (ok) {
+            // Discard the rejected local answer too, unless another edit arrived during the save.
+            for (NSString *key in rejected) if (_entries[key] == changed[key]) [_entries removeObjectForKey:key];
+        } else {
             for (NSString *key in changed) if (!_changed[key]) _changed[key] = changed[key];
             [self saveSoon];
         }
     }
 }
+
+- (NSTimeInterval)editTime { return NSDate.date.timeIntervalSince1970; }
 
 - (void)store:(id)value key:(NSString *)key fingerprint:(NSString *)fp {
     @synchronized (self) {
@@ -165,10 +177,10 @@ static NSDictionary *ReadCache(NSString *path) {
         // may have added this key since we loaded the file.
         if (!value && !old && !_persist) return;
         if (_maxAge <= 0 && [old[@"fp"] isEqual:fp ?: @""] && [old[@"value"] isEqual:value]) return;
-        NSDate *now = NSDate.date;
-        _changed[key] = now;
-        if (value) _entries[key] = @{ @"fp": fp ?: @"", @"at": now, @"value": value };
-        else [_entries removeObjectForKey:key];
+        NSNumber *now = @(self.editTime);
+        NSDictionary *edit = value ? @{@"fp": fp ?: @"", @"at": now, @"value": value} : @{@"deleted": @YES, @"at": now};
+        _changed[key] = edit;
+        _entries[key] = value ? edit : nil;
         [self saveSoon];
     }
 }
@@ -177,7 +189,8 @@ static NSDictionary *ReadCache(NSString *path) {
     if (!key) return nil;
     NSDictionary *e;
     @synchronized (self) { e = _entries[key]; }
-    BOOL fresh = e && [e[@"fp"] isEqualToString:fingerprint ?: @""] && (_maxAge <= 0 || -[e[@"at"] timeIntervalSinceNow] < _maxAge);
+    BOOL fresh = e && [e[@"fp"] isEqualToString:fingerprint ?: @""] &&
+        (_maxAge <= 0 || NSDate.date.timeIntervalSince1970 - [e[@"at"] doubleValue] < _maxAge);
     if (fresh || !work) return e[@"value"];
     if (wait) {
         id v = work();
@@ -227,7 +240,7 @@ static NSDictionary *ReadCache(NSString *path) {
     @synchronized (self) {
         NSUInteger before = _entries.count;
         for (NSString *k in _entries.allKeys) if (![liveKeys containsObject:k]) {
-            _changed[k] = NSDate.date;
+            _changed[k] = @{};
             [_entries removeObjectForKey:k];
         }
         for (NSString *k in _pending.allKeys) if (![liveKeys containsObject:k]) [_pending removeObjectForKey:k];
