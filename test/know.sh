@@ -210,6 +210,10 @@ U=$(PI_CODING_AGENT_DIR="$K/pi-none" "$KT" sessions)
 check "  and a harness that is not here is no fault" None "$(printf '%s' "$U" | json "str(j['unread']['pi'])")"
 check "the sessions cache is kept in the support folder" yes "$([ -s "$MINMACS_HOME/sessions.json" ] && echo yes || echo no)"
 
+ks_stamp=$(stat -f '%i %m' "$MINMACS_HOME/sessions.json")
+PI_CODING_AGENT_DIR="$K/pi-none" "$KT" sessions >/dev/null
+check "an unchanged cold session read keeps the cache inode and mtime" "$ks_stamp" "$(stat -f '%i %m' "$MINMACS_HOME/sessions.json")"
+
 echo "-- a big transcript's facts come from its bytes, issue #52"
 # 1.5 MB with two-byte characters, so the 64 KB head and the 512 KB tail are cut inside a character, the last aiTitle
 # line is cut short, and the title that counts is the last whole one in the tail.
@@ -428,6 +432,41 @@ check "  for a partial clone" "True 2" "$(szs "$SZ/p")"
 check "  for a clone whose twin is outside" "True 1" "$(szs "$SZ/q")"
 check "  for plain files, hard links and clones in and out together" "True 6" "$(szs "$SZ/mix")"
 check "  and plain files share nothing" "True 0" "$(szs "$SZ/plain")"
+
+# Independent cold writers sharing one cache, as the CLI and app do. Only our new temporary
+# names can be attributed to a dead process. A live owner, symlink and unrelated files survive.
+fixture_run 30 python3 -I - "$KT" "$K/cache-$$" <<'PYEOF'
+import json, os, pathlib, subprocess, sys, uuid
+tool, root = sys.argv[1], pathlib.Path(sys.argv[2])
+root.mkdir()
+env = dict(os.environ, MINMACS_HOME=str(root))
+def write(k):
+    return subprocess.Popen([tool, "cache-writer", str(k)], env=env)
+def temp(pid):
+    return root / ("git.json.tmp.%d.%s" % (pid, str(uuid.uuid4()).upper()))
+first = write(0)
+assert first.wait() == 0
+dead = temp(first.pid)
+dead.write_text("partial")
+live = temp(os.getpid())
+live.touch()
+link = temp(first.pid)
+link.symlink_to(live)
+unrelated = root / "git.json.tmp.0.unrelated"
+unrelated.touch()
+writers = [write(k) for k in range(1, 13)]
+assert all(p.wait() == 0 for p in writers)
+assert not dead.exists() and live.exists() and link.is_symlink() and unrelated.exists()
+for f in (live, link, unrelated):
+    f.unlink()
+cache = root / "git.json"
+assert set(json.loads(cache.read_text())) == {str(i) for i in range(13)}
+before = cache.stat()
+assert write(0).wait() == 0
+assert os.path.samestat(before, cache.stat()) and before.st_mtime_ns == cache.stat().st_mtime_ns
+assert not list(root.glob("*.tmp.*")) and not list(root.glob("*.sb-*"))
+PYEOF
+check "concurrent cold writers merge, reap only dead temps and skip an identical write" 0 "$?"
 
 C=$("$KT" cache)
 cv() { printf '%s\n' "$C" | sed -n "s/^$1=//p"; }

@@ -319,7 +319,7 @@ static void StartReviews(void) {
                               (uint64_t)(kReviewEvery * NSEC_PER_SEC), 60ull * NSEC_PER_SEC);
     dispatch_source_set_event_handler(gReviewTimer, ^{
         // The broker coalesces wakes and keeps to its budget, so a wake with nothing new costs nothing.
-        for (id<MMExpert> e in MMExperts()) [MMReviewBroker.shared wake:@"schedule" expert:e.expertID];
+        for (id<MMExpert> e in MMExperts()) if (MMReviewAutomatic(e.expertID)) [MMReviewBroker.shared wake:@"schedule" expert:e.expertID];
     });
     dispatch_resume(gReviewTimer);
 }

@@ -370,6 +370,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
         if (_git) return YES;
         if (NSThread.isMainThread) return NO;
         _git = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        _git.saveEvery = 5;   // coalesce a burst of status changes; saveCaches flushes a cold run
         _patchIds = [[MMFactCache alloc] initWithName:@"git.patchids" maxAge:0 persist:YES];
         _sizes = [[MMFactCache alloc] initWithName:@"sizes" maxAge:0 persist:YES];
         return YES;

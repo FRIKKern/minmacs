@@ -158,7 +158,9 @@ void MMWindowDrawSettingMark(NSString *name, NSRect rect, NSColor *tint, BOOL so
 
 #pragma mark Views
 
-@interface MMWindowFlipped : NSView
+@interface MMWindowFlipped : NSView <NSViewToolTipOwner>
+- (void)addTip:(NSString *)text inRect:(NSRect)rect;
+- (void)clearTips;
 @end
 
 /// Where each part of one row stands, worked out once from the right: the size, the row's own hour, CPU, the state

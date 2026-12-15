@@ -10,7 +10,7 @@
 
 NSString *const MMPrefsDomain = @"no.guerrilla.minmacs";
 NSString *const MMReviewModelKey = @"review.model";
-NSArray<NSString *> *MMReviewModelNames(void) { return @[@"auto", @"opus", @"sol", @"sonnet", @"haiku"]; }
+NSArray<NSString *> *MMReviewModelNames(void) { return @[@"auto", @"opus", @"sonnet", @"haiku"]; }
 NSString *const MMOneIconKey = @"core.oneIcon";
 NSString *const MMAskClaudeKey = @"ask.claude";
 
@@ -44,10 +44,21 @@ BOOL MMMakeFolders(NSString *dir) {
     return MMOwnerOpensMadeFolder(AT_FDCWD, dir.fileSystemRepresentation);
 }
 
+static BOOL WriteVia(NSString *path, NSData *data, NSString *tmp);
+
 BOOL MMWriteOwnFile(NSString *path, NSData *data) {
     if (!path.length || !data) return NO;
     NSString *tmp = [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:
                      [NSString stringWithFormat:@".%@.%d.%@.tmp", path.lastPathComponent, (int)getpid(), NSUUID.UUID.UUIDString]];
+    return WriteVia(path, data, tmp);
+}
+
+BOOL MMWriteCacheFile(NSString *path, NSData *data) {
+    if (!path.length || !data) return NO;
+    return WriteVia(path, data, [path stringByAppendingFormat:@".tmp.%d.%@", getpid(), NSUUID.UUID.UUIDString]);
+}
+
+static BOOL WriteVia(NSString *path, NSData *data, NSString *tmp) {
     int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return NO;
     const char *at = data.bytes;

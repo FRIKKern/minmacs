@@ -38,8 +38,8 @@ int main(void) { @autoreleasepool {
     s.onOpenMenu = ^(NSString *e, NSView *v) { [calls addObject:[@"open " stringByAppendingString:e]]; };
 
     Out(@"settings: the default model is auto", @"auto", s.model);
-    Out(@"settings: the models in order", @"auto,opus,sol,sonnet,haiku", [MMSettingsModels() componentsJoinedByString:@","]);
-    Out(@"settings: the auto title says what it does", @"Auto: Opus, Then Sol", MMSettingsModelTitle(@"auto"));
+    Out(@"settings: the models in order", @"auto,opus,sonnet,haiku", [MMSettingsModels() componentsJoinedByString:@","]);
+    Out(@"settings: the auto title says what it does", @"Auto (Haiku)", MMSettingsModelTitle(@"auto"));
     Out(@"settings: the first pane is Overview", @"Overview", MMSettingsPaneTitle(0));
 
     NSView *experts = [s viewFor:MMSettingsExperts];

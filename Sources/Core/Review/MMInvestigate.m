@@ -15,7 +15,7 @@ const NSInteger MMInvestigateDefaultEstimate = 35000;
 
 @interface MMModel (MMInvestigate)
 + (MMAnswer *)investigate:(NSString *)question system:(NSString *)system folders:(NSArray<NSString *> *)folders
-                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema;
+                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema request:(MMReviewRequest *)request;
 @end
 
 MMUsage *MMReviewStoredUsage(id value);
@@ -352,11 +352,16 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 }
 
 - (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject error:(NSString **)error {
-    return [self runReserved:r subject:subject tier:MMInvestigateModel system:kSystem schema:nil json:nil error:error];
+    return [self runReserved:r subject:subject request:nil tier:MMInvestigateModel system:kSystem schema:nil json:nil error:error];
 }
 
-- (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject tier:(NSString *)tier
+- (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject request:(MMReviewRequest *)request tier:(NSString *)tier
                           system:(NSString *)system schema:(NSDictionary *)schema json:(NSDictionary **)json error:(NSString **)error {
+    if ((request && !MMReviewPermitted(request)) || !MMReviewPriced(tier) || ![MMBudget.shared allows:request.trigger ?: @"manual"]) {
+        @synchronized (self) { if (_latest[r.subjectID] == r) [_latest removeObjectForKey:r.subjectID]; }
+        if (error) *error = @"The mode or budget does not permit this investigation.";
+        return nil;
+    }
     [self load];
     Rebuild(@"investigate started");
     NSString *dir = [MMExpertDir(@"review") stringByAppendingPathComponent:@"investigate"];
@@ -368,10 +373,9 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
                         [shown componentsJoinedByString:@", "], Ellipsize(MMClip(r.question, 0), 1000) ?: @""];
     MMAnswer *a = [MMModel investigate:prompt system:system folders:subject.folders audit:audit
                               maxTurns:[tier isEqualToString:MMInvestigateModel] && !schema ? MMInvestigateMaxTurns : MMInvestigateTurns(tier)
-                                  tier:tier schema:schema];
+                                  tier:tier schema:schema request:request];
     NSDictionary *answer = Dict(a.json);
     if (json) *json = answer;
-    [MMBudget.shared record:a.usage expert:@"investigate"];
     MMInvestigation *done = [MMInvestigation fromJSON:r.json];
     ReadAudit(audit, done);
     [NSFileManager.defaultManager removeItemAtPath:audit error:nil];
@@ -428,19 +432,33 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
     }];
 }
 
-- (MMInvestigation *)dispatch:(MMInvestigateSubject *)subject tier:(NSString *)tier question:(NSString *)question
+- (MMInvestigation *)dispatch:(MMInvestigateSubject *)subject request:(MMReviewRequest *)request tier:(NSString *)tier question:(NSString *)question
                        system:(NSString *)system schema:(NSDictionary *)schema json:(NSDictionary **)json error:(NSString **)error {
+    if (!MMReviewPermitted(request) || !MMReviewPriced(tier) || ![MMBudget.shared allows:request.trigger] ||
+        ([tier isEqual:@"opus"] && ![request.model isEqual:@"opus"])) {
+        if (error) *error = @"The mode or budget does not permit this investigation.";
+        return nil;
+    }
     if (!subject.folders.count) { if (error) *error = @"there is no folder to look in"; return nil; }
     [self load];
     MMInvestigation *r = [self reserve:subject question:question];
     if (!r) { if (error) *error = @"an investigation of this already runs"; return nil; }
     r.model = tier;
-    MMInvestigation *done = [self runReserved:r subject:subject tier:tier system:system schema:schema json:json error:error];
+    MMInvestigation *done = [self runReserved:r subject:subject request:request tier:tier system:system schema:schema json:json error:error];
     Rebuild(@"investigate done");
     return done;
 }
 
 - (void)start:(MMInvestigateSubject *)subject question:(NSString *)question done:(void (^)(MMInvestigation *, NSString *))done {
+    // Check the log on the preparation queue. It never waits for a model and main never waits for it.
+    if (NSThread.isMainThread) {
+        dispatch_async(_prepare, ^{ [self start:subject question:question done:done]; });
+        return;
+    }
+    if (![MMBudget.shared allows:@"manual"]) {
+        if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"The daily review budget is unavailable or used."); });
+        return;
+    }
     // The run is marked as running before it queues, so a second ask for the same subject while one waits or runs
     // is refused at once and the card dims its action, and no subject is paid for twice.
     MMInvestigation *reserved = subject.folders.count ? [self reserve:subject question:question] : nil;

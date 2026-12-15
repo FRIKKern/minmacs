@@ -323,6 +323,14 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             return 0;
         }
         if ([cmd isEqualToString:@"events"]) return Events(rest.count ? [rest[0] doubleValue] : 2);
+        if ([cmd isEqualToString:@"cache-writer"] && rest.count == 1) {
+            MMFactCache *cache = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+            NSString *key = rest.firstObject;
+            [cache setValue:@{@"writer": key} for:key fingerprint:@"same"];
+            [cache saveIfDue];
+            [cache saveNow];
+            return 0;
+        }
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
         if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();

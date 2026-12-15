@@ -110,6 +110,7 @@ typedef struct { NSInteger first, count; BOOL drawn; } MMStripSpan;
 }
 
 - (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    if (!data) return [super view:view stringForToolTip:tag point:point userData:data];
     NSInteger side = (NSInteger)(intptr_t)data;
     if (self.row || (side != 1 && side != 2)) return @"";
     return [self sideHour:side].explain ?: @"";

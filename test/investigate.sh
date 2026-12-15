@@ -173,9 +173,9 @@ check "the estimate is the median of the runs" "460 3" "$(inv_get "str(j['estima
 echo "  -- failures"
 INV_TEST_FAIL=1 "$INV" investigate "$fx/in" --yes >"$inv/out.txt" 2>&1
 check "a failed run exits 1" 1 "$?"
-check "and says why, Opus's failure and then Sol's" 1 "$(grep -c 'It failed: Opus: fixture: the run fails. Sol: ' "$inv/out.txt")"
+check "and reports the failure without an unpriced fallback" 1 "$(grep -c 'It failed: fixture: the run fails' "$inv/out.txt")"
 "$INV" investigate "$fx/in" --json >"$inv/out.json"
-check "the failure is saved with the subject" True "$(inv_get "j['last']['error'].startswith('Opus: fixture: the run fails')")"
+check "the failure is saved with the subject" True "$(inv_get "j['last']['error'].startswith('fixture: the run fails')")"
 check "a failed run does not move the estimate" "460 3" "$(inv_get "str(j['estimate']['tokens']) + ' ' + str(j['estimate']['based_on'])")"
 MINMACS_CLAUDE="$inv/no-such-claude" "$INV" investigate "$fx/in" --yes >"$inv/out.txt" 2>&1
 check "a missing CLI fails and nothing else is tried" 1 "$(grep -c 'could not start no-such-claude' "$inv/out.txt")"

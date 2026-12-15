@@ -68,7 +68,7 @@ static int DispatchLook(NSString *name) {
         MMInvestigateSubject *subject = [MMInvestigateSubject named:name snapshot:Snapshot() cwd:nil];
         NSString *error = nil;
         MMInvestigations *investigations = MMInvestigations.shared;
-        MMInvestigation *run = [investigations dispatch:subject tier:@"haiku" question:nil
+        MMInvestigation *run = [investigations dispatch:subject request:[MMReviewRequest new] tier:@"haiku" question:nil
                                                  system:@"Look at the fixture." schema:nil json:nil error:&error];
         if (run.answer && [run.model isEqualToString:@"haiku"]) {
             MMInvestigateEstimate *estimate = investigations.estimate;

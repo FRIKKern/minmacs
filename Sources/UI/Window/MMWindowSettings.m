@@ -156,6 +156,7 @@ static NSString *RowMark(NSString *ownerID) {
 - (void)done:(id)sender { if (self.onDone) self.onDone(); }
 
 - (void)setSettings:(MMWindowSettings *)settings {
+    [self clearTips];
     _settings = settings;
     // While Settings is away nothing is built: the menu opens without paying for cards nobody sees. They are built
     // when Settings comes, before its first frame.
@@ -166,7 +167,10 @@ static NSString *RowMark(NSString *ownerID) {
     for (MMWindowSwitch *s in settings.switches)
         [sig appendFormat:@"%@|%@|%@|%d|%d|%@|%@;", s.switchID, s.card, s.title, s.on, s.inert, s.note ?: @"", s.help ?: @""];
     [sig appendFormat:@"%@|%d|%d|%@", settings.startsIn ?: @"", MMWindowContrast(), settings.permissions, settings.fullDiskNote ?: @""];
-    if ([sig isEqualToString:_built]) return;
+    if ([sig isEqualToString:_built]) {
+        for (MMWindowSettingsCard *c in _cards) if (c.badge.length) [self addTip:c.badgeHelp inRect:[self badgeRect:c]];
+        return;
+    }
     _built = sig;
     [self build];
 }
@@ -190,7 +194,7 @@ static NSString *RowMark(NSString *ownerID) {
 - (void)build {
     for (NSView *v in _options) [v removeFromSuperview];
     [_options removeAllObjects]; [_cards removeAllObjects];
-    [self removeAllToolTips];
+    [self clearTips];
     MMWindowSettings *st = self.settings;
     NSMutableDictionary<NSString *, MMWindowSettingsCard *> *byTitle = [NSMutableDictionary new];
     NSMutableArray<NSString *> *order = [NSMutableArray new];
@@ -252,7 +256,7 @@ static NSString *RowMark(NSString *ownerID) {
             o.frame = NSMakeRect(NSMinX(c.frame) + kCardPad, y, w - 2 * kCardPad, o.wanted);
             y += o.wanted;
         }
-        if (c.badge.length) [self addToolTipRect:[self badgeRect:c] owner:c.badgeHelp userData:NULL];
+        if (c.badge.length) [self addTip:c.badgeHelp inRect:[self badgeRect:c]];
         // VoiceOver hears the card's title, and its badge when there is one, as a group around its rows, and its foot line as text inside it.
         NSString *groupLabel = c.badge.length ? [NSString stringWithFormat:@"%@, %@", c.title, c.badge] : c.title;
         c.group = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityGroupRole frame:NSZeroRect label:groupLabel parent:self];

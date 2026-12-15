@@ -183,6 +183,10 @@ echo "  -- batches in parallel"
 rv_fx batch "$rv_app" >/dev/null; rv_fresh
 "$RV" review "$rv_dir/batch.json" --batch 2 --parallel 3 >"$rv_dir/out.json"
 check "three batches and one summary call" 4 "$(rv_get "len(j['calls'])")"
+check "all three parallel calls and the summary carry a dollar limit" True "$(python3 -I -c '
+import json, sys
+caps = [json.loads(line)["budget"] for line in open(sys.argv[1])]
+print(len(caps) == 4 and all(0 < cap <= .25 for cap in caps))' "$RV_TEST_SENT.calls")"
 check "the summary call sees every finding as a line" "Fixture overall summary: 5 lines." "$(rv_get "j['summary'].split('. ', 1)[1]")"
 check "every finding is covered" 5 "$(rv_get "len(j['verdicts'])")"
 check "every call had its own folder" 4 "$(python3 -c "import json,sys; print(len(set(json.loads(l)['cwd'] for l in open(sys.argv[1]))))" "$RV_TEST_SENT.calls")"
@@ -192,23 +196,30 @@ calls = [json.loads(l) for l in open(sys.argv[1])]
 ws = [sorted(set(b.get('w', '') for b in c['blocks'])) for c in calls]
 print(all(len(w) == 1 for w in ws))" "$RV_TEST_SENT")"
 
-echo "  -- Sol when Opus is out of usage"
+echo "  -- unpriced calls are refused"
 rv_fx luna "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$RV" review "$rv_dir/luna.json" --model auto >"$rv_dir/out.json"
-check "auto falls back to Sol, without the API key" gpt-6.1-sol "$(rv_get "j['calls'][-1]['model']")"
-check "and notes why Opus was skipped" True "$(rv_get "'usage limit' in j['note']")"
-grep -q "SUPERSECRET123" "$RV_TEST_SENT";                        check "the api key value is not sent to Sol" 1 "$?"
-check "codex counts cached input apart from input" "15 5 7 3 22" "$(rv_get "' '.join(str(j['calls'][-1][k]) for k in ('input', 'cache_read', 'output', 'thinking', 'uncached'))")"
-rv_fx luna2 "$rv_app" >/dev/null
-"$RV" review "$rv_dir/luna2.json" --model luna >"$rv_dir/out.json"
-check "OpenAI is always Sol: an old luna pref asks Sol" gpt-6.1-sol "$(rv_get "j['calls'][-1]['model']")"
-rv_fx sol2 "$rv_app" >/dev/null
-RV_TEST_CODEX_UNSUPPORTED=gpt-6.1-sol "$RV" review "$rv_dir/sol2.json" --model sol >"$rv_dir/out.json"
-check "sol moves on from a model the account lacks" gpt-6-sol "$(rv_get "j['calls'][-1]['model']")"
+check "auto stops at the priced CLI's usage limit" 1 "$?"
+check "and explains why" True "$(rv_get "'usage limit' in j['error']")"
+check "the only attempted call was Haiku" haiku "$(python3 -c 'import json,sys; print(" ".join(json.loads(l)["model"] for l in open(sys.argv[1])))' "$RV_TEST_SENT.calls")"
+rv_fresh
+for rv_unpriced in luna sol unknown ""; do
+  "$RV" review "$rv_dir/luna.json" --model "$rv_unpriced" >"$rv_dir/out.json"
+  check "no price for '$rv_unpriced' means no calls" "1 0" "$? $(rv_get "len(j['calls'])")"
+done
+python3 -I - "$rv_dir/luna.json" "$rv_dir/duplicate.json" <<'PYEOF'
+import json, sys
+fx = json.load(open(sys.argv[1]))
+fx["findings"].append(fx["findings"][0])
+json.dump(fx, open(sys.argv[2], "w"))
+PYEOF
+"$RV" review "$rv_dir/duplicate.json" >"$rv_dir/out.json"
+check "duplicate findings are refused before spending" "1 0" "$? $(rv_get "len(j['calls'])")"
+check "no unpriced CLI was spawned" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
 
 echo "  -- Opus dispatches: Haiku for evidence, Sonnet to conclude, Opus where Sonnet may not be enough"
 rv_fx disp "$rv_app" >/dev/null; rv_fresh
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=sonnet,#docs=opus" "$RV" review "$rv_dir/disp.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=sonnet,#docs=opus" "$RV" review "$rv_dir/disp.json" --model opus >"$rv_dir/out.json"
 rv_vd() { rv_get "' '.join(v['$1'] for k, v in sorted(j['verdicts'].items()) if k.endswith('#$2'))"; }
 rv_pref() { python3 -c "
 import plistlib,sys,os
@@ -232,17 +243,17 @@ import json,sqlite3,sys,os
 db = [os.path.join(r, 'minmacs.sqlite') for r, d, f in os.walk(sys.argv[1]) if 'minmacs.sqlite' in f][0]
 print(' '.join(sorted(set(json.loads(b).get('model','') for (b,) in sqlite3.connect(db).execute(\"select body from rows where tbl='investigate'\")))))" "$MINMACS_HOME" 2>/dev/null)"
 rv_fx disp4 "$rv_app" >/dev/null; rv_fresh
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" RV_TEST_LOOK="fixture-app api" "$RV" review "$rv_dir/disp4.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" RV_TEST_LOOK="fixture-app api" "$RV" review "$rv_dir/disp4.json" --model opus >"$rv_dir/out.json"
 check "Opus looks where Sonnet may not be enough, and a look may keep" "in_use opus" "$(rv_vd word api) $(rv_vd investigated_by api)"
 check "a keep from a look carries its evidence" "fixture: read package.json and the server's folder" "$(rv_vd keep_evidence api)"
 rv_fx disp2 "$rv_app" >/dev/null; rv_fresh
 rv_pref review.dispatchMax 1
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=opus" "$RV" review "$rv_dir/disp2.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=opus" "$RV" review "$rv_dir/disp2.json" --model opus >"$rv_dir/out.json"
 rv_pref review.dispatchMax -
 check "review.dispatchMax caps the looks, the hardest first" "1 opus" "$(grep -c . "$RV_TEST_SENT.looks") $(rv_get "' '.join(v['investigated_by'] for v in j['verdicts'].values() if v['investigated_by'])")"
 rv_fx disp3 "$rv_app" >/dev/null; rv_fresh
-RV_TEST_CLAUDE_LIMIT=1 RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=sonnet" "$RV" review "$rv_dir/disp3.json" --model auto >"$rv_dir/out.json"
-check "on Codex every look is Sol" "gpt-6.1-sol" "$(rv_vd investigated_by api)"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" "$RV" review "$rv_dir/disp3.json" --model auto >"$rv_dir/out.json"
+check "auto cannot dispatch Opus without opt-in" no "$([ -e "$RV_TEST_SENT.looks" ] && echo yes || echo no)"
 
 echo "  -- duplicate verdict rows before and after a look"
 rv_row_claude="$rv_dir/row-claude-$$"
@@ -423,12 +434,48 @@ check "and says so" True "$(rv_get "'budget' in j['error']")"
 check "and asks no model" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
 check "and counts no finding as sent" 0 "$(rv_get "j['sent']")"
 "$RV" review "$rv_dir/budget.json" --trigger manual --budget 100 >"$rv_dir/out.json"
-check "a manual review still runs" 0 "$?"
+check "a manual review also respects the token cap" 1 "$?"
+"$RV" review "$rv_dir/budget.json" --dollars 0 >"$rv_dir/out.json"
+check "a zero dollar limit denies a manual review" 1 "$?"
+"$RV" review "$rv_dir/budget.json" --dollars 0.00001 >"$rv_dir/out.json"
+check "an exhausted daily dollar cap stops a manual review" 1 "$?"
+check "none reached the fake" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
+"$RV" review "$rv_dir/budget.json" --trigger manual --mode 0 >"$rv_dir/out.json"
+check "manual review works in Idle with available budget" "0 1" "$? $(rv_get "len(j['calls'])")"
+rv_fresh
+mkdir -p "$rv_dir/idle-$$"
+check "default and Idle wakes for LocoHost, WorkForest, Investigate and Noo-Noo make no requests, serialize nothing and spend nothing" \
+  "0 0 8 0 0.0000" "$(MINMACS_HOME="$rv_dir/idle-$$" "$RV" idle "$rv_app")"
+check "no fake was spawned on schedule, memory pressure or pace" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
+fixture_run 30 python3 -I - "$RV" "$rv_dir/budget.json" "$rv_dir/holds-$$" <<'PYEOF'
+import json, os, pathlib, subprocess, sys
+tool, fx, home = sys.argv[1:]
+root = pathlib.Path(home)
+root.mkdir()
+env = dict(os.environ, MINMACS_HOME=home, RV_TEST_SENT=str(root / "sent"), RV_TEST_MISSING_PRICE="1")
+def review():
+    return subprocess.Popen([tool, "review", fx], stdout=subprocess.PIPE, env=env)
+workers = [review() for _ in range(6)]
+for p in workers:
+    assert json.loads(p.communicate()[0])["error"] and p.returncode == 1
+again = review()
+assert json.loads(again.communicate()[0])["sent"] == 0 and again.returncode == 1
+calls = [json.loads(line) for line in (root / "sent.calls").read_text().splitlines()]
+assert len(calls) == 4 and sum(c["budget"] for c in calls) == 1
+PYEOF
+check "parallel CLI reviews reserve at most one dollar and a missing receipt keeps the hold" 0 "$?"
+python3 -I - "$rv_dir/unchanged.json" <<'PYEOF'
+import json, sys
+json.dump(dict(expert="unchanged", findings=[dict(id=str(i), fingerprint="same", facts=dict(kind="service")) for i in range(996)]), open(sys.argv[1], "w"))
+PYEOF
+for rv_pass in 1 2 3; do "$RV" review "$rv_dir/unchanged.json" --rules >"$rv_dir/out.json"; done
+check "three identical 996-finding rule passes keep one full row and all verdicts" "1 996 0" \
+  "$(rv_get "str(j['history'])+' '+str(len(j['verdicts']))+' '+str(len(j['calls']))")"
 
 echo "  -- a failed review"
 rv_fx fail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 MINMACS_CODEX=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model auto >"$rv_dir/out.json" 2>&1
-check "both models failing exits 1" 1 "$?"
+check "the priced model failing exits 1" 1 "$?"
 check "and leaves no verdict" 0 "$(rv_get "len(j['verdicts'])")"
 MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json" 2>&1
 check "review reports failure with exit 1" 1 "$?"

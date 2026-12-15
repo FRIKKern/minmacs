@@ -626,7 +626,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     v.hosts = [self hostsIn:s];
     MMMode mode = MMModeFor(kExpert);
     v.mode = MMModeName(mode);
-    v.reviewMinutes = MMPrefInt(@"locohost.reviewMinutes", 60);
+    v.reviewMinutes = MMReviewAutomatic(kExpert) ? MMPrefInt(@"locohost.reviewMinutes", 60) : 0;
     v.reviewAt = r.at; v.reviewError = r.error; v.summaryWords = r.summaryWords; v.model = ModelWords(r);
     v.reviewing = _reviewing;
     NSMutableDictionary *verdicts = [NSMutableDictionary new];
@@ -827,7 +827,9 @@ static void Copy(NSString *s) {
     _known = [NSMutableDictionary new];
     [MMGraph.shared observe:^(MMSnapshot *s) { [self watch:s]; }];
     [MMSenses.shared observe:MMSignalMemory block:^(MMSignal changed, id detail) {
-        if (MMSenses.shared.power.memoryPressure > 1) [MMReviewBroker.shared wake:@"memory pressure" expert:kExpert];
+        MMLHView *view = [MMGraph.shared.current preparedFor:kExpert];
+        if ([view isKindOfClass:MMLHView.class] && view.reviewMinutes > 0 && MMModeFrom(view.mode) > MMModeIdle && MMSenses.shared.power.memoryPressure > 1)
+            [MMReviewBroker.shared wake:@"memory pressure" expert:kExpert];
     }];
 }
 
@@ -863,7 +865,7 @@ static void Copy(NSString *s) {
     }
     NSInteger every = prepared.reviewMinutes;
     if (every > 0 && findings.count && (!r || -r.at.timeIntervalSinceNow >= every * 60)) wake = @"schedule";
-    if (wake && every > 0) [MMReviewBroker.shared wake:wake expert:kExpert];
+    if (wake && every > 0 && MMModeFrom(prepared.mode) > MMModeIdle) [MMReviewBroker.shared wake:wake expert:kExpert];
     // A new review: the mode acts on fresh facts, through MMRunAction, and one notification says what it did.
     if (r.at && (!_actedOn || [r.at compare:_actedOn] == NSOrderedDescending)) {
         _actedOn = r.at;

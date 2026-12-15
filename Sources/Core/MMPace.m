@@ -260,7 +260,7 @@ static void Run(MMPaceFit fit, MMPaceDecision d, uint64_t freeBytes, NSTimeInter
         [MMClutterCatalog.shared scanDueWithin:within];
         // The scan's change asks the graph for a rebuild. The review reads the newest snapshot, so it waits a little.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), MMQueue(@"core", @"pace", QOS_CLASS_UTILITY), ^{
-            [MMReviewBroker.shared wake:@"pace" expert:@"noonoo"];
+            if (MMReviewAutomatic(@"noonoo")) [MMReviewBroker.shared wake:@"pace" expert:@"noonoo"];
         });
     });
 }
