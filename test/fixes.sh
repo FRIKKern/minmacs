@@ -8,7 +8,7 @@ fx_dir="$MINMACS_HOME_P/fixes$$"
 mkdir -p "$fx_dir/bin"
 fx_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_TESTS -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $fx_src test/fixes/fixes.m -o "$fx_dir/bin/fixes" >"$fx_dir/clang.log" 2>&1
 fx_r=$?

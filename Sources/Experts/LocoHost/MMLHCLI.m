@@ -871,16 +871,22 @@ static int Restore(MMLHArgs *a) {
     return 0;
 }
 
-static int Keep(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"locohost keep <port> [hours]");
+static double KeepHours(MMLHArgs *a) {
     NSString *given = a.arg2 ?: [a opt:@"--hours"];
     double hours = 4;
     if (given) {
         NSScanner *sc = [NSScanner scannerWithString:given];
         sc.charactersToBeSkipped = nil;
         if (![sc scanDouble:&hours] || !sc.isAtEnd || !isfinite(hours) || hours < 0)
-            return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
+            return -1;
     }
+    return hours;
+}
+
+static int Keep(MMLHArgs *a) {
+    if (!a.arg1) return Usage(@"locohost keep <port> [hours]");
+    double hours = KeepHours(a);
+    if (hours < 0) return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
     // Its words are checked first, so bad hours are named even with no app; only then is the app needed.
     if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(NO);
@@ -904,6 +910,28 @@ static int Rules(MMLHArgs *a) {
 }
 
 #pragma mark - Registry
+
+// Use the same option boundaries as the verb, including --port= and --hours.
+static BOOL ValidChange(MMArgs *args) {
+    MMLHArgs *a = Parse(args);
+    NSString *verb = args.verb, *last = a.words.lastObject;
+    if (last && ![last isEqual:@"--port"] && [Valued() containsObject:last]) {
+        [args error:@"%@ takes a value", last];
+        return NO;
+    }
+    if ([@[@"open", @"restart", @"close", @"keep", @"where"] containsObject:verb] && !a.arg1.length) return NO;
+    NSInteger port;
+    if ((([verb isEqual:@"open"] || [verb isEqual:@"restart"]) && !PortArg(a.arg1, &port)) ||
+        ([@[@"auto", @"close-idle", @"review"] containsObject:verb] && !PortOptOK(a))) {
+        [args error:@"%@", [kPortRule substringFromIndex:2]];
+        return NO;
+    }
+    if ([verb isEqual:@"keep"] && KeepHours(a) < 0) {
+        [args error:@"hours is a number from 0 up, 0 clears"];
+        return NO;
+    }
+    return !([verb isEqual:@"auto"] || [verb isEqual:@"review"]) || ![a has:@"--mode"] || ModeOpt(a) >= 0;
+}
 
 NSArray<MMVerbSpec *> *MMLHVerbs(void) {
     static NSArray *verbs; static dispatch_once_t once;
@@ -962,6 +990,9 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         v.lastObject.runsConcurrently = ^BOOL(MMArgs *args) { return Parse(args).arg1.length > 0; };
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules [--json]: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
+        for (MMVerbSpec *spec in v)
+            if (spec.mutatingForms.count || [@[@"open", @"where", @"review"] containsObject:spec.verb])
+                spec.validate = ^BOOL(MMArgs *args) { return ValidChange(args); };
         verbs = [v copy];
     });
     return verbs;

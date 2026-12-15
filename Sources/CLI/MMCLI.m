@@ -375,7 +375,6 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     if (a.dryRun && ![a option:@"--dry-run"]) return NO;
     if (a.dryRun && [spec.mutatingForms containsObject:@"!--dry-run"]) return YES;
     NSString *verb = spec.verb, *first = [a word:0];
-    if ([verb isEqual:@"close"] && words.count == 1) return NO; // missing target, print usage
     if ([verb isEqual:@"keep"] && !first) return NO;
     if ([verb isEqual:@"apps"]) return first && ![@[@"list", @"plan", @"classify", @"rules"] containsObject:first];
     if ([verb isEqual:@"unattended"]) return first != nil;
@@ -389,8 +388,16 @@ static BOOL BlockedInM0(MMVerbSpec *spec, NSArray *words, MMArgs *a) {
     if ([verb isEqual:@"investigate"]) return [a has:@"--yes"];
     if ([verb isEqual:@"review"] && [a option:@"--model"]) return YES;
     if (([verb isEqual:@"trees"] || [verb isEqual:@"worktrees"]) && [first isEqual:@"prs"]) return [a word:1] != nil;
-    if ([verb isEqual:@"removal"] && ![a has:@"--waiting"]) return NO; // invalid forms get usage
     return FormMutates(spec, words);
+}
+
+// Only argument checks run before the M0 refusal. Neither a socket request nor
+// a verb body (which can start a scan or write a preference) is a validator.
+static int CheckArguments(MMVerbSpec *spec, NSArray<NSString *> *words, MMArgs *args) {
+    if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
+    if (spec.validate && !spec.validate(args)) return [args usageError];
+    if (BlockedInM0(spec, words, args)) { [args error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
+    return MMExitOK;
 }
 
 static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, NSString *cwd, BOOL inApp, BOOL noPerson,
@@ -398,11 +405,11 @@ static int Run(MMVerbSpec *spec, NSArray<NSString *> *words, NSString *program, 
     MMArgs *args = VerbArgs(spec, words);
     args.program = program; args.inApp = inApp; args.noPerson = noPerson; args.outBuffer = out; args.errBuffer = err;
     if (cwd.length) args.cwd = cwd;
-    // A value flag given last, such as "gains --days", would leave the verb on its default. It is a usage error.
-    if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
+    // Check the exact arguments being dispatched, including those sent by a socket client.
+    int error = CheckArguments(spec, words, args);
+    if (error) return error;
     // A verb that changes things runs in the app. With --dry-run it only reads, so it runs anywhere.
     // A verb whose mutatingForms change things checks those forms itself, after its usage checks.
-    if (BlockedInM0(spec, words, args)) { [args error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     if (spec.mutates && !args.dryRun && !inApp) return [args needsApp];
     // A cold run reads only what the verb needs: no walk for a verb that reads no worktree, and no git for one
     // that takes the cached facts.
@@ -513,13 +520,12 @@ int MMRunCLI(int argc, const char *argv[]) {
     // this CLI ignores a flag it does not know, and would run the verb as if it were not there. A value flag given
     // last, such as "gains --days", is refused for every verb, as Run refuses it; a verb with validate checks the rest.
     {
-        NSArray *rest = [resolved subarrayWithRange:NSMakeRange(1, resolved.count - 1)];
-        MMArgs *args = [MMArgs verb:spec.verb words:rest usage:spec.usage];
+        MMArgs *args = VerbArgs(spec, resolved);
         args.program = program;
-        if (args.missingValue) { [args error:@"%@ takes a value", args.missingValue]; return [args usageError]; }
-        if (spec.validate && !spec.validate(args)) return [args usageError];
+        int error = CheckArguments(spec, resolved, args);
+        if (error) return error;
         // An older app could act on these words or ignore a preview flag.
-        if (!MMLegacyEffectsAllowed() && (args.dryRun || BlockedInM0(spec, resolved, args) ||
+        if (!MMLegacyEffectsAllowed() && (args.dryRun ||
             [spec.verb isEqual:@"ask"] || [spec.verb isEqual:@"review"] || [[args word:0] isEqual:@"review"])) cold = YES;
         // Older apps accept permissions open and ignore --dry-run, so the preview must stay local.
         if ([spec.verb isEqualToString:@"permissions"] && args.dryRun && [[args word:0] isEqualToString:@"open"]) cold = YES;

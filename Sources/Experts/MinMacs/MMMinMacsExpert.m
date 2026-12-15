@@ -1154,11 +1154,20 @@ static NSArray<MMFinding *> *Targets(MMSnapshot *s, NSString *target, BOOL all, 
 
 - (NSArray<MMVerbSpec *> *)verbs {
     __weak MMMinMacsExpert *me = self;
-    return @[
-        MMMinMacsVerb(@"apps", @"apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] | "
+    MMVerbSpec *apps = MMMinMacsVerb(@"apps", @"apps [list | plan | quit <bundle-id|pid> [--force] | quit --all | trim [<bundle-id>] [--only-host <host>] | "
                                             "keep|close|unsorted <bundle-id> | serving on|off <bundle-id> | classify <url> | rules] [--json] [--dry-run]"
                                             "   the apps MinMacs would quit or trim, and quits, trims or sorts them",
-                      YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:a]; }); }),
+                      YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me apps:a]; }); });
+    apps.validate = ^BOOL(MMArgs *a) {
+        if (BadHostOption(a)) { [a error:@"--only-host takes a host"]; return NO; }
+        NSString *cmd = [a word:0], *target = [a word:1];
+        if (!cmd || [@[@"list", @"plan", @"rules", @"trim"] containsObject:cmd]) return YES;
+        if ([cmd isEqual:@"quit"]) return target.length || ([a has:@"--all"] && ![a option:@"--all"]);
+        if ([cmd isEqual:@"serving"]) return [a word:2].length && [@[@"on", @"off"] containsObject:target];
+        return target.length && ([cmd isEqual:@"classify"] || MMMinMacsVerdictFrom(cmd) >= 0);
+    };
+    return @[
+        apps,
         MMMinMacsVerb(@"status", @"status [--json]", NO, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me status:a]; }); }),
         MMMinMacsVerb(@"restore", @"restore [rid] [--json] [--dry-run]", YES, ^int(MMArgs *a) { return WithArgs(a, ^int { return [me restoreVerb:a]; }); }),
     ];

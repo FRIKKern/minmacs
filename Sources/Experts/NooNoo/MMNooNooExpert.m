@@ -1015,7 +1015,12 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     return MMExitOK;
 }
 
+static BOOL ValidClean(MMArgs *a) {
+    return a.words.count || [a has:@"--undo"] || [a has:@"--finished"] || [a has:@"--leftovers"];
+}
+
 - (int)cleanVerb:(MMArgs *)a {
+    if (!ValidClean(a)) return [a usageError];
     if ([a has:@"--undo"]) {
         NSString *rid = [a word:0];
         NSArray *recs = [MMUndo.shared recent:kExpert limit:50];
@@ -1047,7 +1052,6 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     }
     if ([a has:@"--command"]) return [self commandVerb:a];
     BOOL finished = [a has:@"--finished"], leftovers = [a has:@"--leftovers"];
-    if (!a.words.count && !finished && !leftovers) return [a usageError];
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
     if (!ts.count && !a.words.count) {
@@ -1101,7 +1105,6 @@ static NSDictionary *ItemJSON(MMFinding *f) {
 /// clean <id|path|row> --command: the row's own cleanup command, for good. --dry-run runs only its dry-run form and
 /// says what it would free. Without it the command runs in the app, by "cli", after the dry run.
 - (int)commandVerb:(MMArgs *)a {
-    if (!a.words.count && ![a has:@"--finished"] && ![a has:@"--leftovers"]) return [a usageError];
     MMSnapshot *s = [self snapshotFor:a];
     NSArray<MMFinding *> *ts = [self targets:a.words args:a in:s];
     if (!ts.count) { [a error:@"minmacs: nothing matches %@", [a word:0] ?: @""]; return MMExitFailed; }
@@ -1154,6 +1157,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
     // error with no app too. Every run without --dry-run runs in the app.
     MMVerbSpec *clean = [MMVerbSpec verb:@"clean" usage:@"clean <id|path|row> ... [--command] | --finished | --leftovers | --undo [rid] [--json] [--dry-run]   removes clutter to the Trash with undo, or with --command runs the row's own cleanup, which cannot be undone" mutates:NO
                                      run:^int(MMArgs *a) { return [me cleanVerb:a]; }];
+    clean.validate = ^BOOL(MMArgs *a) { return ValidClean(a); };
     clean.mutatingForms = @[@"!--dry-run"];
     return @[clutter, clean];
 }

@@ -23,7 +23,8 @@
 @end
 @implementation TThrowingPerformance
 + (instancetype)build:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
-          includeTrash:(BOOL)includeTrash {
+          includeTrash:(BOOL)includeTrash wrapUpPaths:(NSSet<NSString *> *)paths {
+    T(@"performance: the failing build reads only its snapshot", @"yes", YN(MMWrapUpOnSnapshot));
     [NSException raise:@"FixtureBuild" format:@"fixture stopped the build"];
     return nil;
 }

@@ -328,8 +328,9 @@ mg_v12="$mg_dir/v12"; mg_v12s="$mg_v12/Library/Application Support/MinMacs"
 mkdir -p "$mg_v12/Library/Preferences" "$mg_v12s"
 cp test/store/legacy/minmacs/rules.json "$mg_v12s/rules.json"; : >"$mg_v12s/rules.json.lock"
 chmod 644 "$mg_v12s/rules.json" "$mg_v12s/rules.json.lock"
-# A short name for the support folder, so core.sock's path fits in sun_path's 104 bytes.
-ln -s "$mg_v12s" "$mg_dir/s"; mg_home="$mg_dir/s"
+# Put both socket fixtures directly under the unique test home. With macOS's
+# default TMPDIR, even migrate<pid>/s/core.sock can exceed sun_path's 104 bytes.
+mg_home="$MINMACS_HOME_P/mg-s"; ln -s "$mg_v12s" "$mg_home"
 mg import-serve "$mg_v12" 150 >"$mg_dir/v12.out" 2>"$mg_dir/v12.err"
 check "migrate: 1.2's folder: the import beside core.sock runs" 0 "$?"
 check "migrate: 1.2's folder: 1.2's rules come over" yes "$([ -s "$mg_v12s/minmacs/rules.json" ] && echo yes || echo no)"
@@ -363,14 +364,17 @@ mg_home="$mg_dir/repair-ok"; mkdir -p "$mg_home/core/trashed"; chmod 755 "$mg_ho
 mg repair >"$mg_dir/repair-ok.json" 2>/dev/null
 check "migrate: repair: folders that open are left as they are, and say nothing" "0 0 755" \
   "$(json '"%d %d" % (len(j["first"]), len(j["notices"]))' <"$mg_dir/repair-ok.json") $(stat -f '%Lp' "$mg_home/core")"
-check "migrate: Core's start runs the repair first, on the store queue" 1 \
-  "$(grep -A3 'dispatch_async(MMQueue(@"core", @"store"' Sources/Core/MMCore.m | grep -c 'MMRepairedOwnFolders(MMRepairOwnFolders());')"
+check "migrate: Core's store queue checks M0 before repairing folders, before any other work" yes \
+  "$(awk '/dispatch_async\(MMQueue\(@"core", @"store"/ { store=1; next }
+          !store || /^[[:space:]]*(\/\/|$)/ { next }
+          store == 1 && /if \(!MMLegacyEffectsAllowed\(\)\) return;/ { store=2; next }
+          { if (store == 2 && /MMRepairedOwnFolders\(MMRepairOwnFolders\(\)\);/) print "yes"; exit }' Sources/Core/MMCore.m)"
 
 # ----- A umask the process inherited, issue #179 -----
 # The app or the CLI may start under a umask that takes the owner's bits, such as 0177 from a shell. Every folder of
 # MinMacs's own is still made with the owner's rwx, so the Trash list is written, a move to the Trash goes through, and
 # core.sock answers. Nothing here sets the umask in Core: the tool takes it as a parent would pass it on.
-mg_home="$mg_dir/u"; mkdir -p "$mg_dir/u-items"; echo one >"$mg_dir/u-items/a.txt"
+mg_home="$MINMACS_HOME_P/mg-u"; mkdir -p "$mg_dir/u-items"; echo one >"$mg_dir/u-items/a.txt"
 mg trash-start 0177 "$mg_dir/u-items/a.txt" >"$mg_dir/u.json" 2>"$mg_dir/u.err"
 check "migrate: umask 0177: the Trash list can be written" "" "$(json 'j["before"]' <"$mg_dir/u.json")"
 check "migrate: umask 0177: a move to the Trash goes through and is listed" "moved a.txt listed 1 gone" \

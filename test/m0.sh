@@ -26,12 +26,60 @@ if [ "$m0_rc" = 0 ]; then
     m0_cli "$@" >"$m0_home/out" 2>"$m0_home/err"
     check "M0: $* refused before a socket request or browser launch" "3 1" "$? $(grep -c 'read-only during M0' "$m0_home/err")"
   }
+  m0_usage() {
+    m0_cli "$@" >"$m0_home/out" 2>"$m0_home/err"
+    check "M0: $* gives usage before any socket request" "2 1 0" \
+      "$? $(grep -c '^usage:' "$m0_home/err") $(grep -c 'read-only during M0' "$m0_home/err")"
+  }
+  m0_usage minmacs clean
+  m0_usage minmacs clean --command
+  m0_usage minmacs insomnia set battery 200
+  m0_usage minmacs insomnia on --for 25h
+  m0_usage minmacs insomnia hold abc
+  m0_usage minmacs work wrap-up
+  m0_usage minmacs tidy --mode unknown
+  m0_usage minmacs review --model unknown
+  m0_usage minmacs quiet hold 123 --for 10081
+  m0_usage minmacs removal --waiting --delete --put-back
+  m0_usage minmacs investigate --yes
+  m0_usage minmacs where --port 65536 --go
+  m0_usage minmacs restore --expert unknown
+  m0_usage minmacs unattended invalid
+  m0_usage minmacs apps quit
+  m0_usage minmacs trees remove
+  m0_usage workforest keep fixture --days 0
+  m0_usage locohost close
+  m0_usage locohost restart 65536
+  m0_usage locohost keep 3000 --hours bad
+  m0_refused minmacs clean "$m0_home/fixture"
+  m0_refused minmacs clean --undo
+  m0_refused minmacs clean --finished
+  m0_refused minmacs insomnia set battery 95
+  m0_refused minmacs insomnia hold "$$"
+  m0_refused minmacs apps quit fixture
+  m0_refused minmacs quiet hold "$$" --for 1
+  m0_refused locohost close 3000
+  m0_refused locohost restart 3000
   m0_refused locohost open 3000 --dry-run=1
   m0_refused locohost open 3000 --dry-run=true
   m0_refused locohost where 3000 -- --go
   m0_refused locohost where 3000 --port=--go
   m0_prefs="$m0_home/Preferences/no.guerrilla.minmacs.plist"
   cp "$m0_prefs" "$m0_home/prefs-before"
+  # Exercise the shipped CLI as well as the production-guard fixture above.
+  # The shell adds its own keep verb in MMMain, before dispatching CLI words.
+  m0_production() {
+    MINMACS_HOME="$m0_home" MINMACS_COLD=1 MINMACS_UNATTENDED=1 MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false \
+      perl -e 'alarm 10; exec @ARGV' "$BIN" "$@" >"$m0_home/out" 2>"$m0_home/err"
+  }
+  m0_production keep "$m0_home/fixture" --days bad
+  check "M0: production keep validates its duration" "2 1" "$? $(grep -c '^usage:' "$m0_home/err")"
+  m0_production keep "$m0_home/fixture" --days 1
+  check "M0: production keep refuses a valid change" "3 1" "$? $(grep -c 'read-only during M0' "$m0_home/err")"
+  m0_production mode locohost eager
+  check "M0: production mode refuses a setter" "3 1" "$? $(grep -c 'read-only during M0' "$m0_home/err")"
+  m0_production review locohost --now
+  check "M0: production review refuses a model request" "3 1" "$? $(grep -c 'read-only during M0' "$m0_home/err")"
   MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode --json >"$m0_home/out"
   check "M0: mode lists all experts" "0 5" "$? $(json "len(j['experts'])" <"$m0_home/out")"
   MINMACS_HOME="$m0_home" MINMACS_COLD=1 "$m0_home/blocked" minmacs mode locohost --json >"$m0_home/out"

@@ -355,10 +355,7 @@ static int Removed(MMArgs *a) {
     return 0;
 }
 
-static int Keep(MMArgs *a, NSString *arg) {
-    if (!arg) return [a usageError];
-    NSString *path = Absolute(arg, a);
-    BOOL off = [a has:@"--off"];
+static NSInteger KeepDays(MMArgs *a) {
     NSInteger days = 7;
     NSString *d = [a option:@"--days"];
     if (d) {
@@ -367,10 +364,19 @@ static int Keep(MMArgs *a, NSString *arg) {
         NSInteger n = 0;
         if (![sc scanInteger:&n] || !sc.isAtEnd || n < 1) {
             [a error:@"--days takes a whole number from 1 up"];
-            return [a usageError];
+            return 0;
         }
         days = n;
     }
+    return days;
+}
+
+static int Keep(MMArgs *a, NSString *arg) {
+    if (!arg) return [a usageError];
+    NSString *path = Absolute(arg, a);
+    BOOL off = [a has:@"--off"];
+    NSInteger days = KeepDays(a);
+    if (!days) return [a usageError];
     // A keep is matched by a worktree's own path, so one on any other path holds nothing. --off still clears any path,
     // so a keep left by a worktree removed since can go.
     MMFinding *f = off ? nil : FindingAt(Snapshot(a), path);
@@ -527,15 +533,29 @@ static int Prs(MMArgs *a) {
     return 0;
 }
 
-static int Trees(MMArgs *a) {
+static BOOL TreesValid(MMArgs *a) {
     NSString *cmd = [a word:0] ?: @"list";
     NSString *arg = [a word:1];
     // A trailing --path has no value, and one followed by a flag takes that flag. Scope would then take every worktree.
     NSString *path = [a option:@"--path"];
     if ([a has:@"--path"] && (!path.length || [path hasPrefix:@"--"])) {
         [a error:@"--path takes a worktree path"];
-        return [a usageError];
+        return NO;
     }
+    if ([@[@"remove", @"restore", @"keep", @"protect", @"prune", @"explain"] containsObject:cmd] && !arg.length) return NO;
+    if ([cmd isEqual:@"keep"] && !KeepDays(a)) return NO;
+    if ([cmd isEqual:@"prs"] && arg && ![@[@"on", @"off"] containsObject:arg.lowercaseString]) return NO;
+    if ([@[@"auto", @"plan", @"review", @"list"] containsObject:cmd] && [a has:@"--mode"] && ModeArg(a) < 0) {
+        [a error:@"modes are idle, proactive and eager"];
+        return NO;
+    }
+    return YES;
+}
+
+static int Trees(MMArgs *a) {
+    if (!TreesValid(a)) return [a usageError];
+    NSString *cmd = [a word:0] ?: @"list";
+    NSString *arg = [a word:1];
     if ([cmd isEqualToString:@"list"]) return List(a);
     if ([cmd isEqualToString:@"explain"]) return Explain(a, arg);
     if ([cmd isEqualToString:@"review"]) return Review(a);
@@ -572,6 +592,7 @@ NSArray<MMVerbSpec *> *MMWFVerbs(void) {
                                run:^int(MMArgs *a) { return Trees(a); }]];
         // The forms that change a worktree or the rules run in the app. Each also says so itself through needsApp.
         for (MMVerbSpec *v in verbs) {
+            v.validate = ^BOOL(MMArgs *a) { return TreesValid(a); };
             v.mutatingForms = @[@"auto", @"clean-up", @"remove", @"restore", @"keep", @"protect", @"prune"];
             v.runsConcurrently = ^BOOL(MMArgs *a) { return [[a word:0] isEqualToString:@"restore"]; };
         }

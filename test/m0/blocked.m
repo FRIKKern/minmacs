@@ -44,11 +44,16 @@ static int Check(NSString *home) {
         NSString *error = nil;
         REQUIRE(!MMRunAction(nil, nil, nil, by, @"fixture", &error) && [error isEqual:MMM0ReadOnlyReason]);
     }
-    for (NSArray *words in @[@[@"tidy", @"noonoo"], @[@"work", @"wrap-up", item], @[@"restore", wrap.rid],
+    for (NSArray *words in @[@[@"clean"], @[@"insomnia", @"set", @"battery", @"200"], @[@"work", @"wrap-up"]]) {
+        NSDictionary *reply = MMCLIReply(@{@"cli": words, @"noPerson": @YES});
+        REQUIRE([reply[@"status"] intValue] == MMExitUsage && [reply[@"err"] containsString:@"usage:"]);
+    }
+    for (NSArray *words in @[@[@"clean", item], @[@"insomnia", @"set", @"battery", @"5"],
+                              @[@"tidy", @"noonoo"], @[@"work", @"wrap-up", item], @[@"restore", wrap.rid],
                               @[@"removal", @"--waiting", @"--delete", @"fixture"], @[@"investigate", item, @"--yes"],
                               @[@"review", @"locohost", @"--now"], @[@"trees", @"remove", item]]) {
         NSDictionary *reply = MMCLIReply(@{@"cli": words, @"noPerson": @YES});
-        REQUIRE([reply[@"status"] intValue] != 0 && [reply[@"err"] containsString:MMM0ReadOnlyReason]);
+        REQUIRE([reply[@"status"] intValue] == MMExitNeedsApp && [reply[@"err"] containsString:MMM0ReadOnlyReason]);
     }
     REQUIRE([MMUndo.shared restore:wrap.rid] && [MMLog.shared lastRow:@"undo"] == before);
     REQUIRE([MMUndo.shared record:wrap.rid].state == MMUndoPending);

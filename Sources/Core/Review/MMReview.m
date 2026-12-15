@@ -1129,7 +1129,10 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
     dispatch_semaphore_t gate = dispatch_semaphore_create(3);
     GrowNumberTables();
     dispatch_apply(picked.count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
-        if (!CanCall(q)) return;
+        // Like batches, check the budget once a slot is available. Three calls
+        // can temporarily reserve every remaining token until their receipts arrive.
+        dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+        if (!CanCall(q)) { dispatch_semaphore_signal(gate); return; }
         MMFinding *f = picked[i];
         NSString *tier = dispatches[f.findingID][@"to"];
         BOOL gather = [tier isEqualToString:@"haiku"];
@@ -1139,7 +1142,6 @@ static NSString *FactsText(MMFinding *f, MMReviewRequest *q) {
         NSString *question = [NSString stringWithFormat:@"%@\n\nThe facts MinMacs has: %@\nThe review's first verdict: %@, %.0f%%: %@",
                               dispatches[f.findingID][@"question"] ?: @"", FactsText(f, q), first.word ?: words.unsure,
                               first.confidence * 100, first.reason ?: @""];
-        dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
         NSDictionary *so = nil; NSString *err = nil;
         MMInvestigation *run = [MMInvestigations.shared dispatch:subject request:q tier:tier question:question
                                                          system:gather ? kEvidenceSystem : [(q.system ?: @"") stringByAppendingString:kConcludeNote]
