@@ -1,0 +1,19 @@
+{
+  "host": "air",
+  "uid": 501,
+  "run": "run_1",
+  "mode": "permanent",
+  "policyVersion": 1,
+  "targets": [
+    {
+      "id": "tree_1",
+      "fingerprint": "abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "id": "tree_2",
+      "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  ],
+  "expiresAt": 1299,
+  "planHash": "51f5f25eceac859a318b36a27f4237fe1534db5a24c33f2814f7923f57be664c"
+}
