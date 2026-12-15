@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hud.state.v1.json",
+  "type": "object",
+  "properties": {
+    "v": {
+      "const": "hud.state.v1"
+    },
+    "host": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "staleAfterSec": {
+      "const": 15
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "enum": [
+            "pressure",
+            "sprint",
+            "idle",
+            "normal",
+            null
+          ]
+        },
+        "cpuPct": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "freeMiB": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "battery": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "quiet": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "phase",
+        "cpuPct",
+        "freeMiB",
+        "battery",
+        "quiet"
+      ],
+      "additionalProperties": false
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "builds",
+              "agents"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 32,
+      "minItems": 0
+    }
+  },
+  "required": [
+    "v",
+    "host",
+    "epoch",
+    "run",
+    "seq",
+    "ts",
+    "staleAfterSec",
+    "summary",
+    "rows"
+  ],
+  "additionalProperties": false,
+  "x-maxBytes": 65535
+}

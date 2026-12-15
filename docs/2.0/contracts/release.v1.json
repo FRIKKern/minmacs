@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "release.v1.json",
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "treeId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "repoId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,32}$"
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 18446744073709551615
+    }
+  },
+  "required": [
+    "host",
+    "treeId",
+    "repoId",
+    "head",
+    "session",
+    "generation",
+    "expiresAt"
+  ],
+  "additionalProperties": false
+}

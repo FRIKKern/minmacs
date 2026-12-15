@@ -1,0 +1,10 @@
+{
+  "host": "air",
+  "uid": 501,
+  "run": "run_1",
+  "mode": "reversible",
+  "policyVersion": 1,
+  "targets": [],
+  "expiresAt": 1299,
+  "planHash": "0d853d237d920184003671762cfed1c002d65e54be50911aa5fa3fba4d0a4530"
+}
