@@ -1,0 +1,25 @@
+va="$MINMACS_HOME/a$$"
+section_tmp="$va"
+mkdir -m 700 "$va"
+python3 -IB test/v2_act/links.py "$MINMACS_HOME/build"
+check "actor: both architectures, closure, signing, symbols and release flags" 0 "$?"
+MM_TEST_MODE=1 MM_ARCH=arm64 BUILD_DIR="$va/bin" ./build.sh --daemon-only &&
+  mv "$va/bin/minmacs-input" "$va/bin/unused-input"
+check "actor: separate test daemon and actor" 0 "$?"
+va_tool() {
+  clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 \
+    -ISources "test/v2_act/$1.c" "$va/bin/libminmacs-act-test.a" -o "$va/bin/$1"
+}
+mkdir -m 700 "$va/j" && va_tool journal && fixture_run 20 "$va/bin/journal" "$va/j"
+check "actor: full disk, short writes, sync failure, corruption, rotation and completion reserve" 0 "$?"
+mkdir -m 700 "$va/r" && va_tool recovery && fixture_run 20 "$va/bin/recovery" "$va/r"
+check "actor: crash boundaries, unknown Q, identity, occupied destination and Studio stop" 0 "$?"
+fixture_run 120 python3 -IB test/v2_act/reversible.py "$va/bin" "$PORT"
+check "actor: authenticated asynchronous act, lossless P1, P2 and R undo, refusal and replay" 0 "$?"
+va_tool ringcheck && fixture_run 60 python3 -IB test/v2_act/migrate_v2.py "$va/bin" "$PORT"
+check "actor: WAL import, gaps, 23 owners, archive, index CRC and oldest open undo once" 0 "$?"
+clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 \
+  -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va/bin/libminmacs-act-test.a" \
+  -framework Foundation -framework Security -framework LocalAuthentication -o "$va/bin/approval" &&
+  fixture_run 5 "$va/bin/approval" "$va"
+check "actor: 299s, 300s before and after approval, and consumed challenge" 0 "$?"

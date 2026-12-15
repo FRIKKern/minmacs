@@ -65,6 +65,7 @@ plan by `planId`, verify its hash and current bindings, and require `reclaim == 
 The only modes are `reversible` and `permanent`. The [rejected request](invalid/act.mode.json)
 keeps the [approved plan](valid/plan.v1.json) hash and changes only the requested mode.
 The pulse service accepts no action verbs.
+See [Reversible actions and returns](actor.md) for peer enrollment, approval, undo and migration.
 
 ## Building and sampling
 

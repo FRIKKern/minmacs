@@ -59,7 +59,7 @@ typedef struct {
     MMRow *row;
     const char *path, *inventory;
     int tree, common, admin;
-    char branch[PATH_MAX], releaseHash[65], receiptHash[65], producerHash[65], indexHash[65];
+    char outputDir[48], branch[PATH_MAX], releaseHash[65], receiptHash[65], producerHash[65], indexHash[65];
     bool caseDrift;
     uint64_t generation;
     char origin[192], head[65], commonPath[PATH_MAX];
@@ -323,8 +323,7 @@ static bool generated(Tree *t, char *list, int n) {
     struct stat st;
     if (strchr(manifest,'/') || fstatat(t->tree,manifest,&st,AT_SYMLINK_NOFOLLOW) ||
         !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0) return false;
-    char *data = malloc(1024*1024);
-    if (!data) return false;
+    char data[65536];
     char chain[65] = "";
     unsigned count = 0;
     for (char *s = list; s < list+n; s += strlen(s)+1) {
@@ -339,15 +338,28 @@ static bool generated(Tree *t, char *list, int n) {
         close(parent);
         if (file < 0) { ok = false; break; }
         ok = !fstat(file,&st) && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_dev == t->p->dev &&
-            st.st_size >= 0 && st.st_size <= 1024*1024 && read(file,data,1024*1024) == st.st_size;
+            st.st_size >= 0;
+        CC_SHA256_CTX ctx;
+        CC_SHA256_Init(&ctx);
+        off_t bytes = 0;
+        while (ok) {
+            ssize_t got = read(file,data,sizeof data);
+            if (!got) break;
+            if (got < 0 || (bytes += got) > st.st_size) { ok=false; break; }
+            CC_SHA256_Update(&ctx,data,(CC_LONG)got);
+        }
+        ok = ok && bytes == st.st_size;
         close(file);
         if (!ok) break;
-        MMHash(data,st.st_size,digest);
+        unsigned char rawHash[32];
+        CC_SHA256_Final(rawHash,&ctx);
+        for (unsigned j=0; j<32; j++) snprintf(digest+2*j,3,"%02x",rawHash[j]);
         int length = snprintf(step,sizeof step,"%s:%s:%s",chain,s,digest);
         MMHash(step,length,chain);
     }
-    free(data);
-    return ok && !strcmp(chain,expected);
+    if (!ok || strcmp(chain,expected)) return false;
+    strcpy(t->outputDir,dir);
+    return true;
 }
 
 // A gitlink can survive the removal of .gitmodules. Likewise status can
@@ -490,10 +502,11 @@ static bool parents(Tree *t, char hash[65]) {
     return true;
 }
 
-static bool configTarget(Tree *t, const char *name) {
+static bool childTarget(Tree *t, const char *name, bool output) {
     struct stat st;
-    if (fstatat(t->tree,name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode) ||
-        st.st_dev != t->p->dev || st.st_nlink != 1 || st.st_size < 0) return false;
+    if (fstatat(t->tree,name,&st,AT_SYMLINK_NOFOLLOW) ||
+        (output ? !S_ISDIR(st.st_mode) : (!S_ISREG(st.st_mode) || st.st_nlink != 1)) ||
+        st.st_dev != t->p->dev || st.st_size < 0) return false;
     char key[256], digest[65];
     int n = snprintf(key,sizeof key,"%s/%s",t->row->id,name);
     MMHash(key,n,digest);
@@ -503,6 +516,16 @@ static bool configTarget(Tree *t, const char *name) {
     strcpy(item->grade,"R");
     strcpy(item->reason,"local_config");
     item->bytes = st.st_size;
+    if (output) {
+        int fd=MMDir(t->tree,name,t->p->dev);
+        if (fd<0) return false;
+        item->bytes=MMUnknownSize;
+        MMMeasure(t->p,fd,item,NULL);
+        close(fd);
+        if (item->bytes==MMUnknownSize) { t->p->reply.count--; return false; }
+        strcpy(item->grade,"P");
+        strcpy(item->reason,"verified");
+    }
     item->dev = (uint32_t)st.st_dev;
     item->ino = st.st_ino;
     item->expires = t->row->expires;
@@ -605,11 +628,17 @@ static const char *check(Tree *t) {
     MMHash(facts,len,t->row->fingerprint);
     if (env || local) {
         unsigned before = t->p->reply.count;
-        if ((env && !configTarget(t,".env")) || (local && !configTarget(t,".env.local"))) {
+        if ((env && !childTarget(t,".env",false)) || (local && !childTarget(t,".env.local",false))) {
             t->p->reply.count = before;
             return "incomplete";
         }
         return "contains_config";
+    }
+    if (t->p->outputTargets && *t->outputDir) {
+        // A generated directory may also contain tracked files. Never
+        // offer it as an independent Trash target in that case.
+        if (!git(t,buf,sizeof buf,"ls-files","-z","--",t->outputDir,NULL) &&
+            !childTarget(t,t->outputDir,true)) return "incomplete";
     }
     strcpy(t->row->grade,"P");
     return "verified";

@@ -120,8 +120,10 @@ The record contains `producer`, `recipe`, `directory`, `outputs`, `pid` and
 For each ignored output in Git's NUL-separated order, hash the previous
 digest, a colon, the relative path, a colon and the lowercase SHA-256 of
 the file. Each digest is lowercase SHA-256 hex. The final digest must equal
-`outputs`. One record can attest at most 2,048 regular files of at most
-1 MiB each under one registered directory. Unknown, linked or changed files
+`outputs`. One record can attest at most 2,048 regular files under one registered
+directory. The verifier streams each file through SHA-256. A verified output
+directory with no tracked files may also appear as a child target on the
+daemon, with its tree ID in `rid`. Unknown, linked or changed files
 prevent eligibility.
 
 ## Boundaries

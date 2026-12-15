@@ -176,13 +176,25 @@ static void stop(int sig) {
     MMStopping = 1;
 }
 
+#ifdef MM_TEST_MODE
+const char *MMActorOptions[12];
+#endif
 int main(int argc, char **argv) {
     umask(077);
     static Daemon daemon;
     const char *root = NULL;
+#ifdef MM_TEST_MODE
+    int options = 0;
+#endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--stay-quiet")) daemon.quiet = true;
 #if MM_TEST_MODE
+        else if (options < 10 && !strcmp(argv[i],"--studio-stop")) MMActorOptions[options++] = argv[i];
+        else if (options < 10 && i+1 < argc && (!strcmp(argv[i],"--test-cdhash-file") ||
+                 !strcmp(argv[i],"--test-la-decision") || !strcmp(argv[i],"--quarantine-root"))) {
+            MMActorOptions[options++] = argv[i];
+            MMActorOptions[options++] = argv[++i];
+        }
         else if (!strcmp(argv[i], "--fixture-idle")) daemon.fixtureIdle = true;
         else if (!strcmp(argv[i], "--slow-probe")) { extern bool MMSlowProbe; MMSlowProbe = true; }
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];

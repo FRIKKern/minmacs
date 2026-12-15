@@ -11,6 +11,10 @@ cat >"$bs/bin/clang" <<'EOF'
 for arg in "$@"; do last=$arg; done
 touch "$last"
 EOF
+cat >"$bs/bin/libtool" <<'EOF'
+#!/bin/sh
+[ "$1" = -static ] && [ "$2" = -o ] && touch "$3"
+EOF
 cat >"$bs/bin/security" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$BS_SECURITY_LOG"
@@ -20,6 +24,7 @@ echo '     1 valid identities found'
 EOF
 cat >"$bs/bin/codesign" <<'EOF'
 #!/bin/sh
+if [ "$2" = -o ] && [ "$3" = runtime ]; then set -- --force "$4" "$5"; fi
 [ "$1" = --force ] && [ "$2" = --sign ] || exit 2
 printf '%s\n' "$3" >"$BS_SIGN_LOG"
 EOF

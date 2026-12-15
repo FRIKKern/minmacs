@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds MinMacs.app, minmacsd and its IOKit sampler. MM_ARCH=arm64 for local builds.
-# Usage: ./build.sh [--install | --no-install | --daemon-only]
+# Usage: ./build.sh [--install | --no-install | --daemon-only | --actor-only]
 #   BUILD_DIR=dir    output folder, default build. Give each parallel build its own.
 #   DEBUG=1          a debug build: -O0 -g and MM_DEBUG, which turns on the main-thread watchdog of Sources/Shell.
 #   MINMACS_SIGN_IDENTITY=name or hash   override signing identity. Use - for ad hoc.
@@ -12,12 +12,15 @@ set -eu
 cd "$(dirname "$0")"
 INSTALL=0
 DAEMON_ONLY=0
+ACTOR_ONLY=0
+ACTOR=minmacs-act
 for a in "$@"; do
   case "$a" in
+    --actor-only) ACTOR_ONLY=1; DAEMON_ONLY=1 ;;
     --daemon-only) DAEMON_ONLY=1 ;;
     --install) INSTALL=1 ;;
     --no-install) INSTALL=0 ;;
-    *) echo "usage: ./build.sh [--install | --no-install | --daemon-only]" >&2; exit 2 ;;
+    *) echo "usage: ./build.sh [--install | --no-install | --daemon-only | --actor-only]" >&2; exit 2 ;;
   esac
 done
 BUILD_DIR="${BUILD_DIR:-build}"
@@ -37,6 +40,7 @@ if [ "${MM_TEST_MODE:-0}" = 1 ]; then
   [ "$DAEMON_ONLY" = 1 ] && [ "$INSTALL" = 0 ] &&
     { [ "${CI:-}" = true ] || [ -n "${MINMACS_PREFS_TRIPWIRE:-}" ]; } ||
     { echo "test mode requires --daemon-only under test.sh or CI" >&2; exit 2; }
+  ACTOR=minmacs-act-test
   PROBE=minmacs-probe-test
   DAEMON=minmacsd-test
   TEST_FLAGS=-DMM_TEST_MODE=1
@@ -265,6 +269,9 @@ Sources/Daemon/MMServer.c
 Sources/Daemon/MMInventory.c
 Sources/Daemon/MMWatch.c
 Sources/Daemon/MMPlan.c
+Sources/Daemon/MMBridge.c
+Sources/Probe/MMRead.c
+Sources/Probe/MMWalk.c
 Sources/Probe/MMActivity.c
 Sources/Probe/MMShared.c
 Sources/Daemon/minmacsd_main.c
@@ -272,8 +279,36 @@ Sources/Daemon/minmacsd_main.c
 LOG="$BUILD_DIR/clang.log"
 OPT="-O2"; [ "${DEBUG:-}" = 1 ] && OPT="-O0 -g -DMM_DEBUG"
 CFLAGS="-std=c11 -D_DARWIN_C_SOURCE -ISources -Wall -Wextra -Werror -mmacosx-version-min=14.0 $OPT $ARCHS"
+SIGN_IDENTITY=${MINMACS_SIGN_IDENTITY:-}
+if [ -z "${MINMACS_SIGN_IDENTITY+x}" ] && [ -t 0 ] && [ "${MINMACS_UNATTENDED:-0}" != 1 ]; then
+  # Choose by certificate type and then by hash, independent of the order of Keychain's results.
+  identities=$(security find-identity -v -p codesigning 2>/dev/null) || identities=
+  SIGN_IDENTITY=$(printf '%s\n' "$identities" | awk '
+    length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ {
+      if ($0 ~ /"Developer ID Application:/) print 1, $2
+      else if ($0 ~ /"(Apple Development|Mac Developer):/) print 2, $2
+      else if ($0 !~ /"(Developer ID Installer|Apple Distribution|3rd Party Mac Developer|Mac App Distribution|iPhone Developer|iPhone Distribution)/) print 3, $2
+    }' | LC_ALL=C sort | awk 'NR == 1 {print $2}')
+fi
+SIGN_IDENTITY=${SIGN_IDENTITY:--}
+# Keep the pure C archive and the three Objective-C boundaries out of the app.
+: >"$LOG"
+ACTLIB="$BUILD_DIR/libminmacs-act.a"
+[ -z "$TEST_FLAGS" ] || ACTLIB="$BUILD_DIR/libminmacs-act-test.a"
+for src in Sources/Actor/*.c Sources/Probe/MMShared.c Sources/Probe/MMRead.c Sources/Probe/MMWalk.c \
+           Sources/Probe/MMFields.c Sources/Probe/MMActivity.c Sources/Probe/MMGit.c \
+           Sources/Core/V2/MMRing.c Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c; do
+  clang $CFLAGS $TEST_FLAGS -DMM_ACTOR_BUILD=1 -c "$src" -o "$CC_TMP/$(basename "$src").o" >>"$LOG" 2>&1 ||
+    { cat "$LOG" >&2; exit 1; }
+done
+libtool -static -o "$ACTLIB" "$CC_TMP"/*.o
+if ! clang $CFLAGS $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc Sources/Actor/*.m "$ACTLIB" \
+    -framework Foundation -framework Security -framework LocalAuthentication -o "$BUILD_DIR/$ACTOR" >>"$LOG" 2>&1 ||
+    grep -q 'warning:' "$LOG"; then cat "$LOG" >&2; exit 1; fi
+codesign --force -o runtime --sign "$SIGN_IDENTITY" "$BUILD_DIR/$ACTOR"
+[ "$ACTOR_ONLY" = 0 ] || exit 0
 # CoreFoundation and IOKit bring in storage and UI frameworks transitively. Keep them in the sensor process.
-if ! clang $CFLAGS $TEST_FLAGS $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >"$LOG" 2>&1 ||
+if ! clang $CFLAGS $TEST_FLAGS -DMM_ACT_BRIDGE=1 $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS $TEST_FLAGS $PROBE_SOURCES -o "$BUILD_DIR/$PROBE" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS Sources/Probe/MMChain.c Sources/Probe/MMRead.c Sources/Probe/MMShared.c -lsqlite3 \
        -o "$BUILD_DIR/minmacs-chain" >>"$LOG" 2>&1 ||
@@ -286,6 +321,9 @@ if ! clang $CFLAGS $TEST_FLAGS $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >"$LOG" 2
        -o "$BUILD_DIR/minmacs-input" >>"$LOG" 2>&1 || grep -q "warning:" "$LOG"; then
   cat "$LOG" >&2; exit 1
 fi
+for binary in "$DAEMON" "$PROBE"; do
+  codesign --force -o runtime --sign "$SIGN_IDENTITY" "$BUILD_DIR/$binary"
+done
 if [ -f registry/producers.tsv ]; then
   mkdir -p "$BUILD_DIR/probe-registry"
   cp registry/producers.tsv "$BUILD_DIR/probe-registry/"
@@ -321,18 +359,6 @@ cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
 mkdir -p "$APP/Contents/Resources/registry/remote"
 cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
 # The entitlements file is the one the release signature uses, so a hardened-runtime signature and this one agree.
-SIGN_IDENTITY=${MINMACS_SIGN_IDENTITY:-}
-if [ -z "${MINMACS_SIGN_IDENTITY+x}" ] && [ -t 0 ] && [ "${MINMACS_UNATTENDED:-0}" != 1 ]; then
-  # Choose by certificate type and then by hash, independent of the order of Keychain's results.
-  identities=$(security find-identity -v -p codesigning 2>/dev/null) || identities=
-  SIGN_IDENTITY=$(printf '%s\n' "$identities" | awk '
-    length($2) == 40 && $2 ~ /^[0-9A-Fa-f]+$/ {
-      if ($0 ~ /"Developer ID Application:/) print 1, $2
-      else if ($0 ~ /"(Apple Development|Mac Developer):/) print 2, $2
-      else if ($0 !~ /"(Developer ID Installer|Apple Distribution|3rd Party Mac Developer|Mac App Distribution|iPhone Developer|iPhone Distribution)/) print 3, $2
-    }' | LC_ALL=C sort | awk 'NR == 1 {print $2}')
-fi
-SIGN_IDENTITY=${SIGN_IDENTITY:--}
 if ! codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"; then
   printf 'Could not sign MinMacs with %s.\n' "$SIGN_IDENTITY" >&2
   exit 1

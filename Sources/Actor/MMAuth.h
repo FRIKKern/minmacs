@@ -1,0 +1,19 @@
+#pragma once
+#include "MMActor.h"
+#include <mach/message.h>
+
+typedef struct {
+    audit_token_t audit;
+    char cdhash[41];
+} MMPeer;
+
+typedef struct {
+    MMPeer peer;
+    char hash[65], rid[65], request[65], mode[12];
+    unsigned char challenge[32];
+    uint64_t started, expires, monoApprovedAt;
+    unsigned count;
+} MMApproval;
+
+bool MMAuthenticate(MMActor *a,int fd,MMPeer *peer);
+bool MMApprove(MMActor *a,MMApproval *binding);

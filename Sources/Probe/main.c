@@ -114,6 +114,7 @@ int main(int argc, char **argv) {
         if (tree) {
             const char *binding = getenv("GIT_BIN");
             if (binding) {
+                p.outputTargets=true;
                 unsigned slot;
                 char extra;
                 if (sscanf(binding,"%u:%llu:%llu%c",&slot,&p.gitDev,&p.gitIno,&extra) == 3 &&

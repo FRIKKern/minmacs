@@ -13,6 +13,9 @@ typedef struct {
 // Owned by the socket thread. Only live plans with a complete binding occupy
 // slots. A retry in the same second may reuse an identical plan.
 static Plan plans[32];
+#ifdef MM_ACT_BRIDGE
+bool MMBridge(const MMState *, const MMRequest *, const char *, uint64_t, const MMRow **, unsigned, char *);
+#endif
 
 static Plan *reserve(uint64_t now, const char *canonical) {
     Plan *oldest = NULL;
@@ -103,6 +106,9 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         }
         MMInventoryUnlockTargets();
         if (!p) return "busy";
+#ifdef MM_ACT_BRIDGE
+        if (!MMBridge(state,q,canonical,expiry,selected,count,NULL)) return "unavailable";
+#endif
         snprintf(binding,sizeof binding,"\"planId\":\"%s\",\"planHash\":\"%s\",\"expiresAtMonoMs\":%llu",
                  p->id,p->hash,expiry*1000);
     }
@@ -147,7 +153,21 @@ static const char *inspect(const MMRequest *q, const MMInventory *inv, char *out
 const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char result[64000]) {
     MMInventory snapshot;
     MMInventoryCopy(&snapshot);
-    if (!strcmp(q->verb,"inspect")) return inspect(q,&snapshot,result);
+    if (!strcmp(q->verb,"inspect")) {
+        const char *error = inspect(q,&snapshot,result);
+#ifdef MM_ACT_BRIDGE
+        if (!error && (!strcmp(q->domain,"jobs") || !strcmp(q->domain,"staged"))) {
+            static char jobs[62000];
+            if (!MMBridge(state,q,NULL,0,NULL,0,jobs)) return "unavailable";
+            if (!strcmp(q->domain,"jobs") && *jobs) {
+                char *end = strchr(result,']'), tail[256];
+                if (!end || strlcpy(tail,end,sizeof tail) >= sizeof tail) return "unavailable";
+                snprintf(end,64000-(end-result),"%s%s%s",end[-1]=='[' ? "" : ",",jobs,tail);
+            }
+        }
+#endif
+        return error;
+    }
     if (!fresh) return "stale";
     return propose(state,q,&snapshot,result);
 }

@@ -36,7 +36,7 @@ from pathlib import Path
 # Each shard runs ./test.sh with its sections, and test.sh runs core first. soak runs in soak.yml, nightly and by hand.
 SHARDS = {
     1: "locohost ask",
-    2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring v2_probe v2_inspect_propose",
+    2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring v2_probe v2_inspect_propose v2_act",
     3: "investigate linked migrate quiet settling shell wire workforest provision release review perms stuck",
     4: "docs gains know noonoo senses window wrapup store ui unsized",
     5: "act bench device history insomnia minmacs polish unattended",
@@ -53,6 +53,7 @@ MACOS_LABEL = "macos"
 # Paths to the review shards that test them, besides the smoke shard 5. The first rule that matches wins; fnmatch's *
 # also matches /. An empty set: shard 5 alone (the gui shards and the bench cover the rest on the train).
 PATH_SHARDS = (
+    (("Sources/Actor/*",), {2}),
     (("docs/PRIVACY.md", "docs/PROVISION.md"), {3}),
     (("*.md", "Sources/UI/*", "tools/render*.m", "tools/render.sh", "tui/*"), set()),
     (("Sources/Core/Act/MMWorktreeAct.*", "Sources/Core/Act/MMUndo*"), {2, 3}),
