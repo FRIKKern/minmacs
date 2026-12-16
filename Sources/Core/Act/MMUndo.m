@@ -987,7 +987,15 @@ static void NoteMissing(NSMutableDictionary *restored, NSArray<NSString *> *miss
 
 /// One plain file or symlink of a folder, by itself. A file is opened without following a link and without waiting,
 /// and copied only when it is still a plain file, so a pipe, a socket or a device put in its place is never read.
-static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
+/// With hold, a plain file is first given a second name in the recovery folder, as -linkTracked: does for tracked files,
+/// issue #305: the inode itself stays, so a write through a descriptor opened before the removal is kept too. The
+/// kernel refuses a link to another volume, and then the file is copied as before.
+static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, BOOL hold) {
+    if (hold && S_ISREG(st->st_mode)) {
+        struct stat after;
+        if (link(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0)
+            return lstat(to.fileSystemRepresentation, &after) == 0 && S_ISREG(after.st_mode) && after.st_ino == st->st_ino;
+    }
     if (S_ISLNK(st->st_mode)) {
         char target[PATH_MAX + 1], had[PATH_MAX + 1];
         ssize_t n = readlink(from.fileSystemRepresentation, target, PATH_MAX);
@@ -1002,7 +1010,9 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
     struct stat now;
     BOOL ok = NO;
     if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {
-        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        // O_EXCL, never a truncating open: a name already there, such as .ENV beside .env on a disk that folds case or a hard
+        // link this save just made, is refused and skipped, never written over, issue #305.
+        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; close(out); }
     }
     close(in);
@@ -1011,7 +1021,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 
 /// A folder entry by entry, when it holds a pipe, a socket or a device or its whole copy failed, issue #97: each plain
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
-static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
+static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total, BOOL hold) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
@@ -1024,16 +1034,22 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
             if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
-        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
+        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st, hold)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
         else [skipped addObject:name];
     }
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
-    return [self recover:files from:root restoreTo:root record:record error:error];
+    return [self recover:files from:root restoreTo:root hold:NO record:record error:error];
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error {
+    return [self recover:files from:root restoreTo:original hold:YES record:record error:error];
+}
+
+/// With hold, each plain file is linked in where the volume allows, RecoverOne, and a folder is saved entry by entry.
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original hold:(BOOL)hold
                record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
@@ -1061,9 +1077,13 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         NSString *to = [dir stringByAppendingPathComponent:rel];
         MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
-        BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
-        if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
-        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
+        BOOL there = lstat(src.fileSystemRepresentation, &own) == 0, folder = there && S_ISDIR(own.st_mode);
+        if (hold && there && S_ISREG(own.st_mode)) {
+            if (RecoverOne(src, to, &own, YES)) { [saved addObject:rel]; total += size; }
+            else [skipped addObject:rel];
+        } else if (hold && folder) RecoverEach(src, to, rel, saved, skipped, &total, YES);
+        else if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
+        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total, NO);
         else [skipped addObject:rel];
     }
     [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": original ?: @"", @"saved": saved, @"skipped": skipped}}];
