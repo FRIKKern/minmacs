@@ -97,3 +97,24 @@ gi_root="$G/identity/includeif-alias"; gi_includeif "$gi_root" alias
 GO=$("$GT" pinned "$gi_root" "$gi_root/wt")
 check "  and one on another name of that git dir matches neither, as git finds it itself" "0|3|0|3|0" \
   "$(gi_field walk)|$(gi_field fresh)|$(gi_field unverified)"
+
+# A .git file whose gitdir ends in a space names that git dir, as git reads it: only the \n and \r at the end are
+# dropped. Beside it, at the same text with no space, sits another repo's admin dir that points back at this .git, so
+# the identity holds for both: trimming the space would pin and publish the other repo's facts under this checkout.
+gi_root="$G/identity/trailing-space"; gi_fixture "$gi_root"
+gi_admin="$gi_root/repo/.git/worktrees/wt"
+mv "$gi_admin" "$gi_admin "
+printf 'gitdir: %s\n' "$gi_admin " >"$gi_root/wt/.git"
+cp -R "$gi_root/other/.git/worktrees/far" "$gi_admin"
+printf '%s\n' "$gi_root/other/.git" >"$gi_admin/commondir"
+printf '%s\n' "$gi_root/wt/.git" >"$gi_admin/gitdir"
+gi_head=$(git -C "$gi_root/wt" rev-parse HEAD 2>/dev/null)
+check "git: git itself reads a gitdir that ends in a space with the space, and the checkout is clean there" "yes|0" \
+  "$(case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in *"/worktrees/wt ") echo yes ;; *) echo no ;; esac)|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
+check "  and the git dir without the space is another repo's, which reads this folder as changed" yes \
+  "$([ "$(git --git-dir="$gi_admin" --work-tree="$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)" -gt 0 ] && echo yes)"
+GO=$("$GT" dirs "$gi_root/wt")
+check "  and MMGitDirsOf keeps the space" True "$(printf '%s' "$GO" | json "str((j['dirs'] or {}).get('gitDir', '').endswith('/worktrees/wt '))")"
+GO=$("$GT" fresh "$gi_root/wt")
+check "  and the pinned fresh read answers this checkout's own repo, never the one without the space" "wt|0|0|0|$gi_head" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"

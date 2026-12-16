@@ -185,8 +185,9 @@ static BOOL NameUsable(NSString *s) {
     return [s rangeOfCharacterFromSet:bad].location == NSNotFound;
 }
 
-/// A small file's text, trimmed, or nil: HEAD, a ref, a .git file, commondir. Text that is not UTF-8, or holds a NUL,
-/// would build a path, so it reads as nil, issue #116, except a symbolic ref, "ref: <name>": its name is shown, so it
+/// A small file's text, trimmed, or nil: HEAD or a ref. A file that names a path reads through PathLine. Text that
+/// is not UTF-8, or holds a NUL, would build a path, so it reads as nil, issue #116, except a symbolic ref,
+/// "ref: <name>": its name is shown, so it
 /// reads with U+FFFD for each such byte, and Resolve never makes a path of it. *unread, when given, turns YES when the
 /// file is there and gives no text, and a ref's folder is no file, as Missing says. Issue #54: open and read, since
 /// Foundation's file read cost most of a warm walk of 300 worktrees, which reads about 15 such files each. Issues #81
@@ -205,7 +206,21 @@ static NSString *Line(NSString *path, BOOL *unread, BOOL ref, int *why) {
 
 NSString *MMReadLine(NSString *path, int *why) { return Line(path, NULL, NO, why); }
 
-static NSString *ReadLine(NSString *path) { return MMReadLine(path, NULL); }
+/// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: the whole text,
+/// with only the \n and \r at its end dropped (read_gitfile_gently, get_common_dir_noenv). Issue #318: a space at
+/// either end stays part of the path, so "gitdir: /repos/admin " names the git dir git uses, never /repos/admin, and
+/// the pin and the identity are about that one. nil, and *unread, as Line gives them.
+static NSString *PathLine(NSString *path, BOOL *unread) {
+    int code = 0;
+    NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &code);
+    BOOL lossy = NO;
+    NSString *s = d ? Text(d.bytes, d.length, &lossy) : nil;
+    if (lossy) s = nil;
+    if (unread) *unread = d ? !s : !Missing(code, NO);
+    NSUInteger n = s.length;
+    while (n && ([s characterAtIndex:n - 1] == '\n' || [s characterAtIndex:n - 1] == '\r')) n--;
+    return [s substringToIndex:n];
+}
 
 /// mtime, size and inode, or "-" when the file is missing. A rewrite of the file always moves it. *why, when given, is
 /// the errno of a stat that failed.
@@ -320,14 +335,15 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     struct stat st;   // stat, not NSFileManager, issue #54: once per worktree on every walk
     if (stat(dotgit.fileSystemRepresentation, &st) != 0) return nil;
     if (S_ISDIR(st.st_mode)) return @{@"gitDir": dotgit, @"common": dotgit};
-    NSString *line = ReadLine(dotgit);
+    NSString *line = PathLine(dotgit, NULL);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
+    if (!gitDir.length) return nil;   // git refuses an empty gitdir; appended to path it would name the checkout
     if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
     if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
-    NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO, NULL);
+    NSString *common = PathLine([gitDir stringByAppendingPathComponent:@"commondir"], &unread);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
     if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
@@ -353,7 +369,7 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
         // The back-pointer: <gitdir>/gitdir names the .git file git wrote for this worktree, relative to the git dir
         // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written, and
         // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
-        NSString *back = ReadLine([gitDir stringByAppendingPathComponent:@"gitdir"]);
+        NSString *back = PathLine([gitDir stringByAppendingPathComponent:@"gitdir"], NULL);
         if (!back.length) return nil;
         if (!back.isAbsolutePath) back = [gitDir stringByAppendingPathComponent:back];
         back = back.stringByStandardizingPath;
