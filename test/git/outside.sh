@@ -100,6 +100,11 @@ od_case n5; od_put "$ODF/global" '[core]\n\tcheckStat = Junk\n'        # environ
 od_case n6; od_put "$ODF/global" '[advice]\n\tdiverging = maybe\n'     # advice.c:187, a key 2.39 does not have
 # What both take: the values in another case, another attr key with no value, a unit.
 od_case n7; od_put "$ODF/global" '[core]\n\tcheckStat = MINIMAL\n\tcommentString = //\n\tlockFilePid = 1\n[attr]\n\ttree = HEAD\n\tother\n[index]\n\tmaxPathLen = 4k\n[advice]\n\tdiverging = FALSE\n'
+# Issue #126, part 2: a global includeIf "gitdir:" that matches the main checkout's git dir alone names a file with a
+# line every command refuses. git stops in the main checkout and works in the linked worktree, whose git dir is
+# main/.git/worktrees/wt. MinMacs judges the worktree by git in that worktree, so the remote branch is gone there.
+od_case m1; od_put "$ODF/global" "[includeIf \"gitdir:$ODD/main/.git\"]\n\tpath = junk.inc\n"
+od_put "$ODF/junk.inc" '[core]\n\tfilemode = maybe\n'
 # Issue #126, part 4: Own()'s branch for Apple's git, the one the shipped app takes. A copy of the Command Line Tools
 # git under a row's root reads the share file next to itself, as the real one reads its own. Skipped where there are
 # no Command Line Tools, or where the copy does not read that file.
@@ -212,6 +217,11 @@ for od_n in n1 n1e n4 n4r n5 n6; do od_row $od_n "origin/$od_n|[gone] or fatal" 
 od_row n2 "origin/n2|[gone] or fatal" "$od_unknown" -
 od_row n3 "origin/n3|[gone] or fatal" "$od_unknown" - XDG_CONFIG_HOME="$OD/files/n3/xdg"
 od_row n7 "origin/n7|[gone]" "$(od_gone n7)" "$OD/files/n7/global"
+# Issue #126, part 2: the junk line stops git in the main checkout only; the worktree's own git is the judge.
+od_m1=$(env -u GIT_CONFIG_NOSYSTEM HOME="$OD/files/m1/home" GIT_CONFIG_SYSTEM="$OD/empty" GIT_CONFIG_GLOBAL="$OD/files/m1/global" \
+  git -C "$ODR/m1/main" status --porcelain >/dev/null 2>&1 && echo passes || echo fatal)
+check "outside m1: git in the main checkout stops" fatal "$od_m1"
+od_row m1 "origin/m1|[gone]" "$(od_gone m1)" "$OD/files/m1/global"
 if [ -n "$od_cltok" ]; then
   # MinMacs's git is the copy: its own share file is read as the repo's, and its status fails there, which keeps.
   od_other=/Library/Developer/CommandLineTools/$od_share
