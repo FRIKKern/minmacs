@@ -349,13 +349,17 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
     if (stat(common.fileSystemRepresentation, &shared) != 0 || !S_ISDIR(shared.st_mode)) return nil;
     if (![gitDir isEqualToString:common]) {
         // The back-pointer: <gitdir>/gitdir names the .git file git wrote for this worktree, relative to the git dir
-        // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written.
+        // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written, and
+        // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
         NSString *back = ReadLine([gitDir stringByAppendingPathComponent:@"gitdir"]);
         if (!back.length) return nil;
         if (!back.isAbsolutePath) back = [gitDir stringByAppendingPathComponent:back];
-        struct stat mine, named;
-        if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.stringByStandardizingPath.fileSystemRepresentation, &named) != 0 ||
+        back = back.stringByStandardizingPath;
+        struct stat mine, named, namedFolder;
+        if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.fileSystemRepresentation, &named) != 0 ||
             mine.st_dev != named.st_dev || mine.st_ino != named.st_ino) return nil;
+        if (stat(back.stringByDeletingLastPathComponent.fileSystemRepresentation, &namedFolder) != 0 ||
+            namedFolder.st_dev != folder.st_dev || namedFolder.st_ino != folder.st_ino) return nil;
     }
     return [NSString stringWithFormat:@"%lld:%llu %lld:%llu:%o %lld:%llu %lld:%llu",
             (long long)folder.st_dev, (unsigned long long)folder.st_ino,

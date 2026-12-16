@@ -41,6 +41,18 @@ GO=$("$GT" fresh "$gi_root/repo")
 check "  and so does the main checkout, which has no back-pointer" "main|0" \
   "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
 
+gi_root="$G/identity/hardlink"; gi_fixture "$gi_root"
+mkdir "$gi_root/wt-hard"; cp "$gi_root/wt/a.txt" "$gi_root/wt-hard/a.txt"
+ln "$gi_root/wt/.git" "$gi_root/wt-hard/.git"
+check "git: the second folder's .git is the original's file by inode" yes \
+  "$([ "$gi_root/wt-hard/.git" -ef "$gi_root/wt/.git" ] && echo yes)"
+GO=$("$GT" fresh "$gi_root/wt-hard")
+check "  and a second folder with a hard-linked .git reads unknown" "None|1" \
+  "$(printf '%s' "$GO" | json "str(j['fresh'])+'|'+str(j['stats'].get('freshUnverified', 0))")"
+GO=$("$GT" fresh "$gi_root/wt")
+check "  and the original still reads its own facts" "wt|0" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
+
 gi_root="$G/identity/relative"; mkdir -p "$gi_root"
 gq init -q "$gi_root/repo"; gc "$gi_root/repo" a.txt a a
 gq -C "$gi_root/repo" -c worktree.useRelativePaths=true worktree add -q -b rel "$gi_root/rel" main
