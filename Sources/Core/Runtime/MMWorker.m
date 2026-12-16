@@ -298,11 +298,11 @@ static NSMutableDictionary *Linked(NSString *dir, NSMutableDictionary *unreadabl
     NSString *line = LinkedLine([dir stringByAppendingPathComponent:@".git"], dir, unreadable);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.isAbsolutePath) gitDir = [dir stringByAppendingPathComponent:gitDir];
+    if (![gitDir hasPrefix:@"/"]) gitDir = [dir stringByAppendingPathComponent:gitDir];   // "~/x" is relative, as git reads it
     gitDir = gitDir.stringByStandardizingPath;
     NSString *common = LinkedLine([gitDir stringByAppendingPathComponent:@"commondir"], dir, unreadable);
     if (!common.length) return nil;
-    if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
+    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
     common = common.stringByStandardizingPath;
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     struct stat st;
