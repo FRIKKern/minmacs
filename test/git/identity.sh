@@ -109,8 +109,12 @@ cp -R "$gi_root/other/.git/worktrees/far" "$gi_admin"
 printf '%s\n' "$gi_root/other/.git" >"$gi_admin/commondir"
 printf '%s\n' "$gi_root/wt/.git" >"$gi_admin/gitdir"
 gi_head=$(git -C "$gi_root/wt" rev-parse HEAD 2>/dev/null)
+case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in
+  *"/worktrees/wt ") gi_seen=yes ;;
+  *) gi_seen=no ;;
+esac
 check "git: git itself reads a gitdir that ends in a space with the space, and the checkout is clean there" "yes|0" \
-  "$(case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in *"/worktrees/wt ") echo yes ;; *) echo no ;; esac)|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
+  "$gi_seen|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
 check "  and the git dir without the space is another repo's, which reads this folder as changed" yes \
   "$([ "$(git --git-dir="$gi_admin" --work-tree="$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)" -gt 0 ] && echo yes)"
 GO=$("$GT" dirs "$gi_root/wt")
@@ -128,8 +132,12 @@ printf '%s\n' "$gi_root/repo/.git" >"$gi_root/wt/~/admin/commondir"
 printf 'gitdir: ~/admin\n' >"$gi_root/wt/.git"
 mkdir -p "$gi_root/repo/.git/info"; printf '/~/\n' >>"$gi_root/repo/.git/info/exclude"
 gi_head=$(git -C "$gi_root/wt" rev-parse HEAD 2>/dev/null)
+case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in
+  *"/wt/~/admin") gi_seen=yes ;;
+  *) gi_seen=no ;;
+esac
 check "git: git itself reads gitdir: ~/admin relative to the checkout, which is clean there" "yes|0" \
-  "$(case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in *"/wt/~/admin") echo yes ;; *) echo no ;; esac)|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
+  "$gi_seen|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
 GO=$("$GT" dirs "$gi_root/wt")
 check "  and MMGitDirsOf reads it relative to the checkout too, never under \$HOME" "True|True" \
   "$(printf '%s' "$GO" | json "str((j['dirs'] or {}).get('gitDir', '').endswith('/wt/~/admin'))+'|'+str((j['dirs'] or {}).get('common', '').endswith('/repo/.git'))")"
