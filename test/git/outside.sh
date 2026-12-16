@@ -298,6 +298,7 @@ clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
   $(find Sources/Core -name '*.m' ! -name MMGitOutside.m | LC_ALL=C sort) test/git/rootprobe.m -framework Cocoa -framework IOKit \
   -framework UserNotifications -lsqlite3 -o "$RP" >"$G/rootprobe-clang.log" 2>&1
 check "outside: the probe builds without MM_TESTS" 0 "$?"
+check "outside: the probe has no warnings" 0 "$(grep -c 'warning:' "$G/rootprobe-clang.log")"
 rp_plain=$("$RP" HOME="$OD/files/o0/home")
 rp_root=$("$RP" HOME="$OD/files/o0/home" MINMACS_TEST_GIT_ROOT="$OD/root")
 check "outside: with no MM_TESTS the system files are the Mac's own" 1 "$(printf '%s\n' "$rp_plain" | grep -c ' /etc/gitconfig$')"

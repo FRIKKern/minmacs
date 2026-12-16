@@ -56,9 +56,11 @@ NSString *MMWFModeLabel(NSString *mode);
 
 #pragma mark Keeps
 
-/// How long activity keeps a worktree, from WORKFOREST_RECENT_HOURS only when MINMACS_HOME is set; otherwise a day.
+/// How long activity keeps a worktree, from WORKFOREST_RECENT_HOURS only in a test build (MM_TESTS) with MINMACS_HOME set;
+/// otherwise a day.
 NSTimeInterval MMWFRecent(void);
-/// How long Proactive waits, from WORKFOREST_PROACTIVE_HOURS only when MINMACS_HOME is set; otherwise a week.
+/// How long Proactive waits, from WORKFOREST_PROACTIVE_HOURS only in a test build (MM_TESTS) with MINMACS_HOME
+/// set; otherwise a week.
 NSTimeInterval MMWFProactiveQuiet(void);
 /// Why a worktree stays whatever the mode, on these facts, or nil when the mode may decide.
 /// Ported from WFWorkKeeps: main checkout, missing folder, another tool's worktree, locked, git facts not known,
