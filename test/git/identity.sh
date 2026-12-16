@@ -144,3 +144,32 @@ check "  and MMGitDirsOf reads it relative to the checkout too, never under \$HO
 GO=$("$GT" fresh "$gi_root/wt")
 check "  and the pinned fresh read answers that checkout's own facts" "wt|0|0|0|$gi_head" \
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"
+
+# Step 3: the walk lists each name with its identity, and a fresh read compares against it, F3, F6 and F8. Each change
+# below leaves a checkout git itself reads whole, back-pointer and all, so only the walk's identity tells it is another.
+gi_relisted() { printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['landed'], j['fresh'], j['unverified'], j['changedSinceWalk'], j['keptSame'], j['othersSame'], j['walked']])"; }
+gi_again() { printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['again'] or {}).get('branch'), j['unverifiedAfter'], j['changedAfter']])"; }
+
+gi_root="$G/identity/readd"; gi_fixture "$gi_root"
+GO=$("$GT" relisted "$gi_root" "$gi_root/wt" readd "$gi_root/other")
+check "git: a worktree removed after the walk and another repo's added at the same path reads unknown, changed since it was listed" \
+  "True|None|1|1|True|True|True" "$(gi_relisted)"
+check "  and the walk it asks for lists the new checkout, whose fresh read answers that repo's branch" "relisted|1|1" "$(gi_again)"
+
+gi_root="$G/identity/prune"; gi_fixture "$gi_root"
+GO=$("$GT" relisted "$gi_root" "$gi_root/wt" prune "$gi_root/repo")
+check "git: git worktree prune and add at the same path after the walk, a new admin dir with the same text, reads unknown" \
+  "True|None|1|1|True|True|True" "$(gi_relisted)"
+check "  and after the next walk it is known again, on its own branch and HEAD" "wt|1|1|True" \
+  "$(gi_again)|$(printf '%s' "$GO" | json "str((j['again'] or {}).get('head') == j['beforeHead'])")"
+
+gi_root="$G/identity/relink"; mkdir -p "$gi_root/one" "$gi_root/two"
+gq init -q "$gi_root/one/repo"; gc "$gi_root/one/repo" a.txt a a
+gq -C "$gi_root/one/repo" worktree add -q -b wt "$gi_root/one/wt" main
+gq init -q "$gi_root/two/repo"; gc "$gi_root/two/repo" b.txt b b
+gq -C "$gi_root/two/repo" worktree add -q -b far "$gi_root/two/wt" main
+ln -s "$gi_root/one" "$gi_root/link"
+GO=$("$GT" relisted "$gi_root/one:$gi_root/two:$gi_root/link" "$gi_root/link/wt" link "$gi_root/two")
+check "git: a root link pointed at another folder after the walk reads its checkout name unknown, and every other name keeps its facts" \
+  "True|None|1|1|True|True|True" "$(gi_relisted)"
+check "  and the next walk lists the name with the checkout the link now leads to" "far|1|1" "$(gi_again)"

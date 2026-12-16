@@ -277,11 +277,19 @@ static NSString *BranchIn(NSString *gitDir) {
     return [head hasPrefix:@"ref: refs/heads/"] ? [head substringFromIndex:16] : nil;
 }
 
+// MMGitFacts.m
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
+
 /// gitDir and common go back too, so the index needs no read of its own to map a change to the worktree, issue #54.
+/// Issue #318, step 3: and the identity the walk listed the checkout with, MMGitIdentityOf's dev:ino of its folder,
+/// .git, git dir and common dir, left out when it cannot be read or the back-pointer does not hold. This child and the
+/// app run in one launch, so dev means the same on both sides of the pipe.
 static NSMutableDictionary *Entry(NSString *path, NSString *repo, NSString *gitDir, NSString *common, BOOL locked) {
     NSMutableDictionary *e = [@{@"path": path, @"repo": repo, @"locked": @(locked), @"gitDir": gitDir, @"common": common} mutableCopy];
     NSString *b = BranchIn(gitDir);
     if (b) e[@"branch"] = b;
+    NSString *identity = MMGitIdentityOf(path, @{@"gitDir": gitDir, @"common": common});
+    if (identity) e[@"identity"] = identity;
     return e;
 }
 
