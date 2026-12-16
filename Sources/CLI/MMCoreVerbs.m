@@ -765,9 +765,14 @@ static int RemovalWaiting(MMArgs *a) {
         [a printJSON:@{@"waiting": j, @"unread": MMRemovalUnreadWrapUps()}];
         return 0;
     }
-    // What a record sent to the Trash and does not name comes last, under its own line, issue #113.
-    NSUInteger inTrash = 0, staged = 0;
-    for (MMRemovalWaitingItem *i in items) { if (i.why == MMRemovalWaitInTrash) inTrash++; else staged++; }
+    // What a record sent to the Trash and does not name comes after, under its own line, issue #113, and the Git
+    // metadata an interrupted worktree removal set aside last, under its own line, issue #305.
+    NSUInteger inTrash = 0, staged = 0, gitAdmin = 0;
+    for (MMRemovalWaitingItem *i in items) {
+        if (i.why == MMRemovalWaitInTrash) inTrash++;
+        else if (i.why == MMRemovalWaitGitAdmin) gitAdmin++;
+        else staged++;
+    }
     if (!staged) [a print:@"Nothing waits in MinMacs's staging folder."];
     else [a print:@"%lu %@ in MinMacs's staging folder for you to decide:", (unsigned long)staged, staged == 1 ? @"item waits" : @"items wait"];
     for (MMRemovalWaitingItem *i in items) {
@@ -775,7 +780,15 @@ static int RemovalWaiting(MMArgs *a) {
             [a print:@"%lu %@ MinMacs sent to the Trash %@ where no record MinMacs can undo names it:", (unsigned long)inTrash, inTrash == 1 ? @"item" : @"items", inTrash == 1 ? @"lies" : @"lie"];
             inTrash = 0;
         }
+        if (i.why == MMRemovalWaitGitAdmin && gitAdmin) {
+            [a print:@"%lu %@ of Git metadata that an interrupted worktree removal set aside:", (unsigned long)gitAdmin, gitAdmin == 1 ? @"folder" : @"folders"];
+            gitAdmin = 0;
+        }
         [a print:@"%@", OneLine([NSString stringWithFormat:@"%@  %@, %@: %@%@.", i.itemID, i.name, MMBytes((uint64_t)i.bytes), i.whyWords, i.detail.length ? [@": " stringByAppendingString:i.detail] : @""])];
+        if (i.why == MMRemovalWaitGitAdmin) {
+            [a print:@"%@", OneLine([NSString stringWithFormat:@"    %@ MinMacs does not act on it. Its worktree is gone, so delete it by hand from %@ once you no longer want it.", i.wasWords, i.stagedAt])];
+            continue;
+        }
         // What MinMacs may not act on is moved by hand: the exact path it waits at, and where it was.
         [a print:@"%@", OneLine([NSString stringWithFormat:@"    %@ %@", i.wasWords,
                  i.canDelete && i.canPutBack ? @"Delete it with --delete, or put it back with --put-back." : i.canDelete ? @"Delete it with --delete."

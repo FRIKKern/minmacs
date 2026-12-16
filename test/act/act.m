@@ -4,6 +4,7 @@
 // Usage: acttest <fixture binary> <fixture dir>
 // Every process, file and repo it acts on is a fixture it or act.sh made inside $MINMACS_HOME.
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and act.sh hands each to check.
+#import <fcntl.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <libproc.h>
 #import <netinet/in.h>
@@ -877,6 +878,51 @@ static void TrackedUmask(void) {
                                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
 }
 
+/// Issue #305: a removed worktree's ignored files are held as its tracked files are. Each plain file is linked into the
+/// recovery folder, also inside an ignored folder, so a write through a descriptor opened before the removal is kept.
+/// A symlink stays a link, and the plain -recover:from:record: still copies.
+static void IgnoredHold(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *tree = Path(@"ignored-hold"), *env = [tree stringByAppendingPathComponent:@".env"];
+    NSString *deep = [tree stringByAppendingPathComponent:@".cache/deep/a.txt"];
+    [fm createDirectoryAtPath:deep.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    Write(env, @"KEEP=1");
+    Write(deep, @"A=1");
+    [fm createSymbolicLinkAtPath:[tree stringByAppendingPathComponent:@".cache/link"] withDestinationPath:@"deep/a.txt" error:nil];
+    NSString *envInode = Inode(env), *deepInode = Inode(deep);
+    int fd = open(env.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CLOEXEC);
+    MMUndoRecord *r = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-hold" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *err = nil;
+    NSString *saved = [MMUndo.shared recover:@[@".env", @".cache"] from:tree restoreTo:tree record:r error:&err];
+    BOOL wrote = fd >= 0 && write(fd, "\nLATE=1", 7) == 7;
+    if (fd >= 0) close(fd);
+    [fm removeItemAtPath:tree error:nil];
+    NSDictionary *payload = MMRecordDict([MMUndo.shared record:r.rid].payload, @"recovery");
+    T(@"ignored hold: each plain file is the same inode in recovery, also inside a folder, and a symlink stays a link",
+      [NSString stringWithFormat:@"%@ %@ deep/a.txt nil", envInode, deepInode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([saved stringByAppendingPathComponent:@".env"]),
+       Inode([saved stringByAppendingPathComponent:@".cache/deep/a.txt"]),
+       [fm destinationOfSymbolicLinkAtPath:[saved stringByAppendingPathComponent:@".cache/link"] error:nil] ?: @"not a link", Or(err)]);
+    T(@"ignored hold: the record names each saved entry and skips none", @".cache/deep/a.txt,.cache/link,.env 0",
+      [NSString stringWithFormat:@"%@ %lu", [[MMRecordStrings(payload, @"saved") sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","],
+       (unsigned long)MMRecordStrings(payload, @"skipped").count]);
+    T(@"ignored hold: a write through a descriptor opened before the removal is kept", @"yes KEEP=1|LATE=1",
+      [NSString stringWithFormat:@"%@ %@", YN(wrote),
+       [[NSString stringWithContentsOfFile:[saved stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil]
+           stringByReplacingOccurrencesOfString:@"\n" withString:@"|"] ?: @"unreadable"]);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+
+    NSString *plain = Path(@"ignored-copy/.env");
+    [fm createDirectoryAtPath:plain.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    Write(plain, @"KEEP=2");
+    MMUndoRecord *c = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-copy" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *copied = [MMUndo.shared recover:@[@".env"] from:plain.stringByDeletingLastPathComponent record:c error:nil];
+    T(@"ignored hold: the plain recover still copies, to another inode", @"yes KEEP=2",
+      [NSString stringWithFormat:@"%@ %@", YN(![Inode(plain) isEqualToString:Inode([copied stringByAppendingPathComponent:@".env"])]),
+       [NSString stringWithContentsOfFile:[copied stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"]);
+    [MMUndo.shared finish:c ok:NO freed:0 error:@"test"];
+}
+
 static void Tools(void) {
     NSString *tool = Path(@"tool.sh"), *junk = Path(@"tool-junk");
     Write(tool, [NSString stringWithFormat:@"#!/bin/sh\nif [ \"$1\" = --dry-run ]; then echo \"would remove tool-junk\"; exit 0; fi\n"
@@ -1077,6 +1123,7 @@ int main(int argc, char **argv) {
         Awake();
         Notify();
         TrackedUmask();
+        IgnoredHold();
         // Stop only what this test started, and only while its start time still matches.
         for (NSValue *v in gStarted) { MMProcKey k; [v getValue:&k size:sizeof k]; if (MMProcAlive(k)) kill(k.pid, SIGKILL); }
         Reap();
