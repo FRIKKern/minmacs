@@ -184,6 +184,12 @@ static void Moved(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(ownItem.canPutBack), YN(besideItem != nil), YN([besideItem.oldPath isEqualToString:second]), YN(besideItem.canPutBack), YN(besideItem.canDelete)]);
     T(@"two folders, forgotten: the adopted item goes back, and the other is neither moved nor deleted", @"nil KEEP=1 SECOND=1",
       [NSString stringWithFormat:@"%@ %@ %@", Or(MMRemovalPutBack(@[part])), Read(env), Read(atBeside)]);
+    // The put-back empties the folder the record names and takes it away. What waits in the other is still listed.
+    besideItem = nil;
+    for (MMRemovalWaitingItem *i in MMRemovalWaiting())
+        if ([i.partRid isEqualToString:part.rid] && [MMRemovalRealPath(i.stagedAt) isEqualToString:MMRemovalRealPath(atBeside)]) besideItem = i;
+    T(@"two folders, forgotten: after the put-back --waiting still lists what waits in the other folder, with no way out of it", @"yes yes no no SECOND=1",
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(besideItem != nil), YN([besideItem.oldPath isEqualToString:second]), YN(besideItem.canPutBack), YN(besideItem.canDelete), Read(atBeside)]);
     [fm removeItemAtPath:atBeside error:nil];
     MMRemovalDropEmptyStagingFolder(beside, wrapUp.rid);
     [fm removeItemAtPath:second error:nil];

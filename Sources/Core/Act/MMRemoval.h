@@ -270,8 +270,8 @@ BOOL MMRemovalStagingOwnName(NSString *name);
 /// the write of the record, or that write was lost. The folder's own list named it before it moved. Each such item
 /// that part r staged by the list's word and that is there, as a "staged" entry {from, to, ino, dev, vol, stranded,
 /// why}, read only. From the staging folder r's "stagedIn" names and the two MinMacs makes for r's Wrap Up, so what a
-/// part left on another volume than its "stagedIn" is still found, issue #79, and none when "stagedIn" is no folder of
-/// MinMacs's. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
+/// part left on another volume than its "stagedIn" is still found, issue #79, also once "stagedIn" is gone, and none
+/// when "stagedIn" is there and is no folder of MinMacs's. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
 NSArray<NSDictionary *> *MMRemovalStranded(MMUndoRecord *r, MMUndoRecord *parent);
 /// Writes into r's "staged" list each item of MMRemovalStranded that lies in r's one staging folder, its "stagedIn" or,
 /// with none, the first folder that holds one, and that passes MMRemovalStagedItemWhyNot, the one check,

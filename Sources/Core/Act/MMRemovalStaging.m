@@ -209,13 +209,16 @@ NSString *MMRemovalStagingFolderOf(MMUndoRecord *r) {
 /// The folders where part r's items may wait: its "stagedIn" first when the record has one, and the two MinMacs would
 /// have made for its Wrap Up, <support>/staged/<rid> and .minmacs-staged-<rid> beside its worktree. A part that staged
 /// on two volumes before one staging folder was the rule left items in both, issue #79: what waits in the other is
-/// still found, though only what waits in "stagedIn" is ever adopted. None when "stagedIn" is no folder of MinMacs's.
+/// still found, though only what waits in "stagedIn" is ever adopted. None when "stagedIn" is there and is no folder of
+/// MinMacs's. A "stagedIn" that is gone, as once a put-back or delete emptied it and took it away, leaves the other two.
 static NSArray<NSString *> *FoldersOf(MMUndoRecord *r, MMUndoRecord *parent) {
     NSMutableArray<NSString *> *out = [NSMutableArray new];
     if (MMRecordHas(r.payload, @"stagedIn")) {
-        NSString *f = MMRemovalStagingFolderOf(r);
-        if (!f) return @[];
-        [out addObject:f];
+        NSString *f = MMRemovalStagingFolderOf(r), *named = MMRecordString(r.payload, @"stagedIn");
+        struct stat st;
+        BOOL gone = named.length && lstat(named.fileSystemRepresentation, &st) != 0 && errno == ENOENT;
+        if (f) [out addObject:f];
+        else if (!gone) return @[];
     }
     NSString *rid = r.parentRid, *support = MMRemovalRealPath(MMSupportDir());
     NSString *own = support ? Ours([[support stringByAppendingPathComponent:@"staged"] stringByAppendingPathComponent:rid], rid) : nil;
