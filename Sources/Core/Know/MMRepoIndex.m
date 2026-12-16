@@ -324,6 +324,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
 
 @implementation MMRepoIndex {
     NSArray<NSString *> *_roots;
+    NSSet<NSString *> *_unverifiedRoots;  // built-in defaults in a guarded folder, not known to exist, issue #311
     NSArray<NSString *> *_realRoots;   // each root resolved by the last walk, in the same order
     NSArray<MMWorktree *> *_trees;     // deepest path first
     NSArray<NSDictionary *> *_unreadableRoots;
@@ -392,17 +393,28 @@ MMRepoIndexStep MMRepoIndexTestStep;
 
 /// The default roots. MINMACS_ROOTS, colon separated, wins. With MINMACS_HOME set and no MINMACS_ROOTS there are
 /// none, so a test never walks the person's folders. Otherwise the core rules' roots list, with WorkForest's
-/// defaults, plus the folders where Cursor and Conductor keep their worktrees.
-static NSArray<NSString *> *DefaultRoots(void) {
+/// defaults, plus the folders where Cursor and Conductor keep their worktrees. unverified gets the built-in defaults
+/// kept only because they lie in a guarded folder, so nothing showed they exist, issue #311.
+static NSArray<NSString *> *DefaultRoots(NSSet<NSString *> **unverified) {
     NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
     NSMutableArray *out = [NSMutableArray new];
+    NSMutableSet *quiet = [NSMutableSet new];
+    *unverified = quiet;
     if (env[@"MINMACS_ROOTS"].length) {
         for (NSString *r in [env[@"MINMACS_ROOTS"] componentsSeparatedByString:@":"]) if (r.length) [out addObject:r.stringByStandardizingPath];
         return out;
     }
-    if (env[@"MINMACS_HOME"].length) return out;
     NSArray *defaults = @[@"~/Documents/GitHub", @"~/Developer", @"~/code", @"~/src", @"~/Projects", @"~/repos", @"~/dev",
                           @"~/.cursor/worktrees", @"~/conductor/workspaces"];
+    if (env[@"MINMACS_HOME"].length) {
+#ifdef MM_TESTS
+        // A check's stand-in for the built-in defaults, so it never walks the person's folders.
+        if (!env[@"MINMACS_TEST_DEFAULT_ROOTS"].length) return out;
+        defaults = [env[@"MINMACS_TEST_DEFAULT_ROOTS"] componentsSeparatedByString:@":"];
+#else
+        return out;
+#endif
+    }
     NSArray *listed = [[MMRules rulesFor:@"core" defaults:@{@"roots": defaults}] entries:@"roots"];
     for (id r in listed) {
         if (![r isKindOfClass:NSString.class]) continue;
@@ -410,7 +422,12 @@ static NSArray<NSString *> *DefaultRoots(void) {
         if ([out containsObject:p]) continue;
         // A guarded root stays in the list without opening it. A failed stat is evidence of absence only for ENOENT
         // or ENOTDIR. The worker records other errors, including those below an otherwise readable root.
-        if (MMPathGuardedWhy(p)) { [out addObject:p]; continue; }
+        // A built-in default kept this way, such as ~/Documents/GitHub, may never have been made.
+        if (MMPathGuardedWhy(p)) {
+            [out addObject:p];
+            if ([defaults containsObject:r]) [quiet addObject:p];
+            continue;
+        }
         struct stat st;
         if (stat(p.fileSystemRepresentation, &st) == 0 ? S_ISDIR(st.st_mode) : errno != ENOENT && errno != ENOTDIR)
             [out addObject:p];
@@ -420,13 +437,17 @@ static NSArray<NSString *> *DefaultRoots(void) {
 
 - (NSArray<NSString *> *)roots {
     @synchronized (self) {
-        if (!_roots) _roots = DefaultRoots();
+        if (!_roots) {
+            NSSet *unverified;
+            _roots = DefaultRoots(&unverified);
+            _unverifiedRoots = unverified;
+        }
         return _roots;
     }
 }
 
 - (void)setRoots:(NSArray<NSString *> *)roots {
-    @synchronized (self) { _roots = [roots copy]; }
+    @synchronized (self) { _roots = [roots copy]; _unverifiedRoots = nil; }
 }
 
 - (NSArray<MMWorktree *> *)worktrees { @synchronized (self) { return _trees ?: @[]; } }
@@ -610,6 +631,8 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
     MMStateFile *file = [MMStateFile fileNamed:@"repo-scan" expert:@"workforest"];
     // Keep the existing key for app notices so a cold scan also preserves pre-upgrade app denials.
     NSString *failureKey = coldCLI ? @"unreadableCLI" : @"unreadable";
+    NSSet<NSString *> *unverified;
+    @synchronized (self) { unverified = _unverifiedRoots; }
     id (^scan)(id) = ^id(id disk) {
         NSDictionary *previous = [disk isKindOfClass:NSDictionary.class] ? disk : @{};
         NSDictionary *oldTrees = [previous[@"trees"] isKindOfClass:NSDictionary.class] ? previous[@"trees"] : nil;
@@ -701,6 +724,9 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
             NSSet *last = counts[path];
             NSString *guard = MMPathGuardedWhy(path);
             if (!last.count && !guard && ![roots containsObject:path] && !reportKeys[path]) continue;
+            // Issue #311: a built-in default that a guard kept unread, such as ~/Documents/GitHub without Full Disk
+            // Access, may not exist. With no checkout seen there before, its denial is no failure to report.
+            if (!last.count && guard && [unverified containsObject:path] && MMBackgroundReadWhyNot(path)) continue;
             NSDictionary *row = @{@"path": path, @"state": @"not readable", @"reason": ScanReason(reported[path], guard),
                                   @"lastKnownCheckouts": last.count ? @(last.count) : NSNull.null};
             [rows addObject:row];
