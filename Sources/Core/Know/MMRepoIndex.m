@@ -1041,7 +1041,8 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     *ran = NO; *changed = NO;
     BOOL fresh = force;   // only factsFor:wait:YES forces; a drop below forces the status alone
     NSDictionary *dirs = nil;
-    @synchronized (self) { dirs = _dirs[path]; }
+    id listed = nil;   // issue #318, step 3: the identity the walk listed path with, read in one lock with its git dirs
+    @synchronized (self) { dirs = _dirs[path]; listed = _identities[path]; }
     NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
     // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again.
@@ -1063,14 +1064,11 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     // Step 3: a name the last walk listed must still be the checkout and git dir it was listed with. A .git replaced
     // since, an admin dir pruned and added again, or a root link pointed elsewhere is another checkout under the same
     // text: its git dir changed since it was listed, so it is unknown until the walk this asks for lists it again. A
-    // name no walk listed, such as a cold CLI read outside the roots, has only the checks above.
-    if (fresh) {
-        id was;
-        @synchronized (self) { was = _identities[path]; }
-        if (was && ![was isEqual:identity]) {
-            [self count:@"freshChangedSinceWalk" by:1];
-            return [self unverified:path];
-        }
+    // name no walk listed, such as a cold CLI read outside the roots, has only the checks above. listed is taken at
+    // the start, so a walk that ends meanwhile and no longer lists path cannot let this read skip the compare.
+    if (fresh && listed && ![listed isEqual:identity]) {
+        [self count:@"freshChangedSinceWalk" by:1];
+        return [self unverified:path];
     }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
