@@ -912,6 +912,25 @@ static void IgnoredHold(void) {
            stringByReplacingOccurrencesOfString:@"\n" withString:@"|"] ?: @"unreadable"]);
     [MMUndo.shared finish:r ok:YES freed:0 error:nil];
 
+    // A name already in the recovery folder, as .ENV is beside .env on a disk that folds case: the second file is
+    // skipped, and neither the saved file nor the first original, which it is a link to, is written over.
+    NSString *first = Path(@"ignored-collide/a"), *second = Path(@"ignored-collide/b");
+    [fm createDirectoryAtPath:first withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:second withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([first stringByAppendingPathComponent:@".env"], @"FIRST=1");
+    Write([second stringByAppendingPathComponent:@".env"], @"SECOND=1");
+    MMUndoRecord *k = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-collide" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *kept = [MMUndo.shared recover:@[@".env"] from:first restoreTo:first record:k error:nil];
+    (void)[MMUndo.shared recover:@[@".env"] from:second restoreTo:second record:k error:nil];
+    NSDictionary *again = MMRecordDict([MMUndo.shared record:k.rid].payload, @"recovery");
+    T(@"ignored hold: a name already saved is skipped, and nothing is written over", @"0 .env FIRST=1 FIRST=1 SECOND=1",
+      [NSString stringWithFormat:@"%lu %@ %@ %@ %@", (unsigned long)MMRecordStrings(again, @"saved").count,
+       [MMRecordStrings(again, @"skipped") componentsJoinedByString:@","],
+       [NSString stringWithContentsOfFile:[kept stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable",
+       [NSString stringWithContentsOfFile:[first stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable",
+       [NSString stringWithContentsOfFile:[second stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"]);
+    [MMUndo.shared finish:k ok:NO freed:0 error:@"test"];
+
     NSString *plain = Path(@"ignored-copy/.env");
     [fm createDirectoryAtPath:plain.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     Write(plain, @"KEEP=2");

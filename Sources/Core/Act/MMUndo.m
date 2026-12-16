@@ -1010,7 +1010,9 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, BOOL
     struct stat now;
     BOOL ok = NO;
     if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {
-        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        // O_EXCL, never a truncating open: a name already there, such as .ENV beside .env on a disk that folds case or a hard
+        // link this save just made, is refused and skipped, never written over, issue #305.
+        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; close(out); }
     }
     close(in);
