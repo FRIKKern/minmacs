@@ -932,10 +932,18 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 #pragma mark Git facts
 
+/// The main checkout's path for the checkout at path with these git dirs: path itself when its git dir is the common
+/// one, else the folder that holds the common .git.
+static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if ([gitDir isEqualToString:common]) return path;
+    return [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+}
+
 /// A change in a known git dir starts no walk, so a branch switch or `git worktree lock` lands here instead.
-/// The checkout is read again from its .git files, with no spawn, and replaces the walked one when its branch
-/// or its lock moved.
-- (void)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs files:(NSDictionary *)files {
+/// The checkout is read again from its .git files, with no spawn, and replaces the walked one when its branch,
+/// its lock or its repo moved. Returns the checkout as the index now holds it, nil when it holds none at path.
+- (MMWorktree *)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs files:(NSDictionary *)files {
     // Issue #54: from what updateOne already read, the branch from HEAD in files and the lock with one stat,
     // where CheckoutAt read .git, commondir and HEAD again for every worktree on every pass.
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
@@ -943,14 +951,16 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     struct stat st;
     BOOL locked = !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
     NSString *branch = files[@"branch"];
-    MMWorktree *now = nil;
+    // Issue #122: the repo too, so a link pointed from a linked worktree to a main checkout on the same branch, with
+    // the same lock, still makes the entry a main checkout.
+    NSString *repo = RepoOf(path, dirs);
+    MMWorktree *now = nil, *had = nil;
     @synchronized (self) {
         NSUInteger i = 0;
         for (MMWorktree *x in _trees) {
             if ([x.path isEqualToString:path]) {
                 BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
-                if (sameBranch && x.locked == locked) return;
-                NSString *repo = isMain ? path : [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+                if (sameBranch && x.locked == locked && [x.repo isEqualToString:repo]) { had = x; break; }
                 now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];   // no realpath in the lock
                 NSMutableArray *trees = [_trees mutableCopy];
                 trees[i] = now;
@@ -961,6 +971,7 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         }
     }
     if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return now ?: had;
 }
 
 /// Issue #122: a link on the way to a checkout was pointed elsewhere after the walk. Its resolved path, its pair and
@@ -976,7 +987,8 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         for (MMWorktree *x in _trees) {
             if (![x.path isEqualToString:path]) { i++; continue; }
             if ([x.realPath isEqualToString:real]) break;   // another pass followed it first
-            now = [MMWorktree path:path real:real repo:x.repo branch:x.branch locked:x.locked];
+            // Another folder may be another kind of checkout: its repo, so isMain, comes from its own git dirs.
+            now = [MMWorktree path:path real:real repo:d ? RepoOf(path, d) : x.repo branch:x.branch locked:x.locked];
             NSMutableArray *trees = [_trees mutableCopy];
             trees[i] = now;
             _trees = [trees copy];   // immutable, as the holder lookups' name table wants
@@ -1022,7 +1034,9 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
-    [self recheckTree:path dirs:dirs files:files];
+    // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.
+    MMWorktree *held = [self recheckTree:path dirs:dirs files:files];
+    if (held) w = held;
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"read", path);
 #endif
