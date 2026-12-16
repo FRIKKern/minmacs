@@ -10,12 +10,15 @@
 //   midpass <root> <path>                 a change that lands in the middle of an update pass: how often git status ran
 //   moves <root> <path> <branch>          FSEvents on, a branch switch and a lock in path: when the index shows each
 //   linked <roots> <file>                 a walk, then a new file beside file handed over by its resolved folder
+//   retarget <link> <to> [name]           a walk under a root that is a link, the link pointed at to, what follows it
 //   keeps <root>                          facts as facts gives them, with the index's branch and git's answer, issue #116
 //   dirs <path>                           the git dir and common dir MMGitDirsOf reads for path, or null
+//   replaced <root> <path> <step> <how> <other>  a fresh read of path while its git dir is replaced at step, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
+#import "Core/Runtime/MMRuntime.h"
 #import <sys/resource.h>
 #import <sys/stat.h>
 #import "../test-time.h"
@@ -285,6 +288,53 @@ static int LostGitfile(NSString *root, NSString *path) {
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     Print(@{ @"before": @((BOOL)(before.head != nil)), @"after": @((BOOL)(after != nil)), @"locked": @(locked.locked),
              @"reason": locked.lockReason ?: NSNull.null });
+    return 0;
+}
+
+/// Issue #318: a fresh read of path while its git dir is replaced at step, read, status or write. how "gitfile" renames
+/// other's .git file over path's, as a tool that re-creates a worktree would; "admin" puts a copy of path's own admin
+/// dir where it was, the same text with another inode. The walk the fresh read asks for waits on the repos queue until
+/// the facts kept for path are read, so nothing but the fresh read can have changed them.
+static int Replaced(NSString *root, NSString *path, NSString *step, NSString *how, NSString *other) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    NSDictionary *dirs = MMGitDirsOf(w.path);
+    MMGitFacts *before = [ix factsFor:w wait:NO];
+    if (!w || !dirs || !before) return 2;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    __block BOOL landed = NO, swapped = NO;
+    MMRepoIndexTestStep = ^(NSString *at, NSString *p) {
+        if (landed || !MMGitOnFreshRead() || ![at isEqualToString:step] || ![p isEqualToString:w.path]) return;
+        landed = YES;
+        if ([how isEqualToString:@"gitfile"]) {
+            NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"], *next = [dotgit stringByAppendingString:@".next"];
+            swapped = [fm copyItemAtPath:[other stringByAppendingPathComponent:@".git"] toPath:next error:nil] &&
+                      rename(next.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0;
+        } else {
+            NSString *admin = dirs[@"gitDir"], *copy = [admin stringByAppendingString:@".copy"];
+            swapped = [fm copyItemAtPath:admin toPath:copy error:nil] &&
+                      [fm moveItemAtPath:admin toPath:[admin stringByAppendingString:@".old"] error:nil] &&
+                      rename(copy.fileSystemRepresentation, admin.fileSystemRepresentation) == 0;
+        }
+    };
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0), s = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSInteger walks = Stat(@"walksDone");
+    __block MMGitFacts *g = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ g = [ix factsFor:w wait:YES]; dispatch_semaphore_signal(s); });
+    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    MMRepoIndexTestStep = nil;
+    MMGitFacts *kept = [ix factsFor:w wait:NO];
+    NSInteger unverified = Stat(@"freshUnverified");
+    dispatch_semaphore_signal(gate);
+    double t0 = Now();
+    while (unverified && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
+    Settle();
+    Drain();
+    Print(@{@"landed": @((BOOL)(landed && swapped)), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
+            @"walked": @((BOOL)(Stat(@"walksDone") > walks)), @"keptSame": @([kept.json isEqual:before.json])});
     return 0;
 }
 
@@ -606,6 +656,44 @@ static int Linked(NSString *roots, NSString *file) {
     return 0;
 }
 
+/// Issue #122: a walk of root, a link to a folder with a checkout name (r unless given), then the link pointed at to,
+/// which holds another checkout of that name. A full drop, as a stream's rescan gives, reads the checkout again by the
+/// path the walk kept: its resolved path follows the link, and its repo and kind come from the new folder's git dirs.
+/// A new file in the new folder, handed over by its resolved folder as the stream names it, then reaches the
+/// checkout's status, all before the next walk.
+static int Retarget(NSString *root, NSString *to, NSString *name) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    root = root.stringByStandardizingPath;
+    ix.roots = @[root];
+    Scan();
+    NSString *kept = [root stringByAppendingPathComponent:name];
+    MMWorktree *was = TreeAt(kept);
+    NSString *before = was.realPath;
+    NSInteger walks = Stat(@"walksDone");
+    BOOL moved = unlink(root.fileSystemRepresentation) == 0 && symlink(to.fileSystemRepresentation, root.fileSystemRepresentation) == 0;
+    [ix invalidate:nil subtrees:NO];
+    Settle();
+    MMWorktree *w = TreeAt(kept);
+    NSInteger had = w ? [ix factsFor:w wait:NO].untracked : -1;
+    char real[PATH_MAX];
+    NSString *dir = realpath([to stringByAppendingPathComponent:name].fileSystemRepresentation, real) ? @(real) : @"";
+    // A process or finding in the new folder, named resolved, is held by the checkout the walk kept.
+    NSString *after = w.realPath, *at = [ix worktreeAt:[dir stringByAppendingPathComponent:@"a.txt"]].path;
+    [@"new\n" writeToFile:[dir stringByAppendingFormat:@"/new-%d.txt", getpid()] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    [ix invalidate:[NSSet setWithObject:dir] subtrees:NO];
+    Settle();
+    MMWorktree *now = TreeAt(kept);
+    MMGitFacts *g = now ? [ix factsFor:now wait:NO] : nil;
+    NSInteger has = g ? g.untracked : -1;
+    Drain();
+    // What kind of checkout each is, and whether its history calls it merged, which a main checkout never is.
+    Print(@{@"moved": @(moved), @"before": before ?: NSNull.null, @"after": after ?: NSNull.null, @"at": at ?: NSNull.null,
+            @"grew": @(has - had), @"walks": @(Stat(@"walksDone") - walks),
+            @"wasMain": @(was.isMain), @"wasRepo": was.repo ?: NSNull.null, @"isMain": @(now.isMain), @"repo": now.repo ?: NSNull.null,
+            @"merged": !g ? @"unknown" : g.merged == MMMergedNone ? @"none" : @"merged"});
+    return 0;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: gittool <command> [args]\n"); return 2; }
@@ -636,8 +724,10 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"midpass"] && a.count == 2) return MidPass(a[0], a[1]);
         if ([cmd isEqualToString:@"moves"] && a.count == 3) return Moves(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"linked"] && a.count == 2) return Linked(a[0], a[1]);
+        if ([cmd isEqualToString:@"retarget"] && (a.count == 2 || a.count == 3)) return Retarget(a[0], a[1], a.count == 3 ? a[2] : @"r");
         if ([cmd isEqualToString:@"keeps"] && a.count == 1) return Keeps(a[0]);
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
+        if ([cmd isEqualToString:@"replaced"] && a.count == 5) return Replaced(a[0], a[1], a[2], a[3], a[4]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");

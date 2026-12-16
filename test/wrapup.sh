@@ -45,18 +45,28 @@ wu_wait() { i=0; while [ $i -lt 100 ] && ! eval "$1"; do sleep 0.1; i=$((i+1)); 
 # process has a file open in it", before anything runs: no record, nothing moved. Only that refusal is tried again, up
 # to 5 times a second apart, each logged with the processes that hold files in the worktree. A refusal that never
 # clears still fails the case's own checks.
+# Issue #122: hosted run 44856171281 failed every check of "wrapup old delete": the run exited 1 with no state, and
+# nothing said why. The run's stderr is kept and goes on to the log as before, and a run that fails with no state in
+# its JSON also prints its exit, its JSON and its stderr, so the next such red says why.
 wu_run() {
   wu_try=0
   while :; do
-    J=$("$T" verb work wrap-up "$1" --json); r=$?
-    [ "$r" = 1 ] && [ "$wu_try" -lt 5 ] || return 0
+    J=$("$T" verb work wrap-up "$1" --json 2>"$wu/run.err"); r=$?
+    [ "$r" = 1 ] && [ "$wu_try" -lt 5 ] || { wu_ran "$1"; return 0; }
     wu_why=$(echo "$J" | json "'' if 'rid' in j else j.get('error') or ''" 2>/dev/null)
-    case "$wu_why" in *": kept: a running process has a file open in it"|*": cannot run now: a running process has a file open in it") ;; *) return 0 ;; esac
+    case "$wu_why" in *": kept: a running process has a file open in it"|*": cannot run now: a running process has a file open in it") ;; *) wu_ran "$1"; return 0 ;; esac
     wu_try=$((wu_try + 1))
     printf '  info  wrapup: try %d was refused before it ran: %s; holding files in it: %s\n' "$wu_try" "$wu_why" \
       "$(lsof -nP +D "$1" 2>/dev/null | awk 'NR > 1 { print $1 "/" $2 }' | sort -u | tr '\n' ' ')"
     sleep 1
   done
+}
+wu_ran() {
+  [ -s "$wu/run.err" ] && cat "$wu/run.err" >&2
+  [ "$r" = 0 ] && return 0
+  [ -n "$(printf '%s' "$J" | json "j.get('state') or ''" 2>/dev/null)" ] && return 0
+  printf '  info  wrapup: the run of %s exited %s with no state; its JSON: %s\n' "$1" "$r" "$(printf '%s' "$J" | tr '\n' ' ' | cut -c1-4000)"
+  printf '  info  wrapup: its stderr: %s\n' "$(tr '\n' ' ' <"$wu/run.err" | cut -c1-4000)"
 }
 
 echo "-- fixtures in $wu"

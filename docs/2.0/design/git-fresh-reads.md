@@ -96,4 +96,6 @@ Each step is one PR of roughly 100 to 200 lines, with its fixtures.
 | 4 | Facts and the `git` cache keyed by folder key. Saved values carry identity. `withFreshGit:` and WorkForest compare by key. F7, F9, plus the existing `fresh.sh` | step 3. **#323 merged**: it changes `MMFactCache` `drop`, `forget` and pending writes |
 | 5 | The removal compares identity right before `git worktree remove`. F11 | step 4 |
 
+**Step 1 as built.** `MMGitIdentityOf` in `MMGitFacts.m` reads the folder, the `.git` entry, the git dir and the common dir by `dev:ino`, and checks the back-pointer. The fresh read compares it at its start (it must be readable and the back-pointer must hold) and again after the `write` hook, with the git dirs read again as text too. A mismatch returns nil, keeps nothing, counts `freshUnverified` and asks for a walk. Fixtures in `test/git/identity.sh`: F1, F2, the admin dir replaced at `write` (case 2), F5, and a back-pointer git writes as a relative path. F6 needs the walk's identity, so it moves to step 3. The log row of section 4 is not written yet.
+
 Only this doc PR can land before #323. Steps 1, 2 and 4 edit code #323 changes, so they start from `main` after it merges. Nothing here changes what #323 does. Its `indexedDirs != dirs` history re-run becomes an identity compare in step 1.

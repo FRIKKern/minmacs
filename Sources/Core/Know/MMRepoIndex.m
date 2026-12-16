@@ -22,6 +22,7 @@
 
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common);
 NSString *MMGitStatusFingerprint(NSDictionary *files);
 NSString *MMGitHistoryFingerprint(NSDictionary *files, BOOL isMain);
@@ -153,12 +154,18 @@ static NSString *Up(NSString *p);   // below: the folder above p
 static MMWorktreeNames *NamesOf(NSArray<MMWorktree *> *trees) {
     static NSMapTable<NSArray *, MMWorktreeNames *> *made;
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    os_unfair_lock_lock(&lock);
-    // By the array's address, not -isEqual:, which would compare every checkout of two lists of one length.
-    if (!made) made = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
-                                               valueOptions:NSPointerFunctionsStrongMemory capacity:4];
-    MMWorktreeNames *x = [made objectForKey:trees];
-    os_unfair_lock_unlock(&lock);
+    // Issue #122: only an array that cannot change is kept by its address. A mutable array, or an ordered set's
+    // .array, which follows its set, copies to a new array; its table is made fresh on every call.
+    BOOL keep = [trees copy] == trees;
+    MMWorktreeNames *x = nil;
+    if (keep) {
+        os_unfair_lock_lock(&lock);
+        // By the array's address, not -isEqual:, which would compare every checkout of two lists of one length.
+        if (!made) made = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                                   valueOptions:NSPointerFunctionsStrongMemory capacity:4];
+        x = [made objectForKey:trees];
+        os_unfair_lock_unlock(&lock);
+    }
     if (x) return x;
     NSMutableDictionary *named = [NSMutableDictionary new], *real = [NSMutableDictionary new];
     for (MMWorktree *w in trees) {
@@ -170,6 +177,7 @@ static MMWorktreeNames *NamesOf(NSArray<MMWorktree *> *trees) {
     }
     x = [MMWorktreeNames new];
     x.named = named; x.real = real;
+    if (!keep) return x;
     os_unfair_lock_lock(&lock);
     [made setObject:x forKey:trees];
     os_unfair_lock_unlock(&lock);
@@ -925,10 +933,18 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 
 #pragma mark Git facts
 
+/// The main checkout's path for the checkout at path with these git dirs: path itself when its git dir is the common
+/// one, else the folder that holds the common .git.
+static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if ([gitDir isEqualToString:common]) return path;
+    return [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+}
+
 /// A change in a known git dir starts no walk, so a branch switch or `git worktree lock` lands here instead.
-/// The checkout is read again from its .git files, with no spawn, and replaces the walked one when its branch
-/// or its lock moved.
-- (void)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs files:(NSDictionary *)files {
+/// The checkout is read again from its .git files, with no spawn, and replaces the walked one when its branch,
+/// its lock or its repo moved. Returns the checkout as the index now holds it, nil when it holds none at path.
+- (MMWorktree *)recheckTree:(NSString *)path dirs:(NSDictionary *)dirs files:(NSDictionary *)files {
     // Issue #54: from what updateOne already read, the branch from HEAD in files and the lock with one stat,
     // where CheckoutAt read .git, commondir and HEAD again for every worktree on every pass.
     NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
@@ -936,14 +952,16 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     struct stat st;
     BOOL locked = !isMain && stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
     NSString *branch = files[@"branch"];
-    MMWorktree *now = nil;
+    // Issue #122: the repo too, so a link pointed from a linked worktree to a main checkout on the same branch, with
+    // the same lock, still makes the entry a main checkout.
+    NSString *repo = RepoOf(path, dirs);
+    MMWorktree *now = nil, *had = nil;
     @synchronized (self) {
         NSUInteger i = 0;
         for (MMWorktree *x in _trees) {
             if ([x.path isEqualToString:path]) {
                 BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
-                if (sameBranch && x.locked == locked) return;
-                NSString *repo = isMain ? path : [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
+                if (sameBranch && x.locked == locked && [x.repo isEqualToString:repo]) { had = x; break; }
                 now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];   // no realpath in the lock
                 NSMutableArray *trees = [_trees mutableCopy];
                 trees[i] = now;
@@ -954,6 +972,53 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         }
     }
     if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return now ?: had;
+}
+
+/// Issue #122: a link on the way to a checkout was pointed elsewhere after the walk. Its resolved path, its pair and
+/// its resolved git dirs follow the link now, not at the next walk, so a change the stream names by the new resolved
+/// path reaches it. YES when it moved. MMRealPathKnown reads realpath only when a stat on the way changed.
+- (BOOL)followLink:(MMWorktree *)w {
+    NSString *path = w.path, *real = MMRealPathKnown(path);
+    if (!real.length || [real isEqualToString:w.realPath]) return NO;
+    NSDictionary *d = MMGitDirsOf(path);   // outside the lock: it reads .git
+    MMWorktree *now = nil;
+    @synchronized (self) {
+        NSUInteger i = 0;
+        for (MMWorktree *x in _trees) {
+            if (![x.path isEqualToString:path]) { i++; continue; }
+            if ([x.realPath isEqualToString:real]) break;   // another pass followed it first
+            // Another folder may be another kind of checkout: its repo, so isMain, comes from its own git dirs.
+            now = [MMWorktree path:path real:real repo:d ? RepoOf(path, d) : x.repo branch:x.branch locked:x.locked];
+            NSMutableArray *trees = [_trees mutableCopy];
+            trees[i] = now;
+            _trees = [trees copy];   // immutable, as the holder lookups' name table wants
+            NSMutableDictionary *pairs = _pairs ? [_pairs mutableCopy] : [NSMutableDictionary new];
+            if ([path isEqualToString:real]) [pairs removeObjectForKey:path];
+            else pairs[path] = real;
+            _pairs = [pairs copy];
+            NSMutableDictionary *realDirs = _realDirs ? [_realDirs mutableCopy] : [NSMutableDictionary new];
+            if (d) {
+                _dirs[path] = d;
+                realDirs[path] = @{@"gitDir": Resolved(d[@"gitDir"], _pairs), @"common": Resolved(d[@"common"], _pairs)};
+            } else {
+                [_dirs removeObjectForKey:path];
+                [realDirs removeObjectForKey:path];
+            }
+            _realDirs = [realDirs copy];
+            break;
+        }
+    }
+    if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return now != nil;
+}
+
+/// Issue #318: a fresh read that cannot confirm which checkout and git dir it read. It answers nil, keeps nothing and
+/// changes no name, since only a walk adds or evicts one: it asks for a walk, which reads the git dirs again.
+- (MMGitFacts *)unverified:(NSString *)path {
+    [self count:@"freshUnverified" by:1];
+    [self refresh:nil];
+    return nil;
 }
 
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
@@ -961,10 +1026,13 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
     NSString *path = w.path;
     *ran = NO; *changed = NO;
+    BOOL fresh = force;   // only factsFor:wait:YES forces; a drop below forces the status alone
     NSDictionary *dirs = nil;
     @synchronized (self) { dirs = _dirs[path]; }
     NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
+    // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again.
+    if (readable && [self followLink:w]) force = YES;
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
     if (!dirs || !readable) {
         @synchronized (self) {
@@ -974,9 +1042,14 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
         if (readable) [_git drop:path];
         return nil;
     }
+    // Issue #318: the checkout and git dir this fresh read is about, read again before it publishes.
+    NSString *identity = fresh ? MMGitIdentityOf(path, dirs) : nil;
+    if (fresh && !identity) return [self unverified:path];
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
-    [self recheckTree:path dirs:dirs files:files];
+    // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.
+    MMWorktree *held = [self recheckTree:path dirs:dirs files:files];
+    if (held) w = held;
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"read", path);
 #endif
@@ -1020,6 +1093,12 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
+    // Issue #318: a .git replaced since the start, at the same path, would give another repo's status under this
+    // HEAD. Unknown then, and nothing kept.
+    if (fresh) {
+        NSDictionary *now = MMGitDirsOf(path);
+        if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity]) return [self unverified:path];
+    }
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.

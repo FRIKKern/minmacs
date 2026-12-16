@@ -4,6 +4,7 @@
 // and the git facts are Core's now, so this file only says what WorkForest knows.
 #import <AppKit/AppKit.h>
 #import "Experts/WorkForest/MMWorkForest.h"
+#import "Core/Know/MMRealPath.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
@@ -43,7 +44,9 @@ static NSString *Real(NSString *path) {
 
 /// Real(w.path) and Real(w.repo), kept for each worktree object, issue #52: the digest and the trees of every build
 /// resolved each checkout's path twice with realpath. The repo index makes a new object whenever it walks a worktree
-/// again, at a change under it and every 10 minutes, and a path that did not resolve is never kept.
+/// again, at a change under it and every 10 minutes, and a path that did not resolve is never kept. Issue #122: a new
+/// object reads through MMRealPathKnown, which the walk already filled, so a walk costs no realpath here. A folder that
+/// is gone still gets its standardized path, as Real gives it, so its finding keeps its id.
 static NSString *RealOf(MMWorktree *w, BOOL repo) {
     static NSMapTable *kept; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     NSString *path = repo ? (w.repo ?: w.path) : w.path;
@@ -54,8 +57,7 @@ static NSString *RealOf(MMWorktree *w, BOOL repo) {
     os_unfair_lock_unlock(&lock);
     NSUInteger at = repo ? 1 : 0;
     if (have && have[at] != NSNull.null && [have[at + 2] isEqualToString:path]) return have[at];
-    char buf[PATH_MAX];
-    NSString *real = realpath(path.fileSystemRepresentation, buf) ? @(buf) : nil;
+    NSString *real = MMRealPathKnown(path);
     if (!real) return path.stringByStandardizingPath;
     os_unfair_lock_lock(&lock);
     NSMutableArray *now = have ? [have mutableCopy] : [@[NSNull.null, NSNull.null, @"", @""] mutableCopy];
