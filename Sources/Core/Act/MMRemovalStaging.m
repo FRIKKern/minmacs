@@ -206,14 +206,20 @@ NSString *MMRemovalStagingFolderOf(MMUndoRecord *r) {
 
 #pragma mark - An item no record names, issue #75
 
-/// The folders where part r's items may wait: its "stagedIn" when the record has one, else the two MinMacs would have
-/// made for its Wrap Up, <support>/staged/<rid> and .minmacs-staged-<rid> beside its worktree.
+/// The folders where part r's items may wait: its "stagedIn" first when the record has one, and the two MinMacs would
+/// have made for its Wrap Up, <support>/staged/<rid> and .minmacs-staged-<rid> beside its worktree. A part that staged
+/// on two volumes before one staging folder was the rule left items in both, issue #79: what waits in the other is
+/// still found, though only what waits in "stagedIn" is ever adopted. None when "stagedIn" is no folder of MinMacs's.
 static NSArray<NSString *> *FoldersOf(MMUndoRecord *r, MMUndoRecord *parent) {
-    if (MMRecordHas(r.payload, @"stagedIn")) { NSString *f = MMRemovalStagingFolderOf(r); return f ? @[f] : @[]; }
-    NSString *rid = r.parentRid, *support = MMRemovalRealPath(MMSupportDir());
     NSMutableArray<NSString *> *out = [NSMutableArray new];
+    if (MMRecordHas(r.payload, @"stagedIn")) {
+        NSString *f = MMRemovalStagingFolderOf(r);
+        if (!f) return @[];
+        [out addObject:f];
+    }
+    NSString *rid = r.parentRid, *support = MMRemovalRealPath(MMSupportDir());
     NSString *own = support ? Ours([[support stringByAppendingPathComponent:@"staged"] stringByAppendingPathComponent:rid], rid) : nil;
-    if (own) [out addObject:own];
+    if (own && ![out containsObject:own]) [out addObject:own];
     NSString *tree = MMRecordString((parent ?: [MMUndo.shared record:rid]).payload, @"path");
     NSString *beside = tree.length > 1 ? Ours([tree.stringByDeletingLastPathComponent stringByAppendingPathComponent:[@".minmacs-staged-" stringByAppendingString:rid]], rid) : nil;
     if (beside && ![out containsObject:beside]) [out addObject:beside];

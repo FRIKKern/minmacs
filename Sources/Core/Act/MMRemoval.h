@@ -269,10 +269,12 @@ BOOL MMRemovalStagingOwnName(NSString *name);
 /// An item its part's record never names, issue #75: MinMacs stopped between the rename into the staging folder and
 /// the write of the record, or that write was lost. The folder's own list named it before it moved. Each such item
 /// that part r staged by the list's word and that is there, as a "staged" entry {from, to, ino, dev, vol, stranded,
-/// why}, read only. Only from the staging folder r's "stagedIn" names, or with none, the two MinMacs makes for r's
-/// Wrap Up. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
+/// why}, read only. From the staging folder r's "stagedIn" names and the two MinMacs makes for r's Wrap Up, so what a
+/// part left on another volume than its "stagedIn" is still found, issue #79, and none when "stagedIn" is no folder of
+/// MinMacs's. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
 NSArray<NSDictionary *> *MMRemovalStranded(MMUndoRecord *r, MMUndoRecord *parent);
-/// Writes into r's "staged" list each item of MMRemovalStranded that passes MMRemovalStagedItemWhyNot, the one check,
+/// Writes into r's "staged" list each item of MMRemovalStranded that lies in r's one staging folder, its "stagedIn" or,
+/// with none, the first folder that holds one, and that passes MMRemovalStagedItemWhyNot, the one check,
 /// so put-back, the delete, the sweep and the waiting list then treat it as any staged item. Never while the process
 /// that runs r's Wrap Up lives, never for a Wrap Up that has no record, never into a record whose lists cannot be read
 /// or that was restored. Returns how many it wrote in.
