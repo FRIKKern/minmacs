@@ -113,6 +113,27 @@ check "roots: recovery clears the notice from status and counts real removals" '
 st_status home denied >"$st_roots/denied-again.json"
 check "roots: a new loss after recovery writes a new notice" 2 "$(st_notices guarded)"
 
+echo "-- an unverified built-in default root in a guarded folder, issue #311"
+# ~/Documents/GitHub without Full Disk Access: the guard stops at Documents, so nothing shows GitHub was ever made.
+st_default() {
+  env -u MINMACS_ROOTS MINMACS_HOME="$st_roots/$1" MINMACS_TEST_DEFAULT_ROOTS="$3" MINMACS_COLD=1 MINMACS_UNATTENDED=1 \
+    perl -e 'alarm shift; exec @ARGV' 45 "$st_bin" roots "$st_roots" "$2"
+}
+st_row="' '.join([r['path'].split('/')[-1], r['state'], str(r['lastKnownCheckouts'])]) if (r := (j.get('unreadableWorktreeRoots') or [{}])[0]).get('path') else 'absent'"
+st_default default-missing denied "$st_roots/guarded/GitHub" >"$st_roots/default-missing.json"
+check "roots: a built-in default never seen in a guarded folder gets no unreadable row" absent \
+  "$(json "$st_row" <"$st_roots/default-missing.json")"
+st_n=$(st_notices guarded/GitHub default-missing)
+check "roots: and no notice" 0 "${st_n:-0}"
+st_status configured-missing denied json "$st_roots/guarded/GitHub" >"$st_roots/configured-missing.json"
+check "roots: the same path as a configured root is still reported on its first scan" 'GitHub not readable None' \
+  "$(json "$st_row" <"$st_roots/configured-missing.json")"
+st_default default-seen granted "$st_roots/guarded" >/dev/null
+st_default default-seen denied "$st_roots/guarded" >"$st_roots/default-seen.json"
+check "roots: a built-in default with checkouts seen before is reported with its count" 'guarded not readable 2' \
+  "$(json "$st_row" <"$st_roots/default-seen.json")"
+check "roots: and gets its notice" 1 "$(st_notices guarded default-seen)"
+
 echo "-- linked worktree metadata can be denied even when stat succeeds"
 st_extra="$st_roots/open/extra"
 st_commondir="$st_roots/guarded/repo/.git/worktrees/extra/commondir"
