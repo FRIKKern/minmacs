@@ -139,6 +139,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (NSArray<MMWorktree *> *)worktrees;
 /// Roots the last scan could not read. Each row holds path, state, reason and lastKnownCheckouts, null when unknown.
 /// The last known checkouts are kept for reporting only. They are outside the live worktree list and review.
+/// A built-in default root in a guarded folder, such as ~/Documents/GitHub without Full Disk Access, may never have
+/// been made, so it gets no row and no notice until a checkout was seen there, issue #311. A configured root does.
 - (NSArray<NSDictionary *> *)unreadableRoots;
 /// YES once a walk of the roots has ended with an answer, so an empty list means none were found. NO before that,
 /// while the first walk runs, and after a walk the worker failed. Any queue, never blocks.
