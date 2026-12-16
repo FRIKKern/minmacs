@@ -214,6 +214,20 @@ check "  and a new file, named by its resolved folder, reaches the status under 
 GO=$("$GT" linked "$GL/code:$GL/my/docs/root" "$GL/code/r.wt/a/a.txt")
 check "git: with the link and its target both listed, a new file reaches every name of its checkout" \
   "code/r.wt/a my/docs/root/r.wt/a" "$(gl_trees grew)"
+
+echo "-- a root that is a link, pointed elsewhere between walks, issue #122"
+# Two folders, each with a repo r, and a root that is a link to the first. After the walk the link is pointed at the
+# second. The checkout the walk kept as root/r follows the link when its facts are read again, before the next walk:
+# its resolved path is the new r, a path in the new r is held by it, and a new file there, named by its resolved
+# folder as the stream names it, reaches its status. Before, all three stayed with the old target until the next walk.
+GR="$G/rt"; mkdir -p "$GR/one" "$GR/two"; ln -s "$GR/one" "$GR/root"
+for d in one two; do gq init -q "$GR/$d/r"; gc "$GR/$d/r" a.txt "$d" "$d"; done
+GO=$("$GT" retarget "$GR/root" "$GR/two")
+gr_rel="replace('$GR/', '').replace('${GR#/private}/', '')"
+check "git: under a root that is a link, the walk resolves its checkout through the link" "True one/r" \
+  "$(printf '%s' "$GO" | json "'%s %s' % (j['moved'], (j['before'] or '').$gr_rel)")"
+check "  and after the link moves, before the next walk, the checkout follows it, holds the new folder and sees its file" \
+  "two/r root/r 1 0" "$(printf '%s' "$GO" | json "'%s %s %s %s' % ((j['after'] or '').$gr_rel, (j['at'] or '').$gr_rel, j['grew'], j['walks'])")"
 . test/git/bytes.sh
 . test/git/config.sh
 . test/git/outside.sh

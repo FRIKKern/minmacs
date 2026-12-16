@@ -153,12 +153,18 @@ static NSString *Up(NSString *p);   // below: the folder above p
 static MMWorktreeNames *NamesOf(NSArray<MMWorktree *> *trees) {
     static NSMapTable<NSArray *, MMWorktreeNames *> *made;
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    os_unfair_lock_lock(&lock);
-    // By the array's address, not -isEqual:, which would compare every checkout of two lists of one length.
-    if (!made) made = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
-                                               valueOptions:NSPointerFunctionsStrongMemory capacity:4];
-    MMWorktreeNames *x = [made objectForKey:trees];
-    os_unfair_lock_unlock(&lock);
+    // Issue #122: only an array that cannot change is kept by its address. A mutable array, or an ordered set's
+    // .array, which follows its set, copies to a new array; its table is made fresh on every call.
+    BOOL keep = [trees copy] == trees;
+    MMWorktreeNames *x = nil;
+    if (keep) {
+        os_unfair_lock_lock(&lock);
+        // By the array's address, not -isEqual:, which would compare every checkout of two lists of one length.
+        if (!made) made = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                                   valueOptions:NSPointerFunctionsStrongMemory capacity:4];
+        x = [made objectForKey:trees];
+        os_unfair_lock_unlock(&lock);
+    }
     if (x) return x;
     NSMutableDictionary *named = [NSMutableDictionary new], *real = [NSMutableDictionary new];
     for (MMWorktree *w in trees) {
@@ -170,6 +176,7 @@ static MMWorktreeNames *NamesOf(NSArray<MMWorktree *> *trees) {
     }
     x = [MMWorktreeNames new];
     x.named = named; x.real = real;
+    if (!keep) return x;
     os_unfair_lock_lock(&lock);
     [made setObject:x forKey:trees];
     os_unfair_lock_unlock(&lock);
@@ -956,6 +963,43 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
 }
 
+/// Issue #122: a link on the way to a checkout was pointed elsewhere after the walk. Its resolved path, its pair and
+/// its resolved git dirs follow the link now, not at the next walk, so a change the stream names by the new resolved
+/// path reaches it. YES when it moved. MMRealPathKnown reads realpath only when a stat on the way changed.
+- (BOOL)followLink:(MMWorktree *)w {
+    NSString *path = w.path, *real = MMRealPathKnown(path);
+    if (!real.length || [real isEqualToString:w.realPath]) return NO;
+    NSDictionary *d = MMGitDirsOf(path);   // outside the lock: it reads .git
+    MMWorktree *now = nil;
+    @synchronized (self) {
+        NSUInteger i = 0;
+        for (MMWorktree *x in _trees) {
+            if (![x.path isEqualToString:path]) { i++; continue; }
+            if ([x.realPath isEqualToString:real]) break;   // another pass followed it first
+            now = [MMWorktree path:path real:real repo:x.repo branch:x.branch locked:x.locked];
+            NSMutableArray *trees = [_trees mutableCopy];
+            trees[i] = now;
+            _trees = [trees copy];   // immutable, as the holder lookups' name table wants
+            NSMutableDictionary *pairs = _pairs ? [_pairs mutableCopy] : [NSMutableDictionary new];
+            if ([path isEqualToString:real]) [pairs removeObjectForKey:path];
+            else pairs[path] = real;
+            _pairs = [pairs copy];
+            NSMutableDictionary *realDirs = _realDirs ? [_realDirs mutableCopy] : [NSMutableDictionary new];
+            if (d) {
+                _dirs[path] = d;
+                realDirs[path] = @{@"gitDir": Resolved(d[@"gitDir"], _pairs), @"common": Resolved(d[@"common"], _pairs)};
+            } else {
+                [_dirs removeObjectForKey:path];
+                [realDirs removeObjectForKey:path];
+            }
+            _realDirs = [realDirs copy];
+            break;
+        }
+    }
+    if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+    return now != nil;
+}
+
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
 /// no checkout. ran is YES when git ran, changed when the facts differ from the cached ones.
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
@@ -965,6 +1009,8 @@ static void MarkFor(NSString *d, NSArray<MMWorktree *> *trees, NSDictionary<NSSt
     @synchronized (self) { dirs = _dirs[path]; }
     NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
+    // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again.
+    if (readable && [self followLink:w]) force = YES;
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
     if (!dirs || !readable) {
         @synchronized (self) {
