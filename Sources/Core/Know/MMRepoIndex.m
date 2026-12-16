@@ -22,6 +22,7 @@
 
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common);
 NSString *MMGitStatusFingerprint(NSDictionary *files);
 NSString *MMGitHistoryFingerprint(NSDictionary *files, BOOL isMain);
@@ -1012,11 +1013,20 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     return now != nil;
 }
 
+/// Issue #318: a fresh read that cannot confirm which checkout and git dir it read. It answers nil, keeps nothing and
+/// changes no name, since only a walk adds or evicts one: it asks for a walk, which reads the git dirs again.
+- (MMGitFacts *)unverified:(NSString *)path {
+    [self count:@"freshUnverified" by:1];
+    [self refresh:nil];
+    return nil;
+}
+
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
 /// no checkout. ran is YES when git ran, changed when the facts differ from the cached ones.
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
     NSString *path = w.path;
     *ran = NO; *changed = NO;
+    BOOL fresh = force;   // only factsFor:wait:YES forces; a drop below forces the status alone
     NSDictionary *dirs = nil;
     @synchronized (self) { dirs = _dirs[path]; }
     NSDictionary *indexedDirs = dirs;
@@ -1032,6 +1042,9 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         if (readable) [_git drop:path];
         return nil;
     }
+    // Issue #318: the checkout and git dir this fresh read is about, read again before it publishes.
+    NSString *identity = fresh ? MMGitIdentityOf(path, dirs) : nil;
+    if (fresh && !identity) return [self unverified:path];
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
     // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.
@@ -1080,6 +1093,12 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
+    // Issue #318: a .git replaced since the start, at the same path, would give another repo's status under this
+    // HEAD. Unknown then, and nothing kept.
+    if (fresh) {
+        NSDictionary *now = MMGitDirsOf(path);
+        if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity]) return [self unverified:path];
+    }
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.

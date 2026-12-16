@@ -1,0 +1,61 @@
+echo "-- fresh reads check which checkout and git dir they read, issue #318"
+# A linked worktree of one repo, and one of another repo with untracked files, so a status read through the other
+# repo's git dir differs from the worktree's own. Changes land through MMRepoIndexTestStep, with no sleeps.
+gi_fixture() { # root
+  mkdir -p "$1"
+  gq init -q "$1/repo"; gc "$1/repo" a.txt a a
+  gq -C "$1/repo" worktree add -q -b wt "$1/wt" main
+  gq init -q "$1/other"; gc "$1/other" b.txt b b
+  gq -C "$1/other" worktree add -q -b far "$1/far" main
+  for gi_n in 1 2 3; do printf 'x\n' >"$1/far/untracked-$gi_n.txt"; done
+}
+gi_field() { printf '%s' "$GO" | json "str(j['$1'])"; }
+
+gi_root="$G/identity/gitfile-write"; gi_fixture "$gi_root"
+GO=$("$GT" replaced "$gi_root" "$gi_root/wt" write gitfile "$gi_root/far")
+check "git: a .git renamed over to another repo's worktree as the fresh read publishes is replaced" True "$(gi_field landed)"
+check "  and the fresh read answers unknown, keeps the walk's facts and asks for a walk" "None|1|True|True" \
+  "$(gi_field fresh)|$(gi_field unverified)|$(gi_field keptSame)|$(gi_field walked)"
+
+gi_root="$G/identity/gitfile-read"; gi_fixture "$gi_root"
+GO=$("$GT" replaced "$gi_root" "$gi_root/wt" read gitfile "$gi_root/far")
+check "git: a .git renamed over to another repo's worktree before git status runs is replaced" True "$(gi_field landed)"
+check "  and the other repo's status is neither answered nor kept under this HEAD" "None|1|True" \
+  "$(gi_field fresh)|$(gi_field unverified)|$(gi_field keptSame)"
+
+gi_root="$G/identity/admin-write"; gi_fixture "$gi_root"
+GO=$("$GT" replaced "$gi_root" "$gi_root/wt" write admin "$gi_root/far")
+check "git: the worktree's admin dir replaced at the same path as the fresh read publishes is replaced" True "$(gi_field landed)"
+check "  and the same text with another inode answers unknown" "None|1|True" \
+  "$(gi_field fresh)|$(gi_field unverified)|$(gi_field keptSame)"
+
+gi_root="$G/identity/copy"; gi_fixture "$gi_root"
+cp -R "$gi_root/wt" "$gi_root/wt-copy"
+GO=$("$GT" fresh "$gi_root/wt-copy")
+check "git: a copied checkout, whose admin dir points back at the original, reads unknown" "None|1" \
+  "$(printf '%s' "$GO" | json "str(j['fresh'])+'|'+str(j['stats'].get('freshUnverified', 0))")"
+GO=$("$GT" fresh "$gi_root/wt")
+check "  and the original still reads its own facts" "wt|0" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
+GO=$("$GT" fresh "$gi_root/repo")
+check "  and so does the main checkout, which has no back-pointer" "main|0" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
+
+gi_root="$G/identity/hardlink"; gi_fixture "$gi_root"
+mkdir "$gi_root/wt-hard"; cp "$gi_root/wt/a.txt" "$gi_root/wt-hard/a.txt"
+ln "$gi_root/wt/.git" "$gi_root/wt-hard/.git"
+check "git: the second folder's .git is the original's file by inode" yes \
+  "$([ "$gi_root/wt-hard/.git" -ef "$gi_root/wt/.git" ] && echo yes)"
+GO=$("$GT" fresh "$gi_root/wt-hard")
+check "  and a second folder with a hard-linked .git reads unknown" "None|1" \
+  "$(printf '%s' "$GO" | json "str(j['fresh'])+'|'+str(j['stats'].get('freshUnverified', 0))")"
+GO=$("$GT" fresh "$gi_root/wt")
+check "  and the original still reads its own facts" "wt|0" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
+
+gi_root="$G/identity/relative"; mkdir -p "$gi_root"
+gq init -q "$gi_root/repo"; gc "$gi_root/repo" a.txt a a
+gq -C "$gi_root/repo" -c worktree.useRelativePaths=true worktree add -q -b rel "$gi_root/rel" main
+GO=$("$GT" fresh "$gi_root/rel")
+check "git: a worktree whose back-pointer git may write as a relative path reads its facts" "rel|0" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
