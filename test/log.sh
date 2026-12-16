@@ -162,6 +162,8 @@ check "log: one function writes setting rows, and one writes keep rows" "1 1" \
   "$(grep -rc 'append:MMLogSettingTable' Sources | awk -F: '{s+=$2} END {print s+0}') $(grep -rc 'append:MMLogKeepTable' Sources | awk -F: '{s+=$2} END {print s+0}')"
 check "log: every pref of review.model is written through MMSetSetting, with who" 0 \
   "$(grep -rn 'MMSetPref(MMReviewModelKey' Sources | grep -c .)"
+check "log: Show One Icon and the old removal choice are written through MMSetSetting, with who, issue #153" "0 0 1 1" \
+  "$(grep -rn 'MMSetPref(MMOneIconKey' Sources | grep -c .) $(grep -rn 'MMSetPref(MMRemovalKey' Sources | grep -c .) $(grep -c 'MMSetSetting(MMOneIconKey, @(on), @"settings")' Sources/Shell/MMShell.m) $(grep -c 'MMSetSetting(MMRemovalKey, nil, @"start")' Sources/Core/Act/MMRemoval.m)"
 check "log: the login switch, Start, the unattended skip of the welcome and the old Settings window log the login item" "3 1" \
   "$(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMWindowController.m) $(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMShell.m)"
 check "log: the keep-awake switches write undo records, so they need no setting row" "2 0" \
