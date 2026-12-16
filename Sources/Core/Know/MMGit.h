@@ -153,7 +153,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// counts and merge kind, is keyed by HEAD, the default branch's tip, the upstream's tip and the fetch time.
 /// wait NO returns what is cached, possibly stale, or nil, reads nothing from disk, and queues an update on the
 /// git queue when a change marked the worktree. wait YES runs git now for the status and for a moved history,
-/// on its own Know queue, and returns nil on main.
+/// on its own Know queue, and returns nil on main. Issue #318: wait YES also returns nil, keeps nothing and asks for a
+/// walk when it cannot confirm which checkout and git dir it read, at its start and again before it publishes.
 - (MMGitFacts *)factsFor:(MMWorktree *)w wait:(BOOL)wait;
 /// The quick Sizer tier for the worktree, through the worker, cached across launches. The keys are allocated,
 /// freedIfDeleted, files and errors. A change inside the worktree marks its size stale. wait NO returns the last
@@ -175,7 +176,7 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (void)startWatching;
 - (void)stopWatching;
 /// Counters since launch, for the checks and the bench: walks, walksDone, updates, fingerprintReads, statusRuns,
-/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, and lastUpdateMs, lastUpdateRan and
+/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, and lastUpdateMs, lastUpdateRan and
 /// lastUpdateChecked for the last pass.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
