@@ -59,3 +59,41 @@ gq -C "$gi_root/repo" -c worktree.useRelativePaths=true worktree add -q -b rel "
 GO=$("$GT" fresh "$gi_root/rel")
 check "git: a worktree whose back-pointer git may write as a relative path reads its facts" "rel|0" \
   "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('branch'))+'|'+str(j['stats'].get('freshUnverified', 0))")"
+
+# Step 2: git on the fresh read runs pinned to the git dir it checked, GIT_DIR and GIT_WORK_TREE, F4 and F10.
+gi_root="$G/identity/swapback"; gi_fixture "$gi_root"
+GO=$("$GT" replaced "$gi_root" "$gi_root/wt" status swapback "$gi_root/far")
+check "git: a .git swapped to another repo's as git status runs, and back before the fresh read publishes, is swapped both ways" \
+  "True|True" "$(gi_field landed)|$(gi_field restored)"
+check "  and git with no pin reads the other repo's index for this folder while it is swapped" True \
+  "$(printf '%s' "$GO" | json "str(j['unpinned']['dirty'] + j['unpinned']['untracked'] > 0)")"
+check "  and the pinned fresh read answers this checkout's own counts, verified, and keeps them" "0|0|0|True" \
+  "$(printf '%s' "$GO" | json "str((j['fresh'] or {}).get('dirty'))+'|'+str((j['fresh'] or {}).get('untracked'))+'|'+str(j['unverified'])+'|'+str(j['keptSame'])")"
+
+# An includeIf "gitdir:" in the repo's config that ignores the worktree's untracked files. The pin gives git the git dir
+# in the form git finds it itself, so the include matches pinned exactly where it matches unpinned: the real path,
+# and not another name of the same folder, such as the one without /private that NSString's standardizing gives.
+gi_includeif() { # root form: real or alias
+  mkdir -p "$1"
+  gq init -q "$1/repo"; gc "$1/repo" a.txt a a
+  gq -C "$1/repo" worktree add -q -b wt "$1/wt" main
+  for gi_n in 1 2 3; do printf 'x\n' >"$1/wt/untracked-$gi_n.txt"; done
+  printf 'untracked-*.txt\n' >"$1/ignore"
+  printf '[core]\n\texcludesFile = %s\n' "$1/ignore" >"$1/excludes.inc"
+  gi_admin=$(cd "$1/repo/.git/worktrees/wt" && pwd -P)
+  if [ "$2" = alias ]; then
+    case "$gi_admin" in
+      /private/*) gi_admin=${gi_admin#/private} ;;
+      *) ln -s "$1" "$1-link"; gi_admin="$1-link/repo/.git/worktrees/wt" ;;
+    esac
+  fi
+  gq -C "$1/repo" config "includeIf.gitdir:$gi_admin.path" "$1/excludes.inc"
+}
+gi_root="$G/identity/includeif-real"; gi_includeif "$gi_root" real
+GO=$("$GT" pinned "$gi_root" "$gi_root/wt")
+check "git: an includeIf \"gitdir:\" on the git dir's real path counts the same unpinned and pinned" "0|0|0|0|0" \
+  "$(gi_field walk)|$(gi_field fresh)|$(gi_field unverified)"
+gi_root="$G/identity/includeif-alias"; gi_includeif "$gi_root" alias
+GO=$("$GT" pinned "$gi_root" "$gi_root/wt")
+check "  and one on another name of that git dir matches neither, as git finds it itself" "0|3|0|3|0" \
+  "$(gi_field walk)|$(gi_field fresh)|$(gi_field unverified)"

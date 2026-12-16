@@ -154,7 +154,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// wait NO returns what is cached, possibly stale, or nil, reads nothing from disk, and queues an update on the
 /// git queue when a change marked the worktree. wait YES runs git now for the status and for a moved history,
 /// on its own Know queue, and returns nil on main. Issue #318: wait YES also returns nil, keeps nothing and asks for a
-/// walk when it cannot confirm which checkout and git dir it read, at its start and again before it publishes.
+/// walk when it cannot confirm which checkout and git dir it read, at its start and again before it publishes. Its git
+/// runs pinned to that git dir and folder, with GIT_DIR and GIT_WORK_TREE, so it cannot find another .git meanwhile.
 - (MMGitFacts *)factsFor:(MMWorktree *)w wait:(BOOL)wait;
 /// The quick Sizer tier for the worktree, through the worker, cached across launches. The keys are allocated,
 /// freedIfDeleted, files and errors. A change inside the worktree marks its size stale. wait NO returns the last

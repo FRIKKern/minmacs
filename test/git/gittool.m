@@ -14,6 +14,7 @@
 //   keeps <root>                          facts as facts gives them, with the index's branch and git's answer, issue #116
 //   dirs <path>                           the git dir and common dir MMGitDirsOf reads for path, or null
 //   replaced <root> <path> <step> <how> <other>  a fresh read of path while its git dir is replaced at step, #318
+//   pinned <root> <path>                  a walk's unpinned counts and a fresh read's pinned ones for path, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Know/MMGit.h"
@@ -46,6 +47,7 @@ static NSMutableSet<NSString *> *statusPaths;
 static NSMutableSet<NSString *> *replayDirs, *replayRescans;
 
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
+NSDictionary *MMGitStatusOf(NSString *dir, NSDictionary *pin, NSMutableDictionary *counts);
 
 /// A watch can receive delayed setup events or a rescan alongside a Git operation. Match walk requests to
 /// the batch that triggered them, including requests that are still delayed or coalesced in the index.
@@ -293,7 +295,9 @@ static int LostGitfile(NSString *root, NSString *path) {
 
 /// Issue #318: a fresh read of path while its git dir is replaced at step, read, status or write. how "gitfile" renames
 /// other's .git file over path's, as a tool that re-creates a worktree would; "admin" puts a copy of path's own admin
-/// dir where it was, the same text with another inode. The walk the fresh read asks for waits on the repos queue until
+/// dir where it was, the same text with another inode; "swapback" moves path's .git aside for a copy of other's at
+/// step and renames it back at write, so a check before and after git sees the same file. unpinned is what git status
+/// with no pin says while other's .git is in place. The walk the fresh read asks for waits on the repos queue until
 /// the facts kept for path are read, so nothing but the fresh read can have changed them.
 static int Replaced(NSString *root, NSString *path, NSString *step, NSString *how, NSString *other) {
     MMRepoIndex *ix = MMRepoIndex.shared;
@@ -304,12 +308,25 @@ static int Replaced(NSString *root, NSString *path, NSString *step, NSString *ho
     MMGitFacts *before = [ix factsFor:w wait:NO];
     if (!w || !dirs || !before) return 2;
     NSFileManager *fm = NSFileManager.defaultManager;
-    __block BOOL landed = NO, swapped = NO;
+    NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"], *next = [dotgit stringByAppendingString:@".next"];
+    NSString *aside = [w.path stringByAppendingString:@".git-aside"];   // beside the folder, so git status never sees it
+    BOOL back = [how isEqualToString:@"swapback"];
+    __block BOOL landed = NO, swapped = NO, restored = NO;
+    __block NSDictionary *unpinned = nil;
     MMRepoIndexTestStep = ^(NSString *at, NSString *p) {
-        if (landed || !MMGitOnFreshRead() || ![at isEqualToString:step] || ![p isEqualToString:w.path]) return;
+        if (!MMGitOnFreshRead() || ![p isEqualToString:w.path]) return;
+        if (back && swapped && !restored && [at isEqualToString:@"write"]) {
+            restored = rename(aside.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0;
+            return;
+        }
+        if (landed || ![at isEqualToString:step]) return;
         landed = YES;
-        if ([how isEqualToString:@"gitfile"]) {
-            NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"], *next = [dotgit stringByAppendingString:@".next"];
+        if (back) {
+            swapped = rename(dotgit.fileSystemRepresentation, aside.fileSystemRepresentation) == 0 &&
+                      [fm copyItemAtPath:[other stringByAppendingPathComponent:@".git"] toPath:next error:nil] &&
+                      rename(next.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0;
+            if (swapped) unpinned = MMGitStatusOf(w.path, nil, nil);
+        } else if ([how isEqualToString:@"gitfile"]) {
             swapped = [fm copyItemAtPath:[other stringByAppendingPathComponent:@".git"] toPath:next error:nil] &&
                       rename(next.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0;
         } else {
@@ -333,8 +350,29 @@ static int Replaced(NSString *root, NSString *path, NSString *step, NSString *ho
     while (unverified && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
     Settle();
     Drain();
-    Print(@{@"landed": @((BOOL)(landed && swapped)), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
-            @"walked": @((BOOL)(Stat(@"walksDone") > walks)), @"keptSame": @([kept.json isEqual:before.json])});
+    Print(@{@"landed": @((BOOL)(landed && swapped)), @"restored": @((BOOL)restored), @"fresh": g ? g.json : NSNull.null,
+            @"unverified": @(unverified), @"walked": @((BOOL)(Stat(@"walksDone") > walks)),
+            @"keptSame": @((BOOL)[kept.json isEqual:before.json]), @"unpinned": unpinned ?: NSNull.null});
+    return 0;
+}
+
+/// Issue #318, F10: the counts a walk's update pass gets from git with no pin, and the counts a fresh read gets from
+/// git pinned with GIT_DIR and GIT_WORK_TREE. An includeIf "gitdir:" must match both the same.
+static int Pinned(NSString *root, NSString *path) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    MMGitFacts *walk = [ix factsFor:w wait:NO];
+    if (!w || !walk) return 2;
+    __block MMGitFacts *g = nil;
+    dispatch_semaphore_t s = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ g = [ix factsFor:w wait:YES]; dispatch_semaphore_signal(s); });
+    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    Drain();
+    Print(@{@"walk": [NSString stringWithFormat:@"%ld|%ld", (long)walk.dirty, (long)walk.untracked],
+            @"fresh": g ? [NSString stringWithFormat:@"%ld|%ld", (long)g.dirty, (long)g.untracked] : NSNull.null,
+            @"unverified": @(Stat(@"freshUnverified"))});
     return 0;
 }
 
@@ -728,6 +766,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"keeps"] && a.count == 1) return Keeps(a[0]);
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
         if ([cmd isEqualToString:@"replaced"] && a.count == 5) return Replaced(a[0], a[1], a[2], a[3], a[4]);
+        if ([cmd isEqualToString:@"pinned"] && a.count == 2) return Pinned(a[0], a[1]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");

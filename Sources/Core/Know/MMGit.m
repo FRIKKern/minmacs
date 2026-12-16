@@ -39,21 +39,36 @@ NSDictionary<NSString *, NSString *> *MMGitEnvironment(void) {
     return env;
 }
 
-/// Runs git with input on stdin. The CLI and the checks may call it from any thread but main.
-NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
+/// Issue #318: MMGitEnvironment with GIT_DIR and GIT_WORK_TREE from pin, which MMGitPinOf makes for a fresh read, so
+/// git cannot find another .git while it runs. nil or an empty pin gives MMGitEnvironment as it is.
+static NSDictionary<NSString *, NSString *> *PinnedEnvironment(NSDictionary<NSString *, NSString *> *pin) {
+    if (!pin.count) return MMGitEnvironment();
+    NSMutableDictionary *e = [MMGitEnvironment() mutableCopy];
+    for (NSString *k in @[@"GIT_DIR", @"GIT_WORK_TREE"]) if (pin[k].length) e[k] = pin[k];
+    return e;
+}
+
+/// Runs git with input on stdin, pinned to pin's git dir and work tree when pin is given. The CLI and the checks may
+/// call it from any thread but main.
+NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                           NSDictionary<NSString *, NSString *> *pin, int *status) {
     if (status) *status = -1;
     if (NSThread.isMainThread) return nil;   // main never waits on a process
     NSString *git = MMGitPath();
     if (!git || !dir.length) return nil;
     NSData *out = nil;
     MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args ?: @[]], input,
-                          MMGitEnvironment(), nil, timeout, &out, NULL);
+                          PinnedEnvironment(pin), nil, timeout, &out, NULL);
     if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     NSString *s = [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
     if (!s) s = [[NSString alloc] initWithData:out encoding:NSISOLatin1StringEncoding];
     while ([s hasSuffix:@"\n"]) s = [s substringToIndex:s.length - 1];
     return s;
+}
+
+NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
+    return MMGitPinnedInput(dir, args, input, timeout, nil, status);
 }
 
 NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, int *status) {
@@ -75,7 +90,9 @@ NSNumber *MMGitParseCount(NSString *output) {
 
 /// git one | git patch-id --stable, piped through Bash so a long diff streams and either failure is reported.
 /// That pipe took WorkForest's peak from 1,192 MB to 3 MB in TESTS.md question 7. Returns patch-id's output.
-NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
+/// Both gits are pinned to pin's git dir and work tree when pin is given, issue #318.
+NSString *MMGitPinnedPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                              NSDictionary<NSString *, NSString *> *pin, int *status) {
     if (status) *status = -1;
     if (NSThread.isMainThread) return nil;
     NSString *git = MMGitPath();
@@ -84,10 +101,14 @@ NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input,
     NSString *script = @"g=\"$0\"; d=\"$1\"; shift; \"$g\" -C \"$d\" --no-pager \"$@\" | \"$g\" -C \"$d\" patch-id --stable";
     NSData *out = nil;
     MMRunResult r = MMRun(@"/bin/bash", [@[@"-o", @"pipefail", @"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
-                          MMGitEnvironment(), nil, timeout, &out, NULL);
+                          PinnedEnvironment(pin), nil, timeout, &out, NULL);
     if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     return [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
+}
+
+NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status) {
+    return MMGitPinnedPatchIds(dir, args, input, timeout, nil, status);
 }
 
 MMWorktree *MMWorktreeFresh(MMWorktree *w) {

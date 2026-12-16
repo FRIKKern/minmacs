@@ -15,8 +15,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status);
-NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status);
+NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                           NSDictionary<NSString *, NSString *> *pin, int *status);                    // MMGit.m
+NSString *MMGitPinnedPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                              NSDictionary<NSString *, NSString *> *pin, int *status);
 NSArray *MMGitConfigItems(NSData *bytes, NSString *file);                                    // MMGitConfig.m
 NSDictionary *MMGitConfigUpstream(NSString *common, NSString *gitDir, NSString *branch, id (^load)(NSString *path));
 
@@ -367,6 +369,28 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
             (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
 }
 
+/// Issue #318, step 2: GIT_DIR and GIT_WORK_TREE for the git a fresh read runs, so it reads the git dir dirs name and
+/// cannot find another .git while it runs. Each is the real path, as git gives a git dir it finds itself through a
+/// .git file, and a work tree, so an includeIf "gitdir:" matches as it does unpinned. Each must still be the folder
+/// and git dir its text names, by dev:ino. git checks who owns a checkout only when it finds the git dir itself, so a
+/// checkout or git dir another user owns gets no pin, as unpinned git refuses it. nil when any of it does not hold.
+NSDictionary<NSString *, NSString *> *MMGitPinOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSString *gitDir = dirs[@"gitDir"];
+    if (!path.length || !gitDir.length) return nil;
+    char tree[PATH_MAX], git[PATH_MAX];
+    if (!realpath(path.fileSystemRepresentation, tree) || !realpath(gitDir.fileSystemRepresentation, git)) return nil;
+    struct stat named, real, entry;
+    uid_t me = geteuid();
+    if (stat(path.fileSystemRepresentation, &named) != 0 || stat(tree, &real) != 0 || !S_ISDIR(real.st_mode) ||
+        named.st_dev != real.st_dev || named.st_ino != real.st_ino || real.st_uid != me) return nil;
+    if (lstat([path stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &entry) != 0 || entry.st_uid != me) return nil;
+    if (stat(gitDir.fileSystemRepresentation, &named) != 0 || stat(git, &real) != 0 || !S_ISDIR(real.st_mode) ||
+        named.st_dev != real.st_dev || named.st_ino != real.st_ino || real.st_uid != me) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    return @{@"GIT_DIR": [fm stringWithFileSystemRepresentation:git length:strlen(git)],
+             @"GIT_WORK_TREE": [fm stringWithFileSystemRepresentation:tree length:strlen(tree)]};
+}
+
 /// Everything git's files tell with no spawn, plus the stamps the fingerprints are made of. Issue #116: what cannot be
 /// known is said so, never left out as none. headUnread: HEAD, or the sha its branch names, cannot be known, so the
 /// history layer counts nothing as 0. upUnread: the upstream cannot be known, so it is not gone. stashes -1.
@@ -442,15 +466,16 @@ static void Count(NSMutableDictionary *counts, NSString *key, NSInteger n) {
     @synchronized (counts) { counts[key] = @([counts[key] integerValue] + n); }
 }
 
-static NSString *Git(NSString *dir, NSArray *args, NSTimeInterval timeout, int *st, NSMutableDictionary *counts) {
+/// git in dir, pinned to pin's git dir and work tree when pin is given, issue #318.
+static NSString *Git(NSString *dir, NSArray *args, NSTimeInterval timeout, int *st, NSDictionary *pin, NSMutableDictionary *counts) {
     Count(counts, @"gitRuns", 1);
-    return MMGitInput(dir, args, nil, timeout, st);
+    return MMGitPinnedInput(dir, args, nil, timeout, pin, st);
 }
 
-/// Uncommitted and untracked counts from `git status`. -1 for both when git could not tell.
-NSDictionary *MMGitStatusOf(NSString *dir, NSMutableDictionary *counts) {
+/// Uncommitted and untracked counts from `git status`. -1 for both when git could not tell. pin, from MMGitPinOf, or nil.
+NSDictionary *MMGitStatusOf(NSString *dir, NSDictionary *pin, NSMutableDictionary *counts) {
     int st = -1;
-    NSString *out = Git(dir, @[@"status", @"--porcelain=v1", @"--untracked-files=normal", @"--ignore-submodules=dirty"], kGitStatus, &st, counts);
+    NSString *out = Git(dir, @[@"status", @"--porcelain=v1", @"--untracked-files=normal", @"--ignore-submodules=dirty"], kGitStatus, &st, pin, counts);
     if (st != 0 || !out) return @{@"dirty": @(-1), @"untracked": @(-1)};
     NSInteger dirty = 0, untracked = 0;
     for (NSString *l in [out componentsSeparatedByString:@"\n"]) {
@@ -467,9 +492,9 @@ static NSArray<NSString *> *Lines(NSString *s) {
 }
 
 /// "a\tb" from rev-list --left-right --count, as two numbers. NO when git failed.
-static BOOL LeftRight(NSString *dir, NSString *range, NSInteger *left, NSInteger *right, NSMutableDictionary *counts) {
+static BOOL LeftRight(NSString *dir, NSString *range, NSInteger *left, NSInteger *right, NSDictionary *pin, NSMutableDictionary *counts) {
     int st = -1;
-    NSString *out = Git(dir, @[@"rev-list", @"--left-right", @"--count", range, @"--"], kGitShort, &st, counts);
+    NSString *out = Git(dir, @[@"rev-list", @"--left-right", @"--count", range, @"--"], kGitShort, &st, pin, counts);
     NSArray *p = [out componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (st != 0 || p.count < 2) return NO;
     *left = [p.firstObject integerValue]; *right = [p.lastObject integerValue];
@@ -487,7 +512,7 @@ static NSString *MMPatchIdFromCache(MMFactCache *cache, NSString *key) {
 /// The patch id of every commit in shas, from the cache or computed now for the ones it has not seen.
 /// A commit with an empty diff is stored as "", so it is not asked for again.
 static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSString *> *shas, MMFactCache *cache,
-                                                      NSMutableDictionary *counts) {
+                                                      NSDictionary *pin, NSMutableDictionary *counts) {
     NSMutableDictionary *ids = [NSMutableDictionary new];
     NSMutableArray *missing = [NSMutableArray new];
     for (NSString *c in shas) {
@@ -498,8 +523,8 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
     Count(counts, @"gitRuns", 2);
     int st = -1;
     NSData *input = [[[missing componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    NSString *out = MMGitPatchIds(dir, @[@"diff-tree", @"--stdin", @"-p", @"--root", @"--no-color", @"--no-ext-diff", @"--no-renames"],
-                                  input, kGitPatch, &st);
+    NSString *out = MMGitPinnedPatchIds(dir, @[@"diff-tree", @"--stdin", @"-p", @"--root", @"--no-color", @"--no-ext-diff", @"--no-renames"],
+                                        input, kGitPatch, pin, &st);
     if (st != 0 || !out) return nil;
     for (NSString *line in Lines(out)) {
         NSArray *p = [line componentsSeparatedByString:@" "];
@@ -515,22 +540,22 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
 
 /// Patch or squash: every branch commit, or the branch's whole change as one patch, equals a default-branch
 /// commit made since the merge base. Returns NO if Git could not finish the comparison.
-static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache,
+static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache, NSDictionary *pin,
                           NSMutableDictionary *counts, MMMergeKind *kind) {
     Count(counts, @"squashChecks", 1);
     int st = -1;
-    NSString *base = Git(dir, @[@"merge-base", def, head], kGitShort, &st, counts);
+    NSString *base = Git(dir, @[@"merge-base", def, head], kGitShort, &st, pin, counts);
     if (st == 1) return YES;   // unrelated histories have no merge base
     if (st != 0 || !IsSha(base)) return NO;
     NSArray *onDefault = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kDefaultCommits],
-                                          [NSString stringWithFormat:@"%@..%@", base, def], @"--"], kGitShort, &st, counts));
+                                          [NSString stringWithFormat:@"%@..%@", base, def], @"--"], kGitShort, &st, pin, counts));
     if (st != 0) return NO;
     if (!onDefault.count) return YES;   // the default branch did not move since the fork
     NSArray *onBranch = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kBranchCommits + 1],
-                                         [NSString stringWithFormat:@"%@..%@", base, head], @"--"], kGitShort, &st, counts));
+                                         [NSString stringWithFormat:@"%@..%@", base, head], @"--"], kGitShort, &st, pin, counts));
     if (st != 0) return NO;
     BOOL perCommit = onBranch.count > 0 && onBranch.count <= kBranchCommits;
-    NSDictionary *ids = PatchIds(dir, perCommit ? [onDefault arrayByAddingObjectsFromArray:onBranch] : onDefault, cache, counts);
+    NSDictionary *ids = PatchIds(dir, perCommit ? [onDefault arrayByAddingObjectsFromArray:onBranch] : onDefault, cache, pin, counts);
     if (!ids) return NO;
     NSMutableSet *defaultIds = [NSMutableSet new];
     for (NSString *c in onDefault) if ([ids[c] length]) [defaultIds addObject:ids[c]];
@@ -545,7 +570,8 @@ static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCa
     NSString *whole = MMPatchIdFromCache(cache, key);
     if (!whole) {
         Count(counts, @"gitRuns", 2);
-        NSString *out = MMGitPatchIds(dir, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"], nil, kGitPatch, &st);
+        NSString *out = MMGitPinnedPatchIds(dir, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"], nil,
+                                            kGitPatch, pin, &st);
         if (st != 0 || !out) return NO;
         whole = [out componentsSeparatedByString:@" "].firstObject ?: @"";
         whole = [whole stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -557,8 +583,9 @@ static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCa
 }
 
 /// The history layer: last commit time, counts against the default branch, the upstream and the remotes,
-/// and how the branch reached the default branch. The main checkout is never called merged.
-NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSMutableDictionary *counts) {
+/// and how the branch reached the default branch. The main checkout is never called merged. pin, from MMGitPinOf, or nil.
+NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSDictionary *pin,
+                             NSMutableDictionary *counts) {
     NSString *head = files[@"head"];
     // No commit yet, or issue #116, a HEAD that cannot be known: its commits are not counted, and so not 0.
     if (!head) return [files[@"headUnread"] boolValue] ? @{@"merged": @"none", @"notInDefault": @(-1), @"unpushed": @(-1)}
@@ -566,7 +593,7 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSMutableDictionary *h = [NSMutableDictionary new];
     int st = -1;
     // The time and the subject in one run: the subject is the rest of the line after the time.
-    NSString *ct = Git(dir, @[@"show", @"-s", @"--format=%ct %s", head, @"--"], kGitShort, &st, counts);
+    NSString *ct = Git(dir, @[@"show", @"-s", @"--format=%ct %s", head, @"--"], kGitShort, &st, pin, counts);
     if (st == 0 && ct.longLongValue > 0) h[@"lastCommit"] = @(ct.longLongValue);
     NSRange space = [ct rangeOfString:@" "];
     if (st == 0 && space.location != NSNotFound) {
@@ -576,14 +603,14 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSInteger left = 0, right = 0;
     NSString *def = files[@"defTip"];
     if (def) {
-        BOOL ok = LeftRight(dir, [NSString stringWithFormat:@"%@...%@", def, head], &left, &right, counts);
+        BOOL ok = LeftRight(dir, [NSString stringWithFormat:@"%@...%@", def, head], &left, &right, pin, counts);
         h[@"notInDefault"] = ok ? @(right) : @(-1);
         h[@"behindDefault"] = ok ? @(left) : @(-1);
     }
-    if (files[@"upTip"] && LeftRight(dir, [NSString stringWithFormat:@"%@...%@", files[@"upTip"], head], &left, &right, counts)) {
+    if (files[@"upTip"] && LeftRight(dir, [NSString stringWithFormat:@"%@...%@", files[@"upTip"], head], &left, &right, pin, counts)) {
         h[@"behind"] = @(left); h[@"ahead"] = @(right);
     }
-    NSString *n = Git(dir, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], kGitShort, &st, counts);
+    NSString *n = Git(dir, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], kGitShort, &st, pin, counts);
     h[@"unpushed"] = st == 0 ? @(n.integerValue) : @(-1);
     h[@"onRemote"] = @(st == 0 && n.integerValue == 0);
 
@@ -591,9 +618,9 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSInteger notIn = Int(h[@"notInDefault"], -1);
     if (!isMain && def && notIn == 0) kind = MMMergedAncestor;
     else if (!isMain && def && notIn > 0) {
-        Git(dir, @[@"diff", @"--quiet", @"--no-ext-diff", def, head, @"--"], kGitShort, &st, counts);
+        Git(dir, @[@"diff", @"--quiet", @"--no-ext-diff", def, head, @"--"], kGitShort, &st, pin, counts);
         if (st == 0) kind = MMMergedTree;
-        else if (st != 1 || !PatchOrSquash(dir, def, head, patchIds, counts, &kind)) return h;
+        else if (st != 1 || !PatchOrSquash(dir, def, head, patchIds, pin, counts, &kind)) return h;
     }
     h[@"merged"] = MergeWords()[kind];
     return h;

@@ -23,11 +23,13 @@
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
 NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
+NSDictionary<NSString *, NSString *> *MMGitPinOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common);
 NSString *MMGitStatusFingerprint(NSDictionary *files);
 NSString *MMGitHistoryFingerprint(NSDictionary *files, BOOL isMain);
-NSDictionary *MMGitStatusOf(NSString *dir, NSMutableDictionary *counts);
-NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSMutableDictionary *counts);
+NSDictionary *MMGitStatusOf(NSString *dir, NSDictionary *pin, NSMutableDictionary *counts);
+NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSDictionary *pin,
+                             NSMutableDictionary *counts);
 @interface MMGitFacts (MMValue)
 + (instancetype)fromValue:(NSDictionary *)value;
 @end
@@ -1042,9 +1044,11 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         if (readable) [_git drop:path];
         return nil;
     }
-    // Issue #318: the checkout and git dir this fresh read is about, read again before it publishes.
+    // Issue #318: the checkout and git dir this fresh read is about, read again before it publishes. git runs pinned
+    // to them, so a .git swapped while it runs and swapped back before the check cannot lend it another repo.
     NSString *identity = fresh ? MMGitIdentityOf(path, dirs) : nil;
-    if (fresh && !identity) return [self unverified:path];
+    NSDictionary *pin = fresh ? MMGitPinOf(path, dirs) : nil;
+    if (fresh && (!identity || !pin)) return [self unverified:path];
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
     // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.
@@ -1073,7 +1077,7 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
 #ifdef MM_TESTS
         if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
 #endif
-        status = MMGitStatusOf(path, counts); [self count:@"statusRuns" by:1]; *ran = YES;
+        status = MMGitStatusOf(path, pin, counts); [self count:@"statusRuns" by:1]; *ran = YES;
     }
     BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
     if (countsKnown && files[@"head"] && files[@"defTip"])
@@ -1081,7 +1085,7 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
                       [history[@"behindDefault"] isKindOfClass:NSNumber.class] && [history[@"behindDefault"] integerValue] >= 0;
     if (!countsKnown || ![history[@"merged"] isKindOfClass:NSString.class] ||
         (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
-        history = MMGitHistoryOf(path, files, w.isMain, _patchIds, counts);
+        history = MMGitHistoryOf(path, files, w.isMain, _patchIds, pin, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;
     }
@@ -1094,10 +1098,12 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
 #endif
     // Issue #318: a .git replaced since the start, at the same path, would give another repo's status under this
-    // HEAD. Unknown then, and nothing kept.
+    // HEAD, and a pin that names other folders now ran git on what is no longer this checkout. Unknown then, and
+    // nothing kept.
     if (fresh) {
         NSDictionary *now = MMGitDirsOf(path);
-        if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity]) return [self unverified:path];
+        if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity] || ![MMGitPinOf(path, now) isEqual:pin])
+            return [self unverified:path];
     }
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
