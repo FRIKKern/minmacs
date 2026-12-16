@@ -44,9 +44,11 @@ typedef struct {
 /// The TCP listeners on port for the given MMProcKeys, as {family, address, port} dictionaries.
 NSArray<NSDictionary *> *MMTCPListenerEndpoints(NSArray<NSValue *> *processes, uint16_t port);
 /// Checks that the process group owns all recorded endpoints, or a listener on port for a port-only record.
-/// Returns a listener's pid on success. Sets running when it can identify a live member of this group.
+/// A process that left the group's session, as through setsid, counts when it started after the group and
+/// carries the launch's token. Returns a listener's pid on success, with every listener these processes hold
+/// on port in owned. Sets running when it can identify a live member of this group.
 pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
-                                NSArray<NSDictionary *> *endpoints, BOOL *running);
+                                NSArray<NSDictionary *> *endpoints, BOOL *running, NSArray<NSDictionary *> **owned);
 /// The private session leader's exact start time in microseconds, or 0 when it cannot be read.
 uint64_t MMRestartGroupStart(pid_t group);
 extern NSString *const MMRestartTokenEnv;

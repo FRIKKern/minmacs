@@ -49,7 +49,7 @@ static NSString *RestartBootSession(void) {
 }
 
 static NSNumber *RestartGroup(NSDictionary *attempt);
-static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running);
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running, NSString **foreign);
 
 static NSString *StateName(MMUndoState s) {
     switch (s) {
@@ -372,7 +372,7 @@ static NSString *MMUndoSafeError(MMUndoRecord *record, NSString *error) {
     if (MMRecordHas(self.payload, @"restartAttempt")) {
         NSDictionary *attempt = MMRecordDict(self.payload, @"restartAttempt");
         BOOL running = NO;
-        if (RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue) ProbeRestart(attempt, &running);
+        if (RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue) ProbeRestart(attempt, &running, NULL);
         return running ? @"starting" : @"expired";
     }
     return MMRecordString(self.payload, @"restartProblem") ? @"failed" : nil;
@@ -382,7 +382,7 @@ static NSString *MMUndoSafeError(MMUndoRecord *record, NSString *error) {
 
 - (BOOL)restartOwnsListener {
     BOOL running;
-    return ProbeRestart(MMRecordDict(self.payload, @"restartAttempt"), &running) > 0;
+    return ProbeRestart(MMRecordDict(self.payload, @"restartAttempt"), &running, NULL) > 0;
 }
 
 - (NSInteger)restartPort {
@@ -987,7 +987,15 @@ static void NoteMissing(NSMutableDictionary *restored, NSArray<NSString *> *miss
 
 /// One plain file or symlink of a folder, by itself. A file is opened without following a link and without waiting,
 /// and copied only when it is still a plain file, so a pipe, a socket or a device put in its place is never read.
-static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
+/// With hold, a plain file is first given a second name in the recovery folder, as -linkTracked: does for tracked files,
+/// issue #305: the inode itself stays, so a write through a descriptor opened before the removal is kept too. The
+/// kernel refuses a link to another volume, and then the file is copied as before.
+static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, BOOL hold) {
+    if (hold && S_ISREG(st->st_mode)) {
+        struct stat after;
+        if (link(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0)
+            return lstat(to.fileSystemRepresentation, &after) == 0 && S_ISREG(after.st_mode) && after.st_ino == st->st_ino;
+    }
     if (S_ISLNK(st->st_mode)) {
         char target[PATH_MAX + 1], had[PATH_MAX + 1];
         ssize_t n = readlink(from.fileSystemRepresentation, target, PATH_MAX);
@@ -1002,7 +1010,9 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
     struct stat now;
     BOOL ok = NO;
     if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {
-        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        // O_EXCL, never a truncating open: a name already there, such as .ENV beside .env on a disk that folds case or a hard
+        // link this save just made, is refused and skipped, never written over, issue #305.
+        int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; close(out); }
     }
     close(in);
@@ -1011,7 +1021,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st) {
 
 /// A folder entry by entry, when it holds a pipe, a socket or a device or its whole copy failed, issue #97: each plain
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
-static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total) {
+static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total, BOOL hold) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
@@ -1024,16 +1034,22 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
             if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
-        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
+        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st, hold)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
         else [skipped addObject:name];
     }
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record error:(NSString **)error {
-    return [self recover:files from:root restoreTo:root record:record error:error];
+    return [self recover:files from:root restoreTo:root hold:NO record:record error:error];
 }
 
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
+               record:(MMUndoRecord *)record error:(NSString **)error {
+    return [self recover:files from:root restoreTo:original hold:YES record:record error:error];
+}
+
+/// With hold, each plain file is linked in where the volume allows, RecoverOne, and a folder is saved entry by entry.
+- (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original hold:(BOOL)hold
                record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
@@ -1061,9 +1077,13 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
         NSString *to = [dir stringByAppendingPathComponent:rel];
         MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
-        BOOL folder = lstat(src.fileSystemRepresentation, &own) == 0 && S_ISDIR(own.st_mode);
-        if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
-        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total);
+        BOOL there = lstat(src.fileSystemRepresentation, &own) == 0, folder = there && S_ISDIR(own.st_mode);
+        if (hold && there && S_ISREG(own.st_mode)) {
+            if (RecoverOne(src, to, &own, YES)) { [saved addObject:rel]; total += size; }
+            else [skipped addObject:rel];
+        } else if (hold && folder) RecoverEach(src, to, rel, saved, skipped, &total, YES);
+        else if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
+        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total, NO);
         else [skipped addObject:rel];
     }
     [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": original ?: @"", @"saved": saved, @"skipped": skipped}}];
@@ -1251,7 +1271,8 @@ static NSNumber *RestartGroup(NSDictionary *attempt) {
     return [boot isEqualToString:MMRecordString(attempt, @"boot")] ? group : nil;
 }
 
-static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
+// A listener counts only when no other socket holds a more specific address that its clients would reach instead.
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running, NSString **foreign) {
     *running = NO;
     NSNumber *group = RestartGroup(attempt);
     if (!group) return 0;
@@ -1260,19 +1281,33 @@ static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
     if (!port || port.doubleValue != port.integerValue ||
         ![attempt[@"endpoints"] isKindOfClass:NSArray.class] || endpoints.count != [attempt[@"endpoints"] count] ||
         !RestartPorts(port.integerValue, endpoints).count) return 0;
-    return MMProcessGroupTCPListener(group.intValue, MMRecordNumber(attempt, @"start").unsignedLongLongValue,
-                                     MMRecordString(attempt, @"token"), port.unsignedShortValue, endpoints, running);
+    NSArray<NSDictionary *> *owned = nil;
+    pid_t pid = MMProcessGroupTCPListener(group.intValue, MMRecordNumber(attempt, @"start").unsignedLongLongValue,
+                                          MMRecordString(attempt, @"token"), port.unsignedShortValue, endpoints, running, &owned);
+    if (!pid) return 0;
+    NSString *other = MMTCPForeignListener(port.unsignedShortValue, owned, !endpoints.count);
+    if (foreign) *foreign = other;
+    return other ? 0 : pid;
 }
 
-static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running) {
+static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running, NSString **foreign) {
     NSTimeInterval deadline = MIN(until, MMRecordNumber(attempt, @"deadline").doubleValue);
+    // The foreign address is held strongly outside the pool, so draining the pool cannot free what the caller reads.
+    NSString *found = nil;
+    pid_t pid = 0;
     for (;;) {
+        BOOL done;
         @autoreleasepool {
-            pid_t pid = ProbeRestart(attempt, running);
-            if (pid || !*running || RestartClock() >= deadline) return pid;
+            NSString *probed = nil;
+            pid = ProbeRestart(attempt, running, &probed);
+            found = probed;
+            done = pid || !*running || RestartClock() >= deadline;
         }
+        if (done) break;
         usleep(100000);
     }
+    if (foreign) *foreign = found;
+    return pid;
 }
 
 - (BOOL)writeRestartAttempt:(NSDictionary *)attempt problem:(NSString *)problem record:(MMUndoRecord *)record {
@@ -1354,12 +1389,12 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
     if (resume && !RestartGroup(attempt)) return @"the saved restart attempt has expired";
     if (attempt && (![MMRecordNumber(attempt, @"port") isEqual:@(port)] || ![MMRecordList(attempt, @"endpoints") isEqual:endpoints])) {
         BOOL running;
-        ProbeRestart(attempt, &running);
+        ProbeRestart(attempt, &running, NULL);
         if (running || resume) return @"the saved restart attempt has different endpoints";
         attempt = nil;
     } else if (attempt && !resume) {
         BOOL running;
-        *pid = ProbeRestart(attempt, &running);
+        *pid = ProbeRestart(attempt, &running, NULL);
         if (*pid) return nil;
         if (!running) attempt = nil;
     }
@@ -1378,7 +1413,7 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
                 for (NSNumber *required in ports) {
                     if (![held containsObject:required]) continue;
                     BOOL running;
-                    ProbeRestart(savedAttempt, &running);
+                    ProbeRestart(savedAttempt, &running, NULL);
                     if (!running) break;
                     sharedPort = required;
                     other = savedAttempt;
@@ -1400,7 +1435,7 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
         if (other) {
             BOOL running;
             NSString *owner = [NSString stringWithFormat:@"record %@ (process group %@)", blockingRID, MMRecordNumber(other, @"group")];
-            if (WaitForRestart(other, deadline, &running))
+            if (WaitForRestart(other, deadline, &running, NULL))
                 return [NSString stringWithFormat:@":%@ is already taken by %@", sharedPort, owner];
             if (running && RestartClock() < RestartReservationUntil(other))
                 return [NSString stringWithFormat:@"another restart is still running for :%@ from %@", sharedPort, owner];
@@ -1411,15 +1446,22 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
     if (!attempt) return @"there is no restart attempt to resume";
 
     BOOL running;
-    *pid = WaitForRestart(attempt, deadline, &running);
+    NSString *foreign = nil;
+    *pid = WaitForRestart(attempt, deadline, &running, &foreign);
     if (*pid) return nil;
     if (!running) {
-        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+        // A server that the command hands to a service manager does not carry the launch's token, so it is never this Undo's.
+        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log. "
+                             "Undo confirms only a server that the command starts itself, also through setsid, "
+                             "not one a service manager starts for it", ports.firstObject];
         @synchronized (self) { [self writeRestartAttempt:nil problem:problem record:record]; }
         return problem;
     }
     // Retain the identity so this record can adopt a late listener. Other records stop waiting for this
     // reservation after its grace period and still do the fresh port occupancy check.
+    if (foreign)
+        return [NSString stringWithFormat:@"the restarted server listens on :%@, but another process holds %@, so its clients "
+                         "would not reach it. Stop that process and Undo again", ports.firstObject, foreign];
     return [NSString stringWithFormat:@"the restart command did not restore its listeners on :%@ within %.0f seconds; see restart.log", ports.firstObject, timeout];
 }
 

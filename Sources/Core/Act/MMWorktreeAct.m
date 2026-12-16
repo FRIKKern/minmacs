@@ -626,6 +626,7 @@ static BOOL PathAbsent(NSString *path) {
 }
 
 static NSString *const kWorktreeStaging = @"worktreeDeleteInFlight";
+static NSString *const kInterruptedAdmin = @"interruptedAdmin";   // MMRemovalWaiting.m reads it by this name
 
 static BOOL WriteStaging(MMUndoRecord *record, NSDictionary *staging) {
     [MMUndo.shared note:record payload:@{kWorktreeStaging: staging ?: NSNull.null}];
@@ -674,6 +675,9 @@ static NSString *SettleWorktree(MMUndoRecord *record, BOOL *deleted) {
                 !SameDirectory(gitDir, &admin) ||
                 renamex_np(gitDir.fileSystemRepresentation, savedAdmin.fileSystemRepresentation, RENAME_EXCL) != 0)
                 NSLog(@"MinMacs: the interrupted worktree removal left Git metadata at %@", gitDir);
+            // The record names where it went, so `minmacs removal --waiting` lists it, issue #305. MinMacs never
+            // deletes it: it lies in the person's repository.
+            else [MMUndo.shared note:record payload:@{kInterruptedAdmin: @{@"at": savedAdmin, @"from": gitDir}}];
         }
         if (deleted) *deleted = YES;
         return nil;

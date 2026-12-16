@@ -3,6 +3,7 @@
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Store/MMStore.h"
+#import "Core/Store/MMLog.h"
 #include <sys/stat.h>
 
 NSString *const MMRemovalKey = @"core.removal";
@@ -17,7 +18,9 @@ NSString *MMRemovalExplain(void) {
 
 BOOL MMRemovalForgetOldChoice(void) {
     if (!MMPref(MMRemovalKey)) return NO;
-    MMSetPref(MMRemovalKey, nil);
+    // Issue #153: the clear is a setting change like any other, so the log says what the pref held and that the
+    // start cleared it.
+    MMSetSetting(MMRemovalKey, nil, @"start");
     return YES;
 }
 

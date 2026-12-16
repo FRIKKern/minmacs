@@ -80,8 +80,8 @@ check "removal: MMRemovalDecide never answers delete now, and only an MM_TESTS s
   "$(grep -c 'd.choice = MMRemovalTrash; d.thing = thing; d.deleteNow = NO;' Sources/Core/Act/MMRemoval.m) $(grep -c 'deleteNow = YES' Sources/Core/Act/MMRemoval.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /deleteNow = YES/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemoval.m)"
 check "removal: no setter of the old choice is left in the code" 0 \
   "$(grep -rnE 'MMSetRemovalChoice|MMRemovalSmart|MMRemovalDelete[^a-zA-Z]|MMRemovalNotChosenNote|MMRemovalChosen' Sources --include='*.m' --include='*.h' | grep -c .)"
-check "removal: only MMRemoval.m reads the pref" 0 \
-  "$(grep -rnE 'core\.removal|MMRemovalKey' Sources --include='*.m' | grep -vc '^Sources/Core/Act/MMRemoval\.m:')"
+check "removal: only MMRemoval.m reads the pref, and the log only names its row" 0 \
+  "$(grep -rnE 'core\.removal|MMRemovalKey' Sources --include='*.m' | grep -v '^Sources/Core/Act/MMRemoval\.m:' | grep -vc '^Sources/Shell/MMWindowLog\.m:[0-9]*:    if (\[key isEqualToString:MMRemovalKey\]) return ')"
 check "removal: each path lists what the fresh finding named before anything goes, and says deleted only after" "3 4" \
   "$(cat Sources/Core/Act/MMClutterAct.m Sources/Experts/WorkForest/MMWorkForest.m | grep -c 'MMRemovalAsk(record, ') $(cat Sources/Core/Act/MMClutterAct.m Sources/Experts/WorkForest/MMWorkForest.m | grep -c 'MMRemovalDone(record, nil);')"
 check "removal: a Wrap Up deletes what its parts staged only after the last part, and puts it back when one fails" "1 1" \

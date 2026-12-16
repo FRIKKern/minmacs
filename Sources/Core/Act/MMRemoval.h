@@ -195,11 +195,12 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
     MMRemovalWaitDamaged,       // its record, or its Wrap Up's, cannot be read, so MinMacs does not act on it alone
     MMRemovalWaitNoWrapUp,      // its Wrap Up has no record, so nobody can tell MinMacs staged it: listed, never acted on
     MMRemovalWaitInTrash,       // in the Trash, and its record does not name it, issue #113: listed, never acted on
+    MMRemovalWaitGitAdmin,      // Git metadata an interrupted worktree removal set aside in the repo, issue #305: listed, never acted on
 };
 /// One item in a staging folder that MinMacs cannot settle by itself.
 @interface MMRemovalWaitingItem : NSObject
 @property (readonly, copy) NSString *itemID;            // "<part rid>:<its name in the staging folder>", for the CLI,
-                                                        // or "<rid>:trash:<its name in the Trash>"
+                                                        // "<rid>:trash:<its name in the Trash>", or "<rid>:git:<its name>"
 @property (readonly, copy) NSString *name;              // its own name, such as node_modules
 @property (readonly, copy) NSString *oldPath;           // where it was, or nil when the record does not say
 /// Set when the staging folder's list holds this name for a file with another id than the one that waits there now:
@@ -214,7 +215,8 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
 @property (readonly, copy) NSString *wrapUpRid, *partRid;
 @property (readonly) BOOL canDelete, canPutBack;        // what MMRemovalDeleteWaiting and MMRemovalPutBackWaiting allow
 /// "could not be deleted", "its old place is taken", "could not go back", "its record is damaged",
-/// "its Wrap Up has no record", "is in the Trash where no record MinMacs can undo names it"
+/// "its Wrap Up has no record", "is in the Trash where no record MinMacs can undo names it",
+/// "is Git metadata an interrupted worktree removal set aside"
 @property (readonly, copy) NSString *whyWords;
 - (NSDictionary *)json;
 @end
@@ -224,7 +226,8 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
 /// MMRemovalStagingFolderOf accepts is listed, so a record never lists a file of the person's own. Last, read only,
 /// what a record sent to the Trash and does not name, MMRemovalWaitInTrash: each item MMRemovalTrashStranded finds
 /// directly in a Trash by its id, unless the act that sent it there may still name it. MinMacs neither deletes nor
-/// moves one of those.
+/// moves one of those. After them, read only, MMRemovalWaitGitAdmin: the Git admin folder that an interrupted worktree
+/// removal set aside as <git common dir>/.minmacs-interrupted-<rid>, while the folder its record names is still there.
 NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void);
 /// The person deletes one listed item now. Only an item MinMacs staged itself, whose record and Wrap Up read, whose
 /// Wrap Up has a record and ended, and only through MMRemovalFinishStaged's own wall and identity check. nil when it is deleted, else
