@@ -496,6 +496,10 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
     if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(@"it is gone"); return NO; }
     NSString *why = nil;
     NSString *folder = StagingFolder(real, record, &why);
+    // A part has one staging folder, "stagedIn", and every check of its items asks that one, issue #79. An item that
+    // would wait in another, on another volume, stays where it is, so what the part staged before can still go back.
+    NSString *was = MMRecordString(record.payload, @"stagedIn");
+    if (folder && was && ![was isEqualToString:folder]) { why = @"it lies on another volume than what this part staged before"; folder = nil; }
     int dir = folder ? MMRemovalStagingMake(folder, record.parentRid) : -1;
     if (folder && dir < 0) why = @"its staging folder could not be made";
     BOOL drop = NO;

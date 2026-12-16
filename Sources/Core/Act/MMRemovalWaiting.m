@@ -132,8 +132,9 @@ NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void) {
             if (!real || MMRemovalStagingOwnName(real.lastPathComponent)) continue;
             // A Wrap Up that still runs, or that recovery settles at the next start, is not listed. Nor is what does
             // not lie in this Wrap Up's own staging folder: a record names it, but MinMacs never put it there. One
-            // its record never named lies in a folder MMRemovalStranded found with MinMacs's marker for this Wrap Up.
-            NSString *in = folder ?: (k >= staged.count ? real.stringByDeletingLastPathComponent : nil);
+            // its record never named lies in a folder MMRemovalStranded found with MinMacs's marker for this Wrap Up,
+            // also one other than its "stagedIn", issue #79: it is listed, and the one check refuses every act on it.
+            NSString *in = k >= staged.count ? real.stringByDeletingLastPathComponent : folder;
             if (!In(in, real)) continue;
             [claimed addObject:real];
             if (running && !damaged) continue;
