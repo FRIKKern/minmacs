@@ -272,11 +272,11 @@ static MMWorktree *CheckoutAt(NSString *dir) {
     NSString *line = ReadLine(dotgit);
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.isAbsolutePath) gitDir = [dir stringByAppendingPathComponent:gitDir];
+    if (![gitDir hasPrefix:@"/"]) gitDir = [dir stringByAppendingPathComponent:gitDir];   // "~/x" is relative, as git reads it
     gitDir = gitDir.stringByStandardizingPath;
     NSString *common = ReadLine([gitDir stringByAppendingPathComponent:@"commondir"]);
     if (!common.length) return nil;   // a submodule, which is not a worktree
-    if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
+    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
     common = common.stringByStandardizingPath;
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     BOOL locked = stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;

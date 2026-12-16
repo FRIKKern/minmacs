@@ -339,14 +339,16 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     if (![line hasPrefix:@"gitdir: "]) return nil;
     NSString *gitDir = [line substringFromIndex:8];
     if (!gitDir.length) return nil;   // git refuses an empty gitdir; appended to path it would name the checkout
-    if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
+    // Issue #318: git takes a path as absolute only when it starts with /. "~/admin" is relative to the checkout, never
+    // $HOME's, so isAbsolutePath, which says yes to a tilde, and the tilde expansion that follows it are not used.
+    if (![gitDir hasPrefix:@"/"]) gitDir = [path stringByAppendingPathComponent:gitDir];
     gitDir = gitDir.stringByStandardizingPath;
     if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
     NSString *common = PathLine([gitDir stringByAppendingPathComponent:@"commondir"], &unread);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
-    if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
+    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
     common = common.stringByStandardizingPath;
     if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     return @{@"gitDir": gitDir, @"common": common};
@@ -371,7 +373,7 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
         // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
         NSString *back = PathLine([gitDir stringByAppendingPathComponent:@"gitdir"], NULL);
         if (!back.length) return nil;
-        if (!back.isAbsolutePath) back = [gitDir stringByAppendingPathComponent:back];
+        if (![back hasPrefix:@"/"]) back = [gitDir stringByAppendingPathComponent:back];
         back = back.stringByStandardizingPath;
         struct stat mine, named, namedFolder;
         if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.fileSystemRepresentation, &named) != 0 ||

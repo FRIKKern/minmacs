@@ -118,3 +118,21 @@ check "  and MMGitDirsOf keeps the space" True "$(printf '%s' "$GO" | json "str(
 GO=$("$GT" fresh "$gi_root/wt")
 check "  and the pinned fresh read answers this checkout's own repo, never the one without the space" "wt|0|0|0|$gi_head" \
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"
+
+# A gitdir that starts with ~ is relative to the checkout, as git reads it: only a leading / makes a path absolute,
+# and git never expands $HOME there. The admin dir sits at wt/~/admin, its commondir absolute.
+gi_root="$G/identity/tilde"; gi_fixture "$gi_root"
+mkdir "$gi_root/wt/~"
+mv "$gi_root/repo/.git/worktrees/wt" "$gi_root/wt/~/admin"
+printf '%s\n' "$gi_root/repo/.git" >"$gi_root/wt/~/admin/commondir"
+printf 'gitdir: ~/admin\n' >"$gi_root/wt/.git"
+mkdir -p "$gi_root/repo/.git/info"; printf '/~/\n' >>"$gi_root/repo/.git/info/exclude"
+gi_head=$(git -C "$gi_root/wt" rev-parse HEAD 2>/dev/null)
+check "git: git itself reads gitdir: ~/admin relative to the checkout, which is clean there" "yes|0" \
+  "$(case "$(git -C "$gi_root/wt" rev-parse --absolute-git-dir 2>/dev/null)" in *"/wt/~/admin") echo yes ;; *) echo no ;; esac)|$(git -C "$gi_root/wt" status --porcelain 2>/dev/null | grep -c .)"
+GO=$("$GT" dirs "$gi_root/wt")
+check "  and MMGitDirsOf reads it relative to the checkout too, never under \$HOME" "True|True" \
+  "$(printf '%s' "$GO" | json "str((j['dirs'] or {}).get('gitDir', '').endswith('/wt/~/admin'))+'|'+str((j['dirs'] or {}).get('common', '').endswith('/repo/.git'))")"
+GO=$("$GT" fresh "$gi_root/wt")
+check "  and the pinned fresh read answers that checkout's own facts" "wt|0|0|0|$gi_head" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"
