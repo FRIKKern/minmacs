@@ -71,6 +71,14 @@ static void Pref(void) {
     BOOL cleared = MMRemovalForgetOldChoice();
     T(@"pref: Core's start clears an old value, once, and then finds nothing to clear", @"yes nil no",
       [NSString stringWithFormat:@"%@ %@ %@", YN(cleared), Or(MMPref(MMRemovalKey)), YN(MMRemovalForgetOldChoice())]);
+    // Issue #153: the clear is a setting row like any other change, with what it held and who, and the second call,
+    // which clears nothing, writes none.
+    NSArray<MMLogEntry *> *rows = [MMLog.shared rows:@[MMLogSettingTable] before:0 limit:100];
+    NSMutableArray *said = [NSMutableArray new];
+    for (MMLogEntry *e in rows) if ([e.subject isEqualToString:MMRemovalKey])
+        [said addObject:[NSString stringWithFormat:@"%@>%@ %@", e.body[@"old"], e.body[@"new"], e.body[@"by"]]];
+    T(@"pref: Core's start records its clear in the log's setting table, once, with the old value and who", @"delete><null> start",
+      [said componentsJoinedByString:@" | "]);
     T(@"pref: the one name and the one sentence", @"trash|Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash is emptied from the Trash once its undo window passed, a day, or less while the disk fills fast.",
       [NSString stringWithFormat:@"%@|%@", MMRemovalChoiceName(MMRemovalTrash), MMRemovalExplain()]);
 }
