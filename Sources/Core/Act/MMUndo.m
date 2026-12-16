@@ -1272,14 +1272,22 @@ static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running, NSString **forei
 
 static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running, NSString **foreign) {
     NSTimeInterval deadline = MIN(until, MMRecordNumber(attempt, @"deadline").doubleValue);
+    // The foreign address is held strongly outside the pool, so draining the pool cannot free what the caller reads.
+    NSString *found = nil;
+    pid_t pid = 0;
     for (;;) {
+        BOOL done;
         @autoreleasepool {
-            if (foreign) *foreign = nil;
-            pid_t pid = ProbeRestart(attempt, running, foreign);
-            if (pid || !*running || RestartClock() >= deadline) return pid;
+            NSString *probed = nil;
+            pid = ProbeRestart(attempt, running, &probed);
+            found = probed;
+            done = pid || !*running || RestartClock() >= deadline;
         }
+        if (done) break;
         usleep(100000);
     }
+    if (foreign) *foreign = found;
+    return pid;
 }
 
 - (BOOL)writeRestartAttempt:(NSDictionary *)attempt problem:(NSString *)problem record:(MMUndoRecord *)record {
