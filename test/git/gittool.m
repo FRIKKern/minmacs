@@ -332,8 +332,8 @@ static int Replaced(NSString *root, NSString *path, NSString *step, NSString *ho
     while (unverified && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
     Settle();
     Drain();
-    Print(@{@"landed": @(landed && swapped), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
-            @"walked": @(Stat(@"walksDone") > walks), @"keptSame": @([kept.json isEqual:before.json])});
+    Print(@{@"landed": @((BOOL)(landed && swapped)), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
+            @"walked": @((BOOL)(Stat(@"walksDone") > walks)), @"keptSame": @([kept.json isEqual:before.json])});
     return 0;
 }
 
