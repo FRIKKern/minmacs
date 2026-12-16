@@ -589,9 +589,13 @@ static int UndoListener(int family, unsigned *port) {
 
 static NSString *ListenPath(NSString *name, NSString *marker) { return Path([NSString stringWithFormat:@"%@-%@", name, marker]); }
 
-static NSString *ListenCommand(NSString *name, int family, unsigned port) {
-    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, family == AF_INET ? @"listen4" : @"listen", port,
+static NSString *ListenModeCommand(NSString *name, NSString *mode, unsigned port) {
+    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, mode, port,
             ListenPath(name, @"started"), ListenPath(name, @"bind"), ListenPath(name, @"ready"), ListenPath(name, @"finish")];
+}
+
+static NSString *ListenCommand(NSString *name, int family, unsigned port) {
+    return ListenModeCommand(name, family == AF_INET ? @"listen4" : @"listen", port);
 }
 
 static BOOL WaitForMarker(NSString *path) {
@@ -726,6 +730,74 @@ static void UndoSlowRestart(BOOL handoff) {
       YN(log.length && [log isEqualToString:[NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil]] &&
          restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid &&
          !restored.restartState));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+/// Issue #308: a competitor binds 127.0.0.1 after the restart launches, while the restart serves the port another way:
+/// on the IPv4 wildcard, which the specific bind shadows, or on [::1] only for a port-only record, which cannot say
+/// which family its clients used. Undo must stay open, and a retry adopts the same listener once the competitor is gone.
+static void UndoForeignLoopback(NSString *name, NSString *mode, BOOL portOnly) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET, &port);
+    T([name stringByAppendingString:@": reserves its fixture port"], @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSMutableDictionary *restart = [@{@"command": [@"exec " stringByAppendingString:ListenModeCommand(name, mode, port)],
+                                      @"port": @(port), @"env": @{@"PATH": @"/usr/bin:/bin"}} mutableCopy];
+    if (!portOnly) restart[@"endpoints"] = @[@{@"family": @(AF_INET), @"address": @"0.0.0.0", @"port": @(port)}];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                        payload:@{@"restart": restart}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    int competitor = WaitForMarker(ListenPath(name, @"started")) ? UndoListener(AF_INET, &port) : -1;
+    T([name stringByAppendingString:@": a competitor takes 127.0.0.1 after the restart launches"], @"yes", YN(competitor >= 0));
+    Write(ListenPath(name, @"bind"), @"");
+    NSString *ready = ListenPath(name, @"ready");
+    T([name stringByAppendingString:@": the restarted server listens beside it"], @"yes", YN(WaitForMarker(ready)));
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    NSString *held = [NSString stringWithFormat:@"another process holds 127.0.0.1:%u", port];
+    T([name stringByAppendingString:@": the competitor keeps Undo open and names its address"], @"yes",
+      YN([problem containsString:held] && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (competitor >= 0) close(competitor);
+
+    T([name stringByAppendingString:@": a retry adopts the listener once the competitor is gone"], @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    pid_t pid = [[NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:nil] intValue];
+    T([name stringByAppendingString:@": the record names the one restarted listener"], @"yes",
+      YN(restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+/// Issue #308: a command that daemonizes its server into a new session, as setsid does, still restores it,
+/// since the server carries the launch's token. Before, Undo said the command exited before listening.
+static void UndoEscapedSession(void) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T(@"restart-setsid: reserves its fixture port", @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSString *name = @"restart-setsid";
+    NSArray *endpoints = @[@{@"family": @(AF_INET6), @"address": @"::1", @"port": @(port)}];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                        payload:@{@"restart": @{@"command": [@"exec " stringByAppendingString:ListenModeCommand(name, @"listen-setsid", port)],
+                                                                @"port": @(port), @"endpoints": endpoints, @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = @"not run";
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    NSString *started = ListenPath(name, @"started");
+    pid_t server = WaitForMarker(started) ? [[NSString stringWithContentsOfFile:started encoding:NSUTF8StringEncoding error:nil] intValue] : 0;
+    T(@"restart-setsid: the server runs in a session of its own", @"yes", YN(server > 1 && getsid(server) == server));
+    Write(ListenPath(name, @"bind"), @"");
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"restart-setsid: Undo completes for the server that left the session", @"nil", Or(problem));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    T(@"restart-setsid: the record names the escaped listener", @"yes",
+      YN(restored.state == MMUndoRestored && [restored.payload[@"restored"][@"restartedPid"] intValue] == server));
     Write(ListenPath(name, @"finish"), @"");
 }
 
@@ -1070,6 +1142,9 @@ int main(int argc, char **argv) {
         UndoSplitOwnership();
         UndoSlowRestart(YES);
         UndoSlowRestart(NO);
+        UndoForeignLoopback(@"restart-shadow", @"listen-any", NO);
+        UndoForeignLoopback(@"restart-split", @"listen", YES);
+        UndoEscapedSession();
         MMSetRestartTestTimeout(30);
         Bundles();
         Tools();

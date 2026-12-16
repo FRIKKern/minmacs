@@ -49,7 +49,7 @@ static NSString *RestartBootSession(void) {
 }
 
 static NSNumber *RestartGroup(NSDictionary *attempt);
-static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running);
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running, NSString **foreign);
 
 static NSString *StateName(MMUndoState s) {
     switch (s) {
@@ -372,7 +372,7 @@ static NSString *MMUndoSafeError(MMUndoRecord *record, NSString *error) {
     if (MMRecordHas(self.payload, @"restartAttempt")) {
         NSDictionary *attempt = MMRecordDict(self.payload, @"restartAttempt");
         BOOL running = NO;
-        if (RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue) ProbeRestart(attempt, &running);
+        if (RestartClock() < MMRecordNumber(attempt, @"deadline").doubleValue) ProbeRestart(attempt, &running, NULL);
         return running ? @"starting" : @"expired";
     }
     return MMRecordString(self.payload, @"restartProblem") ? @"failed" : nil;
@@ -382,7 +382,7 @@ static NSString *MMUndoSafeError(MMUndoRecord *record, NSString *error) {
 
 - (BOOL)restartOwnsListener {
     BOOL running;
-    return ProbeRestart(MMRecordDict(self.payload, @"restartAttempt"), &running) > 0;
+    return ProbeRestart(MMRecordDict(self.payload, @"restartAttempt"), &running, NULL) > 0;
 }
 
 - (NSInteger)restartPort {
@@ -1251,7 +1251,8 @@ static NSNumber *RestartGroup(NSDictionary *attempt) {
     return [boot isEqualToString:MMRecordString(attempt, @"boot")] ? group : nil;
 }
 
-static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
+// A listener counts only when no other socket holds a more specific address that its clients would reach instead.
+static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running, NSString **foreign) {
     *running = NO;
     NSNumber *group = RestartGroup(attempt);
     if (!group) return 0;
@@ -1260,15 +1261,21 @@ static pid_t ProbeRestart(NSDictionary *attempt, BOOL *running) {
     if (!port || port.doubleValue != port.integerValue ||
         ![attempt[@"endpoints"] isKindOfClass:NSArray.class] || endpoints.count != [attempt[@"endpoints"] count] ||
         !RestartPorts(port.integerValue, endpoints).count) return 0;
-    return MMProcessGroupTCPListener(group.intValue, MMRecordNumber(attempt, @"start").unsignedLongLongValue,
-                                     MMRecordString(attempt, @"token"), port.unsignedShortValue, endpoints, running);
+    NSArray<NSDictionary *> *owned = nil;
+    pid_t pid = MMProcessGroupTCPListener(group.intValue, MMRecordNumber(attempt, @"start").unsignedLongLongValue,
+                                          MMRecordString(attempt, @"token"), port.unsignedShortValue, endpoints, running, &owned);
+    if (!pid) return 0;
+    NSString *other = MMTCPForeignListener(port.unsignedShortValue, owned, !endpoints.count);
+    if (foreign) *foreign = other;
+    return other ? 0 : pid;
 }
 
-static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running) {
+static pid_t WaitForRestart(NSDictionary *attempt, NSTimeInterval until, BOOL *running, NSString **foreign) {
     NSTimeInterval deadline = MIN(until, MMRecordNumber(attempt, @"deadline").doubleValue);
     for (;;) {
         @autoreleasepool {
-            pid_t pid = ProbeRestart(attempt, running);
+            if (foreign) *foreign = nil;
+            pid_t pid = ProbeRestart(attempt, running, foreign);
             if (pid || !*running || RestartClock() >= deadline) return pid;
         }
         usleep(100000);
@@ -1354,12 +1361,12 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
     if (resume && !RestartGroup(attempt)) return @"the saved restart attempt has expired";
     if (attempt && (![MMRecordNumber(attempt, @"port") isEqual:@(port)] || ![MMRecordList(attempt, @"endpoints") isEqual:endpoints])) {
         BOOL running;
-        ProbeRestart(attempt, &running);
+        ProbeRestart(attempt, &running, NULL);
         if (running || resume) return @"the saved restart attempt has different endpoints";
         attempt = nil;
     } else if (attempt && !resume) {
         BOOL running;
-        *pid = ProbeRestart(attempt, &running);
+        *pid = ProbeRestart(attempt, &running, NULL);
         if (*pid) return nil;
         if (!running) attempt = nil;
     }
@@ -1378,7 +1385,7 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
                 for (NSNumber *required in ports) {
                     if (![held containsObject:required]) continue;
                     BOOL running;
-                    ProbeRestart(savedAttempt, &running);
+                    ProbeRestart(savedAttempt, &running, NULL);
                     if (!running) break;
                     sharedPort = required;
                     other = savedAttempt;
@@ -1400,7 +1407,7 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
         if (other) {
             BOOL running;
             NSString *owner = [NSString stringWithFormat:@"record %@ (process group %@)", blockingRID, MMRecordNumber(other, @"group")];
-            if (WaitForRestart(other, deadline, &running))
+            if (WaitForRestart(other, deadline, &running, NULL))
                 return [NSString stringWithFormat:@":%@ is already taken by %@", sharedPort, owner];
             if (running && RestartClock() < RestartReservationUntil(other))
                 return [NSString stringWithFormat:@"another restart is still running for :%@ from %@", sharedPort, owner];
@@ -1411,15 +1418,22 @@ static NSArray<MMUndoRecord *> *RestartRecords(void) {
     if (!attempt) return @"there is no restart attempt to resume";
 
     BOOL running;
-    *pid = WaitForRestart(attempt, deadline, &running);
+    NSString *foreign = nil;
+    *pid = WaitForRestart(attempt, deadline, &running, &foreign);
     if (*pid) return nil;
     if (!running) {
-        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log", ports.firstObject];
+        // A server that the command hands to a service manager does not carry the launch's token, so it is never this Undo's.
+        NSString *problem = [NSString stringWithFormat:@"the restart command exited before listening on :%@; see restart.log. "
+                             "Undo confirms only a server that the command starts itself, also through setsid, "
+                             "not one a service manager starts for it", ports.firstObject];
         @synchronized (self) { [self writeRestartAttempt:nil problem:problem record:record]; }
         return problem;
     }
     // Retain the identity so this record can adopt a late listener. Other records stop waiting for this
     // reservation after its grace period and still do the fresh port occupancy check.
+    if (foreign)
+        return [NSString stringWithFormat:@"the restarted server listens on :%@, but another process holds %@, so its clients "
+                         "would not reach it. Stop that process and Undo again", ports.firstObject, foreign];
     return [NSString stringWithFormat:@"the restart command did not restore its listeners on :%@ within %.0f seconds; see restart.log", ports.firstObject, timeout];
 }
 
