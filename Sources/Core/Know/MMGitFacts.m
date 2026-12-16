@@ -334,6 +334,35 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     return @{@"gitDir": gitDir, @"common": common};
 }
 
+/// Issue #318: which checkout and which git dir dirs are about, read with stat, never compared as text. The checkout
+/// folder, its .git entry with its type, the git dir and the common dir, each by dev:ino. A linked worktree's git dir
+/// must point back, through its gitdir file, at this folder's own .git, so a copied checkout is not the original.
+/// nil when any of it cannot be read or does not hold. dev is valid for one launch, so the text is never saved.
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if (!path.length || !gitDir.length || !common.length) return nil;
+    NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+    struct stat folder, entry, git, shared;
+    if (stat(path.fileSystemRepresentation, &folder) != 0 || !S_ISDIR(folder.st_mode)) return nil;
+    if (lstat(dotgit.fileSystemRepresentation, &entry) != 0) return nil;
+    if (stat(gitDir.fileSystemRepresentation, &git) != 0 || !S_ISDIR(git.st_mode)) return nil;
+    if (stat(common.fileSystemRepresentation, &shared) != 0 || !S_ISDIR(shared.st_mode)) return nil;
+    if (![gitDir isEqualToString:common]) {
+        // The back-pointer: <gitdir>/gitdir names the .git file git wrote for this worktree, relative to the git dir
+        // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written.
+        NSString *back = ReadLine([gitDir stringByAppendingPathComponent:@"gitdir"]);
+        if (!back.length) return nil;
+        if (!back.isAbsolutePath) back = [gitDir stringByAppendingPathComponent:back];
+        struct stat mine, named;
+        if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.stringByStandardizingPath.fileSystemRepresentation, &named) != 0 ||
+            mine.st_dev != named.st_dev || mine.st_ino != named.st_ino) return nil;
+    }
+    return [NSString stringWithFormat:@"%lld:%llu %lld:%llu:%o %lld:%llu %lld:%llu",
+            (long long)folder.st_dev, (unsigned long long)folder.st_ino,
+            (long long)entry.st_dev, (unsigned long long)entry.st_ino, (unsigned)(entry.st_mode & S_IFMT),
+            (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
+}
+
 /// Everything git's files tell with no spawn, plus the stamps the fingerprints are made of. Issue #116: what cannot be
 /// known is said so, never left out as none. headUnread: HEAD, or the sha its branch names, cannot be known, so the
 /// history layer counts nothing as 0. upUnread: the upstream cannot be known, so it is not gone. stashes -1.

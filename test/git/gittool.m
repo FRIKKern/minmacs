@@ -12,10 +12,12 @@
 //   linked <roots> <file>                 a walk, then a new file beside file handed over by its resolved folder
 //   keeps <root>                          facts as facts gives them, with the index's branch and git's answer, issue #116
 //   dirs <path>                           the git dir and common dir MMGitDirsOf reads for path, or null
+//   replaced <root> <path> <step> <how> <other>  a fresh read of path while its git dir is replaced at step, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
+#import "Core/Runtime/MMRuntime.h"
 #import <sys/resource.h>
 #import <sys/stat.h>
 #import "../test-time.h"
@@ -285,6 +287,53 @@ static int LostGitfile(NSString *root, NSString *path) {
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     Print(@{ @"before": @((BOOL)(before.head != nil)), @"after": @((BOOL)(after != nil)), @"locked": @(locked.locked),
              @"reason": locked.lockReason ?: NSNull.null });
+    return 0;
+}
+
+/// Issue #318: a fresh read of path while its git dir is replaced at step, read, status or write. how "gitfile" renames
+/// other's .git file over path's, as a tool that re-creates a worktree would; "admin" puts a copy of path's own admin
+/// dir where it was, the same text with another inode. The walk the fresh read asks for waits on the repos queue until
+/// the facts kept for path are read, so nothing but the fresh read can have changed them.
+static int Replaced(NSString *root, NSString *path, NSString *step, NSString *how, NSString *other) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    NSDictionary *dirs = MMGitDirsOf(w.path);
+    MMGitFacts *before = [ix factsFor:w wait:NO];
+    if (!w || !dirs || !before) return 2;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    __block BOOL landed = NO, swapped = NO;
+    MMRepoIndexTestStep = ^(NSString *at, NSString *p) {
+        if (landed || !MMGitOnFreshRead() || ![at isEqualToString:step] || ![p isEqualToString:w.path]) return;
+        landed = YES;
+        if ([how isEqualToString:@"gitfile"]) {
+            NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"], *next = [dotgit stringByAppendingString:@".next"];
+            swapped = [fm copyItemAtPath:[other stringByAppendingPathComponent:@".git"] toPath:next error:nil] &&
+                      rename(next.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0;
+        } else {
+            NSString *admin = dirs[@"gitDir"], *copy = [admin stringByAppendingString:@".copy"];
+            swapped = [fm copyItemAtPath:admin toPath:copy error:nil] &&
+                      [fm moveItemAtPath:admin toPath:[admin stringByAppendingString:@".old"] error:nil] &&
+                      rename(copy.fileSystemRepresentation, admin.fileSystemRepresentation) == 0;
+        }
+    };
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0), s = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSInteger walks = Stat(@"walksDone");
+    __block MMGitFacts *g = nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ g = [ix factsFor:w wait:YES]; dispatch_semaphore_signal(s); });
+    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    MMRepoIndexTestStep = nil;
+    MMGitFacts *kept = [ix factsFor:w wait:NO];
+    NSInteger unverified = Stat(@"freshUnverified");
+    dispatch_semaphore_signal(gate);
+    double t0 = Now();
+    while (unverified && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
+    Settle();
+    Drain();
+    Print(@{@"landed": @(landed && swapped), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
+            @"walked": @(Stat(@"walksDone") > walks), @"keptSame": @([kept.json isEqual:before.json])});
     return 0;
 }
 
@@ -638,6 +687,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"linked"] && a.count == 2) return Linked(a[0], a[1]);
         if ([cmd isEqualToString:@"keeps"] && a.count == 1) return Keeps(a[0]);
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
+        if ([cmd isEqualToString:@"replaced"] && a.count == 5) return Replaced(a[0], a[1], a[2], a[3], a[4]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");
