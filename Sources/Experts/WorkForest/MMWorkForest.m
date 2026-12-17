@@ -402,9 +402,12 @@ static BOOL SameFolder(MMWorktree *w, NSString *path) {
 }
 
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
-static MMRemovalFacts *RemovalFactsNow(NSString *path) {
+/// Issue #318, step 5: *identity is the checkout that read answered for, nil when it is unknown, for the removal to
+/// compare with the live one right before git worktree remove.
+static MMRemovalFacts *RemovalFactsNow(NSString *path, NSString **identity) {
     MMWorktree *w = path.length && !NSThread.isMainThread ? [MMRepoIndex.shared worktreeAt:path] : nil;
     MMGitFacts *g = w && SameFolder(w, path) ? [MMRepoIndex.shared factsFor:w wait:YES] : nil;
+    if (identity) *identity = g.identity;
     if (!g) return [MMRemovalFacts new];
     MMRemovalFacts *f = [MMRemovalFacts worktreeKnown:YES merged:!w.isMain && g.merged != MMMergedNone upstreamGone:g.upstreamGone
                                                  dirty:g.dirty untracked:g.untracked unpushed:g.unpushed stashes:g.stashes];
@@ -434,7 +437,8 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     // MMRemoval.h, on git facts read now. git removes the folder, and git is the way back for what it holds, so the
     // worktree's own answer changes no step here: it is the record's word for where the worktree went. The ignored
     // files are always saved first, to the recovery folder.
-    MMRemovalFacts *now = RemovalFactsNow(t.path);
+    NSString *identity = nil;
+    MMRemovalFacts *now = RemovalFactsNow(t.path, &identity);
     MMRemovalDecision *whole = MMRemovalDecide(MMRemovalWorktree, now, record.by), *ignored = MMRemovalDecide(MMRemovalIgnoredFiles, now, record.by);
     MMRemovalNote(record, whole, nil);
     MMRemovalNote(record, ignored, @"ignored");
@@ -446,7 +450,8 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
         return NO;
     }
-    if (!MMWorktreeRemove(t.repo, t.path, MMTreeDisk.shared.cacheNames, record, error)) return NO;
+    // Issue #318, step 5: git removes only the checkout these facts were read for, compared again right before it runs.
+    if (!MMWorktreeRemove(t.repo, t.path, identity, MMTreeDisk.shared.cacheNames, record, error)) return NO;
     // Only now is it gone, so only now does the record say where it and its ignored files went.
     MMRemovalDone(record, nil);
     MMRemovalDone(record, @"ignored");

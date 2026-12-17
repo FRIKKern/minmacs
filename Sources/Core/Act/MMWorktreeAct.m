@@ -467,6 +467,28 @@ static BOOL SameDirectory(NSString *path, const struct stat *saved) {
            now.st_dev == saved->st_dev && now.st_ino == saved->st_ino;
 }
 
+NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);                       // MMGitFacts.m
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);   // MMGitFacts.m
+
+/// Issue #318, step 5: why the checkout at wt is not the one the fresh read answered for, identity, or nil. Read now
+/// with stat, as MMGitIdentityOf reads it: the folder, its .git, its git dir and its common dir by dev:ino, and the
+/// back-pointer. A .git replaced, an admin dir pruned and added again, or a root link pointed elsewhere since that read
+/// is another checkout under the same text, and is kept. moved: wt is the folder git worktree move set aside, whose
+/// .git git wrote again, so the .git entry is not compared; the rest must hold. folder and admin, when given, are the
+/// folder and git dir the caller holds by inode, so what git runs on next is the checkout compared here.
+static NSString *IdentityWhyNot(NSString *wt, NSString *identity, BOOL moved, const struct stat *folder, const struct stat *admin) {
+    NSArray<NSString *> *want = [identity componentsSeparatedByString:@" "];
+    if (!identity.length || want.count != 4) return @"cannot verify: which checkout its git facts were read for is not known";
+    NSString *read = MMGitIdentityOf(wt, MMGitDirsOf(wt));
+    NSArray<NSString *> *now = [read componentsSeparatedByString:@" "];
+    if (!read || now.count != 4) return @"cannot verify: which checkout and git dir it is could not be read now";
+    BOOL same = moved ? [now[0] isEqualToString:want[0]] && [now[2] isEqualToString:want[2]] && [now[3] isEqualToString:want[3]]
+                      : [read isEqualToString:identity];
+    if (same && folder) same = [want[0] isEqualToString:[NSString stringWithFormat:@"%lld:%llu", (long long)folder->st_dev, (unsigned long long)folder->st_ino]];
+    if (same && admin) same = [want[2] isEqualToString:[NSString stringWithFormat:@"%lld:%llu", (long long)admin->st_dev, (unsigned long long)admin->st_ino]];
+    return same ? nil : @"cannot verify: it is not the checkout its git facts were read for";
+}
+
 static const acl_permset_mask_t kGuardPermissions = ACL_ADD_FILE | ACL_ADD_SUBDIRECTORY;
 
 static BOOL IsGuardEntry(acl_entry_t entry, const uuid_t id) {
@@ -749,7 +771,7 @@ static NSString *SaveRecoverableFiles(NSString *staged, NSString *original, NSAr
 }
 
 /// When checkout and recovery are on different volumes, Git and the ignored-file copy are the way back.
-static BOOL RemoveAcrossVolumes(NSString *repo, NSString *wt, NSArray<NSString *> *cacheNames,
+static BOOL RemoveAcrossVolumes(NSString *repo, NSString *wt, NSString *identity, NSArray<NSString *> *cacheNames,
                                 MMUndoRecord *record, NSDictionary *snapshot, NSFileHandle *lock, NSString **error) {
     MMRemovalAsk(record, @[wt]);
     NSString *why = WallWhyNot(wt, record);
@@ -760,6 +782,8 @@ static BOOL RemoveAcrossVolumes(NSString *repo, NSString *wt, NSArray<NSString *
     if (!why) why = SaveIgnoredFiles(wt, wt, cacheNames, record);
     if (!why) why = RecoverableWhyNot(wt, snapshot) ?: MMWorktreeUntouchable(wt);
     if (!why && !WriteStaging(record, nil)) why = @"the undo record could not be written";
+    // Issue #318, step 5: right before git runs, the checkout is still the one the fresh read answered for.
+    if (!why) why = IdentityWhyNot(wt, identity, NO, NULL, NULL);
     if (!why) {
         NSString *out = nil;
         if (GitRunWithStdin(repo, @[@"worktree", @"remove", wt], RecoveryEnvironment(), nil, lock, 120, &out) != 0) {
@@ -771,7 +795,7 @@ static BOOL RemoveAcrossVolumes(NSString *repo, NSString *wt, NSArray<NSString *
     return !why;
 }
 
-static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cacheNames, MMUndoRecord *record,
+static BOOL RemoveStaged(NSString *repo, NSString *wt, NSString *identity, NSArray<NSString *> *cacheNames, MMUndoRecord *record,
                          NSString **diagnostic) {
     NSDictionary *snapshot = MMRecordDict(record.payload, @"bundle") ?: MMRecordDict(record.payload, @"worktree");
     NSString *why = RecoverableWhyNot(wt, snapshot);
@@ -792,7 +816,7 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cach
         return NO;
     }
     if (original.st_dev != recoveryVolume.st_dev)
-        return RemoveAcrossVolumes(repo, wt, cacheNames, record, snapshot, lock, diagnostic);
+        return RemoveAcrossVolumes(repo, wt, identity, cacheNames, record, snapshot, lock, diagnostic);
     NSString *aside = WorktreeStagingPath(wt, record.rid);
     MMRemovalAsk(record, @[wt, aside]);
     NSString *wall = WallWhyNot(wt, record);
@@ -821,6 +845,10 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cach
         if (diagnostic) *diagnostic = @"its git links could not be verified";
         return NO;
     }
+    // Issue #318, step 5: before git moves it, the checkout is the one the fresh read answered for, and the folder and
+    // git dir held here by inode are its own. Both inodes are checked again right before git worktree remove.
+    NSString *changed = IdentityWhyNot(wt, identity, NO, &original, &gitDirectory);
+    if (changed) { if (diagnostic) *diagnostic = changed; return NO; }
     NSDictionary *worktreeID = MMFileIdentity(wt), *adminID = MMFileIdentity(gitDir);
     NSDictionary *parentID = MMFileIdentity(parent), *commonID = MMFileIdentity(common);
     uuid_t everyone, marker;
@@ -860,6 +888,8 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cach
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
         if (!why && (!SameDirectory(aside, &original) || !SameDirectory(gitDir, &gitDirectory)))
             why = @"the folder set aside is no longer the worktree that was checked";
+        // Step 5: and it is still the checkout the fresh read answered for, back-pointer and all, git dirs read now.
+        if (!why) why = IdentityWhyNot(aside, identity, YES, &original, &gitDirectory);
         if (!why && (!WorktreeEntriesRemovable(gitDir, &gitDirectory) || !WorktreeEntriesRemovable(real, &original)))
             why = @"its folder permissions could not be verified";
         if (!why) {
@@ -891,12 +921,13 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSArray<NSString *> *cach
     return YES;
 }
 
-BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **error) {
+BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSString *identity, NSArray<NSString *> *cacheNames,
+                      MMUndoRecord *record, NSString **error) {
     if (!repo.length || !worktree.length || [RealOrSame(repo) isEqualToString:RealOrSame(worktree)]) {
         if (error) *error = @"a main checkout is never removed";
         return NO;
     }
-    return RemoveStaged(repo, worktree, cacheNames, record, error);
+    return RemoveStaged(repo, worktree, identity, cacheNames, record, error);
 }
 
 NSString *MMWorktreeNestedRepo(NSString *worktree) {
