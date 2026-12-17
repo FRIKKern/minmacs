@@ -154,7 +154,7 @@ static NSDictionary *MMHUDObject(MMHUDReader *r, NSArray<NSString *> *keys, NSSt
 
 - (instancetype)initWithData:(NSData *)data error:(NSError **)error {
     if (!(self = [super init])) return nil;
-    if (!data.length || data.length > 65535) {
+    if (!data.length || data.length > MMHUDStateMaxBytes) {
         MMHUDReject(error, @"hud.state.v1 must be 1 to 65535 bytes");
         return nil;
     }
