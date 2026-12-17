@@ -24,8 +24,11 @@ def write(path, value):
 
 
 def git(*args):
+    # A commit can return while detached maintenance still holds objects/maintenance.lock.
+    # Run it synchronously so removing the lock cannot change the next probe's snapshot.
     return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org",
-                                    "-c", "commit.gpgsign=false", *args], timeout=5, text=True).strip()
+                                    "-c", "commit.gpgsign=false", "-c", "maintenance.autoDetach=false",
+                                    "-c", "gc.autoDetach=false", *args], timeout=5, text=True).strip()
 
 
 class Row(c.Structure):
@@ -99,6 +102,7 @@ def run(root, binary):
     repo, (path, other) = make(root)
     tree = digest(str(path))[:32]
     def probe(*args, override=None, incomplete=False, binding=None):
+        assert not (repo / ".git/objects/maintenance.lock").exists(), args
         before = snapshot(root)
         cmd = [binary, host, *args, "--root", root]
         if override:
