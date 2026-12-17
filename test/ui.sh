@@ -39,5 +39,16 @@ else
   check "ui: the Observatory HUD fixture builds without warnings" 0 1
 fi
 
+# Format the displayed card and exercise review without a window or application.
+ui_observatory_view="$MINMACS_HOME/observatory-view-$$"
+if clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wstrict-prototypes -Werror \
+    Sources/UI/MMHUDState.m Sources/UI/MMMinnieView.m Sources/UI/MMObservatory.m Sources/UI/MMObservatoryHUD.m \
+    Sources/UI/MMObservatoryView.m test/ui/observatory_view.m -framework Cocoa -o "$ui_observatory_view"; then
+  "$ui_observatory_view"
+  check "ui: Quiet Observatory view text, banners and review gate" 0 "$?"
+else
+  check "ui: the Observatory view fixture builds without warnings" 0 1
+fi
+
 # Issue #12: the menu kit and the render check.
 . ./test/ui/ui.sh
