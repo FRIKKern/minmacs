@@ -15,6 +15,7 @@
 //   dirs <path>                           the git dir and common dir MMGitDirsOf reads for path, or null
 //   replaced <root> <path> <step> <how> <other>  a fresh read of path while its git dir is replaced at step, #318
 //   pinned <root> <path>                  a walk's unpinned counts and a fresh read's pinned ones for path, #318
+//   relisted <roots> <path> <how> <other> a walk, path's checkout changed by how, a fresh read, a walk, one more, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Know/MMGit.h"
@@ -732,6 +733,80 @@ static int Retarget(NSString *root, NSString *to, NSString *name) {
     return 0;
 }
 
+/// factsFor:wait:YES off main, as the removal check and the CLI call it.
+static MMGitFacts *FreshOff(MMWorktree *w) {
+    __block MMGitFacts *g = nil;
+    dispatch_semaphore_t s = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ g = [MMRepoIndex.shared factsFor:w wait:YES]; dispatch_semaphore_signal(s); });
+    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    return g;
+}
+
+/// Issue #318, step 3: a walk of roots, colon separated, then path's checkout changed by how before a fresh read of it.
+/// "readd" removes path's worktree and adds one of the repo at other at the same path, F3. "prune" removes the folder,
+/// prunes and adds it again from its own repo on its own branch, so the admin dir is new at the same text, F6. "link"
+/// points the root that is a link path lies under at the folder other, which holds another repo's checkout of the
+/// same name, F8. Each is a checkout git itself reads whole, back-pointer and all, so only the walk's identity tells.
+/// The fresh read must answer unknown, keep the walk's facts for every name and ask for a walk, which waits on the
+/// repos queue until they are read. Once that walk lists the new identity, a fresh read answers the new checkout.
+static int Relisted(NSString *roots, NSString *path, NSString *how, NSString *other) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    NSMutableArray<NSString *> *rs = [NSMutableArray new];
+    for (NSString *r in [roots componentsSeparatedByString:@":"]) [rs addObject:r.stringByStandardizingPath];
+    ix.roots = rs;
+    Scan();
+    path = path.stringByStandardizingPath;
+    MMWorktree *w = TreeAt(path);
+    MMGitFacts *before = [ix factsFor:w wait:NO];
+    if (!w || !before) return 2;
+    NSMutableDictionary *othersBefore = [NSMutableDictionary new], *othersAfter = [NSMutableDictionary new];
+    for (MMWorktree *x in ix.worktrees)
+        if (![x.path isEqualToString:path]) othersBefore[x.path] = [ix factsFor:x wait:NO].json ?: NSNull.null;
+    BOOL landed = NO;
+    if ([how isEqualToString:@"readd"]) {
+        GitOff(w.repo, @[@"worktree", @"remove", @"--force", path]);
+        GitOff(other, @[@"worktree", @"add", @"-q", @"-b", @"relisted", path, @"main"]);
+        landed = [MMGitDirsOf(path)[@"common"] hasPrefix:other.stringByStandardizingPath];
+    } else if ([how isEqualToString:@"prune"]) {
+        NSString *admin = MMGitDirsOf(path)[@"gitDir"];
+        struct stat was, now;
+        BOOL had = admin && stat(admin.fileSystemRepresentation, &was) == 0;
+        [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+        GitOff(w.repo, @[@"worktree", @"prune"]);
+        GitOff(w.repo, @[@"worktree", @"add", @"-q", path, before.branch ?: @"HEAD"]);
+        landed = had && [MMGitDirsOf(path)[@"gitDir"] isEqualToString:admin] && stat(admin.fileSystemRepresentation, &now) == 0 &&
+                 now.st_ino != was.st_ino;
+    } else if ([how isEqualToString:@"link"]) {
+        for (NSString *r in rs) {
+            struct stat st;
+            if (![path hasPrefix:[r stringByAppendingString:@"/"]] || lstat(r.fileSystemRepresentation, &st) != 0 || !S_ISLNK(st.st_mode)) continue;
+            landed = unlink(r.fileSystemRepresentation) == 0 && symlink(other.fileSystemRepresentation, r.fileSystemRepresentation) == 0;
+            break;
+        }
+    }
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSInteger walks = Stat(@"walksDone");
+    MMGitFacts *g = FreshOff(w);
+    MMGitFacts *kept = [ix factsFor:w wait:NO];
+    for (MMWorktree *x in ix.worktrees)
+        if (![x.path isEqualToString:path]) othersAfter[x.path] = [ix factsFor:x wait:NO].json ?: NSNull.null;
+    NSInteger unverified = Stat(@"freshUnverified"), changed = Stat(@"freshChangedSinceWalk");
+    dispatch_semaphore_signal(gate);
+    double t0 = Now();
+    while (Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
+    Settle();
+    BOOL walked = Stat(@"walksDone") > walks;
+    MMGitFacts *again = FreshOff(TreeAt(path) ?: w);
+    Drain();
+    Print(@{@"landed": @((BOOL)landed), @"fresh": g ? g.json : NSNull.null, @"unverified": @(unverified),
+            @"changedSinceWalk": @(changed), @"keptSame": @((BOOL)[kept.json isEqual:before.json]),
+            @"othersSame": @((BOOL)(othersBefore.count && [othersAfter isEqual:othersBefore])), @"walked": @((BOOL)walked),
+            @"again": again ? again.json : NSNull.null, @"beforeHead": before.head ?: NSNull.null,
+            @"unverifiedAfter": @(Stat(@"freshUnverified")), @"changedAfter": @(Stat(@"freshChangedSinceWalk"))});
+    return 0;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: gittool <command> [args]\n"); return 2; }
@@ -767,6 +842,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"dirs"] && a.count == 1) return Dirs(a[0]);
         if ([cmd isEqualToString:@"replaced"] && a.count == 5) return Replaced(a[0], a[1], a[2], a[3], a[4]);
         if ([cmd isEqualToString:@"pinned"] && a.count == 2) return Pinned(a[0], a[1]);
+        if ([cmd isEqualToString:@"relisted"] && a.count == 4) return Relisted(a[0], a[1], a[2], a[3]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");

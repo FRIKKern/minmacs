@@ -347,6 +347,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     // Git facts and sizes.
     MMFactCache *_git, *_patchIds, *_sizes;                     // persisted; nil until first used off main
     NSMutableDictionary<NSString *, NSDictionary *> *_dirs;    // path: {gitDir, common}
+    NSDictionary<NSString *, id> *_identities;                 // path: MMGitIdentityOf as the last walk listed it, or NSNull
     NSMutableDictionary<NSString *, id> *_facts;               // path: MMGitFacts, or NSNull when the path holds none
     NSMutableDictionary<NSString *, MMWorktree *> *_marked;    // fingerprints to read in the next pass
     NSMutableSet<NSString *> *_dropped;                        // status layers a change dropped
@@ -555,7 +556,8 @@ static NSArray<NSString *> *DefaultRoots(NSSet<NSString *> **unverified) {
     }
     @synchronized (self) { _realRoots = realRoots; }
     if (!walkRoots.count) {
-        [self finish:@[] dirs:@{} roots:roots realRoots:realRoots unreadable:unreadable discoveryErrors:@{} coldCLI:coldCLI];
+        [self finish:@[] dirs:@{} identities:@{} roots:roots realRoots:realRoots unreadable:unreadable discoveryErrors:@{}
+              coldCLI:coldCLI];
         return;
     }
     [MMSharedWorker() findWorktrees:walkRoots skip:SkipNames() reply:^(NSArray<NSDictionary *> *found, NSDictionary *failed,
@@ -566,9 +568,10 @@ static NSArray<NSString *> *DefaultRoots(NSSet<NSString *> **unverified) {
             return;
         }
         NSMutableArray *trees = [NSMutableArray new];
-        NSMutableDictionary *dirs = [NSMutableDictionary new];
+        NSMutableDictionary *dirs = [NSMutableDictionary new], *identities = [NSMutableDictionary new];
         for (NSDictionary *e in found) {
             if (![e isKindOfClass:NSDictionary.class] || ![e[@"path"] isKindOfClass:NSString.class]) continue;
+            identities[e[@"path"]] = [e[@"identity"] isKindOfClass:NSString.class] ? e[@"identity"] : NSNull.null;
             [trees addObject:[MMWorktree path:e[@"path"] repo:e[@"repo"] ?: e[@"path"]
                                        branch:[e[@"branch"] isKindOfClass:NSString.class] ? e[@"branch"] : nil
                                        locked:[e[@"locked"] boolValue]]];
@@ -579,7 +582,8 @@ static NSArray<NSString *> *DefaultRoots(NSSet<NSString *> **unverified) {
             }
         }
         [unreadable addEntriesFromDictionary:failed];
-        [self finish:trees dirs:dirs roots:roots realRoots:realRoots unreadable:unreadable discoveryErrors:discoveryErrors coldCLI:coldCLI];
+        [self finish:trees dirs:dirs identities:identities roots:roots realRoots:realRoots unreadable:unreadable
+     discoveryErrors:discoveryErrors coldCLI:coldCLI];
     }];
 }
 
@@ -765,9 +769,11 @@ NSString *MMUnreadableWorktreeRootWords(NSDictionary *row) {
     return rows;
 }
 
-/// known holds the git dirs the worker read on its walk. The others are read here.
-- (void)finish:(NSArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)known roots:(NSArray<NSString *> *)roots
-      realRoots:(NSArray<NSString *> *)realRoots unreadable:(NSDictionary<NSString *, NSNumber *> *)unreadable
+/// known holds the git dirs the worker read on its walk, and listed the identities it read with them, NSNull for one it
+/// could not. The others are read here.
+- (void)finish:(NSArray<MMWorktree *> *)trees dirs:(NSDictionary<NSString *, NSDictionary *> *)known
+    identities:(NSDictionary<NSString *, id> *)listed roots:(NSArray<NSString *> *)roots
+     realRoots:(NSArray<NSString *> *)realRoots unreadable:(NSDictionary<NSString *, NSNumber *> *)unreadable
 discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:(BOOL)coldCLI {
     // Issue #101: a root that is a link gives a linked worktree twice, once from the walk and once from
     // .git/worktrees, where git wrote the resolved path, and a link listed beside its target gives every checkout
@@ -791,10 +797,14 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     // The git dirs of every worktree, so a change in one maps to its worktrees with no disk read.
     NSMutableDictionary *dirs = [NSMutableDictionary new];
     NSMutableDictionary *realDirs = [NSMutableDictionary new];
+    // Issue #318, step 3: the identity each name is listed with, so a fresh read can tell a checkout or git dir
+    // replaced since the walk at the same path. Only a walk sets it.
+    NSMutableDictionary *identities = [NSMutableDictionary new];
     for (MMWorktree *w in sorted) {
         NSDictionary *d = known[w.path] ?: MMGitDirsOf(w.path);
         if (!d) continue;
         dirs[w.path] = d;
+        identities[w.path] = listed[w.path] ?: MMGitIdentityOf(w.path, d) ?: NSNull.null;
         realDirs[w.path] = @{@"gitDir": Resolved(d[@"gitDir"], pairMap), @"common": Resolved(d[@"common"], pairMap)};
     }
     NSSet *live = [NSSet setWithArray:[sorted valueForKey:@"path"]];
@@ -813,6 +823,7 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         again = _again;
         _again = NO;
         _dirs = dirs;
+        _identities = identities;
         _realDirs = realDirs;
         _pairs = pairMap;
         _pairRoots = realRoots;
@@ -1030,7 +1041,8 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     *ran = NO; *changed = NO;
     BOOL fresh = force;   // only factsFor:wait:YES forces; a drop below forces the status alone
     NSDictionary *dirs = nil;
-    @synchronized (self) { dirs = _dirs[path]; }
+    id listed = nil;   // issue #318, step 3: the identity the walk listed path with, read in one lock with its git dirs
+    @synchronized (self) { dirs = _dirs[path]; listed = _identities[path]; }
     NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
     // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again.
@@ -1049,6 +1061,15 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     NSString *identity = fresh ? MMGitIdentityOf(path, dirs) : nil;
     NSDictionary *pin = fresh ? MMGitPinOf(path, dirs) : nil;
     if (fresh && (!identity || !pin)) return [self unverified:path];
+    // Step 3: a name the last walk listed must still be the checkout and git dir it was listed with. A .git replaced
+    // since, an admin dir pruned and added again, or a root link pointed elsewhere is another checkout under the same
+    // text: its git dir changed since it was listed, so it is unknown until the walk this asks for lists it again. A
+    // name no walk listed, such as a cold CLI read outside the roots, has only the checks above. listed is taken at
+    // the start, so a walk that ends meanwhile and no longer lists path cannot let this read skip the compare.
+    if (fresh && listed && ![listed isEqual:identity]) {
+        [self count:@"freshChangedSinceWalk" by:1];
+        return [self unverified:path];
+    }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
     // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.

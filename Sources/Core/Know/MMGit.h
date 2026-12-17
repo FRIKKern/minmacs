@@ -177,8 +177,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (void)startWatching;
 - (void)stopWatching;
 /// Counters since launch, for the checks and the bench: walks, walksDone, updates, fingerprintReads, statusRuns,
-/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, and lastUpdateMs, lastUpdateRan and
-/// lastUpdateChecked for the last pass.
+/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, freshChangedSinceWalk, and
+/// lastUpdateMs, lastUpdateRan and lastUpdateChecked for the last pass.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
 
