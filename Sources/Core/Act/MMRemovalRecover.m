@@ -2,6 +2,7 @@
 // Wrap Up left staged. Nothing here deletes a file itself: it calls MMRemovalFinishStaged and MMRemovalPutBack of
 // MMRemovalApply.m. Every field of a record is read through the checked reader of MMUndo.h, and a record that
 // cannot be read is skipped, named once in the log, and never acted on.
+#import "Core/MMStabilization.h"
 #import <os/log.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
@@ -169,6 +170,7 @@ static NSTimeInterval OldAfter(void) {
 }
 
 NSInteger MMRemovalRecoverStaged(void) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     NSTimeInterval old = OldAfter();
     NSMutableArray<MMUndoRecord *> *candidates = [NSMutableArray new], *pending = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSMutableArray<MMUndoRecord *> *> *byParent = [NSMutableDictionary new];
@@ -266,6 +268,7 @@ BOOL MMRemovalDeletesBegan(MMUndoRecord *parent, MMUndoRecord *part) {
 }
 
 NSInteger MMRemovalSweepStaged(NSArray<NSString *> **orphans) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     // 1. A part that still lists staged items though its Wrap Up ended: a put-back that stopped halfway, or a delete
     // that could not finish.
     NSMutableDictionary<NSString *, MMUndoRecord *> *all = [NSMutableDictionary new];
@@ -414,6 +417,7 @@ NSString *MMRemovalCloseUnreadWhyNot(NSString *rid) {
 }
 
 NSString *MMRemovalCloseUnread(NSString *rid) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (!rid.length) return NoRecord;
     MMUndoRecord *r = [MMUndo.shared record:rid];
     NSArray<MMUndoRecord *> *parts = PartsOf(rid);

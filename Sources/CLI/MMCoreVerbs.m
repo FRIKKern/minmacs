@@ -4,6 +4,7 @@
 // Experts add hosts, apps and their other verbs through -[MMExpert verbs].
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 #import "Core/Runtime/MMWorker.h"
@@ -417,37 +418,77 @@ static int Work(MMArgs *a) {
     return 0;
 }
 
+static BOOL ValidExpert(MMArgs *a) {
+    if (a.words.count > 1) return NO;
+    if (ExpertsFrom([a word:0])) return YES;
+    [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()];
+    return NO;
+}
+
+static BOOL ReviewValid(MMArgs *a) {
+    if (!MMModelExecutionAllowed() && [a.words isEqual:@[@"-h"]]) return YES;
+    if (!ValidExpert(a)) return NO;
+    if (![a has:@"--model"] || [MMReviewModelNames() containsObject:[a option:@"--model"].lowercaseString ?: @""]) return YES;
+    [a error:@"the models are %@", [MMReviewModelNames() componentsJoinedByString:@", "]];
+    return NO;
+}
+
+static int ShowReviews(MMArgs *a, NSArray<id<MMExpert>> *experts, MMSnapshot *s);
+
+int MMReadOnlyReview(MMArgs *a, NSString *expert) {
+    if ([a has:@"--help"] || [a.words containsObject:@"-h"]) {
+        [a print:@"usage: %@ %@\nDuring M0 use --last, --list or --status to read saved reviews, or --dry-run to preview.", a.program, a.usage];
+        return 0;
+    }
+    NSArray<id<MMExpert>> *experts = ExpertsFrom(expert);
+    if (a.dryRun) {
+        if ([a.program isEqual:@"minmacs"] && [a.verb isEqual:@"review"] && [a has:@"--model"]) {
+            NSString *model = [a option:@"--model"].lowercaseString;
+            if (a.json) [a printJSON:@{@"model": model, @"dryRun": @YES}];
+            else [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
+            return 0;
+        }
+        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
+        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
+        return 0;
+    }
+    return ShowReviews(a, experts, MMGraph.shared.latest);
+}
+
 static int Review(MMArgs *a) {
+    if (!ReviewValid(a)) return [a usageError];
+    if (!MMModelExecutionAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
+    if (a.dryRun && ([a has:@"--model"] || [a has:@"--now"])) return MMReadOnlyReview(a, [a word:0]);
     // The model every review asks, the pref review.model. A pref, as mode and removal are, so it needs no app.
     if ([a has:@"--model"]) {
         NSString *model = [a option:@"--model"].lowercaseString;
-        if (![MMReviewModelNames() containsObject:model ?: @""]) { [a error:@"the models are %@", [MMReviewModelNames() componentsJoinedByString:@", "]]; return [a usageError]; }
-        if (!a.dryRun) MMSetSetting(MMReviewModelKey, model, @"cli");
-        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @(a.dryRun)}];
-        else if (a.dryRun) [a print:@"Reviews would ask %@. Dry run. Nothing was changed.", model];
+        MMSetSetting(MMReviewModelKey, model, @"cli");
+        if (a.json) [a printJSON:@{@"model": model, @"dryRun": @NO}];
         else [a print:@"Reviews ask %@.", model];
-        return 0;
-    }
-    // A dry run of --now names the reviews it would start and starts none, so it needs no app.
-    if ([a has:@"--now"] && a.dryRun) {
-        if (a.json) { [a printJSON:@{@"wouldStart": [experts valueForKey:@"expertID"], @"dryRun": @YES}]; return 0; }
-        for (id<MMExpert> e in experts) [a print:@"Would start a review for %@. Dry run. Nothing was changed.", PlainName(e.expertID, e.name)];
         return 0;
     }
     if ([a has:@"--now"]) {
         int r = [a needsApp];
         if (r) return r;
+        if (!MMReviewPriced(MMPrefString(MMReviewModelKey, @"auto")) || ![MMBudget.shared allows:@"manual"]) {
+            [a error:@"Review unavailable. Check the model price and daily budget."];
+            return MMExitFailed;
+        }
         for (id<MMExpert> e in experts) [MMReviewBroker.shared wake:@"manual" expert:e.expertID];
         if (a.json) { [a printJSON:@{@"started": [experts valueForKey:@"expertID"]}]; return 0; }
         for (id<MMExpert> e in experts) [a print:@"Review started for %@.", PlainName(e.expertID, e.name)];
         return 0;
     }
-    MMSnapshot *s = a.snapshot;
+    return ShowReviews(a, experts, a.snapshot);
+}
+
+static int ShowReviews(MMArgs *a, NSArray<id<MMExpert>> *experts, MMSnapshot *s) {
+    // Opening the log for the first time would create it even for a query.
+    BOOL hasLog = [NSFileManager.defaultManager fileExistsAtPath:[MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"]];
     NSMutableArray *out = [NSMutableArray new];
     for (id<MMExpert> e in experts) {
-        MMReview *r = [s reviewFor:e.expertID] ?: [MMReview lastFor:e.expertID];
+        MMReview *r = [s reviewFor:e.expertID] ?: (hasLog ? [MMReview lastFor:e.expertID] : nil);
         NSMutableDictionary *j = [@{@"expert": e.expertID, @"name": e.name ?: e.expertID} mutableCopy];
         if (r) {
             NSMutableDictionary *counts = [NSMutableDictionary new];
@@ -474,12 +515,17 @@ static int Review(MMArgs *a) {
     return 0;
 }
 
+static BOOL TidyValid(MMArgs *a) {
+    if (!ValidExpert(a)) return NO;
+    if (![a has:@"--mode"] || MMModeFrom([a option:@"--mode"]) >= 0) return YES;
+    [a error:@"modes are idle, proactive and eager"];
+    return NO;
+}
+
 static int Tidy(MMArgs *a) {
-    if (a.words.count > 1) return [a usageError];
+    if (!TidyValid(a)) return [a usageError];
     NSArray<id<MMExpert>> *experts = ExpertsFrom([a word:0]);
-    if (!experts) { [a error:@"no expert named %@; the experts are %@", [a word:0], ExpertIDs()]; return [a usageError]; }
     NSInteger forced = [a option:@"--mode"] ? MMModeFrom([a option:@"--mode"]) : -2;
-    if (forced == -1) { [a error:@"modes are idle, proactive and eager"]; return [a usageError]; }
     // Its words are checked first, so a wrong expert or mode is named even with no app; only then is the app needed.
     if (!a.dryRun) { int r = [a needsApp]; if (r) return r; }
     MMSnapshot *s = a.snapshot;
@@ -536,21 +582,30 @@ static pid_t ListenerOn(MMSample *s, NSInteger port) {
     return 0;
 }
 
-static int Where(MMArgs *a) {
+static BOOL WhereTarget(MMArgs *a, NSInteger *portOut, pid_t *pidOut) {
     NSString *w = [a word:0];
     NSString *portArg = [a option:@"--port"];
-    if (a.words.count > 1 || (portArg && w)) return [a usageError];
+    if (a.words.count > 1 || (portArg && w)) return NO;
     if (!portArg && [w hasPrefix:@":"]) portArg = [w substringFromIndex:1];
     // The whole value is the number: '1x' or '3000x' is refused, not read as 1 or 3000.
     NSScanner *sc = [NSScanner scannerWithString:(portArg ?: w) ?: @""];
     sc.charactersToBeSkipped = nil;
     NSInteger n = 0;
-    if (![sc scanInteger:&n] || !sc.isAtEnd) return [a usageError];
+    if (![sc scanInteger:&n] || !sc.isAtEnd) return NO;
     NSInteger port = portArg ? n : 0;
     pid_t pid = (portArg || n > INT_MAX) ? 0 : (pid_t)n;
-    if ((portArg && (port <= 0 || port > 65535)) || (!portArg && pid <= 0)) return [a usageError];
+    if ((portArg && (port <= 0 || port > 65535)) || (!portArg && pid <= 0)) return NO;
+    if (portOut) *portOut = port;
+    if (pidOut) *pidOut = pid;
+    return YES;
+}
+
+static int Where(MMArgs *a) {
+    NSInteger port;
+    pid_t pid;
+    if (!WhereTarget(a, &port, &pid)) return [a usageError];
     MMSample *s = a.snapshot.facts.sample;
-    if (portArg) {
+    if (port) {
         pid = ListenerOn(s, port);
         if (!pid) {
             if (a.json) [a printJSON:@{@"port": @(port), @"pid": NSNull.null}]; else [a print:@"Nothing of yours listens on :%ld.", (long)port];
@@ -566,7 +621,7 @@ static int Where(MMArgs *a) {
     NSMutableDictionary *j = [@{@"pid": @(pid), @"running": @YES, @"name": Or(p.name), @"kind": PlaceKindWord(place.kind),
                                 @"app": Or(place.app), @"label": Or(place.label), @"tab": Or(place.tab), @"tty": Or(place.tty),
                                 @"target": Or(place.target)} mutableCopy];
-    if (portArg) j[@"port"] = @(port);
+    if (port) j[@"port"] = @(port);
     // A dry run moves no focus, but says where --go would have gone, so it shows --go was understood.
     BOOL wouldGo = [a has:@"--go"] && a.dryRun && place;
     if (wouldGo) { j[@"wouldGo"] = @YES; j[@"dryRun"] = @YES; }
@@ -578,7 +633,7 @@ static int Where(MMArgs *a) {
         if (err) j[@"error"] = err;
     }
     if (a.json) { [a printJSON:j]; return 0; }
-    [a print:@"%@%d %@, %@", portArg ? [NSString stringWithFormat:@":%ld, pid ", (long)port] : @"pid ", pid, p.name,
+    [a print:@"%@%d %@, %@", port ? [NSString stringWithFormat:@":%ld, pid ", (long)port] : @"pid ", pid, p.name,
              place.label.length ? place.label : @"no terminal or app found"];
     if (j[@"error"]) [a print:@"Could not go there: %@", j[@"error"]];
     if (wouldGo) [a print:@"Would go to %@. Dry run. Nothing was changed.", place.label.length ? place.label : @"its terminal or app"];
@@ -589,29 +644,37 @@ static BOOL RestorableAction(MMUndoRecord *r) {
     return (r.state == MMUndoDone || r.state == MMUndoPending) && r.canRestore;
 }
 
-static int Restore(MMArgs *a) {
-    MMUndo *u = MMUndo.shared;
-    NSString *expert = [a option:@"--expert"];
-    if (expert) {
-        // An id, a display name or a legacy name, as ExpertsFrom takes them; core stands too, since migration records carry it.
-        NSString *w = expert.lowercaseString;
-        expert = (w.length ? ExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqualToString:@"core"] || [w isEqualToString:@"minmacs"] ? w : nil);
-        if (!expert) { [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()]; return [a usageError]; }
+static NSString *RestoreExpert(MMArgs *a) {
+    NSString *w = [a option:@"--expert"].lowercaseString;
+    return (w.length ? ExpertsFrom(w).firstObject.expertID : nil) ?: MMLegacyNames()[w] ?: ([w isEqual:@"core"] || [w isEqual:@"minmacs"] ? w : nil);
+}
+
+// integerValue accepts a prefix such as the 5 in "5x". Check the entire word before IPC.
+static NSInteger RestoreLimit(MMArgs *a) {
+    if (![a has:@"--limit"]) return 20;
+    NSScanner *sc = [NSScanner scannerWithString:[a option:@"--limit"] ?: @""];
+    NSInteger n;
+    return [sc scanInteger:&n] && sc.isAtEnd && n > 0 ? n : 0;
+}
+
+static BOOL RestoreValid(MMArgs *a) {
+    if ([a has:@"--expert"] && !RestoreExpert(a)) {
+        [a error:@"no expert named %@; the experts are %@, core", [a option:@"--expert"], ExpertIDs()];
+        return NO;
     }
+    if (!RestoreLimit(a)) {
+        [a error:@"--limit takes a whole number from 1 up"];
+        return NO;
+    }
+    return a.words.count <= 1;
+}
+
+static int Restore(MMArgs *a) {
+    if (!RestoreValid(a)) return [a usageError];
+    MMUndo *u = MMUndo.shared;
+    NSString *expert = [a has:@"--expert"] ? RestoreExpert(a) : nil;
     if ([a has:@"--list"]) {
-        // integerValue reads 'x' as 0 and '5x' as 5, so a typo quietly listed some other count.
-        NSInteger limit = 20;
-        NSString *lim = [a option:@"--limit"];
-        if (lim || [a has:@"--limit"]) {
-            NSScanner *sc = lim ? [NSScanner scannerWithString:lim] : nil;
-            NSInteger n = 0;
-            if (!sc || ![sc scanInteger:&n] || !sc.isAtEnd || n < 1) {
-                [a error:@"--limit takes a whole number from 1 up"];
-                return [a usageError];
-            }
-            limit = n;
-        }
-        NSArray *recs = [u recent:expert limit:(NSUInteger)limit];
+        NSArray *recs = [u recent:expert limit:(NSUInteger)RestoreLimit(a)];
         NSMutableArray *j = [NSMutableArray new];
         for (MMUndoRecord *r in recs) [j addObject:RecordJSON(r)];
         if (a.json) { [a printJSON:@{@"records": j}]; return 0; }
@@ -680,6 +743,17 @@ static int Restore(MMArgs *a) {
 }
 
 static int Mode(MMArgs *a) {
+    if ([a has:@"--help"] || [a.words containsObject:@"-h"]) { [a print:@"%@", a.usage]; return 0; }
+    if (!a.words.count && [a.program isEqual:@"minmacs"]) {
+        NSMutableArray *experts = [NSMutableArray new];
+        for (id<MMExpert> e in MMExperts()) {
+            NSString *mode = MMModeName(MMModeFor(e.expertID));
+            if (a.json) [experts addObject:@{@"expert": e.expertID, @"mode": mode}];
+            else [a print:@"%@ %@", Pad(PlainName(e.expertID, e.name), 12), mode];
+        }
+        if (a.json) [a printJSON:@{@"experts": experts}];
+        return 0;
+    }
     NSString *w = [a word:0].lowercaseString;
     if (!w.length || a.words.count > 2) return [a usageError];
     // An id, a display name or a legacy name, as ExpertsFrom takes them; a legacy name stands even when its expert is not linked in.
@@ -708,13 +782,24 @@ static NSString *OneLine(NSString *s) {
     return [[s stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\\r"];
 }
 
-static int RemovalWaiting(MMArgs *a) {
+static BOOL RemovalValid(MMArgs *a) {
+    if (![a has:@"--waiting"] && [a word:0]) {
+        [a error:@"there is nothing to choose: everything MinMacs removes keeps a way back"];
+        return NO;
+    }
     // An empty --to= names no path; taken as none, it would put the item back at its old path.
     NSString *del = [a option:@"--delete"], *back = [a option:@"--put-back"], *to = [a option:@"--to"], *close = [a option:@"--close"];
     if ([a word:0] || (del != nil) + (back != nil) + (close != nil) > 1 || (to && !back) || [a has:@"--delete"] != (del != nil) || [a has:@"--put-back"] != (back != nil) ||
-        [a has:@"--close"] != (close != nil) || (to && !to.length)) return [a usageError];
+        [a has:@"--close"] != (close != nil) || (to && !to.length)) return NO;
     // A flag is never taken for an id or a path: "--delete --dry-run" deletes nothing and says so.
-    for (NSString *v in @[del ?: @"", back ?: @"", to ?: @"", close ?: @""]) if ([v hasPrefix:@"-"]) return [a usageError];
+    for (NSString *v in @[del ?: @"", back ?: @"", to ?: @"", close ?: @""]) if ([v hasPrefix:@"-"]) return NO;
+    if (![a has:@"--waiting"] && (del || back || close)) return NO;
+    return YES;
+}
+
+static int RemovalWaiting(MMArgs *a) {
+    if (!RemovalValid(a)) return [a usageError];
+    NSString *del = [a option:@"--delete"], *back = [a option:@"--put-back"], *to = [a option:@"--to"], *close = [a option:@"--close"];
     if (close) {
         if (a.dryRun) {
             NSString *no = MMRemovalCloseUnreadWhyNot(close);
@@ -809,9 +894,7 @@ static int RemovalWaiting(MMArgs *a) {
 /// since everything MinMacs removes keeps a way back.
 static int Removal(MMArgs *a) {
     if ([a has:@"--waiting"]) return RemovalWaiting(a);
-    // An act on a waiting item needs --waiting, so "removal delete <id>" can never do anything.
-    if ([a has:@"--delete"] || [a has:@"--put-back"] || [a has:@"--to"] || [a has:@"--close"]) return [a usageError];
-    if ([a word:0]) { [a error:@"there is nothing to choose: everything MinMacs removes keeps a way back"]; return [a usageError]; }
+    if (!RemovalValid(a)) return [a usageError];
     if (a.json) [a printJSON:@{@"removal": MMRemovalChoiceName(MMRemovalChoiceNow()), @"explain": MMRemovalExplain()}];
     else [a print:@"%@", MMRemovalExplain()];
     return 0;
@@ -839,6 +922,16 @@ static int Unattended(MMArgs *a) {
     return 0;
 }
 
+static BOOL WorkValid(MMArgs *a) {
+    return [[a word:0] isEqual:@"wrap-up"] ? (a.words.count == 2 && [a word:1].length) : a.words.count <= 1;
+}
+
+static BOOL InvestigateValid(MMArgs *a) { return [a word:0].length && ![a option:@"--yes"]; }
+static BOOL WhereValid(MMArgs *a) { return WhereTarget(a, NULL, NULL); }
+static BOOL UnattendedValid(MMArgs *a) {
+    return !a.words.count || (a.words.count == 1 && [@[@"on", @"off"] containsObject:[a word:0].lowercaseString]);
+}
+
 /// The spec with what a cold run reads and the forms that change things.
 static MMVerbSpec *Reads(MMVerbSpec *v, MMVerbReads reads, NSArray<NSString *> *forms) { v.reads = reads; v.mutatingForms = forms; return v; }
 /// A verb with a closed list of flags, checked before the CLI asks the app, issue #326. An older app ignores a flag
@@ -858,30 +951,30 @@ NSArray<MMVerbSpec *> *MMCoreVerbs(void) {
                   MMVerbReadsCachedGit, nil),
             Reads([MMVerbSpec verb:@"net" usage:@"net [--json]   the whole Mac's network: the route out, bytes and rates, and the home volume's size" mutates:NO run:^(MMArgs *a) { return Net(a); }],
                   MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"work" usage:@"work [path] [--here] [--json] | work wrap-up <id> [--dry-run] [--json]   each workstream, or Wrap Up of a finished one" mutates:NO run:^(MMArgs *a) { return Work(a); }],
-                  MMVerbReadsAll, @[@"wrap-up"]),
-            Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
-                  MMVerbReadsCachedGit, @[@"--now"]),
-            [MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }],
-            Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
-                  MMVerbReadsAll, @[@"!--dry-run"]),
-            Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--dry-run] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
-                  MMVerbReadsNoWorktrees, nil),
-            restore,
+            Checked(Reads([MMVerbSpec verb:@"work" usage:@"work [path] [--here] [--json] | work wrap-up <id> [--dry-run] [--json]   each workstream, or Wrap Up of a finished one" mutates:NO run:^(MMArgs *a) { return Work(a); }],
+                  MMVerbReadsAll, @[@"wrap-up"]), WorkValid),
+            Checked(Reads([MMVerbSpec verb:@"review" usage:@"review [expert] [--now] [--model <model>] [--dry-run] [--json]   the last review, a new one with --now, or with --model the model reviews ask: auto, opus, sonnet or haiku" mutates:NO run:^(MMArgs *a) { return Review(a); }],
+                  MMVerbReadsCachedGit, @[@"--now"]), ReviewValid),
+            Checked([MMVerbSpec verb:@"investigate" usage:@"investigate <finding|workstream|path> [question] [--yes] [--json]   look deeper into one, after you confirm its cost" mutates:NO run:^(MMArgs *a) { return MMInvestigateVerb(a); }], InvestigateValid),
+            Checked(Reads([MMVerbSpec verb:@"tidy" usage:@"tidy [expert] [--dry-run] [--mode <mode>] [--json]   what each mode would act on, and act on it" mutates:NO run:^(MMArgs *a) { return Tidy(a); }],
+                  MMVerbReadsAll, @[@"!--dry-run"]), TidyValid),
+            Checked(Reads([MMVerbSpec verb:@"where" usage:@"where <pid> | where --port <port> [--go] [--dry-run] [--json]   the terminal tab, pane or app it runs in" mutates:NO run:^(MMArgs *a) { return Where(a); }],
+                  MMVerbReadsNoWorktrees, nil), WhereValid),
+            Checked(restore, RestoreValid),
             Checked(Reads([MMVerbSpec verb:@"history" usage:@"history [--days <n>] [--json]   the last hour in memory: Mac, disk, agent and server rings, one value a minute; with --days, memory used and disk free one value an hour over the last 1 to 8 days, kept in the log" mutates:NO run:^(MMArgs *a) { return MMHistoryVerb(a); }],
                   MMVerbReadsNoWorktrees, nil), MMHistoryValid),
             Checked(Reads([MMVerbSpec verb:@"gains" usage:@"gains [--days <n>] [--json]   what came back: memory and disk by day, by kind and by who did it" mutates:NO run:^(MMArgs *a) { return MMGainsVerb(a); }],
                   MMVerbReadsNoWorktrees, nil), MMGainsValid),
             Checked(Reads([MMVerbSpec verb:@"performance" usage:@"performance [--json]   the Performance tab: memory and disk by holder, the fixes ranked, and what came back" mutates:NO run:^(MMArgs *a) { return MMPerformanceVerb(a); }],
                   MMVerbReadsCachedGit, nil), MMPerformanceValid),
-            Reads([MMVerbSpec verb:@"mode" usage:@"mode <expert> [idle|proactive|eager] [--dry-run] [--json]   show or set an expert's mode" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
+            Reads([MMVerbSpec verb:@"mode" usage:@"mode [<expert> [idle|proactive|eager]] [--dry-run] [--json]   show every expert's mode, or read or set one" mutates:NO run:^(MMArgs *a) { return Mode(a); }],
                   MMVerbReadsNoWorktrees, nil),
-            Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],
-                  MMVerbReadsNoWorktrees, @[@"--delete", @"--put-back", @"--close"]),
+            Checked(Reads([MMVerbSpec verb:@"removal" usage:@"removal [--json] | removal --waiting [--delete <id> | --put-back <id> [--to <path>] | --close <wrap-up>] [--dry-run] [--json]   show what happens to a thing MinMacs removes, which always keeps a way back; with --waiting, what MinMacs could not delete or put back, and delete one or put it back; --close ends a Wrap Up whose state cannot be read, once nothing of it waits" mutates:NO run:^(MMArgs *a) { return Removal(a); }],
+                  MMVerbReadsNoWorktrees, @[@"--delete", @"--put-back", @"--close"]), RemovalValid),
             Checked(Reads([MMVerbSpec verb:@"self" usage:@"self [--window <seconds>] [--json]   what the running MinMacs app costs this Mac: its CPU now and since launch, the tools it ran, memory, disk writes and wakeups, against its budgets" mutates:NO run:^(MMArgs *a) { return MMSelfVerb(a); }], MMVerbReadsNoWorktrees, nil), MMSelfValid),
             device[0], device[1],
-            Reads([MMVerbSpec verb:@"unattended" usage:@"unattended [on|off] [--dry-run] [--json]   show or set whether this Mac runs with nobody at it: then nothing waits for a person, no confirm is shown and the welcome is skipped; MINMACS_UNATTENDED=1 or 0 decides over it for one process" mutates:NO run:^(MMArgs *a) { return Unattended(a); }],
-                  MMVerbReadsNoWorktrees, nil),
+            Checked(Reads([MMVerbSpec verb:@"unattended" usage:@"unattended [on|off] [--dry-run] [--json]   show or set whether this Mac runs with nobody at it: then nothing waits for a person, no confirm is shown and the welcome is skipped; MINMACS_UNATTENDED=1 or 0 decides over it for one process" mutates:NO run:^(MMArgs *a) { return Unattended(a); }],
+                  MMVerbReadsNoWorktrees, nil), UnattendedValid),
             Reads([MMVerbSpec verb:@"version" usage:@"version [--json]   the version" mutates:NO run:^(MMArgs *a) { return Version(a); }], MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"help" usage:@"help [--json]   every verb" mutates:NO run:^(MMArgs *a) { return Help(a); }], MMVerbReadsNoWorktrees, nil),
             Reads([MMVerbSpec verb:@"_walk" usage:@"_walk" mutates:NO run:^(MMArgs *a) { return Walk(a); }], MMVerbReadsNoWorktrees, nil),

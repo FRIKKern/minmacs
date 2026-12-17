@@ -6,7 +6,7 @@
 wi_dir="$MINMACS_HOME/wire"
 mkdir -p "$wi_dir"
 wi_bin="$wi_dir/wire"
-clang -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources \
+clang -DMM_TESTS -fobjc-arc -O1 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources \
   $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/wire/wire.m \
   -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$wi_bin" >"$wi_dir/clang.log" 2>&1
 wi_r=$?

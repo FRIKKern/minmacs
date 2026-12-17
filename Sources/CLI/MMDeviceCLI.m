@@ -310,14 +310,30 @@ static void PrintHolders(MMArgs *a) {
     }
 }
 
-static int Quiet(MMArgs *a) {
+static BOOL QuietValid(MMArgs *a) {
     NSString *cmd = [a word:0];
-    if (![cmd isEqualToString:@"hold"] && ([a has:@"--reason"] || [a has:@"--for"])) return [a usageError];
-    if (!cmd) { PrintHolders(a); return MMExitOK; }
-    if (!([cmd isEqualToString:@"hold"] || [cmd isEqualToString:@"release"]) || a.words.count != 2) return [a usageError];
+    if (![cmd isEqualToString:@"hold"] && ([a has:@"--reason"] || [a has:@"--for"])) return NO;
+    if (!cmd) return YES;
+    if (!([cmd isEqualToString:@"hold"] || [cmd isEqualToString:@"release"]) || a.words.count != 2) return NO;
     NSString *w = [a word:1];
     pid_t pid = (pid_t)w.intValue;
-    if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w]) { [a error:@"%@ takes a pid", cmd]; return [a usageError]; }
+    if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w]) { [a error:@"%@ takes a pid", cmd]; return NO; }
+    NSString *reason = [a option:@"--reason"];
+    if ([a has:@"--reason"] && !reason.length) { [a error:@"--reason takes a text"]; return NO; }
+    // --for: whole minutes, so a forgotten long-running process cannot keep every expert still for days.
+    NSString *forWord = [a option:@"--for"];
+    NSInteger minutes = forWord.integerValue;
+    if ([a has:@"--for"] && (minutes < 1 || minutes > 10080 || ![[NSString stringWithFormat:@"%ld", (long)minutes] isEqualToString:forWord])) {
+        [a error:@"--for takes whole minutes, from 1 to 10080"]; return NO;
+    }
+    return YES;
+}
+
+static int Quiet(MMArgs *a) {
+    if (!QuietValid(a)) return [a usageError];
+    NSString *cmd = [a word:0];
+    if (!cmd) { PrintHolders(a); return MMExitOK; }
+    pid_t pid = (pid_t)[a word:1].intValue;
     if ([cmd isEqualToString:@"release"]) {
         if (a.dryRun) {
             NSUInteger held = 0;
@@ -336,13 +352,7 @@ static int Quiet(MMArgs *a) {
         return n ? MMExitOK : MMExitFailed;
     }
     NSString *reason = [a option:@"--reason"];
-    if ([a has:@"--reason"] && !reason.length) { [a error:@"--reason takes a text"]; return [a usageError]; }
-    // --for: whole minutes, so a forgotten long-running process cannot keep every expert still for days.
-    NSString *forWord = [a option:@"--for"];
-    NSInteger minutes = forWord.integerValue;
-    if ([a has:@"--for"] && (minutes < 1 || minutes > 10080 || ![[NSString stringWithFormat:@"%ld", (long)minutes] isEqualToString:forWord])) {
-        [a error:@"--for takes whole minutes, from 1 to 10080"]; return [a usageError];
-    }
+    NSInteger minutes = [a option:@"--for"].integerValue;
     NSString *orTime = minutes ? [NSString stringWithFormat:@" or for %ld minutes, whichever comes first", (long)minutes] : @"";
     if (pid == 1 || pid == getpid()) { [a error:@"quiet: pid %d is never held", pid]; return MMExitFailed; }
     if (a.dryRun) {
@@ -380,6 +390,7 @@ NSArray<MMVerbSpec *> *MMDeviceVerbs(void) {
                                    usage:@"quiet [--json] | quiet hold <pid> [--reason <text>] [--for <minutes>] [--dry-run] [--json] | quiet release <pid> [--dry-run] [--json]   peace for a task such as a screen recording: while that process runs no expert acts on its own, and the Mac and display stay awake, for at most --for minutes when given"
                                  mutates:NO run:^int(MMArgs *a) { return Quiet(a); }];
     quiet.reads = MMVerbReadsNoWorktrees;
+    quiet.validate = ^BOOL(MMArgs *a) { return QuietValid(a); };
     quiet.mutatingForms = @[@"hold", @"release"];
     return @[device, quiet];
 }

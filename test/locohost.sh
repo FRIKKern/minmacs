@@ -206,7 +206,7 @@ LOCOHOST_IDLE_MINUTES=0 "$LH" close-idle --yes --port "$P" >/dev/null; check "cl
 check "and the port is free" no "$(lh_listening "$P")"
 "$LH" stopped --json | grep -q "http.server";                       check "stopped keeps its restart command" 0 "$?"
 
-echo "== Sol when Opus is out of usage"
+echo "== no unpriced fallback when Claude is out of usage"
 lh_stop_all; lh_serve "$P"; "$LH" ready "$P" --timeout "$LH_READY" >/dev/null
 # The idle verdict above was for the stopped instance. The new one on the same port and folder has the same finding id.
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
@@ -216,12 +216,11 @@ r=$("$LH" list --json | json "'review' in [h for h in j['hosts'] if $P in h['por
 r=$("$LH" explain "$P" | grep -c "fixture says so")
                                                                      check "and explain shows no earlier reason" 0 "$r"
 RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$LH" review --model auto --port "$P" --json >"$lh/luna.json" 2>/dev/null
-r=$(json "j['model']" <"$lh/luna.json");                             check "auto falls back to Sol, without the API key" gpt-6.1-sol "$r"
-r=$(json "'usage limit' in (j['note'] or '')" <"$lh/luna.json");     check "and notes why Opus was skipped" True "$r"
-grep -q "SUPERSECRET123" "$RV_TEST_SENT";                            check "the api key value is not sent to Sol" 1 "$?"
+check "auto refuses an unpriced fallback" 1 "$?"
+check "and reports the usage limit" True "$(json "'usage limit' in j['error']" <"$lh/luna.json")"
 lh_fresh
-r=$("$LH" review --model luna --port "$P" --json | json "j['model']")
-                                                                     check "OpenAI is always Sol: an old luna pref asks Sol" gpt-6.1-sol "$r"
+RV_TEST_SENT="$lh/luna-$$" "$LH" review --model luna --port "$P" --json >"$lh/luna.json" 2>/dev/null
+check "an old luna pref fails without starting an unpriced model" "1 no" "$? $([ -e "$lh/luna-$$.calls" ] && echo yes || echo no)"
 
 echo "== modes, every auto run names the fixture port, so no other server is judged or stopped"
 export LOCOHOST_IDLE_MINUTES=0 LOCOHOST_MIN_UPTIME_MINUTES=0
@@ -365,7 +364,7 @@ lh_stop_all
 echo "== a failed review closes nothing"
 lh_fresh
 RV_TEST_CLAUDE_LIMIT=1 MINMACS_CODEX=/usr/bin/false "$LH" review --model auto --port "$P" >/dev/null 2>&1
-                                                                     check "both models failing exits 1" 1 "$?"
+                                                                     check "a failed model exits 1" 1 "$?"
 MINMACS_CLAUDE=/usr/bin/false "$LH" review --model haiku --port "$P" >/dev/null 2>&1; check "review reports failure with exit 1" 1 "$?"
 r=$(LOCOHOST_IDLE_MINUTES=0 "$LH" idle --json --port "$P" | json "len(j['candidates'])")
                                                                      check "and nothing is a candidate" 0 "$r"

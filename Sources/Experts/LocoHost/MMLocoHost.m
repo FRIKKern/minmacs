@@ -1,6 +1,7 @@
 // LocoHost on the shared core. See MMLocoHost.h.
 // Ported from LocoHost's main.m: Candidates, MustKeep, Plan, the judge subjects, AutoStop, watchEvents, the menu and
 // the card. The modes, the judge and the undo record are Core's now, so this file only says what LocoHost knows.
+#import "Core/MMStabilization.h"
 #import <os/lock.h>
 #import <AppKit/AppKit.h>
 #import "Experts/LocoHost/MMLocoHost.h"
@@ -626,7 +627,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
     v.hosts = [self hostsIn:s];
     MMMode mode = MMModeFor(kExpert);
     v.mode = MMModeName(mode);
-    v.reviewMinutes = MMPrefInt(@"locohost.reviewMinutes", 60);
+    v.reviewMinutes = MMReviewAutomatic(kExpert) ? MMPrefInt(@"locohost.reviewMinutes", 60) : 0;
     v.reviewAt = r.at; v.reviewError = r.error; v.summaryWords = r.summaryWords; v.model = ModelWords(r);
     v.reviewing = _reviewing;
     NSMutableDictionary *verdicts = [NSMutableDictionary new];
@@ -699,6 +700,7 @@ static uint64_t LHBand(double cpu) { return cpu < 0 ? 7 : cpu < 1 ? 0 : cpu < 5 
 - (NSArray<MMVerbSpec *> *)verbs { return MMLHVerbs(); }
 
 - (BOOL)openURL:(NSURL *)url {
+    if (!MMLegacyEffectsAllowed()) return NO;
     NSString *c = url.host.lowercaseString ?: @"";
     if ([c isEqualToString:@"review"]) { [self act:@"review" key:nil option:NO snapshot:MMGraph.shared.current present:NO]; return YES; }
     if ([c isEqualToString:@"close-idle"]) { [self closeIdleFromLink:MMGraph.shared.current]; return YES; }
@@ -772,6 +774,7 @@ static void Copy(NSString *s) {
     } else if ([what isEqualToString:@"close-idle"]) {
         [self closeIdle:MMLHCandidates([s findingsFor:kExpert], [s reviewFor:kExpert]) by:@"manual" why:@"Close Idle"];
     } else if ([what isEqualToString:@"review"]) {
+        if (!MMLegacyEffectsAllowed()) return;
         _reviewing = YES; _view = nil;
         [MMReviewBroker.shared wake:@"manual" expert:kExpert];
     } else if ([what isEqualToString:@"restart"] && key) {
@@ -827,7 +830,9 @@ static void Copy(NSString *s) {
     _known = [NSMutableDictionary new];
     [MMGraph.shared observe:^(MMSnapshot *s) { [self watch:s]; }];
     [MMSenses.shared observe:MMSignalMemory block:^(MMSignal changed, id detail) {
-        if (MMSenses.shared.power.memoryPressure > 1) [MMReviewBroker.shared wake:@"memory pressure" expert:kExpert];
+        MMLHView *view = [MMGraph.shared.current preparedFor:kExpert];
+        if ([view isKindOfClass:MMLHView.class] && view.reviewMinutes > 0 && MMModeFrom(view.mode) > MMModeIdle && MMSenses.shared.power.memoryPressure > 1)
+            [MMReviewBroker.shared wake:@"memory pressure" expert:kExpert];
     }];
 }
 
@@ -840,6 +845,7 @@ static void Copy(NSString *s) {
     NSArray<MMFinding *> *findings = [s findingsFor:kExpert];
     MMReview *r = [s reviewFor:kExpert];
     if (_reviewing && r.at && -r.at.timeIntervalSinceNow < 60) { _reviewing = NO; _view = nil; }
+    if (!MMLegacyEffectsAllowed()) return;
     BOOL first = !_learned;
     _learned = YES;
     static const double marks[] = {86400, 3 * 86400, 7 * 86400};
@@ -863,7 +869,7 @@ static void Copy(NSString *s) {
     }
     NSInteger every = prepared.reviewMinutes;
     if (every > 0 && findings.count && (!r || -r.at.timeIntervalSinceNow >= every * 60)) wake = @"schedule";
-    if (wake && every > 0) [MMReviewBroker.shared wake:wake expert:kExpert];
+    if (wake && every > 0 && MMModeFrom(prepared.mode) > MMModeIdle) [MMReviewBroker.shared wake:wake expert:kExpert];
     // A new review: the mode acts on fresh facts, through MMRunAction, and one notification says what it did.
     if (r.at && (!_actedOn || [r.at compare:_actedOn] == NSOrderedDescending)) {
         _actedOn = r.at;

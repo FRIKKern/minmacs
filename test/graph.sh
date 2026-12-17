@@ -7,7 +7,7 @@
 gr_dir="$MINMACS_HOME/graph"
 mkdir -p "$gr_dir"
 gr_src="$(find Sources/Core -name '*.m' | LC_ALL=C sort) test/graph/graph.m"
-gr_cc="clang -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3"
+gr_cc="clang -DMM_TESTS -fobjc-arc -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3"
 gr_tab=$(printf '\t')
 
 # shellcheck disable=SC2086

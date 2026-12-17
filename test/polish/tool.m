@@ -165,21 +165,30 @@ static int MainChecks(NSString *tree) {
     out[@"bare"] = @{@"plansOnMain": @(MMPolishProbe.shared.plansOnMain), @"serverRealpathsOnMain": @(atomic_load(&gMainRealpath)),
                      @"actions": Titles(card), @"facts": FactLabels(card), @"sections": @(menu.sections.count)};
 
-    // 2. The same snapshot prepared off main, as the graph queue does: main reads the view, which holds Wrap Up and
-    // the server link, and makes no plan and resolves no folder itself.
+    // Drain the bare card's request before counting work for a new snapshot.
+    dispatch_sync(MMQueue(@"workforest", @"wrap-preview", QOS_CLASS_USER_INITIATED), ^{});
+    // 2. Preparation links servers. The first hover requests the plan and a later hover reuses it.
     MMSnapshot *s = Snapshot(NO);
     f = TreeFinding(s, tree);
     MMWFTree *t = MMWFTreeOf(f);
     OffMain(^{ (void)MMWrapUpConfigOnly(t.path, t.head, t.untracked, YES); });
     MMPolishProbe.shared.plansOnMain = 0; MMPolishProbe.shared.plansOff = 0;
     OffMain(^{ [s prepareFor:MMExperts()]; });
-    NSInteger off = MMPolishProbe.shared.plansOff;
+    NSInteger before = MMPolishProbe.shared.plansOff;
     Count(YES);
     card = [wf cardFor:f snapshot:s];
+    BOOL immediate = ![Titles(card) containsObject:@"Wrap Up…"];
+    __block MMCardSpec *updated = nil;
+    card.onUpdate = ^(MMCardSpec *next) { if (NSThread.isMainThread) updated = next; };
     (void)[wf menuFor:s];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (!updated && until.timeIntervalSinceNow > 0) Turn(0.01);
+    MMCardSpec *cached = [wf cardFor:f snapshot:s];
     Count(NO);
-    out[@"prepared"] = @{@"plansOnMain": @(MMPolishProbe.shared.plansOnMain), @"plansOff": @(off),
-                         @"serverRealpathsOnMain": @(atomic_load(&gMainRealpath)), @"actions": Titles(card), @"facts": FactLabels(card)};
+    out[@"prepared"] = @{@"before": @(before), @"immediate": @(immediate),
+                         @"cached": @(updated && [Titles(cached) isEqual:Titles(updated)]),
+                         @"plansOnMain": @(MMPolishProbe.shared.plansOnMain), @"plansOff": @(MMPolishProbe.shared.plansOff),
+                         @"serverRealpathsOnMain": @(atomic_load(&gMainRealpath)), @"actions": Titles(updated), @"facts": FactLabels(updated)};
 
     // 3. Each expert's watch, on main, once per snapshot: it reads the mode and the review interval from what the
     // graph queue prepared, never the prefs file. Every mode is Idle and every interval 0, so nothing wakes or acts.

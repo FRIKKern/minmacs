@@ -14,7 +14,9 @@ CC_TMP=$(mktemp -d "$OUT/clang-tmp.XXXXXX")
 trap 'rm -rf "$CC_TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 clang() { TMPDIR="$CC_TMP" command clang "$@"; }
-FLAGS="-fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -arch $(uname -m) -ISources -DMM_VERSION=\"bench\""
+# SafeEnvironment requires an isolated home and fake CLIs. The fixture sets Idle,
+# saves launch preferences and runs a fake review for the scale measurement.
+FLAGS="-fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -arch $(uname -m) -ISources -DMM_TESTS -DMM_VERSION=\"bench\""
 export FLAGS OUT
 if ! { find Sources -name '*.m' ! -path 'Sources/main.m'; echo tools/bench/bench.m; } | LC_ALL=C sort |
     TMPDIR="$CC_TMP" xargs -P 8 -I{} sh -c 'o="$OUT/obj/$(echo "{}" | tr / _).o"; clang $FLAGS -c "{}" -o "$o" >"$o.log" 2>&1 || { cat "$o.log"; exit 1; }' >>"$LOG" 2>&1; then

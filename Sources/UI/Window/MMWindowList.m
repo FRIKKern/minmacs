@@ -38,6 +38,7 @@ static BOOL HasHour(MMWindowGroup *g) {
 
 /// A new model: the groups and the Mac's numbers together, laid out once.
 - (void)setGroups:(NSArray<MMWindowGroup *> *)groups ring:(MMWindowRing *)ring {
+    [self clearTips];
     _groups = [groups copy] ?: @[]; _ring = ring;
     [self place];
     [self flashNew];
@@ -266,7 +267,7 @@ static BOOL HasHour(MMWindowGroup *g) {
 /// Each drawn hour line says in words what it shows when the pointer rests on it, MMWindowHourWords. Laid again
 /// wherever the rows move: a new layout, a scroll, a reveal.
 - (void)placeHourTips {
-    [self removeAllToolTips];
+    [self clearTips];
     for (NSInteger i = 0; i < (NSInteger)_groups.count && i < (NSInteger)_frames.count; i++) {
         MMWindowGroup *g = _groups[i];
         if (!HasHour(g)) continue;
@@ -282,7 +283,7 @@ static BOOL HasHour(MMWindowGroup *g) {
             MMWindowRowColumns col;
             MMWindowRowNameAs(row, [self nameOf:row in:g], g.side, YES, MMWindowRowDepth(row) > 0 ? MMWindowTreeContent(row, at) : at, &col);
             NSRect cell = NSIntersectionRect(NSMakeRect(NSMinX(col.hour), NSMinY(at), NSWidth(col.hour), NSHeight(at)), box);
-            if (!NSIsEmptyRect(cell)) [self addToolTipRect:cell owner:words userData:NULL];
+            if (!NSIsEmptyRect(cell)) [self addTip:words inRect:cell];
         }
     }
 }
