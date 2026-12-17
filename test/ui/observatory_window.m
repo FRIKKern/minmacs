@@ -1,0 +1,101 @@
+// Exercise the real controls without ordering the window on screen.
+#import "UI/MMObservatoryWindow.h"
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static unsigned failures;
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "observatory_window.m:%d: %s\n", __LINE__, #expr); failures++; } } while (0)
+
+static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
+    NSWindow *window = host.window;
+    [window setContentSize:NSMakeSize(width, MMHUDPanelSize.height)];
+    [window.contentView layoutSubtreeIfNeeded];
+    NSRect frame = host.observatory.frame;
+    CHECK(NSWidth(frame) == MMHUDColumnsForWidth(width).stageWidth);
+    CHECK(NSMidX(frame) == width / 2 && NSContainsRect(window.contentView.bounds, frame));
+}
+
+int main(void) { @autoreleasepool {
+    NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
+    if (!home.length) return 1;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *dir = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    if (![files createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]) return 1;
+    NSString *path = [dir stringByAppendingPathComponent:@"hud.state.json"];
+    NSString *link = [dir stringByAppendingPathComponent:@"link"];
+    NSString *bad = [dir stringByAppendingPathComponent:@"corrupt"];
+    NSString *large = [dir stringByAppendingPathComponent:@"oversized"];
+    NSString *pipe = [dir stringByAppendingPathComponent:@"pipe"];
+    NSString *missing = [dir stringByAppendingPathComponent:@"missing"];
+
+    // A valid prefix exactly at the cap makes a truncating reader fail this test.
+    NSString *json = [NSString stringWithContentsOfFile:@"docs/2.0/contracts/valid/hud.state.v1.json"
+                                             encoding:NSUTF8StringEncoding error:NULL];
+    NSString *full = [json stringByPaddingToLength:65535 withString:@" " startingAtIndex:0];
+    CHECK([full writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK([[full stringByAppendingString:@" "] writeToFile:large atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK([@"{" writeToFile:bad atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK([files createSymbolicLinkAtPath:link withDestinationPath:path error:NULL]);
+    CHECK(mkfifo(pipe.fileSystemRepresentation, 0600) == 0);
+
+    NSMutableArray *failuresToRead = [@[missing, large, bad, link, dir, pipe] mutableCopy];
+    if (geteuid() != 0) {
+        NSString *locked = [dir stringByAppendingPathComponent:@"unreadable"];
+        CHECK([files copyItemAtPath:path toPath:locked error:NULL]);
+        CHECK(chmod(locked.fileSystemRepresentation, 0000) == 0);
+        [failuresToRead addObject:locked];
+    }
+
+    [NSApplication sharedApplication];
+    __block unsigned presses = 0;
+    MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{ presses++; }];
+    MMObservatoryView *view = host.observatory;
+    NSButton *button = [view valueForKey:@"reviewButton"];
+    MMMinnieView *face = [view valueForKey:@"minnie"];
+    CHECK(view.window == host.window && !host.window.visible);
+    CHECK(NSEqualSizes(host.window.contentView.bounds.size, MMHUDPanelSize));
+    CHECK(host.window.animationBehavior == NSWindowAnimationBehaviorNone);
+    CHECK(!view.card.reviewEnabled && !button.enabled);
+    checkLayout(host, 1020);
+    checkLayout(host, 960);
+    checkLayout(host, 740);
+    checkLayout(host, 600);
+
+    MMHUDReclaim reclaim = {.cleanable = YES};
+    CHECK([host reloadFromPath:path now:1000 monotonicSec:0 reclaim:&reclaim completedReceipt:NO reduceMotion:YES]);
+    CHECK([view.card.title isEqual:@"▲ Under press"] && [view.card.summary containsString:@"CPU 18 %"]);
+    CHECK([view.card.rows isEqual:@[@"Bygg  1"]] && !view.card.banner.length);
+    CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
+    MMObservatoryHUDCard *card = view.card;
+    for (NSString *name in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]) {
+        host.window.appearance = [NSAppearance appearanceNamed:name];
+        CHECK([view.effectiveAppearance.name isEqual:name] && view.card == card);
+    }
+    CHECK(button.enabled && view.card.reviewEnabled && presses == 0);
+    [button performClick:nil];
+    CHECK(presses == 1);
+
+    CHECK([host reloadFromPath:path now:1000 monotonicSec:1 reclaim:NULL completedReceipt:NO reduceMotion:NO]);
+    CHECK(![[face valueForKey:@"reduceMotion"] boolValue]);
+    CHECK(!view.card.reviewEnabled && !button.enabled && view.card.rows.count == 1);
+    // Send the action directly too, bypassing the disabled button.
+    CHECK([NSApp sendAction:button.action to:button.target from:button]);
+    CHECK(presses == 1);
+
+    for (NSString *rejected in failuresToRead) {
+        CHECK([host reloadFromPath:path now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+        CHECK(view.card.reviewEnabled && button.enabled);
+        CHECK(![host reloadFromPath:rejected now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
+        CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
+        CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
+        CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
+        CHECK([NSApp sendAction:button.action to:button.target from:button]);
+        CHECK(presses == 1);
+    }
+
+    // Replaying after a failed read still ages from the original observation.
+    CHECK([host reloadFromPath:path now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
+    return failures ? 1 : 0;
+} }
