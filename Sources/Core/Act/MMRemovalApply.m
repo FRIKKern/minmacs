@@ -58,14 +58,31 @@ static NSError *Problem(NSString *words) {
     return [NSError errorWithDomain:@"no.guerrilla.minmacs.removal" code:1 userInfo:@{NSLocalizedDescriptionKey: words}];
 }
 
+/// Why a look at an item that failed with errno e refuses it. Only a look the disk answered with "no such entry",
+/// ENOENT, or "a name above it is not a folder", ENOTDIR, says it is gone. A folder above it that cannot be searched,
+/// EACCES or EPERM, or any other failure, says nothing about the item, so it is never called gone, issue #98.
+static NSString *LookWhyNot(int e, NSString *gone, NSString *unknown) {
+    if (e == ENOENT || e == ENOTDIR) return gone;
+    if (e == EACCES || e == EPERM) return [unknown stringByAppendingString:@": its folder could not be read"];
+    return [NSString stringWithFormat:@"%@: %s", unknown, strerror(e)];
+}
+
+/// Why an item with no real path is refused. MMRemovalRealPath gives nil when the item is gone, and also when its
+/// folder cannot be listed or searched: lstat tells the two apart, and only its "no such entry" says gone.
+static NSString *NoRealPathWhyNot(NSString *path, NSString *gone, NSString *unknown) {
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) == 0) return unknown;
+    return LookWhyNot(errno, gone, unknown);
+}
+
 /// Why the item at path may not be deleted for this record, or nil. *real is its real path. allowed stands in for
 /// the record's "asked" list when a Wrap Up deletes what it staged itself.
 static NSString *WhyNot(NSString *path, MMUndoRecord *record, NSArray<NSString *> *allowed, NSString **real) {
     if (![path hasPrefix:@"/"]) return @"it has no full path";
     NSString *r = MMRemovalRealPath(path);
-    struct stat st;
-    // It is there, and nothing says where: its folder cannot be listed, or lists no one name for it. So it stays.
-    if (!r) return lstat(path.fileSystemRepresentation, &st) == 0 ? @"MinMacs never deletes it: cannot verify where it lies" : @"it is gone";
+    // It is there, or may be, and nothing says where: its folder cannot be listed or searched, or lists no one name
+    // for it. So it stays.
+    if (!r) return NoRealPathWhyNot(path, @"it is gone", @"MinMacs never deletes it: cannot verify where it lies");
     *real = r;
     NSMutableArray *asked = [NSMutableArray new];
     for (NSString *a in allowed ?: MMRecordStrings(record.payload, @"asked") ?: @[]) {
@@ -277,9 +294,8 @@ NSString *MMRemovalStagedItemWhyNot(MMUndoRecord *r, NSString *stagedAt) {
     if (!parent) return @"its Wrap Up has no record";
     if (!stagedAt.length || !Spelled(stagedAt)) return @"its path is not a real path";
     NSString *t = MMRemovalRealPath(stagedAt), *in = MMRecordString(r.payload, @"stagedIn");
-    struct stat st;
-    // A nil real path may also mean its folder cannot be listed: then it is there, and nothing says where.
-    if (!t) return lstat(stagedAt.fileSystemRepresentation, &st) == 0 ? @"cannot verify where it lies" : @"it is gone from the staging folder";
+    // A nil real path may also mean its folder cannot be listed or searched: then it may be there, and nothing says where.
+    if (!t) return NoRealPathWhyNot(stagedAt, @"it is gone from the staging folder", @"cannot verify where it lies");
     // A record whose "stagedIn" cannot be read: the folder that holds the item now is asked the same questions.
     NSString *f = in ? MMRemovalRealPath(in) : t.stringByDeletingLastPathComponent;
     if (!f) return @"the record does not say where it was staged";
@@ -330,7 +346,7 @@ static NSString *StagedWhyNot(NSDictionary *x, MMUndoRecord *r, NSString **real)
     NSString *to = MMRecordString(x, @"to"), *folder = MMRecordString(r.payload, @"stagedIn");
     if (!to || !folder) return @"the record does not say where it was staged";
     struct stat st;
-    if (lstat(to.fileSystemRepresentation, &st) != 0) return @"it is gone";
+    if (lstat(to.fileSystemRepresentation, &st) != 0) return LookWhyNot(errno, @"it is gone", @"MinMacs never deletes it: cannot verify where it lies");
     BOOL unread = NO;
     int same = MMFileIsEntryCheck(to, x, &unread);
     if (same < 0) return @"the record does not say which file was staged";
@@ -338,7 +354,7 @@ static NSString *StagedWhyNot(NSDictionary *x, MMUndoRecord *r, NSString **real)
     NSString *why = MMRemovalStagedItemWhyNot(r, to);
     if (why) return why;
     NSString *t = MMRemovalRealPath(to);
-    if (!t) return lstat(to.fileSystemRepresentation, &st) == 0 ? @"MinMacs never deletes it: cannot verify where it lies" : @"it is gone";
+    if (!t) return NoRealPathWhyNot(to, @"it is gone", @"MinMacs never deletes it: cannot verify where it lies");
     return WhyNot(t, r, @[t], real);
 }
 
@@ -388,7 +404,7 @@ NSString *MMRemovalStagingFolderWhyNot(NSString *folder, MMRemovalPlaces *places
 /// The staging folder for an item of this part, on the item's own volume. nil with *why when there is none.
 static NSString *StagingFolder(NSString *real, MMUndoRecord *record, NSString **why) {
     struct stat item, s;
-    if (lstat(real.fileSystemRepresentation, &item) != 0) { *why = @"it is gone"; return nil; }
+    if (lstat(real.fileSystemRepresentation, &item) != 0) { *why = LookWhyNot(errno, @"it is gone", @"cannot verify where it lies"); return nil; }
     NSString *rid = record.parentRid, *folder = nil;
     NSString *support = MMRemovalRealPath(MMSupportDir());
     // A check may ask for the folder beside the worktree, which a Mac with one volume would never use.
@@ -493,7 +509,7 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
     NSString *failure = MMRecordString(record.payload, @"stagingFailure");
     if (failure) { if (error) *error = Problem(failure); return NO; }
     struct stat st;
-    if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(@"it is gone"); return NO; }
+    if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(LookWhyNot(errno, @"it is gone", @"cannot verify where it lies")); return NO; }
     NSString *why = nil;
     NSString *folder = StagingFolder(real, record, &why);
     // A part has one staging folder, "stagedIn", and every check of its items asks that one, issue #79. An item that

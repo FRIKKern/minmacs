@@ -115,3 +115,5 @@ static void TrashLinkedNames(void) {
                             WhyName(WaitingAt(bTo)), YN(Exists(bTo))]);
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
 }
+
+#import "unsearchable.m"
