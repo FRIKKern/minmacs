@@ -736,6 +736,13 @@ NSString *MMClutterSeries(NSString *kindID) { return [@"noonoo.disk." stringByAp
 
 NSString *const MMClutterVolumeKind = @"-volume";
 
+NSArray<NSString *> *MMClutterTestRowDirectories(void) {
+    // MINMACS_CLUTTER_ROWS replaces both row folders only in a test home, as MINMACS_TEST_VOLUME_USED does:
+    // outside one it is ignored, so a stray env var cannot change which clutter rows a person's MinMacs loads.
+    if (Env(@"MINMACS_HOME") && Env(@"MINMACS_CLUTTER_ROWS")) return [Env(@"MINMACS_CLUTTER_ROWS") componentsSeparatedByString:@":"];
+    return nil;
+}
+
 uint64_t MMClutterVolumeUsed(void) {
     // A test home never records the person's disk. Only a check's own build takes a reading from the environment,
     // so the shipped app's trend never shows a number that is not a reading, issue #132.
@@ -1894,9 +1901,8 @@ static MMChromeCloneInventory *CompareChromeClones(NSSet<NSString *> *paths, NSA
 }
 
 + (NSArray<NSString *> *)defaultRowDirectories {
-    // MINMACS_CLUTTER_ROWS replaces both row folders only in a test home, as MINMACS_TEST_VOLUME_USED does:
-    // outside one it is ignored, so a stray env var cannot change which clutter rows a person's MinMacs loads.
-    if (Env(@"MINMACS_HOME") && Env(@"MINMACS_CLUTTER_ROWS")) return [Env(@"MINMACS_CLUTTER_ROWS") componentsSeparatedByString:@":"];
+    NSArray<NSString *> *test = MMClutterTestRowDirectories();
+    if (test) return test;
     NSMutableArray *dirs = [NSMutableArray new];
     char buf[PATH_MAX]; uint32_t size = sizeof buf; char real[PATH_MAX];
     if (_NSGetExecutablePath(buf, &size) == 0 && realpath(buf, real)) {

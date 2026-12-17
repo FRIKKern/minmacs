@@ -261,7 +261,10 @@ check "git: the bench walks 100 worktrees and has facts for each" "100|100" "$(g
 check "git: merge kinds across the bench" "ancestor=20 none=60 patch=10 squash=10" \
   "$(gbv "' '.join('%s=%d' % kv for kv in sorted(j['merged'].items()))")"
 check "git: a warm full scan runs no git" 0 "$(gbv "j['warmFullGitRuns']")"
-check "  and takes under a second" yes "$(gbv "'yes' if 0 <= j['warmFullSeconds'] < 1 else j['warmFullSeconds']")"
+# Under a second of CPU, which load on a shared Mac does not stretch, issue #132: once a 0.065 s CPU scan took 2.5 s
+# of wall time. Wall time only has to stay within a bound that load does not reach, so a scan that waits still fails.
+check "  and takes under a second of CPU" yes "$(gbv "'yes' if 0 <= j['warmFullCPU'] < 1 else j['warmFullCPU']")"
+check "  and under $(test_time 10) seconds of wall time" yes "$(gbv "'yes' if 0 <= j['warmFullSeconds'] < $(test_time 10) else j['warmFullSeconds']")"
 check "git: the bench watch saw its setup edits" True "$(gbv "j['watchReady']")"
 check "git: after one file changes, git status runs for its worktree alone, with no history" "yes|0" \
   "$(gt_status_only changeStatusPaths)|$(gbv "j['changeHistories']")"
