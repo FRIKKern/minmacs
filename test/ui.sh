@@ -1,3 +1,13 @@
+# Decode the frozen HUD documents without a daemon, window or live clock.
+ui_state="$MINMACS_HOME/hud-state-$$"
+if clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wstrict-prototypes -Werror \
+    Sources/UI/MMObservatory.m Sources/UI/MMHUDState.m test/ui/hud_state.m -framework Foundation -o "$ui_state"; then
+  "$ui_state"
+  check "ui: hud.state.v1 wire format and Observatory snapshots" 0 "$?"
+else
+  check "ui: the HUD state fixture builds without warnings" 0 1
+fi
+
 # The independent HUD model has no AppKit or runtime dependencies.
 ui_hud="$MINMACS_HOME/observatory-$$"
 if clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wstrict-prototypes -Werror \

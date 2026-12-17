@@ -186,6 +186,7 @@ Sources/UI/MMCard.m
 Sources/UI/MMCardFit.m
 Sources/UI/MMConfirm.m
 Sources/UI/MMFormat.m
+Sources/UI/MMHUDState.m
 Sources/UI/MMInvestigateUI.m
 Sources/UI/MMMenuKit.m
 Sources/UI/MMObservatory.m
