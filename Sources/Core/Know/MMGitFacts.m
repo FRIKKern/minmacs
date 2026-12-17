@@ -209,17 +209,31 @@ NSString *MMReadLine(NSString *path, int *why) { return Line(path, NULL, NO, why
 /// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: the whole text,
 /// with only the \n and \r at its end dropped (read_gitfile_gently, get_common_dir_noenv). Issue #318: a space at
 /// either end stays part of the path, so "gitdir: /repos/admin " names the git dir git uses, never /repos/admin, and
-/// the pin and the identity are about that one. nil, and *unread, as Line gives them.
-static NSString *PathLine(NSString *path, BOOL *unread) {
+/// the pin and the identity are about that one. nil, *unread and *why as Line gives them.
+static NSString *PathLineWhy(NSString *path, BOOL *unread, int *why) {
     int code = 0;
     NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &code);
     BOOL lossy = NO;
     NSString *s = d ? Text(d.bytes, d.length, &lossy) : nil;
     if (lossy) s = nil;
     if (unread) *unread = d ? !s : !Missing(code, NO);
+    if (why) *why = code;
     NSUInteger n = s.length;
     while (n && ([s characterAtIndex:n - 1] == '\n' || [s characterAtIndex:n - 1] == '\r')) n--;
     return [s substringToIndex:n];
+}
+
+static NSString *PathLine(NSString *path, BOOL *unread) { return PathLineWhy(path, unread, NULL); }
+
+NSString *MMReadPathLine(NSString *path, int *why) { return PathLineWhy(path, NULL, why); }
+
+/// Issue #318: text, a path git read from a file, taken as git takes it: absolute only when it starts with /, else
+/// relative to base. "~/admin" is base/~/admin, never under $HOME, so isAbsolutePath, which says yes to a tilde, and
+/// the tilde expansion that follows it are not used. nil for empty text: git refuses it, and appended to base it
+/// would name base itself.
+NSString *MMGitPathAt(NSString *base, NSString *text) {
+    if (!text.length || !base.length) return nil;
+    return ([text hasPrefix:@"/"] ? text : [base stringByAppendingPathComponent:text]).stringByStandardizingPath;
 }
 
 /// mtime, size and inode, or "-" when the file is missing. A rewrite of the file always moves it. *why, when given, is
@@ -337,19 +351,14 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     if (S_ISDIR(st.st_mode)) return @{@"gitDir": dotgit, @"common": dotgit};
     NSString *line = PathLine(dotgit, NULL);
     if (![line hasPrefix:@"gitdir: "]) return nil;
-    NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.length) return nil;   // git refuses an empty gitdir; appended to path it would name the checkout
-    // Issue #318: git takes a path as absolute only when it starts with /. "~/admin" is relative to the checkout, never
-    // $HOME's, so isAbsolutePath, which says yes to a tilde, and the tilde expansion that follows it are not used.
-    if (![gitDir hasPrefix:@"/"]) gitDir = [path stringByAppendingPathComponent:gitDir];
-    gitDir = gitDir.stringByStandardizingPath;
+    NSString *gitDir = MMGitPathAt(path, [line substringFromIndex:8]);   // nil for an empty gitdir, as git refuses it
+    if (!gitDir) return nil;
     if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
     NSString *common = PathLine([gitDir stringByAppendingPathComponent:@"commondir"], &unread);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
-    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
-    common = common.stringByStandardizingPath;
+    common = MMGitPathAt(gitDir, common);
     if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     return @{@"gitDir": gitDir, @"common": common};
 }
@@ -372,9 +381,8 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
         // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written, and
         // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
         NSString *back = PathLine([gitDir stringByAppendingPathComponent:@"gitdir"], NULL);
-        if (!back.length) return nil;
-        if (![back hasPrefix:@"/"]) back = [gitDir stringByAppendingPathComponent:back];
-        back = back.stringByStandardizingPath;
+        back = MMGitPathAt(gitDir, back);
+        if (!back) return nil;
         struct stat mine, named, namedFolder;
         if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.fileSystemRepresentation, &named) != 0 ||
             mine.st_dev != named.st_dev || mine.st_ino != named.st_ino) return nil;

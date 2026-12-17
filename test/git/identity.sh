@@ -123,6 +123,17 @@ GO=$("$GT" fresh "$gi_root/wt")
 check "  and the pinned fresh read answers this checkout's own repo, never the one without the space" "wt|0|0|0|$gi_head" \
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"
 
+# The walk reads that .git with the reader the fresh read uses, so it lists the checkout with the git dir that keeps
+# the space, and the identity a fresh read then finds is the one listed: the fresh read after a walk answers, and so
+# does one after the next walk, never changed since the walk. Trimmed, the walk listed the other repo's admin dir and
+# every fresh read asked for a walk that listed it again.
+GO=$("$GT" walked "$gi_root" "$gi_root/wt")
+check "  and a walk lists it under its own repo and branch, with this checkout's HEAD" "True|wt|$gi_head" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [str(j['listedRepo']).endswith('/repo'), j['walk'].get('branch'), j['walk'].get('head')])")"
+check "  and the fresh read after that walk answers it, not changed since the walk, and so does one after the next walk" \
+  "wt|$gi_head|0|0|wt|0|0" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('head'), j['unverified'], j['changedSinceWalk'], (j['again'] or {}).get('branch'), j['unverifiedAfter'], j['changedAfter']])")"
+
 # A gitdir that starts with ~ is relative to the checkout, as git reads it: only a leading / makes a path absolute,
 # and git never expands $HOME there. The admin dir sits at wt/~/admin, its commondir absolute.
 gi_root="$G/identity/tilde"; gi_fixture "$gi_root"
