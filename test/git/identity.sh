@@ -207,6 +207,12 @@ check "  and withFreshGit:of: hands it to exactly those names, each once, with e
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['reached'] == j['names'], j['samePaths'], j['handedUnique']])")"
 check "  and the git cache holds one entry for the folder" 1 \
   "$(json "sum(1 for k in j if '/identity/alias/' in k and k.endswith('/wt'))" <"$MINMACS_HOME/git.json")"
+# The status is dropped by the folder key too: a drop through one name while a read through another has run git
+# status, then a read through the first name that keeps the new count. The older read keeps nothing over it.
+GO=$("$GT" keyed "$gi_roots" "$gi_root/one/wt" "$gi_fresh")
+check "git: a status drop through one name of a folder is not undone by a read through another that ran git before it" \
+  "True|1|None|1|1" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['landed'], j['first'], j['second'], j['path'], j['other']])")"
 
 gi_root="$G/identity/saved"; gi_fixture "$gi_root"
 for gi_n in 1 2 3; do printf 'x\n' >"$gi_root/wt/untracked-$gi_n.txt"; done

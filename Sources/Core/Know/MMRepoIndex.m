@@ -378,6 +378,11 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSMutableDictionary<NSString *, MMWorktree *> *_marked;    // fingerprints to read in the next pass
     NSMutableSet<NSString *> *_dropped;                        // status layers a change dropped
     NSObject *_statusLock;                                     // a drop, and updateOne's read or write of the status, one at a time
+    // A folder's names share its status, so a drop through one name must reach a read through another. Under the lock on
+    // self, inside _statusLock where a status is read or written.
+    NSUInteger _statusTick;                                    // moves on every status drop
+    NSMutableDictionary<NSString *, NSNumber *> *_statusDrops; // folder key: _statusTick at its last drop
+    NSMutableDictionary<NSString *, NSNumber *> *_statusKept;  // folder key: its last drop's tick when the status kept there was taken
     NSMutableDictionary<NSString *, NSDate *> *_sizeAsked;
     NSMutableArray *_dones;
     BOOL _updating, _updateAgain;
@@ -396,7 +401,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
 - (instancetype)init {
     if ((self = [super init])) {
         _dirs = [NSMutableDictionary new]; _facts = [NSMutableDictionary new]; _marked = [NSMutableDictionary new];
-        _keys = [NSMutableDictionary new];
+        _keys = [NSMutableDictionary new]; _statusDrops = [NSMutableDictionary new]; _statusKept = [NSMutableDictionary new];
         _dropped = [NSMutableSet new]; _sizeAsked = [NSMutableDictionary new]; _dones = [NSMutableArray new];
         _counts = [NSMutableDictionary new]; _early = [NSMutableArray new]; _statusLock = [NSObject new];
     }
@@ -885,6 +890,10 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
             if (![liveKeys containsObject:p] || ((was || now) && !(was && [was isEqual:now]))) [_facts removeObjectForKey:p];
         }
         _keyIdentities = keyIdentities;
+        // A key no checkout maps to any more keeps no drop or status tick. A read still in flight for it was taken before
+        // this walk ended, so stillListed: refuses what it would keep.
+        for (NSString *k in _statusDrops.allKeys) if (![liveKeys containsObject:k]) [_statusDrops removeObjectForKey:k];
+        for (NSString *k in _statusKept.allKeys) if (![liveKeys containsObject:k]) [_statusKept removeObjectForKey:k];
         _walkGen++;
         for (NSString *p in _marked.allKeys) if (![live containsObject:p]) [_marked removeObjectForKey:p];
         // Every fingerprint is read again after a walk. git runs only where one moved.
@@ -933,11 +942,16 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
 /// A change among the worktree's files: its status layer goes, on disk too, so a restart computes it again.
 - (void)dropStatus:(MMWorktree *)w {
     BOOL caches = [self loadCaches];
-    NSString *key = [self keyOf:w.path];
+    NSString *key;
     // Issue #84: the mark and the cached fingerprint go in one step. updateOne reads both under the same lock, so it
-    // sees a drop whole or not at all, and one change costs one git status.
+    // sees a drop whole or not at all, and one change costs one git status. The drop is ticked by the folder key, read
+    // in the same lock: a read through another name of the folder, under way, must not keep the status from before it.
     @synchronized (_statusLock) {
-        @synchronized (self) { [_dropped addObject:w.path]; _marked[w.path] = w; }
+        @synchronized (self) {
+            key = _keys[w.path] ?: w.path;
+            [_dropped addObject:w.path]; _marked[w.path] = w;
+            _statusDrops[key] = @(++_statusTick);
+        }
         NSDictionary *v = caches ? [_git peek:key] : nil;
         if ([v isKindOfClass:NSDictionary.class] && v[@"sfp"]) {
             NSMutableDictionary *m = [v mutableCopy];
@@ -1114,11 +1128,6 @@ typedef NS_ENUM(NSInteger, MMFollow) {
     }
     if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
     return did;
-}
-
-/// Issue #318, step 4: the folder key path's facts are kept under, the walk's, else path itself. Reads no file.
-- (NSString *)keyOf:(NSString *)path {
-    @synchronized (self) { return _keys[path] ?: path; }
 }
 
 /// Step 4: YES while what a read that began at walk generation gen took for key still holds. A key listed then must be
@@ -1345,10 +1354,16 @@ static BOOL IsListed(id listed, NSString *identity) {
     // Issue #84: the drop is taken here, in one step with the cached status. Taken at the top of this method, a
     // change that came between the two cost two runs of git status: one for the fingerprint the drop had removed,
     // and one more in the next pass for the drop itself.
+    // The key's last drop tick is taken with it: the status this read keeps is as new as every drop of the folder up to
+    // it, through any name. Only this key's drops count, so a drop in another folder supersedes no read here.
     NSDictionary *old;
+    NSUInteger tick;
     @synchronized (_statusLock) {
         old = [_git peek:key];
-        @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; tookDrop = YES; [_dropped removeObject:path]; } }
+        @synchronized (self) {
+            tick = _statusDrops[key].unsignedIntegerValue;
+            if ([_dropped containsObject:path]) { force = YES; tookDrop = YES; [_dropped removeObject:path]; }
+        }
     }
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
     // Step 4: a cached value carries the identity it was read for, in its saved form. One read for another checkout or
@@ -1415,20 +1430,30 @@ static BOOL IsListed(id listed, NSString *identity) {
     // Step 5: a fresh answer carries the identity it was verified for, so an action compares it with the live one right
     // before it runs. It is the one object every name of the folder reads, so it is made here, not copied after.
     MMGitFacts *g = fresh ? [MMGitFacts fromValue:value identity:identity] : [MMGitFacts fromValue:value];
-    BOOL current;
+    BOOL current, superseded = NO;
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
-        // fingerprint, as the drop wrote it, so a restart in between computes it again.
+        // fingerprint, as the drop wrote it, so a restart in between computes it again. The drop may have come through
+        // another name of the folder, so it is looked up by the key too.
+        // A read through another name that took its tick after a drop this read missed kept a newer status already:
+        // this one keeps nothing over it, and its name is read again in the next pass.
         // The cache takes only its own lock and calls nothing here, so it is written in this lock, with the check: a
         // walk that ends meanwhile sees either both writes or neither.
         @synchronized (self) {
             current = [self stillListed:key as:keyListed since:gen];
-            if (current) {
-                if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"];
+            superseded = current && _statusKept[key].unsignedIntegerValue > tick;
+            if (superseded) _marked[path] = w;
+            else if (current) {
+                if ([_dropped containsObject:path] || _statusDrops[key].unsignedIntegerValue > tick) [value removeObjectForKey:@"sfp"];
+                _statusKept[key] = @(tick);
                 _facts[key] = g ?: NSNull.null;
                 if (![value isEqual:old]) [_git setValue:value for:key fingerprint:@""];
             }
         }
+    }
+    if (superseded) {
+        *changed = NO;
+        return fresh ? [self unverified:path why:@"changed-during-read"] : nil;
     }
     // Step 4: a walk listed another checkout at this key while the pass ran. What it read is dropped, and the walk
     // marked every name for the pass that reads it again; a fresh read is unknown.

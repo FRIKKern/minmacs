@@ -18,6 +18,7 @@
 //   relisted <roots> <path> <how> <other> a walk, path's checkout changed by how, a fresh read, a walk, one more, #318
 //   walked <root> <path>                  a walk, a fresh read of path, a second walk and one more fresh read, #318
 //   aliased <roots> <path> <fresh>        a walk of one folder under several names, a fresh read through one, #318
+//   keyed <roots> <path> <other>          a status drop through path while a fresh read through other is at write
 //   saved <root> <path>                   a walk with the git queue held: what the last launch's cache shows, #318
 //   removed <root> <path> <how>           a fresh read of path, its checkout changed by how, then its removal, #318
 //   logged <root> <path>                  fresh reads of path known, unknown three times, known again: the log's rows, #318
@@ -933,6 +934,52 @@ static int Aliased(NSString *roots, NSString *path, NSString *fresh) {
     return 0;
 }
 
+@interface MMRepoIndex (Keyed)
+- (void)dropStatus:(MMWorktree *)w;
+@end
+
+/// Two names of one folder, path and other, share its status under one folder key. A fresh read through other is at
+/// write, after its git status ran, when a new file lands and its status is dropped through path alone, as a stream
+/// that names only path's form would. A fresh read through path then runs git status and keeps the new count. The read
+/// through other must keep nothing over it: every name shows the new file, after the next walk and pass too.
+static int Keyed(NSString *roots, NSString *path, NSString *other) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    NSMutableArray<NSString *> *rs = [NSMutableArray new];
+    for (NSString *r in [roots componentsSeparatedByString:@":"]) [rs addObject:r.stringByStandardizingPath];
+    ix.roots = rs;
+    Scan();
+    MMWorktree *w = TreeAt(path), *f = TreeAt(other);
+    if (!w.key.length || ![w.key isEqualToString:f.key] || [w.path isEqualToString:f.path]) return 2;
+    NSInteger before = [ix factsFor:w wait:NO].untracked;
+    __block BOOL landed = NO;
+    __block MMGitFacts *first = nil;
+    MMRepoIndexTestStep = ^(NSString *at, NSString *p) {
+        if (landed || !MMGitOnFreshRead() || ![at isEqualToString:@"write"] || ![p isEqualToString:f.path]) return;
+        landed = YES;
+        [@"new\n" writeToFile:[w.path stringByAppendingFormat:@"/keyed-%d.txt", getpid()] atomically:NO
+                    encoding:NSUTF8StringEncoding error:nil];
+        [ix dropStatus:w];
+        first = [ix factsFor:w wait:YES];   // on the fresh read's queue, so it runs here, before other's read goes on
+    };
+    // The walk the unknown read asks for waits on the repos queue until the step hook is cleared, so none of its
+    // passes reads the hook while it changes.
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSInteger walks = Stat(@"walksDone");
+    MMGitFacts *second = FreshOff(f);
+    MMRepoIndexTestStep = nil;
+    dispatch_semaphore_signal(gate);
+    double t0 = Now();
+    while (!second && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);   // the walk an unknown read asks for
+    Settle();
+    MMGitFacts *gw = [ix factsFor:w wait:NO], *gf = [ix factsFor:f wait:NO];
+    Drain();
+    Print(@{@"landed": @((BOOL)landed), @"first": first ? @(first.untracked - before) : NSNull.null,
+            @"second": second ? @(second.untracked - before) : NSNull.null,
+            @"path": gw ? @(gw.untracked - before) : NSNull.null, @"other": gf ? @(gf.untracked - before) : NSNull.null});
+    return 0;
+}
+
 /// Issue #318, step 4, F9: a launch after an earlier one cached path's facts. The walk ends while the git queue is held,
 /// so what path shows comes from the cache alone. Then the update pass runs, and path shows what it reads.
 static int Saved(NSString *root, NSString *path) {
@@ -1054,6 +1101,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"relisted"] && a.count == 4) return Relisted(a[0], a[1], a[2], a[3]);
         if ([cmd isEqualToString:@"walked"] && a.count == 2) return Walked(a[0], a[1]);
         if ([cmd isEqualToString:@"aliased"] && a.count == 3) return Aliased(a[0], a[1], a[2]);
+        if ([cmd isEqualToString:@"keyed"] && a.count == 3) return Keyed(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"saved"] && a.count == 2) return Saved(a[0], a[1]);
         if ([cmd isEqualToString:@"removed"] && a.count == 3) return Removed(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"logged"] && a.count == 2) return Logged(a[0], a[1]);
