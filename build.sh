@@ -254,6 +254,7 @@ Sources/Actor/MMAuth.m
 Sources/Actor/MMLegacy.m
 Sources/Actor/MMTrash.m
 Sources/Actor/minmacs_act_main.m
+Sources/Core/Graph/MMHistoryWeek.m
 '
 PROBE_SOURCES='
 Sources/Probe/main.c

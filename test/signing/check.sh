@@ -1,9 +1,10 @@
 # Exercise build.sh with fixture tools and an install that stays inside MINMACS_HOME.
 bs="$MINMACS_HOME/build-signing.$$"
-mkdir -p "$bs/bin" "$bs/Sources" "$bs/registry/clutter" "$bs/registry/remote" "$bs/packaging" "$bs/home"
+mkdir -p "$bs/bin" "$bs/tools" "$bs/Sources/Actor" "$bs/registry/clutter" "$bs/registry/remote" "$bs/packaging" "$bs/home"
 cp Info.plist "$bs/"
+cp tools/actor-lib.sh "$bs/tools/"
 sed 's|^LSREG=.*|LSREG="$PWD/bin/lsregister"|' build.sh >"$bs/build.sh"
-for bs_file in Sources/fake.m registry/clutter/fake.json registry/remote/fake.json packaging/MinMacs.entitlements; do
+for bs_file in Sources/fake.m Sources/Actor/fake.c registry/clutter/fake.json registry/remote/fake.json packaging/MinMacs.entitlements; do
   : >"$bs/$bs_file"
 done
 cat >"$bs/bin/clang" <<'EOF'

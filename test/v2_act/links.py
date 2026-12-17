@@ -34,7 +34,7 @@ for arch in ("arm64", "x86_64"):
         assert system in direct and direct <= (allowed if binary == actor else {system}), direct
         batch.update(direct)
     linkmap = (root / f"minmacs-act-{arch}.map").read_text()
-    assert "MMRunAction" in linkmap and not re.search("MMGraph|MMReview|MMStore|sqlite3_", linkmap)
+    assert "MMRunAction" in linkmap and not re.search("MMGraph|MMHistoryWeekWrite|MMReview|MMStore|sqlite3_", linkmap)
     for path in (actor, archive):
         symbols = run("nm", "-arch", arch, path)
         assert symbols and not re.search("MMGraph|MMReview|MMStore|sqlite3_| _kill$", symbols, re.M), path

@@ -1,5 +1,6 @@
 #ifdef MM_ACTOR_BUILD
 #import <Foundation/Foundation.h>
+#import "Core/Graph/MMHistoryWeek.h"
 #include "MMMigration.h"
 #include "Core/V2/MMRing.h"
 #include <dirent.h>
@@ -70,7 +71,7 @@ static bool points(MMActor *a,int archive,char *uri) {
         if (!text(series) || !number(row[2]) || !number(row[3]) || [row[2] doubleValue]<86400 ||
             [row[3] doubleValue]<0 || [row[3] doubleValue]>=0x1p63) { ok=false; break; }
         uint64_t ts=[row[2] unsignedLongLongValue],value=[row[3] unsignedLongLongValue];
-        if ([series isEqual:@"core.disk.free"] || [series isEqual:@"core.memory.used"]) {
+        if ([series isEqual:MMHistoryWeekDisk] || [series isEqual:MMHistoryWeekMemory]) {
             NSNumber *key=@(ts/3600*3600);
             if (!hours[key]) hours[key]=[NSMutableDictionary dictionary];
             hours[key][series]=@(value);
@@ -86,7 +87,7 @@ static bool points(MMActor *a,int archive,char *uri) {
         if (!MMRingImportDay(&ring,slot,ts/86400*86400,value)) { ok=false; break; }
     }
     for (NSNumber *key in [hours.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-        NSNumber *mem=hours[key][@"core.memory.used"],*disk=hours[key][@"core.disk.free"];
+        NSNumber *mem=hours[key][MMHistoryWeekMemory],*disk=hours[key][MMHistoryWeekDisk];
         MMPoint p={.time=key.unsignedLongLongValue,.usedBytes=mem.unsignedLongLongValue,
             .freeBytes=disk.unsignedLongLongValue,.missing=(mem ? 0 : MMMissingMemory)|(disk ? 0 : MMMissingDisk)};
         if (!MMRingImportHour(&ring,p)) { ok=false; break; }

@@ -1,10 +1,13 @@
 // The hourly points of the last days, MMHistoryWeek.h. Written from what MMHistory already holds, never sampled.
 #import "Core/Graph/MMHistoryWeek.h"
-#import "Core/Runtime/MMRuntime.h"
-#import <stdatomic.h>
 
 NSString *const MMHistoryWeekMemory = @"core.memory.used";
 NSString *const MMHistoryWeekDisk = @"core.disk.free";
+
+// The migration actor needs only the two series names, never the graph or log.
+#ifndef MM_ACTOR_BUILD
+#import "Core/Runtime/MMRuntime.h"
+#import <stdatomic.h>
 
 static atomic_uint gWrites, gMainWrites, gReads;
 NSUInteger MMHistoryWeekWrites(void) { return atomic_load(&gWrites); }
@@ -109,3 +112,4 @@ NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days) 
              @"from": @(from), @"to": @(from + memory.count * 3600.0), @"memoryUsedMB": memoryMB, @"diskFreeMB": diskMB,
              @"held": @{@"memory": @(heldMemory), @"disk": @(heldDisk)}, @"points": points};
 }
+#endif
