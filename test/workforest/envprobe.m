@@ -7,10 +7,14 @@
 #import "Experts/WorkForest/MMWFTree.h"
 #import "Experts/LocoHost/MMLHScan.h"
 
-int main(void) {
+int main(int argc, const char **argv) {
     @autoreleasepool {
-        printf("recent %.0f proactive %.0f idle %.0f uptime %.0f lh-proactive %.0f\n", MMWFRecent(), MMWFProactiveQuiet(),
-               MMLHIdleSeconds(), MMLHMinUptime(), MMLHProactiveQuiet());
+        // "nopref": idle is "-". Without MINMACS_HOME, MMLHIdleSeconds reads the person's locohost.idleMinutes pref,
+        // which a check must not depend on. LOCOHOST_IDLE_MINUTES goes through the same gate as the other two.
+        BOOL nopref = argc > 1 && strcmp(argv[1], "nopref") == 0;
+        NSString *idle = nopref ? @"-" : [NSString stringWithFormat:@"%.0f", MMLHIdleSeconds()];
+        printf("recent %.0f proactive %.0f idle %s uptime %.0f lh-proactive %.0f\n", MMWFRecent(), MMWFProactiveQuiet(),
+               idle.UTF8String, MMLHMinUptime(), MMLHProactiveQuiet());
     }
     return 0;
 }

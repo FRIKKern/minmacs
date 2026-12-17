@@ -218,7 +218,8 @@ echo "-- a build without MM_TESTS reads no Core test switch, whatever the enviro
 # test/removal/envprobe.m prints the clutter rows, the disk reading, whether an item's volume UUID is read, how old a
 # Wrap Up with no owner must be to be put back, and where an item would be staged. It is built as the app is, and
 # again with MM_TESTS, which must answer otherwise for each switch, so the probe sees what it is meant to.
-# Runs without MINMACS_HOME have HOME in the fixture, so the person's support folder is never asked.
+# Without MINMACS_HOME the probe calls nothing that makes MinMacs's support folder or reads prefs, so it never writes
+# the person's ~/Library; HOME points into the fixture as well. Each answer ends with the probe's exit status.
 rm_eh="$rm_dir/envprobe-home"; rm_ei="$rm_eh/item"; mkdir -p "$rm_eh/home"; : >"$rm_ei"
 rm_ep_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes"
 # shellcheck disable=SC2046
@@ -232,18 +233,20 @@ check "removal: the same probe builds with MM_TESTS and no warnings" "0 0" "$? $
 rm_esw="MINMACS_CLUTTER_ROWS MINMACS_TEST_VOLUME_USED MINMACS_TEST_NO_VOLUME_UUID MINMACS_STAGE_RECOVER_AFTER MINMACS_STAGE_BESIDE"
 rm_eval() { case $1 in MINMACS_CLUTTER_ROWS) echo /envprobe/rows ;; MINMACS_TEST_VOLUME_USED) echo 4242 ;;
   MINMACS_STAGE_RECOVER_AFTER) echo 0 ;; *) echo 1 ;; esac; }
-# rm_ep BINARY home|nohome [KEY=VALUE...]: the probe's answer with no switch set but those given.
+# rm_ep BINARY home|nohome [KEY=VALUE...]: the probe's answer with no switch set but those given, then "exit N".
 rm_ep() {
   rm_eb=$1; rm_ew=$2; shift 2
   # shellcheck disable=SC2086
   if [ "$rm_ew" = home ]; then env $(printf ' -u %s' $rm_esw) MINMACS_HOME="$rm_eh" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"
   else env $(printf ' -u %s' $rm_esw) -u MINMACS_HOME HOME="$rm_eh/home" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"; fi
+  echo "exit $?"
 }
 rm_eph=$(rm_ep "$rm_dir/envprobe" home); rm_epn=$(rm_ep "$rm_dir/envprobe" nohome)
-check "removal: envprobe in a test home: no disk reading, the volume read, 15 minutes, a staging folder" "used 0|vol yes|recover 900|yes" \
-  "$(printf '%s\n' "$rm_eph" | sed -n 2,4p | paste -sd'|' -)|$(printf '%s\n' "$rm_eph" | sed -n 5p | grep -q '^staging /' && echo yes || printf '%s\n' "$rm_eph" | sed -n 5p)"
-check "removal: envprobe without a test home: a disk reading, the volume read, 15 minutes, nothing staged" "used disk|vol yes|recover 900|staging -" \
-  "$(printf '%s\n' "$rm_epn" | sed -n 2,5p | paste -sd'|' -)"
+check "removal: envprobe in a test home: no rows named, no disk reading, the volume read, 15 minutes, a staging folder, exit 0" \
+  "rows -|used 0|vol yes|recover 900|yes|exit 0" \
+  "$(printf '%s\n' "$rm_eph" | sed -n 1,4p | paste -sd'|' -)|$(printf '%s\n' "$rm_eph" | sed -n 5p | grep -q '^staging /' && echo yes || printf '%s\n' "$rm_eph" | sed -n 5p)|$(printf '%s\n' "$rm_eph" | sed -n '6,$p' | paste -sd'|' -)"
+check "removal: envprobe without a test home: no rows named, a disk reading, the volume read, 15 minutes, nothing staged, exit 0" \
+  "rows -|used disk|vol yes|recover 900|staging -|exit 0" "$(printf '%s\n' "$rm_epn" | paste -sd'|' -)"
 for rm_es in $rm_esw; do
   check "removal: with no MM_TESTS and no MINMACS_HOME, $rm_es changes nothing" "$rm_epn" \
     "$(rm_ep "$rm_dir/envprobe" nohome "$rm_es=$(rm_eval "$rm_es")")"
@@ -256,7 +259,7 @@ check "removal: with no MM_TESTS and no MINMACS_HOME, all five together change n
   "$(rm_ep "$rm_dir/envprobe" nohome $(for rm_es in $rm_esw; do printf ' %s=%s' "$rm_es" "$(rm_eval "$rm_es")"; done))"
 # The probe sees each switch: a build with MM_TESTS in a test home answers otherwise, on that switch's own line.
 check "removal: with MM_TESTS and no switch, the probe answers as the shipped build" "$rm_eph" "$(rm_ep "$rm_dir/envprobe-tests" home)"
-check "removal: a test home takes MINMACS_CLUTTER_ROWS as its rows in either build" "rows /envprobe/rows|rows /envprobe/rows" \
+check "removal: a test home takes MINMACS_CLUTTER_ROWS as its row folders in either build" "rows /envprobe/rows|rows /envprobe/rows" \
   "$(rm_ep "$rm_dir/envprobe" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)|$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)"
 check "removal: with MM_TESTS the probe sees MINMACS_TEST_VOLUME_USED" "used 4242" \
   "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_TEST_VOLUME_USED=4242 | sed -n 2p)"
