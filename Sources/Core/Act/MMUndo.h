@@ -102,7 +102,9 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// itself, and the payload names each entry that was not saved by its own path. Returns the folder, or nil with *error.
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root record:(MMUndoRecord *)record
                 error:(NSString **)error;
-/// Reads files in a staged checkout and records where they belong after Undo.
+/// Reads files in a staged checkout and records where they belong after Undo. Each plain file is held by a hard link
+/// where the recovery folder shares its volume, as -linkTracked: holds tracked files, and copied where it does not,
+/// issue #305. A folder is saved entry by entry, and the payload names each entry.
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original
                record:(MMUndoRecord *)record error:(NSString **)error;
 /// Hold the original inodes of tracked files while Git removes their checkout names. Requires the same volume.
@@ -199,6 +201,8 @@ NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to
 void MMRemovalTrashListDrop(NSString *rid, NSString *from, NSString *to);
 /// Why the "trashed" entry of record rid is not one MinMacs's own list names, or nil when it is: the same from and to,
 /// and the same file by inode and volume UUID. A record names a file in the Trash; this list says MinMacs put it there.
+/// When the list's folder, core/trashed, is a link, not a folder or another user's, the words name that folder and why,
+/// issue #113, never that the list does not name the entry.
 NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry);
 /// The words a move to the Trash fails with when that list cannot be written: the item stays where it is.
 extern NSString *const MMRemovalTrashListUnwritten;

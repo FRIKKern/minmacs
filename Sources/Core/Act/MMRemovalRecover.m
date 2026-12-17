@@ -368,9 +368,11 @@ static BOOL UnreadWrapUp(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
 static NSArray<NSString *> *StillStaged(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
     NSMutableSet<NSString *> *at = [NSMutableSet new];
     struct stat st;
-    // What waits in the Trash is the person's to put back from there, and no reason to keep the Wrap Up open.
+    // What waits in the Trash is the person's to put back from there, and no reason to keep the Wrap Up open. Nor is
+    // Git metadata an interrupted worktree removal set aside, issue #305: it was never staged.
     for (MMRemovalWaitingItem *i in MMRemovalWaiting())
-        if ([i.wrapUpRid isEqualToString:r.rid] && i.why != MMRemovalWaitInTrash) [at addObject:MMRemovalRealPath(i.stagedAt) ?: i.stagedAt];
+        if ([i.wrapUpRid isEqualToString:r.rid] && i.why != MMRemovalWaitInTrash && i.why != MMRemovalWaitGitAdmin)
+            [at addObject:MMRemovalRealPath(i.stagedAt) ?: i.stagedAt];
     for (MMUndoRecord *part in parts) {
         if (part.state == MMUndoRestored) continue;
         for (NSDictionary *x in MMRecordList(part.payload, @"staged")) {

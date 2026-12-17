@@ -27,7 +27,8 @@ NSString *MMWindowLogWho(NSString *by, NSString *why) {
     NSDictionary *w = @{@"window": @"by you in the window", @"settings": @"by you in Settings",
                         @"welcome": @"by you in the welcome", @"cli": @"from the command line", @"url": @"from a link", @"migration": @"by the move from the old apps",
                         @"unattended": @"on its own, unattended", @"timer": @"on its own, at the end of its set time",
-                        @"proactive": @"on its own, Careful", @"eager": @"on its own, Eager", @"guard": @"by its own rule", @"run": @"in a Wrap Up"};
+                        @"proactive": @"on its own, Careful", @"eager": @"on its own, Eager", @"guard": @"by its own rule", @"run": @"in a Wrap Up",
+                        @"start": @"on its own, at start"};
     return w[by ?: @""];
 }
 
@@ -95,6 +96,9 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
         return [NSString stringWithFormat:@"Unattended turned %@.%@", word,
                 [word isEqualToString:@"on"] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
     }
+    if ([key isEqualToString:MMOneIconKey]) return [NSString stringWithFormat:@"Show One Icon turned %@.", OnOff(now) ?: @"off"];
+    if ([key isEqualToString:MMRemovalKey]) return [NSString stringWithFormat:@"The old removal choice%@ was cleared. Everything MinMacs removes keeps a way back.",
+                                                    Str(old) ? [NSString stringWithFormat:@", %@,", Str(old)] : @""];
     if ([key isEqualToString:@"insomnia.awake"]) return [NSString stringWithFormat:@"Keep awake now turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowWelcomedKey]) return @"Start was pressed in the welcome. The welcome does not come back.";
     return nil;

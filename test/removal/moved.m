@@ -23,6 +23,11 @@ static MMUndoRecord *StageMoved(NSString *subject, NSString *tree, NSString *pat
     return part;
 }
 
+/// The hidden staging folder of the Wrap Up rid beside the worktree tree, where an item on another volume waits.
+static NSString *BesideFolderOf(NSString *tree, NSString *rid) {
+    return [MMRemovalRealPath(tree).stringByDeletingLastPathComponent stringByAppendingPathComponent:[@".minmacs-staged-" stringByAppendingString:rid]];
+}
+
 static void Moved(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"moved/wt"), *env = [tree stringByAppendingPathComponent:@".env.local"];
@@ -119,6 +124,75 @@ static void Moved(void) {
       [NSString stringWithFormat:@"%@ %@", Or(item.oldPath), YN([item.listedOldPath isEqualToString:env])]);
     [fm removeItemAtPath:stagedAt error:nil];
     MMRemovalDropEmptyStagingFolder(folder, wrapUp.rid);
+
+    // 6. A part has one staging folder, and every check of its items asks that one. An item that would wait on another
+    // volume than what the part staged before stays where it is, so what it staged first still goes back.
+    MMRemovalDecision *del = MMRemovalTestDeleteDecision(MMRemovalConfigFiles);
+    NSString *second = [tree stringByAppendingPathComponent:@".env"];
+    Write(env, @"KEEP=1"); Write(second, @"SECOND=1");
+    wrapUp = Unfinished(@"moved, two volumes", tree, nil);
+    part = Part(wrapUp.rid, @"moved, two volumes, part");
+    MMRemovalNote(part, del, nil); MMRemovalAsk(part, @[env, second]);
+    MMRemovalApply(env, del, part, nil);
+    setenv("MINMACS_STAGE_BESIDE", "1", 1);
+    MMRemovalApply(second, del, part, nil);
+    unsetenv("MINMACS_STAGE_BESIDE");
+    MMRemovalDone(part, nil);
+    part = Done(part);
+    NSString *beside = BesideFolderOf(tree, wrapUp.rid);
+    T(@"two volumes: the item that would wait on another volume stays where it is, and the part keeps its one staging folder", @"no SECOND=1 1 1 yes no",
+      [NSString stringWithFormat:@"%@ %@ %lu %lu %@ %@", YN(Exists(env)), Read(second), (unsigned long)MMRecordList(part.payload, @"staged").count,
+       (unsigned long)MMRecordList(part.payload, @"unstaged").count, YN([MMRecordString(part.payload, @"stagedIn") isEqualToString:StagedFolderOf(wrapUp.rid)]), YN(Exists(beside))]);
+    T(@"two volumes: the record says why it stayed", @"it lies on another volume than what this part staged before",
+      Or(MMRecordString(MMRecordList(part.payload, @"unstaged").firstObject, @"why")));
+    T(@"two volumes: what the part staged goes back", @"nil KEEP=1", [NSString stringWithFormat:@"%@ %@", Or(MMRemovalPutBack(@[part])), Read(env)]);
+    [MMUndo.shared finish:wrapUp ok:NO freed:0 error:@"test"];
+
+    // 7. What a part left in both staging folders of its Wrap Up, as a build before that rule could, with no record to
+    // name either: adoption takes one folder's items, and --waiting still lists what waits in the other, read only.
+    Write(env, @"KEEP=1"); Write(second, @"SECOND=1");
+    wrapUp = Unfinished(@"moved, two folders, forgotten", tree, nil);
+    part = Part(wrapUp.rid, @"moved, two folders, forgotten, part");
+    MMRemovalNote(part, del, nil); MMRemovalAsk(part, @[env, second]);
+    MMRemovalApply(env, del, part, nil);
+    ForgetStaged(part);
+    part = [MMUndo.shared record:part.rid];
+    setenv("MINMACS_STAGE_BESIDE", "1", 1);
+    MMRemovalApply(second, del, part, nil);
+    unsetenv("MINMACS_STAGE_BESIDE");
+    ForgetStaged(part);
+    part = [MMUndo.shared record:part.rid];
+    MMRemovalDone(part, nil);
+    part = Done(part);
+    [MMUndo.shared finish:wrapUp ok:NO freed:0 error:@"test"];
+    NSString *own = StagedFolderOf(wrapUp.rid);
+    beside = BesideFolderOf(tree, wrapUp.rid);
+    NSString *atOwn = [own stringByAppendingPathComponent:ListedName(own)], *atBeside = [beside stringByAppendingPathComponent:ListedName(beside)];
+    T(@"two folders, forgotten: one item waits in each staging folder of the Wrap Up, and the record names neither", @"KEEP=1 SECOND=1 0 no",
+      [NSString stringWithFormat:@"%@ %@ %lu %@", Read(atOwn), Read(atBeside), (unsigned long)MMRecordList(part.payload, @"staged").count, YN(MMRecordHas(part.payload, @"stagedIn"))]);
+    NSUInteger adopted = MMRemovalAdoptStranded(part, nil);
+    part = [MMUndo.shared record:part.rid];
+    MMRemovalWaitingItem *ownItem = nil, *besideItem = nil;
+    for (MMRemovalWaitingItem *i in MMRemovalWaiting()) {
+        if (![i.partRid isEqualToString:part.rid]) continue;
+        if ([MMRemovalRealPath(i.stagedAt) isEqualToString:MMRemovalRealPath(atOwn)]) ownItem = i;
+        else if ([MMRemovalRealPath(i.stagedAt) isEqualToString:MMRemovalRealPath(atBeside)]) besideItem = i;
+    }
+    T(@"two folders, forgotten: adoption takes the items of one folder, and the record names that folder as its staging folder", @"1 yes",
+      [NSString stringWithFormat:@"%lu %@", (unsigned long)adopted, YN([MMRecordString(part.payload, @"stagedIn") isEqualToString:own])]);
+    T(@"two folders, forgotten: --waiting lists both, and offers no way out of what waits in the other folder", @"yes yes yes no no",
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(ownItem.canPutBack), YN(besideItem != nil), YN([besideItem.oldPath isEqualToString:second]), YN(besideItem.canPutBack), YN(besideItem.canDelete)]);
+    T(@"two folders, forgotten: the adopted item goes back, and the other is neither moved nor deleted", @"nil KEEP=1 SECOND=1",
+      [NSString stringWithFormat:@"%@ %@ %@", Or(MMRemovalPutBack(@[part])), Read(env), Read(atBeside)]);
+    // The put-back empties the folder the record names and takes it away. What waits in the other is still listed.
+    besideItem = nil;
+    for (MMRemovalWaitingItem *i in MMRemovalWaiting())
+        if ([i.partRid isEqualToString:part.rid] && [MMRemovalRealPath(i.stagedAt) isEqualToString:MMRemovalRealPath(atBeside)]) besideItem = i;
+    T(@"two folders, forgotten: after the put-back --waiting still lists what waits in the other folder, with no way out of it", @"yes yes no no SECOND=1",
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(besideItem != nil), YN([besideItem.oldPath isEqualToString:second]), YN(besideItem.canPutBack), YN(besideItem.canDelete), Read(atBeside)]);
+    [fm removeItemAtPath:atBeside error:nil];
+    MMRemovalDropEmptyStagingFolder(beside, wrapUp.rid);
+    [fm removeItemAtPath:second error:nil];
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
 }
 

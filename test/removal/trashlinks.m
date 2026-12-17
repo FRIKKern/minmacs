@@ -115,3 +115,7 @@ static void TrashLinkedNames(void) {
                             WhyName(WaitingAt(bTo)), YN(Exists(bTo))]);
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
 }
+
+#import "unsearchable.m"
+// Issue #113: the lows still open after #124.
+#import "trashrefused.m"

@@ -1,6 +1,7 @@
 #import "Core/Runtime/MMTCPPort.h"
 #import <errno.h>
 #import <fcntl.h>
+#import <arpa/inet.h>
 #import <ifaddrs.h>
 #import <netinet/in.h>
 #import <poll.h>
@@ -58,6 +59,77 @@ BOOL MMTCPPortAvailable(NSInteger port, BOOL reuseAddress) {
     };
     return FamilyAvailable((const struct sockaddr *)&ipv4, networkPort, reuseAddress) &&
            FamilyAvailable((const struct sockaddr *)&ipv6, networkPort, reuseAddress);
+}
+
+static BOOL Holds(NSArray<NSDictionary *> *owned, int family, NSString *address) {
+    for (NSDictionary *endpoint in owned)
+        if ([endpoint[@"family"] intValue] == family && [endpoint[@"address"] isEqual:address]) return YES;
+    return NO;
+}
+
+static NSString *AddressText(int family, const void *address) {
+    char text[INET6_ADDRSTRLEN];
+    return inet_ntop(family, address, text, sizeof text) ? @(text) : nil;
+}
+
+static NSString *EndpointText(int family, NSString *address, uint16_t port) {
+    return [NSString stringWithFormat:family == AF_INET6 ? @"[%@]:%u" : @"%@:%u", address, port];
+}
+
+/// With reuse, a bind fails as in use only on an exact address that a listener or another unconnected socket holds.
+/// Connections, also those in TIME_WAIT, never count.
+static BOOL HeldExactly(const struct sockaddr *address) { return BindError(address, YES) == EADDRINUSE; }
+
+NSString *MMTCPForeignListener(uint16_t port, NSArray<NSDictionary *> *owned, BOOL portOnly) {
+    uint16_t networkPort = htons(port);
+    struct sockaddr_in loopback4 = {
+        .sin_len = sizeof loopback4, .sin_family = AF_INET, .sin_port = networkPort, .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    }, any4 = { .sin_len = sizeof any4, .sin_family = AF_INET, .sin_port = networkPort };
+    struct sockaddr_in6 loopback6 = {
+        .sin6_len = sizeof loopback6, .sin6_family = AF_INET6, .sin6_port = networkPort, .sin6_addr = IN6ADDR_LOOPBACK_INIT,
+    }, any6 = { .sin6_len = sizeof any6, .sin6_family = AF_INET6, .sin6_port = networkPort };
+    const struct { int family; NSString *any, *loopback; const struct sockaddr *anyAddress, *loopbackAddress; } families[] = {
+        { AF_INET, @"0.0.0.0", @"127.0.0.1", (const struct sockaddr *)&any4, (const struct sockaddr *)&loopback4 },
+        { AF_INET6, @"::", @"::1", (const struct sockaddr *)&any6, (const struct sockaddr *)&loopback6 },
+    };
+    // Without the address list, loopback, which local clients use, is still checked.
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) interfaces = NULL;
+    NSString *found = nil;
+    for (size_t f = 0; f < sizeof families / sizeof *families && !found; f++) {
+        int family = families[f].family;
+        if (!Holds(owned, family, families[f].any)) {
+            // A port-only record does not say which family its clients used. Loopback must not reach someone else.
+            if (portOnly && !Holds(owned, family, families[f].loopback)) {
+                if (HeldExactly(families[f].loopbackAddress)) found = EndpointText(family, families[f].loopback, port);
+                else if (HeldExactly(families[f].anyAddress)) found = EndpointText(family, families[f].any, port);
+            }
+            continue;
+        }
+        // A wildcard listener serves every address that no one holds more specifically.
+        if (!Holds(owned, family, families[f].loopback) && HeldExactly(families[f].loopbackAddress))
+            found = EndpointText(family, families[f].loopback, port);
+        for (const struct ifaddrs *link = interfaces; link && !found; link = link->ifa_next) {
+            const struct sockaddr *address = link->ifa_addr;
+            if (!address || address->sa_family != family) continue;
+            const void *bytes;
+            struct sockaddr_storage local;
+            if (family == AF_INET) {
+                struct sockaddr_in *in = (struct sockaddr_in *)memcpy(&local, address, sizeof(struct sockaddr_in));
+                in->sin_port = networkPort;
+                bytes = &in->sin_addr;
+            } else {
+                struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)memcpy(&local, address, sizeof(struct sockaddr_in6));
+                in6->sin6_port = networkPort;
+                bytes = &in6->sin6_addr;
+            }
+            NSString *text = AddressText(family, bytes);
+            if (text && !Holds(owned, family, text) && HeldExactly((const struct sockaddr *)&local))
+                found = EndpointText(family, text, port);
+        }
+    }
+    if (interfaces) freeifaddrs(interfaces);
+    return found;
 }
 
 static int StartConnect(const struct sockaddr *address) {
