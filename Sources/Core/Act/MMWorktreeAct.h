@@ -14,7 +14,11 @@ NSArray<NSString *> *MMWorktreeIgnoredFiles(NSString *worktree, NSArray<NSString
 NSArray<NSString *> *MMWorktreeIgnoredFilesWhy(NSString *worktree, NSArray<NSString *> *cacheNames, NSString **why);
 
 /// Stages the checkout, verifies the recorded recovery commit, saves its files, and runs git worktree remove.
-BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSArray<NSString *> *cacheNames, MMUndoRecord *record, NSString **error);
+/// Issue #318, step 5: identity is -[MMGitFacts identity] of the fresh read the removal was decided on. The checkout
+/// read now must be that one, by MMGitIdentityOf, before git moves it and again right before git worktree remove, or
+/// it is kept: a .git replaced, an admin dir pruned and added again or a link pointed elsewhere since then. nil keeps.
+BOOL MMWorktreeRemove(NSString *repo, NSString *worktree, NSString *identity, NSArray<NSString *> *cacheNames,
+                      MMUndoRecord *record, NSString **error);
 
 /// P52. `git worktree prune` in repo, which tidies git's record of worktrees whose folder is gone. It removes no file.
 /// Returns NO when git failed. *output holds what git said.

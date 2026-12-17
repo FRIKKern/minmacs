@@ -130,6 +130,12 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 @property (readonly, copy) NSString *subject;
 /// Commits on the default branch that HEAD does not hold, from the same count as notInDefault. -1 when not known.
 @property (readonly) NSInteger behindDefault;
+/// Issue #318, step 5: the checkout a fresh read answered for, MMGitIdentityOf's dev:ino of the folder, its .git, its
+/// git dir and its common dir, as it held at the read's start and again before it published. An action takes it along
+/// and compares it with the live one right before it runs. Only factsFor:wait:YES sets it, on the one object the index
+/// then keeps for the folder; nil from an update pass and from the cache. Compare only the one a fresh read returned.
+/// dev holds for one launch, so it is never saved, and it is not in json.
+@property (readonly, copy) NSString *identity;
 /// The facts as JSON, with merged as a word: none, ancestor, tree, patch, squash, pr or merge-tree.
 - (NSDictionary *)json;
 @end

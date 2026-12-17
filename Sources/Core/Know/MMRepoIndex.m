@@ -33,6 +33,7 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
                              NSMutableDictionary *counts);
 @interface MMGitFacts (MMValue)
 + (instancetype)fromValue:(NSDictionary *)value;
++ (instancetype)fromValue:(NSDictionary *)value identity:(NSString *)identity;
 @end
 
 NSNotificationName const MMRepoIndexDidChangeNotification = @"MMRepoIndexDidChangeNotification";
@@ -1362,7 +1363,9 @@ static BOOL IsListed(id listed, NSString *identity) {
             return nil;
         }
     }
-    MMGitFacts *g = [MMGitFacts fromValue:value];
+    // Step 5: a fresh answer carries the identity it was verified for, so an action compares it with the live one right
+    // before it runs. It is the one object every name of the folder reads, so it is made here, not copied after.
+    MMGitFacts *g = fresh ? [MMGitFacts fromValue:value identity:identity] : [MMGitFacts fromValue:value];
     BOOL current;
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
