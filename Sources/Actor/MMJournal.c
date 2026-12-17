@@ -35,6 +35,12 @@ bool MMFullSyncFile(int fd) {
 }
 
 bool MMSyncDir(int fd) {
+#ifdef MM_TEST_MODE
+    if (MMFault && !strcmp(MMFault,"directory-sync") && !MMAbsent(fd,"commit.tmp")) {
+        errno=EIO;
+        return false;
+    }
+#endif
     if (fsync(fd)) return false;
     if (!fcntl(fd,F_FULLFSYNC)) return true;
     return (errno==ENOTSUP || errno==EINVAL || errno==ENOTTY);
@@ -125,6 +131,8 @@ static bool scan(MMJournal *j) {
         if (!strcmp(name,".") || !strcmp(name,"..")) continue;
         // An interrupted rewrite leaves the original numbered segment authoritative.
         if (!strcmp(name,".compact") && MMPrivateFile(fd,name,S_IFREG,false)) continue;
+        if (strspn(name,"0123456789abcdef")==32 && !strcmp(name+32,".p1.manifest") &&
+            MMPrivateFile(fd,name,S_IFREG,false)) continue;
         if (strlen(name)!=1 || !strchr("012345",*name)) { ok=false; break; }
         int f=MMOpenFile(fd,name,O_RDONLY);
         if (f<0) { ok=false; break; }
@@ -190,7 +198,8 @@ static bool compact(MMJournal *j,unsigned i,bool pressure) {
         }
         bool checkpoint=last==known && !strcmp(r->mode,"migration") && !strcmp(r->rid,r->manifest);
         keep[k]=checkpoint || r->serial==j->serial || last->canRestore ||
-            (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone) ||
+            (last->stage!=MMRestored && last->stage!=MMFailed && last->stage!=MMDone &&
+             !(last->stage==MMPartial && (last->kind=='J' || last->kind=='W'))) ||
             (!pressure && last->ts+30*86400>=(uint64_t)time(NULL));
         if (!keep[k] && last->serial==r->serial) {
             unsigned n=upper(j,r->rid);
@@ -255,7 +264,8 @@ bool MMRecord(MMJournal *j, MMReceipt *r, MMStage stage, const char *reason) {
     struct stat st;
 #ifdef MM_TEST_MODE
     if (MMFault && !strcmp(MMFault,"journal-write")) MMJournalFault=1;
-    if (MMFault && !strcmp(MMFault,"journal-sync")) MMJournalFault=3;
+    if (MMFault && (!strcmp(MMFault,"journal-sync") ||
+        (stage==MMCommitting && !strcmp(MMFault,"committing-sync")))) MMJournalFault=3;
 #endif
     bool ok=fd>=0 && !fstat(fd,&st) && st.st_size==(off_t)(j->sizes[i]*sizeof next) &&
         durable(fd,&next,sizeof next,st.st_size) && MMSyncDir(j->dir);
@@ -268,6 +278,10 @@ bool MMRecord(MMJournal *j, MMReceipt *r, MMStage stage, const char *reason) {
     j->sizes[i]++;
     j->serial=next.serial;
     *r=next;
-    MMCrash(reason);
+    // Q's committing fault is after the independent seal. The record alone
+    // is deliberately also a crash point, before any proof can exist.
+    if (stage==MMCommitting && next.kind=='Q' && !strcmp(reason,"committing")) {
+        MMCrash("before-seal");
+    } else MMCrash(reason);
     return true;
 }

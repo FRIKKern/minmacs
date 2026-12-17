@@ -150,6 +150,15 @@ static bool ready(MMActor *a,const MMTarget *t,MMActFacts *facts,int parent,cons
         MMNow()<expires && !MMStudioStop(a) && MMUnchanged(facts);
 }
 
+static void completedTree(MMActor *a,const MMTarget *t,const MMGitProof *proof) {
+    if (*t->row.rid || a->removedCount>=64) return;
+    MMRemovedRegistration *entry=a->removed+a->removedCount++;
+    entry->common=t->common;
+    entry->registration=strrchr(t->admin,'/')+1;
+    strcpy(entry->before,proof->metadata);
+    strcpy(entry->after,proof->afterRemoval);
+}
+
 bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     char leaf[NAME_MAX+1],out[4096];
     int parent=MMRemovalWallWhyNot(a,t->path,leaf);
@@ -162,7 +171,24 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     struct stat st;
     int dir=-1;
     bool changed=false,ok=false;
-    if (!f || MMMustKeep(a,t,f) || fstat(parent,&st)) goto finish;
+    if (!f || MMMustKeep(a,t,f) || fstat(parent,&st)) {
+        const char *why=f && f->probe.reply.count ? f->probe.reply.rows[0].reason : "kept";
+        if (!strcmp(why,"verified")) why="identity_changed";
+        char refusal[48];
+        strlcpy(refusal,why,sizeof refusal);
+        if (f) { MMEndFacts(f); free(f); }
+        close(parent);
+        MMRecord(&a->journal,r,MMFailed,refusal);
+        return false;
+    }
+    if (!strcmp(r->mode,"permanent")) {
+        ok=MMRemovalApply(a,t,r,expires,f,parent,leaf);
+        if (ok) completedTree(a,t,&f->probe.proof);
+        MMEndFacts(f);
+        free(f);
+        close(parent);
+        return ok;
+    }
     m.parent=st.st_ino;
     if (!MMDigest(parent,leaf,m.digest,&m.files,&m.bytes,false) || !matches(parent,leaf,&m,true,false)) goto finish;
     r->beforeBytes=r->afterBytes=m.bytes;
@@ -202,6 +228,7 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     ok=MMAbsent(parent,leaf) && MMSyncDir(parent);
     if (ok) MMCrash("post-move");
 finish:
+    if (ok) completedTree(a,t,&f->probe.proof);
     if (f) { MMEndFacts(f); free(f); }
     close(parent);
     if (dir>=0) close(dir);
@@ -222,6 +249,7 @@ static bool put(MMActor *a,int from,const char *name,int dest,const char *leaf,u
 }
 
 bool MMRemovalPutBack(MMActor *a,MMReceipt *r,int from,const char *name) {
+    if (!strcmp(r->mode,"permanent")) return !strcmp(name,r->rid) && MMQuarantineRecover(a,r,from);
     MMManifest m;
     if (!MMReadManifest(a,r,&m) || strcmp(name,r->rid) || !matches(from,name,&m,true,false)) return false;
     char leaf[NAME_MAX+1];

@@ -1,6 +1,7 @@
 #pragma once
 #include "MMChannel.h"
 #include "Core/V2/MMState.h"
+#include "Core/V2/MMPulse.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,9 +13,15 @@ typedef enum { MMPrepared=1, MMIsolated, MMCommitting, MMDone, MMFailed, MMParti
 typedef struct {
     uint32_t crc, stage;
     uint64_t serial, ts, beforeBytes, afterBytes;
-    char rid[65], job[33], request[65], payload[65], manifest[65], reason[48], mode[12], host[33];
+    char rid[65], job[33], request[65];
+    // Permanent plans already bind mode and ID in the canonical hash.
+    union { char payload[65], planHash[65]; };
+    char manifest[65], reason[48], mode[12], host[33];
     bool canRestore;
+    uint8_t permanentConsent;
+    char kind;
 } MMReceipt;
+_Static_assert(sizeof(MMReceipt)==432,"preserve M3a journal stride");
 
 typedef struct {
     int dir;
@@ -31,13 +38,17 @@ typedef struct {
 } MMAllowedVolume;
 
 typedef struct {
-    int dir, supportFD, homeFD, returns, lock;
+    int dir, supportFD, homeFD, returns, lock, repo;
+    void (*publish)(const MMReceipt *);
     char root[PATH_MAX], home[PATH_MAX], host[33], run[33], volume[37];
     dev_t dev;
     bool migrating;
     MMAllowedVolume extra[16];
     unsigned volumes;
     MMJournal journal;
+    MMRemovedRegistration removed[64];
+    unsigned removedCount;
+    MMPulse approvalPulse;
     struct MMLegacyIndex *legacy;
     size_t legacyCount;
 #ifdef MM_TEST_MODE
@@ -83,10 +94,33 @@ bool MMVolume(int fd, char uuid[37]);
 bool MMVolumePolicy(MMActor *a);
 int MMRemovalWallWhyNot(const MMActor *a, const char *path, char leaf[NAME_MAX+1]);
 bool MMMustKeep(MMActor *a, const MMTarget *t, MMActFacts *facts);
+bool MMRecheckTree(MMActor *a,const MMTarget *t,MMActFacts *f,const MMGitProof *original);
 bool MMUnchanged(MMActFacts *f);
 void MMEndFacts(MMActFacts *f);
 bool MMDigest(int parent, const char *name, char digest[65], uint64_t *files, uint64_t *bytes, bool sync);
 bool MMRunAction(MMActor *a, const MMTarget *t, MMReceipt *r, uint64_t expires);
+bool MMRemovalApply(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
+                    MMActFacts *f,int parent,const char *leaf);
+typedef struct {
+    char common[PATH_MAX];
+    uint64_t dev, ino;
+} MMRepository;
+bool MMRepositoryBind(MMActor *a,const char *common,MMRepository *binding);
+bool MMRepositoryLock(MMActor *a,const MMRepository *binding);
+void MMRepositoryUnlock(MMActor *a);
+bool MMReservation(MMActor *a,const char *id,const char *owner,const char *release);
+bool MMSaveWorktree(MMActor *a,const MMTarget *t,MMReceipt *r,const MMGitProof *proof,
+                    int parent,const char *leaf,const char *registration);
+void MMForgetWorktree(MMActor *a,const MMReceipt *r);
+bool MMWorktreeWitness(MMActor *a,const MMReceipt *r);
+bool MMRecoverWorktree(MMActor *a,MMReceipt *r);
+bool MMQuarantine(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
+                  MMActFacts *f,int parent,const char *leaf);
+bool MMQuarantineRecover(MMActor *a,MMReceipt *r,int q);
+int MMQuarantineRoot(MMActor *a,dev_t dev,bool create);
+bool MMFreeBytes(int fd,uint64_t *bytes);
+bool MMCurrent(MMActor *a,const MMTarget *t,uint64_t expires);
+bool MMInventoryHash(int parent,const char *leaf,const char *skip,char digest[65]);
 bool MMTrash(MMActor *a, const char *path, char result[PATH_MAX]);
 bool MMReadManifest(MMActor *a, const MMReceipt *r, MMManifest *m);
 bool MMRestore(MMActor *a, MMReceipt *r);

@@ -190,6 +190,8 @@ contract("plan.v1.json", json.dumps(bound).encode())
 bind(bound, int(time.clock_gettime(time.CLOCK_MONOTONIC)))
 plan = propose([b, a], mode="permanent")
 assert [t["id"] for t in plan["targets"]] == [a] and plan["rejected"][0]["id"] == b
+assert not plan["planId"] and not plan["planHash"] and not plan["expiresAtMonoMs"]
+assert not propose([a], mode="permanent")["planId"]
 unknown = next(r["id"] for r in rows if r["class"] == "V" and r["id"] != b)
 assert propose([unknown])["pending"] and propose([unknown])["planHash"] is None
 for verb, args, budget, worst in (("inspect", {"domain": "trees"}, 20, 150),

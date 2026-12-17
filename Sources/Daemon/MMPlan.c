@@ -51,13 +51,13 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
     bool verified = candidate && MMActivity(MMInventoryHome(),rows,q->count,occupied);
     const MMRow *selected[64];
     unsigned count = 0;
+    bool permanent = !strcmp(q->mode,"permanent");
     uint64_t now = MMSeconds(), wall = time(NULL), expiry = now+299, bytes = 0;
     char targets[8192] = "", rejected[8192] = "", pending[8192] = "";
     for (unsigned i = 0; i < q->count; i++) {
         const MMRow *r = rows[i];
         const char *why = r->reason;
         bool veto = *r->grade == 'V';
-        bool permanent = !strcmp(q->mode,"permanent");
         bool deny = !strcmp(why,"contains_config") || (*r->grade == 'R' && (permanent || q->count != 1)) ||
                     !strcmp(why,"path_case_drift") || !strcmp(why,"dirty") || !strcmp(why,"unsafe_config") ||
                     !strcmp(why,"locked") || !strcmp(why,"ignored_non_p2") || !strcmp(why,"nested_repo");
@@ -78,6 +78,7 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
             strlcat(list,item,8192);
             continue;
         }
+        if (permanent && (strcmp(r->grade,"P") || strcmp(why,"verified"))) return "invalid";
         if (expiry-now > r->expires-wall) expiry = now+(r->expires-wall);
         if (expiry > r->observed+299) expiry = r->observed+299;
         snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",*targets ? "," : "",
@@ -87,7 +88,8 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         bytes += r->bytes;
     }
     char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
-    if (*targets) {
+    // Preserve diagnostics, but only Fix Everything may mint a permanent plan.
+    if (*targets && (!permanent || (count>=2 && count==q->count))) {
         char canonical[9216];
         int length = snprintf(canonical,sizeof canonical,
             "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","

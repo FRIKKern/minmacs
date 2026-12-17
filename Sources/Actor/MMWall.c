@@ -17,6 +17,7 @@ bool MMVolume(int fd, char uuid[37]) {
 }
 
 bool MMActorOpen(MMActor *a) {
+    a->repo=-1;
 #ifndef MM_TEST_MODE
     struct passwd *user=getpwuid(getuid());
     if (!user || strlcpy(a->home,user->pw_dir,PATH_MAX)>=PATH_MAX ||

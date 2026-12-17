@@ -62,7 +62,7 @@ typedef struct {
     char outputDir[48], branch[PATH_MAX], releaseHash[65], receiptHash[65], producerHash[65], indexHash[65];
     bool caseDrift;
     uint64_t generation;
-    char origin[192], head[65], commonPath[PATH_MAX];
+    char origin[192], head[65], commonPath[PATH_MAX], registration[NAME_MAX+1];
 } Tree;
 
 static int git(Tree *t, char *out, size_t cap, char *verb, char *a, char *b, char *c, char *d) {
@@ -166,10 +166,19 @@ static bool safeRegistrations(Tree *t) {
     return ok;
 }
 
+bool MMGitRecoverySafe(MMProbe *p,int common) {
+    Tree t={.p=p,.common=common};
+    return config(&t,common,"config") &&
+        (MMAbsent(common,"config.worktree") || config(&t,common,"config.worktree")) &&
+        MMAbsent(common,"objects/info/alternates") && MMAbsent(common,"objects/info/http-alternates") &&
+        MMAbsent(common,"info/grafts") && (MMAbsent(common,"worktrees") || safeRegistrations(&t));
+}
+
 static bool linked(Tree *t) {
     char admin[PATH_MAX], back[PATH_MAX], value[PATH_MAX];
     MMProbe *p = t->p;
     if (!MMGitPathsForTree(p,t->tree,admin,t->commonPath)) return false;
+    if (strlcpy(t->registration,strrchr(admin,'/')+1,sizeof t->registration)>=sizeof t->registration) return false;
     size_t n = strlen(p->home);
     t->admin = MMDir(p->homeFD,admin+n+1,p->dev);
     if (t->admin < 0 || !line(t->admin,"commondir",value,sizeof value) || strcmp(value,"../..") ||
@@ -548,12 +557,23 @@ static const char *check(Tree *t) {
     if (!MMAbsent(t->common,"modules")) return "submodule";
     // Validate the metadata graph too, before Git could follow an alternate or
     // an index/config symlink. Oversized or unverified metadata stays protected.
-    MMRow meta = {.bytes=MMUnknownSize};
     char hash[65];
-    MMMeasure(t->p,t->common,&meta,hash);
-    if (meta.bytes == MMUnknownSize || !MMAbsent(t->common,"objects/info/alternates") ||
+    if (!MMGitMetadata(t->p,t->common,t->registration,hash,
+                       t->p->removed ? t->p->proof.afterRemoval : NULL) || !MMAbsent(t->common,"objects/info/alternates") ||
         !MMAbsent(t->common,"objects/info/http-alternates") || !MMAbsent(t->common,"info/grafts"))
         return "unsafe_metadata";
+    // Keep the real digest for the last locked check and crash recovery.
+    // Reconstruct the approved fingerprint only through exact, contiguous
+    // before/after pairs for this repository. A reappearing entry vetoes it.
+    strcpy(t->p->proof.metadata,hash);
+    for (unsigned i=t->p->removedCount;i;i--) {
+        const MMRemovedRegistration *entry=t->p->removed+i-1;
+        if (strcmp(entry->common,t->commonPath)) continue;
+        char path[NAME_MAX+16];
+        if (snprintf(path,sizeof path,"worktrees/%s",entry->registration)>=(int)sizeof path ||
+            !MMAbsent(t->common,path) || strcmp(entry->after,hash)) return "identity_changed";
+        strcpy(hash,entry->before);
+    }
     if (!safeIndex(t)) return "unsupported_index";
     if (!safeRegistrations(t)) return "unsafe_registration";
     if (!*t->p->git) return "git_unavailable";
@@ -626,6 +646,14 @@ static const char *check(Tree *t) {
         t->receiptHash,t->producerHash,t->row->owner,t->row->expires);
     if (len < 0 || len >= (int)sizeof facts) return "incomplete";
     MMHash(facts,len,t->row->fingerprint);
+    MMGitProof *binding=&t->p->proof;
+    strcpy(binding->owner,proof);
+    strcpy(binding->release,t->releaseHash);
+    strcpy(binding->head,t->head);
+    strcpy(binding->branch,t->branch);
+    strcpy(binding->receipt,t->receiptHash);
+    strcpy(binding->ancestors,parent);
+    strcpy(t->p->outputDir,t->outputDir);
     if (env || local) {
         unsigned before = t->p->reply.count;
         if ((env && !childTarget(t,".env",false)) || (local && !childTarget(t,".env.local",false))) {

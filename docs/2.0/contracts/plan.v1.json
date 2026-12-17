@@ -71,6 +71,8 @@
     "planHash"
   ],
   "additionalProperties": false,
+  "if": { "properties": { "mode": { "const": "permanent" } } },
+  "then": { "properties": { "targets": { "minItems": 2 } } },
   "x-maxPlans": 32,
   "x-clock": "CLOCK_MONOTONIC",
   "x-ttlExclusiveSeconds": 300,

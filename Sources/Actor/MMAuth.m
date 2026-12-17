@@ -1,4 +1,5 @@
 #ifdef MM_ACTOR_BUILD
+#define __STDC_WANT_LIB_EXT1__ 1
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <LocalAuthentication/LocalAuthentication.h>
@@ -117,7 +118,60 @@ bool MMApprovalDelay(const char *decision,bool *approve,unsigned *milliseconds) 
 }
 #endif
 
+// Present the whole list in bounded pages before creating an LAContext.
+// Reject ambiguous names and oversized entries instead of eliding a path.
+NSArray<NSString *> *MMApprovalPages(const MMApproval *b) {
+    if (strcmp(b->mode,"permanent") || b->count<2 || b->count>64 || *b->rid) return nil;
+    NSMutableArray *pages=[NSMutableArray array];
+    NSMutableString *page=[NSMutableString string];
+    NSMutableCharacterSet *unsafe=[NSCharacterSet.controlCharacterSet mutableCopy];
+    [unsafe formUnionWithCharacterSet:NSCharacterSet.newlineCharacterSet];
+    for (unsigned i=0;i<b->count;i++) {
+        NSString *path=[NSString stringWithUTF8String:b->targets[i].path];
+        NSString *output=[NSString stringWithUTF8String:b->targets[i].output];
+        if (![path hasPrefix:@"/"] || [path rangeOfCharacterFromSet:unsafe].location!=NSNotFound ||
+            !output || (output.length && (b->targets[i].producer ||
+            (![output isEqual:@"node_modules"] && ![output isEqual:@"target"])))) return nil;
+        NSString *line=[NSString stringWithFormat:@"%u. %@ %@",i+1,b->targets[i].producer ? @"P2" : @"P1",path];
+        if (output.length) line=[line stringByAppendingFormat:@"\n    P2 %@/%@",path,output];
+        if (line.length>320) return nil;
+        if (page.length && page.length+1+line.length>320) {
+            [pages addObject:page];
+            page=[NSMutableString string];
+        }
+        if (page.length) [page appendString:@"\n"];
+        [page appendString:line];
+    }
+    [pages addObject:page];
+    for (NSUInteger i=0;i<pages.count;i++)
+        pages[i]=[NSString stringWithFormat:@"permanent · cannot be undone\nPlan %.12s · %lu of %lu\n%@",
+                  b->hash,(unsigned long)i+1,(unsigned long)pages.count,pages[i]];
+    return pages;
+}
+
 static bool evaluate(MMActor *a,const MMApproval *b) {
+    if (!strcmp(b->mode,"permanent")) {
+        NSArray<NSString *> *pages=MMApprovalPages(b);
+        if (!pages.count) return false;
+#ifdef MM_TEST_MODE
+        if (MMFault && !strcmp(MMFault,"reviewed")) {
+            if (!MMWriteNew(a->dir,"review-ready","",0)) return false;
+            for (unsigned i=0;i<1000 && MMAbsent(a->dir,"continue");i++) usleep(10000);
+            if (MMAbsent(a->dir,"continue")) return false;
+        }
+#else
+        for (NSUInteger i=0;i<pages.count;i++) {
+            uint64_t now=MMNow();
+            if (now>=b->expires || MMStudioStop(a)) return false;
+            CFOptionFlags response=kCFUserNotificationCancelResponse;
+            if (CFUserNotificationDisplayAlert(b->expires-now,kCFUserNotificationCautionAlertLevel,
+                NULL,NULL,NULL,CFSTR("MinMacs · Fix Everything"),(__bridge CFStringRef)pages[i],CFSTR("Cancel"),
+                i+1==pages.count ? CFSTR("Continue to authentication") : CFSTR("Next"),NULL,&response) ||
+                response!=kCFUserNotificationAlternateResponse) return false;
+        }
+        if (MMNow()>=b->expires || MMStudioStop(a)) return false;
+#endif
+    }
 #ifdef MM_TEST_MODE
     const char *d=a->decision;
     if (!d) return false;
@@ -127,13 +181,12 @@ static bool evaluate(MMActor *a,const MMApproval *b) {
         [NSThread sleepForTimeInterval:delay/1000.0];
         return approve;
     }
-    (void)b;
     return !strcmp(d,"approve");
 #else
     LAContext *context=[[LAContext alloc] init];
     if (![context canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) return false;
     NSString *reason=[NSString stringWithFormat:@"MinMacs on %s · %u targets · %s · %.12s",
-        a->host,b->count,b->mode,*b->rid ? b->rid : b->hash];
+        a->host,b->count,!strcmp(b->mode,"permanent") ? "permanent · cannot be undone" : b->mode,*b->rid ? b->rid : b->hash];
     dispatch_semaphore_t done=dispatch_semaphore_create(0);
     __block BOOL success=NO;
     [context evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
@@ -168,8 +221,9 @@ bool MMApprove(MMActor *a,MMApproval *binding) {
     uint64_t now=nowForApproval(a);
     ok=ok && !memcmp(binding,&expected,sizeof expected) && now>=before &&
         now-binding->started<300 && now<binding->expires && !MMStudioStop(a);
-    binding->monoApprovedAt=now;
-    memset(binding->challenge,0,sizeof binding->challenge);
+    binding->monoApprovedAt=now ? now : 1;
+    memset_s(expected.challenge,sizeof expected.challenge,0,sizeof expected.challenge);
+    memset_s(binding->challenge,sizeof binding->challenge,0,sizeof binding->challenge);
     return ok;
 }
 #endif

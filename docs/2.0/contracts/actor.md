@@ -1,4 +1,4 @@
-# Reversible actions and returns
+# Actor approval, removal and recovery
 
 M3a adds a separate actor to the [local service](README.md). The default build installs
 nothing. `./build.sh --actor-only` builds the C11 archive and the Foundation
@@ -40,13 +40,32 @@ signing identifier, active architecture, CDHash, hardened runtime and
 entitlements. Test approvals and alternative lists exist only in the separate
 fixture executable.
 
-Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. M3a accepts
-only reversible execution. A matching permanent plan is denied and the
-jobs page reports `permanent_not_enabled`. Pass `rid` and a new `requestId`
+Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal.
+A single finding always requires reversible mode and keeps Undo. Only Fix
+Everything may request permanent reclaim of two or more verified findings.
+A pending, rejected, config-bearing or class R target prevents a permanent plan.
+Without a valid M5a [release.v1](release.v1.json) the probe cannot classify a
+checkout as P1. The actor verifies the release again before removal.
+
+Before local owner authentication, the actor verifies the complete plan and
+shows each P1 checkout and P2 output path, including nested output, in
+bounded pages marked "permanent · cannot be undone". Each page identifies
+the plan and defaults to Cancel. Ambiguous or oversized entries, dismissal
+or expiry refuse the request. Only after the last page does the production
+actor create a fresh `LAContext` for that exact plan. It clears both copies
+of the one-time challenge after each attempt. Studio DELETE STOP still applies.
+A daemon disconnect or restart cannot authorize the next target.
+
+Pass `rid` and a new `requestId`
 to `undo`. A successful acknowledgement gives a job ID and
 `pending_approval`. Inspect `jobs` with that ID on the daemon for the
 outcome. A retry with the same request and arguments returns the original
 job ID. A second request cannot spend the same plan again.
+
+For a multi-target plan, the first row is the job summary. Its rid is the
+job ID and it owns no return. Each target has a separate rid. If a later
+target is refused, the summary reports `partial` and each completed
+reversible target keeps its own undo receipt across restarts.
 
 The serial worker uses a new device-owner approval for each job. A cancelled
 or unavailable approval never moves a target. The approval binds the request,
@@ -54,7 +73,86 @@ peer, challenge and plan hash, or the return ID and manifest hash. The worker
 checks monotonic expiry again after approval and checks the release, Git
 state, occupation and inventory before removal.
 
-## Recovery
+## Permanent removal
+
+A permanent receipt stores the full plan hash in the request digest slot.
+The consent byte and operation kind use the previous record's padding.
+The actor checks the entire plan again after approval, then each target
+at execution. A permanent job reports `outcome: "deleted"` and
+`canRestore: false` only after confirming absence. Its byte counts are
+available space on the target filesystem immediately before and after.
+Other writers and APFS snapshots may affect the difference.
+
+The actor owns the host lock on the private v2 directory. It also locks
+the checkout's common Git directory for each permanent operation, including
+standalone producer output. Nested output borrows the checkout's lock.
+The journal binds each manifest by SHA-256. Both kinds of manifest record
+the common Git path, device and inode. Recovery requires that same lock and
+identity before touching a payload or reconciling a checkout. Contention
+refuses a live action and blocks recovery.
+
+For a producer directory (P2), the actor writes a synced, read-back manifest
+inside a private per-rid directory on the source volume. It binds the
+original parent, volume UUID, plan hash and ordered inventory. An exclusive
+rename isolates the payload. Before committing, recovery can only move the
+intact payload back to a free original path.
+
+After full sync and read-back of the committing receipt, the actor writes
+that receipt to a new private file, full-syncs and verifies it, renames it
+exclusively to `Q/<rid>/commit` and full-syncs its directory. A committing
+record without this matching seal blocks recovery. Live and restarted
+deletion both require the exact receipt, including permanent consent,
+serial and manifest digest. The actor removes entries in reverse order.
+A restart accepts only a verified prefix of the inventory. A checkpoint
+records verified absence before the seal and manifest are retired. Recovery
+never starts the next target.
+
+For a linked checkout (P1), the fingerprint covers shared Git metadata
+and every worktree registration. One walk also computes the digest expected
+after removing just that checkout's registration. The serial worker keeps
+the before and after digests for completed checkouts in this plan. Each
+later target must match every step for its repository, with those exact
+registrations absent. A change to any other registration vetoes the action.
+
+The actor records the parent as prepared before starting an approved output
+directory. The child gets a separate rid in the same job. If the actor stops
+after deleting the output, recovery shows the interrupted parent and the
+completed child and leaves the checkout in place.
+The actor watches the checkout root, HEAD and index through one kqueue.
+It rechecks the remaining inventory, release, merge evidence and process
+activity before plain Git worktree removal.
+
+Before committing, the actor full-syncs and verifies
+`v2/journal/<rid>.p1.manifest`. This records the checkout path and identity,
+inventory hash, registration name, branch, HEAD, repository evidence and
+consent. If Git runs past the monotonic deadline, the actor journals and
+publishes `unknown` with reason `git_overtime`. It keeps both locks and
+waits for Git to exit without sending a signal. The removal process inherits
+both lock descriptors so they remain held through Git exit even if the actor
+dies. Startup scans the journal directory for every P1 manifest. Missing
+segments or a receipt that cannot authenticate a surviving manifest block
+recovery. Reconciliation checks
+the checkout, registration directory, Git's NUL-delimited worktree list
+and branch commit. Verified absence with the branch and commit intact
+means deleted. An intact, unchanged, registered checkout means failed
+with reason `interrupted`. Conflicting evidence or Studio DELETE STOP
+blocks recovery. Startup never runs the removal command.
+
+## M3b scope and pending M6 trials
+
+Discovery and live actions currently cover the home volume only. Startup
+also scans quarantine on all enrolled additional internal APFS volumes.
+An unverifiable repository or remnant blocks recovery. Wiring and verifying
+live targets on enrolled secondary volumes awaits the authorized Air/Studio
+M6 trial. That trial still needs a physical isolated 2 GiB APFS volume for
+space accounting, interactive Touch ID on Air and the Studio screen-sharing
+password dialog. The software fixtures use disposable repositories, local
+bare remotes, simulated GitHub replies and test-only authentication decisions.
+They check the review text and simulate owner responses. They display neither
+the real review alert nor the system device-owner dialog. Real dialog layout,
+Touch ID and password entry require separate interactive verification.
+
+## Reversible recovery
 
 A linked checkout has a verified APFS copy of the tree and its Git
 administration directory plus a Git bundle. The actor retains the original
