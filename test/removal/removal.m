@@ -370,6 +370,7 @@ int main(int argc, char **argv) {
         TrashOwnNames();
         TrashLinkedNames();
         Unsearchable();
+        TrashRefused();
         printf("END\n");
     }
     return 0;

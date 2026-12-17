@@ -117,3 +117,5 @@ static void TrashLinkedNames(void) {
 }
 
 #import "unsearchable.m"
+// Issue #113: the lows still open after #124.
+#import "trashrefused.m"
