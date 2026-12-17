@@ -192,6 +192,7 @@ Sources/UI/MMConfirm.m
 Sources/UI/MMFormat.m
 Sources/UI/MMInvestigateUI.m
 Sources/UI/MMMenuKit.m
+Sources/UI/MMMinnieView.m
 Sources/UI/MMObservatory.m
 Sources/UI/MMRender.m
 Sources/UI/MMSettings.m
