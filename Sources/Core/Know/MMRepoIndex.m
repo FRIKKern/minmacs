@@ -1153,38 +1153,57 @@ static NSString *UnverifiedLogPath(NSString *path) {
     return [path substringToIndex:[path rangeOfComposedCharacterSequenceAtIndex:kUnverifiedPathMax].location];
 }
 
-/// Section 4: YES when a row for path and why may be written now, and notes the time. One per path and why a minute,
-/// so a caller that asks again and again cannot fill the log. At most kUnverifiedKept are kept; with all of them
-/// newer than a minute a new one writes no row, so memory stays bounded too.
-static BOOL UnverifiedLogDue(NSString *path, NSString *why) {
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    static NSMutableDictionary<NSString *, NSNumber *> *last;   // "why\npath": seconds of its last row
-    NSString *k = [NSString stringWithFormat:@"%@\n%@", why, path];
+/// Section 4: the slots of UnverifiedLogDue, "why\npath" to the seconds of its last row, and the lock on them.
+static os_unfair_lock gUnverifiedLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, NSNumber *> *gUnverifiedLast;
+
+/// Section 4: the slot UnverifiedLogDue keeps for path and why.
+static NSString *UnverifiedLogSlot(NSString *path, NSString *why) { return [NSString stringWithFormat:@"%@\n%@", why, path]; }
+
+/// Section 4: the time a row for path and why may be written now, and notes it, else 0. One per path and why a
+/// minute, so a caller that asks again and again cannot fill the log. At most kUnverifiedKept are kept; with all of
+/// them newer than a minute a new one writes no row, so memory stays bounded too. A row the log does not take gives
+/// its time back through UnverifiedLogMissed, so the next unknown read of that path and why tries again.
+static double UnverifiedLogDue(NSString *path, NSString *why) {
+    NSString *k = UnverifiedLogSlot(path, why);
     double now = (double)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / NSEC_PER_SEC;
-    BOOL due = NO;
-    os_unfair_lock_lock(&lock);
-    if (!last) last = [NSMutableDictionary new];
+    double due = 0;
+    os_unfair_lock_lock(&gUnverifiedLock);
+    if (!gUnverifiedLast) gUnverifiedLast = [NSMutableDictionary new];
+    NSMutableDictionary<NSString *, NSNumber *> *last = gUnverifiedLast;
     NSNumber *was = last[k];
     if (!was && last.count >= kUnverifiedKept)
         for (NSString *x in last.allKeys) if (now - last[x].doubleValue >= kUnverifiedGap) [last removeObjectForKey:x];
-    if (was ? now - was.doubleValue >= kUnverifiedGap : last.count < kUnverifiedKept) { last[k] = @(now); due = YES; }
-    os_unfair_lock_unlock(&lock);
+    if (was ? now - was.doubleValue >= kUnverifiedGap : last.count < kUnverifiedKept) { last[k] = @(now); due = now; }
+    os_unfair_lock_unlock(&gUnverifiedLock);
     return due;
+}
+
+/// Section 4: the row UnverifiedLogDue let through at time `at` did not reach the log, so its slot goes, unless a
+/// later row took it already.
+static void UnverifiedLogMissed(NSString *path, NSString *why, double at) {
+    NSString *k = UnverifiedLogSlot(path, why);
+    os_unfair_lock_lock(&gUnverifiedLock);
+    if (gUnverifiedLast[k].doubleValue == at) [gUnverifiedLast removeObjectForKey:k];
+    os_unfair_lock_unlock(&gUnverifiedLock);
 }
 
 /// Issue #318: a fresh read that cannot confirm which checkout and git dir it read. It answers nil, keeps nothing and
 /// changes no name, since only a walk adds or evicts one: it asks for a walk, which reads the git dirs again. Section
 /// 4: the log gets a row, {path, why}, as MMLogUnverifiedTable says, and nothing else: no notice and no alert. Only a
-/// fresh read comes here, and every caller holds no lock.
+/// fresh read comes here, and every caller holds no lock. The row is written on UnverifiedLogQueue, which holds no
+/// lock either: unverifiedLogged counts it once SQLite commits it, and one the log does not take frees its slot.
 - (MMGitFacts *)unverified:(NSString *)path why:(NSString *)why {
     [self count:@"freshUnverified" by:1];
     NSString *shown = UnverifiedLogPath(path ?: @"");
-    if (shown.length && UnverifiedLogDue(shown, why)) {
-        [self count:@"unverifiedLogged" by:1];
+    double at = shown.length ? UnverifiedLogDue(shown, why) : 0;
+    if (at) {
         NSDictionary *body = @{@"path": shown, @"why": why};
         dispatch_async(UnverifiedLogQueue(), ^{
             MMLogWhenOpen(^(MMLog *log) {
-                [log append:MMLogUnverifiedTable rid:nil expert:@"workforest" subject:shown state:@"unknown" body:body];
+                if ([log append:MMLogUnverifiedTable rid:nil expert:@"workforest" subject:shown state:@"unknown" body:body])
+                    [self count:@"unverifiedLogged" by:1];
+                else UnverifiedLogMissed(shown, why, at);
             });
         });
     }
