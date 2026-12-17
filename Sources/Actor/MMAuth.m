@@ -4,9 +4,20 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #include "MMAuth.h"
 #include "Probe/MMFields.h"
+#include <errno.h>
 #include <libproc.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+
+// macOS 14 and 15 expose this XNU flavor only in sys/proc_info_private.h.
+// Keep the same proc_pidinfo query and exact response-size check on older SDKs.
+#ifndef PROC_PIDARCHINFO
+#define PROC_PIDARCHINFO 19
+struct proc_archinfo {
+    cpu_type_t p_cputype;
+    cpu_subtype_t p_cpusubtype;
+};
+#endif
 
 // The list is an array of exact {identifier, arch, cdhash} records.
 // Parse the literal token subset, including duplicate-key rejection.
@@ -89,15 +100,30 @@ bool MMAuthenticate(MMActor *a,int fd,MMPeer *peer) {
     return allowed(a,identifier.UTF8String,arch,peer->cdhash);
 }
 
+#ifdef MM_TEST_MODE
+bool MMApprovalDelay(const char *decision,bool *approve,unsigned *milliseconds) {
+    const char yes[]="delay_approve:",no[]="delay_cancel:";
+    bool accept=!strncmp(decision,yes,sizeof yes-1);
+    if (!accept && strncmp(decision,no,sizeof no-1)) return false;
+    const char *digits=decision+(accept ? sizeof yes-1 : sizeof no-1);
+    if (*digits<'0' || *digits>'9') return false;
+    char *end;
+    errno=0;
+    unsigned long value=strtoul(digits,&end,10);
+    if (errno || *end || value>300000) return false;
+    *milliseconds=(unsigned)value;
+    *approve=accept;
+    return true;
+}
+#endif
+
 static bool evaluate(MMActor *a,const MMApproval *b) {
 #ifdef MM_TEST_MODE
     const char *d=a->decision;
     if (!d) return false;
     unsigned delay;
-    char extra;
-    bool approve=sscanf(d,"delay_approve:%u%c",&delay,&extra)==1;
-    if (approve || sscanf(d,"delay_cancel:%u%c",&delay,&extra)==1) {
-        if (delay>300000) return false;
+    bool approve;
+    if (MMApprovalDelay(d,&approve,&delay)) {
         [NSThread sleepForTimeInterval:delay/1000.0];
         return approve;
     }
