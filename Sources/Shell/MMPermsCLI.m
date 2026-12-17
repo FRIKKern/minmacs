@@ -5,6 +5,7 @@
 #import "CLI/MMCLI.h"
 #import "UI/MMFormat.h"
 #import "Core/MMExpert.h"
+#import "Core/MMStabilization.h"
 
 static NSString *Word(MMPermsFact *f) {
     if (f.look == MMPermsLookGranted) return @"granted";
@@ -48,6 +49,7 @@ static int Permissions(MMArgs *a) {
         else [a print:@"minmacs permissions open shows the panel beside System Settings."];
         return MMExitOK;
     }
+    if (what && !MMLegacyEffectsAllowed()) { [a error:@"%@", MMM0ReadOnlyReason]; return MMExitNeedsApp; }
     if (!a.inApp) {
         if (what) { [a error:@"MinMacs is not running, so no panel can open. Open MinMacs first."]; return MMExitNeedsApp; }
         if (a.json) { [a printJSON:@{@"app": @NO, @"permissions": NSNull.null, @"elevated": Elevated(MMPermUnknown)}]; return MMExitOK; }

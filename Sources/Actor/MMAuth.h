@@ -15,5 +15,8 @@ typedef struct {
     unsigned count;
 } MMApproval;
 
+#ifdef MM_TEST_MODE
+bool MMApprovalDelay(const char *decision, bool *approve, unsigned *milliseconds);
+#endif
 bool MMAuthenticate(MMActor *a,int fd,MMPeer *peer);
 bool MMApprove(MMActor *a,MMApproval *binding);

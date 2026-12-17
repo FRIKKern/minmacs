@@ -38,8 +38,45 @@ static void SweepOldParent(void) {
       [NSString stringWithFormat:@"%@ %@ %@ %@", YN(Exists(file)), YN(Exists(at)), YN(part.deletedNow), YN(MMRecordFlag(part.payload, @"sweepTried"))]);
 }
 
+/// Issue #305: the Git admin folder an interrupted worktree removal set aside, <common>/.minmacs-interrupted-<rid>, is
+/// listed while it is there, read only. A folder not named for its own record, or not beside Git's worktrees folder, is not.
+static void InterruptedGitAdmin(void) {
+    NSString *common = Path(@"interrupted-admin/repo/.git"), *from = [common stringByAppendingPathComponent:@"worktrees/wt"];
+    MMUndoRecord *r = Begin(@"remove", @"interrupted git admin");
+    NSString *at = [common stringByAppendingPathComponent:[@".minmacs-interrupted-" stringByAppendingString:r.rid]];
+    Write([at stringByAppendingPathComponent:@"HEAD"], @"0123456789abcdef0123456789abcdef01234567");
+    [MMUndo.shared note:r payload:@{@"interruptedAdmin": @{@"at": at, @"from": from}}];
+    r = Done(r);
+    MMRemovalWaitingItem *i = WaitingAt(at);
+    T(@"waiting: Git metadata an interrupted worktree removal set aside is listed by its old name, and offers no act",
+      [NSString stringWithFormat:@"git-admin wt %@ no no", from],
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", WhyName(i), i.name ?: @"nil", i.oldPath ?: @"nil", YN(i.canDelete), YN(i.canPutBack)]);
+    NSString *refused = MMRemovalDeleteWaiting(i.itemID, NULL);
+    T(@"waiting: its id names its record, delete and put-back each refuse it, and it stays", @"yes yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@",
+       YN([i.itemID isEqualToString:[NSString stringWithFormat:@"%@:git:%@", r.rid, at.lastPathComponent]]),
+       YN([refused hasPrefix:@"MinMacs never deletes from a repository's Git folder"]),
+       YN([MMRemovalPutBackWaitingWhyNot(i, nil) hasPrefix:@"its worktree is gone"]), YN(Exists([at stringByAppendingPathComponent:@"HEAD"]))]);
+
+    MMUndoRecord *x = Begin(@"remove", @"git admin of another name"), *y = Begin(@"remove", @"git admin away from its repo");
+    NSString *other = [common stringByAppendingPathComponent:@".minmacs-interrupted-another-record"];
+    NSString *outside = [Path(@"interrupted-admin/elsewhere") stringByAppendingPathComponent:[@".minmacs-interrupted-" stringByAppendingString:y.rid]];
+    Write([other stringByAppendingPathComponent:@"HEAD"], @"x");
+    Write([outside stringByAppendingPathComponent:@"HEAD"], @"x");
+    [MMUndo.shared note:x payload:@{@"interruptedAdmin": @{@"at": other, @"from": from}}];
+    (void)Done(x);
+    [MMUndo.shared note:y payload:@{@"interruptedAdmin": @{@"at": outside, @"from": from}}];
+    (void)Done(y);
+    T(@"waiting: a folder not named for its own record, or away from Git's worktrees folder, is not listed", @"not listed not listed",
+      [NSString stringWithFormat:@"%@ %@", WhyName(WaitingAt(other)), WhyName(WaitingAt(outside))]);
+
+    [NSFileManager.defaultManager removeItemAtPath:at error:nil];
+    T(@"waiting: once the person deletes it by hand, it is no longer listed", @"not listed", WhyName(WaitingAt(at)));
+}
+
 static void Leftovers(void) {
     SweepOldParent();
+    InterruptedGitAdmin();
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tree = Path(@"leftovers/wt"), *mods = [tree stringByAppendingPathComponent:@"node_modules"], *plain = [tree stringByAppendingPathComponent:@".env"];
 

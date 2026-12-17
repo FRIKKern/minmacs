@@ -55,6 +55,8 @@ MMVerbSpec *MMFindVerb(NSString *program, NSString *verb);
 NSArray<MMVerbSpec *> *MMAllVerbs(void);
 /// Core's own verbs, from MMCoreVerbs.m.
 NSArray<MMVerbSpec *> *MMCoreVerbs(void);
+/// M0 review queries and previews never build a snapshot or start a review.
+int MMReadOnlyReview(MMArgs *args, NSString *expert);
 /// Adds a verb of the shell's, such as `window`, whose code lives in Sources/Shell and so cannot be named here.
 /// Call it before the CLI or the app starts. It is listed after Core's verbs, and a second verb of one name is ignored.
 void MMAddVerb(MMVerbSpec *verb);

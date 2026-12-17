@@ -1,5 +1,5 @@
 // The review broker: one place that asks the model, for every expert. Patterns P39 to P47 of SYNTHESIS.md section 1.6.
-// It runs on the person's own claude or codex login, with no API keys. Only Investigate gets tools: MinMacs's own
+// It runs on the person's own claude login, with no API keys. Only Investigate gets tools: MinMacs's own
 // Read, Grep and Glob over MCP, scoped to the subject's folders, Review/MMInvestigate.h.
 // Rules decide first, the fingerprint cache sends only findings whose facts moved, and batches go out in parallel.
 #import <Foundation/Foundation.h>
@@ -24,18 +24,16 @@
 /// P39. One model answer, parsed against the schema.
 @interface MMAnswer : NSObject
 @property (readonly) NSDictionary *json;                // nil when the call failed
-@property (readonly, copy) NSString *model;             // the one that answered: opus, gpt-6.1-sol, ...
+@property (readonly, copy) NSString *model;             // the one that answered: haiku, sonnet or opus
 @property (readonly, copy) NSString *error, *note;      // note: why the first choice was skipped, "Opus: usage limit reached"
 @property (readonly) MMUsage *usage;
 @end
 
-/// P39. A model call on the person's login: Opus through `claude -p` first, Sol through codex when Claude
-/// is missing, signed out or out of usage. Each call gets its own temp folder, so parallel calls never share a file.
+/// P39. Priced Claude calls on the person's login. Each call gets its own temp folder.
 /// Starts from WF Review.m:146-351, which fixed LocoHost's fixed temp file names.
 /// input is sent as compact JSON with sorted keys, stable facts first, and null and empty fields dropped; 0 and false are kept.
 /// Blocks. Never on main.
-extern NSString *const MMModelClaudeFirst;              // @"opus", auto's first choice
-extern NSString *const MMModelCodexFirst;               // @"sol", auto's choice when Claude is out of reach
+extern NSString *const MMModelClaudeFirst;              // @"haiku", the automatic choice
 
 /// A stop for one model call: -stop sends its claude SIGTERM, from any thread, and the call returns with error "stopped".
 @interface MMModelStop : NSObject
@@ -149,18 +147,18 @@ extern NSString *const MMWorkKeepsRuleID;               // "core.work-keeps"
 @interface MMBudget : NSObject
 + (instancetype)shared;
 @property NSInteger dailyUncached;                      // 652,000 by default, a fifth of 3.26M
-@property double dailyListCostUSD;                      // 0 means no cost limit
+@property double dailyListCostUSD;                      // $1 by default. Missing, zero or invalid limits stop calls.
 - (NSInteger)uncachedToday;
 - (double)listCostToday;
 - (NSDictionary<NSString *, MMUsage *> *)todayByExpert;
-/// NO once the day is over budget. A scheduled review then waits. A manual review always runs.
+/// Manual and scheduled calls share the same limits.
 - (BOOL)allows:(NSString *)trigger;
-- (void)record:(MMUsage *)usage expert:(NSString *)expert;   // the broker calls this after every call
+- (BOOL)record:(MMUsage *)usage expert:(NSString *)expert;   // the broker calls this after every call
 @end
 
 /// One request to the broker: what to review, how, and in whose words.
 @interface MMReviewRequest : NSObject
-@property (copy) NSString *expert, *trigger, *model;    // model "auto" tries Opus, then Sol
+@property (copy) NSString *expert, *trigger, *model;    // model "auto" asks Haiku
 @property NSArray<MMFinding *> *findings;
 @property MMFacts *facts;
 @property (copy) NSString *system;                      // the expert's prompt
@@ -180,6 +178,11 @@ extern NSString *const MMWorkKeepsRuleID;               // "core.work-keeps"
 /// For a review the person asks for with --fresh, and for tests that review the same facts twice.
 @property BOOL ignoreCache;
 @end
+
+/// Only an explicitly enabled expert can spend on its own. Manual calls still need budget.
+BOOL MMReviewAutomatic(NSString *expert);
+BOOL MMReviewPermitted(MMReviewRequest *request);
+BOOL MMReviewPriced(NSString *model);
 
 /// P43 to P47. The one broker. Starts from WF Review.m. Every review runs on MMQueue(@"core", @"review").
 @interface MMReviewBroker : NSObject

@@ -21,6 +21,7 @@ static const FSEventStreamEventFlags kNeverFolded =
 @property (readwrite, copy) NSString *name;
 @property (readwrite) NSArray<NSString *> *roots;
 @property (copy) NSArray<NSString *> *skip;
+@property (copy) BOOL (^beforeSave)(void);
 @property (copy) void (^changed)(NSSet<NSString *> *dirs, BOOL rescan);
 - (void)handle:(size_t)n paths:(char **)paths flags:(const FSEventStreamEventFlags *)flags
            ids:(const FSEventStreamEventId *)ids;
@@ -73,14 +74,20 @@ static void Changed(ConstFSEventStreamRef s, void *info, size_t n, void *paths,
 }
 
 - (void)saveId:(FSEventStreamEventId)eid {
+    if (self.beforeSave && !self.beforeSave()) return;
     if ([[NSString stringWithFormat:@"%llu\n", eid] writeToFile:self.idPath atomically:YES encoding:NSUTF8StringEncoding error:nil])
         _savedAt = NSDate.date;
 }
 
 + (instancetype)watch:(NSArray<NSString *> *)roots name:(NSString *)name skip:(NSArray<NSString *> *)skip
               changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed {
+    return [self watch:roots name:name skip:skip beforeSave:nil changed:changed];
+}
+
++ (instancetype)watch:(NSArray<NSString *> *)roots name:(NSString *)name skip:(NSArray<NSString *> *)skip
+           beforeSave:(BOOL (^)(void))beforeSave changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed {
     MMFolderWatch *w = [MMFolderWatch new];
-    w.roots = [roots copy] ?: @[]; w.name = name; w.skip = skip ?: @[]; w.changed = changed;
+    w.roots = [roots copy] ?: @[]; w.name = name; w.skip = skip ?: @[]; w.beforeSave = beforeSave; w.changed = changed;
     return [w start] ? w : nil;
 }
 

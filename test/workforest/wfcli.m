@@ -15,6 +15,9 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc > 1 && !strcmp(argv[1], "_walk")) return MMWorkerChildMain();   // the worker child is this same binary
         if (argc > 1 && !strcmp(argv[1], "_freshkeep")) return WFFreshKeep(argc - 2, argv + 2);
+        // Independent review scenarios run outside the one-minute duplicate window.
+        NSDate *tick = [NSDate dateWithTimeIntervalSinceNow:61 * [MMLog.shared lastRow:@"review"]];
+        MMReviewBroker.shared.clock = ^NSDate *{ return tick; };
         MMRegisterExpert(MMWorkForestExpert.shared);
         if (argc > 1 && !strcmp(argv[1], "_verbs")) {
             for (MMVerbSpec *v in MMWorkForestExpert.shared.verbs) printf("%s\t%d\n", v.verb.UTF8String, v.mutates);

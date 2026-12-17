@@ -7,6 +7,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 host = "ab"*16
@@ -23,8 +24,11 @@ def write(path, value):
 
 
 def git(*args):
+    # A commit can return while detached maintenance still holds objects/maintenance.lock.
+    # Run it synchronously so removing the lock cannot change the next probe's snapshot.
     return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org",
-                                    "-c", "commit.gpgsign=false", *args], timeout=5, text=True).strip()
+                                    "-c", "commit.gpgsign=false", "-c", "maintenance.autoDetach=false",
+                                    "-c", "gc.autoDetach=false", *args], timeout=5, text=True).strip()
 
 
 class Row(c.Structure):
@@ -65,13 +69,23 @@ def make(root):
     staged = root / "staged/record-1"
     staged.mkdir(parents=True)
     (staged / ".minmacs").write_text("record-1")
+    (staged / ".minmacs").chmod(0o600)
     (staged / "0.kept").write_bytes(b"kept")
-    db = sqlite3.connect(root / "minmacs.sqlite")
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("create table rows(row integer primary key, rid text, tbl text, state text)")
-    db.executemany("insert into rows(rid,tbl,state) values ('record-1','undo',?)", [("started",), ("waiting",)])
-    db.commit()
-    db.close()
+    # Start with a checkpointed WAL-mode image and no sidecars, even on
+    # systems where the writer keeps an empty WAL after closing.
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        seed = Path(tmp) / "seed.sqlite"
+        db = sqlite3.connect(seed)
+        mode = db.execute("PRAGMA journal_mode=WAL").fetchone()
+        assert mode == ("wal",)
+        db.execute("create table rows(row integer primary key, rid text, tbl text, state text)")
+        db.executemany("insert into rows(rid,tbl,state) values ('record-1','undo',?)", [("started",), ("waiting",)])
+        db.commit()
+        checkpoint = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        assert checkpoint == (0, 0, 0)
+        db.close()
+        (root / "minmacs.sqlite").write_bytes(seed.read_bytes())
+    assert not (root / "minmacs.sqlite-wal").exists()
     return repo, paths
 
 
@@ -87,12 +101,14 @@ def snapshot(root):
 def run(root, binary):
     repo, (path, other) = make(root)
     tree = digest(str(path))[:32]
-    def probe(*args, override=None, incomplete=False):
+    def probe(*args, override=None, incomplete=False, binding=None):
+        assert not (repo / ".git/objects/maintenance.lock").exists(), args
         before = snapshot(root)
         cmd = [binary, host, *args, "--root", root]
         if override:
             cmd += ["--git", override]
-        result = subprocess.check_output(cmd, timeout=6)
+        env = None if binding is None else dict(os.environ, GIT_BIN=binding)
+        result = subprocess.check_output(cmd, timeout=6, env=env)
         assert snapshot(root) == before, args
         version, count, partial, _ = struct.unpack("=IIII", result[:16])
         assert version == 1 and bool(partial) == incomplete and len(result) == 16+count*c.sizeof(Row)
@@ -112,6 +128,13 @@ def run(root, binary):
     second.with_name("saved").rename(second)
     check("verified", "P")
     assert probe("tree", digest(str(other))[:32])[0].grade == b"P"
+    binary_row, = probe("resolve")
+    slot = {b"clt": 0, b"xcode": 1}[binary_row.id]
+    binding = f"{slot}:{binary_row.dev}:{binary_row.ino}"
+    assert probe("tree", tree, binding=binding)[0].grade == b"P"
+    for bad in ("+"+binding, " "+binding, binding+":0", f"{2**32+slot}:{binary_row.dev}:{binary_row.ino}",
+                f"{slot}:{binary_row.dev}:{2**64}"):
+        assert probe("tree", tree, binding=bad)[0].reason == b"git_unavailable"
     assert probe("staged")[0].reason == b"waiting"
     deep = root / "staged/record-1"
     for _ in range(49):
@@ -124,6 +147,7 @@ def run(root, binary):
     db = sqlite3.connect(root / "minmacs.sqlite")
     db.execute("insert into rows(rid,tbl,state) values ('record-1','undo','done')")
     db.commit()
+    assert (root / "minmacs.sqlite-wal").stat().st_size > 32
     assert probe("staged")[0].reason == b"done"
     db.close()
     assert probe("disk5")[0].bytes == 2**64-1

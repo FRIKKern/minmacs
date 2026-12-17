@@ -1,6 +1,7 @@
 // The MinMacs rules file. Ported from Rules.m on branch legacy, with the fixes for #43, #44 and #45.
 // The file keeps 1.2's shape, so the migration's copy of an old rules file works unchanged.
 // It lives in minmacs/rules.json and goes through MMStateFile, which locks it and writes by rename.
+#import "Core/MMStabilization.h"
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "Core/Act/MMNotice.h"
 #import <errno.h>
@@ -257,6 +258,7 @@ static BOOL SameFile(struct stat a, struct stat b) {
             if (stat(path, &before) != 0) {
                 _stamped = NO;
                 if (errno != ENOENT) break;
+                if (!MMLegacyEffectsAllowed()) { loaded = DefaultLists(); break; }
                 [_file createIfMissing:FileFrom(DefaultLists(), nil)];
                 if (stat(path, &before) != 0) break;
             }
@@ -298,6 +300,7 @@ static BOOL SameFile(struct stat a, struct stat b) {
 
 /// One change under the file's lock, on what is on disk now.
 - (BOOL)change:(void (^)(MMMinMacsLists *l))block {
+    if (!MMLegacyEffectsAllowed()) return NO;
     @synchronized (self) {
         BOOL saved = [_file updateIfReadable:^id(id disk) {
             MMMinMacsLists *l = disk ? ListsFrom(disk) : DefaultLists();

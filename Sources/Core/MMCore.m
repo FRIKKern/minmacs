@@ -4,6 +4,7 @@
 // The fact source reads only what Core already knows: the latest Senses sample and power facts, the agents the
 // registry finds in that sample, the session index and the repo index. A rebuild never samples on its own,
 // except right after an exit, when the last sample still lists the process that ended.
+#import "Core/MMStabilization.h"
 #import "Core/MMCore.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "Core/MMPace.h"
@@ -319,7 +320,7 @@ static void StartReviews(void) {
                               (uint64_t)(kReviewEvery * NSEC_PER_SEC), 60ull * NSEC_PER_SEC);
     dispatch_source_set_event_handler(gReviewTimer, ^{
         // The broker coalesces wakes and keeps to its budget, so a wake with nothing new costs nothing.
-        for (id<MMExpert> e in MMExperts()) [MMReviewBroker.shared wake:@"schedule" expert:e.expertID];
+        for (id<MMExpert> e in MMExperts()) if (MMReviewAutomatic(e.expertID)) [MMReviewBroker.shared wake:@"schedule" expert:e.expertID];
     });
     dispatch_resume(gReviewTimer);
 }
@@ -350,6 +351,24 @@ static void NoticeSkippedRows(void) {
                                         one ? @"a row" : @"some rows", mine, one ? @"that agent" : @"those agents", MMNoticeLines(skipped)]);
 }
 
+void MMCoreSettleStaging(void) {
+    if (!MMLegacyEffectsAllowed()) return;
+    // A record comes from disk. Whatever one makes this raise, MinMacs still starts: recovery and the sweep
+    // each skip and name such a record themselves, and this is the last wall behind them.
+    @try {
+        NSInteger worktrees = MMWorktreeRecoverStagedDeletes();
+        if (worktrees) os_log(CoreLog(), "settled %ld interrupted worktree removal(s)", (long)worktrees);
+        NSInteger n = MMRemovalRecoverStaged();
+        if (n) os_log(CoreLog(), "settled %ld Wrap Up(s) the last run left unfinished", (long)n);
+        NSArray<NSString *> *orphans = nil;
+        NSInteger back = MMRemovalSweepStaged(&orphans);
+        if (back) os_log(CoreLog(), "settled what %ld Wrap Up part(s) had left staged", (long)back);
+        for (NSString *o in orphans) os_log(CoreLog(), "a staging folder no record names is left as it is: %{public}@", o);
+    } @catch (NSException *e) {
+        os_log(CoreLog(), "settling what the last run left staged stopped: %{public}@", e.reason ?: e.name ?: @"");
+    }
+}
+
 void MMCoreStart(void) {
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStart(); }); return; }
     if (gStarted) return;
@@ -363,6 +382,7 @@ void MMCoreStart(void) {
     MMLogOpenOffMain();
     NSString *dir = MMSupportDir();
     dispatch_async(MMQueue(@"core", @"store", QOS_CLASS_UTILITY), ^{
+        if (!MMLegacyEffectsAllowed()) return;
         // First, before anything below reads or writes there: a folder of MinMacs's own that lost its owner's bits is
         // set back to 0700, and one notice says so. A core/ with no x bit once made every move to the Trash fail.
         MMRepairedOwnFolders(MMRepairOwnFolders());
@@ -376,20 +396,7 @@ void MMCoreStart(void) {
         // Then what an ended Wrap Up left staged is deleted once more or goes back, MMRemovalSweepStaged, and a staging
         // folder no record names is named once.
         MMLogWhenOpen(^(MMLog *log) {
-            // A record comes from disk. Whatever one makes this raise, MinMacs still starts: recovery and the sweep
-            // each skip and name such a record themselves, and this is the last wall behind them.
-            @try {
-                NSInteger worktrees = MMWorktreeRecoverStagedDeletes();
-                if (worktrees) os_log(CoreLog(), "settled %ld interrupted worktree removal(s)", (long)worktrees);
-                NSInteger n = MMRemovalRecoverStaged();
-                if (n) os_log(CoreLog(), "settled %ld Wrap Up(s) the last run left unfinished", (long)n);
-                NSArray<NSString *> *orphans = nil;
-                NSInteger back = MMRemovalSweepStaged(&orphans);
-                if (back) os_log(CoreLog(), "settled what %ld Wrap Up part(s) had left staged", (long)back);
-                for (NSString *o in orphans) os_log(CoreLog(), "a staging folder no record names is left as it is: %{public}@", o);
-            } @catch (NSException *e) {
-                os_log(CoreLog(), "settling what the last run left staged stopped: %{public}@", e.reason ?: e.name ?: @"");
-            }
+            MMCoreSettleStaging();
         });
         // The breadcrumbs the last run left, read off main: the first read lists and reads the running folder.
         // On main it was a 130 ms stall in bench hangs on a busy disk, issue #54.
@@ -397,8 +404,10 @@ void MMCoreStart(void) {
         if (crashed) os_log(CoreLog(), "the last run ended inside %{public}@", crashed);
     });
     // A test home never reads the person's old apps.
-    if (!NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length) MMImportLegacy(nil);
-    MMStartWatching();
+    if (MMLegacyEffectsAllowed()) {
+        if (!NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length) MMImportLegacy(nil);
+        MMStartWatching();
+    }
     os_log(CoreLog(), "Core starts in %{public}@", dir);
 
     // 2. Senses: the 5-second pass, and a rebuild on every signal it pushes.
@@ -451,8 +460,8 @@ void MMCoreStart(void) {
     [graph start];
 
     // 5. The review broker: a scheduled wake per expert.
-    StartReviews();
-    MMPaceStart();              // the disk's pace: runs cleanup when it fills fast, and empties MinMacs's own Trash items
+    if (MMModelExecutionAllowed()) StartReviews();
+    MMPaceStart();              // M0 still measures the disk's pace.
 
     // 6. The core socket, so a CLI call reaches this app.
     ServeCoreVerbs();
@@ -460,7 +469,7 @@ void MMCoreStart(void) {
     gSocket = [MMCoreSocket serve:^NSDictionary *(NSDictionary *request) { return MMCoreHandleRequest(request); }
                concurrentRequest:^BOOL(NSDictionary *request) { return CoreRequestRunsConcurrently(request); } error:&why];
     if (!gSocket) os_log(CoreLog(), "core.sock does not serve: %{public}@", why);
-    else dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{ [MMUndo.shared resumeRestartAttempts]; });
+    else if (MMLegacyEffectsAllowed()) dispatch_async(MMQueue(@"core", @"undo.recover", QOS_CLASS_UTILITY), ^{ [MMUndo.shared resumeRestartAttempts]; });
 }
 
 BOOL MMCoreRunning(void) { return atomic_load(&gRunning); }

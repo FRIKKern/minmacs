@@ -195,11 +195,12 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
     MMRemovalWaitDamaged,       // its record, or its Wrap Up's, cannot be read, so MinMacs does not act on it alone
     MMRemovalWaitNoWrapUp,      // its Wrap Up has no record, so nobody can tell MinMacs staged it: listed, never acted on
     MMRemovalWaitInTrash,       // in the Trash, and its record does not name it, issue #113: listed, never acted on
+    MMRemovalWaitGitAdmin,      // Git metadata an interrupted worktree removal set aside in the repo, issue #305: listed, never acted on
 };
 /// One item in a staging folder that MinMacs cannot settle by itself.
 @interface MMRemovalWaitingItem : NSObject
 @property (readonly, copy) NSString *itemID;            // "<part rid>:<its name in the staging folder>", for the CLI,
-                                                        // or "<rid>:trash:<its name in the Trash>"
+                                                        // "<rid>:trash:<its name in the Trash>", or "<rid>:git:<its name>"
 @property (readonly, copy) NSString *name;              // its own name, such as node_modules
 @property (readonly, copy) NSString *oldPath;           // where it was, or nil when the record does not say
 /// Set when the staging folder's list holds this name for a file with another id than the one that waits there now:
@@ -214,7 +215,8 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
 @property (readonly, copy) NSString *wrapUpRid, *partRid;
 @property (readonly) BOOL canDelete, canPutBack;        // what MMRemovalDeleteWaiting and MMRemovalPutBackWaiting allow
 /// "could not be deleted", "its old place is taken", "could not go back", "its record is damaged",
-/// "its Wrap Up has no record", "is in the Trash where no record MinMacs can undo names it"
+/// "its Wrap Up has no record", "is in the Trash where no record MinMacs can undo names it",
+/// "is Git metadata an interrupted worktree removal set aside"
 @property (readonly, copy) NSString *whyWords;
 - (NSDictionary *)json;
 @end
@@ -224,7 +226,8 @@ typedef NS_ENUM(NSInteger, MMRemovalWaitWhy) {
 /// MMRemovalStagingFolderOf accepts is listed, so a record never lists a file of the person's own. Last, read only,
 /// what a record sent to the Trash and does not name, MMRemovalWaitInTrash: each item MMRemovalTrashStranded finds
 /// directly in a Trash by its id, unless the act that sent it there may still name it. MinMacs neither deletes nor
-/// moves one of those.
+/// moves one of those. After them, read only, MMRemovalWaitGitAdmin: the Git admin folder that an interrupted worktree
+/// removal set aside as <git common dir>/.minmacs-interrupted-<rid>, while the folder its record names is still there.
 NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void);
 /// The person deletes one listed item now. Only an item MinMacs staged itself, whose record and Wrap Up read, whose
 /// Wrap Up has a record and ended, and only through MMRemovalFinishStaged's own wall and identity check. nil when it is deleted, else
@@ -269,10 +272,12 @@ BOOL MMRemovalStagingOwnName(NSString *name);
 /// An item its part's record never names, issue #75: MinMacs stopped between the rename into the staging folder and
 /// the write of the record, or that write was lost. The folder's own list named it before it moved. Each such item
 /// that part r staged by the list's word and that is there, as a "staged" entry {from, to, ino, dev, vol, stranded,
-/// why}, read only. Only from the staging folder r's "stagedIn" names, or with none, the two MinMacs makes for r's
-/// Wrap Up. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
+/// why}, read only. From the staging folder r's "stagedIn" names and the two MinMacs makes for r's Wrap Up, so what a
+/// part left on another volume than its "stagedIn" is still found, issue #79, also once "stagedIn" is gone, and none
+/// when "stagedIn" is there and is no folder of MinMacs's. parent is r's Wrap Up when the caller has it, else nil. Empty for a record whose lists cannot be read.
 NSArray<NSDictionary *> *MMRemovalStranded(MMUndoRecord *r, MMUndoRecord *parent);
-/// Writes into r's "staged" list each item of MMRemovalStranded that passes MMRemovalStagedItemWhyNot, the one check,
+/// Writes into r's "staged" list each item of MMRemovalStranded that lies in r's one staging folder, its "stagedIn" or,
+/// with none, the first folder that holds one, and that passes MMRemovalStagedItemWhyNot, the one check,
 /// so put-back, the delete, the sweep and the waiting list then treat it as any staged item. Never while the process
 /// that runs r's Wrap Up lives, never for a Wrap Up that has no record, never into a record whose lists cannot be read
 /// or that was restored. Returns how many it wrote in.
@@ -289,6 +294,16 @@ NSUInteger MMRemovalAdoptStranded(MMUndoRecord *r, MMUndoRecord *parent);
 /// record that is no removal or whose lists cannot be read. *unread is YES when r's list is there and is not
 /// believed: not a list MinMacs wrote, or one that names an old path r never asked about. named nil is r's own.
 NSArray<NSDictionary *> *MMRemovalTrashStranded(MMUndoRecord *r, NSSet<NSString *> *named, BOOL *unread);
+/// The Trash folders an item whose old path was from can lie in now, issue #113: the person's own, and, when the real
+/// path of from's nearest folder still there lies in a volume under volumes, that volume's .Trashes/<uid>, spelled
+/// from the real paths of both. How from is spelled never picks a volume. volumes is /Volumes but in a check.
+NSArray<NSString *> *MMRemovalTrashesOf(NSString *from, NSString *volumes);
+/// The Trash folder trash, open as a folder for MMRemovalTrashStranded to look in, or -1. Every name from the Trash up
+/// to its volume, for a volume's .Trashes/<uid>, or the Trash alone else, is opened from the one above it with
+/// O_NOFOLLOW, so the look never goes through a link, issue #113. Each folder above the Trash is opened for search
+/// only, as a volume's .Trashes, 01333, lets its owner search it and never list it. On -1, *why says why in words: a link, not a folder,
+/// or a refused look; nil when there is no such folder, which holds nothing. The caller closes what it gets.
+int MMRemovalTrashOpen(NSString *trash, NSString **why);
 /// What the records' "trashed" lists name, each Trash path with its id, for MMRemovalTrashStranded, and what the Trash
 /// list of a record that still acts, MMRemovalStillActs, names: it may have moved a file and not yet named it. A
 /// restored record names nothing: its Undo ran.

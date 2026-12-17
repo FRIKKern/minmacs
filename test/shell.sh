@@ -135,12 +135,13 @@ sh_tab=$(printf '\t')
 sh_cc="clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 -ISources -DMM_VERSION=\"2.0.0\""
 sh_fw="-framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3"
 # Give only the launcher and this fixture the crash seam. The shell's login-item check still uses production code.
-sh_sources=$(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' ! -path 'Sources/Core/Act/MMUndo.m' | LC_ALL=C sort)
+sh_sources=$(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Experts/*' ! -path 'Sources/Core/Act/MMUndo.m' ! -path 'Sources/Shell/MMShell.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
 {
-  $sh_cc -DMM_RESTART_TESTS -c Sources/Core/Act/MMUndo.m -o "$sh_dir/undo.o" &&
+  $sh_cc -c Sources/Shell/MMShell.m -o "$sh_dir/shell.o" &&
+  $sh_cc -DMM_TESTS -DMM_RESTART_TESTS -c Sources/Core/Act/MMUndo.m -o "$sh_dir/undo.o" &&
   $sh_cc -DMM_RESTART_TESTS -c test/shell/fixture.m -o "$sh_dir/fixture.o" &&
-  $sh_cc $sh_fw $sh_sources Sources/Experts/LocoHost/*.m Sources/Experts/WorkForest/*.m \
+  $sh_cc -DMM_TESTS $sh_fw "$sh_dir/shell.o" $sh_sources Sources/Experts/LocoHost/*.m Sources/Experts/WorkForest/*.m \
     "$sh_dir/undo.o" "$sh_dir/fixture.o" -o "$sh_fx"
 } >"$sh_dir/build.log" 2>&1
 check "shell: the fixture binary builds" 0 "$?"
@@ -327,7 +328,8 @@ python3 -I test/shell/oldapp.py "$MINMACS_HOME/core.sock" "$sh_dir/oldapp.log" >
 sh_old=$!; procs="$procs $sh_old"
 sh_i=0; while [ ! -S "$MINMACS_HOME/core.sock" ] && [ $sh_i -lt 50 ]; do sleep 0.1; sh_i=$((sh_i+1)); done
 check "the fake older app serves core.sock" yes "$([ -S "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
-perl -e 'alarm 10; exec @ARGV' "$BIN" permissions open --json >"$sh_dir/old-perms.json" 2>"$sh_dir/old-perms.err"
+. "$ROOT/test/lib/legacy-cli.sh"
+perl -e 'alarm 10; exec @ARGV' "$fixture_cli" permissions open --json >"$sh_dir/old-perms.json" 2>"$sh_dir/old-perms.err"
 check "permissions open needs an app that knows the verb" "3 1 empty" \
   "$? $(grep -c 'does not know permissions; update it' "$sh_dir/old-perms.err") $([ -s "$sh_dir/old-perms.json" ] || echo empty)"
 fx hosts --json >"$sh_dir/old-hosts.json" 2>"$sh_dir/old-hosts.err"

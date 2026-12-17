@@ -1,5 +1,6 @@
 // The presses on a story, cut from MMWindowController.m: an answer's Keep, a story that shows and its pull request,
 // Go to and a pick in a row's menu. Each reads the snapshot shown on the window queue, as the controller does.
+#import "Core/MMStabilization.h"
 #import "Shell/MMWindowController.h"
 #import "Shell/MMWindowControllerInsides.h"
 #import "Shell/MMWindowControllerParts.h"
@@ -15,6 +16,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 /// A press on an answer's Keep. The keep its row's own menu gives: MMKeep, by the expert's stable key, for 4 hours or
 /// 7 days, with its row in the log, then a rebuild so the rows say it. Read fresh from the snapshot at the press.
 - (void)windowKeep:(NSString *)rowKey {
+    if (!MMLegacyEffectsAllowed()) return;
     if (![rowKey isKindOfClass:NSString.class] || !rowKey.length) return;
     dispatch_async(Queue(), ^{
         MMAskTarget *t = MMAskTargetOf([self->_s finding:rowKey]);
@@ -41,6 +43,11 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         NSString *repo = [x[@"repo"] isKindOfClass:NSString.class] ? x[@"repo"] : nil, *branch = [x[@"branch"] isKindOfClass:NSString.class] ? x[@"branch"] : nil;
         NSString *head = [x[@"head"] isKindOfClass:NSString.class] ? x[@"head"] : nil, *folder = f.path ?: x[@"path"];
         if (!repo.length || !branch.length || [x[@"main"] boolValue] || [x[@"protected"] boolValue] || [x[@"missing"] boolValue]) return;
+        if (![self->_selectedTree isEqual:folder] && folder.length) {
+            self->_selectedTree = [folder copy];
+            self->_p = nil;
+            [self send];
+        }
         if (![MMPulls.shared want:folder repo:repo branch:branch head:head]) return;
         [self send];
         __weak MMWindowController *weak = self;

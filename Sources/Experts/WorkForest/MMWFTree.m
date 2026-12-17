@@ -119,11 +119,17 @@ NSString *MMWFModeLabel(NSString *mode) { return mode.length ? mode.capitalizedS
 
 #pragma mark - Keeps
 
-// Only a test home (MINMACS_HOME set) reads the switch, so the shipped app's keeps never depend on its environment.
+// Only a check's own build (MM_TESTS) reads the switch, and only in a test home (MINMACS_HOME set). The shipped app
+// never reads it, so its keeps never depend on its environment, issue #132.
 static NSTimeInterval EnvHours(const char *key, double hours) {
+#ifdef MM_TESTS
     const char *home = getenv("MINMACS_HOME");
     const char *v = home && *home ? getenv(key) : NULL;
-    return (v && *v ? atof(v) : hours) * 3600;
+    if (v && *v) hours = atof(v);
+#else
+    (void)key;
+#endif
+    return hours * 3600;
 }
 NSTimeInterval MMWFRecent(void) { return EnvHours("WORKFOREST_RECENT_HOURS", 24); }
 NSTimeInterval MMWFProactiveQuiet(void) { return EnvHours("WORKFOREST_PROACTIVE_HOURS", 7 * 24); }
@@ -436,6 +442,10 @@ static NSString *DiskWords(MMWFTree *t) {
 }
 
 MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
+    return MMWFCardWithWrapUp(t, v, v.wrapUps[t.findingID]);
+}
+
+MMCardSpec *MMWFCardWithWrapUp(MMWFTree *t, MMWFView *v, NSDictionary *wrap) {
     MMCardSpec *c = [MMCardSpec new];
     NSDictionary *verdict = v.verdicts[t.findingID];
     NSString *category = MMWFCategory(t, Str(verdict[@"word"]));
@@ -493,8 +503,7 @@ MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
     [actions addObject:Action(v, @"Open in Terminal", nil, @"terminal", t.findingID)];
     // Wrap Up shows only when every part of it may run. It stops the servers and helpers, clears the caches and
     // removes the worktree in one step, so it comes before Remove, which then sits under More.
-    NSDictionary *wrap = t.isMain || t.missing ? nil : v.wrapUps[t.findingID];
-    if (wrap) [actions addObject:Action(v, @"Wrap Up…", Str(wrap[@"tail"]), @"wrap-up", t.findingID)];
+    if (!t.isMain && !t.missing && wrap) [actions addObject:Action(v, @"Wrap Up…", Str(wrap[@"tail"]), @"wrap-up", t.findingID)];
     if (!t.isMain && !t.missing) {
         NSDate *kept = v.keptUntil[t.findingID];
         [actions addObject:Action(v, kept ? [NSString stringWithFormat:@"Kept for %@ More", MMShortDuration(kept.timeIntervalSinceNow)] : @"Keep for a Week",

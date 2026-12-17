@@ -67,10 +67,7 @@ static const void *kLazyKey = &kLazyKey;
 @end
 @implementation MMLazyCard
 /// Main thread. The card's items move into the submenu the row already holds, so the arrow never changes.
-- (void)fill:(NSMenu *)m {
-    if (self.done) return;
-    self.done = YES;
-    MMCardSpec *spec = self.cards ? self.cards(self.findingID) : nil;
+- (void)show:(MMCardSpec *)spec inMenu:(NSMenu *)m {
     NSMenu *built = spec ? [MMCardFromSpec(spec) menu] : nil;
     NSArray *items = built.itemArray ?: @[];
     [built removeAllItems];
@@ -79,6 +76,19 @@ static const void *kLazyKey = &kLazyKey;
     // The finding left between the menu's build and the hover. One readable line says so.
     if (!items.count) [m addItem:MMTextItem(@"It went away after the menu opened.", 1)];
     MMRemoveSymbols(m);
+}
+
+- (void)fill:(NSMenu *)m {
+    if (self.done) return;
+    self.done = YES;
+    MMCardSpec *spec = self.cards ? self.cards(self.findingID) : nil;
+    [self show:spec inMenu:m];
+    __weak NSMenu *menu = m;
+    __weak MMLazyCard *weak = self;
+    spec.onUpdate = ^(MMCardSpec *next) {
+        NSMenu *current = menu;
+        if (current && current.delegate == weak) [weak show:next inMenu:current];
+    };
     atomic_fetch_add(&gBuiltOnHover, 1);
     self.cards = nil;
 }

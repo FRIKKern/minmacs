@@ -41,6 +41,8 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 - (NSArray<MMLogEntry *> *)history:(NSString *)rid;
 /// The newest row number of the table, 0 when it has none, -1 when the log cannot say. One read of the (tbl, row) index.
 - (int64_t)lastRow:(NSString *)table;
+/// All usage rows, or NO (never a partial count) if the query or a row could not be read.
+- (BOOL)usageSince:(NSDate *)since rows:(NSArray<MMLogEntry *> **)rows;
 /// The newest rows of these tables that came before row `before`, newest first, at most `limit`. `before` 0 means
 /// from the newest row. One range read of the (tbl, row) index per table, each of `limit` rows at most, so what it
 /// costs does not grow with the log, unlike -latest:, which groups the whole table. The menu window's log and
@@ -77,7 +79,7 @@ extern NSString *const MMLogSettingTable;               // @"setting"
 /// The table of keeps, one row per keep given or ended: {key, name, until, by}.
 extern NSString *const MMLogKeepTable;                  // @"keep"
 /// The one writer of a setting row. key is the pref, such as "locohost.mode", or "core.login" for the login item.
-/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome".
+/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome", "start".
 /// A change to the same value writes nothing. Safe from any queue: from main in the app the write goes to the log's
 /// own queue, MMLogWhenOpen, so main never touches SQLite.
 void MMLogSetting(NSString *key, id old, id now, NSString *by);

@@ -28,13 +28,16 @@ static NSString *ListPath(NSString *rid) {
     return [[MMExpertDir(@"core") stringByAppendingPathComponent:@"trashed"] stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
 }
 
-/// YES when the lists' folder is a folder of this user's, or not there yet. A link there would send every list
-/// wherever it points, issue #113, so then no list is read or written.
-static BOOL FolderIsOurs(NSString *dir) {
+/// Why the lists' folder is refused, or nil when it is a folder of this user's, or not there yet. A link there would
+/// send every list wherever it points, issue #113, so then no list is read or written.
+static NSString *FolderRefused(NSString *dir) {
     struct stat st;
-    if (lstat(dir.fileSystemRepresentation, &st) != 0) return errno == ENOENT;
-    return S_ISDIR(st.st_mode) && st.st_uid == getuid();
+    if (lstat(dir.fileSystemRepresentation, &st) != 0) return errno == ENOENT ? nil : @"cannot be read";
+    if (S_ISLNK(st.st_mode)) return @"is a link";
+    if (!S_ISDIR(st.st_mode)) return @"is not a folder";
+    return st.st_uid == getuid() ? nil : @"is another user's";
 }
+static BOOL FolderIsOurs(NSString *dir) { return !FolderRefused(dir); }
 
 /// YES when path is spelled as a real path is: full, with no "." or ".." name in it and no slash at its end.
 static BOOL Spelled(NSString *path) {
@@ -174,6 +177,10 @@ NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry) {
     NSString *from = MMRecordString(entry, @"from"), *to = MMRecordString(entry, @"to");
     // Issue #113: never to an old path with a "." or ".." name in it, whatever the record and the list say.
     if (from.length && !Spelled(from)) return @"its old path is not a real path";
+    // Issue #113: a refused folder is said as such, never as a list that does not name the item.
+    NSString *path = ListPath(rid), *dir = path.stringByDeletingLastPathComponent, *refused = path ? FolderRefused(dir) : nil;
+    if (refused)
+        return [NSString stringWithFormat:@"MinMacs refuses the folder of its own list of what it sent to the Trash, %@, since it %@, so MinMacs does not move it", dir, refused];
     for (NSDictionary *e in MMRemovalTrashListItems(rid, NULL))
         if (from.length && to.length && [MMRecordString(e, @"from") isEqualToString:from] && [MMRecordString(e, @"to") isEqualToString:to] && SameFile(e, entry)) return nil;
     return @"MinMacs's own list of what it sent to the Trash does not name it, so MinMacs does not move it";

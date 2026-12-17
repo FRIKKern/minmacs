@@ -15,14 +15,22 @@ static NSString *const kExpert = @"locohost";
 static NSString *Str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
 static NSDictionary *Dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 
+#ifdef MM_TESTS
 /// getenv, which costs a lookup where NSProcessInfo copies the whole environment. A rebuild reads these.
 static NSString *Env(const char *key) {
     const char *v = getenv(key);
     return v && *v ? @(v) : nil;
 }
-/// LOCOHOST_* test switches count only with MINMACS_HOME set.
+#endif
+/// LOCOHOST_* test switches count only in a check's own build (MM_TESTS) with MINMACS_HOME set. The shipped app never
+/// reads them, so when a server is stopped never depends on its environment, issue #132.
 static NSString *TestEnv(const char *key) {
+#ifdef MM_TESTS
     return Env("MINMACS_HOME") ? Env(key) : nil;
+#else
+    (void)key;
+    return nil;
+#endif
 }
 static double EnvMinutes(NSString *key, double dflt) {
     NSString *env = TestEnv(key.UTF8String);

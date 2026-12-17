@@ -24,8 +24,8 @@ check "removal: the sweep and the person's delete of a waiting item delete only 
   "$(grep -c '(void)MMRemovalFinishStaged(@\[part\]);' Sources/Core/Act/MMRemovalRecover.m) $(grep -c 'int64_t got = FinishPart(r, stagedAt, &why);' Sources/Core/Act/MMRemovalApply.m) $(grep -c 'return no ?: MMRemovalDeleteStagedItem(' Sources/Core/Act/MMRemovalWaiting.m)"
 check "removal: staging uses one exclusive rename, and nothing in Act copies a person's file to stage it" "1 0" \
   "$(grep -c 'renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m) $(grep -cE '[^e]copyItemAt|clonefile|[^e]moveItemAt|copyfile' Sources/Core/Act/MMRemovalApply.m)"
-check "removal: Act opens only an item that cannot block, a directory, new metadata or the staged adoption lock" "9 1 1 1 1 1 1" \
-  "$(grep -hE '(^|[^A-Za-z_])f?open(at)?\(' $(ls Sources/Core/Act/*.m | grep -v '/MMUndo.m$') | grep -c .) $(grep -c 'O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'if (NeverOpened(st.st_mode)) { if (never) \*never = YES; return -1; }' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'open(holder.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'int held = MMRemovalOpenItem(real, NULL);' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)' Sources/Core/Act/MMRemovalStaging.m) $(grep -cF 'open(dir->fts_accpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMWorktreeAct.m)"
+check "removal: Act opens only an item that cannot block, a directory, new metadata or the staged adoption lock" "12 1 1 1 1 1 1 1 1 1" \
+  "$(grep -hE '(^|[^A-Za-z_])f?open(at)?\(' $(ls Sources/Core/Act/*.m | grep -v '/MMUndo.m$') | grep -c .) $(grep -c 'O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'if (NeverOpened(st.st_mode)) { if (never) \*never = YES; return -1; }' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'open(holder.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMRemovalPath.m) $(grep -c 'int held = MMRemovalOpenItem(real, NULL);' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600)' Sources/Core/Act/MMRemovalStaging.m) $(grep -cF 'open(dir->fts_accpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMWorktreeAct.m) $(grep -cF 'int fd = open(at.fileSystemRepresentation, O_SEARCH | O_NONBLOCK | O_CLOEXEC);' Sources/Core/Act/MMRemovalTrashStranded.m) $(grep -cF 'openat(fd, names[i].fileSystemRepresentation, (i + 1 < names.count ? O_SEARCH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMRemovalTrashStranded.m) $(grep -cF 'int next = openat(fd, names[i].fileSystemRepresentation, O_SEARCH | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);' Sources/Core/Act/MMRemovalTrashStranded.m)"
 check "removal: Undo's entry-by-entry save opens a file without following a link or waiting, and copies it only while it is a plain file, issue #97" "2 1 1" \
   "$(grep -cE '(^|[^A-Za-z_])f?open(at)?\(' Sources/Core/Act/MMUndo.m) $(grep -c 'open(from.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)' Sources/Core/Act/MMUndo.m) $(grep -c 'if (fstat(in, &now) == 0 && S_ISREG(now.st_mode)) {' Sources/Core/Act/MMUndo.m)"
 check "removal: the real path of an item that may have a second name comes from the folder that was asked, never from the item itself, issue #81" "1 1 0" \
@@ -80,8 +80,8 @@ check "removal: MMRemovalDecide never answers delete now, and only an MM_TESTS s
   "$(grep -c 'd.choice = MMRemovalTrash; d.thing = thing; d.deleteNow = NO;' Sources/Core/Act/MMRemoval.m) $(grep -c 'deleteNow = YES' Sources/Core/Act/MMRemoval.m) $(awk '/^#ifdef MM_TESTS/{t=1} /^#endif/{t=0} /deleteNow = YES/ && !t {n++} END{print n+0}' Sources/Core/Act/MMRemoval.m)"
 check "removal: no setter of the old choice is left in the code" 0 \
   "$(grep -rnE 'MMSetRemovalChoice|MMRemovalSmart|MMRemovalDelete[^a-zA-Z]|MMRemovalNotChosenNote|MMRemovalChosen' Sources --include='*.m' --include='*.h' | grep -c .)"
-check "removal: only MMRemoval.m reads the pref" 0 \
-  "$(grep -rnE 'core\.removal|MMRemovalKey' Sources --include='*.m' | grep -vc '^Sources/Core/Act/MMRemoval\.m:')"
+check "removal: only MMRemoval.m reads the pref, and the log only names its row" 0 \
+  "$(grep -rnE 'core\.removal|MMRemovalKey' Sources --include='*.m' | grep -v '^Sources/Core/Act/MMRemoval\.m:' | grep -vc '^Sources/Shell/MMWindowLog\.m:[0-9]*:    if (\[key isEqualToString:MMRemovalKey\]) return ')"
 check "removal: each path lists what the fresh finding named before anything goes, and says deleted only after" "3 4" \
   "$(cat Sources/Core/Act/MMClutterAct.m Sources/Experts/WorkForest/MMWorkForest.m | grep -c 'MMRemovalAsk(record, ') $(cat Sources/Core/Act/MMClutterAct.m Sources/Experts/WorkForest/MMWorkForest.m | grep -c 'MMRemovalDone(record, nil);')"
 check "removal: a Wrap Up deletes what its parts staged only after the last part, and puts it back when one fails" "1 1" \
@@ -133,7 +133,8 @@ if [ "$rm_r" = 0 ]; then
 
   echo "-- the CLI"
   rm_home="$rm_dir/cli"; mkdir -p "$rm_home"
-  rm_cli() { MINMACS_HOME="$rm_home" "$BIN" "$@" 2>&1; }
+  . "$ROOT/test/lib/legacy-cli.sh"
+  rm_cli() { MINMACS_HOME="$rm_home" "$fixture_cli" "$@" 2>&1; }
   rm_explain="Everything MinMacs removes keeps a way back: a worktree through git, the rest in the Trash or a recovery folder. MinMacs never deletes anything at once: what it put in the Trash is emptied from the Trash once its undo window passed, a day, or less while the disk fills fast."
   check "removal: the verb only reads, and says everything keeps a way back" "$rm_explain" "$(rm_cli removal)"
   check "removal: --json says trash and the same sentence" "trash True" "$(rm_cli removal --json | json "j['removal'] + ' ' + str(j['explain'] == '$rm_explain')")"
@@ -213,3 +214,59 @@ if [ "$rm_r" = 0 ]; then
   check "removal: --waiting --json gives it as in the Trash, with its true name, and offers no act on it" "in-trash|True|False False|yes" \
     "$(rm_cli removal --waiting --json | json "j['waiting'][0]['why'] + '|' + str(j['waiting'][0]['name'] == 'nl\\nname.env') + '|' + str(j['waiting'][0]['canDelete']) + ' ' + str(j['waiting'][0]['canPutBack']) + '|' + ('yes' if '/Trash/' in j['waiting'][0]['stagedAt'] else 'no')")"
 fi
+
+echo "-- a build without MM_TESTS reads no Core test switch, whatever the environment says, issue #132"
+# test/removal/envprobe.m prints the clutter rows, the disk reading, whether an item's volume UUID is read, how old a
+# Wrap Up with no owner must be to be put back, and where an item would be staged. It is built as the app is, and
+# again with MM_TESTS, which must answer otherwise for each switch, so the probe sees what it is meant to.
+# Without MINMACS_HOME the probe calls nothing that makes MinMacs's support folder or reads prefs, so it never writes
+# the person's ~/Library; HOME points into the fixture as well. Each answer ends with the probe's exit status.
+rm_eh="$rm_dir/envprobe-home"; rm_ei="$rm_eh/item"; mkdir -p "$rm_eh/home"; : >"$rm_ei"
+rm_ep_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes"
+# shellcheck disable=SC2046
+$rm_ep_cc $(find Sources/Core -name '*.m' ! -name MMRemovalApply.m ! -name MMRemovalRecover.m | LC_ALL=C sort) test/removal/envprobe.m \
+  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$rm_dir/envprobe" >"$rm_dir/envprobe-clang.log" 2>&1
+check "removal: test/removal/envprobe.m builds without MM_TESTS and with no warnings" "0 0" "$? $(grep -c 'warning:' "$rm_dir/envprobe-clang.log")"
+# shellcheck disable=SC2046
+$rm_ep_cc -DMM_TESTS $(find Sources/Core -name '*.m' ! -name MMRemovalApply.m ! -name MMRemovalRecover.m | LC_ALL=C sort) test/removal/envprobe.m \
+  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$rm_dir/envprobe-tests" >"$rm_dir/envprobe-tests-clang.log" 2>&1
+check "removal: the same probe builds with MM_TESTS and no warnings" "0 0" "$? $(grep -c 'warning:' "$rm_dir/envprobe-tests-clang.log")"
+rm_esw="MINMACS_CLUTTER_ROWS MINMACS_TEST_VOLUME_USED MINMACS_TEST_NO_VOLUME_UUID MINMACS_STAGE_RECOVER_AFTER MINMACS_STAGE_BESIDE"
+rm_eval() { case $1 in MINMACS_CLUTTER_ROWS) echo /envprobe/rows ;; MINMACS_TEST_VOLUME_USED) echo 4242 ;;
+  MINMACS_STAGE_RECOVER_AFTER) echo 0 ;; *) echo 1 ;; esac; }
+# rm_ep BINARY home|nohome [KEY=VALUE...]: the probe's answer with no switch set but those given, then "exit N".
+rm_ep() {
+  rm_eb=$1; rm_ew=$2; shift 2
+  # shellcheck disable=SC2086
+  if [ "$rm_ew" = home ]; then env $(printf ' -u %s' $rm_esw) MINMACS_HOME="$rm_eh" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"
+  else env $(printf ' -u %s' $rm_esw) -u MINMACS_HOME HOME="$rm_eh/home" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"; fi
+  echo "exit $?"
+}
+rm_eph=$(rm_ep "$rm_dir/envprobe" home); rm_epn=$(rm_ep "$rm_dir/envprobe" nohome)
+check "removal: envprobe in a test home: no rows named, no disk reading, the volume read, 15 minutes, a staging folder, exit 0" \
+  "rows -|used 0|vol yes|recover 900|yes|exit 0" \
+  "$(printf '%s\n' "$rm_eph" | sed -n 1,4p | paste -sd'|' -)|$(printf '%s\n' "$rm_eph" | sed -n 5p | grep -q '^staging /' && echo yes || printf '%s\n' "$rm_eph" | sed -n 5p)|$(printf '%s\n' "$rm_eph" | sed -n '6,$p' | paste -sd'|' -)"
+check "removal: envprobe without a test home: no rows named, a disk reading, the volume read, 15 minutes, nothing staged, exit 0" \
+  "rows -|used disk|vol yes|recover 900|staging -|exit 0" "$(printf '%s\n' "$rm_epn" | paste -sd'|' -)"
+for rm_es in $rm_esw; do
+  check "removal: with no MM_TESTS and no MINMACS_HOME, $rm_es changes nothing" "$rm_epn" \
+    "$(rm_ep "$rm_dir/envprobe" nohome "$rm_es=$(rm_eval "$rm_es")")"
+  # MINMACS_CLUTTER_ROWS is the test home's own row folders in every build, MMClutter.m, so only the others are asked.
+  [ "$rm_es" = MINMACS_CLUTTER_ROWS ] && continue
+  check "removal: with no MM_TESTS, $rm_es in a test home changes nothing" "$rm_eph" \
+    "$(rm_ep "$rm_dir/envprobe" home "$rm_es=$(rm_eval "$rm_es")")"
+done
+check "removal: with no MM_TESTS and no MINMACS_HOME, all five together change nothing" "$rm_epn" \
+  "$(rm_ep "$rm_dir/envprobe" nohome $(for rm_es in $rm_esw; do printf ' %s=%s' "$rm_es" "$(rm_eval "$rm_es")"; done))"
+# The probe sees each switch: a build with MM_TESTS in a test home answers otherwise, on that switch's own line.
+check "removal: with MM_TESTS and no switch, the probe answers as the shipped build" "$rm_eph" "$(rm_ep "$rm_dir/envprobe-tests" home)"
+check "removal: a test home takes MINMACS_CLUTTER_ROWS as its row folders in either build" "rows /envprobe/rows|rows /envprobe/rows" \
+  "$(rm_ep "$rm_dir/envprobe" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)|$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)"
+check "removal: with MM_TESTS the probe sees MINMACS_TEST_VOLUME_USED" "used 4242" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_TEST_VOLUME_USED=4242 | sed -n 2p)"
+check "removal: with MM_TESTS the probe sees MINMACS_TEST_NO_VOLUME_UUID" "vol no" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_TEST_NO_VOLUME_UUID=1 | sed -n 3p)"
+check "removal: with MM_TESTS the probe sees MINMACS_STAGE_RECOVER_AFTER" "recover 0" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_STAGE_RECOVER_AFTER=0 | sed -n 4p)"
+check "removal: with MM_TESTS the probe sees MINMACS_STAGE_BESIDE" "staging none: no folder of MinMacs's own is on its volume" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_STAGE_BESIDE=1 | sed -n 5p)"

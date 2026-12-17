@@ -224,6 +224,10 @@ extern NSString *const MMClutterVolumeKind;
 /// The used bytes of the volume the home folder is on, from statfs, 0 when it fails. With MINMACS_HOME set it is 0,
 /// so a test never records the person's disk, or $MINMACS_TEST_VOLUME_USED in a build with MM_TESTS, issue #132.
 uint64_t MMClutterVolumeUsed(void);
+/// The row folders $MINMACS_CLUTTER_ROWS names, split at ":", only when MINMACS_HOME is set; else nil. What
+/// MMClutterCatalog loads when it is not nil. It reads the environment alone, so a check can ask the gate without
+/// making MinMacs's support folder, issue #132.
+NSArray<NSString *> *MMClutterTestRowDirectories(void);
 /// The bytes of swap in use now, from sysctl vm.swapusage. Swap files sit on the disk and go when memory comes back.
 uint64_t MMClutterSwapUsed(void);
 

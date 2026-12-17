@@ -1,4 +1,5 @@
 // Investigate, issue #35. MMInvestigate.h says what it does and why the tools are MinMacs's own.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
@@ -9,13 +10,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-NSString *const MMInvestigateModel = @"opus";
+NSString *const MMInvestigateModel = @"haiku";
 const NSInteger MMInvestigateMaxTurns = 12;
 const NSInteger MMInvestigateDefaultEstimate = 35000;
 
 @interface MMModel (MMInvestigate)
 + (MMAnswer *)investigate:(NSString *)question system:(NSString *)system folders:(NSArray<NSString *> *)folders
-                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema;
+                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema request:(MMReviewRequest *)request;
 @end
 
 MMUsage *MMReviewStoredUsage(id value);
@@ -136,7 +137,7 @@ NSArray<NSString *> *MMInvestigateFolders(NSArray<NSString *> *candidates) {
 @implementation MMInvestigateEstimate
 
 - (NSString *)sentence {
-    NSString *model = @"Opus";
+    NSString *model = MMInvestigateModel.capitalizedString;
     if (self.model.length) {
         NSRange first = [self.model rangeOfComposedCharacterSequenceAtIndex:0];
         model = [[self.model substringWithRange:first].uppercaseString stringByAppendingString:[self.model substringFromIndex:NSMaxRange(first)]];
@@ -234,7 +235,7 @@ static BOOL MMInvestigateCountsForEstimate(MMInvestigation *run) {
 
 @implementation MMInvestigations {
     NSMutableDictionary<NSString *, MMInvestigation *> *_latest;
-    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished Opus runs, newest first
+    NSMutableArray<NSNumber *> *_costs;                 // uncached tokens of finished default-model runs, newest first
     BOOL _loaded, _loading;
     dispatch_queue_t _queue;                            // runs, one at a time
     dispatch_queue_t _prepare;                          // loads and estimates, so an alert never waits on a run
@@ -344,6 +345,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 }
 
 - (MMInvestigation *)run:(MMInvestigateSubject *)subject question:(NSString *)question error:(NSString **)error {
+    if (!MMModelExecutionAllowed()) { if (error) *error = MMM0ReadOnlyReason; return nil; }
     if (!subject.folders.count) { if (error) *error = @"there is no folder to look in"; return nil; }
     [self load];
     MMInvestigation *r = [self reserve:subject question:question];
@@ -352,11 +354,16 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 }
 
 - (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject error:(NSString **)error {
-    return [self runReserved:r subject:subject tier:MMInvestigateModel system:kSystem schema:nil json:nil error:error];
+    return [self runReserved:r subject:subject request:nil tier:MMInvestigateModel system:kSystem schema:nil json:nil error:error];
 }
 
-- (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject tier:(NSString *)tier
+- (MMInvestigation *)runReserved:(MMInvestigation *)r subject:(MMInvestigateSubject *)subject request:(MMReviewRequest *)request tier:(NSString *)tier
                           system:(NSString *)system schema:(NSDictionary *)schema json:(NSDictionary **)json error:(NSString **)error {
+    if ((request && !MMReviewPermitted(request)) || !MMReviewPriced(tier) || ![MMBudget.shared allows:request.trigger ?: @"manual"]) {
+        @synchronized (self) { if (_latest[r.subjectID] == r) [_latest removeObjectForKey:r.subjectID]; }
+        if (error) *error = @"The mode or budget does not permit this investigation.";
+        return nil;
+    }
     [self load];
     Rebuild(@"investigate started");
     NSString *dir = [MMExpertDir(@"review") stringByAppendingPathComponent:@"investigate"];
@@ -368,10 +375,9 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
                         [shown componentsJoinedByString:@", "], Ellipsize(MMClip(r.question, 0), 1000) ?: @""];
     MMAnswer *a = [MMModel investigate:prompt system:system folders:subject.folders audit:audit
                               maxTurns:[tier isEqualToString:MMInvestigateModel] && !schema ? MMInvestigateMaxTurns : MMInvestigateTurns(tier)
-                                  tier:tier schema:schema];
+                                  tier:tier schema:schema request:request];
     NSDictionary *answer = Dict(a.json);
     if (json) *json = answer;
-    [MMBudget.shared record:a.usage expert:@"investigate"];
     MMInvestigation *done = [MMInvestigation fromJSON:r.json];
     ReadAudit(audit, done);
     [NSFileManager.defaultManager removeItemAtPath:audit error:nil];
@@ -411,6 +417,7 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
 
 - (void)ask:(NSString *)subjectID snapshot:(MMSnapshot *)s
     confirm:(NSString *(^)(NSString *, NSString *, NSString *))confirm failed:(void (^)(NSString *))failed {
+    if (!MMModelExecutionAllowed()) { if (failed) failed(MMM0ReadOnlyReason); return; }
     [self prepare:subjectID snapshot:s done:^(MMInvestigateSubject *x, MMInvestigateEstimate *e) {
         if (!x) { if (failed) failed(@"it has no folder to look in"); return; }
         NSMutableString *text = [[self costText:x estimate:e] mutableCopy];
@@ -428,19 +435,33 @@ static void ReadAudit(NSString *path, MMInvestigation *r) {
     }];
 }
 
-- (MMInvestigation *)dispatch:(MMInvestigateSubject *)subject tier:(NSString *)tier question:(NSString *)question
+- (MMInvestigation *)dispatch:(MMInvestigateSubject *)subject request:(MMReviewRequest *)request tier:(NSString *)tier question:(NSString *)question
                        system:(NSString *)system schema:(NSDictionary *)schema json:(NSDictionary **)json error:(NSString **)error {
+    if (!MMReviewPermitted(request) || !MMReviewPriced(tier) || ![MMBudget.shared allows:request.trigger] ||
+        ([tier isEqual:@"opus"] && ![request.model isEqual:@"opus"])) {
+        if (error) *error = @"The mode or budget does not permit this investigation.";
+        return nil;
+    }
     if (!subject.folders.count) { if (error) *error = @"there is no folder to look in"; return nil; }
     [self load];
     MMInvestigation *r = [self reserve:subject question:question];
     if (!r) { if (error) *error = @"an investigation of this already runs"; return nil; }
     r.model = tier;
-    MMInvestigation *done = [self runReserved:r subject:subject tier:tier system:system schema:schema json:json error:error];
+    MMInvestigation *done = [self runReserved:r subject:subject request:request tier:tier system:system schema:schema json:json error:error];
     Rebuild(@"investigate done");
     return done;
 }
 
 - (void)start:(MMInvestigateSubject *)subject question:(NSString *)question done:(void (^)(MMInvestigation *, NSString *))done {
+    // Check the log on the preparation queue. It never waits for a model and main never waits for it.
+    if (NSThread.isMainThread) {
+        dispatch_async(_prepare, ^{ [self start:subject question:question done:done]; });
+        return;
+    }
+    if (![MMBudget.shared allows:@"manual"]) {
+        if (done) dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"The daily review budget is unavailable or used."); });
+        return;
+    }
     // The run is marked as running before it queues, so a second ask for the same subject while one waits or runs
     // is refused at once and the card dims its action, and no subject is paid for twice.
     MMInvestigation *reserved = subject.folders.count ? [self reserve:subject question:question] : nil;
@@ -789,6 +810,7 @@ static NSString *Line(id obj) {
 }
 
 int MMInvestigateServeTools(NSArray<NSString *> *folders, NSString *audit, MMInvestigateReadLine readLine, MMInvestigateWriteLine write) {
+    if (!MMLegacyEffectsAllowed()) return 3; // Read-only, before opening the audit file or reading stdin.
     // Only keep original, canonical directories and count overlapping roots once.
     NSMutableArray *roots = [NSMutableArray new];
     for (NSString *folder in MMInvestigateFolders(folders)) if ([folders containsObject:folder]) [roots addObject:folder];

@@ -111,6 +111,8 @@ void MMPaceNote(MMLog *log, double freeBytes, NSTimeInterval at);
 /// Starts the minute timer on no.guerrilla.minmacs.core.pace: it keeps the newest free space MMHistory holds, fits,
 /// decides, starts a run when one is due, and empties what MinMacs itself sent to the Trash once its window passed.
 void MMPaceStart(void);
+/// One sampling pass on the pace queue.
+void MMPaceTick(void);
 void MMPaceStop(void);
 
 NS_ASSUME_NONNULL_END

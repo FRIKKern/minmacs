@@ -10,7 +10,7 @@ rv_dir="$MINMACS_HOME/rv"
 mkdir -p "$rv_dir"
 RV="$rv_dir/rv"
 # The flags of build.sh, for this machine's arch only. Every Core .m goes in, so the merged Store and Graph are used once they land.
-if clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -ISources \
+if clang -DMM_TESTS -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -ISources \
      -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
      $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/review/rv.m -o "$RV" >"$rv_dir/clang.log" 2>&1; then
   check "test/review/rv.m builds with no warnings" 0 "$(grep -c "warning:" "$rv_dir/clang.log")"
@@ -183,6 +183,10 @@ echo "  -- batches in parallel"
 rv_fx batch "$rv_app" >/dev/null; rv_fresh
 "$RV" review "$rv_dir/batch.json" --batch 2 --parallel 3 >"$rv_dir/out.json"
 check "three batches and one summary call" 4 "$(rv_get "len(j['calls'])")"
+check "all three parallel calls and the summary carry a dollar limit" True "$(python3 -I -c '
+import json, sys
+caps = [json.loads(line)["budget"] for line in open(sys.argv[1])]
+print(len(caps) == 4 and all(0 < cap <= .25 for cap in caps))' "$RV_TEST_SENT.calls")"
 check "the summary call sees every finding as a line" "Fixture overall summary: 5 lines." "$(rv_get "j['summary'].split('. ', 1)[1]")"
 check "every finding is covered" 5 "$(rv_get "len(j['verdicts'])")"
 check "every call had its own folder" 4 "$(python3 -c "import json,sys; print(len(set(json.loads(l)['cwd'] for l in open(sys.argv[1]))))" "$RV_TEST_SENT.calls")"
@@ -192,23 +196,30 @@ calls = [json.loads(l) for l in open(sys.argv[1])]
 ws = [sorted(set(b.get('w', '') for b in c['blocks'])) for c in calls]
 print(all(len(w) == 1 for w in ws))" "$RV_TEST_SENT")"
 
-echo "  -- Sol when Opus is out of usage"
+echo "  -- unpriced calls are refused"
 rv_fx luna "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$RV" review "$rv_dir/luna.json" --model auto >"$rv_dir/out.json"
-check "auto falls back to Sol, without the API key" gpt-6.1-sol "$(rv_get "j['calls'][-1]['model']")"
-check "and notes why Opus was skipped" True "$(rv_get "'usage limit' in j['note']")"
-grep -q "SUPERSECRET123" "$RV_TEST_SENT";                        check "the api key value is not sent to Sol" 1 "$?"
-check "codex counts cached input apart from input" "15 5 7 3 22" "$(rv_get "' '.join(str(j['calls'][-1][k]) for k in ('input', 'cache_read', 'output', 'thinking', 'uncached'))")"
-rv_fx luna2 "$rv_app" >/dev/null
-"$RV" review "$rv_dir/luna2.json" --model luna >"$rv_dir/out.json"
-check "OpenAI is always Sol: an old luna pref asks Sol" gpt-6.1-sol "$(rv_get "j['calls'][-1]['model']")"
-rv_fx sol2 "$rv_app" >/dev/null
-RV_TEST_CODEX_UNSUPPORTED=gpt-6.1-sol "$RV" review "$rv_dir/sol2.json" --model sol >"$rv_dir/out.json"
-check "sol moves on from a model the account lacks" gpt-6-sol "$(rv_get "j['calls'][-1]['model']")"
+check "auto stops at the priced CLI's usage limit" 1 "$?"
+check "and explains why" True "$(rv_get "'usage limit' in j['error']")"
+check "the only attempted call was Haiku" haiku "$(python3 -c 'import json,sys; print(" ".join(json.loads(l)["model"] for l in open(sys.argv[1])))' "$RV_TEST_SENT.calls")"
+rv_fresh
+for rv_unpriced in luna sol unknown ""; do
+  "$RV" review "$rv_dir/luna.json" --model "$rv_unpriced" >"$rv_dir/out.json"
+  check "no price for '$rv_unpriced' means no calls" "1 0" "$? $(rv_get "len(j['calls'])")"
+done
+python3 -I - "$rv_dir/luna.json" "$rv_dir/duplicate.json" <<'PYEOF'
+import json, sys
+fx = json.load(open(sys.argv[1]))
+fx["findings"].append(fx["findings"][0])
+json.dump(fx, open(sys.argv[2], "w"))
+PYEOF
+"$RV" review "$rv_dir/duplicate.json" >"$rv_dir/out.json"
+check "duplicate findings are refused before spending" "1 0" "$? $(rv_get "len(j['calls'])")"
+check "no unpriced CLI was spawned" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
 
 echo "  -- Opus dispatches: Haiku for evidence, Sonnet to conclude, Opus where Sonnet may not be enough"
 rv_fx disp "$rv_app" >/dev/null; rv_fresh
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=sonnet,#docs=opus" "$RV" review "$rv_dir/disp.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=sonnet,#docs=opus" "$RV" review "$rv_dir/disp.json" --model opus >"$rv_dir/out.json"
 rv_vd() { rv_get "' '.join(v['$1'] for k, v in sorted(j['verdicts'].items()) if k.endswith('#$2'))"; }
 rv_pref() { python3 -c "
 import plistlib,sys,os
@@ -232,17 +243,17 @@ import json,sqlite3,sys,os
 db = [os.path.join(r, 'minmacs.sqlite') for r, d, f in os.walk(sys.argv[1]) if 'minmacs.sqlite' in f][0]
 print(' '.join(sorted(set(json.loads(b).get('model','') for (b,) in sqlite3.connect(db).execute(\"select body from rows where tbl='investigate'\")))))" "$MINMACS_HOME" 2>/dev/null)"
 rv_fx disp4 "$rv_app" >/dev/null; rv_fresh
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" RV_TEST_LOOK="fixture-app api" "$RV" review "$rv_dir/disp4.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" RV_TEST_LOOK="fixture-app api" "$RV" review "$rv_dir/disp4.json" --model opus >"$rv_dir/out.json"
 check "Opus looks where Sonnet may not be enough, and a look may keep" "in_use opus" "$(rv_vd word api) $(rv_vd investigated_by api)"
 check "a keep from a look carries its evidence" "fixture: read package.json and the server's folder" "$(rv_vd keep_evidence api)"
 rv_fx disp2 "$rv_app" >/dev/null; rv_fresh
 rv_pref review.dispatchMax 1
-RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=opus" "$RV" review "$rv_dir/disp2.json" --model auto >"$rv_dir/out.json"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#dev=haiku,#api=opus" "$RV" review "$rv_dir/disp2.json" --model opus >"$rv_dir/out.json"
 rv_pref review.dispatchMax -
 check "review.dispatchMax caps the looks, the hardest first" "1 opus" "$(grep -c . "$RV_TEST_SENT.looks") $(rv_get "' '.join(v['investigated_by'] for v in j['verdicts'].values() if v['investigated_by'])")"
 rv_fx disp3 "$rv_app" >/dev/null; rv_fresh
-RV_TEST_CLAUDE_LIMIT=1 RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=sonnet" "$RV" review "$rv_dir/disp3.json" --model auto >"$rv_dir/out.json"
-check "on Codex every look is Sol" "gpt-6.1-sol" "$(rv_vd investigated_by api)"
+RV_TEST_UNSURE="#dev,#api,#docs" RV_TEST_DISPATCH="#api=opus" "$RV" review "$rv_dir/disp3.json" --model auto >"$rv_dir/out.json"
+check "auto cannot dispatch Opus without opt-in" no "$([ -e "$RV_TEST_SENT.looks" ] && echo yes || echo no)"
 
 echo "  -- duplicate verdict rows before and after a look"
 rv_row_claude="$rv_dir/row-claude-$$"
@@ -423,17 +434,117 @@ check "and says so" True "$(rv_get "'budget' in j['error']")"
 check "and asks no model" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
 check "and counts no finding as sent" 0 "$(rv_get "j['sent']")"
 "$RV" review "$rv_dir/budget.json" --trigger manual --budget 100 >"$rv_dir/out.json"
-check "a manual review still runs" 0 "$?"
+check "a manual review also respects the token cap" 1 "$?"
+"$RV" review "$rv_dir/budget.json" --dollars 0 >"$rv_dir/out.json"
+check "a zero dollar limit denies a manual review" 1 "$?"
+"$RV" review "$rv_dir/budget.json" --dollars 0.00001 >"$rv_dir/out.json"
+check "an exhausted daily dollar cap stops a manual review" 1 "$?"
+check "none reached the fake" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
+"$RV" review "$rv_dir/budget.json" --trigger manual --mode 0 >"$rv_dir/out.json"
+check "manual review works in Idle with available budget" "0 1" "$? $(rv_get "len(j['calls'])")"
+rv_fresh
+mkdir -p "$rv_dir/idle-$$"
+check "default and Idle wakes for LocoHost, WorkForest, Investigate and Noo-Noo make no requests, serialize nothing and spend nothing" \
+  "0 0 8 0 0.0000" "$(MINMACS_HOME="$rv_dir/idle-$$" "$RV" idle "$rv_app")"
+check "no fake was spawned on schedule, memory pressure or pace" no "$([ -e "$RV_TEST_SENT.calls" ] && echo yes || echo no)"
+fixture_run 30 python3 -I - "$RV" "$rv_dir/budget.json" "$rv_dir/holds-$$" <<'PYEOF'
+import json, os, pathlib, subprocess, sys
+tool, fx, home = sys.argv[1:]
+root = pathlib.Path(home)
+root.mkdir()
+env = dict(os.environ, MINMACS_HOME=home, RV_TEST_SENT=str(root / "sent"), RV_TEST_MISSING_PRICE="1")
+def review(k, *flags):
+    name = root / ("%s.json" % k)
+    if not name.exists():
+        data = json.load(open(fx))
+        data["expert"] = "worker%s" % k
+        name.write_text(json.dumps(data))
+    return subprocess.Popen([tool, "review", str(name), *flags], stdout=subprocess.PIPE, env=env)
+def failed(workers):
+    for p in workers:
+        assert json.loads(p.communicate()[0])["error"] and p.returncode == 1
+failed([review(0) for _ in range(6)])
+log = root / "sent.calls"
+assert len(log.read_text().splitlines()) == 1
+failed([review(k) for k in range(1, 7)])
+calls = [json.loads(line) for line in log.read_text().splitlines()]
+assert len(calls) == 3 and round(sum(c["budget"] for c in calls), 4) == .652
+assert json.loads(review(9).communicate()[0])["sent"] == 0
+env["MINMACS_HOME"] = str(root / "dollars")
+log.unlink()
+failed([review(k, "--budget", "2000000") for k in range(6)])
+calls = [json.loads(line) for line in log.read_text().splitlines()]
+assert len(calls) == 4 and sum(c["budget"] for c in calls) == 1
+env["MINMACS_HOME"] = str(root / "completed")
+del env["RV_TEST_MISSING_PRICE"]
+log.unlink()
+assert review(0, "--fresh").communicate()[0]
+failed([review(0, "--fresh")])
+assert len(log.read_text().splitlines()) == 1
+fixture = root / "0.json"
+data = json.loads(fixture.read_text())
+for i, finding in enumerate(data["findings"]):
+    facts = finding["facts"]
+    facts.update(uptime_minutes=90+i, minutes_since_activity=15, watched_minutes=30, repo_touched_minutes_ago=20,
+                 last_commit_days_ago=2, created_days_ago=3, newest_file_days_ago=1, quiet_days=1,
+                 agent_session=dict(title="same", started_minutes_ago=10, last_active_minutes_ago=5))
+fixture.write_text(json.dumps(data))
+p = review(0, "--fresh", "--shared", "agent_session")
+assert p.communicate()[0] and p.returncode == 0
+for i, finding in enumerate(data["findings"]):
+    facts = finding["facts"]
+    for key in list(facts):
+        if key.endswith(("_ago", "_days")) or key in ("uptime_minutes", "minutes_since_activity", "watched_minutes"):
+            facts[key] += i + 1
+    facts["agent_session"].update(started_minutes_ago=11+i, last_active_minutes_ago=6+i)
+fixture.write_text(json.dumps(data))
+failed([review(0, "--fresh", "--shared", "agent_session")])
+assert len(log.read_text().splitlines()) == 2
+data["findings"][0]["fingerprint"] = "changed"
+fixture.write_text(json.dumps(data))
+p = review(0, "--fresh", "--shared", "agent_session")
+assert p.communicate()[0] and p.returncode == 0
+assert len(log.read_text().splitlines()) == 3
+PYEOF
+check "parallel workers reserve tokens and dollars, deduplicate changing ages and honor changed fingerprints" 0 "$?"
+python3 -I - "$rv_dir/unchanged.json" <<'PYEOF'
+import json, sys
+json.dump(dict(expert="unchanged", findings=[dict(id=str(i), fingerprint="same", facts=dict(kind="service")) for i in range(996)]), open(sys.argv[1], "w"))
+PYEOF
+for rv_pass in 1 2 3; do "$RV" review "$rv_dir/unchanged.json" --rules >"$rv_dir/out.json"; done
+check "three rule passes return 996 verdicts each and record each pass" "3 996 0" \
+  "$(rv_get "str(j['history'])+' '+str(len(j['verdicts']))+' '+str(len(j['calls']))")"
+
+python3 -I - "$MINMACS_HOME" "$RV" "$rv_dir/budget.json" <<'PYEOF'
+import json, os, pathlib, sqlite3, subprocess, sys
+home, tool, fx = sys.argv[1:]
+db = pathlib.Path(home) / "minmacs.sqlite"
+with sqlite3.connect(db) as con:
+    passes = [json.loads(b) for b, in con.execute("select body from rows where tbl='review' and expert='unchanged' order by row")]
+    assert len(passes) == 3 and passes[0]["at"] < passes[-1]["at"]
+    assert all(p["finding_count"] == 996 and not p["verdicts"] and len(json.dumps(p)) < 1024 for p in passes)
+root = pathlib.Path(home) / "bad-usage"
+env = dict(os.environ, MINMACS_HOME=str(root), RV_TEST_SENT=str(root / "sent"))
+def run(*args):
+    return subprocess.run([tool, "review", fx, *args], env=env, capture_output=True)
+assert run("--budget", "0").returncode == 1
+with sqlite3.connect(next(root.rglob("minmacs.sqlite"))) as con:
+    con.execute("insert into rows(tbl,rid,expert,at,body) values('usage','bad','test',strftime('%s','now'),?)",
+                (json.dumps(dict(expert="test", usage=dict(input=-1))),))
+assert run().returncode == 1 and not (root / "sent.calls").exists()
+PYEOF
+check "rule summaries are compact and fresh, and malformed accounting denies execution" 0 "$?"
 
 echo "  -- a failed review"
 rv_fx fail "$rv_app" >/dev/null; rv_fresh
 RV_TEST_CLAUDE_LIMIT=1 MINMACS_CODEX=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model auto >"$rv_dir/out.json" 2>&1
-check "both models failing exits 1" 1 "$?"
+check "the priced model failing exits 1" 1 "$?"
 check "and leaves no verdict" 0 "$(rv_get "len(j['verdicts'])")"
-MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json" 2>&1
+MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model sonnet >"$rv_dir/out.json" 2>&1
 check "review reports failure with exit 1" 1 "$?"
-MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json" 2>&1
+MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model opus >"$rv_dir/out.json" 2>&1
 check "a missing CLI fails, and nothing else is tried" True "$(rv_get "j['error'].startswith('could not start no-such-claude')")"
+rv_fx fail "$rv_app" --move "#api" >/dev/null
 "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json"
 check "a failed review is not carried over" 5 "$(rv_get "j['decided'].get('model')")"
 rv_fx miss "$rv_app" >/dev/null
@@ -459,7 +570,7 @@ mkdir -p "$rd"
 RVD="$rd/rvday"
 rd_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-if clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
+if clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources \
      -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
      $rd_src test/review/day.m -o "$RVD" >"$rd/clang.log" 2>&1; then
   check "test/review/day.m builds with no warnings" 0 "$(grep -c "warning:" "$rd/clang.log")"
