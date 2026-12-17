@@ -151,6 +151,7 @@ NSArray *MMMinnieFaceFrames(NSUInteger points, MMMinnieMood from, MMMinnieMood t
 
 @implementation MMMinnieView {
     MMMinnieMood _mood, _shown;
+    BOOL _reduceMotion;
     id _motionObserver;
 }
 
@@ -189,9 +190,13 @@ NSArray *MMMinnieFaceFrames(NSUInteger points, MMMinnieMood from, MMMinnieMood t
 }
 
 - (void)showFreshness:(MMHUDFreshness)freshness cleanable:(BOOL)cleanable completedReceipt:(BOOL)completed {
-    MMMinnieMood next = MMMinnieMoodFor(freshness, cleanable, completed);
+    [self showMood:MMMinnieMoodFor(freshness, cleanable, completed) reduceMotion:NO];
+}
+
+- (void)showMood:(MMMinnieMood)next reduceMotion:(BOOL)reduceMotion {
+    if (next != _mood || (reduceMotion && !_reduceMotion)) [self.layer removeAnimationForKey:@"wake"];
+    _reduceMotion = reduceMotion;
     if (next == _mood) return;
-    [self.layer removeAnimationForKey:@"wake"];
     _mood = next;
     self.needsDisplay = YES;
 }
@@ -202,7 +207,7 @@ NSArray *MMMinnieFaceFrames(NSUInteger points, MMMinnieMood from, MMMinnieMood t
     NSSize size = self.bounds.size;
     NSUInteger points = size.width == size.height && size.width > 0 && size.width <= 240 &&
                         size.width == floor(size.width) ? (NSUInteger)size.width : 0;
-    BOOL still = !self.window.isVisible || self.isHiddenOrHasHiddenAncestor ||
+    BOOL still = _reduceMotion || !self.window.isVisible || self.isHiddenOrHasHiddenAncestor ||
                  NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     NSArray *frames = MMMinnieFaceFrames(points, _shown, _mood, still);
     _shown = _mood;

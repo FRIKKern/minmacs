@@ -195,6 +195,7 @@ Sources/UI/MMInvestigateUI.m
 Sources/UI/MMMenuKit.m
 Sources/UI/MMMinnieView.m
 Sources/UI/MMObservatory.m
+Sources/UI/MMObservatoryHUD.m
 Sources/UI/MMRender.m
 Sources/UI/MMSettings.m
 Sources/UI/MMSpecMenu.m
