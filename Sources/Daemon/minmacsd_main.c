@@ -1,4 +1,4 @@
-#include "MMDaemon.h"
+#include "MMInventory.h"
 #include "Core/V2/MMPulse.h"
 #include "Core/V2/MMRing.h"
 #include <dispatch/dispatch.h>
@@ -28,6 +28,7 @@ typedef struct {
     uint64_t notices[Notices];
 #if MM_TEST_MODE
     uint64_t clock;
+    bool fixtureIdle;
 #endif
 } Daemon;
 
@@ -78,26 +79,33 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
     bool measured = d->changeAt && d->changeAt <= s.wall && !d->change.gap;
     if (measured) snprintf(loss, sizeof loss, "%lld", d->change.lossBytes / 1048576);
 
+    MMSummary summary = MMInventorySummary();
+    char by[256] = "", retention[160] = "", reclaim[24], reclaimAge[24], rest[32] = "null";
+    int64_t remainder = d->change.lossBytes / 1048576;
+    MMAttribution(summary,&d->ring,s.wall,by,retention,measured ? &remainder : NULL);
+    if (measured) snprintf(rest,sizeof rest,"%lld",remainder);
     int n = snprintf(pulse, sizeof pulse,
         "{\"v\":\"system.pulse.v1\",%s,\"phase\":%s,\"cpuPct\":%s,\"indexDrops\":%llu,"
         "\"mem\":{\"pressure\":%s,\"usedMiB\":%s,\"totalMiB\":%s},"
-        "\"disk\":{\"vol\":\"home\",\"freeMiB\":%s,\"totalMiB\":%s,\"reclaimMiB\":null,"
-        "\"reclaimAgeSec\":null,\"reclaimDirty\":true,\"change\":{\"age\":%s,\"span\":%s,"
-        "\"lossMiB\":%s,\"by\":[],\"restMiB\":%s},\"retention\":[]},"
+        "\"disk\":{\"vol\":\"home\",\"freeMiB\":%s,\"totalMiB\":%s,\"reclaimMiB\":%s,"
+        "\"reclaimAgeSec\":%s,\"reclaimDirty\":%s,\"change\":{\"age\":%s,\"span\":%s,"
+        "\"lossMiB\":%s,\"by\":[%s],\"restMiB\":%s},\"retention\":[%s]},"
         "\"work\":{\"age\":%s,\"builds\":{%s},\"agents\":{%s},\"unknown\":%u},"
         "\"tcp\":{\"age\":null,\"listen\":[],\"more\":0},\"t3\":[\"unknown\",null],\"relay\":[\"unknown\",null]}",
         common, phases[decision.phase], pct, d->budget.indexDrops, levels[s.memory],
         number(used, sample.total, sample.used >> 20), number(total, sample.total, sample.total >> 20),
         available, number(capacity, s.capacity, s.capacity >> 20),
+        number(reclaim,summary.known,summary.reclaim>>20),number(reclaimAge,summary.known,summary.age),
+        summary.dirty ? "true" : "false",
         number(age, measured, s.wall - d->changeAt), number(span, measured, d->change.span),
-        loss, loss, s.activityKnown ? "0" : "null", builds, agents, s.unknownJobs);
+        loss, by, rest, retention, s.activityKnown ? "0" : "null", builds, agents, s.unknownJobs);
     int h = snprintf(hud, sizeof hud,
         "{\"v\":\"hud.state.v1\",%s,\"summary\":{\"phase\":%s,\"cpuPct\":%s,\"freeMiB\":%s,"
         "\"battery\":%s,\"quiet\":%s},\"rows\":[{\"kind\":\"builds\",\"count\":%u},"
-        "{\"kind\":\"agents\",\"count\":%u}]}",
+        "{\"kind\":\"agents\",\"count\":%u},{\"kind\":\"trees\",\"count\":%u},{\"kind\":\"protected\",\"count\":%u}]}",
         common, phases[decision.phase], pct, available,
         sample.battery < 0 ? "null" : sample.battery ? "true" : "false",
-        decision.notices ? "false" : "true", s.builds, s.turns);
+        decision.notices ? "false" : "true", s.builds, s.turns, summary.trees, summary.protectedCount);
     MMPulse check;
     if (n <= 0 || (size_t)n >= sizeof pulse || !MMPulseValidate(pulse, n, &check) ||
         !MMStatePublish(&d->state, MMPulseFile, pulse, n)) return false;
@@ -110,6 +118,7 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
 static void record(Daemon *d, MMKernelSample sample, double awake) {
     MMObservation s = sample.observation;
     MMDecision decision = MMPhaseStep(&d->engine, s);
+    MMInventoryTick(!d->budget.dropped && !d->budget.stopJobs,sample,decision,d->quiet);
     MMMinute current = {.wall = s.wall, .monotonic = s.monotonic, .awake = awake};
     if (!d->tracking) {
         if (!d->state.minute.wall) d->state.minute.awake = awake;
@@ -123,7 +132,8 @@ static void record(Daemon *d, MMKernelSample sample, double awake) {
                          .gap = MMRingSlept(d->state.minute, current),
                          .cpuPct = s.cpu >= 0 ? (unsigned)s.cpu : UINT32_MAX, .phase = decision.phase};
         uint64_t previous = d->ring.generation;
-        if (!MMRingAppend(&d->ring, point, NULL)) {
+        MMSummary summary = MMInventorySummary();
+        if (!MMRingAppendMeasured(&d->ring, point, summary.known ? summary.owners : NULL, summary.ownerWall)) {
             notice(d, RingAppendFailure, s.monotonic);
             d->changeAt = 0;
             close(d->ring.fd);
@@ -153,8 +163,17 @@ static void tick(void *context) {
         MMCheckBudget(&d->budget, now, usage.ri_phys_footprint, usage.ri_resident_size);
     if (d->budget.exit) _exit(75);
     MMKernelSample sample = MMCollect(d->state.dir, now, wall, !d->budget.dropped && !d->budget.stopJobs);
+#if MM_TEST_MODE
+    if (d->fixtureIdle) sample.observation = (MMObservation){.wall=wall,.monotonic=now,.capacity=1ULL<<39,
+        .freeBytes=1ULL<<37,.memory=MMGreen,.activityKnown=true};
+#endif
     sample.observation.quiet = d->quiet;
     record(d, sample, awake);
+}
+
+static void stop(int sig) {
+    (void)sig;
+    MMStopping = 1;
 }
 
 int main(int argc, char **argv) {
@@ -164,6 +183,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--stay-quiet")) daemon.quiet = true;
 #if MM_TEST_MODE
+        else if (!strcmp(argv[i], "--fixture-idle")) daemon.fixtureIdle = true;
+        else if (!strcmp(argv[i], "--slow-probe")) { extern bool MMSlowProbe; MMSlowProbe = true; }
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
         else if (!strcmp(argv[i], "--clock") && i + 1 < argc) daemon.clock = strtoull(argv[++i], NULL, 10);
 #endif
@@ -191,6 +212,9 @@ int main(int argc, char **argv) {
     int listener = MMListen(daemon.state.dir);
     if (listener < 0) return 71;
     daemon.ring.fd = -1;
+    signal(SIGTERM,stop);
+    signal(SIGINT,stop);
+    MMInventoryStart(root,daemon.state.host,daemon.state.dir);
     dispatch_queue_t queue = dispatch_queue_create("no.guerrilla.minmacs.core.pulse", DISPATCH_QUEUE_SERIAL);
     dispatch_sync_f(queue, &daemon, tick);
     if (!daemon.ready) return 74;
@@ -201,5 +225,6 @@ int main(int argc, char **argv) {
                               5 * NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
     dispatch_resume(timer);
     MMServe(listener, &daemon.state);
-    return 71;
+    MMInventoryStop();
+    return MMStopping ? 0 : 71;
 }

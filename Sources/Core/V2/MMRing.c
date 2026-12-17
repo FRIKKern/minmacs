@@ -109,8 +109,12 @@ static bool complete(int fd, const Header *h) {
         Block b;
         if (e.index >= Slots ||
             pread(fd, &b, sizeof b, offset(h->active, e.index)) != sizeof b ||
-            b.generation != h->generation || b.index != e.index || b.point.time != h->last ||
+            b.generation != h->generation || b.index != e.index ||
             b.crc != e.crc || b.crc != checksum(&b, sizeof b)) return false;
+        if (e.index < Owners) {
+            if (b.point.time != h->last) return false;
+        } else if (!b.point.time || b.point.time > h->last || b.point.time / 86400 != h->last / 86400 ||
+                   (e.index-Owners) % 90 != b.point.time / 86400 % 90) return false;
     }
     return true;
 }
@@ -187,6 +191,13 @@ bool MMRingOwner(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
     return true;
 }
 
+bool MMRingOwnerAt(const MMRing *r, unsigned owner, uint64_t t, uint64_t *bytes) {
+    MMPoint p;
+    if (owner >= MMOwnerClasses || !get(r,ownerIndex(owner,t),t,86400,&p) || p.time != t) return false;
+    *bytes = p.usedBytes;
+    return true;
+}
+
 bool MMRingSlept(MMMinute previous, MMMinute current) {
     // CLOCK_MONOTONIC includes sleep, CLOCK_UPTIME_RAW excludes it. Allow
     // for clock slew and the interval between reading the two clocks.
@@ -196,6 +207,11 @@ bool MMRingSlept(MMMinute previous, MMMinute current) {
 }
 
 bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
+    return MMRingAppendMeasured(r,p,owners,NULL);
+}
+
+bool MMRingAppendMeasured(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses],
+                          const uint64_t measured[MMOwnerClasses]) {
     uint64_t t = p.time;
     if (!t || p.freeBytes > INT64_MAX || r->generation == UINT64_MAX) return false;
     if (r->last && t / 60 == r->last / 60) return true;
@@ -215,10 +231,16 @@ bool MMRingAppend(MMRing *r, MMPoint p, const uint64_t owners[MMOwnerClasses]) {
         MMPoint daily = p;
         daily.gap |= r->lastGap && r->lastGap / 86400 == r->last / 86400;
         if (!put(&next, &header, Minutes + Hours + t / 86400 % Days, daily)) return false;
-        for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
-            MMPoint own = {.time = t, .usedBytes = owners[i], .gap = daily.gap};
-            if (!put(&next, &header, ownerIndex(i, t), own)) return false;
-        }
+    }
+    // The first inventory may arrive after today's first pulse. Keep the first
+    // complete reading for each owner independently, leaving unknowns absent.
+    for (unsigned i = 0; owners && i < MMOwnerClasses; i++) {
+        uint64_t previous;
+        uint64_t at = measured ? measured[i] : t;
+        if (!at || at > t || at / 86400 != t / 86400 || owners[i] == UINT64_MAX ||
+            MMRingOwner(r,i,t,&previous)) continue;
+        MMPoint own = {.time = at, .usedBytes = owners[i], .gap = p.gap};
+        if (!put(&next, &header, ownerIndex(i, t), own)) return false;
     }
     if (!commit(&next, header)) return false;
     *r = next;
