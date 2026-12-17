@@ -1,18 +1,31 @@
 #import "MMObservatoryWindow.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-// Keep the Cocoa-only UI link independent of Core. Reject special files before
-// open and recheck the descriptor in case the name changed underneath us.
+// Resolve parent aliases such as /tmp, then refuse any new link on the physical path.
+static int MMOpenHUDSnapshot(NSString *path) {
+    if (!path.length || [path containsString:@"\0"] || [path hasSuffix:@"/"]) return -1;
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    const char *directory = parent.length ? parent.fileSystemRepresentation : ".";
+    const char *leaf = path.lastPathComponent.fileSystemRepresentation;
+    char resolved[PATH_MAX];
+    if (!directory || !leaf || !realpath(directory, resolved)) return -1;
+
+    int dirfd = open(resolved, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+    if (dirfd < 0) return -1;
+    int fd = openat(dirfd, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    close(dirfd);
+    return fd;
+}
+
 static NSData *MMHUDSnapshot(NSString *path) {
-    if (!path.length || [path containsString:@"\0"]) return nil;
-    const char *name = path.fileSystemRepresentation;
-    struct stat st;
-    if (!name || lstat(name, &st) || !S_ISREG(st.st_mode)) return nil;
-    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW_ANY);
+    int fd = MMOpenHUDSnapshot(path);
     if (fd < 0) return nil;
+    struct stat st;
     NSMutableData *data = nil;
     if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= MMHUDStateMaxBytes) {
         data = [NSMutableData dataWithLength:(NSUInteger)st.st_size];
@@ -54,11 +67,14 @@ static NSData *MMHUDSnapshot(NSString *path) {
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-    NSAppearance *appearance = self.effectiveAppearance;
-    BOOL dark = [appearance.name containsString:@"Dark"];
-    BOOL contrast = [appearance.name containsString:@"HighContrast"];
-    MMHUDMode mode = contrast ? (dark ? MMHUDHighContrastDark : MMHUDHighContrastLight)
-                              : (dark ? MMHUDDark : MMHUDLight);
+    NSAppearanceName match = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+        NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAccessibilityHighContrastAqua,
+        NSAppearanceNameDarkAqua, NSAppearanceNameAqua
+    ]];
+    MMHUDMode mode = MMHUDLight;
+    if ([match isEqual:NSAppearanceNameDarkAqua]) mode = MMHUDDark;
+    else if ([match isEqual:NSAppearanceNameAccessibilityHighContrastAqua]) mode = MMHUDHighContrastLight;
+    else if ([match isEqual:NSAppearanceNameAccessibilityHighContrastDarkAqua]) mode = MMHUDHighContrastDark;
     uint32_t rgb = MMHUDEvergreen[MMHUDGlass][mode];
     [[NSColor colorWithSRGBRed:(rgb >> 16) / 255. green:((rgb >> 8) & 255) / 255.
                           blue:(rgb & 255) / 255. alpha:1] setFill];
