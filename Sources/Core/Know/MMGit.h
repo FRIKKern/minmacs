@@ -192,20 +192,30 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (void)updateFacts:(void (^)(NSUInteger ran))done;
 /// Writes the git, patch id and size caches now, where they changed, and returns once they are written. A cold CLI
 /// run calls it before it ends: a write queued for 0.2 s later would die with the process, and the next run would run
-/// git status again for every checkout whose facts it lost.
+/// git status again for every checkout whose facts it lost. The rows of MMLogUnverifiedTable it queued are written too.
 - (void)saveCaches;
 /// One FSEvents stream per root, each with its own saved event id, so a restart replays only what changed.
 /// Each change marks worktrees through invalidate and may start a walk through refresh.
 - (void)startWatching;
 - (void)stopWatching;
 /// Counters since launch, for the checks and the bench: walks, walksDone, updates, fingerprintReads, statusRuns,
-/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, freshChangedSinceWalk, and
-/// lastUpdateMs, lastUpdateRan and lastUpdateChecked for the last pass.
+/// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, freshChangedSinceWalk,
+/// unverifiedLogged (rows queued for MMLogUnverifiedTable), and lastUpdateMs, lastUpdateRan and lastUpdateChecked for
+/// the last pass.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
 
 /// The same wording in status and the log for a row from unreadableRoots.
 NSString *MMUnreadableWorktreeRootWords(NSDictionary *row);
+
+/// Issue #318, section 4: the log's table of fresh reads that answered unknown, one row per read that could not
+/// confirm which checkout and git dir it read: {path, why}, subject the path, state "unknown", expert "workforest".
+/// Only factsFor:wait:YES writes it, at most one row per path and why a minute, and never a notice or an alert. why
+/// is one of "unreadable" (its git dirs, identity or back-pointer cannot be read), "unpinned" (git cannot be pinned
+/// to it), "changed-since-walk" (not the checkout the last walk listed), "moved" (the name leads to another folder
+/// now), "changed-during-read" (it changed between the start of the read and publishing) and "relisted" (a walk
+/// listed another checkout at its folder while it was read). The path is the name the read was asked for.
+extern NSString *const MMLogUnverifiedTable;            // @"unverified"
 
 #ifdef MM_TESTS
 /// Compiled only with -DMM_TESTS. Runs where one worktree's facts are brought up to date: with step "read" right
