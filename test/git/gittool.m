@@ -16,6 +16,7 @@
 //   replaced <root> <path> <step> <how> <other>  a fresh read of path while its git dir is replaced at step, #318
 //   pinned <root> <path>                  a walk's unpinned counts and a fresh read's pinned ones for path, #318
 //   relisted <roots> <path> <how> <other> a walk, path's checkout changed by how, a fresh read, a walk, one more, #318
+//   walked <root> <path>                  a walk, a fresh read of path, a second walk and one more fresh read, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Know/MMGit.h"
@@ -807,6 +808,27 @@ static int Relisted(NSString *roots, NSString *path, NSString *how, NSString *ot
     return 0;
 }
 
+/// Issue #318: a walk of root lists path, then a fresh read of it, a second walk and one more fresh read. The walk reads
+/// path's .git as the fresh read does, so the identity it lists is the one the fresh read finds: neither fresh read may
+/// come back changed since the walk, which would ask for a walk that lists the same identity again.
+static int Walked(NSString *root, NSString *path) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    MMGitFacts *walk = [ix factsFor:w wait:NO];
+    if (!w || !walk) return 2;
+    MMGitFacts *g = FreshOff(w);
+    NSInteger unverified = Stat(@"freshUnverified"), changed = Stat(@"freshChangedSinceWalk");
+    Scan();
+    MMGitFacts *again = FreshOff(TreeAt(path) ?: w);
+    Drain();
+    Print(@{@"listedRepo": w.repo ?: NSNull.null, @"walk": walk.json, @"fresh": g ? g.json : NSNull.null,
+            @"unverified": @(unverified), @"changedSinceWalk": @(changed), @"again": again ? again.json : NSNull.null,
+            @"unverifiedAfter": @(Stat(@"freshUnverified")), @"changedAfter": @(Stat(@"freshChangedSinceWalk"))});
+    return 0;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: gittool <command> [args]\n"); return 2; }
@@ -843,6 +865,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"replaced"] && a.count == 5) return Replaced(a[0], a[1], a[2], a[3], a[4]);
         if ([cmd isEqualToString:@"pinned"] && a.count == 2) return Pinned(a[0], a[1]);
         if ([cmd isEqualToString:@"relisted"] && a.count == 4) return Relisted(a[0], a[1], a[2], a[3]);
+        if ([cmd isEqualToString:@"walked"] && a.count == 2) return Walked(a[0], a[1]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");
