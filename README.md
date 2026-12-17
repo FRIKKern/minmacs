@@ -108,7 +108,7 @@ Turn off `core.window` to use these individual menus. [Menu and window design](d
 
 </details>
 
-The preview observes for a day before automatic cleanup starts. Choose **Idle** to keep watching without automatic cleanup. Before each action, MinMacs records how to undo it. Items it moves to the Trash usually stay there for 24 hours. If the disk fills quickly, that window can shrink to one hour. [How recovery works](docs/HOW-IT-WORKS.md#acting)
+The preview observes for a day before automatic cleanup starts. Choose **Idle** to keep watching without automatic cleanup. Single-item removals keep Undo. Only Fix Everything can request permanent removal of multiple verified targets after showing the list and obtaining fresh local device-owner approval. Items it moves to the Trash usually stay there for 24 hours. If the disk fills quickly, that window can shrink to one hour. [How recovery works](docs/HOW-IT-WORKS.md#acting)
 
 ## How we build it
 

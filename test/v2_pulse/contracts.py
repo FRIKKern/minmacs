@@ -37,6 +37,7 @@ def bind(plan, now, count=1):
     assert count <= 32 and 0 < plan["expiresAt"] - now < 300
     ids = [target["id"] for target in plan["targets"]]
     assert ids == sorted(set(ids))
+    assert plan["mode"] != "permanent" or len(ids) >= 2
     bound = {k: v for k, v in plan.items() if k != "planHash"}
     canonical = json.dumps(bound, sort_keys=True, separators=(",", ":")).encode()
     assert plan["planHash"] == hashlib.sha256(canonical).hexdigest()
@@ -90,6 +91,10 @@ if __name__ == "__main__":
     plan_schema = json.loads((base / "plan.v1.json").read_bytes())
     validate(plan_schema, permanent)
     bind(permanent, 1000)
+    single = dict(permanent, targets=permanent["targets"][:1])
+    del single["planHash"]
+    single["planHash"] = hashlib.sha256(json.dumps(single, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    reject(bind, single, 1000)
     for mode in ("idle", "proactive", "eager"):
         reject(validate, plan_schema, dict(plan, mode=mode))
     act(plan, json.loads((base / "valid/act.mode.json").read_bytes()))

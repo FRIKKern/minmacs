@@ -6,7 +6,8 @@
 #endif
 
 bool MMCurrent(MMActor *a,const MMTarget *t,uint64_t expires) {
-    return !a->journal.blocked && !MMStudioStop(a) && MMNow()<expires &&
+    // A fresh pulse may outlive the daemon. Its actor must stop with it.
+    return getppid()>1 && !a->journal.blocked && !MMStudioStop(a) && MMNow()<expires &&
         t->row.expires>(uint64_t)time(NULL) &&
         MMPulseReadFile(a->dir,a->host,time(NULL),&a->approvalPulse)==MMFreshPulse &&
         !strcmp(a->approvalPulse.run,a->run);

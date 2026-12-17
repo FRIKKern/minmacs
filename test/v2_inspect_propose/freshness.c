@@ -28,7 +28,7 @@ bool MMActivity(const char *root, const MMRow *const rows[], unsigned count, boo
 
 int main(void) {
     MMState state = {.host="host",.run="run"};
-    MMRequest q = {.verb="propose",.count=1,.ids={"aa"},.mode="permanent"};
+    MMRequest q = {.verb="propose",.count=1,.ids={"aa"},.mode="reversible"};
     char out[64000];
     MMCoverage('S');
     for (change = 4; ; change--) {

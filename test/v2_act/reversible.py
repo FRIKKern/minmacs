@@ -116,10 +116,12 @@ def fixture(index, kind, decision="approve", *flags):
         target = digest(target+"/.env")[:32]
     with Service(root, decision, *flags) as service:
         if index == 0:
-            permanent = service.plan(digest(str(other))[:32], "permanent")
-            service.call("act", dict(permanent, reclaim="reversible"), "invalid")
             parallel = service.plan(digest(str(other))[:32])
         q = service.plan(target)
+        if kind in ("P1", "P2"):
+            single = service.call("propose", dict(mode="permanent", findingIds=[target]))
+            assert not single["planId"] and not single["planHash"] and not single["expiresAtMonoMs"], single
+            service.call("act", dict(q, reclaim="permanent"), "invalid")
         assert (root/"v2/act.sock").stat().st_mode & 0o777 == 0o600
         if flags:
             service.call("act", q, "denied")

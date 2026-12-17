@@ -1,4 +1,4 @@
-"""Exercise the real daemon, signed peer and actor against disposable checkouts."""
+"""Real daemon, signed peer and actor on disposable checkouts. Owner dialogs are simulated."""
 from concurrent.futures import ProcessPoolExecutor
 import fcntl
 import hashlib
@@ -17,6 +17,16 @@ from fixtures import snapshot
 
 
 class Service(BaseService):
+    def verified(self, *ids):
+        wait(lambda: set(ids) <= {r["id"] for r in self.inspect("trees")
+                                  if r["class"] == "P" and r["reason"] == "verified"})
+
+    def permanent(self, first):
+        self.verified(first, second)
+        plan = self.call("propose", dict(mode="permanent", findingIds=[first, second]))
+        assert plan["planId"] and [item["id"] for item in plan["targets"]] == [first, second], plan
+        return dict(planId=plan["planId"], planHash=plan["planHash"], reclaim="permanent", requestId=first)
+
     def call(self, *args, **kwargs):
         # Test activity samples the driver's direct children. Run the
         # short-lived signed port clients under one stable parent so a
@@ -26,7 +36,7 @@ class Service(BaseService):
         return peers.submit(BaseService.call, client, *args, **kwargs).result(timeout=10)
 
 
-def setup(name, t3=False):
+def setup(name, t3=False, batch=True):
     global root, state, repo, tree, other, ident, output, child, owner, release, receipt, q
     root = binary.parent/("p%d%s" % (os.getpid(), name))
     repo, (tree, other) = make(root)
@@ -34,16 +44,41 @@ def setup(name, t3=False):
     q = root/".minmacs-quarantine"
     if t3:
         tree, other = other, tree
-    if name == "mid-delete":
-        tree, other = sorted((tree, other), key=lambda p: digest(digest(str(p))[:32]+"/node_modules"))
     ident = digest(str(tree))[:32]
     child = digest(ident+"/node_modules")[:32]
     output = tree/"node_modules"
     owner, release, receipt = [state/d/(ident+".json") for d in ("owners", "releases", "receipts")]
 
+    # Use a real independent P2 as the second finding. Keep the subject
+    # first in canonical order so faults always interrupt the intended rid.
+    if batch:
+        companion()
 
-def produce(size=512, second=False):
-    path = other if second else tree
+
+def companion():
+    global later, second
+    aux = root/"aux"
+    extra, (src, _) = make(aux)
+    old = digest(str(src))[:32]
+    for i in range(1_000_000):
+        later = root/"pilot-worktrees"/("batch%d" % i)
+        key = digest(str(later))[:32]
+        second = digest(key+"/node_modules")[:32]
+        if second > max(ident, child):
+            break
+    else:
+        raise AssertionError("no later fixture ID")
+    git("-C", extra, "worktree", "move", src, later)
+    for directory in ("owners", "releases"):
+        evidence = json.loads((aux/"v2"/directory/(old+".json")).read_text())
+        if directory == "releases":
+            evidence["treeId"] = key
+        write(state/directory/(key+".json"), evidence)
+    produce(path=later)
+
+
+def produce(size=512, path=None):
+    path = path or tree
     target = digest(str(path))[:32]
     folder = path/"node_modules"
     (folder/"sub").mkdir(parents=True)
@@ -57,7 +92,7 @@ def produce(size=512, second=False):
 
 
 def deleted(s, target):
-    args = s.plan(target, "permanent")
+    args = s.permanent(target)
     ack = s.call("act", args)
     assert ack == s.call("act", args)
     s.call("act", dict(args, requestId="new"), "conflict")
@@ -65,6 +100,7 @@ def deleted(s, target):
     assert row["outcome"] == "deleted" and row["mode"] == "permanent" and not row["canRestore"], row
     assert row["beforeBytes"] and row["afterBytes"], row
     s.call("undo", dict(rid=row["rid"], requestId="undo"), "conflict")
+    assert not (later/"node_modules").exists()
     assert not list((state/"returns").iterdir()) and not (root/".Trash").exists()
     assert not q.exists() or not list(q.iterdir())
     return row
@@ -84,7 +120,7 @@ def reclaim():
     alt = root/"alt"
     alt.mkdir(mode=0o700)
     with Service(root, "approve", "--quarantine-root", alt, "--fault", "foreign-volume") as s:
-        row = s.done(s.call("act", s.plan(child, "permanent")), "failed")
+        row = s.done(s.call("act", s.permanent(child)), "failed")
         assert row["reason"] == "quarantine_refused" and not list(alt.iterdir()), row
     assert before == snapshot(tree)
     setup("mixed")
@@ -92,13 +128,14 @@ def reclaim():
     with Service(root) as s:
         parent = deleted(s, ident)
         live = s.inspect("jobs", id=parent["jobId"])
-        assert len(live) == 2 and live[0] == parent and live[1]["rid"] != parent["rid"], live
+        assert len(live) == 4 and live[0] == parent and len({r["rid"] for r in live}) == 4, live
         assert all(r["outcome"] == "deleted" and not r["canRestore"] for r in live)
         assert not tree.exists()
         journal = (state/"journal/0").read_bytes()
-        assert journal.count(b"deleted\0") == 2
+        assert journal.count(b"deleted\0") == 4
     with Service(root) as s:
-        assert s.inspect("jobs", id=parent["jobId"]) == live
+        replay = s.inspect("jobs", id=parent["jobId"])
+        assert replay[0] == parent and {r["rid"]: r for r in replay} == {r["rid"]: r for r in live}
 
 
 def update(path, **changes):
@@ -160,7 +197,7 @@ def negative(case, reason):
     setup(case)
     flags = ("--fault", case) if case in ("late-env", "lost-watch", "watch-event") else ()
     with Service(root, "approve", *flags) as s:
-        args = s.plan(ident, "permanent")
+        args = s.permanent(ident)
         active = None
         if case in ("wrong_repo", "wrong_base", "unmerged", "missing_token", "head_changed"):
             head = json.loads(release.read_text())["head"]
@@ -177,6 +214,10 @@ def negative(case, reason):
             receipt.chmod(0o600)
         elif case == "head":
             git("-C", tree, "commit", "-qm", "new", "--allow-empty")
+        elif case == "missing_release":
+            release.unlink()
+        elif case == "invalid_release":
+            update(release, generation=0)
         elif case == "expired":
             update(release, expiresAt=1)
         elif case == "generation":
@@ -228,7 +269,7 @@ sys.stdin.read()
                 assert late.read_bytes() == b"late"
                 del after[late]
                 assert before.pop(late.parent)[0] == after.pop(late.parent)[0]
-            assert old == refs() and before == after, case
+            assert old == refs() and before == after and (later/"node_modules").is_dir(), case
             if active:
                 assert active.poll() is None and identity == (active.pid, start_time(active.pid))
         finally:
@@ -242,7 +283,8 @@ def proof():
     for method in ("local", "merge", "squash", "rebase"):
         for t3 in (False, True):
             positive(method, t3)
-    for case in ("wrong_repo", "wrong_base", "unmerged", "head_changed", "expired", "lockfile",
+    for case in ("missing_release", "invalid_release", "wrong_repo", "wrong_base", "unmerged",
+                 "head_changed", "expired", "lockfile",
                  "live_session", "missing_token", "offline", "generation", "session", "head"):
         negative(case, "reopened" if case in ("generation", "session") else "head_changed" if case == "head" else case)
 
@@ -278,7 +320,10 @@ def clients():
     with Service(root, "cancel") as s:
         for mode in ("reversible", "permanent", "undo"):
             verb = "undo" if mode == "undo" else "act"
-            args = dict(rid=rid) if verb == "undo" else s.plan(ident, mode)
+            if verb == "undo":
+                args = dict(rid=rid)
+            else:
+                args = s.permanent(ident) if mode == "permanent" else s.plan(ident)
             args["requestId"] = "simulate-"+mode
             # M3b exposes neither verb in the shipping CLI.
             cli = sp.run([sys.argv[4], verb, "--json", json.dumps(args)], stdin=sp.DEVNULL,
@@ -302,7 +347,7 @@ def approval():
         before = snapshot(tree)
         flags = ("--studio-stop",) if decision == "stop" else ()
         with Service(root, decision if not flags and decision != "marker" else "approve", *flags) as s:
-            args = s.plan(ident, "permanent")
+            args = s.permanent(ident)
             if decision == "marker":
                 (state/"DELETE_STOP").touch()
             if decision in ("marker", "stop"):
@@ -317,7 +362,58 @@ def approval():
                 assert s.call("act", args) == ack
                 s.call("act", dict(args, requestId="another"), "conflict")
         assert before == snapshot(tree)
-    setup("config")
+
+    setup("changed-during-review")
+    before = snapshot(tree), snapshot(later)
+    with Service(root, "approve", "--fault", "reviewed") as s:
+        ack = s.call("act", s.permanent(ident))
+        wait((state/"review-ready").exists)
+        # Withhold the later finding's release while simulated approval
+        # is pending. The whole plan must fail before the first effect.
+        (state/"releases"/(digest(str(later))[:32]+".json")).unlink()
+        (state/"continue").touch()
+        assert s.done(ack, "failed")["reason"] == "missing_release"
+        assert before == (snapshot(tree), snapshot(later))
+
+    setup("consent")
+    before = snapshot(tree), snapshot(later)
+    with Service(root, "approve", "--fault", "job") as s:
+        args = s.permanent(ident)
+        ack = s.call("act", args)
+        wait((state/"fault-hit").exists)
+    # Consent was durable but no target had started. Neither restart nor
+    # retry may turn that interrupted summary into an executable plan.
+    for _ in range(2):
+        with Service(root) as s:
+            summary, = s.inspect("jobs", id=ack["jobId"])
+            assert summary["status"] == "failed" and summary["reason"] == "interrupted", summary
+            assert s.call("act", args) == ack
+            s.call("act", dict(args, requestId="another"), "conflict")
+            assert before == (snapshot(tree), snapshot(later))
+
+    setup("daemon-exit")
+    before = snapshot(later)
+    with Service(root, "approve", "--fault", "between-trees") as s:
+        args = s.permanent(ident)
+        ack = s.call("act", args)
+        wait((state/"first-done").exists)
+        assert not tree.exists()
+    # The daemon has exited. Let its old worker observe the disconnect
+    # before a new daemon can publish a pulse or acquire the host lock.
+    (state/"continue").touch()
+    def released():
+        try:
+            os.close(lock(state))
+            return True
+        except BlockingIOError:
+            return False
+    wait(released)
+    with Service(root) as s:
+        assert s.call("act", args) == ack
+        assert s.inspect("jobs", id=ack["jobId"])[0]["status"] == "partial"
+        assert before == snapshot(later)
+
+    setup("config", batch=False)
     (tree/".env").write_text("local")
     with Service(root) as s:
         config = digest(ident+"/.env")[:32]
@@ -331,20 +427,11 @@ def approval():
 def crash(step, variant=""):
     setup(step+variant)
     produce()
-    if step == "mid-delete":
-        produce(second=True)
-    untouched = snapshot(other)
+    untouched = snapshot(later)
     original = snapshot(output)
     st = output.stat()
     with Service(root, "approve", "--fault", step) as s:
-        args = s.plan(child, "permanent")
-        if step == "mid-delete" and not variant:
-            # Ensure the other target sorts later, regardless of the temporary root.
-            second = digest(digest(str(other))[:32]+"/node_modules")[:32]
-            s.plan(second, "permanent")
-            plan = s.call("propose", dict(mode="permanent", findingIds=[child, second]))
-            assert [item["id"] for item in plan["targets"]] == [child, second]
-            args.update(planId=plan["planId"], planHash=plan["planHash"])
+        args = s.permanent(child)
         ack = s.call("act", args)
         wait((state/"fault-hit").exists)
     assert (state/"fault-hit").read_text() == step
@@ -379,7 +466,7 @@ def crash(step, variant=""):
         if variant:
             preserved = snapshot(q)
     with Service(root) as s:
-        assert other.is_dir() and untouched == snapshot(other)
+        assert later.is_dir() and untouched == snapshot(later)
         if variant:
             assert s.inspect("jobs", id="actor")[0]["reason"] == "reconcile_blocked"
             assert preserved == snapshot(q)
@@ -389,12 +476,12 @@ def crash(step, variant=""):
             if step in ("prepared", "q-manifest", "q-renamed", "isolated"):
                 assert snapshot(output) == original and output.stat().st_ino == st.st_ino
             else:
-                if step == "mid-delete":
-                    aggregate, target = rows
-                    assert aggregate["status"] == "partial" and not aggregate["canRestore"], rows
-                    assert aggregate["rid"] != target["rid"]
-                else:
-                    target, = rows
+                aggregate, target = rows
+                assert aggregate["status"] == "partial" and not aggregate["canRestore"], rows
+                assert aggregate["rid"] != target["rid"]
+                assert s.call("act", args) == ack
+                s.call("act", dict(args, requestId="again"), "conflict")
+                assert untouched == snapshot(later)
                 assert not output.exists() and target["outcome"] == "deleted" and not target["canRestore"], rows
     print("  restart", step, variant or "verified", flush=True)
 
@@ -420,7 +507,7 @@ def durability():
         original = snapshot(output)
         inode = output.stat().st_ino
         with Service(root, "approve", "--fault", fault) as s:
-            ack = s.call("act", s.plan(child, "permanent"))
+            ack = s.call("act", s.permanent(child))
             if fault == "before-seal":
                 wait((state/"fault-hit").exists)
             else:
@@ -438,7 +525,7 @@ def durability():
                 if renamed:
                     # The seal survived. Reconciliation must verify and
                     # sync it before finishing the consented transaction.
-                    row, = s.inspect("jobs", id=ack["jobId"])
+                    summary, row = s.inspect("jobs", id=ack["jobId"])
                     assert row["outcome"] == "deleted" and not row["canRestore"], row
                     assert not list(q.iterdir()) and not s.inspect("jobs", id="actor")
                 else:
@@ -472,7 +559,7 @@ def locks():
         produce()
         before = snapshot(tree)
         with Service(root) as s:
-            args = s.plan(ident if nested else child, "permanent")
+            args = s.permanent(ident if nested else child)
             fd = lock(repo/".git")
             try:
                 row = s.done(s.call("act", args), "failed")
@@ -484,7 +571,7 @@ def locks():
         setup("lock"+step)
         produce()
         with Service(root, "approve", "--fault", step) as s:
-            s.call("act", s.plan(child, "permanent"))
+            s.call("act", s.permanent(child))
             wait((state/"fault-hit").exists)
         before = snapshot(q)
         fd = lock(repo/".git")
@@ -508,7 +595,7 @@ def interrupted():
         original = snapshot(tree)
         step = "p1-after" if case in ("completed", "branch", "missing-after", "last", "sibling") else "p1-before"
         with Service(root, "approve", "--fault", step) as s:
-            ack = s.call("act", s.plan(ident, "permanent"))
+            ack = s.call("act", s.permanent(ident))
             wait((state/"fault-hit").exists)
         manifest, = (state/"journal").glob("*.p1.manifest")
         assert str(tree).encode() in manifest.read_bytes()
@@ -517,7 +604,7 @@ def interrupted():
                 segment.unlink()
         elif case == "prepared-only":
             with (state/"journal/0").open("r+b") as journal:
-                journal.truncate(432)
+                journal.truncate(2*432)  # prepared job and prepared P1
         elif case == "manifest":
             manifest.write_bytes(b"broken")
         elif case == "partial":
@@ -539,7 +626,7 @@ def interrupted():
             for _ in range(2):
                 with Service(root) as s:
                     if case in ("completed", "intact", "last"):
-                        row, = s.inspect("jobs", id=ack["jobId"])
+                        summary, row = s.inspect("jobs", id=ack["jobId"])
                         assert not row["canRestore"]
                         if case in ("completed", "last"):
                             assert row["outcome"] == "deleted" and not tree.exists(), row
@@ -563,14 +650,16 @@ def start_time(pid):
 def overtime():
     setup("slow")
     with Service(root, "approve", "--fault", "slow-git") as s:
-        ack = s.call("act", s.plan(ident, "permanent"))
+        ack = s.call("act", s.permanent(ident))
         wait((state/"git-pid").exists)
         start = time.monotonic()
         pid = int((state/"git-pid").read_text())
         identity = start_time(pid)
         def status(expected):
-            row, = s.inspect("jobs", id=ack["jobId"])
-            return row if row["outcome"] == expected else None
+            rows = s.inspect("jobs", id=ack["jobId"])
+            if expected == "deleted":
+                return rows[0] if rows[0]["outcome"] == expected else None
+            return next((r for r in rows[1:] if r["outcome"] == expected), None)
         try:
             row = wait(lambda: status("unknown"), 2)
             assert row["reason"] == "git_overtime" and time.monotonic()-start < 1.5, row
@@ -589,14 +678,14 @@ def overtime():
         assert status("deleted")
     setup("post")
     with Service(root, "approve", "--fault", "post-reservation") as s:
-        row = s.done(s.call("act", s.plan(ident, "permanent")), "unknown")
+        row = s.done(s.call("act", s.permanent(ident)), "unknown")
         assert row["reason"] == "reconcile_blocked" and release.with_suffix(".lock").exists()
         assert not tree.exists()
     with Service(root) as s:
         blocked(s)
     release.with_suffix(".lock").unlink()
     with Service(root) as s:
-        recovered, = s.inspect("jobs", id=row["jobId"])
+        summary, recovered = s.inspect("jobs", id=row["jobId"])
         assert recovered["outcome"] == "deleted" and not recovered["canRestore"]
 
 
@@ -604,7 +693,7 @@ def orphan():
     setup("orphan")
     try:
         with Service(root, "approve", "--fault", "orphan-git") as s:
-            ack = s.call("act", s.plan(ident, "permanent"))
+            ack = s.call("act", s.permanent(ident))
             wait((state/"fault-hit").exists)
             assert (state/"fault-hit").read_text() == "orphan-git"
             pid = int((state/"git-pid").read_text())
@@ -633,7 +722,7 @@ def orphan():
     for _ in range(2):
         with Service(root) as s:
             assert not s.inspect("jobs", id="actor") and not manifest.exists()
-            row, = s.inspect("jobs", id=ack["jobId"])
+            summary, row = s.inspect("jobs", id=ack["jobId"])
             assert row["outcome"] == "deleted" and not row["canRestore"], row
 
 
@@ -641,13 +730,15 @@ def nested():
     setup("nested")
     produce()
     with Service(root, "approve", "--fault", "nested-done") as s:
-        ack = s.call("act", s.plan(ident, "permanent"))
+        ack = s.call("act", s.permanent(ident))
         wait((state/"fault-hit").exists)
     assert tree.is_dir() and not output.exists()
     before = snapshot(tree)
     for _ in range(2):
         with Service(root) as s:
-            parent, part = s.inspect("jobs", id=ack["jobId"])
+            summary, *parts = s.inspect("jobs", id=ack["jobId"])
+            assert summary["status"] == "partial" and (later/"node_modules").is_dir()
+            parent, part = sorted(parts, key=lambda r: r["status"] != "partial")
             assert parent["status"] == "partial" and parent["reason"] == "interrupted", parent
             assert parent["rid"] != part["rid"] and part["outcome"] == "deleted", part
             assert not parent["canRestore"] and not part["canRestore"]
@@ -656,8 +747,7 @@ def nested():
 
 def pair(s, mode):
     ids = sorted((ident, digest(str(other))[:32]))
-    for target in ids:
-        s.plan(target, mode)
+    s.verified(*ids)
     plan = s.call("propose", dict(mode=mode, findingIds=ids))
     assert [item["id"] for item in plan["targets"]] == ids, plan
     return s.call("act", dict(reclaim=mode, planId=plan["planId"],
@@ -666,7 +756,7 @@ def pair(s, mode):
 
 def reversible():
     for restart in (False, True):
-        setup("undo"+str(restart))
+        setup("undo"+str(restart), batch=False)
         first, second = sorted((tree, other), key=lambda path: digest(str(path))[:32])
 
         def undo(s):
@@ -696,7 +786,7 @@ def reversible():
 
 def siblings():
     for change in ("", "config", "refs", "HEAD", "third-HEAD", "third-config"):
-        setup("pair"+change)
+        setup("pair"+change, batch=False)
         third = root/"unrelated"
         git("-C", repo, "worktree", "add", "-qb", "unrelated", third)
         admin = repo/".git/worktrees"/third.name

@@ -94,7 +94,9 @@ Three permissions, each with a real use in MinMacs. Full Disk Access lets MinMac
 
 ### Where removed things go
 
-There is no choice to make. MinMacs never deletes anything at once: everything it removes keeps a way back. A merged worktree is removed by `git worktree remove`, so git can give its files back, and its ignored files go to a recovery folder first. Caches, build output, leftovers and untracked config files go to the Trash. A tool's own cleanup runs after an APFS recovery copy. What MinMacs put in the Trash waits out its undo window, a day or less while the disk fills fast, then is emptied from the Trash. The person's own Trash items stay unless they turn on "Empty my own Trash items too" in Elevated Settings, off by default. The welcome and Settings offer no removal choice, and `minmacs removal` only says this. The old pref `core.removal`, which once held Smart, Trash or Delete, is read by nothing that decides and is cleared at Core's start. [AGENTS.md](../AGENTS.md) invariant 1 has the whole rule.
+Only **Fix Everything** may permanently remove two or more verified P1 worktrees or P2 output directories. The [actor](2.0/contracts/actor.md) shows every target and "permanent · cannot be undone" before fresh local device-owner approval of the exact plan. Keep Studio DELETE STOP in force. Never offer Undo for a permanent receipt.
+
+Single-item removals and automatic cleanup keep a way back. A merged worktree is removed by `git worktree remove`, so git can give its files back, and its ignored files go to a recovery folder first. Caches, build output, leftovers and untracked config files go to the Trash. A tool's own cleanup runs after an APFS recovery copy. What MinMacs put in the Trash waits out its undo window, a day or less while the disk fills fast, then is emptied from the Trash. The person's own Trash items stay unless they turn on "Empty my own Trash items too" in Elevated Settings, off by default. The welcome and Settings offer no removal choice, and `minmacs removal` only says this. The old pref `core.removal`, which once held Smart, Trash or Delete, is read by nothing that decides and is cleared at Core's start. [AGENTS.md](../AGENTS.md) invariant 1 has the whole rule.
 
 ### Words in the window
 
@@ -167,7 +169,7 @@ The menu is an NSMenu. A popover was tried and felt slow next to the system's ow
 These hold for the window, the menus, the CLI and notifications.
 
 - **Plain words.** "Squash-merged", not "merged (squash)". "Remote branch deleted", not "upstream gone". "1 commit not in main", not "1 not in main".
-- **Say where a removed thing goes.** Everything MinMacs removes keeps a way back, so the words say where: "Move to Trash" and "Undo moves it back" when it goes to the Trash, "A recovery copy is made first" for a tool's own cleanup. Only a record an older MinMacs wrote under its Delete choice says "cannot be brought back". Never promise an undo for a deleted thing. "For good" and "permanently" are not used.
+- **Say where a removed thing goes.** For reversible actions say where the item goes. "Move to Trash" and "Undo moves it back" when it goes to the Trash, "A recovery copy is made first" for a tool's own cleanup. Use the explicit warning above for Fix Everything. Never promise an undo for a deleted thing. "For good" and "permanently" are not used.
 - **No parentheses** as asides.
 - **Gray tails** carry only time, size, or why an action can't run: "Review Now   9m ago", "Close Idle   2 servers, 1.2 GB".
 - **Truncate** at the tail, never in the middle.

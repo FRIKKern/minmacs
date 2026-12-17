@@ -20,11 +20,37 @@ int main(int argc,char **argv) {
     int fd=open(argv[1],O_DIRECTORY);
     assert(fd>=0);
     MMActor a={.dir=fd,.supportFD=fd,.clock=instant,.decision="approve"};
-    for (unsigned i=0;i<4;i++) {
+    // Simulated decisions only. Inspect the same pages the real actor presents
+    // before LocalAuthentication, without opening either system dialog.
+    MMApproval plan={.mode="permanent",.started=1000,.expires=1300,.count=2,.request="one",
+        .hash="0123456789abcdef",.targets={{.path="/fixture/tree",.output="node_modules"},
+                                         {.path="/fixture/other/target",.producer=true}}};
+    NSArray *pages=MMApprovalPages(&plan);
+    assert(pages.count==1);
+    assert([pages[0] isEqual:@"permanent · cannot be undone\nPlan 0123456789ab · 1 of 1\n"
+        "1. P1 /fixture/tree\n    P2 /fixture/tree/node_modules\n2. P2 /fixture/other/target"]);
+    MMApproval invalid=plan;
+    invalid.count=1;
+    assert(!MMApprovalPages(&invalid));
+    invalid.count=2;
+    strcpy(invalid.targets[0].path,"/fixture/one\ntwo");
+    assert(!MMApprovalPages(&invalid));
+    memset(invalid.targets[0].path+1,'x',400);
+    invalid.targets[0].path[401]=0;
+    assert(!MMApprovalPages(&invalid));
+    MMApproval many=plan;
+    many.count=64;
+    for (unsigned i=2;i<many.count;i++)
+        snprintf(many.targets[i].path,PATH_MAX,"/fixture/tree-%u",i);
+    pages=MMApprovalPages(&many);
+    assert(pages.count>1 && [pages.lastObject hasSuffix:@"64. P1 /fixture/tree-63"]);
+    for (NSString *page in pages) assert([page hasPrefix:@"permanent · cannot be undone\n"]);
+    for (unsigned i=0;i<6;i++) {
+        a.decision=i==4 ? "cancel" : i==5 ? "unavailable" : "approve";
         reads=0;
         before=1000+(i==1 ? 300 : i==0 ? 299 : 0);
         after=1000+(i==2 ? 300 : 299);
-        MMApproval b={.mode="permanent",.started=1000,.expires=1300,.count=1,.request="one",.hash="fingerprint"};
+        MMApproval b=plan;
         assert(MMApprove(&a,&b)==(i==0 || i==3));
         if (i==1) assert(reads==1);
         else {

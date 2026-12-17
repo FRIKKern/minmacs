@@ -40,9 +40,23 @@ signing identifier, active architecture, CDHash, hardened runtime and
 entitlements. Test approvals and alternative lists exist only in the separate
 fixture executable.
 
-Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal. A permanent request with any
-pending or rejected target has no executable plan. The approval explicitly
-says "permanent · cannot be undone". Pass `rid` and a new `requestId`
+Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal.
+A single finding always requires reversible mode and keeps Undo. Only Fix
+Everything may request permanent reclaim of two or more verified findings.
+A pending, rejected, config-bearing or class R target prevents a permanent plan.
+Without a valid M5a [release.v1](release.v1.json) the probe cannot classify a
+checkout as P1. The actor verifies the release again before removal.
+
+Before local owner authentication, the actor verifies the complete plan and
+shows each P1 checkout and P2 output path, including nested output, in
+bounded pages marked "permanent · cannot be undone". Each page identifies
+the plan and defaults to Cancel. Ambiguous or oversized entries, dismissal
+or expiry refuse the request. Only after the last page does the production
+actor create a fresh `LAContext` for that exact plan. It clears both copies
+of the one-time challenge after each attempt. Studio DELETE STOP still applies.
+A daemon disconnect or restart cannot authorize the next target.
+
+Pass `rid` and a new `requestId`
 to `undo`. A successful acknowledgement gives a job ID and
 `pending_approval`. Inspect `jobs` with that ID on the daemon for the
 outcome. A retry with the same request and arguments returns the original
@@ -134,6 +148,9 @@ M6 trial. That trial still needs a physical isolated 2 GiB APFS volume for
 space accounting, interactive Touch ID on Air and the Studio screen-sharing
 password dialog. The software fixtures use disposable repositories, local
 bare remotes, simulated GitHub replies and test-only authentication decisions.
+They check the review text and simulate owner responses. They display neither
+the real review alert nor the system device-owner dialog. Real dialog layout,
+Touch ID and password entry require separate interactive verification.
 
 ## Reversible recovery
 

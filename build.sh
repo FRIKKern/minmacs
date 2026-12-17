@@ -310,7 +310,7 @@ for arch in arm64 x86_64; do
   [ "$arch" = arm64 ] || [ "${MM_ARCH:-universal}" = universal ] || continue
   if ! clang ${CFLAGS%"$ARCHS"} -arch "$arch" $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc $ACTOR_SOURCES "$ACTLIB" \
     -Xlinker -map -Xlinker "$BUILD_DIR/$ACTOR-$arch.map" \
-    -framework Foundation -framework Security -framework LocalAuthentication -o "$CC_TMP/$ACTOR-$arch" >>"$LOG" 2>&1 ||
+    -framework Foundation -framework CoreFoundation -framework Security -framework LocalAuthentication -o "$CC_TMP/$ACTOR-$arch" >>"$LOG" 2>&1 ||
     grep -q 'warning:' "$LOG"; then cat "$LOG" >&2; exit 1; fi
 done
 lipo -create "$CC_TMP/$ACTOR-"* -output "$BUILD_DIR/$ACTOR"

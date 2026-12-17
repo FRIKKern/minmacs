@@ -13,7 +13,14 @@ typedef struct {
     unsigned char challenge[32];
     uint64_t started, expires, monoApprovedAt;
     unsigned count;
+    // Copied from the verified plan before review. No client-supplied labels.
+    struct { char path[PATH_MAX], output[48]; bool producer; } targets[64];
 } MMApproval;
+
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+NSArray<NSString *> *MMApprovalPages(const MMApproval *binding);
+#endif
 
 #ifdef MM_TEST_MODE
 bool MMApprovalDelay(const char *decision, bool *approve, unsigned *milliseconds);

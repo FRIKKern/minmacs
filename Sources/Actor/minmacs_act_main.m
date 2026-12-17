@@ -128,12 +128,16 @@ static unsigned reservationSize(const MMApproval *b) {
     return (!strcmp(b->mode,"permanent") ? 9 : 4)*b->count+2;
 }
 
-static bool stillCurrent(bool undo) {
+static bool connected(void) {
     pthread_mutex_lock(&mutex);
     bool live=!quit;
     pthread_mutex_unlock(&mutex);
+    return live;
+}
+
+static bool stillCurrent(bool undo) {
     MMApproval *b=&work.approval;
-    if (!live || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
+    if (!connected() || !b->monoApprovedAt || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
         !MMJournalCheck(&actor.journal,reservationSize(b))) return false;
     if (undo) {
         if (!strcmp(work.receipt.mode,"migration"))
@@ -143,11 +147,11 @@ static bool stillCurrent(bool undo) {
         return r && r->canRestore && r->stage==MMDone && !strcmp(r->manifest,b->hash) &&
             !strcmp(r->rid,work.receipt.rid) && !strcmp(r->host,actor.host);
     }
-    return !strcmp(work.plan.hash,b->hash) && !strcmp(work.plan.mode,b->mode) &&
+    return work.plan.count==b->count && !strcmp(work.plan.hash,b->hash) && !strcmp(work.plan.mode,b->mode) &&
         MMCurrent(&actor,work.plan.targets,b->expires);
 }
 
-static bool preflight(MMReceipt *r) {
+static bool preflight(MMReceipt *r,bool preview) {
     if (strcmp(work.plan.mode,"permanent")) return true;
     MMActFacts *f=calloc(1,sizeof *f);
     if (!f) return false;
@@ -155,6 +159,23 @@ static bool preflight(MMReceipt *r) {
     for (unsigned i=0;ok && i<work.plan.count;i++) {
         MMTarget *t=work.plan.targets+i;
         ok=!MMMustKeep(&actor,t,f);
+        if (ok) {
+            const char *output=*t->row.rid ? "" : f->probe.outputDir;
+            if (*output) {
+                const MMRow *child=f->probe.reply.rows+1;
+                ok=f->probe.reply.count==2 && !strcmp(child->rid,t->row.id) &&
+                    !strcmp(child->grade,"P") && !strcmp(child->reason,"verified");
+            }
+            if (preview) {
+                strcpy(work.approval.targets[i].path,t->path);
+                work.approval.targets[i].producer=*t->row.rid!=0;
+                strcpy(work.approval.targets[i].output,output);
+            } else {
+                ok=ok && !strcmp(work.approval.targets[i].path,t->path) &&
+                    work.approval.targets[i].producer==(*t->row.rid!=0) &&
+                    !strcmp(work.approval.targets[i].output,output);
+            }
+        }
         if (!ok) {
             const char *why=f->probe.reply.count ? f->probe.reply.rows[0].reason : "unverified";
             strlcpy(r->reason,!strcmp(why,"verified") ? "identity_changed" : why,sizeof r->reason);
@@ -174,6 +195,9 @@ static void execute(void) {
     } else if (!undo && !MMCurrent(&actor,work.plan.targets,work.approval.expires)) {
         result.stage=MMFailed;
         strcpy(result.reason,"stale");
+    } else if (!undo && !preflight(&result,true)) {
+        result.stage=MMFailed;
+        if (!*result.reason) strcpy(result.reason,"unverified");
     } else if (!MMApprove(&actor,&work.approval)) {
         result.stage=MMFailed;
         strcpy(result.reason,MMNow()>=work.approval.expires ? "expired" : "denied");
@@ -185,7 +209,7 @@ static void execute(void) {
             result.stage=MMFailed;
             strcpy(result.reason,"restore_refused");
         }
-    } else if (!preflight(&result)) {
+    } else if (!preflight(&result,false)) {
         result.stage=MMFailed;
         if (!*result.reason) strcpy(result.reason,"unverified");
     } else {
@@ -209,7 +233,10 @@ static void execute(void) {
             }
 #endif
             target.permanentConsent=!strcmp(work.approval.mode,"permanent");
-            bool ok=MMRunAction(&actor,work.plan.targets+i,&target,work.plan.expires);
+            // The daemon can exit during approval or between two targets.
+            MMTarget *item=work.plan.targets+i;
+            bool ok=connected() && MMCurrent(&actor,item,work.plan.expires) &&
+                MMRunAction(&actor,item,&target,work.plan.expires);
             if (!ok && target.stage>=MMPrepared && target.stage<=MMCommitting) {
                 actor.journal.blocked=true;
                 target.stage=MMUnknown;
@@ -308,9 +335,11 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
         for (unsigned i=0;i<32;i++) if (!strcmp(plans[i].id,q->plan)) p=plans+i;
         if (!p || strcmp(p->hash,q->hash) || strcmp(p->mode,q->mode)) return "invalid";
         if (!strcmp(q->mode,"permanent")) {
+            if (p->count<2) return "denied";
             for (unsigned i=0;i<p->count;i++) {
                 MMRow *target=&p->targets[i].row;
-                if (strcmp(target->grade,"P") || strcmp(target->reason,"verified")) return "denied";
+                if (strcmp(target->kind,"trees") || strcmp(target->grade,"P") ||
+                    strcmp(target->reason,"verified")) return "denied";
             }
         }
         if (p->expires<=now || p->expires-now>=300) return "expired";
