@@ -25,7 +25,7 @@ History keeps up to 60 free-space observations. Ports come from the local
 user's listening sockets. Agent counts come from the daemon's kernel sampler.
 
 ```json
-{"findingIds":["62f4c9df98d00efb4e79ccbc59daf9ee"],"mode":"permanent"}
+{"findingIds":["62f4c9df98d00efb4e79ccbc59daf9ee","902abcd1340123456789abcdef012345"],"mode":"permanent"}
 ```
 
 `propose` accepts 1 through 64 distinct finding IDs. The default
@@ -34,8 +34,11 @@ fails the request. A protected tree has class `V`. An otherwise verified tree
 holding an ignored `.env` or `.env.local` stays protected. Each such file has
 its own class `R` row with the parent tree ID in `rid` and the file's logical
 size in `bytes`. Its ID is the first 32 hexadecimal digits of SHA-256 over
-the tree ID, a slash and the basename. Select a single file by itself in
-reversible mode. Class `P` may enter either proposal. Only complete class
+the tree ID, a slash and the basename. Select a config file by itself.
+Every single finding requires reversible mode. Only Fix
+Everything may request a permanent plan for two or more verified P1 or P2
+findings. A single, rejected or pending finding prevents a permanent plan
+ID, hash or expiry from being issued. Diagnostics remain available. Only complete class
 `P` trees count towards `reclaimMiB`. Missing proof goes
 into `pending`, with a reason. A foreground receipt check runs asynchronously
 when requested. Repeat the query to see its result. An empty target set gives
@@ -120,8 +123,10 @@ The record contains `producer`, `recipe`, `directory`, `outputs`, `pid` and
 For each ignored output in Git's NUL-separated order, hash the previous
 digest, a colon, the relative path, a colon and the lowercase SHA-256 of
 the file. Each digest is lowercase SHA-256 hex. The final digest must equal
-`outputs`. One record can attest at most 2,048 regular files of at most
-1 MiB each under one registered directory. Unknown, linked or changed files
+`outputs`. One record can attest at most 2,048 regular files under one registered
+directory. The verifier streams each file through SHA-256. A verified output
+directory with no tracked files may also appear as a child target on the
+daemon, with its tree ID in `rid`. Unknown, linked or changed files
 prevent eligibility.
 
 ## Boundaries

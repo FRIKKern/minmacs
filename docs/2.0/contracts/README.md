@@ -62,9 +62,11 @@ the sorted `targets` including fingerprints, and `expiresAt`.
 
 The `act.sock` verb `act` takes `{planId, planHash, reclaim, requestId}`. Look up the stored
 plan by `planId`, verify its hash and current bindings, and require `reclaim == mode`.
-The only modes are `reversible` and `permanent`. The [rejected request](invalid/act.mode.json)
+A single finding requires `reversible`. Only Fix Everything accepts `permanent` for
+two or more verified P1 or P2 findings after fresh local device-owner approval. The [rejected request](invalid/act.mode.json)
 keeps the [approved plan](valid/plan.v1.json) hash and changes only the requested mode.
 The pulse service accepts no action verbs.
+See [Reversible actions and returns](actor.md) for peer enrollment, approval, undo and migration.
 
 ## Building and sampling
 

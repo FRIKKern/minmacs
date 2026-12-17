@@ -1,0 +1,36 @@
+va="$MINMACS_HOME/a$$"
+section_tmp="$va"
+mkdir -m 700 "$va"
+python3 -IB test/v2_act/links.py "$MINMACS_HOME/build"
+check "actor: both architectures, closure, signing, symbols and release flags" 0 "$?"
+MM_TEST_MODE=1 MM_ARCH=arm64 BUILD_DIR="$va/bin" ./build.sh --daemon-only &&
+  mv "$va/bin/minmacs-input" "$va/bin/unused-input"
+check "actor: separate test daemon and actor" 0 "$?"
+va_lib="$va/bin/libminmacs-act-test.a"
+va_cc="clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources"
+if $va_cc test/v2_act/journal.c "$va_lib" -o "$va/bin/journal"; then
+  mkdir -m 700 "$va/j" && fixture_run 20 "$va/bin/journal" "$va/j"
+else false; fi
+check "actor: full disk, short writes, sync failure, corruption, rotation and completion reserve" 0 "$?"
+if $va_cc -DMM_TEST_SLOTS=32 test/v2_act/stress.c Sources/Actor/MMJournal.c "$va_lib" -o "$va/bin/stress"; then
+  mkdir -m 700 "$va/stress" && fixture_run 30 "$va/bin/stress" "$va/stress"
+else false; fi
+check "actor: pinned segments, refused undo, interrupted compaction and repeated restores" 0 "$?"
+if $va_cc test/v2_act/recovery.c "$va_lib" -o "$va/bin/recovery"; then
+  mkdir -m 700 "$va/r" && fixture_run 20 "$va/bin/recovery" "$va/r"
+else false; fi
+check "actor: crash boundaries, unknown Q, identity, occupied destination and Studio stop" 0 "$?"
+fixture_run 120 python3 -IB test/v2_act/reversible.py "$va/bin" "$PORT"
+check "actor: authenticated asynchronous act, lossless P1, P2 and R undo, refusal and replay" 0 "$?"
+if $va_cc test/v2_act/ringcheck.c "$va_lib" -o "$va/bin/ringcheck"; then
+  fixture_run 360 python3 -IB test/v2_act/migrate_v2.py "$va/bin" "$PORT"
+else false; fi
+check "actor: WAL import, gaps, 23 owners, archive, index CRC and oldest open undo once" 0 "$?"
+if clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 \
+  -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va_lib" \
+  -framework Foundation -framework Security -framework LocalAuthentication -o "$va/bin/approval"; then
+  fixture_run 5 "$va/bin/approval" "$va"
+else false; fi
+check "actor: strict delays, 299s, 300s before and after approval, and consumed challenge" 0 "$?"
+fixture_run 180 python3 -IB test/v2_act/interrupt.py "$va/bin" "$PORT"
+check "actor: startup without requests, real worker faults, restarts and undo under saturation" 0 "$?"

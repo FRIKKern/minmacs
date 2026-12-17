@@ -53,7 +53,15 @@ bool MMActivity(const char *home, const MMRow *const rows[], unsigned count, boo
     pid_t ids[4096];
 #if MM_TEST_MODE
     // Only the fixture driver's children can be subjects in a test.
-    int n = proc_listpids(PROC_PPID_ONLY,getppid(),ids,sizeof ids);
+    pid_t driver=getppid();
+#ifdef MM_ACTOR_BUILD
+    // The actor is a child of the fixture daemon, one level below the driver.
+    struct proc_bsdinfo daemon;
+    if (proc_pidinfo(driver,PROC_PIDTBSDINFO,0,&daemon,sizeof daemon)!=sizeof daemon ||
+        daemon.pbi_ppid<=1) return false;
+    driver=daemon.pbi_ppid;
+#endif
+    int n = proc_listpids(PROC_PPID_ONLY,driver,ids,sizeof ids);
 #else
     int n = proc_listpids(PROC_UID_ONLY,getuid(),ids,sizeof ids);
 #endif

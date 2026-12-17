@@ -1,15 +1,20 @@
 # Exercise build.sh with fixture tools and an install that stays inside MINMACS_HOME.
 bs="$MINMACS_HOME/build-signing.$$"
-mkdir -p "$bs/bin" "$bs/Sources" "$bs/registry/clutter" "$bs/registry/remote" "$bs/packaging" "$bs/home"
+mkdir -p "$bs/bin" "$bs/tools" "$bs/Sources/Actor" "$bs/registry/clutter" "$bs/registry/remote" "$bs/packaging" "$bs/home"
 cp Info.plist "$bs/"
+cp tools/actor-lib.sh "$bs/tools/"
 sed 's|^LSREG=.*|LSREG="$PWD/bin/lsregister"|' build.sh >"$bs/build.sh"
-for bs_file in Sources/fake.m registry/clutter/fake.json registry/remote/fake.json packaging/MinMacs.entitlements; do
+for bs_file in Sources/fake.m Sources/Actor/fake.c registry/clutter/fake.json registry/remote/fake.json packaging/MinMacs.entitlements; do
   : >"$bs/$bs_file"
 done
 cat >"$bs/bin/clang" <<'EOF'
 #!/bin/sh
 for arg in "$@"; do last=$arg; done
 touch "$last"
+EOF
+cat >"$bs/bin/libtool" <<'EOF'
+#!/bin/sh
+[ "$1" = -static ] && [ "$2" = -o ] && touch "$3"
 EOF
 cat >"$bs/bin/security" <<'EOF'
 #!/bin/sh
@@ -20,6 +25,7 @@ echo '     1 valid identities found'
 EOF
 cat >"$bs/bin/codesign" <<'EOF'
 #!/bin/sh
+if [ "$2" = -o ] && [ "$3" = runtime ]; then set -- --force "$4" "$5"; fi
 [ "$1" = --force ] && [ "$2" = --sign ] || exit 2
 printf '%s\n' "$3" >"$BS_SIGN_LOG"
 EOF

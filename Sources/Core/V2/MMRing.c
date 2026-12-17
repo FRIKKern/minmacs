@@ -171,10 +171,57 @@ static bool get(const MMRing *r, unsigned i, uint64_t time, unsigned period, MMP
     return true;
 }
 
+// These immutable blocks are published by the offline mover before the
+// completion marker. Their CRC, slot and timestamp also fence partial writes.
+enum { Imported = 2*1024*1024, Volume = Hours, Mapped = Volume+Days };
+_Static_assert(Imported > Slots*2*sizeof(Block)+2*Page &&
+               Imported+(Mapped+90*MMOwnerClasses)*sizeof(Block)<=MMRingBytes,"import bounds");
+
+static bool importBlock(MMRing *r,unsigned index,MMPoint p) {
+    Block b={.index=index,.generation=1,.point=p};
+    b.crc=checksum(&b,sizeof b);
+    return p.time && pwrite(r->fd,&b,sizeof b,Imported+index*sizeof b)==sizeof b;
+}
+
+static bool imported(const MMRing *r,unsigned index,uint64_t time,unsigned period,MMPoint *p) {
+    Block b;
+    if (pread(r->fd,&b,sizeof b,Imported+index*sizeof b)!=sizeof b || b.generation!=1 ||
+        b.index!=index || b.point.time/period!=time/period || b.crc!=checksum(&b,sizeof b)) return false;
+    *p=b.point;
+    return true;
+}
+
+bool MMRingImportHour(MMRing *r,MMPoint p) {
+    return importBlock(r,p.time/3600%Hours,p);
+}
+
+static unsigned daySlot(unsigned slot,uint64_t time) {
+    return slot ? Mapped+(slot-1)*90+time/86400%90 : Volume+time/86400%Days;
+}
+
+bool MMRingImportDay(MMRing *r,unsigned slot,uint64_t time,uint64_t bytes) {
+    return slot<=MMOwnerClasses && importBlock(r,daySlot(slot,time),(MMPoint){.time=time,.usedBytes=bytes});
+}
+
+bool MMRingVolume(const MMRing *r,uint64_t t,uint64_t *bytes) {
+    MMPoint p;
+    if (!imported(r,daySlot(0,t),t,86400,&p)) return false;
+    *bytes=p.usedBytes;
+    return true;
+}
+
+bool MMRingImportedOwner(const MMRing *r,unsigned slot,uint64_t t,uint64_t *bytes) {
+    MMPoint p;
+    if (!slot || slot>MMOwnerClasses || !imported(r,daySlot(slot,t),t,86400,&p)) return false;
+    *bytes=p.usedBytes;
+    return true;
+}
+
 bool MMRingRead(const MMRing *r, unsigned period, uint64_t t, MMPoint *p) {
     switch (period) {
         case 60: return get(r, t / 60 % Minutes, t, period, p);
-        case 3600: return get(r, Minutes + t / 3600 % Hours, t, period, p);
+        case 3600: return get(r, Minutes + t / 3600 % Hours, t, period, p) ||
+                          imported(r,t/3600%Hours,t,period,p);
         case 86400: return get(r, Minutes + Hours + t / 86400 % Days, t, period, p);
         default: return false;
     }
@@ -253,7 +300,8 @@ bool MMRingDrift(const MMRing *r, unsigned days, MMDrift *out) {
     uint64_t span = days * 86400;
     MMPoint start, end;
     if (r->last <= span || !MMRingRead(r, step, r->last, &end) || end.time <= span ||
-        !MMRingRead(r, step, end.time - span, &start)) return false;
+        !MMRingRead(r, step, end.time - span, &start) ||
+        ((start.missing | end.missing) & MMMissingDisk)) return false;
     int64_t loss = (int64_t)start.freeBytes - (int64_t)end.freeBytes;
     // The header tracks the most recent discontinuity, including short
     // sleeps inside a single hour. A query needs only its two endpoint reads.

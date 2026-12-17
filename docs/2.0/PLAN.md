@@ -22,11 +22,9 @@ They share one core, which makes all five together cost about what one costs tod
 2. **Works out of the box.** Install, and each expert finds its own scope. There is no setup screen and no permission prompt at launch. A permission is asked for the first time a function needs it (G3).
 3. **One core, many experts.** An expert is a lens on shared facts. It never samples, scans or asks the model on its own.
 4. **Experts help each other.** A worktree knows its servers, a server knows its worktree, a cache knows its project, and keep-awake knows which agent works.
-5. **Nothing is lost.**
-   - Every action is checked fresh right before it runs.
-   - An action either goes to the Trash, goes to a recovery folder, or uses the owning tool's own command.
-   - What cannot be verified is kept. MinMacs never empties the Trash (C1).
-     - *Superseded 2026-12-10 by the owner's request, [#350](https://github.com/FRIKKern/minmacs/pull/350): MinMacs still never empties the whole Trash, but it deletes what it put there itself once the item's undo window passed (24 h, shorter while the disk fills fast, never under 1 h), only while its own Trash list and its undo record both name that very file. The person's own Trash items go only with an opt-in, off by default. AGENTS.md invariant 1 has the rule.*
+5. **Keep anything in doubt.** Check fresh facts before each effect. Single-item removals always keep Undo through the Trash or a verified recovery copy. Tool-owned cleanup keeps a recovery copy first.
+   - Only **Fix Everything** can permanently reclaim two or more verified findings under the [M3b actor contract](contracts/actor.md). Show every target and "permanent · cannot be undone" before asking the local device owner to approve that exact plan. Studio DELETE STOP remains in force.
+   - MinMacs never empties the whole Trash. The [separate Trash policy](https://github.com/FRIKKern/minmacs/pull/350) checks both the Trash list and the finished undo record for the same file after its undo window (24 hours, shorter under pressure, at least one hour). Personal Trash items require a separate opt-in, off by default.
 6. **Each expert is optional.** Hiding its icon keeps its expertise feeding the others. The app cannot know whether an icon is visible, so opening MinMacs again opens the Settings window on its overview pane (G2).
 
 ## 2. What each app brings
@@ -89,7 +87,7 @@ The catalog of 66 shared patterns in [SYNTHESIS.md](research/SYNTHESIS.md) secti
 - **Sizes (A3, B4, D2).** The Sizer has three tiers:
   1. Every periodic walk uses `getattrlistbulk` with allocated and private size.
   2. Right before an action, Noo-Noo's extent union.
-  3. A statfs delta is written into the undo record.
+  3. Record the space change in the undo record or the permanent receipt.
 
   A size shown is what deleting frees.
 - **Clutter (D1, D5, D6, D8).** The catalog ships as data in `registry/clutter/*.json`, beside `registry/agents/`.
@@ -104,9 +102,11 @@ The catalog of 66 shared patterns in [SYNTHESIS.md](research/SYNTHESIS.md) secti
 - **SQLite,** which macOS ships, holds one append-only log for undo, restore, review history and trends. The app and the CLI write to it safely at the same time.
 
 **Act (A9, A10, C3, D3, B7, H3, B11).**
-- **Undo** writes its record before acting.
-- **A git bundle is taken** whenever commits exist on no remote.
-- **The Trash** replaces every permanent delete.
+- **Reversible removal** saves a verified Undo record before acting. A worktree return includes the Git administration files and a bundle. A single finding always uses this mode.
+- **M3b permanent reclaim** is confined to `act(reclaim:"permanent")` in Fix Everything. Only verified, clean, unused, merged and released linked worktrees (P1) and verified producer output (P2) qualify. Without a valid M5a [release.v1](contracts/release.v1.json), no P1 can be classified or removed. Refuse the entire plan if any finding is pending, rejected, class R, config-bearing, changed or uncertain.
+- **Approval** belongs to `minmacs-act` on `act.sock`. Every v2 act or undo requires a fresh local device-owner `LAContext` bound to the peer, request, single-use challenge and exact plan or return. Clear the challenge after one attempt. No CLI flag, URL, unattended mode or model can approve. Cancellation or unavailable authentication leaves targets untouched.
+- **Execution** follows `MMRunAction -> MMMustKeep -> MMRemovalDecide -> durable journal -> MMRemovalApply`. Check the matching fresh plan and pulse, `MMRemovalWallWhyNot` and Studio DELETE STOP. Use `F_FULLFSYNC` and verified read-back for consent and transitions. Isolate P2 in private same-volume quarantine with `renameatx_np(RENAME_EXCL)`. Only a durable committing record with its matching seal permits bottom-up unlink. For P1, remove listed P2 output first, then recheck the remaining inventory, release, merge and activity under exclusive locks with a four-descriptor watch on root, HEAD and index plus kqueue. Plain Git worktree removal preserves branch and commit. Never force it.
+- **Recovery** returns intact uncommitted payloads exclusively. Only the exact consented committing rid can finish. A restart never starts another target or reruns Git removal. Ambiguity or Studio DELETE STOP blocks recovery. Confirm absence before recording `deleted` with `canRestore:false`. A permanent receipt grants no Undo.
 - **Tool-owned caches** are cleaned with the tool's own command. It runs first in dry-run form, and its output is kept in the undo record.
 - **Keeps.** Work keeps and review keeps are separate, and timed keeps use a stable key.
 - **Stopping.** SIGTERM first, and SIGKILL only on a second request. Pid and start time are checked before both.
@@ -144,7 +144,7 @@ Every call records its full usage split (F7). **Target:** a fifth of today's 3.2
 - **Every expert starts in Proactive** with a day of watching before it acts on its own (A8).
 - **Insomnia** keeps the Mac awake only while an agent works (decision 4).
 - **No hooks are installed** (decision 11). Claude Code's status files, cmux events, Codex's SQLite and power assertions cover Claude Code and Codex with nothing installed. Opt-in async hooks may come later, if a measurement shows a gap.
-- **A welcome, once, and no separate onboarding window.** The menu window of issue #62 opens on a welcome the first time, in that same window: what MinMacs is, Open at login, three facts and Start. It asks no removal choice: everything MinMacs removes keeps a way back, as the owner decided on 2026-11-24. It never shows again once Start was pressed. With the menus, there is no welcome: on the first day each expert's summary says what it watches and when it first acts (G3).
+- **A welcome, once, and no separate onboarding window.** The menu window of issue #62 opens on a welcome the first time, in that same window: what MinMacs is, Open at login, three facts and Start. It offers no permanent removal setting. Only Fix Everything can request approval for one exact plan. It never shows again once Start was pressed. With the menus, there is no welcome: on the first day each expert's summary says what it watches and when it first acts (G3).
 - **Icons:** an expert whose field is empty on this Mac starts with its icon hidden, and shows it when the field appears.
 - **Login:** MinMacs registers as a login item on first launch, says so in one line, and has a switch in Settings (decision 18). With the menu window, `core.window`, the first launch adds nothing: the welcome asks, with the switch on for a person new to MinMacs and where the login item stands for one who used it before, and Start changes the login item only to what the switch says.
 - **The model** is found on its own: whichever claude or codex login is signed in.
@@ -223,7 +223,7 @@ Each phase ships something usable. Phase 6 starts once phase 4 is done and runs 
 ## 10. Risks
 
 - **Scope.** Five products in one. Each phase ships before the next starts.
-- **More destructive actions.** One Undo engine, the Trash or the tool's own command, checking fresh before acting, git bundles, and the fixture-only rule for tests. Asking a package manager for a path can install things, so AGENTS.md bans it in tests (D).
+- **More destructive actions.** Keep reversible actions on Undo. The M3b exception in section 3 requires fresh approval for each plan. Tests use fixtures only. Asking a package manager for a path can install things, so AGENTS.md bans it in tests (D).
 - **One process for all.** Long walks run in the out-of-process worker, because code inside the process cannot be stopped from outside. A crash breadcrumb names the expert and job that ran last (H3).
 - **Privacy** (C12).
   - No Screen Recording or Accessibility rights are asked for.
@@ -237,13 +237,13 @@ Decided by the owner on 2026-10-27, issue #10. The numbers match SYNTHESIS.md se
 
 | # | Decision |
 |---|---|
-| 1 | **Removing clutter:** tool-owned caches go through the tool's own command (`xcrun simctl`, `brew cleanup`, `pnpm store prune`, `docker system prune`). Build output and leftover temp folders go to the Trash |
+| 1 | **Removing clutter:** tool-owned caches go through the tool's own command (`xcrun simctl`, `brew cleanup`, `pnpm store prune`, `docker system prune`). Reversible cleanup sends build output and leftover temp folders to the Trash. Section 3 defines the M3b exception for verified output |
 | 2 | **macOS 14** is the oldest supported version |
 | 3 | **Five icons** by default, with "One Icon" in Settings |
 | 4 | **Insomnia** keeps the Mac awake only while an agent works, from the first launch on |
 | 5 | **SQLite** for undo, history and trends |
 | 6 | **Worktrees other tools made:** act on Claude Code's agent worktrees once their session has ended. Only show Cursor's and Conductor's for now |
-| 7 | **Commits on no remote:** a worktree whose HEAD is on no remote but is squash-merged may be removed in Eager only, after a git bundle is saved. Proactive keeps it |
+| 7 | **Commits on no remote in automatic modes:** a worktree whose HEAD is on no remote but is squash-merged may be removed in Eager only, after a git bundle is saved. Proactive keeps it |
 | 8 | **A server keep** sticks to project folder and script, falling back to folder and port |
 | 9 | **Words:** each expert keeps its own verdict words. Core stores keep, go and unsure |
 | 10 | **Review cost** is measured as uncached tokens and list cost. A fifth of today is the target, and a quarter on a bad day is acceptable |

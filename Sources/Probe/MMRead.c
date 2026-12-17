@@ -143,25 +143,65 @@ int MMRun(char *argv[], char *out, size_t cap) {
     return MMRunTimed(argv,out,cap,0);
 }
 
-int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS*1000000ULL;
+static pid_t spawn(char *argv[],int output,int host,int repo) {
     char *env[] = {"GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
         "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "HOME=/dev/null", "LC_ALL=C", NULL};
-    int pair[2];
-    if (pipe(pair)) return -1;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
     posix_spawn_file_actions_init(&actions);
     posix_spawnattr_init(&attr);
     pid_t pid;
     bool ok = !posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) &&
-        !posix_spawn_file_actions_adddup2(&actions, pair[1], STDOUT_FILENO) &&
+        !posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) &&
         !posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) &&
         !posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) &&
+        // Git must outlive neither lock, even if its parent dies in waitpid.
+        (host<0 || (!posix_spawn_file_actions_addinherit_np(&actions,host) &&
+                    !posix_spawn_file_actions_addinherit_np(&actions,repo))) &&
         !posix_spawn(&pid, argv[0], &actions, &attr, argv, env);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
+    return ok ? pid : -1;
+}
+
+#ifdef MM_ACTOR_BUILD
+// Removal has no stdout contract. A child can fill a pipe or close it
+// early, so observe process exit independently and never signal it.
+bool MMRunObserved(char *argv[],int host,int repo,uint64_t deadline,void (*overtime)(void *),void *context) {
+    if (host<=STDERR_FILENO || repo<=STDERR_FILENO || host==repo) return false;
+    int output=open("/dev/null",O_WRONLY|O_CLOEXEC);
+    if (output<0) return false;
+    pid_t pid=clock_gettime_nsec_np(CLOCK_MONOTONIC)<deadline ? spawn(argv,output,host,repo) : -1;
+    close(output);
+    if (pid<=0) return false;
+    for (;;) {
+        int status;
+        pid_t result=waitpid(pid,&status,WNOHANG);
+        if (result==pid) return WIFEXITED(status) && !WEXITSTATUS(status);
+        if (result<0) {
+            if (errno==EINTR) continue;
+            return false;
+        }
+        uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        int ms=10;
+        if (overtime && now>=deadline) {
+            overtime(context);
+            overtime=NULL;
+        } else if (overtime && deadline-now<10000000) {
+            ms=(int)((deadline-now+999999)/1000000);
+        }
+        poll(NULL,0,ms);
+    }
+}
+#endif
+
+int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + timeoutMS*1000000ULL;
+    int pair[2];
+    if (pipe(pair)) return -1;
+    pid_t pid=spawn(argv,pair[1],-1,-1);
     close(pair[1]);
+    bool ok=pid>0;
     size_t n = 0;
     while (ok && n < cap) {
         if (timeoutMS) {
@@ -182,6 +222,9 @@ int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
     if (!ok) return -1;
     int status;
     pid_t reaped;
+#ifdef MM_ACTOR_BUILD
+    do reaped = waitpid(pid,&status,0); while (reaped < 0 && errno == EINTR);
+#else
     // Closing stdout is not proof of exit. Bound both waits so a stalled
     // chain reader can still report a partial batch within the slice.
     for (;;) {
@@ -206,6 +249,7 @@ int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
     uint64_t micros = 0;
     for (unsigned i = 0; i < 4; i++) micros += times[i].tv_sec*1000000ULL+times[i].tv_usec;
     if (micros > 1000000 || children.ru_maxrss > 32*1024*1024) _exit(75);
+#endif
     if (reaped != pid || !WIFEXITED(status) || WEXITSTATUS(status) || n == cap) return -1;
     out[n] = 0;
     return (int)n;
