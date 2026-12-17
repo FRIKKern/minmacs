@@ -845,8 +845,9 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSString *identity, NSArr
         if (diagnostic) *diagnostic = @"its git links could not be verified";
         return NO;
     }
-    // Issue #318, step 5: before git moves it, the checkout is the one the fresh read answered for, and the folder and
-    // git dir held here by inode are its own. Both inodes are checked again right before git worktree remove.
+    // Issue #318, step 5: the checkout is the one the fresh read answered for, and the folder and git dir held here by
+    // inode are its own. Checked here before anything is written, again right before git worktree move, and once more
+    // right before git worktree remove.
     NSString *changed = IdentityWhyNot(wt, identity, NO, &original, &gitDirectory);
     if (changed) { if (diagnostic) *diagnostic = changed; return NO; }
     NSDictionary *worktreeID = MMFileIdentity(wt), *adminID = MMFileIdentity(gitDir);
@@ -864,6 +865,15 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSString *identity, NSArr
                                     @"backlink": [savedBacklink base64EncodedStringWithOptions:0]} mutableCopy];
     if (!WriteStaging(record, [stage copy])) {
         if (diagnostic) *diagnostic = @"the undo record could not be written";
+        return NO;
+    }
+    // Step 5: the whole identity, .git entry too, right before git moves it: a .git written again while the record was
+    // made is caught here, since the checks after the move cannot compare the .git git writes again. Nothing has moved
+    // yet, so the record's staging is only cleared: a settle would put the saved .git bytes over the new ones.
+    changed = IdentityWhyNot(wt, identity, NO, &original, &gitDirectory);
+    if (changed) {
+        if (!WriteStaging(record, nil)) NSLog(@"MinMacs: worktree removal at %@: its staging record could not be cleared", wt);
+        if (diagnostic) *diagnostic = changed;
         return NO;
     }
 
@@ -888,18 +898,22 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSString *identity, NSArr
         if (named) why = [@"a running process uses it: " stringByAppendingString:named];
         if (!why && (!SameDirectory(aside, &original) || !SameDirectory(gitDir, &gitDirectory)))
             why = @"the folder set aside is no longer the worktree that was checked";
-        // Step 5: and it is still the checkout the fresh read answered for, back-pointer and all, git dirs read now.
-        if (!why) why = IdentityWhyNot(aside, identity, YES, &original, &gitDirectory);
         if (!why && (!WorktreeEntriesRemovable(gitDir, &gitDirectory) || !WorktreeEntriesRemovable(real, &original)))
             why = @"its folder permissions could not be verified";
         if (!why) {
             stage[@"removing"] = @YES;
             if (!WriteStaging(record, [stage copy])) why = @"the undo record could not be written";
-            else if (GitRunWithStdin(repo, @[@"worktree", @"remove", aside], RecoveryEnvironment(), nil, lock, 120, &out) != 0) {
-                NSLog(@"MinMacs: worktree removal at %@: %@", wt, out);
-                why = @"git worktree remove refused";
+            // Step 5: right before git runs, after the walks and the record, it is still the checkout the fresh read
+            // answered for, back-pointer and all, git dirs read now. A refusal settles as any other: the folder set
+            // aside is still there, so it goes back to its path.
+            if (!why) why = IdentityWhyNot(aside, identity, YES, &original, &gitDirectory);
+            if (!why) {
+                if (GitRunWithStdin(repo, @[@"worktree", @"remove", aside], RecoveryEnvironment(), nil, lock, 120, &out) != 0) {
+                    NSLog(@"MinMacs: worktree removal at %@: %@", wt, out);
+                    why = @"git worktree remove refused";
+                }
+                else if (!PathAbsent(aside) || !PathAbsent(gitDir)) why = @"git did not remove the whole worktree";
             }
-            else if (!PathAbsent(aside) || !PathAbsent(gitDir)) why = @"git did not remove the whole worktree";
         }
     } @catch (NSException *x) {
         NSLog(@"MinMacs: worktree removal at %@: %@", wt, x.reason ?: x.name);
