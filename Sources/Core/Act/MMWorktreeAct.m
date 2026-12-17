@@ -900,13 +900,13 @@ static BOOL RemoveStaged(NSString *repo, NSString *wt, NSString *identity, NSArr
             why = @"the folder set aside is no longer the worktree that was checked";
         if (!why && (!WorktreeEntriesRemovable(gitDir, &gitDirectory) || !WorktreeEntriesRemovable(real, &original)))
             why = @"its folder permissions could not be verified";
+        // Step 5: after the walks, it is still the checkout the fresh read answered for, back-pointer and all, git dirs
+        // read now. It runs before the record says removing, so a refusal never reads as git's removal: with the folder
+        // set aside gone meanwhile, the settle finds no removal under way and asks for attention, never success.
+        if (!why) why = IdentityWhyNot(aside, identity, YES, &original, &gitDirectory);
         if (!why) {
             stage[@"removing"] = @YES;
             if (!WriteStaging(record, [stage copy])) why = @"the undo record could not be written";
-            // Step 5: right before git runs, after the walks and the record, it is still the checkout the fresh read
-            // answered for, back-pointer and all, git dirs read now. A refusal settles as any other: the folder set
-            // aside is still there, so it goes back to its path.
-            if (!why) why = IdentityWhyNot(aside, identity, YES, &original, &gitDirectory);
             if (!why) {
                 if (GitRunWithStdin(repo, @[@"worktree", @"remove", aside], RecoveryEnvironment(), nil, lock, 120, &out) != 0) {
                     NSLog(@"MinMacs: worktree removal at %@: %@", wt, out);
