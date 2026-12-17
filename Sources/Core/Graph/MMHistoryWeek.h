@@ -5,13 +5,17 @@
 // points older than MMHistoryWeekKeepDays, so each series holds at most 8 x 24 points. The points outlive a restart.
 // An hour the Mac was off or asleep for, or MinMacs was not running, has no point, and a reader shows a gap there.
 #import <Foundation/Foundation.h>
+#ifndef MM_ACTOR_BUILD
 #import "Core/Graph/MMHistory.h"
 #import "Core/Store/MMLog.h"
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
 extern NSString *const MMHistoryWeekMemory;             // @"core.memory.used", bytes
 extern NSString *const MMHistoryWeekDisk;               // @"core.disk.free", bytes
+
+#ifndef MM_ACTOR_BUILD
 enum { MMHistoryWeekDays = 7, MMHistoryWeekKeepDays = 8 };
 
 /// MMCoreStart calls this: the shared store's onHour writes to the shared log. MMCoreStop calls the stop.
@@ -43,4 +47,5 @@ NSUInteger MMHistoryWeekWrites(void);
 NSUInteger MMHistoryWeekMainWrites(void);
 NSUInteger MMHistoryWeekReads(void);
 
+#endif
 NS_ASSUME_NONNULL_END

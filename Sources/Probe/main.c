@@ -134,6 +134,7 @@ int main(int argc, char **argv) {
         if (tree) {
             const char *binding = getenv("GIT_BIN");
             if (binding) {
+                p.outputTargets=true;
                 unsigned slot;
                 if (gitBinding(binding,&slot,&p)) strcpy(p.git,MMGitPaths[slot]);
             }

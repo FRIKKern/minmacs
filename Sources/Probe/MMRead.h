@@ -8,7 +8,7 @@ typedef struct {
     char select[33];
     int homeFD, supportFD;
     dev_t dev;
-    bool foreground;
+    bool foreground, outputTargets;
     uint64_t gitDev, gitIno;
     MMReply reply;
 } MMProbe;
