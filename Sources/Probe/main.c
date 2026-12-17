@@ -1,4 +1,5 @@
 #include "MMRead.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -8,6 +9,25 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+// The supervisor sends three unsigned decimal fields. Reject signs,
+// whitespace, overflow and trailing bytes before selecting a Git binary.
+static bool gitBinding(const char *s, unsigned *slot, MMProbe *p) {
+    uint64_t fields[3];
+    for (unsigned i = 0; i < 3; i++) {
+        if (*s < '0' || *s > '9') return false;
+        char *end;
+        errno = 0;
+        fields[i] = strtoull(s,&end,10);
+        if (errno || *end != (i == 2 ? '\0' : ':')) return false;
+        s = end+1;
+    }
+    if (fields[0] >= MMGitCount) return false;
+    *slot = (unsigned)fields[0];
+    p->gitDev = fields[1];
+    p->gitIno = fields[2];
+    return true;
+}
 
 int main(int argc, char **argv) {
     static MMProbe p;
@@ -115,9 +135,7 @@ int main(int argc, char **argv) {
             const char *binding = getenv("GIT_BIN");
             if (binding) {
                 unsigned slot;
-                char extra;
-                if (sscanf(binding,"%u:%llu:%llu%c",&slot,&p.gitDev,&p.gitIno,&extra) == 3 &&
-                    slot < MMGitCount) strcpy(p.git,MMGitPaths[slot]);
+                if (gitBinding(binding,&slot,&p)) strcpy(p.git,MMGitPaths[slot]);
             }
 #if MM_TEST_MODE
             else if (!*p.git) MMGitBinary(&p);

@@ -21,6 +21,13 @@ static int control(sqlite3_file *f, int op, void *data) {
     return SQLITE_NOTFOUND;
 }
 static int sector(sqlite3_file *f) { (void)f; return 4096; }
+// A clean close can leave a WAL-mode header but no WAL. SQLite would
+// otherwise try to open/create a sidecar our read-only VFS cannot supply.
+// Only the solitary database gets this flag. A live WAL must be replayed,
+// and we recheck both names and the database generation before publishing.
+static int characteristics(sqlite3_file *f) {
+    return ((File *)f)->fd == files[0] && files[1] < 0 ? SQLITE_IOCAP_IMMUTABLE : 0;
+}
 static int size(sqlite3_file *f, sqlite3_int64 *out) {
     struct stat st;
     if (fstat(((File *)f)->fd,&st)) return SQLITE_IOERR;
@@ -56,7 +63,7 @@ static void barrier(sqlite3_file *f) { (void)f; }
 static const sqlite3_io_methods methods = {
     .iVersion=2,.xClose=finish,.xRead=readAt,.xWrite=refuse,.xTruncate=truncateFile,
     .xSync=lock,.xFileSize=size,.xLock=lock,.xUnlock=lock,.xCheckReservedLock=reserved,
-    .xFileControl=control,.xSectorSize=sector,.xDeviceCharacteristics=finish,
+    .xFileControl=control,.xSectorSize=sector,.xDeviceCharacteristics=characteristics,
     .xShmMap=map,.xShmLock=shmLock,.xShmBarrier=barrier,.xShmUnmap=lock
 };
 static int accessFile(sqlite3_vfs *v, const char *name, int flags, int *exists) {
@@ -116,11 +123,15 @@ int main(int argc, char **argv) {
     const char *state = (const char *)sqlite3_column_text(q,0);
     if (!state || !MMToken(state,47) || (size_t)sqlite3_column_bytes(q,0) != strlen(state)) return 1;
     for (int i = 0; i < 2; i++) {
-        if (files[i] < 0 && MMAbsent(dir,names[i])) continue;
+        if (files[i] < 0) {
+            if (!MMAbsent(dir,names[i])) return 1;
+            continue;
+        }
         struct stat s, before = original[i];
         if (fstatat(dir,names[i],&s,AT_SYMLINK_NOFOLLOW) || s.st_ino != before.st_ino ||
             s.st_size != before.st_size || memcmp(&s.st_ctimespec,&before.st_ctimespec,sizeof s.st_ctimespec)) return 1;
     }
+    if (!MMAbsent(dir,"minmacs.sqlite-journal")) return 1;
     fputs(state,stdout);
     sqlite3_finalize(q);
     sqlite3_close(db);
