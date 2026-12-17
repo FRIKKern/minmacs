@@ -23,6 +23,7 @@
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
 NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary<NSString *, NSString *> *MMGitPinOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common);
 NSString *MMGitStatusFingerprint(NSDictionary *files);
@@ -91,7 +92,7 @@ static BOOL ReadableAt(NSString *path, NSArray<NSString *> *roots) {
 #pragma mark - Worktrees
 
 @interface MMWorktree ()
-@property (readwrite, copy) NSString *path, *realPath, *repo, *branch, *lockReason, *makerSession;
+@property (readwrite, copy) NSString *path, *realPath, *repo, *branch, *lockReason, *makerSession, *key;
 @property (readwrite) BOOL isMain, locked, missing;
 @property (readwrite) MMWorktreeMaker maker;
 @end
@@ -125,6 +126,15 @@ static MMWorktreeMaker MakerOf(NSString *path) {
 - (NSString *)description { return [NSString stringWithFormat:@"<MMWorktree %@ %@>", self.path, self.branch ?: @"detached"]; }
 
 @end
+
+/// Issue #318, step 4: w as it is, under another folder key. Reads no file.
+static MMWorktree *WithKey(MMWorktree *w, NSString *key) {
+    MMWorktree *c = [MMWorktree new];
+    c.path = w.path; c.realPath = w.realPath; c.repo = w.repo; c.branch = w.branch; c.lockReason = w.lockReason;
+    c.makerSession = w.makerSession; c.isMain = w.isMain; c.locked = w.locked; c.missing = w.missing; c.maker = w.maker;
+    c.key = key;
+    return c;
+}
 
 NSString *MMWorktreeFolderFor(MMWorktree *w, NSString *path) {
     if (PathIn(path, w.path)) return w.path;
@@ -348,7 +358,11 @@ MMRepoIndexStep MMRepoIndexTestStep;
     MMFactCache *_git, *_patchIds, *_sizes;                     // persisted; nil until first used off main
     NSMutableDictionary<NSString *, NSDictionary *> *_dirs;    // path: {gitDir, common}
     NSDictionary<NSString *, id> *_identities;                 // path: MMGitIdentityOf as the last walk listed it, or NSNull
-    NSMutableDictionary<NSString *, id> *_facts;               // path: MMGitFacts, or NSNull when the path holds none
+    NSMutableDictionary<NSString *, NSString *> *_keys;        // path: its folder key, as the last walk read it, issue #318
+    NSDictionary<NSString *, NSString *> *_saved;              // path: its listed identity, as the git cache keeps it
+    NSDictionary<NSString *, id> *_keyIdentities;              // folder key: the identity the last walk listed it with
+    NSUInteger _walkGen;                                       // moves on every walk that ends, issue #318
+    NSMutableDictionary<NSString *, id> *_facts;               // folder key: MMGitFacts, or NSNull when it holds none
     NSMutableDictionary<NSString *, MMWorktree *> *_marked;    // fingerprints to read in the next pass
     NSMutableSet<NSString *> *_dropped;                        // status layers a change dropped
     NSObject *_statusLock;                                     // a drop, and updateOne's read or write of the status, one at a time
@@ -370,6 +384,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
 - (instancetype)init {
     if ((self = [super init])) {
         _dirs = [NSMutableDictionary new]; _facts = [NSMutableDictionary new]; _marked = [NSMutableDictionary new];
+        _keys = [NSMutableDictionary new];
         _dropped = [NSMutableSet new]; _sizeAsked = [NSMutableDictionary new]; _dones = [NSMutableArray new];
         _counts = [NSMutableDictionary new]; _early = [NSMutableArray new]; _statusLock = [NSObject new];
     }
@@ -800,12 +815,30 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
     // Issue #318, step 3: the identity each name is listed with, so a fresh read can tell a checkout or git dir
     // replaced since the walk at the same path. Only a walk sets it.
     NSMutableDictionary *identities = [NSMutableDictionary new];
+    // Step 4: and the folder key each name maps to, MMGitFolderKeyOf, with the identity in the form the git cache keeps.
+    NSMutableDictionary *keys = [NSMutableDictionary new], *keyIdentity = [NSMutableDictionary new], *saved = [NSMutableDictionary new];
     for (MMWorktree *w in sorted) {
         NSDictionary *d = known[w.path] ?: MMGitDirsOf(w.path);
         if (!d) continue;
         dirs[w.path] = d;
         identities[w.path] = listed[w.path] ?: MMGitIdentityOf(w.path, d) ?: NSNull.null;
         realDirs[w.path] = @{@"gitDir": Resolved(d[@"gitDir"], pairMap), @"common": Resolved(d[@"common"], pairMap)};
+        NSString *key = MMGitFolderKeyOf(w.path) ?: w.path;
+        keys[w.path] = key;
+        id was = keyIdentity[key];
+        keyIdentity[key] = was && ![was isEqual:identities[w.path]] ? NSNull.null : identities[w.path];
+        NSString *keep = [identities[w.path] isKindOfClass:NSString.class] ? MMGitSavedIdentity(identities[w.path], w.path, d) : nil;
+        if (keep) saved[w.path] = keep;
+    }
+    // A folder's names share its key, so its facts and its cache entry, only when the walk listed each with one
+    // identity it could read. Otherwise each name stands alone, and nothing is shared between them.
+    for (NSString *p in keys.allKeys) if (keyIdentity[keys[p]] == NSNull.null) keys[p] = p;
+    NSMutableSet *liveKeys = [NSMutableSet new];
+    NSMutableDictionary *keyIdentities = [NSMutableDictionary new];
+    for (MMWorktree *w in sorted) {
+        w.key = keys[w.path];
+        [liveKeys addObject:keys[w.path] ?: w.path];
+        if (keys[w.path]) keyIdentities[keys[w.path]] = identities[w.path] ?: NSNull.null;
     }
     NSSet *live = [NSSet setWithArray:[sorted valueForKey:@"path"]];
     BOOL again, changed;
@@ -824,10 +857,22 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         _again = NO;
         _dirs = dirs;
         _identities = identities;
+        _keys = keys;
+        _saved = saved;
         _realDirs = realDirs;
         _pairs = pairMap;
         _pairRoots = realRoots;
-        for (NSString *p in _facts.allKeys) if (![live containsObject:p]) [_facts removeObjectForKey:p];
+        // A key this walk lists with another identity than the last walk, or lists for the first time, or no longer
+        // lists with one, may hold another checkout than what memory keeps for it, such as facts a read published
+        // before any walk listed it: they go now, before the update pass reads it again, so the walk's identity takes
+        // over and no reader sees the other checkout's facts meanwhile. The cached value goes on its first use, by the
+        // identity it carries.
+        for (NSString *p in _facts.allKeys) {
+            id was = _keyIdentities[p], now = keyIdentities[p];
+            if (![liveKeys containsObject:p] || ((was || now) && !(was && [was isEqual:now]))) [_facts removeObjectForKey:p];
+        }
+        _keyIdentities = keyIdentities;
+        _walkGen++;
         for (NSString *p in _marked.allKeys) if (![live containsObject:p]) [_marked removeObjectForKey:p];
         // Every fingerprint is read again after a walk. git runs only where one moved.
         for (MMWorktree *w in sorted) _marked[w.path] = w;
@@ -841,8 +886,8 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         if (!watched) [self dropStatus:w];
     }
     if (caches && canPrune) {
+        [_git forget:[kept setByAddingObjectsFromSet:liveKeys]];
         [kept unionSet:live];
-        [_git forget:kept];
         [_sizes forget:kept];
     }
     // A restart's replayed changes may come before the first walk. They apply now that the worktrees are known.
@@ -875,15 +920,16 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
 /// A change among the worktree's files: its status layer goes, on disk too, so a restart computes it again.
 - (void)dropStatus:(MMWorktree *)w {
     BOOL caches = [self loadCaches];
+    NSString *key = [self keyOf:w.path];
     // Issue #84: the mark and the cached fingerprint go in one step. updateOne reads both under the same lock, so it
     // sees a drop whole or not at all, and one change costs one git status.
     @synchronized (_statusLock) {
         @synchronized (self) { [_dropped addObject:w.path]; _marked[w.path] = w; }
-        NSDictionary *v = caches ? [_git peek:w.path] : nil;
+        NSDictionary *v = caches ? [_git peek:key] : nil;
         if ([v isKindOfClass:NSDictionary.class] && v[@"sfp"]) {
             NSMutableDictionary *m = [v mutableCopy];
             [m removeObjectForKey:@"sfp"];
-            [_git setValue:m for:w.path fingerprint:@""];
+            [_git setValue:m for:key fingerprint:@""];
         }
     }
     if (!caches) return;
@@ -976,6 +1022,7 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
                 BOOL sameBranch = x.branch == branch || [x.branch isEqualToString:branch];
                 if (sameBranch && x.locked == locked && [x.repo isEqualToString:repo]) { had = x; break; }
                 now = [MMWorktree path:path real:x.realPath repo:repo branch:branch locked:locked];   // no realpath in the lock
+                now.key = x.key;
                 NSMutableArray *trees = [_trees mutableCopy];
                 trees[i] = now;
                 _trees = [trees copy];   // immutable, as the holder lookups' name table wants
@@ -988,21 +1035,51 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     return now ?: had;
 }
 
+/// What followLink: did. Issue #318, step 4.
+typedef NS_ENUM(NSInteger, MMFollow) {
+    MMFollowNone,      // the link leads where it did
+    MMFollowMoved,     // followed: the name keeps its key, or stands alone under its own name
+    MMFollowDropped,   // followed, but the name has no key of its own to stand under: its key's facts were dropped
+    MMFollowStale,     // a walk ended since gen: nothing changed here, the name is read again
+};
+
 /// Issue #122: a link on the way to a checkout was pointed elsewhere after the walk. Its resolved path, its pair and
 /// its resolved git dirs follow the link now, not at the next walk, so a change the stream names by the new resolved
-/// path reaches it. YES when it moved. MMRealPathKnown reads realpath only when a stat on the way changed.
-- (BOOL)followLink:(MMWorktree *)w {
+/// path reaches it. MMRealPathKnown reads realpath only when a stat on the way changed. gen is the walk generation the
+/// caller read its key at; changed is YES when facts it dropped held a checkout.
+- (MMFollow)followLink:(MMWorktree *)w since:(NSUInteger)gen changed:(BOOL *)changed {
     NSString *path = w.path, *real = MMRealPathKnown(path);
-    if (!real.length || [real isEqualToString:w.realPath]) return NO;
+    if (!real.length || [real isEqualToString:w.realPath]) return MMFollowNone;
     NSDictionary *d = MMGitDirsOf(path);   // outside the lock: it reads .git
+    // Issue #318, step 4: a name led to another folder stands alone under its own name until a walk lists it again, so
+    // what this pass reads through it is kept under no other name's key. One still at its folder keeps its key. As in
+    // updateOne's update pass, a name stands alone only where no listed key is: under a key other than the one it
+    // has, which no other listed name uses, or under its own name when no walk listed it there. Otherwise its key's
+    // facts are dropped, so nothing the walk listed there stays, and the caller asks for a walk.
+    NSString *key = MMGitFolderKeyOf(path);
     MMWorktree *now = nil;
+    MMFollow did = MMFollowNone;
     @synchronized (self) {
+        if (_walkGen != gen) return MMFollowStale;   // the walk that ended put the name where it is now
         NSUInteger i = 0;
         for (MMWorktree *x in _trees) {
             if (![x.path isEqualToString:path]) { i++; continue; }
             if ([x.realPath isEqualToString:real]) break;   // another pass followed it first
             // Another folder may be another kind of checkout: its repo, so isMain, comes from its own git dirs.
             now = [MMWorktree path:path real:real repo:d ? RepoOf(path, d) : x.repo branch:x.branch locked:x.locked];
+            did = MMFollowMoved;
+            if (!key || ![key isEqualToString:_keys[path]]) {
+                NSString *had = _keys[path] ?: path;
+                BOOL alone = ![self keyShared:path besides:path] && (![had isEqualToString:path] || !_keyIdentities[path]);
+                if (alone) _keys[path] = path;
+                else {
+                    did = MMFollowDropped;
+                    *changed = _facts[had] && _facts[had] != NSNull.null;
+                    [_facts removeObjectForKey:had];
+                    [_git drop:had];
+                }
+            }
+            now.key = _keys[path];
             NSMutableArray *trees = [_trees mutableCopy];
             trees[i] = now;
             _trees = [trees copy];   // immutable, as the holder lookups' name table wants
@@ -1023,7 +1100,29 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         }
     }
     if (now) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
-    return now != nil;
+    return did;
+}
+
+/// Issue #318, step 4: the folder key path's facts are kept under, the walk's, else path itself. Reads no file.
+- (NSString *)keyOf:(NSString *)path {
+    @synchronized (self) { return _keys[path] ?: path; }
+}
+
+/// Step 4: YES while what a read that began at walk generation gen took for key still holds. A key listed then must be
+/// listed now with the same identity, was: a walk that ended since and lists another checkout there, or no longer lists
+/// it, makes the read stale. A key no walk listed then holds only while no walk has ended since. Caller holds the lock
+/// on self.
+- (BOOL)stillListed:(NSString *)key as:(id)was since:(NSUInteger)gen {
+    id now = _keyIdentities[key];
+    if (was) return now && [now isEqual:was];
+    return !now && _walkGen == gen;
+}
+
+/// Step 4: YES when another name the walk listed maps to key, so key holds what that name reads too. Caller holds the
+/// lock on self.
+- (BOOL)keyShared:(NSString *)key besides:(NSString *)path {
+    for (NSString *p in _keys) if (![p isEqualToString:path] && [_keys[p] isEqualToString:key]) return YES;
+    return NO;
 }
 
 /// Issue #318: a fresh read that cannot confirm which checkout and git dir it read. It answers nil, keeps nothing and
@@ -1034,6 +1133,19 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     return nil;
 }
 
+/// Issue #318, step 4: an update pass whose git cannot be pinned, as for a checkout another user owns. It runs no git
+/// and keeps nothing, so what is cached stays until a pin can be made. A status drop it took is put back.
+- (MMGitFacts *)unpinned:(NSString *)path drop:(BOOL)drop {
+    [self count:@"pinFailed" by:1];
+    if (drop) @synchronized (self) { [_dropped addObject:path]; }
+    return nil;
+}
+
+/// Issue #318, step 4: YES when identity, read now, is the one a walk listed, NSNull for one it could not read.
+static BOOL IsListed(id listed, NSString *identity) {
+    return identity ? [listed isEqual:identity] : listed == NSNull.null;
+}
+
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
 /// no checkout. ran is YES when git ran, changed when the facts differ from the cached ones.
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
@@ -1042,25 +1154,127 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     BOOL fresh = force;   // only factsFor:wait:YES forces; a drop below forces the status alone
     NSDictionary *dirs = nil;
     id listed = nil;   // issue #318, step 3: the identity the walk listed path with, read in one lock with its git dirs
-    @synchronized (self) { dirs = _dirs[path]; listed = _identities[path]; }
+    // Step 4: and the folder key with the identity the walk listed it with, and the walk generation, all from one walk.
+    // What this pass keeps goes in only while stillListed: holds, checked in one lock with each write: a walk that ended
+    // meanwhile and lists another checkout at the key dropped its facts, and a pass that read the one before must not
+    // put them back.
+    NSString *key;
+    id keyListed;
+    NSUInteger gen;
+    @synchronized (self) {
+        dirs = _dirs[path]; listed = _identities[path];
+        key = _keys[path] ?: path; keyListed = _keyIdentities[key]; gen = _walkGen;
+    }
     NSDictionary *indexedDirs = dirs;
     BOOL readable = ReadableAt(path, [self readRoots]);
-    // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again.
-    if (readable && [self followLink:w]) force = YES;
-    if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
-    if (!dirs || !readable) {
-        @synchronized (self) {
-            *changed = _facts[path] && _facts[path] != NSNull.null; _facts[path] = NSNull.null;
-            [_dropped removeObject:path];
+    // Issue #318, step 4: a fresh read of a listed name compares the checkout it leads to now with the listed one
+    // before a link is followed below, so a name led elsewhere is unknown and stays where the walk put it: a fresh
+    // read never moves a name. Step 3 below compares again with the identity this read keeps.
+    // One whose git dirs or identity cannot be read now is unknown here too, before anything follows a link or
+    // clears what its folder's other names share.
+    if (fresh && listed && readable) {
+        NSDictionary *now = MMGitDirsOf(path);
+        NSString *was = now ? MMGitIdentityOf(path, now) : nil;
+        if (!was) return [self unverified:path];
+        if (![listed isEqual:was]) {
+            [self count:@"freshChangedSinceWalk" by:1];
+            return [self unverified:path];
         }
-        if (readable) [_git drop:path];
+    }
+    // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again. Step 4: the
+    // name then stands alone under its own name, which no walk listed, so what is read holds only until a walk ends.
+    // One with no key of its own to stand under dropped its key's facts there and asks for a walk; one a walk passed
+    // meanwhile is read again in the next pass, or is unknown to a fresh read.
+    MMFollow followed = readable ? [self followLink:w since:gen changed:changed] : MMFollowNone;
+    if (followed == MMFollowStale || followed == MMFollowDropped) {
+        if (fresh) return [self unverified:path];
+        if (followed == MMFollowDropped) [self refresh:nil];
+        else @synchronized (self) { _marked[path] = w; }
+        return nil;
+    }
+    if (followed == MMFollowMoved) {
+        force = YES;
+        @synchronized (self) { key = _keys[path] ?: path; }
+        keyListed = nil;
+    }
+    if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
+    // Step 4: an update pass, not only a fresh read, keeps nothing under a key the walk listed when the checkout this
+    // name leads to now is not the one listed there: a link pointed elsewhere after followLink: checked it, or at a
+    // folder that is gone. Such a key holds what the folder's other names read. As followLink: does, the name then
+    // stands alone under its own name until the next walk, and what it leads to now is read there, or marked as none.
+    // An update pass starts no walk; one that ends meanwhile makes what this pass reads stale, through gen.
+    // A name can stand alone only under a key other than the one it has, and never under a key another listed name
+    // uses: its text may be the kernel's name of a shared folder. A checkout replaced at its own path, key == path,
+    // has nowhere to go: stillListed: would refuse both what it reads now and the clear, so the old facts would stay.
+    // Its key's facts are dropped instead, while the walk that listed them is still the last, and a walk is asked for.
+    if (!fresh && readable && keyListed) {
+        NSDictionary *now = MMGitDirsOf(path);
+        if (!IsListed(keyListed, now ? MMGitIdentityOf(path, now) : nil)) {
+            BOOL alone = NO, moved = NO, dropped = NO, stale = NO;
+            @synchronized (self) {
+                // A walk that ended since gen may list another checkout here, or this name under another key: this
+                // pass changes nothing, and the name is read again in the next.
+                if (_walkGen != gen) { stale = YES; _marked[path] = w; }
+                else if (![key isEqualToString:path] && ![self keyShared:path besides:path]) {
+                    alone = YES;
+                    if ([_keys[path] isEqualToString:key]) {
+                        _keys[path] = path;
+                        // The entry carries the key too, so recheckTree: keeps the new one and withFreshGit:of: hands
+                        // this name no other name's facts.
+                        NSUInteger i = 0;
+                        for (MMWorktree *x in _trees) {
+                            if ([x.path isEqualToString:path]) {
+                                if (![x.key isEqualToString:path]) {
+                                    NSMutableArray *trees = [_trees mutableCopy];
+                                    trees[i] = WithKey(x, path);
+                                    _trees = [trees copy];   // immutable, as the holder lookups' name table wants
+                                    moved = YES;
+                                }
+                                break;
+                            }
+                            i++;
+                        }
+                    }
+                } else if ([self stillListed:key as:keyListed since:gen]) {
+                    dropped = YES;
+                    *changed = _facts[key] && _facts[key] != NSNull.null;
+                    [_facts removeObjectForKey:key];
+                    [_git drop:key];
+                }
+            }
+            // A walk that ended meanwhile listed the folder again and marked its names, so only a drop asks for one.
+            if (stale || !alone) {
+                if (dropped) [self refresh:nil];
+                return nil;
+            }
+            if (moved) [NSNotificationCenter.defaultCenter postNotificationName:MMRepoIndexDidChangeNotification object:self];
+            key = path; keyListed = nil; dirs = now; force = YES;
+        }
+    }
+    if (!dirs || !readable) {
+        // A fresh read of a listed name whose git dirs cannot be read again is unknown, and clears nothing. A name
+        // that may not be read says nothing about its folder. Nor does one whose key another listed name shares: that
+        // name's own pass reads the folder. Only a key this name alone holds is marked as holding no checkout.
+        if (fresh && listed && readable) return [self unverified:path];
+        // The cache takes only its own lock and calls nothing here, so it is written in this lock, with the check.
+        @synchronized (self) {
+            if ([self keyShared:key besides:path] || ![self stillListed:key as:keyListed since:gen]) return nil;
+            *changed = _facts[key] && _facts[key] != NSNull.null; _facts[key] = NSNull.null;
+            [_dropped removeObject:path];
+            if (readable) [_git drop:key];
+        }
         return nil;
     }
     // Issue #318: the checkout and git dir this fresh read is about, read again before it publishes. git runs pinned
-    // to them, so a .git swapped while it runs and swapped back before the check cannot lend it another repo.
-    NSString *identity = fresh ? MMGitIdentityOf(path, dirs) : nil;
+    // to them, so a .git swapped while it runs and swapped back before the check cannot lend it another repo. Every
+    // pass reads it, step 4, for the identity the cached value carries.
+    NSString *identity = MMGitIdentityOf(path, dirs);
     NSDictionary *pin = fresh ? MMGitPinOf(path, dirs) : nil;
     if (fresh && (!identity || !pin)) return [self unverified:path];
+    // Step 4: an update pass pins its git too, so a link flipped A to B and back while git runs cannot read B for A.
+    // The pin is made only right before git runs, so a pass that runs none reads no realpath for it. One that cannot
+    // be made runs no git and keeps nothing, as a fresh read does: unpinned git could read another folder.
+    BOOL pinned = fresh, tookDrop = NO;
     // Step 3: a name the last walk listed must still be the checkout and git dir it was listed with. A .git replaced
     // since, an admin dir pruned and added again, or a root link pointed elsewhere is another checkout under the same
     // text: its git dir changed since it was listed, so it is unknown until the walk this asks for lists it again. A
@@ -1083,10 +1297,16 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     // and one more in the next pass for the drop itself.
     NSDictionary *old;
     @synchronized (_statusLock) {
-        old = [_git peek:path];
-        @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; [_dropped removeObject:path]; } }
+        old = [_git peek:key];
+        @synchronized (self) { if ([_dropped containsObject:path]) { force = YES; tookDrop = YES; [_dropped removeObject:path]; } }
     }
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
+    // Step 4: a cached value carries the identity it was read for, in its saved form. One read for another checkout or
+    // git dir under this key, as a folder replaced while MinMacs was not running, is dropped, and every layer is read
+    // again. A checkout whose identity cannot be read keeps a value with none, as before. One whose identity reads but
+    // cannot be saved, on a volume with no UUID, reuses nothing cached and keeps no identity.
+    NSString *savedId = identity ? MMGitSavedIdentity(identity, path, dirs) : nil;
+    if (old && !(identity ? savedId && [old[@"id"] isEqual:savedId] : old[@"id"] == nil)) old = nil;
     NSString *sfp = MMGitStatusFingerprint(files), *hfp = MMGitHistoryFingerprint(files, w.isMain);
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = [old[@"status"] isKindOfClass:NSDictionary.class] ? old[@"status"] : nil;
@@ -1098,6 +1318,8 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
 #ifdef MM_TESTS
         if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"status", path);
 #endif
+        if (!pinned) { pin = MMGitPinOf(path, dirs); pinned = YES; }
+        if (!pin) return [self unpinned:path drop:tookDrop];
         status = MMGitStatusOf(path, pin, counts); [self count:@"statusRuns" by:1]; *ran = YES;
     }
     BOOL countsKnown = [history[@"unpushed"] isKindOfClass:NSNumber.class] && [history[@"unpushed"] integerValue] >= 0;
@@ -1106,6 +1328,8 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
                       [history[@"behindDefault"] isKindOfClass:NSNumber.class] && [history[@"behindDefault"] integerValue] >= 0;
     if (!countsKnown || ![history[@"merged"] isKindOfClass:NSString.class] ||
         (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
+        if (!pinned) { pin = MMGitPinOf(path, dirs); pinned = YES; }
+        if (!pin) return [self unpinned:path drop:tookDrop];
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, pin, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;
@@ -1114,6 +1338,7 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     NSMutableDictionary *value = [@{@"files": files, @"status": status, @"history": history} mutableCopy];
     if (history[@"merged"]) value[@"hfp"] = hfp;   // retry an unfinished merge comparison
     if ([status[@"dirty"] integerValue] >= 0) value[@"sfp"] = sfp;   // a failed status is asked again next time
+    if (savedId) value[@"id"] = savedId;
     *changed = !old || ![old[@"files"] isEqual:files] || ![old[@"status"] isEqual:status] || ![old[@"history"] isEqual:history];
 #ifdef MM_TESTS
     if (MMRepoIndexTestStep) MMRepoIndexTestStep(@"write", path);
@@ -1125,15 +1350,37 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         NSDictionary *now = MMGitDirsOf(path);
         if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity] || ![MMGitPinOf(path, now) isEqual:pin])
             return [self unverified:path];
+    } else if (keyListed || pinned) {
+        // Step 4: and again after git ran, so a link pointed elsewhere while it ran cannot lend the key another
+        // checkout's facts: the identity the walk listed, and the pin git ran with, must both still hold. What it read
+        // is dropped; the next pass finds the change above and reads it alone.
+        NSDictionary *now = MMGitDirsOf(path);
+        BOOL moved = keyListed && !IsListed(keyListed, now ? MMGitIdentityOf(path, now) : nil);
+        if (!moved && pinned) moved = !now || ![MMGitPinOf(path, now) isEqual:pin];
+        if (moved) {
+            @synchronized (self) { _marked[path] = w; }
+            return nil;
+        }
     }
+    MMGitFacts *g = [MMGitFacts fromValue:value];
+    BOOL current;
     @synchronized (_statusLock) {
         // A change that came while git ran left its drop for the next pass. Until then the status is kept with no
         // fingerprint, as the drop wrote it, so a restart in between computes it again.
-        @synchronized (self) { if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"]; }
-        if (![value isEqual:old]) [_git setValue:value for:path fingerprint:@""];
+        // The cache takes only its own lock and calls nothing here, so it is written in this lock, with the check: a
+        // walk that ends meanwhile sees either both writes or neither.
+        @synchronized (self) {
+            current = [self stillListed:key as:keyListed since:gen];
+            if (current) {
+                if ([_dropped containsObject:path]) [value removeObjectForKey:@"sfp"];
+                _facts[key] = g ?: NSNull.null;
+                if (![value isEqual:old]) [_git setValue:value for:key fingerprint:@""];
+            }
+        }
     }
-    MMGitFacts *g = [MMGitFacts fromValue:value];
-    @synchronized (self) { _facts[path] = g ?: NSNull.null; }
+    // Step 4: a walk listed another checkout at this key while the pass ran. What it read is dropped, and the walk
+    // marked every name for the pass that reads it again; a fresh read is unknown.
+    if (!current) return fresh ? [self unverified:path] : nil;
     return g;
 }
 
@@ -1223,12 +1470,25 @@ static size_t UpdateWidth(void) {
     }
     id g;
     BOOL marked;
-    @synchronized (self) { g = _facts[w.path]; marked = _marked[w.path] != nil; }
+    NSString *key, *saved;
+    id keyListed;
+    NSUInteger gen;
+    @synchronized (self) {
+        key = _keys[w.path] ?: w.path; g = _facts[key]; marked = _marked[w.path] != nil; saved = _saved[w.path];
+        keyListed = _keyIdentities[key]; gen = _walkGen;
+    }
     if (!g && [self loadCaches]) {
-        // Facts from the last launch, until this launch has read the fingerprints.
-        g = [MMGitFacts fromValue:[_git peek:w.path]];
+        // Facts from the last launch, until this launch has read the fingerprints. Issue #318, step 4: only a value
+        // read for the identity the walk listed this name with, so a folder replaced while MinMacs was not running
+        // shows nothing until it is read again.
+        NSDictionary *v = [_git peek:key];
+        g = saved && [v isKindOfClass:NSDictionary.class] && [v[@"id"] isEqual:saved] ? [MMGitFacts fromValue:v] : nil;
         @synchronized (self) {
-            if (g && !_facts[w.path]) _facts[w.path] = g;
+            // Kept only while a walk that ended meanwhile still maps this name to key, listed as it was when read.
+            BOOL current = [(_keys[w.path] ?: w.path) isEqualToString:key] && (_saved[w.path] == saved || [_saved[w.path] isEqual:saved]) &&
+                           [self stillListed:key as:keyListed since:gen];
+            if (!current) g = nil;
+            if (g && !_facts[key]) _facts[key] = g;
             if (!g) _marked[w.path] = w;
         }
         if (!g) marked = YES;
