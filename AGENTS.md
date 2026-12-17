@@ -31,7 +31,7 @@ Never pass `--install` unless the person asks for it. It replaces the app the pe
 - Objective-C, built with clang alone. No Swift, no packages, no Xcode project.
 - macOS 14 is the floor. build.sh passes `-mmacosx-version-min=14.0`, and Info.plist says the same.
 - Every Core symbol uses the prefix `MM`.
-- Keep `SOURCES` in `build.sh` sorted and complete for every `.m` under `Sources/`. No whitespace in source paths. Check with `python3 -I tools/check-sources.py`.
+- Keep `SOURCES` (app) and `ACTOR_SOURCES` (separate actor) in `build.sh` sorted and complete for every `.m` under `Sources/`. No whitespace in source paths. Check with `python3 -I tools/check-sources.py`.
 - A compiler warning fails the build. Keep it at zero.
 - The version lives in Info.plist only. build.sh passes it to the code as `MM_VERSION`.
 

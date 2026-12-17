@@ -249,6 +249,12 @@ Sources/UI/Window/MMWindowWelcomeControl.m
 Sources/UI/Window/MMWindowWords.m
 Sources/main.m
 '
+ACTOR_SOURCES='
+Sources/Actor/MMAuth.m
+Sources/Actor/MMLegacy.m
+Sources/Actor/MMTrash.m
+Sources/Actor/minmacs_act_main.m
+'
 PROBE_SOURCES='
 Sources/Probe/main.c
 Sources/Probe/MMRead.c
@@ -296,17 +302,13 @@ SIGN_IDENTITY=${SIGN_IDENTITY:--}
 : >"$LOG"
 ACTLIB="$BUILD_DIR/libminmacs-act.a"
 [ -z "$TEST_FLAGS" ] || ACTLIB="$BUILD_DIR/libminmacs-act-test.a"
-for src in Sources/Actor/*.c Sources/Probe/MMShared.c Sources/Probe/MMRead.c Sources/Probe/MMWalk.c \
-           Sources/Probe/MMFields.c Sources/Probe/MMActivity.c Sources/Probe/MMGit.c \
-           Sources/Core/V2/MMRing.c Sources/Core/V2/MMState.c Sources/Core/V2/MMPulse.c; do
-  clang $CFLAGS $TEST_FLAGS -DMM_ACTOR_BUILD=1 -c "$src" -o "$CC_TMP/$(basename "$src").o" >>"$LOG" 2>&1 ||
-    { cat "$LOG" >&2; exit 1; }
-done
-libtool -static -o "$ACTLIB" "$CC_TMP"/*.o
+. tools/actor-lib.sh
+build_actor_lib "$CC_TMP" "$ACTLIB" $CFLAGS $TEST_FLAGS >>"$LOG" 2>&1 ||
+  { cat "$LOG" >&2; exit 1; }
 # A separate map per slice also covers dead-stripped symbols.
 for arch in arm64 x86_64; do
   [ "$arch" = arm64 ] || [ "${MM_ARCH:-universal}" = universal ] || continue
-  if ! clang ${CFLAGS%"$ARCHS"} -arch "$arch" $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc Sources/Actor/*.m "$ACTLIB" \
+  if ! clang ${CFLAGS%"$ARCHS"} -arch "$arch" $TEST_FLAGS -DMM_ACTOR_BUILD=1 -fobjc-arc $ACTOR_SOURCES "$ACTLIB" \
     -Xlinker -map -Xlinker "$BUILD_DIR/$ACTOR-$arch.map" \
     -framework Foundation -framework Security -framework LocalAuthentication -o "$CC_TMP/$ACTOR-$arch" >>"$LOG" 2>&1 ||
     grep -q 'warning:' "$LOG"; then cat "$LOG" >&2; exit 1; fi

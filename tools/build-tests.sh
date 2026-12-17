@@ -13,7 +13,8 @@
 # pwd -P)`, `$(uname -m)` and a `$(find Sources ... | LC_ALL=C sort)` with no other pipe or redirection and no
 # -exec, -ok or -delete. A $<x>_cc is clang, and PATH, HOME, TMPDIR, IFS, DYLD_* and the like are never set. Lines
 # inside a heredoc or a quoted string over several lines are not read. A compile with any other command
-# substitution, a pipe, a `;` or a `&&` is refused, so nothing but clang runs.
+# substitution, a pipe, a `;` or a `&&` is refused, so no fixture runs.
+# The actor fixtures also need their static C archive, built below.
 # Fixture programs that link nothing of Sources are left out. Each compile
 # writes its binary and its log into a temporary folder of this run, not where the section would. It fails on an
 # error or on a warning, as the sections' "builds with no warnings" checks do. The compiles run -j at a time.
@@ -91,7 +92,10 @@ for key in keys:
             cmd = re.sub(r'\s-o\s+("[^"]*"|\S+)', ' -o "$BT/bin/%s"' % name, cmd, count=1)
             with open(os.path.join(bt, "jobs", name + ".sh"), "w") as out:
                 out.write("cd %s || exit 2\nBT=%s; MINMACS_HOME=$BT/home; export MINMACS_HOME\n" % (repr(os.getcwd()), repr(bt)))
-                out.write("\n".join(pre) + "\n" + cmd + "\n")
+                out.write("\n".join(pre) + "\n")
+                if key == "v2_act":
+                    out.write('va_lib="$BT/libminmacs-act-test.a"\n')
+                out.write(cmd + "\n")
             jobs += 1
         else:
             rest = clean(s)                              # the allowed $(...) out first, then the shape is checked
@@ -102,6 +106,14 @@ for key in keys:
 if not jobs:
     sys.exit("build-tests: no compile found")
 PY
+
+if [ -f "$BT/jobs/v2_act-1.sh" ]; then
+  . tools/actor-lib.sh
+  mkdir "$BT/actor" || exit 2
+  build_actor_lib "$BT/actor" "$BT/libminmacs-act-test.a" -std=c11 -D_DARWIN_C_SOURCE -ISources \
+    -Wall -Wextra -Werror -mmacosx-version-min=14.0 -O2 -DMM_TEST_MODE=1 >"$BT/actor.log" 2>&1 &&
+    ! grep -q 'warning:' "$BT/actor.log" || { cat "$BT/actor.log" >&2; exit 1; }
+fi
 
 ls "$BT/jobs" | sed 's/\.sh$//' | xargs -P "$J" -I{} sh -c '
   sh "$1/jobs/$2.sh" >"$1/logs/$2.log" 2>&1; r=$?
