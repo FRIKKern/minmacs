@@ -1,0 +1,19 @@
+// Quiet Observatory host. Main thread only. The caller decides when to show and reload it.
+#import "MMObservatoryView.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface MMObservatoryWindow : NSWindowController
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
+@property (nonatomic, readonly) MMObservatoryView *observatory;
+
+/// Read one hud.state.v1 from a physical path without following links. A failed
+/// read or rejected document clears the visible card and preserves the cursor.
+/// Only an enabled review press asks the caller to open review.
+- (BOOL)reloadFromPath:(NSString *)path now:(uint64_t)now monotonicSec:(uint64_t)mono
+               reclaim:(const MMHUDReclaim * _Nullable)reclaim
+      completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion;
+@end
+
+NS_ASSUME_NONNULL_END

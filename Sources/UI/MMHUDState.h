@@ -3,6 +3,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+enum { MMHUDStateMaxBytes = 65535 };
+
 @interface MMHUDRow : NSObject
 @property (nonatomic, readonly) NSString *kind;
 @property (nonatomic, readonly) uint64_t count;
