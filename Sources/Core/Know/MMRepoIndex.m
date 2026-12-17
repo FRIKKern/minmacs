@@ -853,12 +853,14 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         _realDirs = realDirs;
         _pairs = pairMap;
         _pairRoots = realRoots;
-        // A key the last walk listed with another identity, or with one it cannot read now, holds another checkout:
-        // what memory keeps for it goes now, before the update pass reads it again, so no reader sees the replaced
-        // checkout's facts meanwhile. The cached value goes on its first use, by the identity it carries.
+        // A key this walk lists with another identity than the last walk, or lists for the first time, or no longer
+        // lists with one, may hold another checkout than what memory keeps for it, such as facts a read published
+        // before any walk listed it: they go now, before the update pass reads it again, so the walk's identity takes
+        // over and no reader sees the other checkout's facts meanwhile. The cached value goes on its first use, by the
+        // identity it carries.
         for (NSString *p in _facts.allKeys) {
-            id was = _keyIdentities[p];
-            if (![liveKeys containsObject:p] || (was && ![was isEqual:keyIdentities[p] ?: NSNull.null])) [_facts removeObjectForKey:p];
+            id was = _keyIdentities[p], now = keyIdentities[p];
+            if (![liveKeys containsObject:p] || ((was || now) && !(was && [was isEqual:now]))) [_facts removeObjectForKey:p];
         }
         _keyIdentities = keyIdentities;
         _walkGen++;
@@ -1097,6 +1099,11 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     return nil;
 }
 
+/// Issue #318, step 4: YES when identity, read now, is the one a walk listed, NSNull for one it could not read.
+static BOOL IsListed(id listed, NSString *identity) {
+    return identity ? [listed isEqual:identity] : listed == NSNull.null;
+}
+
 /// Reads one worktree's fingerprints and runs git where one moved. Returns the facts, or nil when the path holds
 /// no checkout. ran is YES when git ran, changed when the facts differ from the cached ones.
 - (MMGitFacts *)updateOne:(MMWorktree *)w force:(BOOL)force ran:(BOOL *)ran changed:(BOOL *)changed {
@@ -1169,6 +1176,13 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         [self count:@"freshChangedSinceWalk" by:1];
         return [self unverified:path];
     }
+    // Step 4: an update pass too keeps nothing under a key the walk listed when the checkout this name leads to now is
+    // not the one listed there, as when a link is pointed elsewhere after followLink: checked it. Such a key may hold
+    // what the folder's other names read. Nothing is kept, and the walk this asks for lists the name again.
+    if (!fresh && keyListed && !IsListed(keyListed, identity)) {
+        [self refresh:nil];
+        return nil;
+    }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
     // The checkout as it is now, so history reads whether it is a main checkout from the repo it holds today.
@@ -1231,6 +1245,14 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
         NSDictionary *now = MMGitDirsOf(path);
         if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity] || ![MMGitPinOf(path, now) isEqual:pin])
             return [self unverified:path];
+    } else if (keyListed) {
+        // Step 4: and again after git ran unpinned, so a link pointed elsewhere while it ran cannot lend the key another
+        // checkout's facts.
+        NSDictionary *now = MMGitDirsOf(path);
+        if (!IsListed(keyListed, now ? MMGitIdentityOf(path, now) : nil)) {
+            [self refresh:nil];
+            return nil;
+        }
     }
     MMGitFacts *g = [MMGitFacts fromValue:value];
     BOOL current;
