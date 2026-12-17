@@ -28,5 +28,16 @@ else
   check "ui: the Minnie fixture builds without warnings" 0 1
 fi
 
+# Drive the HUD and a headless Minnie stand-in with explicit snapshots and clocks.
+ui_observatory_hud="$MINMACS_HOME/observatory-hud-$$"
+if clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wstrict-prototypes -Werror \
+    Sources/UI/MMHUDState.m Sources/UI/MMMinnieView.m Sources/UI/MMObservatory.m Sources/UI/MMObservatoryHUD.m \
+    test/ui/observatory_hud.m -framework Cocoa -o "$ui_observatory_hud"; then
+  "$ui_observatory_hud"
+  check "ui: Quiet Observatory cards, cursor and Minnie transitions" 0 "$?"
+else
+  check "ui: the Observatory HUD fixture builds without warnings" 0 1
+fi
+
 # Issue #12: the menu kit and the render check.
 . ./test/ui/ui.sh
