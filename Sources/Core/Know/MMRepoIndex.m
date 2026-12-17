@@ -23,7 +23,7 @@
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
 NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
-NSString *MMGitSavedIdentity(NSString *identity, NSString *path);
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary<NSString *, NSString *> *MMGitPinOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs);
 NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common);
 NSString *MMGitStatusFingerprint(NSDictionary *files);
@@ -351,6 +351,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     NSDictionary<NSString *, id> *_identities;                 // path: MMGitIdentityOf as the last walk listed it, or NSNull
     NSMutableDictionary<NSString *, NSString *> *_keys;        // path: its folder key, as the last walk read it, issue #318
     NSDictionary<NSString *, NSString *> *_saved;              // path: its listed identity, as the git cache keeps it
+    NSDictionary<NSString *, id> *_keyIdentities;              // folder key: the identity the last walk listed it with
     NSMutableDictionary<NSString *, id> *_facts;               // folder key: MMGitFacts, or NSNull when it holds none
     NSMutableDictionary<NSString *, MMWorktree *> *_marked;    // fingerprints to read in the next pass
     NSMutableSet<NSString *> *_dropped;                        // status layers a change dropped
@@ -816,16 +817,18 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         keys[w.path] = key;
         id was = keyIdentity[key];
         keyIdentity[key] = was && ![was isEqual:identities[w.path]] ? NSNull.null : identities[w.path];
-        NSString *keep = [identities[w.path] isKindOfClass:NSString.class] ? MMGitSavedIdentity(identities[w.path], w.path) : nil;
+        NSString *keep = [identities[w.path] isKindOfClass:NSString.class] ? MMGitSavedIdentity(identities[w.path], w.path, d) : nil;
         if (keep) saved[w.path] = keep;
     }
     // A folder's names share its key, so its facts and its cache entry, only when the walk listed each with one
     // identity it could read. Otherwise each name stands alone, and nothing is shared between them.
     for (NSString *p in keys.allKeys) if (keyIdentity[keys[p]] == NSNull.null) keys[p] = p;
     NSMutableSet *liveKeys = [NSMutableSet new];
+    NSMutableDictionary *keyIdentities = [NSMutableDictionary new];
     for (MMWorktree *w in sorted) {
         w.key = keys[w.path];
         [liveKeys addObject:keys[w.path] ?: w.path];
+        if (keys[w.path]) keyIdentities[keys[w.path]] = identities[w.path] ?: NSNull.null;
     }
     NSSet *live = [NSSet setWithArray:[sorted valueForKey:@"path"]];
     BOOL again, changed;
@@ -849,7 +852,14 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         _realDirs = realDirs;
         _pairs = pairMap;
         _pairRoots = realRoots;
-        for (NSString *p in _facts.allKeys) if (![liveKeys containsObject:p]) [_facts removeObjectForKey:p];
+        // A key the last walk listed with another identity, or with one it cannot read now, holds another checkout:
+        // what memory keeps for it goes now, before the update pass reads it again, so no reader sees the replaced
+        // checkout's facts meanwhile. The cached value goes on its first use, by the identity it carries.
+        for (NSString *p in _facts.allKeys) {
+            id was = _keyIdentities[p];
+            if (![liveKeys containsObject:p] || (was && ![was isEqual:keyIdentities[p] ?: NSNull.null])) [_facts removeObjectForKey:p];
+        }
+        _keyIdentities = keyIdentities;
         for (NSString *p in _marked.allKeys) if (![live containsObject:p]) [_marked removeObjectForKey:p];
         // Every fingerprint is read again after a walk. git runs only where one moved.
         for (MMWorktree *w in sorted) _marked[w.path] = w;
@@ -1082,10 +1092,13 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     // Issue #318, step 4: a fresh read of a listed name compares the checkout it leads to now with the listed one
     // before a link is followed below, so a name led elsewhere is unknown and stays where the walk put it: a fresh
     // read never moves a name. Step 3 below compares again with the identity this read keeps.
+    // One whose git dirs or identity cannot be read now is unknown here too, before anything follows a link or
+    // clears what its folder's other names share.
     if (fresh && listed && readable) {
         NSDictionary *now = MMGitDirsOf(path);
         NSString *was = now ? MMGitIdentityOf(path, now) : nil;
-        if (was && ![listed isEqual:was]) {
+        if (!was) return [self unverified:path];
+        if (![listed isEqual:was]) {
             [self count:@"freshChangedSinceWalk" by:1];
             return [self unverified:path];
         }
@@ -1095,6 +1108,8 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     // Step 4: facts are kept per folder, under the key each of its names maps to, read after a link was followed.
     NSString *key = [self keyOf:path];
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
+    // A name that may not be read here says nothing about the folder its other names read: a shared key is left alone.
+    if (!readable && ![key isEqualToString:path]) return nil;
     if (!dirs || !readable) {
         @synchronized (self) {
             *changed = _facts[key] && _facts[key] != NSNull.null; _facts[key] = NSNull.null;
@@ -1137,9 +1152,10 @@ static NSString *RepoOf(NSString *path, NSDictionary *dirs) {
     if (![old isKindOfClass:NSDictionary.class]) old = nil;
     // Step 4: a cached value carries the identity it was read for, in its saved form. One read for another checkout or
     // git dir under this key, as a folder replaced while MinMacs was not running, is dropped, and every layer is read
-    // again. A checkout whose identity cannot be read keeps a value with none, as before.
-    NSString *savedId = identity ? MMGitSavedIdentity(identity, path) : nil;
-    if (old && !(savedId ? [old[@"id"] isEqual:savedId] : old[@"id"] == nil)) old = nil;
+    // again. A checkout whose identity cannot be read keeps a value with none, as before. One whose identity reads but
+    // cannot be saved, on a volume with no UUID, reuses nothing cached and keeps no identity.
+    NSString *savedId = identity ? MMGitSavedIdentity(identity, path, dirs) : nil;
+    if (old && !(identity ? savedId && [old[@"id"] isEqual:savedId] : old[@"id"] == nil)) old = nil;
     NSString *sfp = MMGitStatusFingerprint(files), *hfp = MMGitHistoryFingerprint(files, w.isMain);
     NSMutableDictionary *counts = [NSMutableDictionary new];
     NSDictionary *status = [old[@"status"] isKindOfClass:NSDictionary.class] ? old[@"status"] : nil;

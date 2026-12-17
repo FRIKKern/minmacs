@@ -189,9 +189,11 @@ GO=$("$GT" aliased "$gi_roots" "$gi_root/one/wt" "$gi_fresh")
 check "git: one folder under a root, a root that is a link and its firmlink form keeps one facts entry for every name" \
   "True|True|$gi_firm|1" \
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [len(j['names']) >= 2, any(n.endswith('/alias/link/wt') for n in j['names']), any(n.startswith('/System/Volumes/Data/') for n in j['names']), j['objects']])")"
-check "  and a fresh read through one name runs git status once, and every name reads its answer, each once" \
-  "1|1|True|True|0|0" \
-  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['fresh'], j['statusRuns'], j['seen'] == len(j['names']), j['handed'] == len(j['names']), j['added'], j['unverified']])")"
+check "  and a fresh read through one name runs git status once, and every name reads its answer from the index" \
+  "True|1|1|True|0" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['namesUnique'], j['fresh'], j['statusRuns'], j['seen'] == len(j['names']), j['unverified']])")"
+check "  and withFreshGit:of: hands it to exactly those names, each once, with every path kept as it was" "True|True|True" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['reached'] == j['names'], j['samePaths'], j['handedUnique']])")"
 check "  and the git cache holds one entry for the folder" 1 \
   "$(json "sum(1 for k in j if '/identity/alias/' in k and k.endswith('/wt'))" <"$MINMACS_HOME/git.json")"
 

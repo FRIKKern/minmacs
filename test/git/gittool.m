@@ -813,8 +813,9 @@ static int Relisted(NSString *roots, NSString *path, NSString *how, NSString *ot
 /// Issue #318, step 4, F7: a walk of roots, colon separated, that reach one folder under several names, such as a root
 /// that is a link and the firmlink form /System/Volumes/Data of another. Every name of path's folder must map to one
 /// key and read one facts object. A file lands in the folder with no update pass to see it, then a fresh read through
-/// the name fresh runs git status once, and every name reads its answer, from the index and through withFreshGit:of:,
-/// with no name added.
+/// the name fresh runs git status once, and every name reads its answer, from the index and through withFreshGit:of:.
+/// The facts withFreshGit:of: gives must hold the very same names, each once: none added, dropped, doubled or swapped
+/// for the name the read went through.
 static int Aliased(NSString *roots, NSString *path, NSString *fresh) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     NSMutableArray<NSString *> *rs = [NSMutableArray new];
@@ -840,16 +841,21 @@ static int Aliased(NSString *roots, NSString *path, NSString *fresh) {
     MMGitFacts *g = FreshOff(f);
     runs = Stat(@"statusRuns") - runs;
     MMFacts *handed = [facts withFreshGit:g of:f];
-    NSInteger seen = 0, handedTo = 0;
-    for (MMWorktree *x in names) {
-        if ([ix factsFor:x wait:NO] == g) seen++;
-        if ([handed gitFor:x] == g) handedTo++;
+    NSInteger seen = 0;
+    for (MMWorktree *x in names) if ([ix factsFor:x wait:NO] == g) seen++;
+    // Every entry of handed by its path, in order, and the paths of those that read the fresh answer.
+    NSMutableArray<NSString *> *before = [NSMutableArray new], *after = [NSMutableArray new], *reached = [NSMutableArray new];
+    for (MMWorktree *x in facts.worktrees) [before addObject:x.path];
+    for (MMWorktree *x in handed.worktrees) {
+        [after addObject:x.path];
+        if ([handed gitFor:x] == g) [reached addObject:x.path];
     }
     [ix saveCaches];
-    Print(@{@"names": [[names valueForKey:@"path"] sortedArrayUsingSelector:@selector(compare:)], @"objects": @(objects.count),
+    NSArray *listed = [[names valueForKey:@"path"] sortedArrayUsingSelector:@selector(compare:)];
+    Print(@{@"names": listed, @"namesUnique": @((BOOL)([NSSet setWithArray:listed].count == listed.count)), @"objects": @(objects.count),
             @"fresh": g ? @(g.untracked - untracked) : NSNull.null, @"statusRuns": @(runs), @"seen": @(seen),
-            @"handed": @(handedTo), @"added": @((NSInteger)handed.worktrees.count - (NSInteger)facts.worktrees.count),
-            @"unverified": @(Stat(@"freshUnverified"))});
+            @"reached": [reached sortedArrayUsingSelector:@selector(compare:)], @"samePaths": @((BOOL)[after isEqualToArray:before]),
+            @"handedUnique": @((BOOL)([NSSet setWithArray:after].count == after.count)), @"unverified": @(Stat(@"freshUnverified"))});
     return 0;
 }
 
