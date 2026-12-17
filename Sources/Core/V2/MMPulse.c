@@ -16,7 +16,7 @@ typedef enum {
     Ports, Status, Boolean, One, ID, Verb, Args
 } Kind;
 typedef struct { const char *key; Kind kind; bool nullable; } Field;
-typedef struct { MMPulse *pulse; char *id; } Output;
+typedef struct { MMPulse *pulse; char *id; MMRequest *request; } Output;
 #define KEY(k,t) {#k,t,false}
 #define MAYBE(k,t) {#k,t,true}
 static const Field pulseFields[] = {
@@ -143,6 +143,32 @@ static bool tuple(Reader *r, Kind kind, Output out) {
     return take(r, ']') || (take(r, ',') && MATCH(tags) && take(r, ']'));
 }
 
+static bool arguments(Reader *r, MMRequest *q) {
+    static const char *const names[] = {"domain","id","cursor","limit","findingIds","mode"};
+    if (!take(r,'{')) return false;
+    if (take(r,'}')) return true;
+    do {
+        int k = choice(r,names,6);
+        if (k < 0 || q->keys & (1u << k) || !take(r,':')) return false;
+        q->keys |= 1u << k;
+        switch (k) {
+            case 0: if (!token(r,q->domain,sizeof q->domain,false)) return false; break;
+            case 1: if (!token(r,q->filter,sizeof q->filter,false)) return false; break;
+            case 2: if (!integer(r,&q->cursor)) return false; break;
+            case 3: if (!integer(r,&q->limit) || !q->limit || q->limit > 100) return false; break;
+            case 4:
+                if (!take(r,'[')) return false;
+                do {
+                    if (q->count == 64 || !token(r,q->ids[q->count++],33,true)) return false;
+                } while (take(r,','));
+                if (!take(r,']')) return false;
+                break;
+            case 5: if (!token(r,q->mode,sizeof q->mode,false)) return false; break;
+        }
+    } while (take(r,','));
+    return take(r,'}');
+}
+
 static bool value(Reader *r, Kind kind, Output out) {
     MMPulse *p = out.pulse;
     uint64_t n;
@@ -197,26 +223,37 @@ static bool value(Reader *r, Kind kind, Output out) {
             out.id[r->p - start] = 0;
             return true;
         }
-        case Verb: return literal(r, "\"pulse\"");
-        case Args: return take(r, '{') && take(r, '}');
+        case Verb: return token(r,out.request->verb,sizeof out.request->verb,false);
+        case Args: return arguments(r,out.request);
     }
     return false;
 }
 
-bool MMPulseRequest(const char *bytes, size_t size, const char *host, char id[67]) {
+bool MMParseRequest(const char *bytes, size_t size, const char *host, char id[67], MMRequest *q) {
+    *q = (MMRequest){.limit=100,.mode="reversible"};
     if (!size || size > 65536) return false;
     Reader input = {bytes, bytes + size}, *r = &input;
     MMPulse p = {0};
-    Output out = {&p, id};
+    Output out = {&p, id, q};
     if (!OBJECT(envelope)) return false;
     spaces(r);
-    return r->p == r->end && !strcmp(host, p.host);
+    if (r->p != r->end || strcmp(host,p.host)) return false;
+    if (!strcmp(q->verb,"pulse")) return !q->keys;
+    enum { domain = 1, findingIds = 1 << 4, mode = 1 << 5 };
+    if (!strcmp(q->verb,"inspect")) return (q->keys & (domain | findingIds | mode)) == domain;
+    return !strcmp(q->verb,"propose") && (q->keys & ~mode) == findingIds &&
+        (!strcmp(q->mode,"reversible") || !strcmp(q->mode,"permanent"));
+}
+
+bool MMPulseRequest(const char *bytes, size_t size, const char *host, char id[67]) {
+    MMRequest q;
+    return MMParseRequest(bytes,size,host,id,&q) && !strcmp(q.verb,"pulse");
 }
 
 bool MMPulseValidate(const char *bytes, size_t size, MMPulse *p) {
     if (!size || size > 2048) return false;
     Reader input = {bytes, bytes + size}, *r = &input;
-    Output out = {p, NULL};
+    Output out = {p, NULL, NULL};
     if (!OBJECT(pulseFields)) return false;
     spaces(r);
     if (r->p != r->end) return false;
