@@ -19,8 +19,11 @@
 //   walked <root> <path>                  a walk, a fresh read of path, a second walk and one more fresh read, #318
 //   aliased <roots> <path> <fresh>        a walk of one folder under several names, a fresh read through one, #318
 //   saved <root> <path>                   a walk with the git queue held: what the last launch's cache shows, #318
+//   removed <root> <path> <how>           a fresh read of path, its checkout changed by how, then its removal, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
+#import "Core/Act/MMUndo.h"
+#import "Core/Act/MMWorktreeAct.h"
 #import "Core/Graph/MMGraph.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
@@ -904,6 +907,66 @@ static int Saved(NSString *root, NSString *path) {
     return 0;
 }
 
+/// Issue #318, step 5, F11: a walk of root, a fresh read of path, path's checkout changed by how, then the removal with
+/// the identity that read answered for, as WorkForest's Remove runs it: a pending record, a git bundle, and
+/// MMWorktreeRemove off main. "none" changes nothing, and the removal goes through. "gitfile" writes path's .git again
+/// beside it and renames it over, the same text naming the same admin dir, so only its inode tells. "prune" removes the
+/// folder, prunes and adds it again on its own branch, a new admin dir at the same text, as in F6. Each leaves a clean
+/// checkout git reads whole, at the same HEAD and branch, so every check before step 5 lets it go. The removal must
+/// refuse and keep it, and the staging must put it back where it was.
+static int Removed(NSString *root, NSString *path, NSString *how) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path);
+    if (!w || !w.repo.length) return 2;
+    MMGitFacts *g = FreshOff(w);
+    NSString *identity = g.identity;
+    // The path the finding names: the resolved one, issue #101, not the standardized one that drops /private.
+    NSString *wt = w.realPath.length ? w.realPath : w.path;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dotgit = [w.path stringByAppendingPathComponent:@".git"], *next = [dotgit stringByAppendingString:@".next"];
+    NSString *admin = MMGitDirsOf(w.path)[@"gitDir"];
+    struct stat was, now;
+    BOOL landed = [how isEqualToString:@"none"];
+    if ([how isEqualToString:@"gitfile"]) {
+        landed = lstat(dotgit.fileSystemRepresentation, &was) == 0 && [fm copyItemAtPath:dotgit toPath:next error:nil] &&
+                 rename(next.fileSystemRepresentation, dotgit.fileSystemRepresentation) == 0 &&
+                 lstat(dotgit.fileSystemRepresentation, &now) == 0 && now.st_ino != was.st_ino &&
+                 [MMGitDirsOf(w.path)[@"gitDir"] isEqualToString:admin];
+    } else if ([how isEqualToString:@"prune"]) {
+        BOOL had = admin && stat(admin.fileSystemRepresentation, &was) == 0;
+        [fm removeItemAtPath:w.path error:nil];
+        GitOff(w.repo, @[@"worktree", @"prune"]);
+        GitOff(w.repo, @[@"worktree", @"add", @"-q", w.path, g.branch ?: @"HEAD"]);
+        landed = had && [MMGitDirsOf(w.path)[@"gitDir"] isEqualToString:admin] && stat(admin.fileSystemRepresentation, &now) == 0 &&
+                 now.st_ino != was.st_ino;
+    }
+    __block BOOL ok = NO;
+    __block NSString *error = nil, *headAfter = nil;
+    dispatch_semaphore_t s = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MMUndoRecord *record = [MMUndo.shared begin:@"workforest" kind:@"remove" finding:@"identity-f11" subject:wt
+                                                why:@"F11" by:@"cli" parent:nil payload:nil];
+        NSString *why = record ? nil : @"no record";
+        // No bundle, no removal, as Remove runs it.
+        BOOL bundled = record && ([MMUndo.shared bundle:wt record:record error:&why] != nil ||
+                                  [why hasPrefix:@"every commit is on a remote"]);
+        if (bundled) { why = nil; ok = MMWorktreeRemove(w.repo, wt, identity, @[], record, &why); }
+        if (record) [MMUndo.shared finish:record ok:ok freed:0 error:ok ? nil : why ?: @"it failed"];
+        error = why;
+        if (!ok) headAfter = MMGit(wt, @[@"rev-parse", @"HEAD"], 10, NULL);
+        dispatch_semaphore_signal(s);
+    });
+    dispatch_semaphore_wait(s, DISPATCH_TIME_FOREVER);
+    Drain();
+    Print(@{@"landed": @((BOOL)landed), @"identity": @((BOOL)(identity.length > 0)), @"removed": @((BOOL)ok),
+            @"error": error ?: NSNull.null, @"gone": @((BOOL)![fm fileExistsAtPath:wt]),
+            @"keptHead": @((BOOL)(g.head.length && [[headAfter stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:g.head])),
+            @"listed": @((BOOL)(MMGitDirsOf(wt) != nil))});
+    return 0;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: gittool <command> [args]\n"); return 2; }
@@ -943,6 +1006,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"walked"] && a.count == 2) return Walked(a[0], a[1]);
         if ([cmd isEqualToString:@"aliased"] && a.count == 3) return Aliased(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"saved"] && a.count == 2) return Saved(a[0], a[1]);
+        if ([cmd isEqualToString:@"removed"] && a.count == 3) return Removed(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");

@@ -41,6 +41,7 @@ static const NSUInteger kBranchCommits = 200;      // branch commits compared on
 @property (readwrite) BOOL onRemote, upstreamGone, upstreamUnknown;
 @property (readwrite) NSDate *lastCommit;
 @property (readwrite, copy) NSString *subject;
+@property (readwrite, copy) NSString *identity;
 @end
 
 static NSArray<NSString *> *MergeWords(void) {
@@ -73,6 +74,13 @@ static NSInteger Int(id v, NSInteger dflt) { return [v isKindOfClass:NSNumber.cl
     NSUInteger m = [MergeWords() indexOfObject:Str(h[@"merged"]) ?: @"none"];
     g.merged = m == NSNotFound ? MMMergedNone : (MMMergeKind)m;
     if ([h[@"lastCommit"] isKindOfClass:NSNumber.class]) g.lastCommit = [NSDate dateWithTimeIntervalSince1970:[h[@"lastCommit"] doubleValue]];
+    return g;
+}
+
+/// Issue #318, step 5: the same, for the checkout identity names, as a fresh read verified it. Never kept in the cache.
++ (instancetype)fromValue:(NSDictionary *)v identity:(NSString *)identity {
+    MMGitFacts *g = [self fromValue:v];
+    g.identity = identity;
     return g;
 }
 

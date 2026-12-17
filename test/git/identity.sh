@@ -219,3 +219,21 @@ rm -rf "$gi_root/wt"; gq -C "$gi_root/repo" worktree prune; gq -C "$gi_root/repo
 GO=$("$GT" saved "$gi_root" "$gi_root/wt")
 check "git: a folder replaced while MinMacs was not running drops its saved facts, which are not shown" \
   "True|None|0|wt|0" "$(gi_saved)"
+
+# Step 5: a removal compares the identity its fresh read answered for with the live one before git moves the checkout
+# and again right before git worktree remove, F11. Each change leaves a clean checkout at the same HEAD and branch,
+# back-pointer and all, which every check before step 5 lets go: only the identity tells it is another .git or admin dir.
+gi_removed() { printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['landed'], j['identity'], j['removed'], j['error'], j['gone'], j['keptHead'], j['listed']])"; }
+gi_kept="cannot verify: it is not the checkout its git facts were read for"
+gi_root="$G/identity/remove-none"; gi_fixture "$gi_root"
+GO=$("$GT" removed "$gi_root" "$gi_root/wt" none)
+check "git: a removal of the very checkout its fresh read answered for goes through" \
+  "True|True|True|None|True|False|False" "$(gi_removed)"
+gi_root="$G/identity/remove-gitfile"; gi_fixture "$gi_root"
+GO=$("$GT" removed "$gi_root" "$gi_root/wt" gitfile)
+check "git: a .git written again and renamed over after the fresh read, the same text, refuses the removal and keeps it" \
+  "True|True|False|$gi_kept|False|True|True" "$(gi_removed)"
+gi_root="$G/identity/remove-prune"; gi_fixture "$gi_root"
+GO=$("$GT" removed "$gi_root" "$gi_root/wt" prune)
+check "git: git worktree prune and add at the same path after the fresh read refuses the removal and keeps it" \
+  "True|True|False|$gi_kept|False|True|True" "$(gi_removed)"
