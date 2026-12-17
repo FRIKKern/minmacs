@@ -15,10 +15,12 @@
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Senses/MMFolders.h"
 #import "Core/Senses/MMVolumes.h"
+#import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
 #include <os/lock.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
+#include <time.h>
 
 // MMGitFacts.m
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
@@ -42,6 +44,15 @@ NSNotificationName const MMRepoIndexFactsDidChangeNotification = @"MMRepoIndexFa
 static const NSTimeInterval kWalkGap = 10;      // at most one walk this often while folders change
 static const NSInteger kRootDepth = 4;          // as deep as the worker walks below a root
 static const NSTimeInterval kSizeGap = 60;      // a stale size is walked again at most this often per worktree
+static const NSTimeInterval kUnverifiedGap = 60;    // issue #318: at most one unknown row per path and why this often
+static const NSUInteger kUnverifiedKept = 256;      // the paths and whys that gap is kept for, at most
+static const NSUInteger kUnverifiedPathMax = 1024;  // the longest path an unknown row holds, in UTF-16 units
+
+NSString *const MMLogUnverifiedTable = @"unverified";
+
+/// Issue #318, section 4: the queue the rows of MMLogUnverifiedTable are written on, so a fresh read never waits on
+/// SQLite and writes no row while it holds a lock. saveCaches waits for it.
+static dispatch_queue_t UnverifiedLogQueue(void) { return MMQueue(@"core", @"git.unverified", QOS_CLASS_UTILITY); }
 
 /// The folders a walk never enters, from WorkForest's caches list.
 static NSArray<NSString *> *SkipNames(void) {
@@ -408,6 +419,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     MMFactCache *git, *patchIds, *sizes;
     @synchronized (self) { git = _git; patchIds = _patchIds; sizes = _sizes; }
     [git saveNow]; [patchIds saveNow]; [sizes saveNow];
+    dispatch_sync(UnverifiedLogQueue(), ^{});   // section 4: the unknown rows queued so far are in the log
 }
 
 - (void)count:(NSString *)key by:(NSInteger)n {
@@ -1126,10 +1138,47 @@ typedef NS_ENUM(NSInteger, MMFollow) {
     return NO;
 }
 
+/// Section 4: path as a row holds it, cut to kUnverifiedPathMax units at a character's start.
+static NSString *UnverifiedLogPath(NSString *path) {
+    if (path.length <= kUnverifiedPathMax) return path;
+    return [path substringToIndex:[path rangeOfComposedCharacterSequenceAtIndex:kUnverifiedPathMax].location];
+}
+
+/// Section 4: YES when a row for path and why may be written now, and notes the time. One per path and why a minute,
+/// so a caller that asks again and again cannot fill the log. At most kUnverifiedKept are kept; with all of them
+/// newer than a minute a new one writes no row, so memory stays bounded too.
+static BOOL UnverifiedLogDue(NSString *path, NSString *why) {
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static NSMutableDictionary<NSString *, NSNumber *> *last;   // "why\npath": seconds of its last row
+    NSString *k = [NSString stringWithFormat:@"%@\n%@", why, path];
+    double now = (double)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / NSEC_PER_SEC;
+    BOOL due = NO;
+    os_unfair_lock_lock(&lock);
+    if (!last) last = [NSMutableDictionary new];
+    NSNumber *was = last[k];
+    if (!was && last.count >= kUnverifiedKept)
+        for (NSString *x in last.allKeys) if (now - last[x].doubleValue >= kUnverifiedGap) [last removeObjectForKey:x];
+    if (was ? now - was.doubleValue >= kUnverifiedGap : last.count < kUnverifiedKept) { last[k] = @(now); due = YES; }
+    os_unfair_lock_unlock(&lock);
+    return due;
+}
+
 /// Issue #318: a fresh read that cannot confirm which checkout and git dir it read. It answers nil, keeps nothing and
-/// changes no name, since only a walk adds or evicts one: it asks for a walk, which reads the git dirs again.
-- (MMGitFacts *)unverified:(NSString *)path {
+/// changes no name, since only a walk adds or evicts one: it asks for a walk, which reads the git dirs again. Section
+/// 4: the log gets a row, {path, why}, as MMLogUnverifiedTable says, and nothing else: no notice and no alert. Only a
+/// fresh read comes here, and every caller holds no lock.
+- (MMGitFacts *)unverified:(NSString *)path why:(NSString *)why {
     [self count:@"freshUnverified" by:1];
+    NSString *shown = UnverifiedLogPath(path ?: @"");
+    if (shown.length && UnverifiedLogDue(shown, why)) {
+        [self count:@"unverifiedLogged" by:1];
+        NSDictionary *body = @{@"path": shown, @"why": why};
+        dispatch_async(UnverifiedLogQueue(), ^{
+            MMLogWhenOpen(^(MMLog *log) {
+                [log append:MMLogUnverifiedTable rid:nil expert:@"workforest" subject:shown state:@"unknown" body:body];
+            });
+        });
+    }
     [self refresh:nil];
     return nil;
 }
@@ -1176,10 +1225,10 @@ static BOOL IsListed(id listed, NSString *identity) {
     if (fresh && listed && readable) {
         NSDictionary *now = MMGitDirsOf(path);
         NSString *was = now ? MMGitIdentityOf(path, now) : nil;
-        if (!was) return [self unverified:path];
+        if (!was) return [self unverified:path why:@"unreadable"];
         if (![listed isEqual:was]) {
             [self count:@"freshChangedSinceWalk" by:1];
-            return [self unverified:path];
+            return [self unverified:path why:@"changed-since-walk"];
         }
     }
     // A checkout a retargeted link now names is another folder: its git dirs and every fact are read again. Step 4: the
@@ -1188,7 +1237,7 @@ static BOOL IsListed(id listed, NSString *identity) {
     // meanwhile is read again in the next pass, or is unknown to a fresh read.
     MMFollow followed = readable ? [self followLink:w since:gen changed:changed] : MMFollowNone;
     if (followed == MMFollowStale || followed == MMFollowDropped) {
-        if (fresh) return [self unverified:path];
+        if (fresh) return [self unverified:path why:@"moved"];
         if (followed == MMFollowDropped) [self refresh:nil];
         else @synchronized (self) { _marked[path] = w; }
         return nil;
@@ -1256,7 +1305,7 @@ static BOOL IsListed(id listed, NSString *identity) {
         // A fresh read of a listed name whose git dirs cannot be read again is unknown, and clears nothing. A name
         // that may not be read says nothing about its folder. Nor does one whose key another listed name shares: that
         // name's own pass reads the folder. Only a key this name alone holds is marked as holding no checkout.
-        if (fresh && listed && readable) return [self unverified:path];
+        if (fresh && listed && readable) return [self unverified:path why:@"unreadable"];
         // The cache takes only its own lock and calls nothing here, so it is written in this lock, with the check.
         @synchronized (self) {
             if ([self keyShared:key besides:path] || ![self stillListed:key as:keyListed since:gen]) return nil;
@@ -1271,7 +1320,7 @@ static BOOL IsListed(id listed, NSString *identity) {
     // pass reads it, step 4, for the identity the cached value carries.
     NSString *identity = MMGitIdentityOf(path, dirs);
     NSDictionary *pin = fresh ? MMGitPinOf(path, dirs) : nil;
-    if (fresh && (!identity || !pin)) return [self unverified:path];
+    if (fresh && (!identity || !pin)) return [self unverified:path why:identity ? @"unpinned" : @"unreadable"];
     // Step 4: an update pass pins its git too, so a link flipped A to B and back while git runs cannot read B for A.
     // The pin is made only right before git runs, so a pass that runs none reads no realpath for it. One that cannot
     // be made runs no git and keeps nothing, as a fresh read does: unpinned git could read another folder.
@@ -1283,7 +1332,7 @@ static BOOL IsListed(id listed, NSString *identity) {
     // the start, so a walk that ends meanwhile and no longer lists path cannot let this read skip the compare.
     if (fresh && listed && ![listed isEqual:identity]) {
         [self count:@"freshChangedSinceWalk" by:1];
-        return [self unverified:path];
+        return [self unverified:path why:@"changed-since-walk"];
     }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
@@ -1350,7 +1399,7 @@ static BOOL IsListed(id listed, NSString *identity) {
     if (fresh) {
         NSDictionary *now = MMGitDirsOf(path);
         if (![now isEqual:dirs] || ![MMGitIdentityOf(path, now) isEqualToString:identity] || ![MMGitPinOf(path, now) isEqual:pin])
-            return [self unverified:path];
+            return [self unverified:path why:@"changed-during-read"];
     } else if (keyListed || pinned) {
         // Step 4: and again after git ran, so a link pointed elsewhere while it ran cannot lend the key another
         // checkout's facts: the identity the walk listed, and the pin git ran with, must both still hold. What it read
@@ -1383,7 +1432,7 @@ static BOOL IsListed(id listed, NSString *identity) {
     }
     // Step 4: a walk listed another checkout at this key while the pass ran. What it read is dropped, and the walk
     // marked every name for the pass that reads it again; a fresh read is unknown.
-    if (!current) return fresh ? [self unverified:path] : nil;
+    if (!current) return fresh ? [self unverified:path why:@"relisted"] : nil;
     return g;
 }
 

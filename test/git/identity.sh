@@ -237,3 +237,17 @@ gi_root="$G/identity/remove-prune"; gi_fixture "$gi_root"
 GO=$("$GT" removed "$gi_root" "$gi_root/wt" prune)
 check "git: git worktree prune and add at the same path after the fresh read refuses the removal and keeps it" \
   "True|True|False|$gi_kept|False|True|True" "$(gi_removed)"
+
+# Section 4: each fresh read that answers unknown writes a row to the log, MMLogUnverifiedTable, and nothing else. A
+# new admin dir at the same text while the walk it asks for waits: three unknown reads in a row write one row between
+# them, so a caller that asks again and again cannot fill the log, and a read that answers writes none.
+gi_root="$G/identity/logged"; gi_fixture "$gi_root"
+GO=$("$GT" logged "$gi_root" "$gi_root/wt")
+check "git: a fresh read that answers writes no row to the log" "True|wt|0" \
+  "$(gi_field landed)|$(gi_field known)|$(gi_field loggedKnown)"
+check "  and three unknown reads in a row, each changed since the walk, write one row between them" "nil,nil,nil|3|3|1" \
+  "$(gi_field unknown)|$(gi_field unverified)|$(gi_field changedSinceWalk)|$(gi_field logged)"
+check "  and the row names the path asked for, unknown and why, and holds nothing else" \
+  "['workforest|unknown|changed-since-walk|name|path,why']" "$(gi_field rows)"
+check "  and once the walk lists the new admin dir, a fresh read answers and writes no row" "wt|1" \
+  "$(gi_field again)|$(gi_field loggedAfter)"
