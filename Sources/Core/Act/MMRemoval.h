@@ -300,7 +300,8 @@ NSArray<NSDictionary *> *MMRemovalTrashStranded(MMUndoRecord *r, NSSet<NSString 
 NSArray<NSString *> *MMRemovalTrashesOf(NSString *from, NSString *volumes);
 /// The Trash folder trash, open as a folder for MMRemovalTrashStranded to look in, or -1. Every name from the Trash up
 /// to its volume, for a volume's .Trashes/<uid>, or the Trash alone else, is opened from the one above it with
-/// O_NOFOLLOW, so the look never goes through a link, issue #113. On -1, *why says why in words: a link, not a folder,
+/// O_NOFOLLOW, so the look never goes through a link, issue #113. Each folder above the Trash is opened for search
+/// only, as a volume's .Trashes, 01333, lets its owner search it and never list it. On -1, *why says why in words: a link, not a folder,
 /// or a refused look; nil when there is no such folder, which holds nothing. The caller closes what it gets.
 int MMRemovalTrashOpen(NSString *trash, NSString **why);
 /// What the records' "trashed" lists name, each Trash path with its id, for MMRemovalTrashStranded, and what the Trash

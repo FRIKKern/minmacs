@@ -140,13 +140,15 @@ int MMRemovalTrashOpen(NSString *trash, NSString **why) {
     if (![trash hasPrefix:@"/"] || names.count < steps + 2) { if (why) *why = kRefused; return -1; }
     NSString *at = trash;
     for (NSUInteger i = 0; i < steps; i++) at = at.stringByDeletingLastPathComponent;
-    int fd = open(at.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
+    // Every folder above the Trash is opened for search only: a volume's .Trashes is 01333, which lets its owner
+    // search it and never list it. Only the Trash itself, which is listed, is opened for reading.
+    int fd = open(at.fileSystemRepresentation, O_SEARCH | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) { if (why && errno != ENOENT) *why = kRefused; return -1; }
     // Issue #113: each name from there down is opened as the folder it is, never through a link, so nothing can turn
     // the Trash, or a volume's .Trashes above it, into a link between a check and the look.
     for (NSUInteger i = names.count - steps; i < names.count; i++) {
         at = [at stringByAppendingPathComponent:names[i]];
-        int next = openat(fd, names[i].fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        int next = openat(fd, names[i].fileSystemRepresentation, (i + 1 < names.count ? O_SEARCH : O_RDONLY) | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         int err = errno;
         if (next >= 0) { close(fd); fd = next; continue; }
         struct stat st;
@@ -200,8 +202,14 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
         int copy = dup(dir);
         DIR *list = copy >= 0 ? fdopendir(copy) : NULL;
         if (!list) { if (copy >= 0) close(copy); close(dir); refused = refused ?: kRefused; continue; }
-        struct dirent *d;
-        while ((d = readdir(list))) {
+        // A listing that fails partway is a refused look: what it found in this Trash is not believed, and nothing is
+        // said gone. readdir answers NULL at the end and on an error alike, so errno tells them apart.
+        NSUInteger before = found.count;
+        BOOL broken = NO;
+        for (;;) {
+            errno = 0;
+            struct dirent *d = readdir(list);
+            if (!d) { broken = errno != 0; break; }
             if (!strcmp(d->d_name, ".") || !strcmp(d->d_name, "..")) continue;
             struct stat st;
             // A folder that lists its names and refuses a look at each, as one with no search right does.
@@ -216,6 +224,10 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
         }
         closedir(list);
         close(dir);
+        if (broken) {
+            [found removeObjectsInRange:NSMakeRange(before, found.count - before)];
+            refused = refused ?: kRefused;
+        }
     }
     if (found.count == 1) x[@"to"] = found.firstObject;
     else if (found.count > 1) x[@"several"] = @YES;

@@ -123,6 +123,16 @@ static void TrashRefused(void) {
       [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@ | %@", opened(under(@"Ext")), opened(under(@"Lnk")), opened(under(@"Flat")), opened(under(@"File")),
        opened(under(@"None")), opened(homeTrash)]);
 
+    // A volume's .Trashes as macOS makes it, 01333: its owner may search it and never list it. The Trash below it
+    // still opens, so a real volume's Trash is looked in, not refused.
+    NSString *sticky = under(@"Sticky");
+    [fm createDirectoryAtPath:sticky withIntermediateDirectories:YES attributes:nil error:nil];
+    chmod(sticky.stringByDeletingLastPathComponent.fileSystemRepresentation, 01333);
+    NSString *stickyOpened = opened(sticky);
+    BOOL unlisted = [fm contentsOfDirectoryAtPath:sticky.stringByDeletingLastPathComponent error:nil] == nil;
+    chmod(sticky.stringByDeletingLastPathComponent.fileSystemRepresentation, 0700);
+    T(@"trash refused, a volume's .Trashes at 01333, which cannot be listed: the Trash below it opens", @"yes open", [NSString stringWithFormat:@"%@ %@", YN(unlisted), stickyOpened]);
+
     // L5. A volumes folder of the check's own, Volumes/Ext, reached by a link from elsewhere, and Volumes/Boot, a link
     // to a folder outside it, as /Volumes/Macintosh HD is a link to /.
     NSString *vols = [base stringByAppendingPathComponent:@"Volumes"], *ext = [vols stringByAppendingPathComponent:@"Ext"];
