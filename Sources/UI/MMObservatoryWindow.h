@@ -8,8 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
 @property (nonatomic, readonly) MMObservatoryView *observatory;
 
-/// Read one hud.state.v1 from a physical path without following links. A failed
-/// read or rejected document clears the visible card and preserves the cursor.
+/// Read one hud.state.v1. The parent may contain links, but the file itself
+/// must be a regular file, never a link. A failed read or rejected document
+/// clears the visible card and preserves the cursor.
 /// Only an enabled review press asks the caller to open review.
 - (BOOL)reloadFromPath:(NSString *)path now:(uint64_t)now monotonicSec:(uint64_t)mono
                reclaim:(const MMHUDReclaim * _Nullable)reclaim
