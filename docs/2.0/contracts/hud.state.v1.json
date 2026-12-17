@@ -87,7 +87,9 @@
           "kind": {
             "enum": [
               "builds",
-              "agents"
+              "agents",
+              "trees",
+              "protected"
             ]
           },
           "count": {

@@ -14,7 +14,7 @@ fixture_run 180 "$v2_dir/read" "$MINMACS_HOME/vr"
 check "pulse: strict bounds, cursor, private files and concurrent publication" 0 "$?"
 
 clang -std=c11 -D_DARWIN_C_SOURCE -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 -ISources \
-  test/v2_pulse/failures.c Sources/Daemon/MMSample.c Sources/Core/V2/MMPhaseEngine.c \
+  test/v2_pulse/failures.c Sources/Daemon/MMSample.c Sources/Daemon/MMInventory.c Sources/Daemon/MMWatch.c Sources/Daemon/MMPlan.c Sources/Probe/MMShared.c Sources/Probe/MMActivity.c Sources/Core/V2/MMPhaseEngine.c \
   Sources/Core/V2/MMRing.c Sources/Core/V2/MMPulse.c -o "$v2_dir/failures"
 check "daemon: build fault injection fixture" 0 "$?"
 fixture_run 20 "$v2_dir/failures" "$MINMACS_HOME/vf"

@@ -21,3 +21,11 @@ MMPulseAge MMPulseReadFile(int dir, const char *host, uint64_t now, MMPulse *cur
 // Retain the exact validated wire bytes for lossless forwarding.
 bool MMPulseValidate(const char *bytes, size_t size, MMPulse *pulse);
 bool MMPulseRequest(const char *bytes, size_t size, const char *host, char id[67]);
+
+typedef struct {
+    char verb[10], domain[12], filter[65], mode[12], ids[64][33];
+    uint64_t cursor, limit;
+    unsigned count, keys;
+} MMRequest;
+
+bool MMParseRequest(const char *bytes, size_t size, const char *host, char id[67], MMRequest *request);

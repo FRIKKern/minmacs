@@ -1,6 +1,7 @@
 // The append-only log in SQLite, pattern P38 and decision 5. Noo-Noo's audit.go writes one JSONL line per action.
 // This keeps the same idea in one SQLite file: a row is never changed, and a new state is a new row with the same rid.
 // Triggers refuse UPDATE and DELETE on the rows table, so no code path can rewrite history.
+#import "Core/MMStabilization.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Runtime/MMRuntime.h"
@@ -205,6 +206,32 @@ static const char *kColumns = "row, rid, tbl, expert, subject, state, at, body";
 static _Atomic NSUInteger gMainQueries;
 NSUInteger MMLogMainThreadQueries(void) { return gMainQueries; }
 
+/// Accounting must see every receipt, including repeated rids. Never expose a partial result.
+- (BOOL)usageSince:(NSDate *)since rows:(NSArray<MMLogEntry *> **)rows {
+    if (rows) *rows = nil;
+    if (!_db || !since || !rows) return NO;
+    if (NSThread.isMainThread) gMainQueries++;
+    __block BOOL ok = NO;
+    NSMutableArray *all = [NSMutableArray new];
+    dispatch_sync(_q, ^{
+        sqlite3_stmt *st = NULL;
+        const char *sql = "SELECT row,rid,tbl,expert,subject,state,at,body FROM rows WHERE tbl='usage' AND at>=?";
+        if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) != SQLITE_OK) return;
+        int rc = sqlite3_bind_double(st, 1, since.timeIntervalSince1970);
+        if (rc == SQLITE_OK) {
+            while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+                MMLogEntry *entry = EntryFrom(st);
+                if (!entry.body.count || !entry.expert.length || !isfinite(entry.at.timeIntervalSince1970) ||
+                    sqlite3_column_type(st, 6) != SQLITE_FLOAT || sqlite3_column_type(st, 7) != SQLITE_TEXT) break;
+                [all addObject:entry];
+            }
+        }
+        ok = sqlite3_finalize(st) == SQLITE_OK && rc == SQLITE_DONE;
+    });
+    if (ok) *rows = [all copy];
+    return ok;
+}
+
 /// Runs a query with text and double arguments and collects the rows.
 - (NSArray<MMLogEntry *> *)select:(NSString *)sql args:(NSArray *)args {
     if (NSThread.isMainThread) gMainQueries++;
@@ -352,6 +379,7 @@ void MMLogSetting(NSString *key, id old, id now, NSString *by) {
 }
 
 void MMSetSetting(NSString *key, id value, NSString *by) {
+    if (!MMLegacyEffectsAllowed()) return;
     if (!key.length) return;
     id old = MMPref(key);
     MMSetPref(key, value);

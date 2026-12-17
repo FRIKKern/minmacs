@@ -51,6 +51,7 @@
 @interface MMMinMacsVerbValue : NSObject
 @property (copy) NSString *verb, *usage;
 @property BOOL mutates;
+@property (copy) BOOL (^validate)(MMArgs *args);
 @property (copy) int (^run)(MMArgs *args);
 @end
 @implementation MMMinMacsVerbValue

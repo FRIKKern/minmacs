@@ -109,6 +109,23 @@ if [ "$wn_mr" = 0 ] && ! assert_browser_allowed; then
   wn_mr=refused
 fi
 if [ "$wn_mr" = 0 ]; then
+  if [ "$(uname -m)" = arm64 ]; then
+    wn_asan="$wn_dir/windowtips-$$"
+    $wn_cc -fsanitize=address -fno-omit-frame-pointer $(find Sources/UI -name '*.m' | LC_ALL=C sort) \
+      Sources/Core/MMSpecs.m test/window/memory.m -framework Cocoa -framework QuartzCore \
+      -o "$wn_asan" >"$wn_dir/asan-build.log" 2>&1
+    wn_ar=$?
+    check "window: the AddressSanitizer tooltip fixture builds" 0 "$wn_ar"
+    if [ "$wn_ar" = 0 ]; then
+      MINMACS_HOME="$wn_home" "$wn_asan" tips >"$wn_dir/asan.out" 2>"$wn_dir/asan.err"
+      wn_ar=$?
+      check "window: 100 cycles on seven tooltip surfaces under AddressSanitizer" "0 1" \
+        "$wn_ar $(grep -c '100 hover.*yes.*yes$' "$wn_dir/asan.out")"
+      [ "$wn_ar" = 0 ] || tail -30 "$wn_dir/asan.err"
+    else
+      tail -20 "$wn_dir/asan-build.log"
+    fi
+  fi
   # A rest of 3 seconds in place of the app's 45, so the section stays short.
   MINMACS_HOME="$wn_home" "$wn_mem" 3 >"$wn_dir/memory.out" 2>"$wn_dir/memory.err"
   wn_x=$?
@@ -234,18 +251,19 @@ check "window: the keep-awake state still has the keys the lid switch reads" 8 \
 # it. gh runs on its own queue, through MMRun with a time limit, and nowhere else.
 check "window: only the controller asks gh for a pull request, on the prs queue, through MMRun with a time limit" "Sources/Shell/MMWindowControllerPresses.m 1 1 0" \
   "$(grep -rl 'MMPulls.shared want:' Sources | tr '\n' ' ' | sed 's/ $//') $(grep -c 'MMQueue(@"workforest", @"prs", QOS_CLASS_UTILITY)' Sources/Core/Know/MMPulls.m) $(grep -c 'r = MMRun(gh, MMPullArguments(w\[@"branch"\]), nil, GhEnvironment(gh), w\[@"folder"\], self.timeout, &out, &err);' Sources/Core/Know/MMPulls.m) $(grep -rlE 'MMPullArguments\(' Sources | grep -vc 'Core/Know/MMPulls')"
-wn_p1=$(MINMACS_HOME="$wn_home" "$BIN" trees prs off 2>/dev/null)
-wn_p2=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
-MINMACS_HOME="$wn_home" "$BIN" trees prs on >/dev/null 2>&1
-wn_p3=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
+. "$ROOT/test/lib/legacy-cli.sh"
+wn_p1=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs off 2>/dev/null)
+wn_p2=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs --json 2>/dev/null | json "j['pullRequests']")
+MINMACS_HOME="$wn_home" "$fixture_cli" trees prs on >/dev/null 2>&1
+wn_p3=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs --json 2>/dev/null | json "j['pullRequests']")
 check "window: trees prs off and on set the pref, and --json says it" "off: MinMacs asks GitHub nothing about pull requests|False|True" "$wn_p1|$wn_p2|$wn_p3"
-MINMACS_HOME="$wn_home" "$BIN" trees prs off >/dev/null 2>&1
-wn_p4=$(MINMACS_HOME="$wn_home" "$BIN" trees prs on --dry-run 2>/dev/null)
-wn_p5=$(MINMACS_HOME="$wn_home" "$BIN" trees prs on --dry-run --json 2>/dev/null | json "j['dryRun']")
-wn_p6=$(MINMACS_HOME="$wn_home" "$BIN" trees prs --json 2>/dev/null | json "j['pullRequests']")
+MINMACS_HOME="$wn_home" "$fixture_cli" trees prs off >/dev/null 2>&1
+wn_p4=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs on --dry-run 2>/dev/null)
+wn_p5=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs on --dry-run --json 2>/dev/null | json "j['dryRun']")
+wn_p6=$(MINMACS_HOME="$wn_home" "$fixture_cli" trees prs --json 2>/dev/null | json "j['pullRequests']")
 check "window: trees prs on --dry-run says it would turn on, carries dryRun and changes nothing" "Pull requests would turn on. Dry run. Nothing was changed.|True|False" "$wn_p4|$wn_p5|$wn_p6"
-MINMACS_HOME="$wn_home" "$BIN" trees prs on >/dev/null 2>&1
-MINMACS_HOME="$wn_home" "$BIN" trees prs maybe >/dev/null 2>&1
+MINMACS_HOME="$wn_home" "$fixture_cli" trees prs on >/dev/null 2>&1
+MINMACS_HOME="$wn_home" "$fixture_cli" trees prs maybe >/dev/null 2>&1
 check "window: trees prs takes on or off only" 2 "$?"
 
 echo "-- minmacs window"

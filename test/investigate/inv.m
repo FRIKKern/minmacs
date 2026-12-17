@@ -4,7 +4,7 @@
 //   inv unit <fixture folder>     the scope checks, one line each: name, want, got
 //   inv card                      the card note and action of LocoHost and WorkForest from a run in memory
 //   inv start <subject>           the app's path: a run on its own queue, then the card's state, as checks
-//   inv dispatch <subject>        a Haiku look through the broker's entry point, then the in-memory estimate
+//   inv dispatch <subject>        a Sonnet look through the broker's entry point, then the in-memory estimate
 //   inv app <verb> [args]         a verb as the app runs it, handed over core.sock
 //   inv <verb> [args]             a verb as the cold CLI runs it, _investigate-tools included
 #import <Foundation/Foundation.h>
@@ -68,15 +68,15 @@ static int DispatchLook(NSString *name) {
         MMInvestigateSubject *subject = [MMInvestigateSubject named:name snapshot:Snapshot() cwd:nil];
         NSString *error = nil;
         MMInvestigations *investigations = MMInvestigations.shared;
-        MMInvestigation *run = [investigations dispatch:subject tier:@"haiku" question:nil
+        MMInvestigation *run = [investigations dispatch:subject request:[MMReviewRequest new] tier:@"sonnet" question:nil
                                                  system:@"Look at the fixture." schema:nil json:nil error:&error];
-        if (run.answer && [run.model isEqualToString:@"haiku"]) {
+        if (run.answer && [run.model isEqualToString:@"sonnet"]) {
             MMInvestigateEstimate *estimate = investigations.estimate;
-            Out(@"a Haiku run leaves the in-memory Opus estimate alone", @"460 3",
+            Out(@"a Sonnet run leaves the in-memory Haiku estimate alone", @"460 3",
                 [NSString stringWithFormat:@"%ld %ld", (long)estimate.tokens, (long)estimate.basedOn]);
             status = 0;
         } else {
-            fprintf(stderr, "Expected a Haiku answer: %s\n", (error ?: run.model ?: @"no answer").UTF8String);
+            fprintf(stderr, "Expected a Sonnet answer: %s\n", (error ?: run.model ?: @"no answer").UTF8String);
         }
         dispatch_semaphore_signal(finished);
     });

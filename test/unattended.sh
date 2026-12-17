@@ -83,7 +83,8 @@ fi
 
 echo "-- the CLI with nobody at the terminal: every verb ends within its limit"
 un_home="$un_dir/cli"; mkdir -p "$un_home"
-un_bin() { un_limit 60 env MINMACS_HOME="$un_home" MINMACS_COLD=1 "$BIN" "$@"; }
+. "$ROOT/test/lib/legacy-cli.sh"
+un_bin() { un_limit 60 env MINMACS_HOME="$un_home" MINMACS_COLD=1 "$fixture_cli" "$@"; }
 un_verbs=$(un_bin help --json </dev/null | json "' '.join(v['verb'] for v in j['verbs'])")
 check "D3: help lists the unattended verb" yes "$(printf '%s\n' $un_verbs | grep -qx unattended && echo yes || echo no)"
 for un_env in "" "MINMACS_UNATTENDED=1"; do

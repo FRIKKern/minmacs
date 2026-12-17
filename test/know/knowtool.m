@@ -19,15 +19,21 @@
 #import "Core/Know/MMWhere.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMFactCache.h"
+#import "Core/Senses/MMFolders.h"
+#import "Core/Store/MMStore.h"
 #import "Core/Know/MMPulls.h"
 #import "Core/Know/MMRemote.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Runtime/MMRuntime.h"
 #import <sys/resource.h>
+#import <sys/stat.h>
 #import <sys/wait.h>
 
 @interface MMFactCache (Drain)
 - (void)drain;
+@end
+@interface MMRepoIndex (CursorCheck)
+- (void)dropStatus:(MMWorktree *)tree;
 @end
 BOOL MMWhereCached(MMProcKey key);   // MMWhere.m
 int MMKnowResilience(void);          // resilience.m
@@ -158,6 +164,332 @@ static int Events(double seconds) {
 }
 
 static void Line(NSString *name, id value) { printf("%s=%s\n", name.UTF8String, [value description].UTF8String); }
+
+// A failed flush must leave the event replayable, even at the first checkpoint.
+// Simulate a clock rollback before both a full drop and RepoIndex's status-only edit.
+static int Cursor(void) {
+    NSString *pathOnDisk = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    NSDictionary *future = @{@"fp": @"", @"at": @(NSDate.date.timeIntervalSince1970 + 86400),
+                             @"value": @{@"sfp": @"clean", @"hfp": @"head"}};
+    NSData *seed = [NSJSONSerialization dataWithJSONObject:@{@"removed": future, @"edited": future, @"other": future} options:0 error:nil];
+    if (![seed writeToFile:pathOnDisk atomically:YES]) return 1;
+    MMFactCache *git = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *lock = [pathOnDisk stringByAppendingString:@".lock"];
+    NSString *cursor = [MMSupportDir() stringByAppendingPathComponent:@"cursor.eventid"];
+    if (mkdir(lock.fileSystemRepresentation, 0700)) return 2;
+    MMFolderWatch *w = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
+        [git drop:@"removed"];
+        [git setValue:@{@"hfp": @"head"} for:@"edited" fingerprint:@""];
+    }];
+    [w setValue:[^BOOL{ return [git saveNow]; } copy] forKey:@"beforeSave"];
+    char *path = "/fixture";
+    FSEventStreamEventFlags flags = 0;
+    FSEventStreamEventId event = 41;
+    [w handle:1 paths:&path flags:&flags ids:&event];
+    if ([NSFileManager.defaultManager fileExistsAtPath:cursor] || rmdir(lock.fileSystemRepresentation)) return 3;
+    event++;
+    [w handle:1 paths:&path flags:&flags ids:&event];
+    if ([[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] != 42) return 4;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    if ([again peek:@"removed"] || [again peek:@"edited"][@"sfp"]) return 5;
+    if (![[again peek:@"other"][@"sfp"] isEqual:@"clean"]) return 6;
+
+    // The index loaded before a second writer cached this checkout. Its event
+    // must invalidate the on-disk status even though the index has no local row.
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:git forKey:@"git"];
+    [again setValue:@{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}} for:key fingerprint:@""];
+    if (![again saveNow] || [git peek:key]) return 7;
+    NSDictionary *(^disk)(void) = ^{
+        return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:pathOnDisk] options:0 error:nil];
+    };
+    NSDictionary *before = disk();
+    NSNumber *at = before[@"other"][@"at"];
+    if (![before[@"removed"][@"at"] isEqual:at] || ![before[@"edited"][@"at"] isEqual:at]) return 10;
+    if (![before[key][@"value"][@"sfp"] isEqual:@"clean"]) return 8;
+    MMFolderWatch *next = [MMFolderWatch replayingWatchNamed:@"cursor" changed:^(NSSet *dirs, BOOL rescan) {
+        [index dropStatus:tree];
+    }];
+    [next setValue:[^BOOL{
+        if (![git saveNow]) return NO;
+        NSDictionary *saved = disk();
+        return [saved[key][@"deleted"] isEqual:@YES] && !saved[key][@"value"] && [saved[@"other"][@"value"][@"sfp"] isEqual:@"clean"];
+    } copy] forKey:@"beforeSave"];
+    event++;
+    [next handle:1 paths:&path flags:&flags ids:&event];
+    return [[NSString stringWithContentsOfFile:cursor encoding:NSUTF8StringEncoding error:nil] integerValue] == 43 ? 0 : 9;
+}
+
+// Control edit times and flush order independently, without racing the 0.2 s timer.
+@interface MMBufferedCache : MMFactCache
+@property NSTimeInterval now;
+@end
+@implementation MMBufferedCache
+- (NSTimeInterval)editTime { return self.now; }
+- (void)saveSoon {}
+@end
+
+// Prune either the pending status drop itself or an older snapshot after the drop reached disk.
+static int PrunedStatusWriters(void) {
+    NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    for (NSString *key in @[@"pending", @"persisted", @"tombstone", @"older-drop"]) {
+        MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        MMBufferedCache *pruner = watcher;
+        [writer setValue:clean for:key fingerprint:@"" observedAt:102];
+        [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+        if (![key isEqual:@"pending"]) {
+            if (![watcher saveNow]) return 1;
+            pruner = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+            pruner.now = 100;
+        }
+        watcher.now = 105;
+        if ([key isEqual:@"tombstone"]) {
+            [watcher drop:key];
+        } else {
+            MMRepoIndex *index = [MMRepoIndex new];
+            [index setValue:watcher forKey:@"git"];
+            [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+        }
+        if (pruner != watcher && ![watcher saveNow]) return 2;
+        if ([key isEqual:@"older-drop"])
+            [pruner setValue:@{@"status": clean[@"status"]} for:key fingerprint:@"" observedAt:100];
+        [pruner forget:[NSSet set]];
+        if (![pruner saveNow]) return 3;
+        if (pruner == watcher) [pruner setValue:clean for:key fingerprint:@"" observedAt:102];
+        if ([pruner peek:key] || [pruner.keys containsObject:key]) return 3;
+        if (![writer saveNow] || [writer peek:key]) return 4;
+        NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+        if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @105}]) return 5;
+        [writer setValue:clean for:key fingerprint:@"" observedAt:110];
+        if (![writer saveNow]) return 6;
+        MMBufferedCache *again = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+        NSTimeInterval at = 0;
+        if (![[again peek:key observedAt:&at] isEqual:clean] || at != 110) return 7;
+    }
+
+    // The prune is queued against 90, but reaches disk after both the invalidation and a new status.
+    NSString *key = @"refreshed";
+    NSDictionary *dirty = @{@"sfp": @"dirty", @"status": @{@"dirty": @1, @"untracked": @0}};
+    MMBufferedCache *(^openCache)(void) = ^{
+        return [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    };
+    MMBufferedCache *watcher = openCache(), *writer = openCache();
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    if (![watcher saveNow]) return 8;
+    MMBufferedCache *pruner = openCache();
+    pruner.now = 100;
+    [pruner forget:[NSSet set]];
+    [writer setValue:clean for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+    if (![watcher saveNow]) return 9;
+    [watcher setValue:dirty for:key fingerprint:@"" observedAt:110];
+    if (![watcher saveNow] || ![pruner saveNow] || ![writer saveNow] || [writer peek:key]) return 10;
+    NSTimeInterval at = 0;
+    MMBufferedCache *fresh = openCache();
+    if (![[fresh peek:key observedAt:&at] isEqual:dirty] || at != 110) return 11;
+
+    // A later prune must hide the row while still rejecting a sample taken before the prune.
+    [writer setValue:clean for:key fingerprint:@"" observedAt:115];
+    fresh.now = 120;
+    [fresh forget:[NSSet set]];
+    if ([fresh peek:key] || fresh.keys.count || ![fresh saveNow]) return 12;
+    if (![writer saveNow] || [writer peek:key]) return 13;
+    NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+    if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @120}]) return 14;
+    MMBufferedCache *again = openCache();
+    [again setValue:clean for:key fingerprint:@"" observedAt:120];
+    if ([again peek:key] || again.keys.count) return 15;
+    [again setValue:clean for:key fingerprint:@"" observedAt:125];
+    if (![again saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 125) return 16;
+
+    // The invalidation and identical refresh reach disk together. Only the date distinguishes 110 from 90.
+    key = @"coalesced";
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    if (![watcher saveNow]) return 17;
+    pruner = openCache();
+    pruner.now = 100;
+    [pruner forget:[NSSet set]];
+    [writer setValue:dirty for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    [index dropStatus:[MMWorktree path:key real:key repo:key branch:@"main" locked:NO]];
+    if ([watcher peek:key observedAt:&at][@"sfp"] || at != 105) return 18;
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:110];
+    if (![watcher saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 19;
+    if (![pruner saveNow] || ![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 20;
+    if (![writer saveNow] || [writer peek:key]) return 21;
+    if (![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 22;
+
+    // An identical observation also advances the local date without an intervening invalidation.
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:115];
+    if (![[watcher peek:key observedAt:&at] isEqual:clean] || at != 115) return 23;
+    return 0;
+}
+
+// A status-only drop keeps the rest of the row. Neither delayed sample may replace it.
+static int DelayedStatusWriters(void) {
+    MMBufferedCache *a = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *b = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:90];
+    [a setValue:clean for:key fingerprint:@"" observedAt:100];
+    [b setValue:clean for:key fingerprint:@"" observedAt:102];
+    watcher.now = 105;
+    [index dropStatus:tree];
+    // The same index finishes a sample after the drop, before either edit is flushed.
+    // RepoIndex strips sfp in this case but keeps the original observation time.
+    NSDictionary *pending = [watcher peek:key];
+    [watcher setValue:@{@"history": @{@"merged": @"old"}} for:key fingerprint:@"" observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:105];
+    NSTimeInterval at = 0;
+    if (![[watcher peek:key observedAt:&at] isEqual:pending] || at != 105) return 8;
+    if (![watcher saveNow]) return 1;
+
+    NSDictionary *(^readRow)(void) = ^{
+        NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+        return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil][key];
+    };
+    NSDictionary *invalidated = readRow();
+    if (![invalidated[@"at"] isEqual:@105] || !invalidated[@"value"] || invalidated[@"value"][@"sfp"]) return 2;
+    if (![a saveNow] || [a peek:key] || ![readRow() isEqual:invalidated]) return 3;
+    if (![b saveNow] || [b peek:key] || ![readRow() isEqual:invalidated]) return 4;
+    [b setValue:clean for:key fingerprint:@"" observedAt:105];
+    if (![b saveNow] || [b peek:key] || ![readRow() isEqual:invalidated]) return 5;
+
+    MMBufferedCache *c = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    [c setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([c peek:key][@"sfp"]) return 9;
+    [c setValue:pending for:key fingerprint:@"" observedAt:107];
+    if (![c saveNow] || ![readRow()[@"at"] isEqual:@107]) return 10;
+    [c setValue:clean for:key fingerprint:@"" observedAt:110];
+    if (![c saveNow]) return 6;
+    NSDictionary *fresh = readRow();
+    return [fresh[@"at"] isEqual:@110] && [fresh[@"value"] isEqual:clean] ? 0 : 7;
+}
+
+// A history refresh reuses the status sample's timestamp, both before and after a flush.
+static int HistoryRefresh(void) {
+    MMBufferedCache *cache = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *key = @"checkout";
+    NSDictionary *live = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    [cache setValue:live for:key fingerprint:@"" observedAt:100];
+    NSMutableDictionary *updated = [live mutableCopy];
+    updated[@"history"] = @{@"unpushed": @1};
+    [cache setValue:[updated copy] for:key fingerprint:@"" observedAt:100];
+    if (![[cache peek:key] isEqual:updated] || ![cache saveNow]) return 1;
+    updated[@"history"] = @{@"unpushed": @2};
+    [cache setValue:updated for:key fingerprint:@"" observedAt:100];
+    [cache setValue:live for:key fingerprint:@"" observedAt:99];
+    if (![[cache peek:key] isEqual:updated] || ![cache saveNow]) return 2;
+    MMBufferedCache *again = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSTimeInterval at = 0;
+    return [[again peek:key observedAt:&at] isEqual:updated] && at == 100 ? 0 : 3;
+}
+
+static int DelayedWriter(void) {
+    MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    NSDictionary *clean = @{@"sfp": @"clean", @"status": @{@"dirty": @0, @"untracked": @0}};
+    writer.now = 100;
+    [writer setValue:clean for:key fingerprint:@""];
+    watcher.now = 105;
+    [index dropStatus:tree];
+    [watcher setValue:nil for:key fingerprint:nil observedAt:100];
+    [watcher setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([watcher peek:key]) return 6;
+    if (![watcher saveNow] || ![writer saveNow]) return 1;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    if ([writer peek:key] || [again peek:key] || [again.keys containsObject:key]) return 2;
+    [again setValue:clean for:key fingerprint:@"" observedAt:105];
+    if ([again peek:key]) return 7;
+
+    writer.now = 105;
+    [writer setValue:clean for:key fingerprint:@""];
+    if (![writer saveNow] || [writer peek:key]) return 3;
+    writer.now = 110;
+    [writer setValue:clean for:key fingerprint:@""];
+    if (![writer saveNow]) return 4;
+    again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    return [[again peek:key] isEqual:clean] ? 0 : 5;
+}
+
+// Another writer drops the status on disk while the index still holds the original clean row.
+static int IdenticalStatusRefresh(void) {
+    MMBufferedCache *(^openCache)(void) = ^{
+        return [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    };
+    MMBufferedCache *writer = openCache();
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:writer forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    writer.now = 90;
+    if (![index factsFor:tree wait:YES] || ![writer saveNow]) return 1;
+    MMBufferedCache *delayed = openCache();
+    NSTimeInterval at = 0;
+    NSDictionary *clean = [delayed peek:key observedAt:&at];
+    if (!clean[@"sfp"] || at != 90) return 2;
+    delayed.now = 100;
+    [delayed drop:key];
+    if (![delayed saveNow]) return 3;
+    NSMutableDictionary *dirty = [clean mutableCopy];
+    dirty[@"status"] = @{@"dirty": @1, @"untracked": @0};
+    [delayed setValue:dirty for:key fingerprint:@"" observedAt:102];
+    if (![[delayed peek:key observedAt:&at] isEqual:dirty] || at != 102) return 4;
+
+    writer.now = 110;
+    if (![index factsFor:tree wait:YES] || ![writer saveNow]) return 5;
+    if (![[openCache() peek:key observedAt:&at] isEqual:clean] || at != 110) return 6;
+    if (![delayed saveNow] || [delayed peek:key]) return 7;
+    return [[openCache() peek:key observedAt:&at] isEqual:clean] && at == 110 ? 0 : 8;
+}
+
+// The other writer invalidates the checkout after status ran but before the index stores its answer.
+static int InFlightStatus(void) {
+    MMBufferedCache *writer = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMBufferedCache *watcher = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:writer forKey:@"git"];
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    NSString *file = [MMSupportDir() stringByAppendingPathComponent:@"git.json"];
+    __block BOOL dropped = NO;
+    writer.now = 100;
+    MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
+        if (![step isEqual:@"write"]) return;
+        watcher.now = 105;
+        [watcher drop:path];
+        dropped = [watcher saveNow];
+        writer.now = 110;
+    };
+    [index factsFor:tree wait:YES];
+    MMRepoIndexTestStep = nil;
+    if (!dropped || ![writer peek:key][@"sfp"] || ![writer saveNow] || [writer peek:key]) return 1;
+    NSDictionary *disk = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file] options:0 error:nil];
+    if (![disk[key] isEqual:@{@"deleted": @YES, @"at": @105}]) return 2;
+
+    [index factsFor:tree wait:YES];
+    if (![writer saveNow]) return 3;
+    MMFactCache *again = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    NSTimeInterval at = 0;
+    return [again peek:key observedAt:&at][@"sfp"] && at == 110 ? 0 : 4;
+}
 
 static int Cache(void) {
     __block int computed = 0;
@@ -323,6 +655,22 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
             return 0;
         }
         if ([cmd isEqualToString:@"events"]) return Events(rest.count ? [rest[0] doubleValue] : 2);
+        if ([cmd isEqualToString:@"cache-writer"] && rest.count == 1) {
+            MMFactCache *cache = [[MMFactCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+            NSString *key = rest.firstObject;
+            // Replaying the same observation must leave the cache file untouched.
+            [cache setValue:@{@"writer": key, @"sfp": @"clean"} for:key fingerprint:@"same" observedAt:100];
+            [cache saveIfDue];
+            [cache saveNow];
+            return 0;
+        }
+        if ([cmd isEqualToString:@"cursor"]) return Cursor();
+        if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
+        if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
+        if ([cmd isEqualToString:@"pruned-status-writers"]) return PrunedStatusWriters();
+        if ([cmd isEqualToString:@"history-refresh"]) return HistoryRefresh();
+        if ([cmd isEqualToString:@"identical-status-refresh"]) return IdenticalStatusRefresh();
+        if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();
         if ([cmd isEqualToString:@"cache"]) return Cache();
         if ([cmd isEqualToString:@"kept-cache"]) return KeptCache();
         if ([cmd isEqualToString:@"kept-pulls"]) return KeptPulls();

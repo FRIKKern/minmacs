@@ -24,6 +24,8 @@ BOOL MMOwnerOpensMadeFolder(int dirfd, const char *name);
 /// Foundation's own, which an inherited umask such as 0177 left without its x bit, and then every write is refused. The
 /// new file's name starts with a dot and ends in .tmp, and is gone again whether or not the write went through.
 BOOL MMWriteOwnFile(NSString *path, NSData *data);
+/// The same exclusive write, with a recoverable <path>.tmp.<pid>.<UUID> name under the fact cache lock.
+BOOL MMWriteCacheFile(NSString *path, NSData *data);
 /// Sets every folder MinMacs makes in its support folder back to 0700 when it lacks any of the owner's read, write
 /// and search bits: the support folder, each folder at its top (core, every expert's, staged, running, registry...),
 /// core/trashed and each expert's recovery, bundles and investigate folders, each staging folder in staged and each
@@ -75,7 +77,7 @@ BOOL MMIconVisible(NSString *expert);                   // YES when the key is m
 /// P35. The keys the Settings window writes. Each expert's mode is "<expert>.mode", read by MMModeFor in MMAct.h.
 /// The values review.model takes, auto first.
 NSArray<NSString *> *MMReviewModelNames(void);
-extern NSString *const MMReviewModelKey;                // @"review.model": auto, opus, sol, sonnet or haiku. auto by default
+extern NSString *const MMReviewModelKey;                // @"review.model": auto, opus, sonnet or haiku. auto by default
 /// @"ask.claude": Ask MinMacs asks Claude what its rules cannot answer, Shell/MMAsk.h. YES by default.
 extern NSString *const MMAskClaudeKey;
 extern NSString *const MMOneIconKey;                    // @"core.oneIcon": one menu with a section per expert. NO by default

@@ -62,12 +62,13 @@ static void AskClaude(void) {
     MMWindowAnswer *rules = MMAskTier0(@"Hey!", w);
     NSInteger calls = FakeCalls();
     MMWindowAnswer *a = MMAskTier1(rules, w, nil, nil);
+    MMWindowAnswer *aFirst = a;
     NSDictionary *call = FakeLastCall();
     T(@"ask claude: a question the rules cannot answer goes to Claude once, and its words are the answer, answered by Claude with its tokens",
       @"unknown claude claude 1 Hello. I can say what MinMacs did, would clean or keeps. I saw 0 earlier questions. | Answered by Claude · 300 tokens | 300 no",
       [NSString stringWithFormat:@"%@ %@ %@ %ld %@ | %@ | %ld %@", rules.kind, a.kind, a.answeredBy, (long)(FakeCalls() - calls), a.answer, a.byline, (long)a.tokens, YN(a.suggest != nil)]);
     T(@"ask claude: the call is the reviews' claude -p with every tool off, at low effort, on the reviews' model, in a fresh folder of its own",
-      @"tools: effort:low model:opus folder:yes", [NSString stringWithFormat:@"tools:%@ effort:%@ model:%@ folder:%@", call[@"tools"], call[@"effort"], call[@"model"],
+      @"tools: effort:low model:haiku folder:yes", [NSString stringWithFormat:@"tools:%@ effort:%@ model:%@ folder:%@", call[@"tools"], call[@"effort"], call[@"model"],
                                                   YN([call[@"cwd"] containsString:@"/review/calls/call."])]);
     T(@"ask claude: the prompt states the window's word rules: no exclamation marks, no asides, no claimed result",
       @"yes yes yes", [NSString stringWithFormat:@"%@ %@ %@", YN([call[@"system"] containsString:@"no exclamation marks"]),
@@ -99,12 +100,14 @@ static void AskClaude(void) {
 
     // ACTION lines: one the rules know becomes their button; any other is dropped, and never shown.
     FakeMode(@"action");
+    rules = MMAskTier0(@"Fixture action?", w);
     a = MMAskTier1(rules, w, nil, nil);
     T(@"ask claude: a last line ACTION: keep 3001 becomes the rules' own Keep for 4 hours button and verb, and is not shown",
       @"keep Keep for 4 hours locohost:server:app#dev minmacs keep 3001 no", [NSString stringWithFormat:@"%@ %@ %@ %@ %@", a.suggest.action, a.suggest.title, a.suggest.target,
                                                                           a.suggest.command, YN([a.answer containsString:@"ACTION"])]);
     NSString *before = Counts();
     FakeMode(@"badaction");
+    rules = MMAskTier0(@"Fixture badaction?", w);
     a = MMAskTier1(rules, w, nil, nil);
     T(@"ask claude: an action no rule knows is dropped: no button, and the line is not shown", @"no I would wipe the disk.", [NSString stringWithFormat:@"%@ %@", YN(a.suggest != nil), a.answer]);
     T(@"ask claude: no answer acted", before, Counts());
@@ -112,13 +115,27 @@ static void AskClaude(void) {
       [NSString stringWithFormat:@"%@ %@", YN(MMAskFromClaude(rules, w, @"ACTION: keep 3001\nThat is all.", nil, 1, @"opus").suggest != nil),
        YN(MMAskFromClaude(rules, w, @"Fine.\nACTION keep 3001", nil, 1, @"opus").suggest != nil)]);
 
+    // The row in the log, with the tokens.
+    FakeMode(@"answer");
+    MMAskLog(aFirst, @"cli");
+    __block NSArray<MMLogEntry *> *asks = nil;
+    Spin(5, ^BOOL { asks = [MMLog.shared rows:@[MMLogAskTable] before:0 limit:10]; return asks.count > 0; });
+    NSDictionary *b = asks.firstObject.body;
+    T(@"ask claude: the ask's row says answeredBy claude, with its tokens and model", @"claude 300 haiku",
+      [NSString stringWithFormat:@"%@ %@ %@", b[@"answeredBy"], b[@"tokens"], b[@"model"]]);
+    MMWindowLog *log = MMWindowLogRead(MMLog.shared, NSDate.date, 10, 0);
+    T(@"ask claude: the log tells it as answered by Claude, with the tokens on its quiet line", @"Asked “Hey!”. Answered by Claude. 300",
+      [NSString stringWithFormat:@"%@ %ld", log.entries[0].sentence, (long)log.entries[0].tokens]);
+
     // Claude out of reach: said honestly, with the rules' examples.
     FakeMode(@"fail");
+    rules = MMAskTier0(@"Fixture fail?", w);
     a = MMAskTier1(rules, w, nil, nil);
     T(@"ask claude: a signed-out claude gives the honest answer and why, with the rules' three examples",
       @"unknown rules 3 Claude isn't reachable: Not logged in · Please run /login. The rules answer the questions below.",
       [NSString stringWithFormat:@"%@ %@ %lu %@", a.kind, a.answeredBy, (unsigned long)a.examples.count, a.answer]);
     NSString *real = NSProcessInfo.processInfo.environment[@"MINMACS_CLAUDE"];
+    rules = MMAskTier0(@"Fixture missing?", w);
     setenv("MINMACS_CLAUDE", [NSHomeDirectory() stringByAppendingPathComponent:@"no-such-claude"].UTF8String, 1);
     a = MMAskTier1(rules, w, nil, nil);
     T(@"ask claude: a claude that cannot start says so", @"yes", YN([a.answer hasPrefix:@"Claude isn't reachable: could not start"]));
@@ -126,12 +143,14 @@ static void AskClaude(void) {
 
     // The timeout gives an honest message, in time.
     FakeMode(@"sleep");
+    rules = MMAskTier0(@"Fixture sleep?", w);
     setenv("MINMACS_ASK_TIMEOUT", "1", 1);
     NSDate *t0 = NSDate.date;
     a = MMAskTier1(rules, w, nil, nil);
     double took = -t0.timeIntervalSinceNow;
     T(@"ask claude: a Claude too slow gives the honest message within the time limit, with the examples", @"yes yes 3 rules",
       [NSString stringWithFormat:@"%@ %@ %lu %@", YN([a.answer hasPrefix:@"Claude didn't answer within 1 seconds"]), YN(took < 4), (unsigned long)a.examples.count, a.answeredBy]);
+    rules = MMAskTier0(@"Fixture stop?", w);
     MMModelStop *stop = [MMModelStop new];
     setenv("MINMACS_ASK_TIMEOUT", "15", 1);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ [stop stop]; });
@@ -142,17 +161,13 @@ static void AskClaude(void) {
       [NSString stringWithFormat:@"%@ %@", YN(took < 4), a.answer]);
     unsetenv("MINMACS_ASK_TIMEOUT");
 
-    // The row in the log, with the tokens.
+    // Three attempts with no cost receipt have reserved the remaining daily budget.
     FakeMode(@"answer");
-    MMAskLog(MMAskTier1(rules, w, nil, nil), @"cli");
-    __block NSArray<MMLogEntry *> *asks = nil;
-    Spin(5, ^BOOL { asks = [MMLog.shared rows:@[MMLogAskTable] before:0 limit:10]; return asks.count > 0; });
-    NSDictionary *b = asks.firstObject.body;
-    T(@"ask claude: the ask's row says answeredBy claude, with its tokens and model", @"claude 300 opus",
-      [NSString stringWithFormat:@"%@ %@ %@", b[@"answeredBy"], b[@"tokens"], b[@"model"]]);
-    MMWindowLog *log = MMWindowLogRead(MMLog.shared, NSDate.date, 10, 0);
-    T(@"ask claude: the log tells it as answered by Claude, with the tokens on its quiet line", @"Asked “Hey!”. Answered by Claude. 300",
-      [NSString stringWithFormat:@"%@ %ld", log.entries[0].sentence, (long)log.entries[0].tokens]);
+    rules = MMAskTier0(@"Another request?", w);
+    calls = FakeCalls();
+    a = MMAskTier1(rules, w, nil, nil);
+    T(@"ask claude: an exhausted reservation budget stops the next call", @"rules 0",
+      [NSString stringWithFormat:@"%@ %ld", a.answeredBy, (long)(FakeCalls() - calls)]);
 
     // The rules answer: no model call.
     calls = FakeCalls();

@@ -125,6 +125,7 @@ NSString *MMWFTotalLine(NSArray<MMWFTree *> *trees);
 /// The main menu, to DESIGN.md: header, summary, Clean Up and Review Now, the sections, and More.
 MMMenuSpec *MMWFMenu(MMWFView *v);
 /// The hover card of one worktree.
+MMCardSpec *MMWFCardWithWrapUp(MMWFTree *t, MMWFView *v, NSDictionary *wrap);
 MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v);
 /// The number beside the icon: the worktrees Clean Up would remove. nil when there are none.
 NSString *MMWFBadge(MMWFView *v);

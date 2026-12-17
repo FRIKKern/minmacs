@@ -14,8 +14,12 @@ def fail(msg):
     sys.exit(1)
 sent = os.environ["RV_TEST_SENT"]
 open(sent + ".calls", "a").write(json.dumps({"cli": "claude", "cwd": os.getcwd(), "ttl": os.environ.get("CLAUDE_CODE_PROMPT_CACHE_TTL", ""),
+                                             "budget": float(args[args.index("--max-budget-usd") + 1]) if "--max-budget-usd" in args else None,
                                              "model": args[args.index("--model") + 1], "tools": args[args.index("--tools") + 1],
                                              "note": "How the input is laid out" in (args[args.index("--system-prompt") + 1] if "--system-prompt" in args else "")}) + "\n")
+if os.environ.get("RV_TEST_MISSING_PRICE"):
+    print(json.dumps({"type": "result", "is_error": False, "result": "unpriced", "usage": {}}))
+    sys.exit(0)
 if os.environ.get("RV_TEST_CLAUDE_LIMIT"): fail("Claude AI usage limit reached|1793880000")
 if "ANTHROPIC_API_KEY" in os.environ: fail("fixture: an API key reached claude")
 if "--effort" not in args: fail("fixture: no --effort")

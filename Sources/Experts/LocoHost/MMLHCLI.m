@@ -10,6 +10,7 @@
 #import "Experts/LocoHost/MMLHScan.h"
 #import "Experts/LocoHost/MMLHPorts.h"
 #import "Core/Runtime/MMTCPPort.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #import "CLI/MMArgs.h"
 
@@ -64,7 +65,7 @@ static MMLHArgs *Parse(MMArgs *raw) {
         if (![w hasPrefix:@"--"]) [pos addObject:w];
     }
     a.arg1 = pos.count > 0 ? pos[0] : nil; a.arg2 = pos.count > 1 ? pos[1] : nil;
-    a.json = [a has:@"--json"]; a.dry = [a has:@"--dry-run"]; a.yes = [a has:@"--yes"]; a.force = [a has:@"--force"];
+    a.json = [a has:@"--json"]; a.dry = raw.dryRun; a.yes = [a has:@"--yes"]; a.force = [a has:@"--force"];
     return a;
 }
 
@@ -407,6 +408,7 @@ static NSDictionary *PlaceJSON(MMPlace *p) {
 
 static int Where(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost where <port> [--go] [--json]");
+    if (!MMLegacyEffectsAllowed() && !a.dry && [a has:@"--go"]) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     MMSnapshot *s = Snap(NO);
     MMFinding *f = FindPort(s, a.arg1);
     if (!f) return NoHost(a.arg1);
@@ -541,6 +543,7 @@ static void WouldReview(MMSnapshot *s, MMLHArgs *a, NSArray<MMFinding *> *scope)
 }
 
 static int Review(MMLHArgs *a) {
+    if (!MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     NSString *usage = @"locohost review [--mode idle|proactive|eager] [--model name] [--port p] [--dry-run] [--json]";
     if (!PortOptOK(a)) return Usage([usage stringByAppendingString:kPortRule]);
     if (ModeOpt(a) < 0) return Usage(usage);
@@ -590,6 +593,7 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
     if (modeN < 0) return Usage(usage);
     MMMode mode = (MMMode)modeN;
     BOOL dry = summaryOnly || a.dry;
+    if (!dry && [a has:@"--review"] && !MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     // Its words are checked above, so a wrong one gets its usage, cold or not. A round that stops servers runs in the app.
     if (!dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
@@ -640,7 +644,8 @@ static int Auto(MMLHArgs *a, BOOL summaryOnly) {
 
 static int Mode(MMLHArgs *a) {
     MMMode now = MMModeFor(kExpert);
-    if (a.arg1) {
+    if (a.arg1 && ![a.arg1 isEqual:@"-h"]) {
+        if (!MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
         NSInteger m = MMModeFrom(a.arg1);
         if (m < 0) return Usage(@"locohost mode [idle|proactive|eager]");
         if (!a.dry) MMSetMode(kExpert, (MMMode)m, @"cli");
@@ -675,6 +680,7 @@ static int Stop(NSArray<MMFinding *> *targets, MMLHArgs *a, NSString *why) {
 
 static int Idle(MMLHArgs *a, BOOL close) {
     if (!PortOptOK(a)) return Usage([(close ? @"locohost close-idle [--yes] [--force] [--port p] [--review] [--dry-run] [--json]" : @"locohost idle [--port p] [--json]") stringByAppendingString:kPortRule]);
+    if (close && !a.dry && [a has:@"--review"] && !MMLegacyEffectsAllowed()) { Err(MMM0ReadOnlyReason); return MMExitNeedsApp; }
     if (close && !a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(YES);
     MMReview *r = [s reviewFor:kExpert];
@@ -728,7 +734,7 @@ static int Open(MMLHArgs *a) {
     if (!a.arg1) return Usage(@"locohost open <port> [--dry-run] [--json]");
     if (!PortArg(a.arg1, &port)) return Usage([@"locohost open <port> [--dry-run] [--json]" stringByAppendingString:kPortRule]);
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"http://localhost:%ld", (long)port]];
-    BOOL opened = !a.dry && [NSWorkspace.sharedWorkspace openURL:u];
+    BOOL opened = !a.dry && MMLegacyEffectsAllowed() && [NSWorkspace.sharedWorkspace openURL:u];
     if (a.json) PrintJSON(@{@"url": u.absoluteString, @"opened": @(opened), @"dryRun": @(a.dry)});
     else if (a.dry) Print([@"would open " stringByAppendingString:u.absoluteString]);
     return a.dry || opened ? 0 : 1;
@@ -868,16 +874,22 @@ static int Restore(MMLHArgs *a) {
     return 0;
 }
 
-static int Keep(MMLHArgs *a) {
-    if (!a.arg1) return Usage(@"locohost keep <port> [hours]");
+static double KeepHours(MMLHArgs *a) {
     NSString *given = a.arg2 ?: [a opt:@"--hours"];
     double hours = 4;
     if (given) {
         NSScanner *sc = [NSScanner scannerWithString:given];
         sc.charactersToBeSkipped = nil;
         if (![sc scanDouble:&hours] || !sc.isAtEnd || !isfinite(hours) || hours < 0)
-            return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
+            return -1;
     }
+    return hours;
+}
+
+static int Keep(MMLHArgs *a) {
+    if (!a.arg1) return Usage(@"locohost keep <port> [hours]");
+    double hours = KeepHours(a);
+    if (hours < 0) return Usage(@"locohost keep <port> [hours]: hours is a number from 0 up, 0 clears");
     // Its words are checked first, so bad hours are named even with no app; only then is the app needed.
     if (!a.dry) { int needs = [CurrentArgs() needsApp]; if (needs) return needs; }
     MMSnapshot *s = Snap(NO);
@@ -901,6 +913,28 @@ static int Rules(MMLHArgs *a) {
 }
 
 #pragma mark - Registry
+
+// Use the same option boundaries as the verb, including --port= and --hours.
+static BOOL ValidChange(MMArgs *args) {
+    MMLHArgs *a = Parse(args);
+    NSString *verb = args.verb, *last = a.words.lastObject;
+    if (last && ![last isEqual:@"--port"] && [Valued() containsObject:last]) {
+        [args error:@"%@ takes a value", last];
+        return NO;
+    }
+    if ([@[@"open", @"restart", @"close", @"keep", @"where"] containsObject:verb] && !a.arg1.length) return NO;
+    NSInteger port;
+    if ((([verb isEqual:@"open"] || [verb isEqual:@"restart"]) && !PortArg(a.arg1, &port)) ||
+        ([@[@"auto", @"close-idle", @"review"] containsObject:verb] && !PortOptOK(a))) {
+        [args error:@"%@", [kPortRule substringFromIndex:2]];
+        return NO;
+    }
+    if ([verb isEqual:@"keep"] && KeepHours(a) < 0) {
+        [args error:@"hours is a number from 0 up, 0 clears"];
+        return NO;
+    }
+    return !([verb isEqual:@"auto"] || [verb isEqual:@"review"]) || ![a has:@"--mode"] || ModeOpt(a) >= 0;
+}
 
 NSArray<MMVerbSpec *> *MMLHVerbs(void) {
     static NSArray *verbs; static dispatch_once_t once;
@@ -959,6 +993,9 @@ NSArray<MMVerbSpec *> *MMLHVerbs(void) {
         v.lastObject.runsConcurrently = ^BOOL(MMArgs *args) { return Parse(args).arg1.length > 0; };
         changes(@"keep", @"locohost keep <port> [hours|--hours n] [--dry-run] [--json]: no mode stops it for this many hours, 4 by default, 0 clears", ^int(MMLHArgs *a) { return Keep(a); });
         add(@"rules", @"locohost rules [--json]: print the rules file path", NO, ^int(MMLHArgs *a) { return Rules(a); });
+        for (MMVerbSpec *spec in v)
+            if (spec.mutatingForms.count || [@[@"open", @"where", @"review"] containsObject:spec.verb])
+                spec.validate = ^BOOL(MMArgs *args) { return ValidChange(args); };
         verbs = [v copy];
     });
     return verbs;

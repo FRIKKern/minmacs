@@ -54,6 +54,13 @@ def paused_clean(env, inodes, point):
     return paused(env, ["verb", "clean", str(next(iter(inodes)))], point)
 
 
+def interrupt_clean(child):
+    # EOF releases the fixture to move the next member. Keep stdin open until
+    # the paused child has exited, even if delivery of the signal takes time.
+    child.kill()
+    child.wait(timeout=timeout)
+
+
 def reject_write(home, condition):
     with sqlite3.connect(home / "minmacs.sqlite") as db:
         db.executescript(f"""CREATE TRIGGER reject_held BEFORE INSERT ON rows
@@ -95,11 +102,10 @@ def crashed_after_first(case):
     home, inodes, env = fixture(case)
     with paused_clean(env, inodes, "after-member-move") as child:
         row = record(env)
-        child.kill()
-        child.communicate(timeout=timeout)
+        interrupt_clean(child)
     moved = missing(inodes)
     if len(moved) != 1 or row["state"] != "pending":
-        raise RuntimeError(f"clean did not stop after the first member: {row}")
+        raise RuntimeError(f"clean did not stop after the first member: moved {moved}, record {row}")
     return home, inodes, env, row, Path(moved[0])
 
 
@@ -136,7 +142,7 @@ def interrupted_clean(case):
         if case == "rejected-finish":
             reject_write(home, "NEW.state = 'done'")
         else:
-            child.kill()
+            interrupt_clean(child)
         output, errors = child.communicate(timeout=timeout)
     if case == "rejected-finish":
         if child.returncode != 1 or "fixture refused family undo write" not in errors or row["rid"] not in output:

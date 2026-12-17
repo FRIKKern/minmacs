@@ -187,7 +187,10 @@ static int Broker(NSDictionary *day, NSString *outPath, BOOL fresh, BOOL plain, 
     if ([b respondsToSelector:NSSelectorFromString(@"setClock:")])
         [b setValue:^NSDate *{ return [NSDate dateWithTimeIntervalSince1970:gClock]; } forKey:@"clock"];
     if (maxHours > 0) MMSetPref(@"review.verdictMaxHours", @(maxHours));
-    MMBudget.shared.dailyUncached = 0;   // the replay measures the day, so no scheduled review waits on the budget
+    // Explicit opt-in and finite headroom for this synthetic day, including the no-cache replay.
+    MMBudget.shared.dailyUncached = 10000000;
+    MMBudget.shared.dailyListCostUSD = 100;
+    for (id<MMExpert> e in Experts()) MMSetPref([e.expertID stringByAppendingString:@".mode"], @"proactive");
     for (id<MMExpert> e in Experts()) [b registerRules:[e rules] ?: @[] expert:e.expertID];
     NSDictionary *every = day[@"schedule"][@"broker"];
     NSMutableDictionary<NSString *, RDTotal *> *totals = [NSMutableDictionary new];

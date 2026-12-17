@@ -130,13 +130,13 @@ static NSString *HeadOf(MMWindowRow *row) {
 }
 
 - (void)placeRestTips:(MMWindowRow *)row from:(CGFloat)y {
-    [self removeAllToolTips];
+    [self clearTips];
     if (row.kind != MMWindowSystem || !row.members.count) return;
     CGFloat w = self.bounds.size.width - 28, bottom = [self storyBottom];
     if (y + kHead + kLine > bottom) return;
     for (MMWindowRestPlaced *p in [self restLines:row from:y width:w bottom:bottom tail:NULL]) {
         NSString *tip = TipOf(p.row);
-        if (tip.length) [self addToolTipRect:p.rect owner:tip userData:NULL];
+        if (tip.length) [self addTip:tip inRect:p.rect];
     }
 }
 

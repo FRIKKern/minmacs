@@ -442,6 +442,10 @@ static NSString *DiskWords(MMWFTree *t) {
 }
 
 MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
+    return MMWFCardWithWrapUp(t, v, v.wrapUps[t.findingID]);
+}
+
+MMCardSpec *MMWFCardWithWrapUp(MMWFTree *t, MMWFView *v, NSDictionary *wrap) {
     MMCardSpec *c = [MMCardSpec new];
     NSDictionary *verdict = v.verdicts[t.findingID];
     NSString *category = MMWFCategory(t, Str(verdict[@"word"]));
@@ -499,8 +503,7 @@ MMCardSpec *MMWFCard(MMWFTree *t, MMWFView *v) {
     [actions addObject:Action(v, @"Open in Terminal", nil, @"terminal", t.findingID)];
     // Wrap Up shows only when every part of it may run. It stops the servers and helpers, clears the caches and
     // removes the worktree in one step, so it comes before Remove, which then sits under More.
-    NSDictionary *wrap = t.isMain || t.missing ? nil : v.wrapUps[t.findingID];
-    if (wrap) [actions addObject:Action(v, @"Wrap Up…", Str(wrap[@"tail"]), @"wrap-up", t.findingID)];
+    if (!t.isMain && !t.missing && wrap) [actions addObject:Action(v, @"Wrap Up…", Str(wrap[@"tail"]), @"wrap-up", t.findingID)];
     if (!t.isMain && !t.missing) {
         NSDate *kept = v.keptUntil[t.findingID];
         [actions addObject:Action(v, kept ? [NSString stringWithFormat:@"Kept for %@ More", MMShortDuration(kept.timeIntervalSinceNow)] : @"Keep for a Week",
