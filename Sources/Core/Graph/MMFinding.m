@@ -307,7 +307,11 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
         MMWorktree *x = trees[i];
         BOOL same = [x.path isEqualToString:w.path];
         listed = listed || same;
-        if (!x.path.length || !(same || (w.realPath.length && [x.realPath isEqualToString:w.realPath]))) continue;
+        // Issue #318, step 4: another name of the folder by the key the walk read for both, which folds a firmlink
+        // and its real path into one; by the resolved path as text only for a checkout no walk listed.
+        BOOL alias = x.key.length && w.key.length ? [x.key isEqualToString:w.key]
+                                                  : w.realPath.length && [x.realPath isEqualToString:w.realPath];
+        if (!x.path.length || !(same || alias)) continue;
         if (g) git[x.path] = g; else [git removeObjectForKey:x.path];
         if (same || x.locked != w.locked) trees[i] = w;   // issue #128: the lock as the fresh read found it counts
     }

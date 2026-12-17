@@ -660,7 +660,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         };
         st.onMode = ^(NSString *expert, NSString *mode) { NSInteger m = MMModeFrom(mode); if (m >= 0) MMSetMode(expert, (MMMode)m, @"settings"); };
         st.onModel = ^(NSString *model) { MMSetSetting(MMReviewModelKey, model, @"settings"); };
-        st.onOneIcon = ^(BOOL on) { MMSetPref(MMOneIconKey, @(on)); [weak rebuildItems]; };
+        st.onOneIcon = ^(BOOL on) { MMSetSetting(MMOneIconKey, @(on), @"settings"); [weak rebuildItems]; };
         st.onElevated = ^(NSString *switchID, BOOL on) {
             if (MMWindowSetElevatedSwitch(switchID, on, @"settings")) {
                 [weak fillElevatedSettings:weak.settings.fullDisk];

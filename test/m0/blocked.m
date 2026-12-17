@@ -133,7 +133,7 @@ static int Check(NSString *home) {
     NSString *item = [home stringByAppendingPathComponent:@"fixture"];
     NSString *gitError = nil;
     REQUIRE(!MMWorktreePrune(home, &gitError) && [gitError isEqual:MMM0ReadOnlyReason]);
-    REQUIRE(!MMWorktreeRemove(home, item, @[], nil, &gitError) && [gitError isEqual:MMM0ReadOnlyReason]);
+    REQUIRE(!MMWorktreeRemove(home, item, @"fixture", @[], nil, &gitError) && [gitError isEqual:MMM0ReadOnlyReason]);
     MMRules *rules = [MMRules rulesFor:@"fixture" defaults:@{@"protect": @[@"initial"]}];
     [rules set:YES value:@"change" inList:@"protect" key:nil];
     REQUIRE([[rules entries:@"protect"] isEqual:@[@"initial"]]);

@@ -1,0 +1,22 @@
+{
+  "v": "hud.state.v1",
+  "host": "air",
+  "epoch": 2,
+  "run": "run_1",
+  "seq": 8,
+  "ts": 1000,
+  "staleAfterSec": 15,
+  "summary": {
+    "phase": "pressure",
+    "cpuPct": 18,
+    "freeMiB": 18432,
+    "battery": false,
+    "quiet": false
+  },
+  "rows": [
+    {
+      "kind": "builds",
+      "count": 1
+    }
+  ]
+}

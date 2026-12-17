@@ -13,10 +13,16 @@
 #import <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <sys/param.h>
+#include <uuid/uuid.h>
 #include <unistd.h>
 
-NSString *MMGitInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status);
-NSString *MMGitPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout, int *status);
+NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                           NSDictionary<NSString *, NSString *> *pin, int *status);                    // MMGit.m
+NSString *MMGitPinnedPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
+                              NSDictionary<NSString *, NSString *> *pin, int *status);
 NSArray *MMGitConfigItems(NSData *bytes, NSString *file);                                    // MMGitConfig.m
 NSDictionary *MMGitConfigUpstream(NSString *common, NSString *gitDir, NSString *branch, id (^load)(NSString *path));
 
@@ -35,6 +41,7 @@ static const NSUInteger kBranchCommits = 200;      // branch commits compared on
 @property (readwrite) BOOL onRemote, upstreamGone, upstreamUnknown;
 @property (readwrite) NSDate *lastCommit;
 @property (readwrite, copy) NSString *subject;
+@property (readwrite, copy) NSString *identity;
 @end
 
 static NSArray<NSString *> *MergeWords(void) {
@@ -67,6 +74,13 @@ static NSInteger Int(id v, NSInteger dflt) { return [v isKindOfClass:NSNumber.cl
     NSUInteger m = [MergeWords() indexOfObject:Str(h[@"merged"]) ?: @"none"];
     g.merged = m == NSNotFound ? MMMergedNone : (MMMergeKind)m;
     if ([h[@"lastCommit"] isKindOfClass:NSNumber.class]) g.lastCommit = [NSDate dateWithTimeIntervalSince1970:[h[@"lastCommit"] doubleValue]];
+    return g;
+}
+
+/// Issue #318, step 5: the same, for the checkout identity names, as a fresh read verified it. Never kept in the cache.
++ (instancetype)fromValue:(NSDictionary *)v identity:(NSString *)identity {
+    MMGitFacts *g = [self fromValue:v];
+    g.identity = identity;
     return g;
 }
 
@@ -183,8 +197,9 @@ static BOOL NameUsable(NSString *s) {
     return [s rangeOfCharacterFromSet:bad].location == NSNotFound;
 }
 
-/// A small file's text, trimmed, or nil: HEAD, a ref, a .git file, commondir. Text that is not UTF-8, or holds a NUL,
-/// would build a path, so it reads as nil, issue #116, except a symbolic ref, "ref: <name>": its name is shown, so it
+/// A small file's text, trimmed, or nil: HEAD or a ref. A file that names a path reads through PathLine. Text that
+/// is not UTF-8, or holds a NUL, would build a path, so it reads as nil, issue #116, except a symbolic ref,
+/// "ref: <name>": its name is shown, so it
 /// reads with U+FFFD for each such byte, and Resolve never makes a path of it. *unread, when given, turns YES when the
 /// file is there and gives no text, and a ref's folder is no file, as Missing says. Issue #54: open and read, since
 /// Foundation's file read cost most of a warm walk of 300 worktrees, which reads about 15 such files each. Issues #81
@@ -203,7 +218,35 @@ static NSString *Line(NSString *path, BOOL *unread, BOOL ref, int *why) {
 
 NSString *MMReadLine(NSString *path, int *why) { return Line(path, NULL, NO, why); }
 
-static NSString *ReadLine(NSString *path) { return MMReadLine(path, NULL); }
+/// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: the whole text,
+/// with only the \n and \r at its end dropped (read_gitfile_gently, get_common_dir_noenv). Issue #318: a space at
+/// either end stays part of the path, so "gitdir: /repos/admin " names the git dir git uses, never /repos/admin, and
+/// the pin and the identity are about that one. nil, *unread and *why as Line gives them.
+static NSString *PathLineWhy(NSString *path, BOOL *unread, int *why) {
+    int code = 0;
+    NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &code);
+    BOOL lossy = NO;
+    NSString *s = d ? Text(d.bytes, d.length, &lossy) : nil;
+    if (lossy) s = nil;
+    if (unread) *unread = d ? !s : !Missing(code, NO);
+    if (why) *why = code;
+    NSUInteger n = s.length;
+    while (n && ([s characterAtIndex:n - 1] == '\n' || [s characterAtIndex:n - 1] == '\r')) n--;
+    return [s substringToIndex:n];
+}
+
+static NSString *PathLine(NSString *path, BOOL *unread) { return PathLineWhy(path, unread, NULL); }
+
+NSString *MMReadPathLine(NSString *path, int *why) { return PathLineWhy(path, NULL, why); }
+
+/// Issue #318: text, a path git read from a file, taken as git takes it: absolute only when it starts with /, else
+/// relative to base. "~/admin" is base/~/admin, never under $HOME, so isAbsolutePath, which says yes to a tilde, and
+/// the tilde expansion that follows it are not used. nil for empty text: git refuses it, and appended to base it
+/// would name base itself.
+NSString *MMGitPathAt(NSString *base, NSString *text) {
+    if (!text.length || !base.length) return nil;
+    return ([text hasPrefix:@"/"] ? text : [base stringByAppendingPathComponent:text]).stringByStandardizingPath;
+}
 
 /// mtime, size and inode, or "-" when the file is missing. A rewrite of the file always moves it. *why, when given, is
 /// the errno of a stat that failed.
@@ -318,20 +361,125 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     struct stat st;   // stat, not NSFileManager, issue #54: once per worktree on every walk
     if (stat(dotgit.fileSystemRepresentation, &st) != 0) return nil;
     if (S_ISDIR(st.st_mode)) return @{@"gitDir": dotgit, @"common": dotgit};
-    NSString *line = ReadLine(dotgit);
+    NSString *line = PathLine(dotgit, NULL);
     if (![line hasPrefix:@"gitdir: "]) return nil;
-    NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.isAbsolutePath) gitDir = [path stringByAppendingPathComponent:gitDir];
-    gitDir = gitDir.stringByStandardizingPath;
+    NSString *gitDir = MMGitPathAt(path, [line substringFromIndex:8]);   // nil for an empty gitdir, as git refuses it
+    if (!gitDir) return nil;
     if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
-    NSString *common = Line([gitDir stringByAppendingPathComponent:@"commondir"], &unread, NO, NULL);
+    NSString *common = PathLine([gitDir stringByAppendingPathComponent:@"commondir"], &unread);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
-    if (!common.isAbsolutePath) common = [gitDir stringByAppendingPathComponent:common];
-    common = common.stringByStandardizingPath;
+    common = MMGitPathAt(gitDir, common);
     if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     return @{@"gitDir": gitDir, @"common": common};
+}
+
+/// Issue #318: which checkout and which git dir dirs are about, read with stat, never compared as text. The checkout
+/// folder, its .git entry with its type, the git dir and the common dir, each by dev:ino. A linked worktree's git dir
+/// must point back, through its gitdir file, at this folder's own .git, so a copied checkout is not the original.
+/// nil when any of it cannot be read or does not hold. dev is valid for one launch, so the text is never saved.
+NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if (!path.length || !gitDir.length || !common.length) return nil;
+    NSString *dotgit = [path stringByAppendingPathComponent:@".git"];
+    struct stat folder, entry, git, shared;
+    if (stat(path.fileSystemRepresentation, &folder) != 0 || !S_ISDIR(folder.st_mode)) return nil;
+    if (lstat(dotgit.fileSystemRepresentation, &entry) != 0) return nil;
+    if (stat(gitDir.fileSystemRepresentation, &git) != 0 || !S_ISDIR(git.st_mode)) return nil;
+    if (stat(common.fileSystemRepresentation, &shared) != 0 || !S_ISDIR(shared.st_mode)) return nil;
+    if (![gitDir isEqualToString:common]) {
+        // The back-pointer: <gitdir>/gitdir names the .git file git wrote for this worktree, relative to the git dir
+        // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written, and
+        // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
+        NSString *back = PathLine([gitDir stringByAppendingPathComponent:@"gitdir"], NULL);
+        back = MMGitPathAt(gitDir, back);
+        if (!back) return nil;
+        struct stat mine, named, namedFolder;
+        if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.fileSystemRepresentation, &named) != 0 ||
+            mine.st_dev != named.st_dev || mine.st_ino != named.st_ino) return nil;
+        if (stat(back.stringByDeletingLastPathComponent.fileSystemRepresentation, &namedFolder) != 0 ||
+            namedFolder.st_dev != folder.st_dev || namedFolder.st_ino != folder.st_ino) return nil;
+    }
+    return [NSString stringWithFormat:@"%lld:%llu %lld:%llu:%o %lld:%llu %lld:%llu",
+            (long long)folder.st_dev, (unsigned long long)folder.st_ino,
+            (long long)entry.st_dev, (unsigned long long)entry.st_ino, (unsigned)(entry.st_mode & S_IFMT),
+            (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
+}
+
+/// Issue #318, step 4: the key of the folder at path, the one name the kernel gives the opened folder through F_GETPATH.
+/// A root that is a link, /tmp against /private/tmp and a firmlink such as /System/Volumes/Data/Users all fold into it,
+/// where realpath keeps the firmlink form as given. nil when the folder cannot be opened.
+NSString *MMGitFolderKeyOf(NSString *path) {
+    if (!path.length) return nil;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    char buf[MAXPATHLEN];
+    BOOL ok = fcntl(fd, F_GETPATH, buf) == 0;
+    close(fd);
+    return ok ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:buf length:strlen(buf)] : nil;
+}
+
+/// The UUID of the volume that holds path, read now from its mount, never cached: a device number a remount gives
+/// again may name another volume. dev must be path's device, as the identity read it. nil when it is not, or when the
+/// volume has no UUID or it cannot be read.
+static NSString *VolumeUUIDAt(NSString *path, long long dev) {
+    struct stat st;
+    struct statfs fs;
+    if (stat(path.fileSystemRepresentation, &st) != 0 || (long long)st.st_dev != dev ||
+        statfs(path.fileSystemRepresentation, &fs) != 0) return nil;
+    struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_UUID};
+    struct { uint32_t length; uuid_t uuid; } __attribute__((aligned(4), packed)) got;
+    if (getattrlist(fs.f_mntonname, &want, &got, sizeof(got), 0) != 0 || uuid_is_null(got.uuid)) return nil;
+    uuid_string_t text;
+    uuid_unparse_upper(got.uuid, text);
+    return @(text);
+}
+
+/// Issue #318, step 4: identity, as MMGitIdentityOf read it for the folder at path with dirs, in the form the git cache
+/// keeps on disk. dev holds for one launch only, so each part keeps its inode with the UUID of its own volume: the
+/// folder, its .git, which must lie on the folder's volume, the git dir and the common dir. nil, so no value is kept
+/// as this checkout's across launches, when any part's volume has no UUID or it cannot be read.
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSArray<NSString *> *parts = [identity componentsSeparatedByString:@" "];
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if (!identity.length || !path.length || !gitDir.length || !common.length || parts.count != 4) return nil;
+    NSArray<NSString *> *at = @[path, path, gitDir, common];
+    NSMutableArray<NSString *> *saved = [NSMutableArray new];
+    NSString *folderDev = nil, *folderVolume = nil;
+    for (NSUInteger i = 0; i < 4; i++) {
+        NSRange colon = [parts[i] rangeOfString:@":"];
+        if (colon.location == NSNotFound || colon.location == 0) return nil;
+        NSString *dev = [parts[i] substringToIndex:colon.location];
+        // The .git entry lies in the folder, so on its volume: the same dev, the same UUID.
+        NSString *volume = i == 1 ? ([dev isEqualToString:folderDev] ? folderVolume : nil) : VolumeUUIDAt(at[i], dev.longLongValue);
+        if (!volume) return nil;
+        if (i == 0) { folderDev = dev; folderVolume = volume; }
+        [saved addObject:[NSString stringWithFormat:@"%@:%@", volume, [parts[i] substringFromIndex:NSMaxRange(colon)]]];
+    }
+    return [saved componentsJoinedByString:@" "];
+}
+
+/// Issue #318, step 2: GIT_DIR and GIT_WORK_TREE for the git a fresh read runs, so it reads the git dir dirs name and
+/// cannot find another .git while it runs. Each is the real path, as git gives a git dir it finds itself through a
+/// .git file, and a work tree, so an includeIf "gitdir:" matches as it does unpinned. Each must still be the folder
+/// and git dir its text names, by dev:ino. git checks who owns a checkout only when it finds the git dir itself, so a
+/// checkout or git dir another user owns gets no pin, as unpinned git refuses it. nil when any of it does not hold.
+NSDictionary<NSString *, NSString *> *MMGitPinOf(NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSString *gitDir = dirs[@"gitDir"];
+    if (!path.length || !gitDir.length) return nil;
+    char tree[PATH_MAX], git[PATH_MAX];
+    if (!realpath(path.fileSystemRepresentation, tree) || !realpath(gitDir.fileSystemRepresentation, git)) return nil;
+    struct stat named, real, entry;
+    uid_t me = geteuid();
+    if (stat(path.fileSystemRepresentation, &named) != 0 || stat(tree, &real) != 0 || !S_ISDIR(real.st_mode) ||
+        named.st_dev != real.st_dev || named.st_ino != real.st_ino || real.st_uid != me) return nil;
+    if (lstat([path stringByAppendingPathComponent:@".git"].fileSystemRepresentation, &entry) != 0 || entry.st_uid != me) return nil;
+    if (stat(gitDir.fileSystemRepresentation, &named) != 0 || stat(git, &real) != 0 || !S_ISDIR(real.st_mode) ||
+        named.st_dev != real.st_dev || named.st_ino != real.st_ino || real.st_uid != me) return nil;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    return @{@"GIT_DIR": [fm stringWithFileSystemRepresentation:git length:strlen(git)],
+             @"GIT_WORK_TREE": [fm stringWithFileSystemRepresentation:tree length:strlen(tree)]};
 }
 
 /// Everything git's files tell with no spawn, plus the stamps the fingerprints are made of. Issue #116: what cannot be
@@ -409,15 +557,16 @@ static void Count(NSMutableDictionary *counts, NSString *key, NSInteger n) {
     @synchronized (counts) { counts[key] = @([counts[key] integerValue] + n); }
 }
 
-static NSString *Git(NSString *dir, NSArray *args, NSTimeInterval timeout, int *st, NSMutableDictionary *counts) {
+/// git in dir, pinned to pin's git dir and work tree when pin is given, issue #318.
+static NSString *Git(NSString *dir, NSArray *args, NSTimeInterval timeout, int *st, NSDictionary *pin, NSMutableDictionary *counts) {
     Count(counts, @"gitRuns", 1);
-    return MMGitInput(dir, args, nil, timeout, st);
+    return MMGitPinnedInput(dir, args, nil, timeout, pin, st);
 }
 
-/// Uncommitted and untracked counts from `git status`. -1 for both when git could not tell.
-NSDictionary *MMGitStatusOf(NSString *dir, NSMutableDictionary *counts) {
+/// Uncommitted and untracked counts from `git status`. -1 for both when git could not tell. pin, from MMGitPinOf, or nil.
+NSDictionary *MMGitStatusOf(NSString *dir, NSDictionary *pin, NSMutableDictionary *counts) {
     int st = -1;
-    NSString *out = Git(dir, @[@"status", @"--porcelain=v1", @"--untracked-files=normal", @"--ignore-submodules=dirty"], kGitStatus, &st, counts);
+    NSString *out = Git(dir, @[@"status", @"--porcelain=v1", @"--untracked-files=normal", @"--ignore-submodules=dirty"], kGitStatus, &st, pin, counts);
     if (st != 0 || !out) return @{@"dirty": @(-1), @"untracked": @(-1)};
     NSInteger dirty = 0, untracked = 0;
     for (NSString *l in [out componentsSeparatedByString:@"\n"]) {
@@ -434,9 +583,9 @@ static NSArray<NSString *> *Lines(NSString *s) {
 }
 
 /// "a\tb" from rev-list --left-right --count, as two numbers. NO when git failed.
-static BOOL LeftRight(NSString *dir, NSString *range, NSInteger *left, NSInteger *right, NSMutableDictionary *counts) {
+static BOOL LeftRight(NSString *dir, NSString *range, NSInteger *left, NSInteger *right, NSDictionary *pin, NSMutableDictionary *counts) {
     int st = -1;
-    NSString *out = Git(dir, @[@"rev-list", @"--left-right", @"--count", range, @"--"], kGitShort, &st, counts);
+    NSString *out = Git(dir, @[@"rev-list", @"--left-right", @"--count", range, @"--"], kGitShort, &st, pin, counts);
     NSArray *p = [out componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     if (st != 0 || p.count < 2) return NO;
     *left = [p.firstObject integerValue]; *right = [p.lastObject integerValue];
@@ -454,7 +603,7 @@ static NSString *MMPatchIdFromCache(MMFactCache *cache, NSString *key) {
 /// The patch id of every commit in shas, from the cache or computed now for the ones it has not seen.
 /// A commit with an empty diff is stored as "", so it is not asked for again.
 static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSString *> *shas, MMFactCache *cache,
-                                                      NSMutableDictionary *counts) {
+                                                      NSDictionary *pin, NSMutableDictionary *counts) {
     NSMutableDictionary *ids = [NSMutableDictionary new];
     NSMutableArray *missing = [NSMutableArray new];
     for (NSString *c in shas) {
@@ -465,8 +614,8 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
     Count(counts, @"gitRuns", 2);
     int st = -1;
     NSData *input = [[[missing componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    NSString *out = MMGitPatchIds(dir, @[@"diff-tree", @"--stdin", @"-p", @"--root", @"--no-color", @"--no-ext-diff", @"--no-renames"],
-                                  input, kGitPatch, &st);
+    NSString *out = MMGitPinnedPatchIds(dir, @[@"diff-tree", @"--stdin", @"-p", @"--root", @"--no-color", @"--no-ext-diff", @"--no-renames"],
+                                        input, kGitPatch, pin, &st);
     if (st != 0 || !out) return nil;
     for (NSString *line in Lines(out)) {
         NSArray *p = [line componentsSeparatedByString:@" "];
@@ -482,22 +631,22 @@ static NSDictionary<NSString *, NSString *> *PatchIds(NSString *dir, NSArray<NSS
 
 /// Patch or squash: every branch commit, or the branch's whole change as one patch, equals a default-branch
 /// commit made since the merge base. Returns NO if Git could not finish the comparison.
-static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache,
+static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCache *cache, NSDictionary *pin,
                           NSMutableDictionary *counts, MMMergeKind *kind) {
     Count(counts, @"squashChecks", 1);
     int st = -1;
-    NSString *base = Git(dir, @[@"merge-base", def, head], kGitShort, &st, counts);
+    NSString *base = Git(dir, @[@"merge-base", def, head], kGitShort, &st, pin, counts);
     if (st == 1) return YES;   // unrelated histories have no merge base
     if (st != 0 || !IsSha(base)) return NO;
     NSArray *onDefault = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kDefaultCommits],
-                                          [NSString stringWithFormat:@"%@..%@", base, def], @"--"], kGitShort, &st, counts));
+                                          [NSString stringWithFormat:@"%@..%@", base, def], @"--"], kGitShort, &st, pin, counts));
     if (st != 0) return NO;
     if (!onDefault.count) return YES;   // the default branch did not move since the fork
     NSArray *onBranch = Lines(Git(dir, @[@"rev-list", @"--no-merges", [NSString stringWithFormat:@"--max-count=%lu", (unsigned long)kBranchCommits + 1],
-                                         [NSString stringWithFormat:@"%@..%@", base, head], @"--"], kGitShort, &st, counts));
+                                         [NSString stringWithFormat:@"%@..%@", base, head], @"--"], kGitShort, &st, pin, counts));
     if (st != 0) return NO;
     BOOL perCommit = onBranch.count > 0 && onBranch.count <= kBranchCommits;
-    NSDictionary *ids = PatchIds(dir, perCommit ? [onDefault arrayByAddingObjectsFromArray:onBranch] : onDefault, cache, counts);
+    NSDictionary *ids = PatchIds(dir, perCommit ? [onDefault arrayByAddingObjectsFromArray:onBranch] : onDefault, cache, pin, counts);
     if (!ids) return NO;
     NSMutableSet *defaultIds = [NSMutableSet new];
     for (NSString *c in onDefault) if ([ids[c] length]) [defaultIds addObject:ids[c]];
@@ -512,7 +661,8 @@ static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCa
     NSString *whole = MMPatchIdFromCache(cache, key);
     if (!whole) {
         Count(counts, @"gitRuns", 2);
-        NSString *out = MMGitPatchIds(dir, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"], nil, kGitPatch, &st);
+        NSString *out = MMGitPinnedPatchIds(dir, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"], nil,
+                                            kGitPatch, pin, &st);
         if (st != 0 || !out) return NO;
         whole = [out componentsSeparatedByString:@" "].firstObject ?: @"";
         whole = [whole stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -524,8 +674,9 @@ static BOOL PatchOrSquash(NSString *dir, NSString *def, NSString *head, MMFactCa
 }
 
 /// The history layer: last commit time, counts against the default branch, the upstream and the remotes,
-/// and how the branch reached the default branch. The main checkout is never called merged.
-NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSMutableDictionary *counts) {
+/// and how the branch reached the default branch. The main checkout is never called merged. pin, from MMGitPinOf, or nil.
+NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MMFactCache *patchIds, NSDictionary *pin,
+                             NSMutableDictionary *counts) {
     NSString *head = files[@"head"];
     // No commit yet, or issue #116, a HEAD that cannot be known: its commits are not counted, and so not 0.
     if (!head) return [files[@"headUnread"] boolValue] ? @{@"merged": @"none", @"notInDefault": @(-1), @"unpushed": @(-1)}
@@ -533,7 +684,7 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSMutableDictionary *h = [NSMutableDictionary new];
     int st = -1;
     // The time and the subject in one run: the subject is the rest of the line after the time.
-    NSString *ct = Git(dir, @[@"show", @"-s", @"--format=%ct %s", head, @"--"], kGitShort, &st, counts);
+    NSString *ct = Git(dir, @[@"show", @"-s", @"--format=%ct %s", head, @"--"], kGitShort, &st, pin, counts);
     if (st == 0 && ct.longLongValue > 0) h[@"lastCommit"] = @(ct.longLongValue);
     NSRange space = [ct rangeOfString:@" "];
     if (st == 0 && space.location != NSNotFound) {
@@ -543,14 +694,14 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSInteger left = 0, right = 0;
     NSString *def = files[@"defTip"];
     if (def) {
-        BOOL ok = LeftRight(dir, [NSString stringWithFormat:@"%@...%@", def, head], &left, &right, counts);
+        BOOL ok = LeftRight(dir, [NSString stringWithFormat:@"%@...%@", def, head], &left, &right, pin, counts);
         h[@"notInDefault"] = ok ? @(right) : @(-1);
         h[@"behindDefault"] = ok ? @(left) : @(-1);
     }
-    if (files[@"upTip"] && LeftRight(dir, [NSString stringWithFormat:@"%@...%@", files[@"upTip"], head], &left, &right, counts)) {
+    if (files[@"upTip"] && LeftRight(dir, [NSString stringWithFormat:@"%@...%@", files[@"upTip"], head], &left, &right, pin, counts)) {
         h[@"behind"] = @(left); h[@"ahead"] = @(right);
     }
-    NSString *n = Git(dir, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], kGitShort, &st, counts);
+    NSString *n = Git(dir, @[@"rev-list", @"--count", head, @"--not", @"--remotes"], kGitShort, &st, pin, counts);
     h[@"unpushed"] = st == 0 ? @(n.integerValue) : @(-1);
     h[@"onRemote"] = @(st == 0 && n.integerValue == 0);
 
@@ -558,9 +709,9 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSInteger notIn = Int(h[@"notInDefault"], -1);
     if (!isMain && def && notIn == 0) kind = MMMergedAncestor;
     else if (!isMain && def && notIn > 0) {
-        Git(dir, @[@"diff", @"--quiet", @"--no-ext-diff", def, head, @"--"], kGitShort, &st, counts);
+        Git(dir, @[@"diff", @"--quiet", @"--no-ext-diff", def, head, @"--"], kGitShort, &st, pin, counts);
         if (st == 0) kind = MMMergedTree;
-        else if (st != 1 || !PatchOrSquash(dir, def, head, patchIds, counts, &kind)) return h;
+        else if (st != 1 || !PatchOrSquash(dir, def, head, patchIds, pin, counts, &kind)) return h;
     }
     h[@"merged"] = MergeWords()[kind];
     return h;

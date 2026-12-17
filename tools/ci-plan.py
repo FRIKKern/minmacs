@@ -36,10 +36,10 @@ from pathlib import Path
 # Each shard runs ./test.sh with its sections, and test.sh runs core first. soak runs in soak.yml, nightly and by hand.
 SHARDS = {
     1: "locohost ask",
-    2: "git graph idle links net performance removal fixes headers log harness",
+    2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring",
     3: "investigate linked migrate quiet settling shell wire workforest provision release review m0 perms stuck",
-    4: "docs gains know noonoo senses window wrapup store ui unsized",
-    5: "act bench device history insomnia minmacs polish unattended",
+    4: "docs gains know noonoo senses window wrapup store ui unsized minmacs",
+    5: "act bench device history insomnia polish unattended",
 }
 GUI_SHARDS = {1, 4}       # render-bin's windows and PNGs, the window tests: the Air's mm/gui runners
 RENDER_SHARD = 1

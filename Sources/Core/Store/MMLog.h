@@ -79,7 +79,7 @@ extern NSString *const MMLogSettingTable;               // @"setting"
 /// The table of keeps, one row per keep given or ended: {key, name, until, by}.
 extern NSString *const MMLogKeepTable;                  // @"keep"
 /// The one writer of a setting row. key is the pref, such as "locohost.mode", or "core.login" for the login item.
-/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome".
+/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome", "start".
 /// A change to the same value writes nothing. Safe from any queue: from main in the app the write goes to the log's
 /// own queue, MMLogWhenOpen, so main never touches SQLite.
 void MMLogSetting(NSString *key, id old, id now, NSString *by);

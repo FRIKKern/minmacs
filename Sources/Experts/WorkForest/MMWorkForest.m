@@ -5,6 +5,7 @@
 #import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import "Experts/WorkForest/MMWorkForest.h"
+#import "Core/Know/MMRealPath.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Act/MMWorktreeAct.h"
 #import "UI/MMFormat.h"
@@ -44,7 +45,9 @@ static NSString *Real(NSString *path) {
 
 /// Real(w.path) and Real(w.repo), kept for each worktree object, issue #52: the digest and the trees of every build
 /// resolved each checkout's path twice with realpath. The repo index makes a new object whenever it walks a worktree
-/// again, at a change under it and every 10 minutes, and a path that did not resolve is never kept.
+/// again, at a change under it and every 10 minutes, and a path that did not resolve is never kept. Issue #122: a new
+/// object reads through MMRealPathKnown, which the walk already filled, so a walk costs no realpath here. A folder that
+/// is gone still gets its standardized path, as Real gives it, so its finding keeps its id.
 static NSString *RealOf(MMWorktree *w, BOOL repo) {
     static NSMapTable *kept; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     NSString *path = repo ? (w.repo ?: w.path) : w.path;
@@ -55,8 +58,7 @@ static NSString *RealOf(MMWorktree *w, BOOL repo) {
     os_unfair_lock_unlock(&lock);
     NSUInteger at = repo ? 1 : 0;
     if (have && have[at] != NSNull.null && [have[at + 2] isEqualToString:path]) return have[at];
-    char buf[PATH_MAX];
-    NSString *real = realpath(path.fileSystemRepresentation, buf) ? @(buf) : nil;
+    NSString *real = MMRealPathKnown(path);
     if (!real) return path.stringByStandardizingPath;
     os_unfair_lock_lock(&lock);
     NSMutableArray *now = have ? [have mutableCopy] : [@[NSNull.null, NSNull.null, @"", @""] mutableCopy];
@@ -393,10 +395,20 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path) ?: MMWorktreeNestedRepo(t.path);
 }
 
+/// Issue #318, step 4: path is w's own folder, by the folder key the walk read for w, so a finding that names the
+/// firmlink form of a checkout listed by its other name still finds it. As text only for a checkout no walk listed.
+static BOOL SameFolder(MMWorktree *w, NSString *path) {
+    if (w.key.length) return [MMGitFolderKeyOf(path) isEqualToString:w.key];
+    return [Real(w.path) isEqualToString:Real(path)];
+}
+
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
-static MMRemovalFacts *RemovalFactsNow(NSString *path) {
+/// Issue #318, step 5: *identity is the checkout that read answered for, nil when it is unknown, for the removal to
+/// compare with the live one right before git worktree remove.
+static MMRemovalFacts *RemovalFactsNow(NSString *path, NSString **identity) {
     MMWorktree *w = path.length && !NSThread.isMainThread ? [MMRepoIndex.shared worktreeAt:path] : nil;
-    MMGitFacts *g = w && [Real(w.path) isEqualToString:Real(path)] ? [MMRepoIndex.shared factsFor:w wait:YES] : nil;
+    MMGitFacts *g = w && SameFolder(w, path) ? [MMRepoIndex.shared factsFor:w wait:YES] : nil;
+    if (identity) *identity = g.identity;
     if (!g) return [MMRemovalFacts new];
     MMRemovalFacts *f = [MMRemovalFacts worktreeKnown:YES merged:!w.isMain && g.merged != MMMergedNone upstreamGone:g.upstreamGone
                                                  dirty:g.dirty untracked:g.untracked unpushed:g.unpushed stashes:g.stashes];
@@ -426,7 +438,8 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     // MMRemoval.h, on git facts read now. git removes the folder, and git is the way back for what it holds, so the
     // worktree's own answer changes no step here: it is the record's word for where the worktree went. The ignored
     // files are always saved first, to the recovery folder.
-    MMRemovalFacts *now = RemovalFactsNow(t.path);
+    NSString *identity = nil;
+    MMRemovalFacts *now = RemovalFactsNow(t.path, &identity);
     MMRemovalDecision *whole = MMRemovalDecide(MMRemovalWorktree, now, record.by), *ignored = MMRemovalDecide(MMRemovalIgnoredFiles, now, record.by);
     MMRemovalNote(record, whole, nil);
     MMRemovalNote(record, ignored, @"ignored");
@@ -438,7 +451,8 @@ static MMRemovalFacts *RemovalFactsNow(NSString *path) {
         if (error) *error = [@"no git bundle, so it stays: " stringByAppendingString:bundleError ?: @"the bundle failed"];
         return NO;
     }
-    if (!MMWorktreeRemove(t.repo, t.path, MMTreeDisk.shared.cacheNames, record, error)) return NO;
+    // Issue #318, step 5: git removes only the checkout these facts were read for, compared again right before it runs.
+    if (!MMWorktreeRemove(t.repo, t.path, identity, MMTreeDisk.shared.cacheNames, record, error)) return NO;
     // Only now is it gone, so only now does the record say where it and its ignored files went.
     MMRemovalDone(record, nil);
     MMRemovalDone(record, @"ignored");

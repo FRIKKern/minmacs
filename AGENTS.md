@@ -18,7 +18,7 @@ build/MinMacs.app/Contents/MacOS/MinMacs version
 
 Never pass `--install` unless the person asks for it. It replaces the app the person runs. Never launch the app from a test, and never call the real `claude` or `codex` CLI from one: the review and Investigate tests have fakes in `test/review` and `test/investigate`.
 
-The full `./test.sh` takes about 17 minutes. Issue #58: on this Mac it is sometimes killed with SIGKILL partway, with no summary line, by a sender not yet found. Then run the sections in groups, such as `./test.sh act bench fixes git graph headers idle insomnia`, and report each group's numbers.
+The full `./test.sh` takes about 17 minutes. Issue #58: on the development Mac it was killed with SIGKILL partway, with no summary line. The sender is Microsoft Defender for Endpoint's behavior monitoring, which read `nc` in the tests as a reverse shell, test rule 9. Commit c25dd539 replaced `nc` with test/port.c, and no detection has come since, but the links and wire sections have not run on that Mac since then, so #58 stays open. If a run is killed there, run the sections in groups, such as `./test.sh act bench fixes git graph headers idle insomnia`, and report each group's numbers.
 
 **Layout**
 - `Sources/main.m`: the entry point. It registers each class `MMBuiltInExpertClasses` in `Sources/Shell/MMShell.m` names that is linked in, then `Sources/Shell` runs the menu bar app, or the CLI when a verb is given.

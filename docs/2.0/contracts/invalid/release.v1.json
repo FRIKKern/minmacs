@@ -1,0 +1,9 @@
+{
+  "host": "air",
+  "treeId": "tree_1",
+  "repoId": "repo_1",
+  "head": "main",
+  "session": "agent_1",
+  "generation": 2,
+  "expiresAt": 2000
+}

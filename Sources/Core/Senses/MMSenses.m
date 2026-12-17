@@ -680,43 +680,71 @@ static BOOL HasRestartToken(pid_t pid, NSString *token) {
 
 NSString *const MMRestartTokenEnv = @"MINMACS_RESTART_TOKEN";
 
-pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
-                                NSArray<NSDictionary *> *endpoints, BOOL *running) {
-    // One snapshot carries both membership and start time, even after the launcher exits and its children are reparented.
-    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group};
+static NSData *ProcessList(int what, int arg) {
+    int mib[] = {CTL_KERN, KERN_PROC, what, arg};
     size_t size = 0;
-    *running = NO;
-    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return 0;
+    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return nil;
     NSMutableData *data = [NSMutableData dataWithLength:size];
-    if (size && sysctl(mib, 4, data.mutableBytes, &size, NULL, 0) != 0) return 0;
+    if (size && sysctl(mib, 4, data.mutableBytes, &size, NULL, 0) != 0) return nil;
+    data.length = size;
+    return data;
+}
+
+pid_t MMProcessGroupTCPListener(pid_t group, uint64_t start, NSString *token, uint16_t port,
+                                NSArray<NSDictionary *> *endpoints, BOOL *running, NSArray<NSDictionary *> **owned) {
+    // One snapshot carries both membership and start time, even after the launcher exits and its children are reparented.
+    *running = NO;
+    if (owned) *owned = nil;
+    NSData *data = ProcessList(KERN_PROC_PGRP, group);
+    if (!data) return 0;
 
     const struct kinfo_proc *processes = data.bytes;
+    size_t count = data.length / sizeof *processes;
     BOOL leaderMatches = NO;
-    for (size_t i = 0; i < size / sizeof *processes; i++) {
+    for (size_t i = 0; i < count; i++) {
         if (processes[i].kp_proc.p_pid != group) continue;
         if (ProcessStartMicros(&processes[i]) != start) return 0; // recycled group
         leaderMatches = YES;
         break;
     }
 
-    NSMutableSet<NSDictionary *> *missing = [NSMutableSet setWithArray:endpoints ?: @[]];
-    for (size_t i = 0; i < size / sizeof *processes; i++) {
+    NSMutableData *members = [NSMutableData new];
+    for (size_t i = 0; i < count; i++) {
         const struct kinfo_proc *proc = &processes[i];
         pid_t pid = proc->kp_proc.p_pid;
         if (pid <= 1 || proc->kp_proc.p_stat == SZOMB || proc->kp_eproc.e_pgid != group ||
             ProcessStartMicros(proc) < start || getsid(pid) != group) continue;
         if (!leaderMatches && !HasRestartToken(pid, token)) continue;
+        [members appendBytes:proc length:sizeof *proc];
+    }
+    // A command can move its server out of the private session, through setsid or a daemon's double fork.
+    // Only a process started since the launch that still carries this launch's token counts.
+    NSData *mine = ProcessList(KERN_PROC_UID, (int)geteuid());
+    const struct kinfo_proc *own = mine.bytes;
+    for (size_t i = 0; i < mine.length / sizeof *own; i++) {
+        const struct kinfo_proc *proc = &own[i];
+        pid_t pid = proc->kp_proc.p_pid;
+        if (pid <= 1 || proc->kp_proc.p_stat == SZOMB || ProcessStartMicros(proc) < start ||
+            (proc->kp_eproc.e_pgid == group && getsid(pid) == group) || !HasRestartToken(pid, token)) continue;
+        [members appendBytes:proc length:sizeof *proc];
+    }
+
+    NSMutableSet<NSDictionary *> *missing = [NSMutableSet setWithArray:endpoints ?: @[]];
+    NSMutableOrderedSet<NSDictionary *> *held = [NSMutableOrderedSet new];
+    pid_t found = 0;
+    const struct kinfo_proc *each = members.bytes;
+    for (size_t i = 0; i < members.length / sizeof *each; i++) {
         *running = YES;
-        for (NSDictionary *endpoint in ProcessTCPListeners(proc)) {
-            if (endpoints.count) {
-                [missing removeObject:endpoint];
-                if (!missing.count) return proc->kp_proc.p_pid;
-            } else if ([endpoint[@"port"] unsignedShortValue] == port) {
-                return proc->kp_proc.p_pid;
-            }
+        for (NSDictionary *endpoint in ProcessTCPListeners(&each[i])) {
+            if ([endpoint[@"port"] unsignedShortValue] != port && !endpoints.count) continue;
+            [missing removeObject:endpoint];
+            if ([endpoint[@"port"] unsignedShortValue] == port) [held addObject:endpoint];
+            if (!found && (endpoints.count ? !missing.count : [endpoint[@"port"] unsignedShortValue] == port))
+                found = each[i].kp_proc.p_pid;
         }
     }
-    return 0;
+    if (found && owned) *owned = held.array;
+    return found;
 }
 
 /// The socket fds of one pid, listed into a buffer reused for every pid. One call while the buffer is big enough.
