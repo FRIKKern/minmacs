@@ -1,0 +1,468 @@
+#ifdef MM_ACTOR_BUILD
+#import <Foundation/Foundation.h>
+#include "MMAuth.h"
+#include "MMMigration.h"
+#include "Core/V2/MMPulse.h"
+#include "Probe/MMFields.h"
+#include <arpa/inet.h>
+#include <libproc.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <signal.h>
+
+typedef struct {
+    char id[67], plan[33], hash[65], mode[12], request[65], rid[65];
+} Request;
+
+static bool parse(char *wire,size_t n,const char *host,Request *q) {
+    if (memchr(wire,0,n)) return false;
+    wire[n]=0;
+    char *object=strchr(wire,'{');
+    char *args=object ? strchr(object+1,'{') : NULL;
+    char *end=args ? strchr(args,'}') : NULL;
+    if (!end || !end[1]) return false;
+    char *key=args;
+    while (key>wire && strchr(" \t\r\n",key[-1])) key--;
+    if (key==wire || *--key!=':') return false;
+    while (key>wire && strchr(" \t\r\n",key[-1])) key--;
+    if (key-wire<6 || memcmp(key-6,"\"args\"",6)) return false;
+    char save=end[1];
+    end[1]=0;
+    MMField act[]={MMText(planId,q->plan),MMText(planHash,q->hash),MMText(reclaim,q->mode),MMText(requestId,q->request)};
+    MMField undo[]={MMText(rid,q->rid),MMText(requestId,q->request)};
+    bool action=MMParse(args,act);
+    if (!action) {
+        memset(q,0,sizeof *q);
+        if (!MMParse(args,undo) || !MMName(q->rid)) return false;
+        strcpy(q->mode,"undo");
+    } else if (strlen(q->plan)!=32 || strspn(q->plan,"0123456789abcdef")!=32 ||
+               strlen(q->hash)!=64 || strspn(q->hash,"0123456789abcdef")!=64 ||
+               (strcmp(q->mode,"permanent") && strcmp(q->mode,"reversible"))) return false;
+    end[1]=save;
+    memmove(args+3,end+1,strlen(end+1)+1);
+    memcpy(args,"\"x\"",3);
+    char machine[33],verb[12],id[65],dummy[2];
+    uint64_t v,number;
+    MMField fields[]={MMNumber(v,v),MMText(id,id),MMText(verb,verb),MMText(execution_host_id,machine),MMText(args,dummy)};
+    if (MMParse(wire,fields)) {
+        if (!MMToken(id,64)) return false;
+        snprintf(q->id,sizeof q->id,"\"%s\"",id);
+    } else {
+        fields[1]=(MMField)MMNumber(id,number);
+        if (!MMParse(wire,fields)) return false;
+        snprintf(q->id,sizeof q->id,"%llu",number);
+    }
+    return v==1 && MMToken(q->request,64) && !strcmp(machine,host) && !strcmp(verb,action ? "act" : "undo");
+}
+
+static MMActor actor;
+static MMDelivery plans[32],incoming;
+static MMPulse pulse;
+static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake=PTHREAD_COND_INITIALIZER;
+static bool active,blocked,quit,journalFull;
+enum { JobCapacity=6000000/sizeof(MMReceipt) };
+static MMReceipt jobs[JobCapacity];
+static unsigned jobCount;
+// Request replay is independent of the journal and of legacy population.
+// Entries point into the bounded jobs array, all under the request mutex.
+static NSMutableDictionary<NSString *,NSNumber *> *requests;
+static struct {
+    MMDelivery plan;
+    MMApproval approval;
+    MMReceipt receipt;
+} work;
+
+static void newID(char out[33]) {
+    unsigned char bytes[16];
+    arc4random_buf(bytes,sizeof bytes);
+    for (unsigned i=0;i<16;i++) snprintf(out+2*i,3,"%02x",bytes[i]);
+}
+
+static void appendJob(const MMReceipt *r) {
+    if (jobCount==JobCapacity) {
+        memmove(jobs,jobs+1,(JobCapacity-1)*sizeof *jobs);
+        jobCount--;
+        [requests removeAllObjects];
+        for (unsigned i=0;i<jobCount;i++) {
+            const char *key=jobs[i].request;
+            if (*key && !requests[@(key)]) requests[@(key)]=@(i);
+        }
+    }
+    if (*r->request && !requests[@(r->request)]) requests[@(r->request)]=@(jobCount);
+    jobs[jobCount++]=*r;
+}
+
+static void publish(const MMReceipt *r) {
+    if (r->stage==MMRestored) {
+        for (unsigned i=0;i<jobCount;i++) if (!strcmp(jobs[i].rid,r->rid)) jobs[i].canRestore=false;
+    }
+    for (unsigned i=0;i<jobCount;i++) if (!strcmp(jobs[i].job,r->job) && !strcmp(jobs[i].rid,r->rid)) {
+        jobs[i]=*r;
+        return;
+    }
+    appendJob(r);
+}
+
+static bool stillCurrent(bool undo) {
+    pthread_mutex_lock(&mutex);
+    bool live=!quit;
+    pthread_mutex_unlock(&mutex);
+    MMApproval *b=&work.approval;
+    if (!live || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
+        !MMJournalCheck(&actor.journal,undo ? 0 : 4*b->count+2)) return false;
+    if (undo) {
+        if (!strcmp(work.receipt.mode,"migration"))
+            return !strcmp(work.receipt.rid,b->rid) && !strcmp(work.receipt.manifest,b->hash) &&
+                MMLegacyLookup(&actor,&work.receipt);
+        MMReceipt *r=MMLatest(&actor.journal,b->rid);
+        return r && r->canRestore && r->stage==MMDone && !strcmp(r->manifest,b->hash) &&
+            !strcmp(r->rid,work.receipt.rid) && !strcmp(r->host,actor.host);
+    }
+    MMPulse current={0};
+    return !strcmp(work.plan.hash,b->hash) && !strcmp(work.plan.mode,b->mode) &&
+        MMPulseReadFile(actor.dir,actor.host,time(NULL),&current)==MMFreshPulse && !strcmp(current.run,actor.run);
+}
+
+static void execute(void) {
+    MMReceipt result=work.receipt;
+    bool undo=*work.approval.rid;
+    if (!MMJournalCheck(&actor.journal,undo ? 0 : 4*work.approval.count+2)) {
+        result.stage=MMFailed;
+        strcpy(result.reason,"journal");
+    } else if (!MMApprove(&actor,&work.approval)) {
+        result.stage=MMFailed;
+        strcpy(result.reason,MMNow()>=work.approval.expires ? "expired" : "denied");
+    } else if (!stillCurrent(undo)) {
+        result.stage=MMFailed;
+        strcpy(result.reason,"stale");
+    } else if (undo) {
+        if (!MMRestore(&actor,&result)) {
+            result.stage=MMFailed;
+            strcpy(result.reason,"restore_refused");
+        }
+    } else {
+        for (unsigned i=0;i<work.plan.count;i++) {
+            MMReceipt target=work.receipt;
+            if (i) newID(target.rid);
+            bool ok=MMRunAction(&actor,work.plan.targets+i,&target,work.plan.expires);
+            if (!target.stage) { target.stage=MMFailed; strcpy(target.reason,"kept"); }
+            if (i) {
+                pthread_mutex_lock(&mutex);
+                publish(&target);
+                pthread_mutex_unlock(&mutex);
+            }
+            if (!i) result=target;
+            if (!ok) {
+                if (i) { result.stage=MMPartial; strcpy(result.reason,"kept"); }
+                break;
+            }
+        }
+    }
+    // A refusal is visible in the job cache. It neither closes the return
+    // nor competes with a real restore for the reserved journal segment.
+    if (result.stage==MMFailed && undo) {
+        result.canRestore=false;
+        strcpy(result.mode,"undo");
+    } else if (result.stage==MMFailed && !result.serial) {
+        MMRecord(&actor.journal,&result,MMFailed,result.reason);
+    }
+    bool full=!MMJournalCheck(&actor.journal,6);
+    pthread_mutex_lock(&mutex);
+    if (undo && result.stage==MMRestored) MMLegacyClosed(&actor,&result);
+    journalFull=full;
+    publish(&result);
+    blocked|=actor.journal.blocked;
+    active=false;
+    pthread_mutex_unlock(&mutex);
+}
+
+static void *worker(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&mutex);
+    for (;;) {
+        while (!active && !quit) pthread_cond_wait(&wake,&mutex);
+        if (!active) break;
+        pthread_mutex_unlock(&mutex);
+        @autoreleasepool { execute(); }
+        pthread_mutex_lock(&mutex);
+    }
+    pthread_mutex_unlock(&mutex);
+    return NULL;
+}
+
+static const char *submit(Request *q,MMPeer peer,char job[33]) {
+    bool undo=*q->rid;
+    char payload[240],digest[65];
+    int length=snprintf(payload,sizeof payload,"%s/%s/%s/%s",q->plan,q->hash,q->mode,q->rid);
+    MMHash(payload,length,digest);
+    NSNumber *existing=requests[@(q->request)];
+    if (existing) {
+        MMReceipt *prior=jobs+existing.unsignedIntValue;
+        if (strcmp(prior->payload,digest)) return "conflict";
+        strcpy(job,prior->job);
+        return NULL;
+    }
+    if (!undo) for (unsigned i=0;i<jobCount;i++)
+        if (!strcmp(jobs[i].payload,digest)) return "conflict";
+    if (active) return "busy";
+    if (blocked || (!undo && MMStudioStop(&actor))) return "denied";
+    if (!undo && journalFull) return "unavailable";
+    uint64_t now=MMNow();
+    MMApproval b={.peer=peer,.started=now,.expires=now+300,.count=1};
+    MMReceipt r={0};
+    if (undo) {
+        if (!MMLegacyReceipt(&actor,q->rid,&r)) {
+            MMReceipt *prior=MMLatest(&actor.journal,q->rid);
+            if (!prior || !prior->canRestore || prior->stage!=MMDone ||
+                !strcmp(prior->mode,"migration") || strcmp(prior->host,actor.host)) return "conflict";
+            r=*prior;
+        }
+        strcpy(b.rid,r.rid);
+        strcpy(b.hash,r.manifest);
+    } else {
+        MMDelivery *p=NULL;
+        for (unsigned i=0;i<32;i++) if (!strcmp(plans[i].id,q->plan)) p=plans+i;
+        if (!p || strcmp(p->hash,q->hash) || strcmp(p->mode,q->mode)) return "invalid";
+        if (!strcmp(q->mode,"permanent")) {
+            // Keep the public v1 error vocabulary. Record the specific
+            // refusal on the private jobs channel without a pending job.
+            MMReceipt denied={.stage=MMFailed,.ts=time(NULL),.mode="permanent",.reason="permanent_not_enabled"};
+            strcpy(denied.job,p->id);
+            publish(&denied);
+            return "denied";
+        }
+        if (p->expires<=now || p->expires-now>=300) return "expired";
+        if (MMPulseReadFile(actor.dir,actor.host,time(NULL),&pulse)!=MMFreshPulse ||
+            strcmp(pulse.run,actor.run)) return "stale";
+        memcpy(&work.plan,p,MMDeliveryHeader+p->count*sizeof(MMTarget));
+        b.count=p->count;
+        b.expires=p->expires;
+        strcpy(b.hash,p->hash);
+        newID(r.rid);
+        strcpy(r.mode,q->mode);
+        strcpy(r.host,actor.host);
+    }
+    newID(job);
+    strcpy(r.job,job);
+    strcpy(r.request,q->request);
+    strcpy(r.payload,digest);
+    strcpy(b.mode,q->mode);
+    strcpy(b.request,q->request);
+    work.approval=b;
+    work.receipt=r;
+    r.stage=0; r.ts=time(NULL); r.canRestore=false;
+    if (undo) strcpy(r.mode,"undo");
+    strcpy(r.reason,"pending_approval");
+    appendJob(&r);
+    active=true;
+    pthread_cond_signal(&wake);
+    return NULL;
+}
+
+static bool acceptPlan(MMDelivery *p) {
+    char hash[65],targets[8192]="",canonical[9216];
+    if (!p->count) return true;
+    uint64_t now=MMNow();
+    if (p->expires<=now || p->expires-now>=300 || p->mode[11] ||
+        (strcmp(p->mode,"reversible") && strcmp(p->mode,"permanent"))) return false;
+    for (unsigned i=0;i<p->count;i++) {
+        MMTarget *t=p->targets+i;
+        MMRow *r=&t->row;
+        if (t->path[PATH_MAX-1] || t->admin[PATH_MAX-1] || t->common[PATH_MAX-1] ||
+            !MMToken(r->id,32) || !MMToken(r->fingerprint,64) || !MMToken(r->owner,23) ||
+            (*r->rid && !MMToken(r->rid,32)) || (*r->grade!='P' && *r->grade!='R') ||
+            (i && strcmp(p->targets[i-1].row.id,r->id)>=0)) return false;
+        char item[144];
+        snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",i ? "," : "",r->fingerprint,r->id);
+        if (strlcat(targets,item,sizeof targets)>=sizeof targets) return false;
+    }
+    int len=snprintf(canonical,sizeof canonical,
+        "{\"expiresAt\":%llu,\"host\":\"%s\",\"mode\":\"%s\",\"policyVersion\":1,\"run\":\"%s\","
+        "\"targets\":[%s],\"uid\":%u}",p->expires,p->host,p->mode,p->run,targets,p->uid);
+    if (len<0 || len>=(int)sizeof canonical || memcmp(p->canonical,canonical,len+1)) return false;
+    MMHash(canonical,len,hash);
+    if (memcmp(hash,p->hash,65) || strncmp(hash,p->id,32) || p->id[32]) return false;
+    MMDelivery *slot=NULL;
+    for (unsigned i=0;i<32;i++) {
+        if (!strcmp(plans[i].id,p->id)) return true;
+        if (plans[i].expires<=now) slot=plans+i;
+    }
+    if (!slot) return false;
+    memcpy(slot,p,MMDeliveryHeader+p->count*sizeof(MMTarget));
+    return true;
+}
+
+static bool bridge(void) {
+    MMDelivery *p=&incoming;
+    if (!MMTransfer(3,p,MMDeliveryHeader,false) || p->count>64 || p->uid!=getuid() ||
+        !MMToken(p->host,32) || !MMToken(p->run,32) || p->filter[64] ||
+        !MMTransfer(3,p->targets,p->count*sizeof(MMTarget),false)) return false;
+    if (!*actor.run) {
+        if (MMPulseReadFile(actor.dir,p->host,time(NULL),&pulse)==MMInvalidPulse || strcmp(p->run,pulse.run)) return false;
+        strcpy(actor.host,p->host);
+        strcpy(actor.run,p->run);
+        requests=[NSMutableDictionary dictionary];
+        if (!MMStudioStop(&actor)) {
+            actor.returns=MMPrivateDir(actor.dir,"returns",true);
+            bool journal=MMJournalOpen(&actor.journal,actor.dir);
+            blocked=!MMReconcile(&actor) || !journal || actor.returns<0 || !MMLegacyCheck(&actor);
+            if (!blocked) journalFull=!MMJournalCheck(&actor.journal,6);
+            if (!blocked) for (unsigned i=0;i<actor.journal.count;i++) publish(actor.journal.records+i);
+        } else blocked=true;
+    }
+    if (strcmp(actor.run,p->run) || strcmp(actor.host,p->host) || !acceptPlan(p)) return false;
+    static const char *states[]={"pending_approval","prepared","isolated","committing","done","failed",
+                                 "partial","unknown","restoring","restored"};
+    char out[61000]="";
+    uint32_t n=0;
+    pthread_mutex_lock(&mutex);
+    unsigned offset=0,limit=p->limit;
+    if (!p->count && blocked && (!*p->filter || !strcmp(p->filter,"actor"))) n=snprintf(out,sizeof out,"{\"id\":\"actor\",\"reason\":\"reconcile_blocked\"}");
+    // Enumerate imported roots separately, without evicting jobs or
+    // allocating one operational receipt for every legacy record.
+    for (size_t i=0; !p->count && i<jobCount+actor.legacyCount && limit && n<sizeof out-1024;i++) {
+        MMReceipt imported,*r;
+        if (i<jobCount) r=jobs+jobCount-i-1;
+        else {
+            MMEntry *e=actor.legacy+(i-jobCount);
+            if (!e->open || strcmp(e->rid,e->root) || !MMLegacyReceipt(&actor,e->rid,&imported)) continue;
+            r=&imported;
+        }
+        if (*p->filter && strcmp(p->filter,r->job) && strcmp(p->filter,r->rid)) continue;
+        if (offset++<p->cursor) continue;
+        limit--;
+        n+=snprintf(out+n,sizeof out-n,"%s{\"id\":\"%s\",\"jobId\":\"%s\",\"rid\":\"%s\",\"mode\":\"%s\","
+            "\"status\":\"%s\",\"outcome\":\"%s\",\"reason\":\"%s\",\"ts\":%llu,\"beforeBytes\":%llu,"
+            "\"afterBytes\":%llu,\"canRestore\":%s}",n ? "," : "",r->job,r->job,r->rid,r->mode,
+            states[r->stage],states[r->stage],r->reason,r->ts,r->beforeBytes,r->afterBytes,r->canRestore?"true":"false");
+    }
+    pthread_mutex_unlock(&mutex);
+    return MMTransfer(3,&n,sizeof n,true) && MMTransfer(3,out,n,true);
+}
+
+typedef struct {
+    int fd;
+    uint64_t deadline;
+    uint32_t need,used;
+    char frame[65541];
+    MMPeer peer;
+    bool allowed;
+} Client;
+
+static bool advance(Client *c) {
+    ssize_t n=read(c->fd,c->frame+c->used,c->need-c->used);
+    if (n<=0) return n<0 && (errno==EAGAIN || errno==EINTR);
+    c->used+=n;
+    if (c->used<c->need) return true;
+    if (c->need==4) {
+        uint32_t size;
+        memcpy(&size,c->frame,4);
+        if (!ntohl(size) || ntohl(size)>65536) return false;
+        c->need+=ntohl(size);
+        return true;
+    }
+    Request q={0};
+    char job[33],reply[1024],result[128]="null",error[80]="null";
+    bool valid=parse(c->frame+4,c->need-4,actor.host,&q);
+    pthread_mutex_lock(&mutex);
+    const char *why=!c->allowed ? "denied" : !valid ? "invalid" : submit(&q,c->peer,job);
+    pthread_mutex_unlock(&mutex);
+    if (why) snprintf(error,sizeof error,"\"%s\"",why);
+    else snprintf(result,sizeof result,"{\"jobId\":\"%s\",\"status\":\"pending_approval\"}",job);
+    int len=snprintf(reply+4,sizeof reply-4,"{\"v\":1,\"id\":%s,\"run\":\"%s\",\"seq\":%llu,"
+        "\"ok\":%s,\"result\":%s,\"error\":%s}",*q.id?q.id:"null",actor.run,pulse.seq,why?"false":"true",result,error);
+    uint32_t size=htonl(len);
+    memcpy(reply,&size,4);
+    c->need=4; c->used=0; c->deadline=MMNow()+5;
+    return write(c->fd,reply,len+4)==len+4;
+}
+
+static int serve(void) {
+    char expected[PATH_MAX],parent[PATH_MAX];
+#ifdef MM_TEST_MODE
+    const char *daemon="minmacsd-test";
+#else
+    const char *daemon="minmacsd";
+#endif
+    if (!MMExecutable(expected,daemon) || !proc_pidpath(getppid(),parent,sizeof parent) ||
+        strcmp(expected,parent) || fcntl(3,F_SETFD,FD_CLOEXEC)) return 77;
+    struct sockaddr_un addr={.sun_family=AF_UNIX,.sun_len=sizeof addr};
+    const char *name="act.sock";
+    if (strlen(actor.root)+sizeof "/v2/act.sock">sizeof addr.sun_path || fchdir(actor.dir) ||
+        !MMPrivateFile(actor.dir,name,S_IFSOCK,true) || (unlinkat(actor.dir,name,0) && errno!=ENOENT)) return 73;
+    strcpy(addr.sun_path,name);
+    if (!bridge()) return 71;
+    int listener=socket(AF_UNIX,SOCK_STREAM,0);
+    if (listener<0 || fcntl(listener,F_SETFD,FD_CLOEXEC) || bind(listener,(struct sockaddr *)&addr,sizeof addr) ||
+        fchmodat(actor.dir,name,0600,AT_SYMLINK_NOFOLLOW) || !MMPrivateFile(actor.dir,name,S_IFSOCK,false) ||
+        listen(listener,16)) return 71;
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr,8*1024*1024);
+    if (pthread_create(&thread,&attr,worker,NULL)) return 71;
+    pthread_attr_destroy(&attr);
+    static Client clients[16];
+    struct pollfd fds[18]={{.fd=3,.events=POLLIN},{.fd=listener,.events=POLLIN}};
+    for (int i=2;i<18;i++) fds[i].fd=-1;
+    for (;;) @autoreleasepool {
+        if (poll(fds,18,1000)<0) { if (errno==EINTR) continue; break; }
+        if (fds[0].revents && !bridge()) break;
+        for (int i=2;i<18;i++) {
+            Client *c=clients+i-2;
+            if (fds[i].fd>=0 && (MMNow()>=c->deadline || (fds[i].revents && !advance(c)))) {
+                close(c->fd); fds[i].fd=-1;
+            }
+        }
+        if (fds[1].revents) {
+            int fd=accept(listener,NULL,NULL),i=2;
+            if (fd<0) continue;
+            while (i<18 && fds[i].fd>=0) i++;
+            if (i==18 || fcntl(fd,F_SETFD,FD_CLOEXEC) || fcntl(fd,F_SETFL,O_NONBLOCK)) { close(fd); continue; }
+            Client *c=clients+i-2;
+            c->fd=fd; c->deadline=MMNow()+5; c->used=0; c->need=4;
+            c->allowed=MMAuthenticate(&actor,fd,&c->peer);
+            fds[i]=(struct pollfd){.fd=fd,.events=POLLIN};
+        }
+    }
+    pthread_mutex_lock(&mutex);
+    quit=true;
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&mutex);
+    pthread_join(thread,NULL);
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    umask(077);
+    if (argc<2 || (strcmp(argv[1],"serve") && strcmp(argv[1],"migrate"))) return 64;
+#ifdef MM_TEST_MODE
+    for (int i=2;i<argc;i++) {
+        if (!strcmp(argv[i],"--studio-stop")) actor.stop=true;
+        else if (i+1>=argc) return 64;
+        else if (!strcmp(argv[i],"--test-cdhash-file")) actor.allow=argv[++i];
+        else if (!strcmp(argv[i],"--test-la-decision")) actor.decision=argv[++i];
+        else if (!strcmp(argv[i],"--fault")) MMFault=argv[++i];
+        else if (!strcmp(argv[i],"--quarantine-root")) actor.quarantine=argv[++i];
+        else if (!strcmp(argv[i],"--root")) {
+            if (strlcpy(actor.root,argv[++i],PATH_MAX)>=PATH_MAX) return 64;
+        } else return 64;
+    }
+#else
+    if (argc!=2) return 64;
+#endif
+    signal(SIGPIPE,SIG_IGN);
+    @autoreleasepool {
+        actor.migrating=!strcmp(argv[1],"migrate");
+        if (!MMActorOpen(&actor)) return 73;
+        if (actor.migrating) return MMMigrateV2(&actor) ? 0 : 74;
+#ifdef MM_TEST_MODE
+        MMFaultDir=actor.dir;
+#endif
+        return serve();
+    }
+}
+#endif

@@ -182,6 +182,9 @@ int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
     if (!ok) return -1;
     int status;
     pid_t reaped;
+#ifdef MM_ACTOR_BUILD
+    do reaped = waitpid(pid,&status,0); while (reaped < 0 && errno == EINTR);
+#else
     // Closing stdout is not proof of exit. Bound both waits so a stalled
     // chain reader can still report a partial batch within the slice.
     for (;;) {
@@ -206,6 +209,7 @@ int MMRunTimed(char *argv[], char *out, size_t cap, unsigned timeoutMS) {
     uint64_t micros = 0;
     for (unsigned i = 0; i < 4; i++) micros += times[i].tv_sec*1000000ULL+times[i].tv_usec;
     if (micros > 1000000 || children.ru_maxrss > 32*1024*1024) _exit(75);
+#endif
     if (reaped != pid || !WIFEXITED(status) || WEXITSTATUS(status) || n == cap) return -1;
     out[n] = 0;
     return (int)n;
