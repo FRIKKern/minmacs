@@ -820,9 +820,9 @@ static int Relisted(NSString *roots, NSString *path, NSString *how, NSString *ot
 /// Issue #318, section 4: each fresh read that answers unknown writes a row to the log, MMLogUnverifiedTable, and one
 /// that answers writes none. A walk of root lists path and a fresh read answers it. Then git worktree prune and add at
 /// the same path, a new admin dir with the same text, while the walk the first unknown asks for waits on the repos
-/// queue: three fresh reads in a row answer unknown, changed since the walk, and write one row between them, so a
-/// caller that asks again and again cannot fill the log. Once that walk lists the new admin dir, a fresh read answers
-/// and writes none. saveCaches waits for the queued rows, as a cold CLI run does before it ends.
+/// queue: three fresh reads in a row answer unknown, changed since the walk, and write one row between them, counted
+/// once SQLite commits it, so a caller that asks again and again cannot fill the log. Once that walk lists the new
+/// admin dir, a fresh read answers and writes none. saveCaches waits for the queued rows, as a cold CLI run does before it ends.
 static int Logged(NSString *root, NSString *path) {
     MMRepoIndex *ix = MMRepoIndex.shared;
     ix.roots = @[root.stringByStandardizingPath];
@@ -844,9 +844,12 @@ static int Logged(NSString *root, NSString *path) {
     NSInteger walks = Stat(@"walksDone");
     NSMutableArray *unknown = [NSMutableArray new];
     for (int i = 0; i < 3; i++) [unknown addObject:FreshOff(w) ? @"facts" : @"nil"];
-    NSInteger unverified = Stat(@"freshUnverified"), changed = Stat(@"freshChangedSinceWalk"), logged = Stat(@"unverifiedLogged");
+    NSInteger unverified = Stat(@"freshUnverified"), changed = Stat(@"freshChangedSinceWalk");
+    double t0 = Now();   // unverifiedLogged counts a row once SQLite commits it, on the row's own queue
+    while (Stat(@"unverifiedLogged") <= loggedKnown && Now() - t0 < 30) usleep(2000);
+    NSInteger logged = Stat(@"unverifiedLogged");
     dispatch_semaphore_signal(gate);
-    double t0 = Now();
+    t0 = Now();
     while (Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
     Settle();
     MMGitFacts *again = FreshOff(TreeAt(w.path) ?: w);

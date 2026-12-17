@@ -200,7 +200,7 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 - (void)stopWatching;
 /// Counters since launch, for the checks and the bench: walks, walksDone, updates, fingerprintReads, statusRuns,
 /// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, freshChangedSinceWalk,
-/// unverifiedLogged (rows queued for MMLogUnverifiedTable), and lastUpdateMs, lastUpdateRan and lastUpdateChecked for
+/// unverifiedLogged (rows of MMLogUnverifiedTable SQLite committed), and lastUpdateMs, lastUpdateRan and lastUpdateChecked for
 /// the last pass.
 - (NSDictionary<NSString *, NSNumber *> *)stats;
 @end
