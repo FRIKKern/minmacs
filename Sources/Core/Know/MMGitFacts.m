@@ -13,6 +13,8 @@
 #import <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <os/lock.h>
+#include <sys/param.h>
 #include <unistd.h>
 
 NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
@@ -385,6 +387,50 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
             (long long)folder.st_dev, (unsigned long long)folder.st_ino,
             (long long)entry.st_dev, (unsigned long long)entry.st_ino, (unsigned)(entry.st_mode & S_IFMT),
             (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
+}
+
+/// Issue #318, step 4: the key of the folder at path, the one name the kernel gives the opened folder through F_GETPATH.
+/// A root that is a link, /tmp against /private/tmp and a firmlink such as /System/Volumes/Data/Users all fold into it,
+/// where realpath keeps the firmlink form as given. nil when the folder cannot be opened.
+NSString *MMGitFolderKeyOf(NSString *path) {
+    if (!path.length) return nil;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    char buf[MAXPATHLEN];
+    BOOL ok = fcntl(fd, F_GETPATH, buf) == 0;
+    close(fd);
+    return ok ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:buf length:strlen(buf)] : nil;
+}
+
+/// Issue #318, step 4: identity, as MMGitIdentityOf read it for the folder at path, in the form the git cache keeps on
+/// disk. dev holds for one launch only, so each part keeps its inode, and the UUID of the folder's volume stands for the
+/// devs, as MMUndo keeps a moved item; "-" for a volume with none. nil for no identity.
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path) {
+    NSArray<NSString *> *parts = [identity componentsSeparatedByString:@" "];
+    if (!identity.length || !path.length || parts.count != 4) return nil;
+    NSMutableArray<NSString *> *inodes = [NSMutableArray new];
+    for (NSString *part in parts) {
+        NSRange colon = [part rangeOfString:@":"];
+        if (colon.location == NSNotFound) return nil;
+        [inodes addObject:[part substringFromIndex:NSMaxRange(colon)]];
+    }
+    // One URL read per volume and launch: the folder's dev, the first part's, names the volume while it is mounted.
+    static NSMutableDictionary<NSString *, NSString *> *uuids;
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    NSString *dev = [parts[0] substringToIndex:[parts[0] rangeOfString:@":"].location], *uuid;
+    os_unfair_lock_lock(&lock);
+    if (!uuids) uuids = [NSMutableDictionary new];
+    uuid = uuids[dev];
+    os_unfair_lock_unlock(&lock);
+    if (!uuid) {
+        NSString *read = nil;
+        [[NSURL fileURLWithPath:path isDirectory:YES] getResourceValue:&read forKey:NSURLVolumeUUIDStringKey error:nil];
+        uuid = read.length ? read : @"-";
+        os_unfair_lock_lock(&lock);
+        uuids[dev] = uuid;
+        os_unfair_lock_unlock(&lock);
+    }
+    return [NSString stringWithFormat:@"%@ %@", uuid, [inodes componentsJoinedByString:@" "]];
 }
 
 /// Issue #318, step 2: GIT_DIR and GIT_WORK_TREE for the git a fresh read runs, so it reads the git dir dirs name and

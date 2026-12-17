@@ -62,6 +62,10 @@ typedef NS_ENUM(NSInteger, MMWorktreeMaker) { MMMakerPerson, MMMakerClaudeCode, 
 @property (readonly) MMWorktreeMaker maker;
 @property (readonly, copy) NSString *makerSession;      // Claude Code's ownership marker, its session id
 @property (readonly) BOOL missing;                      // listed by git, gone from disk
+/// Issue #318, step 4: the folder key the walk read, MMGitFolderKeyOf, which every name of one folder shares when the
+/// walk listed each with one identity, else the name itself. The index keeps a folder's git facts under it, and a
+/// fresh read hands its answer to the names with the same key. nil for a checkout no walk listed.
+@property (readonly, copy) NSString *key;
 /// The index's maker of a checkout, as the walk and a read of .git make one. Declared for MMWorktreeFresh.
 + (instancetype)path:(NSString *)path real:(NSString *)real repo:(NSString *)repo branch:(NSString *)branch locked:(BOOL)locked;
 /// The walk's maker: realPath through MMRealPathKnown, issue #121, read again only when the folder or a link changed.
@@ -72,6 +76,11 @@ typedef NS_ENUM(NSInteger, MMWorktreeMaker) { MMMakerPerson, MMMakerClaudeCode, 
 /// The index reads the lock only on a walk, so a `git worktree lock` made after the plan would not keep. A copy when
 /// the lock moved, else w. A lock file that cannot be checked counts as locked; no .git to read leaves w as it is.
 MMWorktree *MMWorktreeFresh(MMWorktree *w);
+
+/// Issue #318, step 4: the kernel's one name for the folder at path, F_GETPATH of it opened, so a root that is a link,
+/// /tmp and /private/tmp, and a firmlink and its real path all give one key. Reads the disk, never on main. nil when the
+/// folder cannot be opened.
+NSString *MMGitFolderKeyOf(NSString *path);
 
 /// Issue #101. The form of w's folder that holds path: path as kept when it holds it, else realPath, else nil.
 /// Text only. A checkout under a root that is a link, or under /tmp, is one folder by two names.
