@@ -201,6 +201,8 @@ NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to
 void MMRemovalTrashListDrop(NSString *rid, NSString *from, NSString *to);
 /// Why the "trashed" entry of record rid is not one MinMacs's own list names, or nil when it is: the same from and to,
 /// and the same file by inode and volume UUID. A record names a file in the Trash; this list says MinMacs put it there.
+/// When the list's folder, core/trashed, is a link, not a folder or another user's, the words name that folder and why,
+/// issue #113, never that the list does not name the entry.
 NSString *MMRemovalTrashListWhyNot(NSString *rid, NSDictionary *entry);
 /// The words a move to the Trash fails with when that list cannot be written: the item stays where it is.
 extern NSString *const MMRemovalTrashListUnwritten;
