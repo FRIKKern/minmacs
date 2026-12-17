@@ -293,25 +293,25 @@ static NSMutableDictionary *Entry(NSString *path, NSString *repo, NSString *gitD
     return e;
 }
 
-static NSString *LinkedLine(NSString *path, NSString *scope, NSMutableDictionary *unreadable) {
-    int why;
-    NSString *line = MMReadLine(path, &why);
+/// A git metadata file read by read for the walk. A failure is noted under scope.
+static NSString *WalkLine(NSString *(*read)(NSString *, int *), NSString *path, NSString *scope, NSMutableDictionary *unreadable) {
+    int why = 0;
+    NSString *line = read(path, &why);
     // A pipe, socket or device cannot hold Git metadata.
     if (why && why != EFTYPE) WalkFailure(unreadable, scope, why);
     return line;
 }
 
-/// A linked worktree read from its .git file, with no git spawn: gitdir, then commondir.
+/// A linked worktree read from its .git file, with no git spawn: gitdir, then commondir. Issue #318: both read and
+/// joined as MMGitDirsOf reads them, through MMReadPathLine and MMGitPathAt, so a space at the end of either stays in
+/// the path and "~/x" is relative to the checkout. The identity the walk lists is then the one a fresh read checks.
 static NSMutableDictionary *Linked(NSString *dir, NSMutableDictionary *unreadable) {
-    NSString *line = LinkedLine([dir stringByAppendingPathComponent:@".git"], dir, unreadable);
+    NSString *line = WalkLine(MMReadPathLine, [dir stringByAppendingPathComponent:@".git"], dir, unreadable);
     if (![line hasPrefix:@"gitdir: "]) return nil;
-    NSString *gitDir = [line substringFromIndex:8];
-    if (![gitDir hasPrefix:@"/"]) gitDir = [dir stringByAppendingPathComponent:gitDir];   // "~/x" is relative, as git reads it
-    gitDir = gitDir.stringByStandardizingPath;
-    NSString *common = LinkedLine([gitDir stringByAppendingPathComponent:@"commondir"], dir, unreadable);
-    if (!common.length) return nil;
-    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
-    common = common.stringByStandardizingPath;
+    NSString *gitDir = MMGitPathAt(dir, [line substringFromIndex:8]);
+    if (!gitDir) return nil;
+    NSString *common = MMGitPathAt(gitDir, WalkLine(MMReadPathLine, [gitDir stringByAppendingPathComponent:@"commondir"], dir, unreadable));
+    if (!common) return nil;
     NSString *repo = [common.lastPathComponent isEqualToString:@".git"] ? common.stringByDeletingLastPathComponent : common;
     struct stat st;
     BOOL locked = stat([gitDir stringByAppendingPathComponent:@"locked"].fileSystemRepresentation, &st) == 0;
@@ -331,7 +331,7 @@ static id FindWorktrees(NSDictionary *args, NSString **error) {
         NSString *wts = [repo stringByAppendingPathComponent:@".git/worktrees"];
         for (NSString *n in WalkNames(wts, wts, discoveryErrors)) {
             NSString *backpointer = [[wts stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"gitdir"];
-            NSString *gitFile = LinkedLine(backpointer, backpointer, discoveryErrors);
+            NSString *gitFile = WalkLine(MMReadLine, backpointer, backpointer, discoveryErrors);
             NSString *dir = gitFile.stringByStandardizingPath.stringByDeletingLastPathComponent;
             struct stat st;
             if (!dir.length) continue;

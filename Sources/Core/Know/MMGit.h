@@ -38,6 +38,13 @@ NSString *MMGitPath(void);
 NSDictionary<NSString *, NSString *> *MMGitEnvironment(void);
 /// Trimmed text from a small git metadata file. why, when given, receives the errno of a failed file read.
 NSString *MMReadLine(NSString *path, int *why);
+/// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: only the \n and
+/// \r at its end are dropped, so a space at either end stays part of the path, issue #318. why as MMReadLine.
+/// The walk and every fresh read go through this one reader, so they never disagree on which git dir a .git names.
+NSString *MMReadPathLine(NSString *path, int *why);
+/// A path read by MMReadPathLine, absolute only when it starts with /, else relative to base, never under $HOME, and
+/// standardized. nil for empty text.
+NSString *MMGitPathAt(NSString *base, NSString *text);
 /// YES on core.git.fresh, the queue of factsFor:wait:YES: the read before an action, which takes no memo's answer and
 /// no answer kept for a second. A key set on that queue, so no name is compared.
 BOOL MMGitOnFreshRead(void);
