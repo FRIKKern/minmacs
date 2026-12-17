@@ -382,7 +382,7 @@ MMRepoIndexStep MMRepoIndexTestStep;
     // self, inside _statusLock where a status is read or written.
     NSUInteger _statusTick;                                    // moves on every status drop
     NSMutableDictionary<NSString *, NSNumber *> *_statusDrops; // folder key: _statusTick at its last drop
-    NSMutableDictionary<NSString *, NSNumber *> *_statusKept;  // folder key: _statusTick the status kept there was taken at
+    NSMutableDictionary<NSString *, NSNumber *> *_statusKept;  // folder key: its last drop's tick when the status kept there was taken
     NSMutableDictionary<NSString *, NSDate *> *_sizeAsked;
     NSMutableArray *_dones;
     BOOL _updating, _updateAgain;
@@ -1354,13 +1354,14 @@ static BOOL IsListed(id listed, NSString *identity) {
     // Issue #84: the drop is taken here, in one step with the cached status. Taken at the top of this method, a
     // change that came between the two cost two runs of git status: one for the fingerprint the drop had removed,
     // and one more in the next pass for the drop itself.
-    // The status tick is taken with it: the status this read keeps is as new as every drop up to it, through any name.
+    // The key's last drop tick is taken with it: the status this read keeps is as new as every drop of the folder up to
+    // it, through any name. Only this key's drops count, so a drop in another folder supersedes no read here.
     NSDictionary *old;
     NSUInteger tick;
     @synchronized (_statusLock) {
         old = [_git peek:key];
         @synchronized (self) {
-            tick = _statusTick;
+            tick = _statusDrops[key].unsignedIntegerValue;
             if ([_dropped containsObject:path]) { force = YES; tookDrop = YES; [_dropped removeObject:path]; }
         }
     }

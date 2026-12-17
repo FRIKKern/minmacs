@@ -961,9 +961,14 @@ static int Keyed(NSString *roots, NSString *path, NSString *other) {
         [ix dropStatus:w];
         first = [ix factsFor:w wait:YES];   // on the fresh read's queue, so it runs here, before other's read goes on
     };
+    // The walk the unknown read asks for waits on the repos queue until the step hook is cleared, so none of its
+    // passes reads the hook while it changes.
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
     NSInteger walks = Stat(@"walksDone");
     MMGitFacts *second = FreshOff(f);
     MMRepoIndexTestStep = nil;
+    dispatch_semaphore_signal(gate);
     double t0 = Now();
     while (!second && Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);   // the walk an unknown read asks for
     Settle();
