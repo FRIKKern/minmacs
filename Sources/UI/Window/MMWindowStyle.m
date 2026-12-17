@@ -5,7 +5,29 @@
 
 const NSSize MMWindowSize = {1020, 728};
 
-@implementation MMWindowFlipped
+@implementation MMWindowFlipped {
+    NSMutableDictionary<NSNumber *, NSString *> *_tipText;
+}
+
+// AppKit does not retain a tooltip's owner. Keep the text here until the registration is gone.
+- (void)addTip:(NSString *)text inRect:(NSRect)rect {
+    if (!text.length) return;
+    if (!_tipText) _tipText = [NSMutableDictionary new];
+    NSToolTipTag tag = [self addToolTipRect:rect owner:self userData:NULL];
+    _tipText[@(tag)] = [text copy];
+}
+
+- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
+    return _tipText[@(tag)] ?: @"";
+}
+
+- (void)clearTips {
+    [self removeAllToolTips];
+    [_tipText removeAllObjects];
+}
+
+- (void)dealloc { [self clearTips]; }
+
 - (BOOL)isFlipped { return YES; }
 @end
 

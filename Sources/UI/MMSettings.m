@@ -14,10 +14,10 @@ static const CGFloat kButtonWidth = 110;
 }
 @end
 
-NSArray<NSString *> *MMSettingsModels(void) { return @[@"auto", @"opus", @"sol", @"sonnet", @"haiku"]; }
+NSArray<NSString *> *MMSettingsModels(void) { return @[@"auto", @"opus", @"sonnet", @"haiku"]; }
 
 NSString *MMSettingsModelTitle(NSString *model) {
-    NSDictionary *t = @{@"auto": @"Auto: Opus, Then Sol", @"opus": @"Opus", @"sol": @"Sol", @"sonnet": @"Sonnet", @"haiku": @"Haiku"};
+    NSDictionary *t = @{@"auto": @"Auto (Haiku)", @"opus": @"Opus", @"sonnet": @"Sonnet", @"haiku": @"Haiku"};
     return t[model.lowercaseString ?: @""] ?: model;
 }
 
@@ -350,7 +350,7 @@ static NSBox *Line(void) {
 
     NSGridView *g = [NSGridView gridViewWithViews:@[
         @[Label(@"Review model:", Body(), NSColor.labelColor), model],
-        @[[NSGridCell emptyContentView], Note(@"Reviews run on your own Claude Code or Codex login. Auto asks Opus first and Sol when Opus is out of reach. Opus sends Haiku for fast evidence, Sonnet for evidence and a conclusion, or looks itself.", textWidth)],
+        @[[NSGridCell emptyContentView], Note(@"Auto uses Haiku on your Claude Code login. Background reviews need an explicit Proactive or Eager mode. All model calls share a $1 daily limit at list price.", textWidth)],
         @[Label(@"Menu bar:", Body(), NSColor.labelColor), one],
         @[[NSGridCell emptyContentView], Note(@"One menu with a section for each expert, in place of five icons.", textWidth)],
         @[Label(@"Startup:", Body(), NSColor.labelColor), login],

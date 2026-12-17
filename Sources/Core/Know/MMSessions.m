@@ -22,10 +22,6 @@
 
 static const NSTimeInterval kSessionWindow = 30 * 86400;   // older transcripts are left out, as WorkForest does
 
-@interface MMFactCache (MMKnowSave)
-- (void)save;
-@end
-
 @interface MMSession ()
 @property (readwrite, copy) NSString *agent, *sessionID, *title, *cwd, *branch, *transcript, *liveStatus;
 @property (readwrite) NSDate *started, *lastActive;
@@ -917,7 +913,7 @@ static dispatch_queue_t WatchQueue(void) {
     if ((self = [super init])) {
         _all = @[]; _byPid = @{}; _byID = @{};
         _facts = [[MMFactCache alloc] initWithName:@"sessions" maxAge:0 persist:YES];
-        _facts.saveEvery = 60;
+        _facts.saveEvery = 5 * 60;
         _dirtyDirs = [NSMutableSet new]; _allDirty = YES;
         _subdirs = [NSMutableDictionary new]; _listing = [NSMutableDictionary new];
         _readQ = MMQueue(@"core", @"sessions.read", QOS_CLASS_UTILITY);
@@ -1162,9 +1158,10 @@ NSTimeInterval MMSessionsReadWait(BOOL watching) { return watching ? 2 : 20; }
 
     [_facts forget:live];
     if (everything) for (NSString *k in _parsed.allKeys) if (![live containsObject:k]) [_parsed removeObjectForKey:k];
-    // The index is read again at the next launch, so it is written soon after a change: at most once a minute, since
-    // with agents at work each read changes it, and writing it whole took a fifth of a read, issue #52.
-    [_facts saveIfDue];
+    // Coalesce active transcripts in the app. A cold reader must finish its write before it exits.
+    BOOL watching;
+    @synchronized (self) { watching = _wantWatch; }
+    if (watching) [_facts saveIfDue]; else [_facts saveNow];
     NSArray *all = [byID.allValues sortedArrayUsingComparator:^NSComparisonResult(MMSession *a, MMSession *b) {
         NSComparisonResult r = [b.lastActive ?: NSDate.distantPast compare:a.lastActive ?: NSDate.distantPast];
         return r != NSOrderedSame ? r : [a.sessionID compare:b.sessionID];

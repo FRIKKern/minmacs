@@ -76,7 +76,8 @@ else
 fi
 
 echo "-- minmacs ask, for BarkBot and the command line"
-ak_bin() { MINMACS_HOME="$ak_home" perl -e 'alarm shift; exec @ARGV' 120 "$BIN" "$@"; }
+. "$ROOT/test/lib/legacy-cli.sh"
+ak_bin() { MINMACS_HOME="$ak_home" perl -e 'alarm shift; exec @ARGV' 120 "$fixture_cli" "$@"; }
 ak_rows() { /usr/bin/sqlite3 "$ak_home/minmacs.sqlite" "$1" 2>/dev/null; }
 ak_before="$(ak_rows "SELECT count(*) FROM rows WHERE tbl = 'undo' AND state = 'restored'") $(ak_rows "SELECT count(*) FROM rows WHERE tbl = 'keep'")"
 ak_bin ask "why did you quit chat" --json >"$ak_dir/why.json" 2>"$ak_dir/why.err"
@@ -106,7 +107,7 @@ check "ask: an ACTION line from Claude comes back as the rules' verb to run, whi
 ak_c1=$(ak_calls)
 ak_bin ask --json "what would you clean now" >/dev/null 2>&1
 check "ask: a question the rules answer from the command line never asks Claude" "$ak_c1" "$(ak_calls)"
-ASK_FAKE_MODE=fail ak_bin ask --json "Hey!" >"$ak_dir/fail.json" 2>&1
+ASK_FAKE_MODE=fail ak_bin ask --json "Hello again!" >"$ak_dir/fail.json" 2>&1
 check "ask: a signed-out claude is said honestly, with the rules' examples" "rules|3|yes" \
   "$(json "'|'.join(str(x) for x in [j['answeredBy'], len(j['examples']), 'yes' if j['answer'].startswith('Claude isn' + chr(39) + 't reachable: Not logged in') else j['answer']])" <"$ak_dir/fail.json")"
 ak_bin ask --json "what would you clean now" >"$ak_dir/plan.json" 2>&1

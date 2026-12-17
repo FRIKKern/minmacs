@@ -6,7 +6,7 @@ Issues #23, #51, #52, #53, #54 and #55. docs/2.0/MEASUREMENTS.md has the method 
 |---|---|
 | `bench.m` | `idle`, `menus`, `hangs`, `startup`, `scale`, `history`, `apps`, `seed` and `rest`. Each prints one JSON object. `_walk` is the worker child. `seed` writes an undo log of about 400 records into the home, and with `--scan` the clutter scan the app reads at launch. |
 | `bench-rest.m` | `rest`: what the rest of the memory by category costs, `Core/MMRest.h`, on this Mac's real process table, cold and warm, and the details of the biggest category. `bench.m` includes it; it is not built on its own. |
-| `build.sh` | Builds `bench` from every `.m` under `Sources` except `main.m`, at -O2, eight files at a time. |
+| `build.sh` | Builds the fixture binary with `-DMM_TESTS` from every `.m` under `Sources` except `main.m`, at -O2, eight files at a time. |
 | `run.sh` | A full run: idle with the old apps over the same window, menus, startup twice, the watchdog run, the history run, the gate over all of them and `report.md`. |
 | `scale.sh` | Issue #54: 300 fixture checkouts, a 20 GB clutter tree, two `scale` launches, the gate and `report.md`. |
 | `mount-guard.sh` | Issue #312. Compares 7,200 volume-guard calls over 300 fixture checkouts with and without mount-table caching. Reports table reads and CPU and wall time on a synthetic macOS mount table. |
@@ -31,7 +31,7 @@ Issue #54 added `bench scale`. It runs `MMCoreStart` with every built-in expert 
 - the launch, from `MMCoreStart` until every checkout has git facts and until a snapshot holds them. With no caches in the home it is the cold scan. A second launch in the same home reads the caches the first saved.
 - `--warm N` full walks, as the 10-minute timer runs them, each with every fingerprint read again, and a rebuild after each.
 - `--clutter`: two scans of every clutter row under `MINMACS_CLUTTER_ROOT`, sized through the worker.
-- `--review N`: WorkForest's review request for N worktrees through the fake CLI, once past the fingerprint cache and once with it. The copies carry no work keeps, since every fixture worktree is new and its rules would keep them all. A day over budget holds the scheduled reviews, so no finding from the real process table reaches the fake CLI.
+- `--review N` sends WorkForest's manual review request for N worktrees through the fake CLI, once past the fingerprint cache and once with it. The copies carry no work keeps, since every fixture worktree is new and its rules would keep them all. The bench verifies that Idle disables scheduled reviews for every expert. The manual review uses the fixture's daily budget.
 - the Performance tab's model, built 25 times over the snapshot after the warm walks, with the Wrap Up plans of the merged worktrees timed apart.
 - `--idle S`: waits for the worker child to close, then a quiet window of S seconds. 0 skips it.
 

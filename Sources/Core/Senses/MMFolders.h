@@ -13,6 +13,9 @@
 @interface MMFolderWatch : NSObject
 + (instancetype)watch:(NSArray<NSString *> *)roots name:(NSString *)name skip:(NSArray<NSString *> *)skip
               changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed;
+/// Called before each checkpoint, including stop. NO leaves the previous cursor for replay.
++ (instancetype)watch:(NSArray<NSString *> *)roots name:(NSString *)name skip:(NSArray<NSString *> *)skip
+           beforeSave:(BOOL (^)(void))beforeSave changed:(void (^)(NSSet<NSString *> *dirs, BOOL rescan))changed;
 @property (readonly, copy) NSString *name;
 @property (readonly) NSArray<NSString *> *roots;
 - (void)stop;

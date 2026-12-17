@@ -236,7 +236,7 @@ static NSArray<NSString *> *AllIdle(void) {
     NSMutableArray *notIdle = [NSMutableArray new];
     for (id<MMExpert> e in MMExperts()) {
         MMSetMode(e.expertID, MMModeIdle, @"bench");
-        if (MMModeFor(e.expertID) != MMModeIdle) [notIdle addObject:e.expertID];
+        if (MMModeFor(e.expertID) != MMModeIdle || MMReviewAutomatic(e.expertID)) [notIdle addObject:e.expertID];
     }
     return notIdle;
 }
@@ -1357,10 +1357,8 @@ static int Scale(NSArray<NSString *> *args) {
     NSArray *notIdle = AllIdle();
     if (notIdle.count) { fprintf(stderr, "bench: these experts are not Idle: %s\n", [notIdle componentsJoinedByString:@" "].UTF8String); return 1; }
     BOOL cached = [NSFileManager.defaultManager fileExistsAtPath:[MMSupportDir() stringByAppendingPathComponent:@"git.json"]];
-    // The scheduled reviews would send LocoHost's and MinMacs's findings from the real process table to the fake CLI
-    // a minute after launch. A day over budget makes them wait. The review below is manual, and a manual review runs.
-    MMBudget.shared.dailyUncached = 1;
-    [MMBudget.shared record:[MMUsage fromJSON:@{@"input": @2, @"model": @"bench"}] expert:@"bench"];
+    // AllIdle verifies that scheduled reviews are off. Leave the fixture's normal
+    // budget available for the manual review, which now shares the daily limit.
     MMBenchMemory *mem = [MMBenchMemory new];
     MMRepoIndex *ix = MMRepoIndex.shared;
     NSMutableDictionary *out = [@{@"kind": @"scale", @"expect": @(expect), @"cachesAtLaunch": @(cached)} mutableCopy];

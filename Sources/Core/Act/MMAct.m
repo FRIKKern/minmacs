@@ -1,6 +1,7 @@
 // Act: modes, the day of watching, keeps, MustKeep, plans, MMRunAction, stopping, quitting, keep-awake and the notifier.
 // Modes, WFMustKeep, WFPlan and WFKeptUntil come from WorkForest's Forest.m. Stopping and the notifier come from
 // LocoHost's StopHostsBy and notify. Quitting comes from QuitApps in MinMacs 1.2. Keep-awake uses Insomnia's assertion pair.
+#import "Core/MMStabilization.h"
 #import <sys/stat.h>
 #import <AppKit/AppKit.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
@@ -52,6 +53,7 @@ MMMode MMModeFor(NSString *expert) {
     return m < 0 ? MMModeProactive : (MMMode)m;
 }
 void MMSetMode(NSString *expert, MMMode mode, NSString *by) {
+    if (!MMLegacyEffectsAllowed()) return;
     NSString *key = [expert stringByAppendingString:@".mode"];
     // The mode as it stood, Proactive when the pref has none, so the row says what changed for the person.
     NSString *old = MMModeName(MMModeFor(expert));
@@ -68,6 +70,7 @@ static NSDate *Since(void) {
     return s.doubleValue > 0 ? [NSDate dateWithTimeIntervalSince1970:s.doubleValue] : nil;
 }
 void MMStartWatching(void) {
+    if (!MMLegacyEffectsAllowed()) return;
     // A stamp written while the clock ran ahead would make every mode wait past a day; from now it waits one day at most.
     NSDate *d = Since();
     if (d && d.timeIntervalSinceNow <= 60) return;
@@ -148,6 +151,7 @@ static BOOL ProtectedIn(NSString *expert, NSString *value) {
     return [n isKindOfClass:NSNumber.class] && n.doubleValue > NSDate.date.timeIntervalSince1970 ? [NSDate dateWithTimeIntervalSince1970:n.doubleValue] : nil;
 }
 + (void)keep:(NSString *)stableKey expert:(NSString *)expert until:(NSDate *)until by:(NSString *)by name:(NSString *)name {
+    if (!MMLegacyEffectsAllowed()) return;
     if (!stableKey.length || !expert.length) return;
     // The log's row first, so the keep can be followed: who gave it, for what and until when.
     NSDictionary *row = @{@"key": stableKey, @"name": name.length ? name : stableKey, @"by": by.length ? by : @"unknown",
@@ -202,6 +206,7 @@ static NSString *ReviewKeeps(MMFinding *f, MMReview *r, id<MMExpertPolicy> polic
     if (-r.at.timeIntervalSinceNow > kReviewFresh) return [NSString stringWithFormat:@"the last review is %@ old", Span(-r.at.timeIntervalSinceNow)];
     MMVerdict *v = r.verdicts[f.findingID];
     if (!v) return @"not in the last review";
+    if (v.madeAt && -v.madeAt.timeIntervalSinceNow > kReviewFresh) return @"the model verdict is too old";
     if (v.fingerprint.length && f.fingerprint.length && ![v.fingerprint isEqualToString:f.fingerprint]) return @"changed since the last review";
     NSString *own = [policy reviewKeeps:f review:r];
     return own.length ? own : nil;
@@ -294,6 +299,7 @@ static uint64_t FreeBytes(NSString *path) {
 /// MMRunAction and MMRunActionPart: the one way an action runs. parent and index name the Wrap Up it is a part of.
 static MMUndoRecord *RunAction(id<MMAction> action, id<MMExpertPolicy> policy, MMReview *review, NSString *by, NSString *why,
                                NSString *parent, NSInteger index, NSString **error) {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return nil; }
     NSString *problem = nil;
     MMFinding *f = action.finding;
     BOOL byMode = [by isEqualToString:@"proactive"] || [by isEqualToString:@"eager"];
@@ -431,6 +437,7 @@ static NSArray<NSValue *> *StillAlive(NSArray<NSValue *> *keys, NSTimeInterval g
 }
 
 NSArray<NSValue *> *MMStop(NSArray<NSValue *> *keys, MMStopStep step, NSTimeInterval grace) {
+    if (!MMLegacyEffectsAllowed()) return keys;
     NSMutableArray *sent = [NSMutableArray new];
     for (NSValue *v in keys) {
         MMProcKey k; [v getValue:&k size:sizeof k];
@@ -444,6 +451,7 @@ NSArray<NSValue *> *MMStop(NSArray<NSValue *> *keys, MMStopStep step, NSTimeInte
 }
 
 NSArray<NSValue *> *MMQuitApps(NSArray<NSValue *> *keys, MMStopStep step, NSTimeInterval grace) {
+    if (!MMLegacyEffectsAllowed()) return keys;
     NSMutableArray *sent = [NSMutableArray new];
     for (NSValue *v in keys) {
         MMProcKey k; [v getValue:&k size:sizeof k];
@@ -488,6 +496,7 @@ static void Drop(MMAwakeHold *h) {
 
 @implementation MMAwake
 + (void)holdFor:(MMProcKey)agent reason:(NSString *)why {
+    if (!MMLegacyEffectsAllowed()) return;
     if (agent.pid <= 1 || !MMProcAlive(agent)) return;
     NSString *ks = MMProcKeyString(agent);
     @synchronized (self) {

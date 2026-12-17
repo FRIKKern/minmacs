@@ -144,10 +144,17 @@ for name in ("git.json", "sizes.json"):
         path: {"fp": "", "at": 1, "value": {}} for path in sys.argv[2:]}))' "$@"
 }
 st_cached() {
+  # Git retains the prune time so a delayed writer cannot revive a stale status.
+  # Only a dated marker with no payload counts as pruned. Sizes forget the key.
   python3 -I -c 'import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-caches = (json.loads((root / name).read_text()) for name in ("git.json", "sizes.json"))
-print(*(sum(path in cache for path in sys.argv[2:]) for cache in caches))' "$@"
+git, sizes = (json.loads((root / name).read_text()) for name in ("git.json", "sizes.json"))
+for path in sys.argv[2:]:
+    row = git.get(path, {})
+    if row.get("deleted") is True:
+        assert set(row) == {"deleted", "at"} and row["at"] > 1, row
+        del git[path]
+print(*(sum(path in cache for path in sys.argv[2:]) for cache in (git, sizes)))' "$@"
 }
 st_status metadata granted >/dev/null
 # Retain the cache even when its keys use the /private/var spelling and the inventory uses /var.

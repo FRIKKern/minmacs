@@ -41,6 +41,8 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 - (NSArray<MMLogEntry *> *)history:(NSString *)rid;
 /// The newest row number of the table, 0 when it has none, -1 when the log cannot say. One read of the (tbl, row) index.
 - (int64_t)lastRow:(NSString *)table;
+/// All usage rows, or NO (never a partial count) if the query or a row could not be read.
+- (BOOL)usageSince:(NSDate *)since rows:(NSArray<MMLogEntry *> **)rows;
 /// The newest rows of these tables that came before row `before`, newest first, at most `limit`. `before` 0 means
 /// from the newest row. One range read of the (tbl, row) index per table, each of `limit` rows at most, so what it
 /// costs does not grow with the log, unlike -latest:, which groups the whole table. The menu window's log and

@@ -3,6 +3,7 @@
 // The assertions are Core's MMAwake, one pair per working agent's pid, which ends on that pid's exit.
 // The lid override is written through MMLidOverride inside MMRunAction, off main with a time limit.
 // One pass runs on no.guerrilla.minmacs.insomnia.power, so main never waits on a process or the prefs.
+#import "Core/MMStabilization.h"
 #import <AppKit/AppKit.h>
 #import "Experts/Insomnia/MMInsomnia.h"
 #import "UI/MMFormat.h"
@@ -376,6 +377,7 @@ static NSString *SettingWhy(NSString *what, id value) {
 /// pressed: a person made this press in the window or a menu, MMPersonPresses at the press. Only it, or a key press or
 /// pointer move at this Mac in the last minute, lets macOS's administrator prompt show, MMPromptWhyNot.
 - (NSString *)set:(NSString *)what value:(id)value until:(NSDate *)until by:(NSString *)by pressed:(BOOL)pressed {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (NSThread.isMainThread) return @"it never runs on the main thread";
     NSString *key = PrefKey(what);
     if (!key || !value) return [NSString stringWithFormat:@"no setting named %@", what];
@@ -434,6 +436,7 @@ static NSString *SettingWhy(NSString *what, id value) {
 #pragma mark The app
 
 - (void)start {
+    if (!MMLegacyEffectsAllowed()) return;
     if (_started || !NSThread.isMainThread) return;
     _started = YES;
     [MMGraph.shared observe:^(MMSnapshot *s) { dispatch_async(PowerQueue(), ^{ [self pass:s]; }); }];
@@ -541,6 +544,7 @@ static void Notice(NSString *title, NSString *text) { MMNotice(kExpert, title, t
 
 /// minmacs://insomnia/<command>, and insomnia://<command> once the scheme is registered. Insomnia's own commands.
 - (BOOL)openURL:(NSURL *)url {
+    if (!MMLegacyEffectsAllowed()) return NO;
     NSString *c = url.host.lowercaseString ?: @"";
     NSDictionary *map = @{@"on": @[@"manual", @YES], @"off": @[@"manual", @NO], @"agents-on": @[@"agents", @YES],
                           @"agents-off": @[@"agents", @NO], @"server-on": @[@"server", @YES], @"server-off": @[@"server", @NO], @"lid-on": @[@"lid", @YES], @"lid-off": @[@"lid", @NO]};

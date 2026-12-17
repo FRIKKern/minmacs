@@ -181,12 +181,90 @@ static NSString *Alive(Watch *w) { @autoreleasepool {
     return [why componentsJoinedByString:@", "];
 }}
 
+// Query the real AppKit tags after draining the pool that built the tooltip strings. Replacing
+// the model with an empty one must retire every tag before the view itself goes away.
+static BOOL Tips(MMWindowFlipped *v, NSUInteger minimum) {
+    NSDictionary *tips = [v valueForKey:@"tipText"];
+    if (tips.count < minimum) return NO;
+    for (NSNumber *tag in tips) {
+        NSString *text = [v view:v stringForToolTip:tag.integerValue point:NSZeroPoint userData:NULL];
+        if (!text.length || ![text isEqual:tips[tag]]) return NO;
+    }
+    return YES;
+}
+
+static void HoverCycles(MMWindowModel *busy) {
+    MMWindowModel *rest = MMWindowFixture(@"rest"), *calm = MMWindowFixture(@"calm");
+    MMWindowRow *category = rest.memoryGroups.lastObject.rows.firstObject;
+    busy.log.entries.firstObject.more = @"Details of the first entry";
+    busy.run = [MMWindowRun new];
+    busy.run.endNote = @"Two fixtures skipped";
+    for (int i = 0; i < 100; i++) {
+        MMWindowFlipped *__weak a, *__weak b, *__weak c, *__weak d, *__weak e;
+        @autoreleasepool {
+            NSRect frame = NSMakeRect(0, 0, 400, 650);
+            MMWindowListView *list = [[MMWindowListView alloc] initWithFrame:frame];
+            MMWindowMiddleView *middle = [[MMWindowMiddleView alloc] initWithFrame:frame];
+            MMWindowLogView *log = [[MMWindowLogView alloc] initWithFrame:frame];
+            MMWindowSettingsView *settings = [[MMWindowSettingsView alloc] initWithFrame:NSMakeRect(0, 0, 1020, 728)];
+            MMWindowDockView *dock = [[MMWindowDockView alloc] initWithFrame:NSMakeRect(0, 0, 1020, 64)];
+            a = list; b = middle; c = log; d = settings; e = dock;
+            NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless
+                                                             backing:NSBackingStoreBuffered defer:YES];
+            window.releasedWhenClosed = NO;
+            for (NSView *v in @[list, middle, log, settings, dock]) [window.contentView addSubview:v];
+            @autoreleasepool {
+                [list setGroups:busy.memoryGroups ring:busy.ring];
+                dock.model = busy; dock.phase = MMWindowDockEnded;
+                middle.model = busy; middle.memoryHour = busy.memoryHour; middle.diskHour = busy.diskHour;
+                log.log = busy.log; settings.settings = calm.settings;
+            }
+            if (!Tips(middle, 2) || !Tips(dock, 2)) { Check(NO, @"strip and dock tips", @"missing"); return; }
+            NSDictionary *strip = [[middle valueForKey:@"tipText"] copy];
+            middle.row = busy.memoryGroups.firstObject.rows.firstObject;
+            for (NSNumber *tag in strip) {
+                // AppKit can reuse a retired tag immediately for a story tooltip.
+                NSString *text = [middle view:middle stringForToolTip:tag.integerValue point:NSZeroPoint userData:NULL];
+                if ([text isEqual:strip[tag]] || ![text isEqual:([middle valueForKey:@"tipText"][tag] ?: @"")]) {
+                    Check(NO, @"strip tags retired on hover", tag.stringValue); return;
+                }
+            }
+            if (!Tips(list, 1) || !Tips(middle, 1) || !Tips(log, 1) || !Tips(settings, 1)) {
+                Check(NO, @"tooltip registrations", [NSString stringWithFormat:@"%d %d %d %d", Tips(list, 1), Tips(middle, 1), Tips(log, 1), Tips(settings, 1)]); return;
+            }
+            @autoreleasepool { middle.model = rest; middle.row = category; }
+            if (!Tips(middle, 2)) { Check(NO, @"process and ring tips", category.name); return; }
+            NSArray *views = @[list, middle, log, settings, dock];
+            NSMutableArray *old = [NSMutableArray new];
+            for (MMWindowFlipped *v in views) [old addObject:[[v valueForKey:@"tipText"] allKeys]];
+            list.groups = @[]; middle.model = nil; middle.row = nil; log.log = nil; settings.settings = busy.settings; dock.model = nil;
+            for (MMWindowFlipped *v in @[list, middle, log, settings, dock]) {
+                if ([[v valueForKey:@"tipText"] count]) { Check(NO, @"old tags removed", v.description); return; }
+                for (NSNumber *tag in old[[views indexOfObject:v]]) {
+                    if ([v view:v stringForToolTip:tag.integerValue point:NSZeroPoint userData:NULL].length) {
+                        Check(NO, @"stale callback returned text", v.description); return;
+                    }
+                }
+                [v addTip:@"pending at teardown" inRect:frame];
+                [v removeFromSuperview];
+            }
+            [window close];
+        }
+        @autoreleasepool { [CATransaction flush]; Spin(0.001); }
+        if (a || b || c || d || e) {
+            Check(NO, @"tooltip views released", [NSString stringWithFormat:@"%@ %@ %@ %@ %@", a, b, c, d, e]); return;
+        }
+    }
+    Check(YES, @"100 hover, model replacement and teardown cycles across all tooltip views", @"");
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
     NSTimeInterval rest = argc > 1 ? atof(argv[1]) : 3;
     NSApplication *app = NSApplication.sharedApplication;
     app.activationPolicy = NSApplicationActivationPolicyAccessory;
     [app finishLaunching];
     MMWindowModel *model = MMWindowFixture(@"busy");
+    if (argc > 1 && !strcmp(argv[1], "tips")) { HoverCycles(model); return 0; }
     MMWindowHolder *h = [[MMWindowHolder alloc] initWithHost:nil];
     h.rest = rest;
     __block BOOL busy = NO;
@@ -281,6 +359,7 @@ int main(int argc, char **argv) { @autoreleasepool {
            reopened, secondRest, held, noise]);
     Check(third - secondRest < 8, @"a third open and rest adds less than 8 MB to the second",
           [NSString stringWithFormat:@"%.1f then %.1f MB", secondRest, third]);
+    HoverCycles(model);
     printf("END\n");
     return 0;
 }}

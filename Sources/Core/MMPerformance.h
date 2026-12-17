@@ -169,6 +169,10 @@ NSInteger MMPerformanceFold(NSString *group);
 /// A live report may have a snapshot whose Trash measurement was revoked since publication.
 + (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
          includeTrash:(BOOL)includeTrash;
+/// Empty for the first window model. Only selected paths need a detailed Wrap Up plan.
+/// nil requests the full report.
++ (instancetype)from:(MMSnapshot *)s history:(MMHistoryView *)history lookBack:(MMPerformanceLookBack *)lookBack
+         includeTrash:(BOOL)includeTrash wrapUpPaths:(NSSet<NSString *> *)paths;
 /// The same with s.history and the look-back read from MMGains.shared now. Blocks on disk.
 + (instancetype)from:(MMSnapshot *)s;
 /// The shape `minmacs performance --json` prints.
