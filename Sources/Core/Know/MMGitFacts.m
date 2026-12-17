@@ -13,6 +13,10 @@
 #import <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <sys/param.h>
+#include <uuid/uuid.h>
 #include <unistd.h>
 
 NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
@@ -393,6 +397,59 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
             (long long)folder.st_dev, (unsigned long long)folder.st_ino,
             (long long)entry.st_dev, (unsigned long long)entry.st_ino, (unsigned)(entry.st_mode & S_IFMT),
             (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
+}
+
+/// Issue #318, step 4: the key of the folder at path, the one name the kernel gives the opened folder through F_GETPATH.
+/// A root that is a link, /tmp against /private/tmp and a firmlink such as /System/Volumes/Data/Users all fold into it,
+/// where realpath keeps the firmlink form as given. nil when the folder cannot be opened.
+NSString *MMGitFolderKeyOf(NSString *path) {
+    if (!path.length) return nil;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    char buf[MAXPATHLEN];
+    BOOL ok = fcntl(fd, F_GETPATH, buf) == 0;
+    close(fd);
+    return ok ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:buf length:strlen(buf)] : nil;
+}
+
+/// The UUID of the volume that holds path, read now from its mount, never cached: a device number a remount gives
+/// again may name another volume. dev must be path's device, as the identity read it. nil when it is not, or when the
+/// volume has no UUID or it cannot be read.
+static NSString *VolumeUUIDAt(NSString *path, long long dev) {
+    struct stat st;
+    struct statfs fs;
+    if (stat(path.fileSystemRepresentation, &st) != 0 || (long long)st.st_dev != dev ||
+        statfs(path.fileSystemRepresentation, &fs) != 0) return nil;
+    struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_UUID};
+    struct { uint32_t length; uuid_t uuid; } __attribute__((aligned(4), packed)) got;
+    if (getattrlist(fs.f_mntonname, &want, &got, sizeof(got), 0) != 0 || uuid_is_null(got.uuid)) return nil;
+    uuid_string_t text;
+    uuid_unparse_upper(got.uuid, text);
+    return @(text);
+}
+
+/// Issue #318, step 4: identity, as MMGitIdentityOf read it for the folder at path with dirs, in the form the git cache
+/// keeps on disk. dev holds for one launch only, so each part keeps its inode with the UUID of its own volume: the
+/// folder, its .git, which must lie on the folder's volume, the git dir and the common dir. nil, so no value is kept
+/// as this checkout's across launches, when any part's volume has no UUID or it cannot be read.
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSArray<NSString *> *parts = [identity componentsSeparatedByString:@" "];
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if (!identity.length || !path.length || !gitDir.length || !common.length || parts.count != 4) return nil;
+    NSArray<NSString *> *at = @[path, path, gitDir, common];
+    NSMutableArray<NSString *> *saved = [NSMutableArray new];
+    NSString *folderDev = nil, *folderVolume = nil;
+    for (NSUInteger i = 0; i < 4; i++) {
+        NSRange colon = [parts[i] rangeOfString:@":"];
+        if (colon.location == NSNotFound || colon.location == 0) return nil;
+        NSString *dev = [parts[i] substringToIndex:colon.location];
+        // The .git entry lies in the folder, so on its volume: the same dev, the same UUID.
+        NSString *volume = i == 1 ? ([dev isEqualToString:folderDev] ? folderVolume : nil) : VolumeUUIDAt(at[i], dev.longLongValue);
+        if (!volume) return nil;
+        if (i == 0) { folderDev = dev; folderVolume = volume; }
+        [saved addObject:[NSString stringWithFormat:@"%@:%@", volume, [parts[i] substringFromIndex:NSMaxRange(colon)]]];
+    }
+    return [saved componentsJoinedByString:@" "];
 }
 
 /// Issue #318, step 2: GIT_DIR and GIT_WORK_TREE for the git a fresh read runs, so it reads the git dir dirs name and

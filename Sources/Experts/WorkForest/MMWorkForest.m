@@ -394,10 +394,17 @@ id<MMExpertPolicy> MMWFManualPolicy(void) {
     return MMWorktreeUntouchable(t.path) ?: MMWorktreeHidesChanges(t.path) ?: MMWorktreeNestedRepo(t.path);
 }
 
+/// Issue #318, step 4: path is w's own folder, by the folder key the walk read for w, so a finding that names the
+/// firmlink form of a checkout listed by its other name still finds it. As text only for a checkout no walk listed.
+static BOOL SameFolder(MMWorktree *w, NSString *path) {
+    if (w.key.length) return [MMGitFolderKeyOf(path) isEqualToString:w.key];
+    return [Real(w.path) isEqualToString:Real(path)];
+}
+
 /// The worktree's git facts read now, with `git status` run again, for MMRemovalDecide. Unknown when git cannot tell.
 static MMRemovalFacts *RemovalFactsNow(NSString *path) {
     MMWorktree *w = path.length && !NSThread.isMainThread ? [MMRepoIndex.shared worktreeAt:path] : nil;
-    MMGitFacts *g = w && [Real(w.path) isEqualToString:Real(path)] ? [MMRepoIndex.shared factsFor:w wait:YES] : nil;
+    MMGitFacts *g = w && SameFolder(w, path) ? [MMRepoIndex.shared factsFor:w wait:YES] : nil;
     if (!g) return [MMRemovalFacts new];
     MMRemovalFacts *f = [MMRemovalFacts worktreeKnown:YES merged:!w.isMain && g.merged != MMMergedNone upstreamGone:g.upstreamGone
                                                  dirty:g.dirty untracked:g.untracked unpushed:g.unpushed stashes:g.stashes];
