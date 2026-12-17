@@ -68,8 +68,8 @@ static NSData *MMHUDSnapshot(NSString *path) {
 
 - (void)drawRect:(NSRect)dirtyRect {
     NSAppearanceName match = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[
-        NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSAppearanceNameAccessibilityHighContrastAqua, NSAppearanceNameAccessibilityHighContrastDarkAqua
+        NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAccessibilityHighContrastAqua,
+        NSAppearanceNameDarkAqua, NSAppearanceNameAqua
     ]];
     MMHUDMode mode = MMHUDLight;
     if ([match isEqual:NSAppearanceNameDarkAqua]) mode = MMHUDDark;
