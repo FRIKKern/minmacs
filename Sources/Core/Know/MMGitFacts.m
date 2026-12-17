@@ -13,6 +13,10 @@
 #import <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <sys/param.h>
+#include <uuid/uuid.h>
 #include <unistd.h>
 
 NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
@@ -209,17 +213,31 @@ NSString *MMReadLine(NSString *path, int *why) { return Line(path, NULL, NO, why
 /// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: the whole text,
 /// with only the \n and \r at its end dropped (read_gitfile_gently, get_common_dir_noenv). Issue #318: a space at
 /// either end stays part of the path, so "gitdir: /repos/admin " names the git dir git uses, never /repos/admin, and
-/// the pin and the identity are about that one. nil, and *unread, as Line gives them.
-static NSString *PathLine(NSString *path, BOOL *unread) {
+/// the pin and the identity are about that one. nil, *unread and *why as Line gives them.
+static NSString *PathLineWhy(NSString *path, BOOL *unread, int *why) {
     int code = 0;
     NSData *d = MMReadPlainWhy(path, kGitFileMax, MMPlainWhole, &code);
     BOOL lossy = NO;
     NSString *s = d ? Text(d.bytes, d.length, &lossy) : nil;
     if (lossy) s = nil;
     if (unread) *unread = d ? !s : !Missing(code, NO);
+    if (why) *why = code;
     NSUInteger n = s.length;
     while (n && ([s characterAtIndex:n - 1] == '\n' || [s characterAtIndex:n - 1] == '\r')) n--;
     return [s substringToIndex:n];
+}
+
+static NSString *PathLine(NSString *path, BOOL *unread) { return PathLineWhy(path, unread, NULL); }
+
+NSString *MMReadPathLine(NSString *path, int *why) { return PathLineWhy(path, NULL, why); }
+
+/// Issue #318: text, a path git read from a file, taken as git takes it: absolute only when it starts with /, else
+/// relative to base. "~/admin" is base/~/admin, never under $HOME, so isAbsolutePath, which says yes to a tilde, and
+/// the tilde expansion that follows it are not used. nil for empty text: git refuses it, and appended to base it
+/// would name base itself.
+NSString *MMGitPathAt(NSString *base, NSString *text) {
+    if (!text.length || !base.length) return nil;
+    return ([text hasPrefix:@"/"] ? text : [base stringByAppendingPathComponent:text]).stringByStandardizingPath;
 }
 
 /// mtime, size and inode, or "-" when the file is missing. A rewrite of the file always moves it. *why, when given, is
@@ -337,19 +355,14 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path) {
     if (S_ISDIR(st.st_mode)) return @{@"gitDir": dotgit, @"common": dotgit};
     NSString *line = PathLine(dotgit, NULL);
     if (![line hasPrefix:@"gitdir: "]) return nil;
-    NSString *gitDir = [line substringFromIndex:8];
-    if (!gitDir.length) return nil;   // git refuses an empty gitdir; appended to path it would name the checkout
-    // Issue #318: git takes a path as absolute only when it starts with /. "~/admin" is relative to the checkout, never
-    // $HOME's, so isAbsolutePath, which says yes to a tilde, and the tilde expansion that follows it are not used.
-    if (![gitDir hasPrefix:@"/"]) gitDir = [path stringByAppendingPathComponent:gitDir];
-    gitDir = gitDir.stringByStandardizingPath;
+    NSString *gitDir = MMGitPathAt(path, [line substringFromIndex:8]);   // nil for an empty gitdir, as git refuses it
+    if (!gitDir) return nil;
     if (stat(gitDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     BOOL unread = NO;
     NSString *common = PathLine([gitDir stringByAppendingPathComponent:@"commondir"], &unread);
     if (unread) return nil;   // issue #116: a commondir there and not read is not a submodule's
     if (!common.length) return @{@"gitDir": gitDir, @"common": gitDir};   // a submodule keeps its own refs
-    if (![common hasPrefix:@"/"]) common = [gitDir stringByAppendingPathComponent:common];
-    common = common.stringByStandardizingPath;
+    common = MMGitPathAt(gitDir, common);
     if (stat(common.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
     return @{@"gitDir": gitDir, @"common": common};
 }
@@ -372,9 +385,8 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
         // with worktree.useRelativePaths. It must be this folder's .git, by inode, in whatever form it is written, and
         // its folder must be this folder: a .git hard-linked into another folder is the same file in another checkout.
         NSString *back = PathLine([gitDir stringByAppendingPathComponent:@"gitdir"], NULL);
-        if (!back.length) return nil;
-        if (![back hasPrefix:@"/"]) back = [gitDir stringByAppendingPathComponent:back];
-        back = back.stringByStandardizingPath;
+        back = MMGitPathAt(gitDir, back);
+        if (!back) return nil;
         struct stat mine, named, namedFolder;
         if (stat(dotgit.fileSystemRepresentation, &mine) != 0 || stat(back.fileSystemRepresentation, &named) != 0 ||
             mine.st_dev != named.st_dev || mine.st_ino != named.st_ino) return nil;
@@ -385,6 +397,59 @@ NSString *MMGitIdentityOf(NSString *path, NSDictionary<NSString *, NSString *> *
             (long long)folder.st_dev, (unsigned long long)folder.st_ino,
             (long long)entry.st_dev, (unsigned long long)entry.st_ino, (unsigned)(entry.st_mode & S_IFMT),
             (long long)git.st_dev, (unsigned long long)git.st_ino, (long long)shared.st_dev, (unsigned long long)shared.st_ino];
+}
+
+/// Issue #318, step 4: the key of the folder at path, the one name the kernel gives the opened folder through F_GETPATH.
+/// A root that is a link, /tmp against /private/tmp and a firmlink such as /System/Volumes/Data/Users all fold into it,
+/// where realpath keeps the firmlink form as given. nil when the folder cannot be opened.
+NSString *MMGitFolderKeyOf(NSString *path) {
+    if (!path.length) return nil;
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    char buf[MAXPATHLEN];
+    BOOL ok = fcntl(fd, F_GETPATH, buf) == 0;
+    close(fd);
+    return ok ? [NSFileManager.defaultManager stringWithFileSystemRepresentation:buf length:strlen(buf)] : nil;
+}
+
+/// The UUID of the volume that holds path, read now from its mount, never cached: a device number a remount gives
+/// again may name another volume. dev must be path's device, as the identity read it. nil when it is not, or when the
+/// volume has no UUID or it cannot be read.
+static NSString *VolumeUUIDAt(NSString *path, long long dev) {
+    struct stat st;
+    struct statfs fs;
+    if (stat(path.fileSystemRepresentation, &st) != 0 || (long long)st.st_dev != dev ||
+        statfs(path.fileSystemRepresentation, &fs) != 0) return nil;
+    struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_UUID};
+    struct { uint32_t length; uuid_t uuid; } __attribute__((aligned(4), packed)) got;
+    if (getattrlist(fs.f_mntonname, &want, &got, sizeof(got), 0) != 0 || uuid_is_null(got.uuid)) return nil;
+    uuid_string_t text;
+    uuid_unparse_upper(got.uuid, text);
+    return @(text);
+}
+
+/// Issue #318, step 4: identity, as MMGitIdentityOf read it for the folder at path with dirs, in the form the git cache
+/// keeps on disk. dev holds for one launch only, so each part keeps its inode with the UUID of its own volume: the
+/// folder, its .git, which must lie on the folder's volume, the git dir and the common dir. nil, so no value is kept
+/// as this checkout's across launches, when any part's volume has no UUID or it cannot be read.
+NSString *MMGitSavedIdentity(NSString *identity, NSString *path, NSDictionary<NSString *, NSString *> *dirs) {
+    NSArray<NSString *> *parts = [identity componentsSeparatedByString:@" "];
+    NSString *gitDir = dirs[@"gitDir"], *common = dirs[@"common"];
+    if (!identity.length || !path.length || !gitDir.length || !common.length || parts.count != 4) return nil;
+    NSArray<NSString *> *at = @[path, path, gitDir, common];
+    NSMutableArray<NSString *> *saved = [NSMutableArray new];
+    NSString *folderDev = nil, *folderVolume = nil;
+    for (NSUInteger i = 0; i < 4; i++) {
+        NSRange colon = [parts[i] rangeOfString:@":"];
+        if (colon.location == NSNotFound || colon.location == 0) return nil;
+        NSString *dev = [parts[i] substringToIndex:colon.location];
+        // The .git entry lies in the folder, so on its volume: the same dev, the same UUID.
+        NSString *volume = i == 1 ? ([dev isEqualToString:folderDev] ? folderVolume : nil) : VolumeUUIDAt(at[i], dev.longLongValue);
+        if (!volume) return nil;
+        if (i == 0) { folderDev = dev; folderVolume = volume; }
+        [saved addObject:[NSString stringWithFormat:@"%@:%@", volume, [parts[i] substringFromIndex:NSMaxRange(colon)]]];
+    }
+    return [saved componentsJoinedByString:@" "];
 }
 
 /// Issue #318, step 2: GIT_DIR and GIT_WORK_TREE for the git a fresh read runs, so it reads the git dir dirs name and

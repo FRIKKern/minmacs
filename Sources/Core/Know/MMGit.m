@@ -9,6 +9,7 @@ NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);   // MMGitFac
 /// The setter the index's class extension makes, MMRepoIndex.m.
 @interface MMWorktree (MMFreshLock)
 - (void)setLockReason:(NSString *)reason;
+- (void)setKey:(NSString *)key;
 @end
 
 NSString *MMGitPath(void) {
@@ -124,5 +125,6 @@ MMWorktree *MMWorktreeFresh(MMWorktree *w) {
     if (locked == w.locked && (reason == w.lockReason || [reason isEqualToString:w.lockReason])) return w;
     MMWorktree *now = [MMWorktree path:w.path real:w.realPath repo:w.repo branch:w.branch locked:locked];
     [now setLockReason:reason];
+    [now setKey:w.key];   // issue #318, step 4: the same folder, so the same key
     return now;
 }

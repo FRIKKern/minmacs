@@ -123,6 +123,17 @@ GO=$("$GT" fresh "$gi_root/wt")
 check "  and the pinned fresh read answers this checkout's own repo, never the one without the space" "wt|0|0|0|$gi_head" \
   "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('dirty'), (j['fresh'] or {}).get('untracked'), j['stats'].get('freshUnverified', 0), (j['fresh'] or {}).get('head')])")"
 
+# The walk reads that .git with the reader the fresh read uses, so it lists the checkout with the git dir that keeps
+# the space, and the identity a fresh read then finds is the one listed: the fresh read after a walk answers, and so
+# does one after the next walk, never changed since the walk. Trimmed, the walk listed the other repo's admin dir and
+# every fresh read asked for a walk that listed it again.
+GO=$("$GT" walked "$gi_root" "$gi_root/wt")
+check "  and a walk lists it under its own repo and branch, with this checkout's HEAD" "True|wt|$gi_head" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [str(j['listedRepo']).endswith('/repo'), j['walk'].get('branch'), j['walk'].get('head')])")"
+check "  and the fresh read after that walk answers it, not changed since the walk, and so does one after the next walk" \
+  "wt|$gi_head|0|0|wt|0|0" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [(j['fresh'] or {}).get('branch'), (j['fresh'] or {}).get('head'), j['unverified'], j['changedSinceWalk'], (j['again'] or {}).get('branch'), j['unverifiedAfter'], j['changedAfter']])")"
+
 # A gitdir that starts with ~ is relative to the checkout, as git reads it: only a leading / makes a path absolute,
 # and git never expands $HOME there. The admin dir sits at wt/~/admin, its commondir absolute.
 gi_root="$G/identity/tilde"; gi_fixture "$gi_root"
@@ -173,3 +184,38 @@ GO=$("$GT" relisted "$gi_root/one:$gi_root/two:$gi_root/link" "$gi_root/link/wt"
 check "git: a root link pointed at another folder after the walk reads its checkout name unknown, and every other name keeps its facts" \
   "True|None|1|1|True|True|True" "$(gi_relisted)"
 check "  and the next walk lists the name with the checkout the link now leads to" "far|1|1" "$(gi_again)"
+
+# Step 4: facts are kept per folder, under the folder key every name of it maps to, F7, and each cached value carries
+# the identity it was read for, F9. One folder under a root, under a root that is a link to it, and, where this Mac
+# has it, under the firmlink form /System/Volumes/Data of the first, whose real path text differs from the others.
+gi_root="$G/identity/alias"; mkdir -p "$gi_root/one"
+gq init -q "$gi_root/one/repo"; gc "$gi_root/one/repo" a.txt a a
+gq -C "$gi_root/one/repo" worktree add -q -b wt "$gi_root/one/wt" main
+ln -s "$gi_root/one" "$gi_root/link"
+gi_roots="$gi_root/one:$gi_root/link"; gi_firm=False; gi_fresh="$gi_root/link/wt"
+if [ -d "/System/Volumes/Data$gi_root/one" ] && [ "/System/Volumes/Data$gi_root/one" -ef "$gi_root/one" ]; then
+  gi_roots="$gi_roots:/System/Volumes/Data$gi_root/one"; gi_firm=True; gi_fresh="/System/Volumes/Data$gi_root/one/wt"
+fi
+GO=$("$GT" aliased "$gi_roots" "$gi_root/one/wt" "$gi_fresh")
+check "git: one folder under a root, a root that is a link and its firmlink form keeps one facts entry for every name" \
+  "True|True|$gi_firm|1" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [len(j['names']) >= 2, any(n.endswith('/alias/link/wt') for n in j['names']), any(n.startswith('/System/Volumes/Data/') for n in j['names']), j['objects']])")"
+check "  and a fresh read through one name runs git status once, and every name reads its answer from the index" \
+  "True|1|1|True|0" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['namesUnique'], j['fresh'], j['statusRuns'], j['seen'] == len(j['names']), j['unverified']])")"
+check "  and withFreshGit:of: hands it to exactly those names, each once, with every path kept as it was" "True|True|True" \
+  "$(printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['reached'] == j['names'], j['samePaths'], j['handedUnique']])")"
+check "  and the git cache holds one entry for the folder" 1 \
+  "$(json "sum(1 for k in j if '/identity/alias/' in k and k.endswith('/wt'))" <"$MINMACS_HOME/git.json")"
+
+gi_root="$G/identity/saved"; gi_fixture "$gi_root"
+for gi_n in 1 2 3; do printf 'x\n' >"$gi_root/wt/untracked-$gi_n.txt"; done
+"$GT" facts "$gi_root" >/dev/null
+gi_saved() { printf '%s' "$GO" | json "'|'.join(str(x) for x in [j['listed'], (j['shown'] or {}).get('untracked'), j['runsHeld'], (j['after'] or {}).get('branch'), (j['after'] or {}).get('untracked')])"; }
+GO=$("$GT" saved "$gi_root" "$gi_root/wt")
+check "git: the next launch shows the facts the last one cached for an unchanged folder, before git runs" \
+  "True|3|0|wt|3" "$(gi_saved)"
+rm -rf "$gi_root/wt"; gq -C "$gi_root/repo" worktree prune; gq -C "$gi_root/repo" worktree add -q "$gi_root/wt" wt
+GO=$("$GT" saved "$gi_root" "$gi_root/wt")
+check "git: a folder replaced while MinMacs was not running drops its saved facts, which are not shown" \
+  "True|None|0|wt|0" "$(gi_saved)"
