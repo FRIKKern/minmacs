@@ -37,7 +37,7 @@ from pathlib import Path
 SHARDS = {
     1: "locohost ask",
     2: "git graph idle links net performance removal fixes headers log harness v2_phase v2_pulse v2_ring",
-    3: "investigate linked migrate quiet settling shell wire workforest provision release review m0 perms stuck",
+    3: "investigate linked migrate quiet settling shell wire workforest provision release review perms stuck",
     4: "docs gains know noonoo senses window wrapup store ui unsized minmacs",
     5: "act bench device history insomnia polish unattended",
 }
@@ -46,6 +46,8 @@ RENDER_SHARD = 1
 REVIEW_SHARDS = {2, 3, 5}
 SMOKE_SHARD = 5           # every pull request run with MACOS_LABEL, without the bench section
 BENCH = "bench"
+# Keep the production refusal fixture alongside the migration and review checks.
+SHARDS[3] += " m0"
 # A pull request that is not a train runs macOS shards only with this label: the hosted macOS slots are shared by
 # every repository on the account, and an ordinary pull request reaches main only on a train, which runs them all.
 MACOS_LABEL = "macos"

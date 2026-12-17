@@ -333,7 +333,8 @@ static void MustKeep(void) {
     T(@"MustKeep: a passed keep no longer holds", @"nil", Or(MMMustKeep(ff, Gather(ff), nil, p)));
 
     NSString *rules = [MMExpertDir(gExpert) stringByAppendingPathComponent:@"rules.json"];
-    // Use the finding's directory. Standardizing gDir can change /private/var into /var.
+    // Use the finding's spelling. Standardizing /private/tmp changes it to /tmp,
+    // while the prefix match deliberately compares literal strings.
     for (NSString *entry in @[ff.stableKey, [ff.path.stringByDeletingLastPathComponent stringByAppendingString:@"/*"], @"*keep-fi*"]) {
         Write(rules, [NSString stringWithFormat:@"{\"protect\": [\"%@\"]}", entry]);
         T([NSString stringWithFormat:@"MustKeep: the protect entry %@ holds", [entry hasPrefix:@"/"] ? @"<dir>/*" : entry], @"protected", Or(MMMustKeep(ff, Gather(ff), nil, p)));
