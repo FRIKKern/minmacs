@@ -132,6 +132,26 @@ static int AtIn(int dir, NSString *name, NSDictionary *e) {
     return !now ? kNoVolumeId : [now isEqualToString:vol] ? kThere : kNotThere;
 }
 
+/// Whether the very file e names is at rel, a path under the Trash open at trash: each folder on the way opened for
+/// search from the one above it, never through a link, then AtIn. A look a folder refuses is kUnlooked, and a volume
+/// id that cannot be read kNoVolumeId, as At says them. Only directly in the Trash is it where MinMacs left it, so a
+/// match deeper down is kNotThere.
+static int AtUnder(int trash, NSString *rel, NSDictionary *e) {
+    NSArray<NSString *> *names = [rel componentsSeparatedByString:@"/"];
+    for (NSString *n in names) if (!n.length || [n isEqualToString:@"."] || [n isEqualToString:@".."]) return kNotThere;
+    int fd = trash;
+    for (NSUInteger i = 0; i + 1 < names.count; i++) {
+        int next = openat(fd, names[i].fileSystemRepresentation, O_SEARCH | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        int err = errno;
+        if (fd != trash) close(fd);
+        if (next < 0) return err == ENOENT || err == ENOTDIR || err == ELOOP ? kNotThere : kUnlooked;
+        fd = next;
+    }
+    int at = AtIn(fd, names.lastObject, e);
+    if (fd != trash) close(fd);
+    return names.count > 1 && at == kThere ? kNotThere : at;
+}
+
 int MMRemovalTrashOpen(NSString *trash, NSString **why) {
     if (why) *why = nil;
     NSArray<NSString *> *names = trash.pathComponents;   // "/", ..., [<volume>, .Trashes,] <Trash>
@@ -168,7 +188,7 @@ int MMRemovalTrashOpen(NSString *trash, NSString **why) {
 }
 
 /// Where the very file e names lies in a Trash. Each Trash folder of its old path is opened first, MMRemovalTrashOpen,
-/// and then its "to", when it lies directly in that folder, and each name in it are looked up from the open folder.
+/// and then its "to", when it lies under that folder, AtUnder, and each name in it are looked up from the open folder.
 /// Sets x's "to" when exactly one name has its id, "several" when more than one has, as two names of one hard-linked
 /// file do, and "unlooked" with why when a look was refused or its id cannot be matched in a folder.
 static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
@@ -191,8 +211,8 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
             close(dir);
             continue;
         }
-        if (to.length && [to.stringByDeletingLastPathComponent isEqualToString:trash]) {
-            int at = AtIn(dir, to.lastPathComponent, e);
+        if (to.length && [to hasPrefix:[trash stringByAppendingString:@"/"]]) {
+            int at = AtUnder(dir, [to substringFromIndex:trash.length + 1], e);
             if (at == kThere) { close(dir); x[@"to"] = to; return; }
             if (at == kUnlooked) refused = refused ?: kRefused;
             if (at == kNoVolumeId) refused = refused ?: kNoId;
