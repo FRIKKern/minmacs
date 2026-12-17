@@ -213,3 +213,56 @@ if [ "$rm_r" = 0 ]; then
   check "removal: --waiting --json gives it as in the Trash, with its true name, and offers no act on it" "in-trash|True|False False|yes" \
     "$(rm_cli removal --waiting --json | json "j['waiting'][0]['why'] + '|' + str(j['waiting'][0]['name'] == 'nl\\nname.env') + '|' + str(j['waiting'][0]['canDelete']) + ' ' + str(j['waiting'][0]['canPutBack']) + '|' + ('yes' if '/Trash/' in j['waiting'][0]['stagedAt'] else 'no')")"
 fi
+
+echo "-- a build without MM_TESTS reads no Core test switch, whatever the environment says, issue #132"
+# test/removal/envprobe.m prints the clutter rows, the disk reading, whether an item's volume UUID is read, how old a
+# Wrap Up with no owner must be to be put back, and where an item would be staged. It is built as the app is, and
+# again with MM_TESTS, which must answer otherwise for each switch, so the probe sees what it is meant to.
+# Runs without MINMACS_HOME have HOME in the fixture, so the person's support folder is never asked.
+rm_eh="$rm_dir/envprobe-home"; rm_ei="$rm_eh/item"; mkdir -p "$rm_eh/home"; : >"$rm_ei"
+rm_ep_cc="clang -fobjc-arc -O1 -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wno-unused-parameter -Wstrict-prototypes"
+# shellcheck disable=SC2046
+$rm_ep_cc $(find Sources/Core -name '*.m' ! -name MMRemovalApply.m ! -name MMRemovalRecover.m | LC_ALL=C sort) test/removal/envprobe.m \
+  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$rm_dir/envprobe" >"$rm_dir/envprobe-clang.log" 2>&1
+check "removal: test/removal/envprobe.m builds without MM_TESTS and with no warnings" "0 0" "$? $(grep -c 'warning:' "$rm_dir/envprobe-clang.log")"
+# shellcheck disable=SC2046
+$rm_ep_cc -DMM_TESTS $(find Sources/Core -name '*.m' ! -name MMRemovalApply.m ! -name MMRemovalRecover.m | LC_ALL=C sort) test/removal/envprobe.m \
+  -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 -o "$rm_dir/envprobe-tests" >"$rm_dir/envprobe-tests-clang.log" 2>&1
+check "removal: the same probe builds with MM_TESTS and no warnings" "0 0" "$? $(grep -c 'warning:' "$rm_dir/envprobe-tests-clang.log")"
+rm_esw="MINMACS_CLUTTER_ROWS MINMACS_TEST_VOLUME_USED MINMACS_TEST_NO_VOLUME_UUID MINMACS_STAGE_RECOVER_AFTER MINMACS_STAGE_BESIDE"
+rm_eval() { case $1 in MINMACS_CLUTTER_ROWS) echo /envprobe/rows ;; MINMACS_TEST_VOLUME_USED) echo 4242 ;;
+  MINMACS_STAGE_RECOVER_AFTER) echo 0 ;; *) echo 1 ;; esac; }
+# rm_ep BINARY home|nohome [KEY=VALUE...]: the probe's answer with no switch set but those given.
+rm_ep() {
+  rm_eb=$1; rm_ew=$2; shift 2
+  # shellcheck disable=SC2086
+  if [ "$rm_ew" = home ]; then env $(printf ' -u %s' $rm_esw) MINMACS_HOME="$rm_eh" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"
+  else env $(printf ' -u %s' $rm_esw) -u MINMACS_HOME HOME="$rm_eh/home" "$@" "$rm_eb" "$rm_ei" 2>>"$rm_dir/envprobe.err"; fi
+}
+rm_eph=$(rm_ep "$rm_dir/envprobe" home); rm_epn=$(rm_ep "$rm_dir/envprobe" nohome)
+check "removal: envprobe in a test home: no disk reading, the volume read, 15 minutes, a staging folder" "used 0|vol yes|recover 900|yes" \
+  "$(printf '%s\n' "$rm_eph" | sed -n 2,4p | paste -sd'|' -)|$(printf '%s\n' "$rm_eph" | sed -n 5p | grep -q '^staging /' && echo yes || printf '%s\n' "$rm_eph" | sed -n 5p)"
+check "removal: envprobe without a test home: a disk reading, the volume read, 15 minutes, nothing staged" "used disk|vol yes|recover 900|staging -" \
+  "$(printf '%s\n' "$rm_epn" | sed -n 2,5p | paste -sd'|' -)"
+for rm_es in $rm_esw; do
+  check "removal: with no MM_TESTS and no MINMACS_HOME, $rm_es changes nothing" "$rm_epn" \
+    "$(rm_ep "$rm_dir/envprobe" nohome "$rm_es=$(rm_eval "$rm_es")")"
+  # MINMACS_CLUTTER_ROWS is the test home's own row folders in every build, MMClutter.m, so only the others are asked.
+  [ "$rm_es" = MINMACS_CLUTTER_ROWS ] && continue
+  check "removal: with no MM_TESTS, $rm_es in a test home changes nothing" "$rm_eph" \
+    "$(rm_ep "$rm_dir/envprobe" home "$rm_es=$(rm_eval "$rm_es")")"
+done
+check "removal: with no MM_TESTS and no MINMACS_HOME, all five together change nothing" "$rm_epn" \
+  "$(rm_ep "$rm_dir/envprobe" nohome $(for rm_es in $rm_esw; do printf ' %s=%s' "$rm_es" "$(rm_eval "$rm_es")"; done))"
+# The probe sees each switch: a build with MM_TESTS in a test home answers otherwise, on that switch's own line.
+check "removal: with MM_TESTS and no switch, the probe answers as the shipped build" "$rm_eph" "$(rm_ep "$rm_dir/envprobe-tests" home)"
+check "removal: a test home takes MINMACS_CLUTTER_ROWS as its rows in either build" "rows /envprobe/rows|rows /envprobe/rows" \
+  "$(rm_ep "$rm_dir/envprobe" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)|$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_CLUTTER_ROWS=/envprobe/rows | sed -n 1p)"
+check "removal: with MM_TESTS the probe sees MINMACS_TEST_VOLUME_USED" "used 4242" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_TEST_VOLUME_USED=4242 | sed -n 2p)"
+check "removal: with MM_TESTS the probe sees MINMACS_TEST_NO_VOLUME_UUID" "vol no" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_TEST_NO_VOLUME_UUID=1 | sed -n 3p)"
+check "removal: with MM_TESTS the probe sees MINMACS_STAGE_RECOVER_AFTER" "recover 0" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_STAGE_RECOVER_AFTER=0 | sed -n 4p)"
+check "removal: with MM_TESTS the probe sees MINMACS_STAGE_BESIDE" "staging none: no folder of MinMacs's own is on its volume" \
+  "$(rm_ep "$rm_dir/envprobe-tests" home MINMACS_STAGE_BESIDE=1 | sed -n 5p)"

@@ -431,6 +431,14 @@ done
 check "envprobe: with no MM_TESTS, all five at 100000 change nothing" "$ep_plain" \
   "$(env MINMACS_HOME="$wf/envhome" WORKFOREST_RECENT_HOURS=100000 WORKFOREST_PROACTIVE_HOURS=100000 LOCOHOST_IDLE_MINUTES=100000 \
     LOCOHOST_MIN_UPTIME_MINUTES=100000 LOCOHOST_PROACTIVE_MINUTES=100000 "$wf/bin/envprobe" 2>>"$wf/envprobe.err")"
+# Without a test home a build with MM_TESTS ignores them too, so this run asks the gate the shipped app has alone.
+# Both runs read the locohost.idleMinutes pref the same way, so the answer is compared, not spelled; nothing is written.
+mkdir -p "$wf/envnohome"
+ep_nohome() { env -u MINMACS_HOME -u WORKFOREST_RECENT_HOURS -u WORKFOREST_PROACTIVE_HOURS -u LOCOHOST_IDLE_MINUTES \
+  -u LOCOHOST_MIN_UPTIME_MINUTES -u LOCOHOST_PROACTIVE_MINUTES HOME="$wf/envnohome" "$@" "$wf/bin/envprobe" 2>>"$wf/envprobe.err"; }
+check "envprobe: with no MM_TESTS and no MINMACS_HOME, all five at 0 change nothing" "$(ep_nohome)" \
+  "$(ep_nohome WORKFOREST_RECENT_HOURS=0 WORKFOREST_PROACTIVE_HOURS=0 LOCOHOST_IDLE_MINUTES=0 LOCOHOST_MIN_UPTIME_MINUTES=0 \
+    LOCOHOST_PROACTIVE_MINUTES=0)"
 
 echo "== the disk walk keeps a new walk once the old one is stale"
 # shellcheck disable=SC2086
