@@ -523,6 +523,43 @@ static int WrapTabs(MMMinMacsExpert *expert, TSource *source, TBridge *bridge, B
     return result;
 }
 
+#pragma mark The card link under a linked root
+
+/// Issue #122: the Worktree fact of an agent's card, for an agent in a checkout under a root that is a link. dir holds
+/// code/shop and a link root to code. The index keeps the checkout as root/shop, and WorkForest names its finding
+/// workforest:worktree: and the resolved folder, so the card's link must name that one, whichever name the owner holds.
+/// One line per owner: its name, then the fact's link, with dir as @.
+static int LinkCard(NSString *dir) {
+    NSString *kept = [dir stringByAppendingPathComponent:@"root/shop"], *real = [dir stringByAppendingPathComponent:@"code/shop"];
+    MMWorktree *w = [MMWorktree path:kept repo:kept branch:@"main" locked:NO];
+    MMFacts *facts = [MMFacts generation:1 sample:nil power:MMPowerFrom(@{@"memoryPressure": @1}) agents:@[] sessions:@[]
+                               worktrees:@[w] clutter:@[] git:@{}];
+    MMSnapshot *s = [MMSnapshot snapshotFrom:facts experts:@[] reviews:nil holds:nil];
+    NSArray<NSArray *> *owners = @[
+        @[@"workstream", @(MMOwnerWorkstream), kept],
+        @[@"resolved", @(MMOwnerWorkstream), real],
+        @[@"worktree", @(MMOwnerWorktree), kept],
+        @[@"outside", @(MMOwnerWorkstream), [dir stringByAppendingPathComponent:@"elsewhere"]],
+    ];
+    NSMutableArray<NSString *> *lines = [NSMutableArray new];
+    for (NSArray *o in owners) {
+        NSString *key = o[2];
+        MMOwner *owner = [MMOwner kind:(MMOwnerKind)[o[1] integerValue] key:key name:key.lastPathComponent path:key parent:nil];
+        MMFinding *f = [[MMFinding expert:@"minmacs" kind:@"agent" stableKey:[@"fixture:" stringByAppendingString:o[0]]
+                                    build:^(MMFindingBuilder *b) {
+            b.title = @"Fixture Agent";
+            b.facts = @{@"state": @"working", @"project": kept};
+        }] withOwner:owner];
+        MMCardSpec *c = [MMMinMacsExpert.shared cardFor:f snapshot:s];
+        NSString *link = @"none";
+        for (MMCardFact *x in c.facts)
+            if ([x.label isEqualToString:@"Worktree"]) link = [NSString stringWithFormat:@"%@ %@", x.linkExpert, x.linkFindingID];
+        [lines addObject:[NSString stringWithFormat:@"%@ %@", o[0], [link stringByReplacingOccurrencesOfString:dir withString:@"@"]]];
+    }
+    printf("%s\n", [lines componentsJoinedByString:@"|"].UTF8String);
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: tool <command> ...\n"); return 2; }
@@ -545,6 +582,7 @@ int main(int argc, const char *argv[]) {
             printf("%s %ld\n", MMMinMacsIsLocalHost([NSURL URLWithString:args[1]].host) ? "yes" : "no", (long)MMMinMacsPortOf(args[1]));
             return 0;
         }
+        if ([cmd isEqualToString:@"link-card"] && args.count == 2) return LinkCard(args[1]);
         if ([cmd isEqualToString:@"grace"]) { printf("%g\n", e.grace); return 0; }
         if ([cmd isEqualToString:@"row-facts"]) {
             NSMutableString *first = [@"first" mutableCopy];

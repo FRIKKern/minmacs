@@ -2,6 +2,7 @@
 // person's two ways out, delete it now or put it back. Nothing here deletes or moves a file itself: the one delete is
 // MMRemovalDeleteStagedItem and the one move is MMRemovalPutBackStagedItem, both in MMRemovalApply.m. Every field of a
 // record is read through the checked reader of MMUndo.h.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
 #include <fts.h>
@@ -25,6 +26,7 @@
         case MMRemovalWaitDamaged: return @"its record is damaged";
         case MMRemovalWaitNoWrapUp: return @"its Wrap Up has no record";
         case MMRemovalWaitInTrash: return @"is in the Trash where no record MinMacs can undo names it";
+        case MMRemovalWaitGitAdmin: return @"is Git metadata an interrupted worktree removal set aside";
     }
     return @"its record is damaged";
 }
@@ -33,7 +35,7 @@
     return [NSString stringWithFormat:@"was at %@.", self.oldPath ?: @"a place its record does not say"];
 }
 - (NSString *)whyWord {
-    NSArray *words = @[@"delete-failed", @"old-path-taken", @"put-back-failed", @"damaged", @"no-wrap-up", @"in-trash"];
+    NSArray *words = @[@"delete-failed", @"old-path-taken", @"put-back-failed", @"damaged", @"no-wrap-up", @"in-trash", @"git-admin"];
     return (NSUInteger)self.why < words.count ? words[self.why] : words[MMRemovalWaitDamaged];
 }
 - (NSDictionary *)json {
@@ -131,8 +133,9 @@ NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void) {
             if (!real || MMRemovalStagingOwnName(real.lastPathComponent)) continue;
             // A Wrap Up that still runs, or that recovery settles at the next start, is not listed. Nor is what does
             // not lie in this Wrap Up's own staging folder: a record names it, but MinMacs never put it there. One
-            // its record never named lies in a folder MMRemovalStranded found with MinMacs's marker for this Wrap Up.
-            NSString *in = folder ?: (k >= staged.count ? real.stringByDeletingLastPathComponent : nil);
+            // its record never named lies in a folder MMRemovalStranded found with MinMacs's marker for this Wrap Up,
+            // also one other than its "stagedIn", issue #79: it is listed, and the one check refuses every act on it.
+            NSString *in = k >= staged.count ? real.stringByDeletingLastPathComponent : folder;
             if (!In(in, real)) continue;
             [claimed addObject:real];
             if (running && !damaged) continue;
@@ -187,6 +190,24 @@ NSArray<MMRemovalWaitingItem *> *MMRemovalWaiting(void) {
             [out addObject:i];
         }
     }
+    // Issue #305: Git metadata an interrupted worktree removal set aside, MMWorktreeAct.m. Only a folder named for its own
+    // record, directly in the folder that holds Git's worktrees folder, is listed. Read only: nothing is deleted or moved.
+    for (MMUndoRecord *r in records) {
+        NSDictionary *admin = MMRecordDict(r.payload, @"interruptedAdmin");
+        NSString *at = MMRecordString(admin, @"at"), *from = MMRecordString(admin, @"from");
+        struct stat st;
+        if (!at.isAbsolutePath || !from.isAbsolutePath || !r.rid.length ||
+            ![at.lastPathComponent isEqualToString:[@".minmacs-interrupted-" stringByAppendingString:r.rid]] ||
+            ![from.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:@"worktrees"] ||
+            ![at.stringByDeletingLastPathComponent isEqualToString:from.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent] ||
+            [claimed containsObject:at] || lstat(at.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        [claimed addObject:at];
+        MMRemovalWaitingItem *i = Item(r, at, from);
+        i.itemID = [NSString stringWithFormat:@"%@:git:%@", r.rid, at.lastPathComponent];
+        i.why = MMRemovalWaitGitAdmin;
+        i.detail = @"MinMacs stopped while Git removed the worktree, and Git no longer lists this folder. Undo of the removal does not read it";
+        [out addObject:i];
+    }
     return out;
 }
 
@@ -205,6 +226,7 @@ static NSString *Runs(MMRemovalWaitingItem *i) {
 NSString *MMRemovalDeleteWaitingWhyNot(MMRemovalWaitingItem *i) {
     if (!i) return @"nothing waits under that id";
     if (i.why == MMRemovalWaitInTrash) return [NSString stringWithFormat:@"MinMacs never deletes from the Trash. It lies at %@", i.stagedAt];
+    if (i.why == MMRemovalWaitGitAdmin) return [NSString stringWithFormat:@"MinMacs never deletes from a repository's Git folder. It lies at %@", i.stagedAt];
     // What the delete itself would ask of the item's staging folder, so a dry run refuses as the real run does.
     if (i.canDelete) return MMRemovalStagedItemWhyNot([MMUndo.shared record:i.partRid], i.stagedAt);
     NSString *runs = Runs(i);
@@ -220,6 +242,8 @@ NSString *MMRemovalPutBackWaitingWhyNot(MMRemovalWaitingItem *i, NSString *path)
     if (!i) return @"nothing waits under that id";
     if (i.why == MMRemovalWaitInTrash)
         return [NSString stringWithFormat:@"no record MinMacs can undo names it where it lies, so MinMacs does not move it. To keep it, put it back from the Trash, where it lies at %@", i.stagedAt];
+    if (i.why == MMRemovalWaitGitAdmin)
+        return [NSString stringWithFormat:@"its worktree is gone, so Git would not use it again, and MinMacs does not move it. It lies at %@", i.stagedAt];
     if (!i.canPutBack) {
         NSString *runs = Runs(i);
         if (runs) return runs;
@@ -243,6 +267,7 @@ NSString *MMRemovalPutBackWaitingWhyNot(MMRemovalWaitingItem *i, NSString *path)
 }
 
 NSString *MMRemovalDeleteWaiting(NSString *itemID, int64_t *freed) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (freed) *freed = 0;
     MMRemovalWaitingItem *i = MMRemovalWaitingFind(itemID);
     NSString *no = MMRemovalDeleteWaitingWhyNot(i);
@@ -250,6 +275,7 @@ NSString *MMRemovalDeleteWaiting(NSString *itemID, int64_t *freed) {
 }
 
 NSString *MMRemovalPutBackWaiting(NSString *itemID, NSString *path) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     MMRemovalWaitingItem *i = MMRemovalWaitingFind(itemID);
     NSString *no = MMRemovalPutBackWaitingWhyNot(i, path);
     return no ?: MMRemovalPutBackStagedItem([MMUndo.shared record:i.partRid], i.stagedAt, path.length ? path : i.oldPath);

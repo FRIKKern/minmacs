@@ -9,6 +9,8 @@
 // hold worktrees [{path, head}] and sessions [{cwd, ago, working}] for MMReviewContext.
 #import <Foundation/Foundation.h>
 #import "Core/Review/MMInvestigate.h"
+#import "Core/Graph/MMGraph.h"
+#import "Core/Runtime/MMRuntime.h"
 #import "Core/Review/MMReview.h"
 #import "Core/Store/MMLog.h"
 #import "Core/Store/MMStore.h"
@@ -269,8 +271,8 @@ static int Unit(void) {
     Out(@"nil maps to unsure", N(MMVerdictUnsure), N([lh kindFor:nil]));
 
     Out(@"the budget defaults to 652,000 uncached tokens", @"652000", N(MMBudget.shared.dailyUncached));
-    Out(@"the budget has no cost limit by default", @"0", N(MMBudget.shared.dailyListCostUSD));
-    Out(@"a manual review always runs", @"1", N([MMBudget.shared allows:@"manual"]));
+    Out(@"the default daily dollar cap", @"1", N(MMBudget.shared.dailyListCostUSD));
+    Out(@"a manual review with budget may run", @"1", N([MMBudget.shared allows:@"manual"]));
     Out(@"the floor confidence", @"0.6", N(MMMinConfidence));
     Out(@"the sure confidence", @"0.8", N(MMSureConfidence));
 
@@ -297,7 +299,7 @@ static int Unit(void) {
     Out(@"a verdict made for another instance is dropped", @"no", [r verdictFor:(MMFinding *)(id)f] ? @"yes" : @"no");
     v.instanceKey = nil;
     Out(@"a verdict saved with no instance holds on its fingerprint", @"yes", [r verdictFor:(MMFinding *)(id)f] ? @"yes" : @"no");
-    MMVerdict *keep = [MMVerdict new]; keep.instanceKey = @"7:7"; keep.context = @"g1|a0|z0";
+    MMVerdict *keep = [MMVerdict new]; keep.decidedBy = @"model"; keep.instanceKey = @"7:7"; keep.context = @"g1|a0|z0";
     MMReview *saved = [MMReview new]; saved.expert = @"rvunit"; saved.at = NSDate.date; saved.verdicts = @{@"x": keep};
     saved.decided = @{@"cache": @2}; saved.sent = 3;
     [saved save];
@@ -355,7 +357,9 @@ static int Review(int argc, const char *argv[]) {
         else if ([a isEqualToString:@"--batch"] && next) { q.batchSize = (NSUInteger)next.integerValue; i++; }
         else if ([a isEqualToString:@"--parallel"] && next) { q.parallel = (NSUInteger)next.integerValue; i++; }
         else if ([a isEqualToString:@"--budget"] && next) { MMBudget.shared.dailyUncached = next.integerValue; i++; }
+        else if ([a isEqualToString:@"--dollars"] && next) { MMBudget.shared.dailyListCostUSD = next.doubleValue; i++; }
         else if ([a isEqualToString:@"--mode"] && next) { q.mode = next.integerValue; i++; }
+        else if ([a isEqualToString:@"--fresh"]) q.ignoreCache = YES;
         else if ([a isEqualToString:@"--judge"]) q.judge = YES;
         else if ([a isEqualToString:@"--shared"] && next) { q.sharedKeys = [next componentsSeparatedByString:@","]; i++; }
         else if ([a isEqualToString:@"--rules"]) [MMReviewBroker.shared registerRules:@[[RVServiceRule new]] expert:q.expert];
@@ -374,6 +378,7 @@ static int Wake(void) {
     MMReviewBroker *b = MMReviewBroker.shared;
     // Issue #108: with a gap of 1 second, the three sleeps before the third check could outlast it on a slow runner,
     // and the waiting review had then already run. 4 seconds leaves that check more than 3 seconds to spare.
+    MMSetPref(@"waketest.mode", @"proactive");
     b.minGap = 4.0;
     __block NSMutableArray *triggers = [NSMutableArray new];
     [b setRequestMaker:^MMReviewRequest *(NSString *trigger, MMSnapshot *s) {
@@ -395,12 +400,57 @@ static int Wake(void) {
     for (int i = 0; i < 200 && [seen() componentsSeparatedByString:@","].count < 3; i++) [NSThread sleepForTimeInterval:0.1];
     [NSThread sleepForTimeInterval:0.3];   // a second review for the two waiting wakes would show by now
     Out(@"the waiting wakes give one review after the gap", @"schedule,manual,new finding", seen());
+
+    // Exhaust the budget after permission, while the accepted wake waits to execute.
+    dispatch_queue_t queue = MMQueue(@"core", @"review", QOS_CLASS_UTILITY);
+    dispatch_suspend(queue);
+    [b wake:@"manual" expert:@"budget-race"];
+    dispatch_sync(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{});
+    NSInteger cap = MMBudget.shared.dailyUncached;
+    MMBudget.shared.dailyUncached = 0;
+    dispatch_resume(queue);
+    dispatch_sync(queue, ^{});
+    MMBudget.shared.dailyUncached = cap;
+    __block MMReview *end;
+    dispatch_sync(MMQueue(@"core", @"graph", QOS_CLASS_UTILITY), ^{
+        end = [MMGraph.shared valueForKey:@"reviews"][@"budget-race"];
+    });
+    Out(@"a queued review ends visibly when the budget runs out", @"skipped",
+        end.at && [end.error containsString:@"budget"] && !end.calls.count ? @"skipped" : @"missing");
+    return 0;
+}
+
+// Each maker would spend on a real finding. Drain both queues, so zero is not a timing assertion.
+static int Idle(NSString *path) {
+    MMReviewBroker *broker = MMReviewBroker.shared;
+    __block NSInteger made = 0, serialized = 0, refused = 0;
+    dispatch_sync(MMQueue(@"core", @"idle.fixture", QOS_CLASS_UTILITY), ^{
+        for (NSString *expert in @[@"locohost", @"workforest", @"investigate", @"noonoo"]) {
+            MMReviewRequest *q = [MMReviewRequest new];
+            q.expert = expert; q.trigger = @"schedule"; q.model = @"opus"; q.mode = 0;
+            q.findings = Findings(@[@{@"id": expert, @"title": @"test", @"facts": @{@"kind": @"dev"}}], expert);
+            q.factsFor = ^NSDictionary *(MMFinding *f) { serialized++; return f.facts; };
+            [broker setRequestMaker:^MMReviewRequest *(NSString *reason, MMSnapshot *snapshot) { made++; return q; } expert:expert];
+            [broker wake:@"schedule" expert:expert];  // no mode pref
+            MMSetPref([expert stringByAppendingString:@".mode"], @"idle");
+            for (NSString *reason in @[@"schedule", @"memory pressure", @"pace"]) [broker wake:reason expert:expert];
+            if ([broker run:q].error) refused++;
+            MMInvestigateSubject *x = [MMInvestigateSubject folder:path];
+            if (x && ![MMInvestigations.shared dispatch:x request:q tier:@"opus" question:@"Look" system:@"Test"
+                                                   schema:nil json:nil error:nil]) refused++;
+        }
+    });
+    dispatch_sync(MMQueue(@"core", @"review.permission", QOS_CLASS_UTILITY), ^{});
+    dispatch_sync(MMQueue(@"core", @"review", QOS_CLASS_UTILITY), ^{});
+    printf("%ld %ld %ld %ld %.4f\n", (long)made, (long)serialized, (long)refused,
+           (long)MMBudget.shared.uncachedToday, MMBudget.shared.listCostToday);
     return 0;
 }
 
 int main(int argc, const char *argv[]) { @autoreleasepool {
     if (argc < 2) { fprintf(stderr, "usage: rv unit | review | wake\n"); return 2; }
     NSString *cmd = @(argv[1]);
+    if ([cmd isEqualToString:@"idle"] && argc == 3) return Idle(@(argv[2]));
     if ([cmd isEqualToString:@"unit"]) return Unit();
     if ([cmd isEqualToString:@"review"]) return Review(argc, argv);
     if ([cmd isEqualToString:@"wake"]) return Wake();

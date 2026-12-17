@@ -2,6 +2,7 @@
 // the person's login, MMModel's askClaude, with every tool off. It runs only on a person's or a verb's ask that the
 // rules had no answer for, with the pref ask.claude on. What it sends is small and plain, MMAskContext, and listed
 // in PRIVACY.md "Ask MinMacs". The answer is words. It never acts: an ACTION line becomes the rules' own button.
+#import "Core/MMStabilization.h"
 #import "Shell/MMAsk.h"
 #import "Shell/MMWindowLog.h"
 #import "Core/MMCore.h"
@@ -13,7 +14,7 @@ static const NSUInteger kLogLines = 20;           // the newest entries of the l
 static const NSUInteger kRowsMost = 5000;         // the bytes the rows may take, so the log always gets room
 static const NSUInteger kAnswerMost = 700;        // the longest answer shown, in whole sentences
 
-BOOL MMAskUsesClaude(void) { return MMPrefBool(MMAskClaudeKey, YES); }
+BOOL MMAskUsesClaude(void) { return MMModelExecutionAllowed() && MMPrefBool(MMAskClaudeKey, YES); }
 
 NSTimeInterval MMAskClaudeTimeout(void) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;

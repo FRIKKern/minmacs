@@ -73,7 +73,7 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 
 #### `review`
 
-The last review, a new one with --now, or with --model the model reviews ask: auto, opus, sol, sonnet or haiku.
+The last review, a new one with --now, or with --model the model reviews ask: auto, opus, sonnet or haiku.
 
 ```
 review [expert] [--now] [--model <model>] [--dry-run] [--json]
@@ -159,10 +159,10 @@ Flags: `--json`.
 
 #### `mode`
 
-Show or set an expert's mode.
+Show every expert's mode, or read or set one.
 
 ```
-mode <expert> [idle|proactive|eager] [--dry-run] [--json]
+mode [<expert> [idle|proactive|eager]] [--dry-run] [--json]
 ```
 
 Flags: `--dry-run`, `--json`.

@@ -66,7 +66,7 @@ static NSBitmapImageRep *RestGlow(BOOL hot, int part);
     return self;
 }
 
-- (void)setModel:(MMWindowModel *)model { _model = model; [self refresh]; }
+- (void)setModel:(MMWindowModel *)model { [self clearTips]; _model = model; [self refresh]; }
 - (void)setPhase:(MMWindowDockPhase)phase {
     if (_phase == phase) return;
     MMWindowDockPhase was = _phase;
@@ -126,9 +126,9 @@ static NSString *const kRingTip = @"Inner ring: memory by group. Thin outer trac
     else if (self.stillAtRest) self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:[kNoFixes lowercaseString]];
     else self.fix.accessibilityLabel = [@"Fix Everything, " stringByAppendingString:MMWindowFixes(self.model.fixCount)];
     [self syncHelp];
-    [self removeAllToolTips];
-    if (self.phase == MMWindowDockEnded && run.endNote.length) [self addToolTipRect:NSMakeRect(kRightX, 0, kRightWidth, 2 * kDockMid) owner:self userData:NULL];
-    if (self.model.ring) [self addToolTipRect:NSMakeRect(38 - 23, kDockMid - 23, 46, 46) owner:self userData:(void *)&kRingTip];
+    [self clearTips];
+    if (self.phase == MMWindowDockEnded && run.endNote.length) [self addTip:run.endNote inRect:NSMakeRect(kRightX, 0, kRightWidth, 2 * kDockMid)];
+    if (self.model.ring) [self addTip:kRingTip inRect:NSMakeRect(38 - 23, kDockMid - 23, 46, 46)];
     // VoiceOver hears the run move on: "Fix 3 of 7" is said when the count changes, not only drawn.
     NSString *said = running ? self.count : nil;
     if (said.length && ![said isEqualToString:_said] && self.window.isVisible)
@@ -386,13 +386,6 @@ static void Face(NSRect b, NSColor *top, NSColor *bottom, BOOL bright) {
     CGFloat total = (gains ? 16 + 4 : 0) + h, top = round(kDockMid - total / 2);
     if (gains) { MMWindowDraw(gains, x, top + 8, -1); top += 16 + 4; }
     MMWindowDrawIn(note, NSMakeRect(x, top, width, h));
-}
-
-/// The end note's place holds the whole note as its tooltip, also when it is drawn shortened. The ring's says what
-/// its two tracks are.
-- (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)point userData:(void *)data {
-    if (data == &kRingTip) return kRingTip;
-    return self.model.run.endNote ?: @"";
 }
 
 /// Words for the place right of the button: left aligned, wrapped at spaces.

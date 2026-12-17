@@ -54,19 +54,28 @@ static int KeepList(MMArgs *a) {
     return 0;
 }
 
-static int KeepVerb(MMArgs *a) {
+static BOOL KeepValid(MMArgs *a, double *daysOut) {
     // No word, and no flag of the keep itself: the list, which reads only.
-    if (!a.words.count && ![a has:@"--days"] && !a.dryRun) return KeepList(a);
-    if (a.words.count != 1) return [a usageError];
+    if (!a.words.count && ![a has:@"--days"] && !a.dryRun) return YES;
+    if (a.words.count != 1) return NO;
     NSString *daysOpt = [a option:@"--days"];
     // doubleValue reads 'x' as 0 and '3x' as 3, and 0 ends a keep, so a typo would quietly end one.
     double days = 0;
     if ([a has:@"--days"]) {
         NSScanner *sc = daysOpt.length ? [NSScanner scannerWithString:daysOpt] : nil;
         if (!sc || ![sc scanDouble:&days] || !sc.isAtEnd || !(days >= 0) || days * 86400 >= (double)INT64_MAX) {
-            [a error:@"--days takes a number from 0"]; return [a usageError];
+            [a error:@"--days takes a number from 0"]; return NO;
         }
     }
+    if (daysOut) *daysOut = days;
+    return YES;
+}
+
+static int KeepVerb(MMArgs *a) {
+    double days = 0;
+    if (!KeepValid(a, &days)) return [a usageError];
+    if (!a.words.count) return KeepList(a);
+    NSString *daysOpt = [a option:@"--days"];
     // Its words are checked first, so a bad --days is named even with no app; only then is the app needed.
     if (!a.dryRun) { int needs = [a needsApp]; if (needs) return needs; }
     NSString *arg = a.words.firstObject;
@@ -96,6 +105,7 @@ MMVerbSpec *MMKeepVerbSpec(void) {
     MMVerbSpec *v = [MMVerbSpec verb:@"keep" usage:@"keep [<port|path|cache name>] [--days <n>] [--json] [--dry-run]   keep a server, worktree or cache from every rule for a while: 4 hours for a server and 7 days for the rest unless --days says, 0 ends it; with no word, list every keep and the time it has left"
                              mutates:NO run:^int(MMArgs *a) { return KeepVerb(a); }];
     v.reads = MMVerbReadsCachedGit;
+    v.validate = ^BOOL(MMArgs *a) { return KeepValid(a, NULL); };
     v.mutatingForms = @[@"!--dry-run"];
     return v;
 }

@@ -1,4 +1,5 @@
 // The window's controller, MMWindowController.h.
+#import "Core/MMStabilization.h"
 #import <os/lock.h>
 #import <stdatomic.h>
 #import "Shell/MMWindowController.h"
@@ -79,7 +80,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
         _token = nil; _pulls = nil; _fullDisk = nil; _model = nil; _shown = 0; [self insidesOpen:NO];
         atomic_store(&_wanted, 0);
         // The run and its runner stay: a run under way ends on its own and then clears itself.
-        dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
+        dispatch_async(Queue(), ^{ self->_s = nil; self->_p = nil; self->_selectedTree = nil; self->_lookBack = nil; self->_log = nil; self->_logStamp = nil; self->_undoProblems = nil; self->_week = nil; MMWindowRestStoryNow(nil);
                                      // A closed window stops a Claude call that runs, and lets its answer and its conversation go.
                                      [self stopAsking];
                                      self->_built = nil; self->_answer = nil; self->_turns = nil; self->_linkAsk = nil; self->_linkAskGen = 0; self->_linkAskSeqQueued = 0; });
@@ -133,16 +134,19 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
     }
 }
 
-/// The window queue. A model of the snapshot held, with the switches and the run as they are now.
-/// A cached performance model stays usable while its snapshot and Trash access still agree.
+- (MMPerformance *)performanceForPaths:(NSSet<NSString *> *)paths {
+    return [MMPerformance from:_s history:_s.history lookBack:_lookBack includeTrash:_includesTrash wrapUpPaths:paths];
+}
+
+/// The window queue. Reuse the model while the snapshot, selection and Trash access still agree.
 - (void)send {
     uint64_t gen = atomic_load(&_openGen);
     if (!_s || (gen & 1) == 0) return;
     MMWindowExtras *x = [MMWindowExtras readWithLogin:atomic_load(&_loginOn)];
     BOOL includeTrash = [MMClutterCatalog.shared hasVerifiedTrashMeasurementIn:_s.facts.clutter];
     if (!_p || _includesTrash != includeTrash) {
-        _p = [MMPerformance from:_s history:_s.history lookBack:_lookBack includeTrash:includeTrash];
         _includesTrash = includeTrash;
+        _p = [self performanceForPaths:_selectedTree ? [NSSet setWithObject:_selectedTree] : [NSSet set]];
     }
     x.run = _run;
     x.log = MMWindowLogWithUndo([self readLog], _undoing, _undoProblems);
@@ -226,12 +230,13 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)windowRunFixEverything {
-    if (atomic_exchange(&_busy, true)) return;
+    if (!MMLegacyEffectsAllowed() || atomic_exchange(&_busy, true)) return;
     dispatch_async(Queue(), ^{
         // A plan built before the last run ended may name things that run already acted on. The press waits for a
         // snapshot built since, which the run's own rebuild brings.
         BOOL spent = self->_endedAt && (!self->_s.builtAt || [self->_s.builtAt compare:self->_endedAt] != NSOrderedDescending);
-        MMPerformance *p = spent ? nil : self->_p;
+        // Only Fix Everything requests plans for all worktrees.
+        MMPerformance *p = spent || !self->_p ? nil : [self performanceForPaths:nil];
         NSInteger n = 0;
         for (MMPerformanceFix *f in p.fixes) if (!f.needsYou) n++;
         if (!n) { [self ended]; return; }
@@ -279,7 +284,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 /// so nothing is added before the person answered. The prefs are written here, before anything else can build a
 /// model, so no later model brings the welcome back.
 - (void)windowWelcomeStart:(BOOL)openAtLogin {
-    if (MMPrefBool(MMWindowWelcomedKey, NO)) return;
+    if (!MMLegacyEffectsAllowed() || MMPrefBool(MMWindowWelcomedKey, NO)) return;
     MMWindowWelcomeDone();
     // Only a change is asked for: a person whose answer is what the login item already is gets nothing touched.
     BOOL before = [self.shell loginEnabled];
@@ -299,7 +304,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 /// login item is turned on, as the welcome's switch starts for a person new to MinMacs, and the rows say it was
 /// unattended that did it. It runs once: after it, as after Start, the welcome never comes back.
 + (BOOL)skipWelcomeUnattended:(id<MMWindowLogin>)login {
-    if (!NSThread.isMainThread || !MMUnattended() || MMPrefBool(MMWindowWelcomedKey, NO)) return NO;
+    if (!MMLegacyEffectsAllowed() || !NSThread.isMainThread || !MMUnattended() || MMPrefBool(MMWindowWelcomedKey, NO)) return NO;
     MMWindowWelcomeDone();
     BOOL before = [login loginEnabled];
     if (!before) [login setLogin:YES];
@@ -312,6 +317,7 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"window", QOS_CLA
 }
 
 - (void)windowSetSwitch:(NSString *)switchID on:(BOOL)on {
+    if (!MMLegacyEffectsAllowed()) return;
     if ([switchID isEqualToString:MMSettingsMeasureTrash] || [switchID isEqualToString:MMSettingsTempCleanup] || [switchID isEqualToString:MMSettingsPurgeOwnTrash]) {
         dispatch_async(Queue(), ^{ MMWindowSetElevatedSwitch(switchID, on, @"window"); [self send]; });
         return;

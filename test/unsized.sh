@@ -68,7 +68,7 @@ echo "-- the menu's Wrap Up and the removal record, issue #100"
 # (git keeps the way back) and prints the sizes its record holds. It runs last here, since it removes the worktree.
 un_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -DMM_TESTS -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $un_src test/unsized/tool.m -o "$un_dir/unsized-tool-$$" >"$un_dir/clang.log" 2>&1
 check "unsized: test/unsized/tool.m builds" 0 "$?"

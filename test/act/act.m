@@ -4,6 +4,7 @@
 // Usage: acttest <fixture binary> <fixture dir>
 // Every process, file and repo it acts on is a fixture it or act.sh made inside $MINMACS_HOME.
 // It prints one line per check, CHECK<tab>name<tab>want<tab>got, and act.sh hands each to check.
+#import <fcntl.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <libproc.h>
 #import <netinet/in.h>
@@ -306,7 +307,10 @@ static void MustKeep(void) {
     T(@"MustKeep: a failed review keeps", @"the last review failed", Or(MMMustKeep(ff, Gather(ff), r, p)));
     r.error = nil; r.at = [NSDate dateWithTimeIntervalSinceNow:-7 * 3600];
     T(@"MustKeep: an old review keeps", @"the last review is 7 hours old", Or(MMMustKeep(ff, Gather(ff), r, p)));
-    r.at = NSDate.date; r.verdicts = @{};
+    r.verdicts[ff.findingID].madeAt = r.at;
+    r.at = NSDate.date;
+    T(@"MustKeep: a fresh pass cannot renew an old verdict", @"the model verdict is too old", Or(MMMustKeep(ff, Gather(ff), r, p)));
+    r.verdicts = @{};
     T(@"MustKeep: a finding not in the review is kept", @"not in the last review", Or(MMMustKeep(ff, Gather(ff), r, p)));
     r = Review(@[Verdict(ff, MMVerdictGo, 0.9)]);
     ff = Remake(ff, ^(MMFindingBuilder *b) { b.fingerprint = @"fp2"; });
@@ -590,9 +594,13 @@ static int UndoListener(int family, unsigned *port) {
 
 static NSString *ListenPath(NSString *name, NSString *marker) { return Path([NSString stringWithFormat:@"%@-%@", name, marker]); }
 
-static NSString *ListenCommand(NSString *name, int family, unsigned port) {
-    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, family == AF_INET ? @"listen4" : @"listen", port,
+static NSString *ListenModeCommand(NSString *name, NSString *mode, unsigned port) {
+    return [NSString stringWithFormat:@"'%@' %@ 45 %u '%@' '%@' '%@' '%@'", gFixture, mode, port,
             ListenPath(name, @"started"), ListenPath(name, @"bind"), ListenPath(name, @"ready"), ListenPath(name, @"finish")];
+}
+
+static NSString *ListenCommand(NSString *name, int family, unsigned port) {
+    return ListenModeCommand(name, family == AF_INET ? @"listen4" : @"listen", port);
 }
 
 static BOOL WaitForMarker(NSString *path) {
@@ -727,6 +735,74 @@ static void UndoSlowRestart(BOOL handoff) {
       YN(log.length && [log isEqualToString:[NSString stringWithContentsOfFile:launches encoding:NSUTF8StringEncoding error:nil]] &&
          restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid &&
          !restored.restartState));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+/// Issue #308: a competitor binds 127.0.0.1 after the restart launches, while the restart serves the port another way:
+/// on the IPv4 wildcard, which the specific bind shadows, or on [::1] only for a port-only record, which cannot say
+/// which family its clients used. Undo must stay open, and a retry adopts the same listener once the competitor is gone.
+static void UndoForeignLoopback(NSString *name, NSString *mode, BOOL portOnly) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET, &port);
+    T([name stringByAppendingString:@": reserves its fixture port"], @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSMutableDictionary *restart = [@{@"command": [@"exec " stringByAppendingString:ListenModeCommand(name, mode, port)],
+                                      @"port": @(port), @"env": @{@"PATH": @"/usr/bin:/bin"}} mutableCopy];
+    if (!portOnly) restart[@"endpoints"] = @[@{@"family": @(AF_INET), @"address": @"0.0.0.0", @"port": @(port)}];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                        payload:@{@"restart": restart}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = nil;
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    int competitor = WaitForMarker(ListenPath(name, @"started")) ? UndoListener(AF_INET, &port) : -1;
+    T([name stringByAppendingString:@": a competitor takes 127.0.0.1 after the restart launches"], @"yes", YN(competitor >= 0));
+    Write(ListenPath(name, @"bind"), @"");
+    NSString *ready = ListenPath(name, @"ready");
+    T([name stringByAppendingString:@": the restarted server listens beside it"], @"yes", YN(WaitForMarker(ready)));
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    NSString *held = [NSString stringWithFormat:@"another process holds 127.0.0.1:%u", port];
+    T([name stringByAppendingString:@": the competitor keeps Undo open and names its address"], @"yes",
+      YN([problem containsString:held] && [MMUndo.shared record:record.rid].state == MMUndoDone));
+    if (competitor >= 0) close(competitor);
+
+    T([name stringByAppendingString:@": a retry adopts the listener once the competitor is gone"], @"nil", Or([MMUndo.shared restore:record.rid]));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    pid_t pid = [[NSString stringWithContentsOfFile:ready encoding:NSUTF8StringEncoding error:nil] intValue];
+    T([name stringByAppendingString:@": the record names the one restarted listener"], @"yes",
+      YN(restored.state == MMUndoRestored && pid > 1 && [restored.payload[@"restored"][@"restartedPid"] intValue] == pid));
+    Write(ListenPath(name, @"finish"), @"");
+}
+
+/// Issue #308: a command that daemonizes its server into a new session, as setsid does, still restores it,
+/// since the server carries the launch's token. Before, Undo said the command exited before listening.
+static void UndoEscapedSession(void) {
+    unsigned port = 0;
+    int fd = UndoListener(AF_INET6, &port);
+    T(@"restart-setsid: reserves its fixture port", @"yes", YN(fd >= 0));
+    if (fd < 0) return;
+    close(fd);
+
+    NSString *name = @"restart-setsid";
+    NSArray *endpoints = @[@{@"family": @(AF_INET6), @"address": @"::1", @"port": @(port)}];
+    MMUndoRecord *record = [MMUndo.shared begin:gExpert kind:@"stop" finding:name subject:name why:@"test" by:@"manual" parent:nil
+                                        payload:@{@"restart": @{@"command": [@"exec " stringByAppendingString:ListenModeCommand(name, @"listen-setsid", port)],
+                                                                @"port": @(port), @"endpoints": endpoints, @"env": @{@"PATH": @"/usr/bin:/bin"}}}];
+    [MMUndo.shared finish:record ok:YES freed:0 error:nil];
+    __block NSString *problem = @"not run";
+    dispatch_group_t restore = dispatch_group_create();
+    dispatch_group_async(restore, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ problem = [MMUndo.shared restore:record.rid]; });
+    NSString *started = ListenPath(name, @"started");
+    pid_t server = WaitForMarker(started) ? [[NSString stringWithContentsOfFile:started encoding:NSUTF8StringEncoding error:nil] intValue] : 0;
+    T(@"restart-setsid: the server runs in a session of its own", @"yes", YN(server > 1 && getsid(server) == server));
+    Write(ListenPath(name, @"bind"), @"");
+    dispatch_group_wait(restore, DISPATCH_TIME_FOREVER);
+    T(@"restart-setsid: Undo completes for the server that left the session", @"nil", Or(problem));
+    MMUndoRecord *restored = [MMUndo.shared record:record.rid];
+    T(@"restart-setsid: the record names the escaped listener", @"yes",
+      YN(restored.state == MMUndoRestored && [restored.payload[@"restored"][@"restartedPid"] intValue] == server));
     Write(ListenPath(name, @"finish"), @"");
 }
 
@@ -876,6 +952,70 @@ static void TrackedUmask(void) {
                                  Mode([wt022 stringByAppendingPathComponent:@"a"]), Mode([wt022 stringByAppendingPathComponent:@"a/b"]),
                                  [[NSString stringWithContentsOfFile:[wt022 stringByAppendingPathComponent:@"a/b/t.txt"] encoding:NSUTF8StringEncoding error:nil]
                                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"unreadable"]);
+}
+
+/// Issue #305: a removed worktree's ignored files are held as its tracked files are. Each plain file is linked into the
+/// recovery folder, also inside an ignored folder, so a write through a descriptor opened before the removal is kept.
+/// A symlink stays a link, and the plain -recover:from:record: still copies.
+static void IgnoredHold(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *tree = Path(@"ignored-hold"), *env = [tree stringByAppendingPathComponent:@".env"];
+    NSString *deep = [tree stringByAppendingPathComponent:@".cache/deep/a.txt"];
+    [fm createDirectoryAtPath:deep.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    Write(env, @"KEEP=1");
+    Write(deep, @"A=1");
+    [fm createSymbolicLinkAtPath:[tree stringByAppendingPathComponent:@".cache/link"] withDestinationPath:@"deep/a.txt" error:nil];
+    NSString *envInode = Inode(env), *deepInode = Inode(deep);
+    int fd = open(env.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CLOEXEC);
+    MMUndoRecord *r = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-hold" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *err = nil;
+    NSString *saved = [MMUndo.shared recover:@[@".env", @".cache"] from:tree restoreTo:tree record:r error:&err];
+    BOOL wrote = fd >= 0 && write(fd, "\nLATE=1", 7) == 7;
+    if (fd >= 0) close(fd);
+    [fm removeItemAtPath:tree error:nil];
+    NSDictionary *payload = MMRecordDict([MMUndo.shared record:r.rid].payload, @"recovery");
+    T(@"ignored hold: each plain file is the same inode in recovery, also inside a folder, and a symlink stays a link",
+      [NSString stringWithFormat:@"%@ %@ deep/a.txt nil", envInode, deepInode],
+      [NSString stringWithFormat:@"%@ %@ %@ %@", Inode([saved stringByAppendingPathComponent:@".env"]),
+       Inode([saved stringByAppendingPathComponent:@".cache/deep/a.txt"]),
+       [fm destinationOfSymbolicLinkAtPath:[saved stringByAppendingPathComponent:@".cache/link"] error:nil] ?: @"not a link", Or(err)]);
+    T(@"ignored hold: the record names each saved entry and skips none", @".cache/deep/a.txt,.cache/link,.env 0",
+      [NSString stringWithFormat:@"%@ %lu", [[MMRecordStrings(payload, @"saved") sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","],
+       (unsigned long)MMRecordStrings(payload, @"skipped").count]);
+    T(@"ignored hold: a write through a descriptor opened before the removal is kept", @"yes KEEP=1|LATE=1",
+      [NSString stringWithFormat:@"%@ %@", YN(wrote),
+       [[NSString stringWithContentsOfFile:[saved stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil]
+           stringByReplacingOccurrencesOfString:@"\n" withString:@"|"] ?: @"unreadable"]);
+    [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+
+    // A name already in the recovery folder, as .ENV is beside .env on a disk that folds case: the second file is
+    // skipped, and neither the saved file nor the first original, which it is a link to, is written over.
+    NSString *first = Path(@"ignored-collide/a"), *second = Path(@"ignored-collide/b");
+    [fm createDirectoryAtPath:first withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:second withIntermediateDirectories:YES attributes:nil error:nil];
+    Write([first stringByAppendingPathComponent:@".env"], @"FIRST=1");
+    Write([second stringByAppendingPathComponent:@".env"], @"SECOND=1");
+    MMUndoRecord *k = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-collide" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *kept = [MMUndo.shared recover:@[@".env"] from:first restoreTo:first record:k error:nil];
+    (void)[MMUndo.shared recover:@[@".env"] from:second restoreTo:second record:k error:nil];
+    NSDictionary *again = MMRecordDict([MMUndo.shared record:k.rid].payload, @"recovery");
+    T(@"ignored hold: a name already saved is skipped, and nothing is written over", @"0 .env FIRST=1 FIRST=1 SECOND=1",
+      [NSString stringWithFormat:@"%lu %@ %@ %@ %@", (unsigned long)MMRecordStrings(again, @"saved").count,
+       [MMRecordStrings(again, @"skipped") componentsJoinedByString:@","],
+       [NSString stringWithContentsOfFile:[kept stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable",
+       [NSString stringWithContentsOfFile:[first stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable",
+       [NSString stringWithContentsOfFile:[second stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"]);
+    [MMUndo.shared finish:k ok:NO freed:0 error:@"test"];
+
+    NSString *plain = Path(@"ignored-copy/.env");
+    [fm createDirectoryAtPath:plain.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    Write(plain, @"KEEP=2");
+    MMUndoRecord *c = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"ignored-copy" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *copied = [MMUndo.shared recover:@[@".env"] from:plain.stringByDeletingLastPathComponent record:c error:nil];
+    T(@"ignored hold: the plain recover still copies, to another inode", @"yes KEEP=2",
+      [NSString stringWithFormat:@"%@ %@", YN(![Inode(plain) isEqualToString:Inode([copied stringByAppendingPathComponent:@".env"])]),
+       [NSString stringWithContentsOfFile:[copied stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"]);
+    [MMUndo.shared finish:c ok:NO freed:0 error:@"test"];
 }
 
 static void Tools(void) {
@@ -1071,6 +1211,9 @@ int main(int argc, char **argv) {
         UndoSplitOwnership();
         UndoSlowRestart(YES);
         UndoSlowRestart(NO);
+        UndoForeignLoopback(@"restart-shadow", @"listen-any", NO);
+        UndoForeignLoopback(@"restart-split", @"listen", YES);
+        UndoEscapedSession();
         MMSetRestartTestTimeout(30);
         Bundles();
         Tools();
@@ -1078,6 +1221,7 @@ int main(int argc, char **argv) {
         Awake();
         Notify();
         TrackedUmask();
+        IgnoredHold();
         // Stop only what this test started, and only while its start time still matches.
         for (NSValue *v in gStarted) { MMProcKey k; [v getValue:&k size:sizeof k]; if (MMProcAlive(k)) kill(k.pid, SIGKILL); }
         Reap();

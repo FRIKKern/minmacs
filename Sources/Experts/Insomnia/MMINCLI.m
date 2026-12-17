@@ -119,27 +119,36 @@ static NSString *GuardWord(NSString *what, NSInteger n) {
     return n == 0 ? @"never" : n % 60 ? MMPlural(n, @"minute") : MMPlural(n / 60, @"hour");
 }
 
-static int Change(MMArgs *a) {
+/// Parse without reading preferences, the clock or a process snapshot. A toggle
+/// and a timed hold are resolved only when the verb actually runs.
+static BOOL ValidChange(MMArgs *a) {
     NSArray<NSString *> *w = a.words;
     NSString *cmd = w.firstObject.lowercaseString;
-    NSString *what = nil; id value = nil;
-    MMInsomniaExpert *e = MMInsomniaExpert.shared;
-    NSDate *until = nil;
-    if ([a has:@"--for"]) {
-        NSInteger m = [cmd isEqualToString:@"on"] ? ForMinutes([a option:@"--for"]) : 0;
-        if (!m) { [a error:@"--for goes with on, and takes a time from 1m to 24h, such as 2h or 90m"]; return MMExitUsage; }
-        until = [(e.clock ? e.clock() : NSDate.date) dateByAddingTimeInterval:m * 60];
+    if ([a has:@"--for"] && (![cmd isEqual:@"on"] || !ForMinutes([a option:@"--for"]))) {
+        [a error:@"--for goes with on, and takes a time from 1m to 24h, such as 2h or 90m"];
+        return NO;
     }
-    if ([@[@"on", @"off"] containsObject:cmd ?: @""]) { what = @"manual"; value = @([cmd isEqualToString:@"on"]); }
-    else if ([cmd isEqualToString:@"toggle"]) { what = @"manual"; value = @(![MMINPrefs current].manual); }
-    else if ([@[@"agents", @"server", @"lid", @"screen", @"heat"] containsObject:cmd ?: @""] && w.count == 2 && [@[@"on", @"off"] containsObject:w[1]]) {
-        what = cmd; value = @([w[1] isEqualToString:@"on"]);
-    } else if ([cmd isEqualToString:@"set"] && w.count == 3) {
-        what = w[1].lowercaseString; value = Number(what, w[2]);
-        if (!value) { [a error:@"%@", Range(what, w[1])]; return MMExitUsage; }
-    } else if ([cmd isEqualToString:@"hold"] && w.count >= 2) {
+    if ([@[@"on", @"off", @"toggle"] containsObject:cmd ?: @""]) return w.count == 1;
+    if ([@[@"agents", @"server", @"lid", @"screen", @"heat"] containsObject:cmd ?: @""])
+        return w.count == 2 && [@[@"on", @"off"] containsObject:w[1]];
+    if ([cmd isEqual:@"set"] && w.count == 3) {
+        if (Number(w[1].lowercaseString, w[2])) return YES;
+        [a error:@"%@", Range(w[1].lowercaseString, w[1])];
+    } else if ([cmd isEqual:@"hold"] && w.count >= 2) {
         pid_t pid = (pid_t)w[1].intValue;
-        if (pid <= 0 || ![[NSString stringWithFormat:@"%d", pid] isEqualToString:w[1]]) { [a error:@"hold takes a pid"]; return MMExitUsage; }
+        if (pid > 0 && [[NSString stringWithFormat:@"%d", pid] isEqual:w[1]]) return YES;
+        [a error:@"hold takes a pid"];
+    }
+    return NO;
+}
+
+static int Change(MMArgs *a) {
+    if (!ValidChange(a)) return [a usageError];
+    NSArray<NSString *> *w = a.words;
+    NSString *cmd = w.firstObject.lowercaseString;
+    MMInsomniaExpert *e = MMInsomniaExpert.shared;
+    if ([cmd isEqual:@"hold"]) {
+        pid_t pid = (pid_t)w[1].intValue;
         MMProc *p = pid > 1 ? [a.snapshot.facts.sample proc:pid] : nil;
         if (!p) { [a error:@"no process with pid %@", w[1]]; return MMExitFailed; }
         NSString *why = w.count > 2 ? [[w subarrayWithRange:NSMakeRange(2, w.count - 2)] componentsJoinedByString:@" "] : @"held by request";
@@ -156,7 +165,18 @@ static int Change(MMArgs *a) {
         else [a print:@"Keeps the Mac awake until pid %d exits.", pid];
         return MMExitOK;
     }
-    if (!what) return [a usageError];
+    NSString *what = cmd;
+    NSNumber *value;
+    NSDate *until = nil;
+    if ([a has:@"--for"]) until = [(e.clock ? e.clock() : NSDate.date) dateByAddingTimeInterval:ForMinutes([a option:@"--for"]) * 60];
+    if ([cmd isEqual:@"set"]) {
+        what = w[1].lowercaseString;
+        value = Number(what, w[2]);
+    } else if (w.count == 1) {
+        what = @"manual";
+        BOOL on = [cmd isEqual:@"toggle"] ? ![MMINPrefs current].manual : [cmd isEqual:@"on"];
+        value = @(on);
+    } else value = @([w[1] isEqual:@"on"]);
     if (a.dryRun) {
         if (a.json) [a printJSON:@{@"setting": what, @"value": value, @"until": until ? @(round(until.timeIntervalSince1970)) : NSNull.null, @"dryRun": @YES}];
         else if (until) [a print:@"would turn %@ on for %@", Title(what), [a option:@"--for"]];
@@ -189,6 +209,7 @@ NSArray<MMVerbSpec *> *MMINVerbs(void) {
     }];
     // Change checks its words and ranges first and asks for the app itself, so a bad value says why even with no app.
     MMVerbSpec *change = [MMVerbSpec verb:@"insomnia" usage:kUsage mutates:NO run:^int(MMArgs *a) { return Change(a); }];
+    change.validate = ^BOOL(MMArgs *a) { return ValidChange(a); };
     change.mutatingForms = @[@"!--dry-run"];
     return @[awake, change];
 }

@@ -32,6 +32,7 @@ mx_r=$?
 check "minmacs: the test tool builds" 0 "$mx_r"
 check "minmacs: the expert has no warnings under -Wextra" 0 "$(grep -c 'warning:' "$mx/build.log")"
 [ "$mx_r" = 0 ] || tail -20 "$mx/build.log"
+
 if [ "$mx_headless" != 1 ]; then
   clang -O1 test/minmacs/agent.c -o "$mx/mmxagent$mx_run" >>"$mx/build.log" 2>&1
   check "minmacs: the fixture agent builds" 0 "$?"
@@ -89,6 +90,14 @@ import json,sys; j=json.load(sys.stdin)
 r=[a.get('reason','') for k in ('quit','trim','spared','keep','unsorted') for a in j[k] if a['bundleID']==sys.argv[1]]
 print(r[0] if r else 'absent')" "$1"; }
 mx_undo() { mxt undo | python3 -c "import json,sys; j=json.load(sys.stdin); print($1)"; }
+
+# Issue #122: an agent's card in a checkout under a root that is a link. The index keeps the checkout as root/shop and
+# WorkForest names its finding by the resolved folder, so the card's Worktree link opens that finding, by whichever
+# name the agent's owner holds it. A folder no checkout holds keeps its own path. Before #115 the link named root/shop.
+mkdir -p "$mx/lc/code/shop"; ln -s "$mx/lc/code" "$mx/lc/root"
+check "minmacs: an agent's card under a linked root links to WorkForest's finding by the resolved folder" \
+  "workstream workforest workforest:worktree:@/code/shop|resolved workforest workforest:worktree:@/code/shop|worktree workforest workforest:worktree:@/code/shop|outside workforest workforest:worktree:@/elsewhere" \
+  "$(mxt link-card "$mx/lc")"
 
 mx_gui=no
 if [ "$mx_r" = 0 ]; then

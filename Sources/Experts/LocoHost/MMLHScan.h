@@ -9,7 +9,8 @@
 /// The app never waits on a file read, since macOS may hold a read in Documents until the person answers a prompt.
 typedef NS_ENUM(NSInteger, MMLHRead) { MMLHReadCached = 0, MMLHReadNow = 1 };
 
-/// The LOCOHOST_*_MINUTES switches below count only with MINMACS_HOME set, in a test run. Elsewhere they change nothing.
+/// The LOCOHOST_*_MINUTES switches below count only in a test build (MM_TESTS) with MINMACS_HOME set. The shipped app
+/// never reads them.
 /// The quiet threshold: LOCOHOST_IDLE_MINUTES in a test, else the locohost.idleMinutes pref, 30 minutes by default.
 NSTimeInterval MMLHIdleSeconds(void);
 /// Younger servers are never stopped by a mode: LOCOHOST_MIN_UPTIME_MINUTES in a test, else 30 minutes.

@@ -6,7 +6,7 @@ st_dir="$MINMACS_HOME/store"
 mkdir -p "$st_dir"
 st_bin="$st_dir/check"
 
-if clang -fobjc-arc -Wall -mmacosx-version-min=14.0 -ISources -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 \
+if clang -DMM_TESTS -fobjc-arc -Wall -mmacosx-version-min=14.0 -ISources -framework Cocoa -framework IOKit -framework UserNotifications -lsqlite3 \
      $(find Sources/Core -name '*.m' | LC_ALL=C sort) test/store/check.m -o "$st_bin" >"$st_dir/build.log" 2>&1; then
   check "test/store/check.m builds with no warnings" 0 "$(grep -c "warning:" "$st_dir/build.log")"
 else
@@ -162,7 +162,7 @@ fi
 # the person presses something, such as "7 days" on the strip. What holds is that no test process can write it:
 # test.sh exports MINMACS_PREFS_TRIPWIRE and checks after every section that no process reached it.
 check "a test process refuses to write the person's own prefs" yes "$("$st_bin" refused)"
-check "the installed app, with no tripwire, writes them as before" no "$(env -u MINMACS_PREFS_TRIPWIRE "$st_bin" refused)"
+check "an MM_TESTS fixture refuses the real domain even without a tripwire" yes "$(env -u MINMACS_PREFS_TRIPWIRE "$st_bin" refused)"
 st_trip="$st_dir/tripwire"; : >"$st_trip"
 st_got=$(env -u MINMACS_HOME MINMACS_PREFS_TRIPWIRE="$st_trip" "$st_bin" realwrite 2>"$st_dir/realwrite.err"; echo "exit $?")
 check "a test that lost MINMACS_HOME stops at the tripwire before CFPreferences" "exit 70 check store.tripwire 1" \

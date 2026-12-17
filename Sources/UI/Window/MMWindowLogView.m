@@ -47,6 +47,7 @@ static const CGFloat kUndoGap = 8, kUndoPad = 7, kUndoHigh = 17;
     // The entry at the top stays where it was when it is still there, so a new log does not move what is read.
     NSString *top = _first > 0 && _first < (NSInteger)_log.entries.count ? _log.entries[(NSUInteger)_first].key : nil;
     MMWindowLog *old = _log;
+    [self clearTips];
     _log = log;
     NSInteger at = 0;
     if (top) for (NSInteger i = 0; i < (NSInteger)log.entries.count; i++) if ([log.entries[(NSUInteger)i].key isEqualToString:top]) { at = i; break; }
@@ -158,14 +159,14 @@ static const CGFloat kUndoGap = 8, kUndoPad = 7, kUndoHigh = 17;
 /// A press is kept by its entry's key, so the keyboard stays on it while the log moves.
 - (void)placePresses {
     if (!_undos) _undos = [NSMutableDictionary new];
-    [self removeAllToolTips];
+    [self clearTips];
     _spoken = [NSMutableArray new];
     NSMutableSet<NSString *> *shown = [NSMutableSet new];
     CGFloat x = kSide, w = self.width;
     for (MMWindowLogPlace *p in [self places]) {
         MMWindowLogEntry *e = self.log.entries[(NSUInteger)p.index];
         NSRect rect = NSMakeRect(x, p.top, w, p.bottom - p.top);
-        if (e.more.length) [self addToolTipRect:rect owner:e.more userData:NULL];
+        if (e.more.length) [self addTip:e.more inRect:rect];
         NSString *words = [NSString stringWithFormat:@"%@, %@, %@", e.day, e.sentence, e.detail];
         if (e.more.length) words = [NSString stringWithFormat:@"%@. %@", words, e.more];
         [_spoken addObject:@[words, [NSValue valueWithRect:rect]]];

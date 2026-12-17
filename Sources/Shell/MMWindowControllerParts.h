@@ -7,6 +7,7 @@
     // Only on the window queue:
     MMSnapshot *_s;
     MMPerformance *_p;
+    NSString *_selectedTree;
 }
 /// The window queue's: builds the model and gives it to the window.
 - (void)send;

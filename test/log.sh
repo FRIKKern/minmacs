@@ -53,14 +53,15 @@ fi
 echo "-- minmacs mode, review --model and log"
 lg_home="$lg_dir/cli"
 mkdir -p "$lg_home"
+. "$ROOT/test/lib/legacy-cli.sh"
 lg_bin() { MINMACS_HOME="$lg_home" "$BIN" "$@"; }
 lg_bin log --json >"$lg_dir/empty.json" 2>&1
 check "log: on a new Mac the log is empty and its note says what MinMacs watches" "0 yes" \
   "$(json "len(j['entries'])" <"$lg_dir/empty.json") $(json "'yes' if j['note'].startswith('Nothing is in the log yet. MinMacs watches your servers, agents, apps, worktrees and caches.') else j['note']" <"$lg_dir/empty.json")"
-lg_bin mode locohost eager >/dev/null 2>&1
-lg_bin mode locohost eager >/dev/null 2>&1
+MINMACS_HOME="$lg_home" "$fixture_cli" mode locohost eager >/dev/null 2>&1
+MINMACS_HOME="$lg_home" "$fixture_cli" mode locohost eager >/dev/null 2>&1
 lg_bin mode noonoo idle --dry-run >/dev/null 2>&1
-lg_bin review --model sonnet >/dev/null 2>&1
+MINMACS_HOME="$lg_home" "$fixture_cli" review --model sonnet >/dev/null 2>&1
 lg_bin log --json >"$lg_dir/log.json" 2>&1
 check "log: minmacs log --json exits 0" 0 "$?"
 check "log: minmacs mode and review --model write one row each, by the command line; the same mode again and a dry run write none" \
@@ -97,7 +98,7 @@ lg_kb log >/dev/null 2>&1
 /usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "INSERT INTO rows (rid, tbl, expert, subject, state, at, body) VALUES
   ('logkind-old-setting', 'setting', NULL, 'locohost.mode', NULL, strftime('%s', 'now') - 10800, '{\"by\":\"cli\",\"key\":\"locohost.mode\",\"new\":\"proactive\",\"old\":\"careful\"}'),
   ('logkind-old-keep', 'keep', 'locohost', ':4101', NULL, strftime('%s', 'now') - 10800, '{\"by\":\"cli\",\"name\":\":4101\"}')"
-lg_kb mode locohost eager >/dev/null 2>&1
+MINMACS_HOME="$lg_kh" "$fixture_cli" mode locohost eager >/dev/null 2>&1
 /usr/bin/sqlite3 "$lg_kh/minmacs.sqlite" "INSERT INTO rows (rid, tbl, expert, subject, state, at, body) VALUES
   ('logkind-new-keep', 'keep', 'locohost', ':4102', NULL, strftime('%s', 'now'), '{\"by\":\"cli\",\"name\":\":4102\"}')"
 check "log: the fixture holds two setting rows and two keep rows" "2 2" \
@@ -128,7 +129,7 @@ lg_pass="$lg_dir/pass-home"
 mkdir -p "$lg_pass/bin"
 lg_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' ! -path 'Sources/Shell/*' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -Werror -mmacosx-version-min=14.0 -ISources \
+clang -DMM_TESTS -fobjc-arc -O0 -Wall -Wextra -Wno-unused-parameter -Werror -mmacosx-version-min=14.0 -ISources \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $lg_src test/log/pass.m -o "$lg_pass/bin/pass-$$" >"$lg_pass/clang.log" 2>&1
 lg_r=$?
@@ -162,6 +163,8 @@ check "log: one function writes setting rows, and one writes keep rows" "1 1" \
   "$(grep -rc 'append:MMLogSettingTable' Sources | awk -F: '{s+=$2} END {print s+0}') $(grep -rc 'append:MMLogKeepTable' Sources | awk -F: '{s+=$2} END {print s+0}')"
 check "log: every pref of review.model is written through MMSetSetting, with who" 0 \
   "$(grep -rn 'MMSetPref(MMReviewModelKey' Sources | grep -c .)"
+check "log: Show One Icon and the old removal choice are written through MMSetSetting, with who, issue #153" "0 0 1 1" \
+  "$(grep -rn 'MMSetPref(MMOneIconKey' Sources | grep -c .) $(grep -rn 'MMSetPref(MMRemovalKey' Sources | grep -c .) $(grep -c 'MMSetSetting(MMOneIconKey, @(on), @"settings")' Sources/Shell/MMShell.m) $(grep -c 'MMSetSetting(MMRemovalKey, nil, @"start")' Sources/Core/Act/MMRemoval.m)"
 check "log: the login switch, Start, the unattended skip of the welcome and the old Settings window log the login item" "3 1" \
   "$(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMWindowController.m) $(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMShell.m)"
 check "log: the keep-awake switches write undo records, so they need no setting row" "2 0" \

@@ -268,6 +268,8 @@ fi
 check "bench scale: the review sends 100 worktrees in batches of 25, 3 at a time" "100 100 25 3" \
   "$(bsa '"%d %d %d %d" % (j["review"]["first"]["sent"], j["review"]["first"]["verdicts"], j["review"]["batchSize"], j["review"]["parallel"])')"
 check "bench scale: every batch is a call, plus the summary" "5 None" "$(bsa '"%d %s" % (j["review"]["first"]["calls"], j["review"]["first"]["error"])')"
+check "bench scale: only those five manual calls reached the fake across both launches" 5 \
+  "$(grep -c . "$bs/sent.json.calls" 2>/dev/null)"
 check "bench scale: the same review again sends nothing" "0 0 100" \
   "$(bsa '"%d %d %d" % (j["review"]["cached"]["sent"], j["review"]["cached"]["calls"], j["review"]["cached"]["decided"].get("cache", 0))')"
 check "bench scale: the worker child closed after its idle time" "yes 0" \

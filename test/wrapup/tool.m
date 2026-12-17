@@ -286,10 +286,23 @@ int main(int argc, const char *argv[]) {
             // In the app the menu queues this check and shows the card again after it. Here it runs first.
             MMWFTree *t = MMWFTreeOf(f);
             OffMain(^{ (void)MMWrapUpConfigOnly(t.path, t.head, t.untracked, YES); [s prepareFor:MMExperts()]; });
-            MMCardSpec *card = [MMWorkForestExpert.shared cardFor:f snapshot:s];
+            MMWFView *prepared = [s preparedFor:@"workforest"];
+            BOOL deferred = [prepared isKindOfClass:MMWFView.class] && !prepared.wrapUps.count;
+            __block MMCardSpec *card = [MMWorkForestExpert.shared cardFor:f snapshot:s];
+            if (f.proposal && t.merged.length && !t.isMain && !t.missing) {
+                __block BOOL ready = NO;
+                for (MMActionSpec *a in card.actions) if ([a.title hasPrefix:@"Wrap Up"]) deferred = NO;
+                card.onUpdate = ^(MMCardSpec *updated) { ready = NSThread.isMainThread; card = updated; };
+                NSDate *until = [NSDate dateWithTimeIntervalSinceNow:10];
+                while (!ready && until.timeIntervalSinceNow > 0)
+                    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+                if (!ready) return 1;
+                MMCardSpec *cached = [MMWorkForestExpert.shared cardFor:f snapshot:s];
+                deferred = deferred && cached.actions.count == card.actions.count;
+            }
             NSMutableArray *actions = [NSMutableArray new];
             for (MMActionSpec *a in card.actions) [actions addObject:@{@"title": a.title ?: @"", @"tail": a.tail ?: @"", @"disabled": a.disabledReason ?: @""}];
-            PrintJSON(@{@"title": card.title ?: @"", @"status": [NSString stringWithFormat:@"%@ %@", card.statusWord, card.statusText], @"actions": actions});
+            PrintJSON(@{@"deferred": @(deferred), @"title": card.title ?: @"", @"status": [NSString stringWithFormat:@"%@ %@", card.statusWord, card.statusText], @"actions": actions});
             return 0;
         }
         if (!strcmp(argv[1], "plan") && argc > 3) {

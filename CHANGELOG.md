@@ -26,6 +26,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 
 ### Changed from MinMacs 1.2
 - WorkForest Remove keeps the shared branch and its reflog. Undo recreates the checkout detached at the commit that was saved when it was removed.
+- WorkForest Remove holds a worktree's ignored files by hard link, as it holds tracked files, where the recovery folder shares their volume, so a late write through an open file is kept. The Git metadata that an interrupted removal sets aside is listed by `minmacs removal --waiting`.
 - The MinMacs expert holds 1.2's apps, agents, Quit, Force Quit, browser tab trimming and Restore. Apps come from the shared sample, and helpers roll up to their app.
 - Proactive never quits an app. Eager quits a close-list app only under memory pressure or heat. No mode trims tabs on its own.
 - 1.x verbs such as `plan` and `agents` map to their 2.0 verbs.

@@ -1,11 +1,13 @@
 // The model call of the review broker, patterns P39, P40 and P42.
 // Ported from WorkForest's Review.m, which LocoHost's Review.m shares line for line, with three changes:
 // every call gets its own temp folder, the usage is split as the CLI reports it, and the input is compacted.
+#import "Core/MMStabilization.h"
 #import "Core/Review/MMReview.h"
 #import "Core/Review/MMInvestigate.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Runtime/MMRuntime.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -82,16 +84,6 @@ static NSString *MMReviewDir(void) { return MMExpertDir(@"review"); }
     return u;
 }
 
-/// One turn.completed event of `codex exec --json`. Codex counts cached input inside input_tokens, research F 1.2,
-/// and reasoning inside output_tokens. It reports no cost, and no Sol price was found, so the list cost stays 0.
-- (void)addCodexTurn:(NSDictionary *)x {
-    NSInteger cached = [x[@"cached_input_tokens"] integerValue];
-    self.input += MAX(0, [x[@"input_tokens"] integerValue] - cached);
-    self.cacheRead += cached;
-    self.output += [x[@"output_tokens"] integerValue];
-    self.thinking += [x[@"reasoning_output_tokens"] integerValue];
-}
-
 @end
 
 #pragma mark - Answer
@@ -112,6 +104,10 @@ static NSString *FindTool(NSString *name, NSString *envKey, NSString *prefKey, N
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *env = NSProcessInfo.processInfo.environment[envKey];
     if (env.length) return env;
+#ifdef MM_TESTS
+    // A fixture without a tool override must never fall through to an installed CLI.
+    return nil;
+#endif
     id pref = MMPref(prefKey);
     if ([pref isKindOfClass:NSString.class] && [fm isExecutableFileAtPath:pref]) return pref;
     for (NSString *p in paths)
@@ -181,18 +177,37 @@ static NSString *JSONText(id obj) { return [[NSString alloc] initWithData:MMRevi
 @interface MMClaudeCall : NSObject
 @property (copy) NSString *model, *system, *tools, *effort, *ttl, *cwd;
 @property NSDictionary *schema;
+@property id identity;
 @property (copy) NSString *allowed;                     // --allowedTools; nil takes tools
 @property (copy) NSArray<NSString *> *extra;            // more flags, such as --mcp-config
 @property NSTimeInterval timeout;                       // 0 is kTimeout
+@property (strong) MMReviewRequest *request;
+@property (copy) NSString *expert;
 @property (strong) MMModelStop *stop;                   // nil: the call cannot be stopped
 @end
 @implementation MMClaudeCall @end
 
-/// Claude through `claude -p` on the person's own login. Returns the parsed JSON, or nil with a.error set.
-static NSDictionary *AskClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, NSData *prompt) {
+// These aliases support --max-budget-usd and report total_cost_usd. An unknown price (including
+// Codex, which reports tokens alone) must never be treated as a free call.
+BOOL MMReviewPriced(NSString *model) {
+    return [MMReviewModelNames() containsObject:model ?: @""];
+}
+
+static BOOL Allowed(MMClaudeCall *c) {
+    return MMModelExecutionAllowed() && MMReviewPriced(c.model) && (!c.request || MMReviewPermitted(c.request)) &&
+        [MMBudget.shared allows:c.request.trigger ?: @"manual"];
+}
+
+@interface MMBudget (MMReservations)
+- (MMStateFile *)holdsToday;
+- (double)reserve:(NSString *)key inFile:(MMStateFile *)file;
+@end
+
+static NSDictionary *RunClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, NSData *prompt, double limit) {
     NSMutableArray *args = [@[@"-p", @"--model", c.model, @"--output-format", @"json", @"--tools", c.tools ?: @"",
                               @"--no-session-persistence", @"--strict-mcp-config", @"--setting-sources", @"",
                               @"--system-prompt", c.system ?: @""] mutableCopy];
+    [args addObjectsFromArray:@[@"--max-budget-usd", [NSString stringWithFormat:@"%.4f", limit]]];
     if (c.effort.length) [args addObjectsFromArray:@[@"--effort", c.effort]];
     if (c.schema) [args addObjectsFromArray:@[@"--json-schema", JSONText(c.schema)]];
     NSString *allowed = c.allowed ?: c.tools;
@@ -205,6 +220,11 @@ static NSDictionary *AskClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
     NSData *out, *err; int status; NSString *e = nil;
     a.model = c.model;
     NSDate *start = NSDate.date;
+    if (!MMModelExecutionAllowed() || (c.request && !MMReviewPermitted(c.request))) {
+        if (dir) [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+        a.error = @"The mode changed before the call.";
+        return nil;
+    }
     BOOL ran = Run(claude, args, prompt, c.cwd ?: dir ?: NSTemporaryDirectory(), add,
                    ^BOOL(NSString *k) { return [dropped containsObject:k]; }, c.timeout, c.stop, &out, &err, &status, &e);
     if (dir) [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
@@ -215,6 +235,29 @@ static NSDictionary *AskClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
         NSString *msg = Trimmed(err.length ? err : out, 300);
         a.error = msg.length ? msg : [NSString stringWithFormat:@"claude exited with status %d", status];
         return nil;
+    }
+    id cost = j[@"total_cost_usd"];
+    if (![cost isKindOfClass:NSNumber.class] || !isfinite([cost doubleValue]) || [cost doubleValue] < 0 ||
+        CFGetTypeID((__bridge CFTypeRef)cost) == CFBooleanGetTypeID() || (![j[@"is_error"] boolValue] && ![cost doubleValue])) {
+        a.error = @"The model did not report a price.";
+        return nil;
+    }
+    NSDictionary *usage = [j[@"usage"] isKindOfClass:NSDictionary.class] ? j[@"usage"] : nil;
+    if (!usage || (![j[@"is_error"] boolValue] && (!usage[@"input_tokens"] || !usage[@"output_tokens"]))) {
+        a.error = @"The model did not report token usage.";
+        return nil;
+    }
+    for (NSString *field in @[@"input_tokens", @"output_tokens", @"cache_read_input_tokens", @"cache_creation_input_tokens",
+                               @"cache_creation.ephemeral_5m_input_tokens", @"cache_creation.ephemeral_1h_input_tokens",
+                               @"output_tokens_details.thinking_tokens"]) {
+        NSArray *path = [field componentsSeparatedByString:@"."];
+        id n = usage[path.firstObject];
+        if (n && path.count == 2) n = [n isKindOfClass:NSDictionary.class] ? n[path.lastObject] : NSNull.null;
+        if (n && (![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n) == CFBooleanGetTypeID() ||
+                  !isfinite([n doubleValue]) || [n doubleValue] < 0 || [n doubleValue] > INT_MAX || [n doubleValue] != [n integerValue])) {
+            a.error = @"The model returned invalid token usage.";
+            return nil;
+        }
     }
     MMUsage *u = [MMUsage fromClaude:j ttl:c.ttl];
     u.model = c.model; u.seconds = -start.timeIntervalSinceNow;
@@ -230,125 +273,70 @@ static NSDictionary *AskClaude(MMAnswer *a, NSString *claude, MMClaudeCall *c, N
     return so;
 }
 
-#pragma mark - Codex
-
-/// The models of one family, such as "sol", Codex offers this account, newest first as Codex lists them, then the known names.
-static NSArray<NSString *> *CodexFamily(NSString *family, NSArray<NSString *> *known) {
-    NSString *home = NSProcessInfo.processInfo.environment[@"CODEX_HOME"] ?: [@"~/.codex" stringByExpandingTildeInPath];
-    // Codex's own file, so through MMReadPlain, issue #96: one that is a named pipe or a device is no cache.
-    NSData *d = MMReadPlain([home stringByAppendingPathComponent:@"models_cache.json"], 16 * 1024 * 1024, MMPlainWhole);
-    NSDictionary *j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-    NSMutableArray *l = [NSMutableArray new];
-    NSString *suffix = [@"-" stringByAppendingString:family];
-    if ([j isKindOfClass:NSDictionary.class] && [j[@"models"] isKindOfClass:NSArray.class])
-        for (NSDictionary *m in j[@"models"])
-            if ([m isKindOfClass:NSDictionary.class] && [m[@"slug"] isKindOfClass:NSString.class] && [m[@"slug"] hasSuffix:suffix]) [l addObject:m[@"slug"]];
-    for (NSString *m in known) if (![l containsObject:m]) [l addObject:m];
-    return l;
-}
-
-static NSArray<NSString *> *SolModels(void) { return CodexFamily(@"sol", @[@"gpt-6.1-sol", @"gpt-6-sol", @"gpt-5.6-sol"]); }
-
-/// A TOML basic string, for codex -c key=value.
-static NSString *TOMLString(NSString *s) {
-    s = [s stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
-    s = [s stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
-    return [NSString stringWithFormat:@"\"%@\"", s];
-}
-
-/// The message inside a codex error, which is often an API error body as JSON.
-static NSString *CodexMessage(NSString *m) {
-    NSDictionary *j = [NSJSONSerialization JSONObjectWithData:[m dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data options:0 error:nil];
-    if ([j isKindOfClass:NSDictionary.class] && [j[@"error"] isKindOfClass:NSDictionary.class] && [j[@"error"][@"message"] isKindOfClass:NSString.class])
-        return j[@"error"][@"message"];
-    return m;
-}
-
-/// OpenAI through `codex exec`. Every tool is turned off and the sandbox is read-only, so the model only answers.
-static NSDictionary *AskCodexModel(MMAnswer *a, NSString *codex, NSString *model, NSString *system, NSDictionary *schemaObj,
-                                   NSString *effort, NSData *prompt, NSArray<NSString *> *extra) {
-    NSString *dir = CallDir();
-    if (!dir) { a.error = @"could not make a folder for the call"; return nil; }
-    NSString *schema = [dir stringByAppendingPathComponent:@"schema.json"], *answer = [dir stringByAppendingPathComponent:@"answer.json"];
-    [MMReviewJSON(schemaObj) writeToFile:schema atomically:YES];
-    NSMutableArray *args = [@[@"exec", @"--model", model, @"--json", @"--output-schema", schema, @"--output-last-message", answer,
-                              @"--sandbox", @"read-only", @"--skip-git-repo-check", @"--ephemeral", @"--ignore-user-config", @"--ignore-rules",
-                              @"-c", [NSString stringWithFormat:@"model_reasoning_effort=\"%@\"", effort.length ? effort : @"low"],
-                              @"-c", @"web_search=\"disabled\"", @"-c", @"approval_policy=\"never\"",
-                              @"-c", @"include_apply_patch_tool=false", @"-c", @"features.multi_agent=false",
-                              @"-c", [@"developer_instructions=" stringByAppendingString:TOMLString(system ?: @"")]] mutableCopy];
-    for (NSString *f in @[@"shell_tool", @"unified_exec", @"apps", @"plugins", @"browser_use", @"computer_use", @"image_generation",
-                          @"multi_agent", @"hooks", @"view_image", @"skill_search", @"tool_suggest", @"goals", @"sleep_tool"])
-        [args addObjectsFromArray:@[@"--disable", f]];
-    if (extra.count) [args addObjectsFromArray:extra];
-    [args addObject:@"-"];
-    // The person's ChatGPT login from ~/.codex, never an API key from the environment, and not a nested session of a running Codex.
-    NSData *out, *err; int status; NSString *e = nil;
-    a.model = model;
-    NSDate *start = NSDate.date;
-    BOOL ran = Run(codex, args, prompt, dir, nil, ^BOOL(NSString *k) {
-        return [@[@"OPENAI_API_KEY", @"OPENAI_BASE_URL"] containsObject:k] || ([k hasPrefix:@"CODEX_"] && ![k isEqualToString:@"CODEX_HOME"]);
-    }, 0, nil, &out, &err, &status, &e);
-    NSData *d = ran ? [NSData dataWithContentsOfFile:answer] : nil;
-    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
-    if (!ran) { a.error = e; return nil; }
-
-    MMUsage *u = [MMUsage new];
-    u.model = model;
-    NSString *failure = nil;
-    for (NSString *line in [[[NSString alloc] initWithData:out ?: NSData.data encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"]) {
-        NSDictionary *ev = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data options:0 error:nil];
-        if (![ev isKindOfClass:NSDictionary.class]) continue;
-        if ([ev[@"type"] isEqual:@"turn.completed"] && [ev[@"usage"] isKindOfClass:NSDictionary.class]) {
-            [u addCodexTurn:ev[@"usage"]];
-        } else if ([ev[@"type"] isEqual:@"turn.failed"] && [ev[@"error"] isKindOfClass:NSDictionary.class] &&
-                   [ev[@"error"][@"message"] isKindOfClass:NSString.class]) {
-            failure = CodexMessage(ev[@"error"][@"message"]);
-        } else if ([ev[@"type"] isEqual:@"error"] && [ev[@"message"] isKindOfClass:NSString.class]) {
-            failure = failure ?: CodexMessage(ev[@"message"]);
+// BatchInput may move equal ages into all or ws as they round. Reassemble the
+// facts for the hash only, leaving the model's prompt and policy thresholds intact.
+static NSDictionary *ReviewIdentity(NSDictionary *input) {
+    if (!input[@"blocks"]) return input;
+    NSArray *ages = @[@"uptime_minutes", @"minutes_since_activity", @"watched_minutes", @"repo_touched_minutes_ago",
+                      @"last_commit_days_ago", @"created_days_ago", @"newest_file_days_ago", @"quiet_days"];
+    NSMutableArray *blocks = [NSMutableArray new];
+    for (NSDictionary *block in input[@"blocks"]) {
+        NSMutableArray *findings = [NSMutableArray new];
+        for (NSDictionary *finding in block[@"f"]) {
+            NSMutableDictionary *facts = [NSMutableDictionary dictionaryWithDictionary:input[@"all"] ?: @{}];
+            [facts addEntriesFromDictionary:block[@"ws"] ?: @{}];
+            [facts addEntriesFromDictionary:finding];
+            [facts removeObjectsForKeys:ages];
+            if ([facts[@"agent_session"] isKindOfClass:NSDictionary.class]) {
+                NSMutableDictionary *session = [facts[@"agent_session"] mutableCopy];
+                [session removeObjectsForKeys:@[@"started_minutes_ago", @"last_active_minutes_ago"]];
+                facts[@"agent_session"] = session;
+            }
+            [findings addObject:facts];
         }
+        [blocks addObject:@{@"w": block[@"w"] ?: NSNull.null, @"f": findings}];
     }
-    u.seconds = -start.timeIntervalSinceNow;
-    a.usage = u;
-    id so = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-    if ([so isKindOfClass:NSDictionary.class]) return so;
-    NSString *msg = failure ?: Trimmed(err, 300);
-    a.error = msg.length ? [msg substringToIndex:MIN(300, msg.length)] : [NSString stringWithFormat:@"codex exited with status %d", status];
-    return nil;
+    return @{@"blocks": blocks};
 }
 
-/// OpenAI is always Sol. "sol", and "luna" of an older pref, try each Sol model this account offers, moving on only when the account cannot use that model.
-static NSDictionary *AskCodex(MMAnswer *a, NSString *codex, NSString *model, NSString *system, NSDictionary *schema,
-                              NSString *effort, NSData *prompt, NSArray<NSString *> *extra) {
-    // OpenAI is always Sol: a named Sol model is tried first, and any other name, such as an old pref's luna, asks Sol.
-    NSMutableArray *models = [SolModels() mutableCopy];
-    if ([model hasSuffix:@"-sol"]) { [models removeObject:model]; [models insertObject:model atIndex:0]; }
-    MMUsage *spent = nil;
-    NSDictionary *so = nil;
-    for (NSString *m in models) {
-        a.error = nil; a.usage = nil;
-        so = AskCodexModel(a, codex, m, system, schema, effort, prompt, extra);
-        spent = spent ? [spent adding:a.usage] : a.usage;
-        if (so) break;
-        if (!([a.error containsString:@"not supported"] || [a.error containsString:@"model_not_found"] || [a.error containsString:@"does not exist"])) break;
+// Hash the logical request, excluding the broker clock, audit filename and
+// process-specific paths. Persist only the digest. A changed finding is a new request.
+static NSString *RequestKey(MMClaudeCall *c) {
+    NSMutableDictionary *versions = [NSMutableDictionary new];
+    for (MMFinding *f in c.request.findings) {
+        if (f.findingID.length) versions[f.findingID] = @[f.instanceKey ?: @"", f.fingerprint ?: @""];
     }
-    a.usage = spent;
-    return so;
+    NSArray *parts = @[c.expert, c.model, c.system ?: @"", c.schema ?: @{}, c.effort ?: @"", c.identity, versions];
+    if (![NSJSONSerialization isValidJSONObject:parts]) return nil;
+    NSData *bytes = MMReviewJSON(parts);
+    if (!bytes.length || bytes.length > UINT32_MAX) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+    return [[NSData dataWithBytes:digest length:sizeof digest] base64EncodedStringWithOptions:0];
 }
 
-static BOOL IsCodexModel(NSString *m) { return [m isEqualToString:@"sol"] || [m isEqualToString:@"luna"] || [m hasPrefix:@"gpt-"]; }
-
-#pragma mark - The model
-
-/// "opus" as Opus, "gpt-6.1-sol" as Sol.
-static NSString *MMCapitalizedModel(NSString *m) {
-    if ([m hasSuffix:@"-sol"] || [m isEqualToString:@"sol"]) return @"Sol";
-    return m.length ? [[m substringToIndex:1].uppercaseString stringByAppendingString:[m substringFromIndex:1]] : @"";
+static NSDictionary *AskClaude(MMAnswer *a, MMClaudeCall *c, NSData *(^prompt)(void)) {
+    if (!Allowed(c)) { a.error = @"The model price, mode or review budget does not permit a call."; return nil; }
+    NSString *claude = [MMModel claudePath];
+    if (!claude) { a.error = @"the claude CLI was not found on this Mac"; return nil; }
+    MMStateFile *file = [MMBudget.shared holdsToday];
+    NSString *key = RequestKey(c);
+    double limit = [MMBudget.shared reserve:key inFile:file];
+    if (!limit) { a.error = @"The daily review budget is unavailable or used."; return nil; }
+    NSDictionary *result = RunClaude(a, claude, c, prompt(), limit);
+    if (a.usage && [MMBudget.shared record:a.usage expert:c.expert]) {
+        [file updateIfReadable:^id(id disk) {
+            if (![disk isKindOfClass:NSDictionary.class] || !disk[key]) return nil;
+            NSMutableDictionary *holds = [disk mutableCopy];
+            NSDate *(^clock)(void) = MMReviewBroker.shared.clock;
+            holds[key] = @{@"completed": @((clock ? clock() : NSDate.date).timeIntervalSince1970)};
+            return holds;
+        }];
+    }
+    return result;
 }
 
-NSString *const MMModelClaudeFirst = @"opus";   // Claude Code's alias for its newest Opus, Opus 5.5 today
-NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex account offers, gpt-6.1-sol today
+NSString *const MMModelClaudeFirst = @"haiku";
 
 @implementation MMModel
 
@@ -364,44 +352,21 @@ NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex acc
 
 + (MMAnswer *)ask:(NSString *)model system:(NSString *)system schema:(NSDictionary *)schema
             input:(NSDictionary *)input effort:(NSString *)effort {
-    return [self ask:model system:system schema:schema input:input effort:effort ttl:nil];
+    return [self ask:model system:system schema:schema input:input effort:effort ttl:nil request:nil];
 }
 
 /// The broker's call: ask:system:schema:input:effort: with the cache TTL of research F4. ttl nil leaves Claude Code's own.
 + (MMAnswer *)ask:(NSString *)model system:(NSString *)system schema:(NSDictionary *)schema
-            input:(NSDictionary *)input effort:(NSString *)effort ttl:(NSString *)ttl {
+            input:(NSDictionary *)input effort:(NSString *)effort ttl:(NSString *)ttl request:(MMReviewRequest *)request {
     MMAnswer *a = [MMAnswer new];
-    model = model.length ? model : @"auto";
-    effort = effort.length ? effort : @"medium";
     NSMutableDictionary *originalIDs = [NSMutableDictionary new];
-    NSData *prompt = MMReviewPrompt(input, originalIDs);
     MMClaudeCall *c = [MMClaudeCall new];
-    c.system = system; c.tools = @""; c.effort = effort; c.ttl = ttl; c.schema = schema ?: @{@"type": @"object"};
-    NSDictionary *so = nil;
-    if ([model isEqualToString:@"auto"]) {
-        // Opus first. Sol when claude is missing, signed out, out of usage or fails in any other way.
-        NSString *claude = [self claudePath], *codex = nil;
-        c.model = MMModelClaudeFirst;
-        if (claude) so = AskClaude(a, claude, c, prompt);
-        if (!so) {
-            a.note = [NSString stringWithFormat:@"Opus: %@", claude ? a.error : @"claude CLI not found"];
-            MMUsage *first = a.usage;
-            a.error = nil; a.usage = nil;
-            if ((codex = [self codexPath])) so = AskCodex(a, codex, MMModelCodexFirst, system, c.schema, effort, prompt, nil);
-            else a.error = @"codex CLI not found";
-            a.usage = first ? [first adding:a.usage] : a.usage;   // a failed Opus call may still have spent tokens
-            if (!so) a.error = [NSString stringWithFormat:@"%@. Sol: %@", a.note, a.error];
-        }
-    } else if (IsCodexModel(model)) {
-        NSString *codex = [self codexPath];
-        if (codex) so = AskCodex(a, codex, model, system, c.schema, effort, prompt, nil);
-        else a.error = @"codex CLI not found. Install Codex and sign in, or set review.codexPath.";
-    } else {
-        NSString *claude = [self claudePath];
-        c.model = model;
-        if (claude) so = AskClaude(a, claude, c, prompt);
-        else a.error = @"claude CLI not found. Install Claude Code and sign in, or set review.claudePath.";
-    }
+    c.model = [model isEqual:@"auto"] ? MMModelClaudeFirst : model;
+    c.request = request; c.expert = request.expert ?: @"review";
+    c.system = system; c.tools = @""; c.effort = effort.length ? effort : @"medium";
+    c.identity = request ? ReviewIdentity(input) : input ?: @{};
+    c.ttl = ttl; c.schema = schema ?: @{@"type": @"object"};
+    NSDictionary *so = AskClaude(a, c, ^{ return MMReviewPrompt(input, originalIDs); });
     a.json = MMReviewRestoreIDs(so, originalIDs);
     if (!a.usage) { a.usage = [MMUsage new]; a.usage.model = a.model; }
     return a;
@@ -414,11 +379,11 @@ NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex acc
     MMAnswer *a = [MMAnswer new];
     id pref = MMPref(MMReviewModelKey);
     NSString *model = [pref isKindOfClass:NSString.class] && [@[@"opus", @"sonnet", @"haiku"] containsObject:pref] ? pref : MMModelClaudeFirst;
-    NSString *claude = [self claudePath];
-    if (!claude) { a.error = @"the claude CLI was not found on this Mac"; a.model = model; a.usage = [MMUsage new]; return a; }
+    a.model = model;
     MMClaudeCall *c = [MMClaudeCall new];
     c.model = model; c.system = system; c.tools = @""; c.effort = @"low"; c.schema = nil; c.timeout = timeout; c.stop = stop;
-    NSDictionary *so = AskClaude(a, claude, c, [prompt dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data);
+    c.expert = @"ask"; c.identity = prompt ?: @"";
+    NSDictionary *so = AskClaude(a, c, ^{ return [prompt dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data; });
     if (so && ![so[@"text"] isKindOfClass:NSString.class]) { so = nil; a.error = @"claude gave no answer"; }
     a.json = so;
     if (!a.usage) { a.usage = [MMUsage new]; a.usage.model = model; }
@@ -426,7 +391,7 @@ NSString *const MMModelCodexFirst = @"sol";     // the newest Sol this Codex acc
 }
 
 /// The effort and turn limit of each tier. Haiku gathers fast evidence, Sonnet gathers and concludes, Opus looks where
-/// Sonnet may not be smart enough. Sol stands in for each tier with the same effort.
+/// Sonnet may not be smart enough.
 static NSString *TierEffort(NSString *tier) {
     return [tier isEqualToString:@"haiku"] ? @"low" : [tier isEqualToString:@"sonnet"] ? @"medium" : @"high";
 }
@@ -434,55 +399,25 @@ NSInteger MMInvestigateTurns(NSString *tier) {
     return [tier isEqualToString:@"haiku"] ? 6 : [tier isEqualToString:@"sonnet"] ? 10 : 16;
 }
 
-/// A TOML array of basic strings, for codex -c key=[...].
-static NSString *TOMLArray(NSArray<NSString *> *a) {
-    NSMutableArray *parts = [NSMutableArray new];
-    for (NSString *x in a) [parts addObject:TOMLString(x)];
-    return [NSString stringWithFormat:@"[%@]", [parts componentsJoinedByString:@", "]];
-}
-
-/// Investigate's call, PLAN.md section 4 and research F9. Every built-in tool is off, so Claude Code's own Read,
-/// which opens any path, never runs. The only tools are MinMacs's Read, Grep and Glob, served by this same binary
-/// over MCP and scoped to folders, MMInvestigate.h. The call runs in a fresh folder, so no project file is read
-/// unless a tool reads it. tier is haiku, sonnet, opus or sol. Claude's tiers go to Sol, at the tier's effort, when
-/// claude is missing, signed out or out of usage, and a sol tier goes straight to Codex, with Codex's shell off and
-/// the same MCP tools. schema nil asks for words in a.json[@"text"].
+/// Only MinMacs's scoped tools are enabled. Explicit Investigate and a dispatched look
+/// share the same priced call path as the first pass.
 + (MMAnswer *)investigate:(NSString *)question system:(NSString *)system folders:(NSArray<NSString *> *)folders
-                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema {
+                    audit:(NSString *)audit maxTurns:(NSInteger)maxTurns tier:(NSString *)tier schema:(NSDictionary *)schema request:(MMReviewRequest *)request {
     MMAnswer *a = [MMAnswer new];
-    tier = tier.length ? tier : MMInvestigateModel;
+    MMClaudeCall *c = [MMClaudeCall new];
+    c.request = request; c.expert = @"investigate"; c.model = tier;
+    if (!Allowed(c)) { a.error = @"The review mode or budget does not permit Investigate."; return a; }
     NSString *me = NSBundle.mainBundle.executablePath;
     if (!me.length) { a.error = @"could not find the MinMacs binary for the tools"; a.usage = [MMUsage new]; return a; }
     NSMutableArray *serverArgs = [@[@"_investigate-tools"] mutableCopy];
     for (NSString *f in folders) [serverArgs addObjectsFromArray:@[@"--folder", f]];
     if (audit.length) [serverArgs addObjectsFromArray:@[@"--audit", audit]];
-    NSData *prompt = [MMRedact(question) dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *so = nil;
-    NSString *claude = IsCodexModel(tier) ? nil : [self claudePath];
-    if (claude) {
-        NSDictionary *mcp = @{@"mcpServers": @{@"minmacs": @{@"type": @"stdio", @"command": me, @"args": serverArgs, @"env": @{}}}};
-        MMClaudeCall *c = [MMClaudeCall new];
-        c.model = tier; c.system = system; c.tools = @""; c.effort = TierEffort(tier); c.schema = schema;
-        c.allowed = @"mcp__minmacs__Read,mcp__minmacs__Grep,mcp__minmacs__Glob";
-        c.extra = @[@"--mcp-config", JSONText(mcp), @"--max-turns", [NSString stringWithFormat:@"%ld", (long)maxTurns]];
-        so = AskClaude(a, claude, c, prompt);
-        if (so) { a.json = so; if (!a.usage) a.usage = [MMUsage new]; return a; }
-        a.note = [NSString stringWithFormat:@"%@: %@", MMCapitalizedModel(tier), a.error ?: @"failed"];
-    }
-    // OpenAI is always Sol. Its shell and every other tool are off; the MCP server is the only way to read.
-    NSString *codex = [self codexPath];
-    MMUsage *first = a.usage;
-    if (!codex) { a.error = a.note ? [a.note stringByAppendingString:@". Sol: codex CLI not found"] : @"neither claude nor codex was found"; a.usage = first ?: [MMUsage new]; return a; }
-    a.error = nil; a.usage = nil;
-    NSArray *extra = @[@"-c", [@"mcp_servers.minmacs.command=" stringByAppendingString:TOMLString(me)],
-                       @"-c", [@"mcp_servers.minmacs.args=" stringByAppendingString:TOMLArray(serverArgs)],
-                       @"-c", @"mcp_servers.minmacs.default_tools_approval_mode=\"approve\""];
-    NSDictionary *sch = schema ?: @{@"type": @"object", @"additionalProperties": @NO, @"required": @[@"text"],
-                                    @"properties": @{@"text": @{@"type": @"string"}}};
-    so = AskCodex(a, codex, MMModelCodexFirst, system, sch, IsCodexModel(tier) ? @"high" : TierEffort(tier), prompt, extra);
-    a.usage = first ? [first adding:a.usage] : a.usage;
-    if (!so && a.note) a.error = [NSString stringWithFormat:@"%@. Sol: %@", a.note, a.error];
-    a.json = so;
+    NSDictionary *mcp = @{@"mcpServers": @{@"minmacs": @{@"type": @"stdio", @"command": me, @"args": serverArgs, @"env": @{}}}};
+    c.system = system; c.tools = @""; c.effort = TierEffort(tier); c.schema = schema;
+    c.identity = @[question ?: @"", folders ?: @[], @(maxTurns)];
+    c.allowed = @"mcp__minmacs__Read,mcp__minmacs__Grep,mcp__minmacs__Glob";
+    c.extra = @[@"--mcp-config", JSONText(mcp), @"--max-turns", [NSString stringWithFormat:@"%ld", (long)maxTurns]];
+    a.json = AskClaude(a, c, ^{ return [MMRedact(question) dataUsingEncoding:NSUTF8StringEncoding]; });
     if (!a.usage) a.usage = [MMUsage new];
     return a;
 }

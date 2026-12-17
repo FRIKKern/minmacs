@@ -31,6 +31,7 @@ static const CGFloat kStrip = MMWindowStripHeight;   // the strip, from the midd
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; _logView.frame = [self logFrame]; [self placeAsk]; [self placePull]; [self placePresses]; [self placeStripPresses]; }
 
 - (void)setModel:(MMWindowModel *)model {
+    [self clearTips];
     _model = model; _logView.log = model.log; [self showAnswer];
     // Ask uses Claude, on unless the model's switch says off: the field's help promises Claude only while it is on.
     BOOL claude = YES;
@@ -38,10 +39,11 @@ static const CGFloat kStrip = MMWindowStripHeight;   // the strip, from the midd
     _askBar.asksClaude = claude; [self placePull]; self.needsDisplay = YES; [self placePresses];
     [self takeStripWeek:model.stripWeek];
 }
-- (void)setMemoryHour:(MMWindowHour *)h { _memoryHour = h; self.needsDisplay = YES; }
-- (void)setDiskHour:(MMWindowHour *)h { _diskHour = h; self.needsDisplay = YES; }
+- (void)setMemoryHour:(MMWindowHour *)h { if (!self.row) [self clearTips]; _memoryHour = h; [self placeStripTips]; self.needsDisplay = YES; }
+- (void)setDiskHour:(MMWindowHour *)h { if (!self.row) [self clearTips]; _diskHour = h; [self placeStripTips]; self.needsDisplay = YES; }
 - (void)setRow:(MMWindowRow *)row {
     if (_row == row) return;
+    [self clearTips];
     _row = row;
     // A row's story stands over the whole middle, so the log and an answer are away while it shows.
     [self showAnswer];
@@ -266,7 +268,7 @@ NSRect MMMiddleRingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6,
     }
     _presses = [NSMutableArray new];
     MMWindowRow *row = self.row;
-    [self removeAllToolTips];
+    [self clearTips];
     if (!row) [self placeStripTips];
     if (!row || !self.model) return;
     CGFloat x = 14, w = self.bounds.size.width - 28, bottom = [self storyBottom], y = [self factsTop:row];
@@ -299,7 +301,7 @@ NSRect MMMiddleRingRect(CGFloat x, CGFloat w) { return NSMakeRect(x + w - 62, 6,
     if (row.kind == MMWindowSystem) [self placeRestTips:row from:y];
     // The ring's tooltip after placeRestTips, which clears every tooltip: what share of the Mac the row holds.
     NSString *ringWords = MMMiddleRingWords(self.model, row);
-    if (ringWords) [self addToolTipRect:MMMiddleRingRect(x, w) owner:ringWords userData:NULL];
+    if (ringWords) [self addTip:ringWords inRect:MMMiddleRingRect(x, w)];
     if (self.window) [self.window recalculateKeyViewLoop];
 }
 

@@ -69,6 +69,8 @@ typedef NS_ENUM(NSInteger, MMRowMark) {
 
 /// P58. A hover card. Starts from -cardFor: in WF main.m:633.
 @interface MMCardSpec : NSObject
+/// Optional one-shot replacement for an open hover card, delivered on main.
+@property (copy) void (^onUpdate)(MMCardSpec *card);
 @property (copy) NSString *title;                       // one or two lines
 @property (copy) NSString *statusWord, *statusText;     // "Stays", "Goes at 18:00", then why, in at most two lines
 @property MMRowMark mark;                               // the mark beside the status word; the kit colors the word from it

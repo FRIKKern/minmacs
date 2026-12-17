@@ -144,7 +144,9 @@ static NSSet<NSString *> *ValueFlags(NSString *usage) {
 - (int)usageError {
     // A usage line may carry a short description after three spaces. The error shows the syntax alone.
     NSString *syntax = [self.usage componentsSeparatedByString:@"   "].firstObject;
-    [self error:@"usage: %@ %@", self.program ?: @"minmacs", syntax];
+    // LocoHost's standalone verbs already include the program in their syntax.
+    if ([syntax hasPrefix:@"locohost "]) [self error:@"usage: %@", [syntax componentsSeparatedByString:@": "].firstObject];
+    else [self error:@"usage: %@ %@", self.program ?: @"minmacs", syntax];
     return MMExitUsage;
 }
 

@@ -118,6 +118,15 @@ static void LogWords(void) {
     NSDictionary *row = [[all filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"table == 'setting' AND subject == 'locohost.mode'"]].firstObject body];
     T(@"log read: a setting row holds the key, from what, to what and who", @"locohost.mode proactive eager cli",
       [NSString stringWithFormat:@"%@ %@ %@ %@", row[@"key"], row[@"old"], row[@"new"], row[@"by"]]);
+    // Issue #153: Core's start clearing the old removal choice and Settings' Show One Icon are setting rows too, and
+    // each says what changed in words of its own.
+    MMLogSetting(MMRemovalKey, @"delete", nil, @"start");
+    MMLogSetting(MMOneIconKey, @NO, @YES, @"settings");
+    NSMutableArray *late = [NSMutableArray new];
+    for (MMWindowLogEntry *e in MMWindowLogRead(log, NSDate.date, 2, 0).entries) [late addObject:[NSString stringWithFormat:@"%@ %@ [%@]", e.kind, e.sentence, e.who ?: @"-"]];
+    T(@"log words: the start's clear of the old removal choice and Show One Icon each say what changed, and who",
+      @"setting Show One Icon turned on. [by you in Settings] | setting The old removal choice, delete, was cleared. Everything MinMacs removes keeps a way back. [on its own, at start]",
+      [late componentsJoinedByString:@" | "]);
 }
 
 /// The window's controller: the rule switch, the login switch and Start write setting rows with who did it, the log

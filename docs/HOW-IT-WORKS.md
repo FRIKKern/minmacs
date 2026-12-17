@@ -1,5 +1,7 @@
 # How MinMacs works
 
+> **M0 stabilization.** M0 leaves files, running apps and settings alone. It skips migration, recovery, cleanup and model calls. You can still read reports and preview actions. The rest of this page describes the full 2.0 behavior.
+
 This page describes MinMacs 2.0 for a reader who does not read the code. [Sources/README.md](../Sources/README.md) and [Sources/Core/README.md](../Sources/Core/README.md) say the same for a reader who does, with the file for each part.
 
 MinMacs is one app with two halves. Core finds out what is on the Mac. Five experts decide what that means for one kind of thing each. One window, which opens from the MinMacs icon, shows what all five found. An expert never looks at the Mac itself. It only reads what Core found. So five experts cost one sampler, one set of file watchers and one place that asks the model.

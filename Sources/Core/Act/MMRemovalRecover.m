@@ -2,6 +2,7 @@
 // Wrap Up left staged. Nothing here deletes a file itself: it calls MMRemovalFinishStaged and MMRemovalPutBack of
 // MMRemovalApply.m. Every field of a record is read through the checked reader of MMUndo.h, and a record that
 // cannot be read is skipped, named once in the log, and never acted on.
+#import "Core/MMStabilization.h"
 #import <os/log.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
@@ -169,6 +170,7 @@ static NSTimeInterval OldAfter(void) {
 }
 
 NSInteger MMRemovalRecoverStaged(void) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     NSTimeInterval old = OldAfter();
     NSMutableArray<MMUndoRecord *> *candidates = [NSMutableArray new], *pending = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSMutableArray<MMUndoRecord *> *> *byParent = [NSMutableDictionary new];
@@ -266,6 +268,7 @@ BOOL MMRemovalDeletesBegan(MMUndoRecord *parent, MMUndoRecord *part) {
 }
 
 NSInteger MMRemovalSweepStaged(NSArray<NSString *> **orphans) {
+    if (!MMLegacyEffectsAllowed()) return 0;
     // 1. A part that still lists staged items though its Wrap Up ended: a put-back that stopped halfway, or a delete
     // that could not finish.
     NSMutableDictionary<NSString *, MMUndoRecord *> *all = [NSMutableDictionary new];
@@ -368,9 +371,11 @@ static BOOL UnreadWrapUp(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
 static NSArray<NSString *> *StillStaged(MMUndoRecord *r, NSArray<MMUndoRecord *> *parts) {
     NSMutableSet<NSString *> *at = [NSMutableSet new];
     struct stat st;
-    // What waits in the Trash is the person's to put back from there, and no reason to keep the Wrap Up open.
+    // What waits in the Trash is the person's to put back from there, and no reason to keep the Wrap Up open. Nor is
+    // Git metadata an interrupted worktree removal set aside, issue #305: it was never staged.
     for (MMRemovalWaitingItem *i in MMRemovalWaiting())
-        if ([i.wrapUpRid isEqualToString:r.rid] && i.why != MMRemovalWaitInTrash) [at addObject:MMRemovalRealPath(i.stagedAt) ?: i.stagedAt];
+        if ([i.wrapUpRid isEqualToString:r.rid] && i.why != MMRemovalWaitInTrash && i.why != MMRemovalWaitGitAdmin)
+            [at addObject:MMRemovalRealPath(i.stagedAt) ?: i.stagedAt];
     for (MMUndoRecord *part in parts) {
         if (part.state == MMUndoRestored) continue;
         for (NSDictionary *x in MMRecordList(part.payload, @"staged")) {
@@ -412,6 +417,7 @@ NSString *MMRemovalCloseUnreadWhyNot(NSString *rid) {
 }
 
 NSString *MMRemovalCloseUnread(NSString *rid) {
+    if (!MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (!rid.length) return NoRecord;
     MMUndoRecord *r = [MMUndo.shared record:rid];
     NSArray<MMUndoRecord *> *parts = PartsOf(rid);

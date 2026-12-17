@@ -19,9 +19,10 @@ unset RV_TEST_GO RV_TEST_UNSURE RV_TEST_KEEP RV_TEST_CLAUDE_LIMIT RV_TEST_CODEX_
 unset WORKFOREST_PROACTIVE_HOURS WORKFOREST_RECENT_HOURS WORKFOREST_BATCH
 
 # The CLI: every .m under Sources but main.m, with test/workforest/wfcli.m, which runs verbs as the app does.
+# MM_TESTS, as every test build: WorkForest reads WORKFOREST_*_HOURS only in a test build, issue #132.
 wf_src=$(find Sources -name '*.m' ! -path 'Sources/main.m' | LC_ALL=C sort)
 # shellcheck disable=SC2086
-clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' -DMM_TESTS \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $wf_src test/workforest/wfcli.m test/workforest/freshkeep.m -o "$wf/bin/MinMacs" >"$wf/clang.log" 2>&1
 check "test/workforest/wfcli.m builds" 0 "$?"
@@ -191,9 +192,9 @@ grep -q "SUPERSECRETVALUE123" "$RV_TEST_SENT" "$wf/would.json";           check 
 grep -q "hunter2" "$RV_TEST_SENT" "$wf/would.json";                       check "no .env content or session prompt is sent" 1 "$?"
 grep -q "try a thing" "$wf/would.json";                                   check "the rest of the title is in the facts a review builds" 0 "$?"
 ANTHROPIC_API_KEY=sk-ant-test "$WF" review --model haiku --mode idle --fresh >/dev/null 2>&1; check "an API key never reaches claude" 0 "$?"
-r=$(RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$WF" review --model auto --mode idle --fresh --json | json "j['model']")
-                                                                          check "out of Opus usage, Sol answers without the key" gpt-6.1-sol "$r"
-MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false "$WF" review --model auto --fresh >/dev/null 2>&1; check "both models failing exits 1" 1 "$?"
+r=$(RV_TEST_CLAUDE_LIMIT=1 OPENAI_API_KEY=sk-test "$WF" review --model auto --mode idle --fresh --json | json "'usage limit' in j['error']")
+                                                                          check "out of usage, auto refuses an unpriced fallback" True "$r"
+MINMACS_CLAUDE=/usr/bin/false MINMACS_CODEX=/usr/bin/false "$WF" review --model sonnet --fresh >/dev/null 2>&1; check "a failed model exits 1" 1 "$?"
 r=$("$WF" auto --mode eager --dry-run --json | json "sum(p['remove'] for p in j['plan'])"); check "and after a failed review nothing goes" 0 "$r"
 
 echo "== proactive: merged and a week quiet"
@@ -409,9 +410,44 @@ r=$("$WF" remove "$W/ident" --yes 2>&1); wf_ident_exit=$?
 check "ident: Remove refuses because of ident and keeps the expanded bytes" '1 yes $Id: 0000000000000000000000000000000000000042 $' \
   "$wf_ident_exit $(case "$r" in (*"uses ident"*) echo yes;; (*) printf '%s' "$r";; esac) $(cat "$W/ident/id.txt")"
 
-echo "== the disk walk keeps a new walk once the old one is stale"
+echo "== a build without MM_TESTS keeps and stops on its own times whatever the environment says, issue #132"
+# The probe prints MMWFRecent, MMWFProactiveQuiet, MMLHIdleSeconds, MMLHMinUptime and MMLHProactiveQuiet in seconds.
+# Both runs are in a test home, since that was the gate before: with it, 0 hours dropped three keeps.
 # shellcheck disable=SC2086
 clang -fobjc-arc -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
+  -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
+  $wf_src test/workforest/envprobe.m -o "$wf/bin/envprobe" >"$wf/envprobe-clang.log" 2>&1
+check "test/workforest/envprobe.m builds without MM_TESTS and with no warnings" 0 \
+  "$(grep -c 'warning:' "$wf/envprobe-clang.log"; [ -x "$wf/bin/envprobe" ] || echo 1)"
+mkdir -p "$wf/envhome"
+ep_plain=$(env -u WORKFOREST_RECENT_HOURS -u WORKFOREST_PROACTIVE_HOURS -u LOCOHOST_IDLE_MINUTES -u LOCOHOST_MIN_UPTIME_MINUTES \
+  -u LOCOHOST_PROACTIVE_MINUTES MINMACS_HOME="$wf/envhome" "$wf/bin/envprobe" 2>>"$wf/envprobe.err")
+check "envprobe: without switches a day, a week, 30 minutes, 30 minutes and six hours" \
+  "recent 86400 proactive 604800 idle 1800 uptime 1800 lh-proactive 21600" "$ep_plain"
+for ep_sw in WORKFOREST_RECENT_HOURS WORKFOREST_PROACTIVE_HOURS LOCOHOST_IDLE_MINUTES LOCOHOST_MIN_UPTIME_MINUTES LOCOHOST_PROACTIVE_MINUTES; do
+  check "envprobe: with no MM_TESTS, $ep_sw=0 changes nothing" "$ep_plain" \
+    "$(env MINMACS_HOME="$wf/envhome" "$ep_sw=0" "$wf/bin/envprobe" 2>>"$wf/envprobe.err")"
+done
+check "envprobe: with no MM_TESTS, all five at 100000 change nothing" "$ep_plain" \
+  "$(env MINMACS_HOME="$wf/envhome" WORKFOREST_RECENT_HOURS=100000 WORKFOREST_PROACTIVE_HOURS=100000 LOCOHOST_IDLE_MINUTES=100000 \
+    LOCOHOST_MIN_UPTIME_MINUTES=100000 LOCOHOST_PROACTIVE_MINUTES=100000 "$wf/bin/envprobe" 2>>"$wf/envprobe.err")"
+# Without a test home a build with MM_TESTS ignores them too, so this run asks the gate the shipped app has alone.
+# "nopref" leaves out idle, which there is the person's locohost.idleMinutes pref; LOCOHOST_IDLE_MINUTES goes through
+# the one gate the other two LOCOHOST switches do, and a test home asks it above. The answer is spelled, with the exit.
+mkdir -p "$wf/envnohome"
+ep_nohome() { env -u MINMACS_HOME -u WORKFOREST_RECENT_HOURS -u WORKFOREST_PROACTIVE_HOURS -u LOCOHOST_IDLE_MINUTES \
+  -u LOCOHOST_MIN_UPTIME_MINUTES -u LOCOHOST_PROACTIVE_MINUTES HOME="$wf/envnohome" "$@" "$wf/bin/envprobe" nopref 2>>"$wf/envprobe.err"
+  echo "exit $?"; }
+check "envprobe: with no MINMACS_HOME and no switch, a day, a week, 30 minutes and six hours, exit 0" \
+  "recent 86400 proactive 604800 idle - uptime 1800 lh-proactive 21600|exit 0" "$(ep_nohome | paste -sd'|' -)"
+check "envprobe: with no MM_TESTS and no MINMACS_HOME, all five at 0 change nothing" \
+  "recent 86400 proactive 604800 idle - uptime 1800 lh-proactive 21600|exit 0" \
+  "$(ep_nohome WORKFOREST_RECENT_HOURS=0 WORKFOREST_PROACTIVE_HOURS=0 LOCOHOST_IDLE_MINUTES=0 LOCOHOST_MIN_UPTIME_MINUTES=0 \
+    LOCOHOST_PROACTIVE_MINUTES=0 | paste -sd'|' -)"
+
+echo "== the disk walk keeps a new walk once the old one is stale"
+# shellcheck disable=SC2086
+clang -fobjc-arc -DMM_TESTS -O1 -Wall -mmacosx-version-min=14.0 -ISources -DMM_VERSION='"2.0.0"' \
   -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications -framework QuartzCore -lsqlite3 \
   $wf_src test/workforest/treedisk.m -o "$wf/bin/treedisk" >"$wf/treedisk-clang.log" 2>&1
 check "test/workforest/treedisk.m builds with no warnings" 0 "$(grep -c 'warning:' "$wf/treedisk-clang.log"; [ -x "$wf/bin/treedisk" ] || echo 1)"
