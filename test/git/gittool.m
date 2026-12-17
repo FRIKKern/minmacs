@@ -20,6 +20,7 @@
 //   aliased <roots> <path> <fresh>        a walk of one folder under several names, a fresh read through one, #318
 //   saved <root> <path>                   a walk with the git queue held: what the last launch's cache shows, #318
 //   removed <root> <path> <how>           a fresh read of path, its checkout changed by how, then its removal, #318
+//   logged <root> <path>                  fresh reads of path known, unknown three times, known again: the log's rows, #318
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
@@ -28,6 +29,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Runtime/MMRuntime.h"
+#import "Core/Store/MMLog.h"
 #import <sys/resource.h>
 #import <sys/stat.h>
 #import "../test-time.h"
@@ -814,6 +816,53 @@ static int Relisted(NSString *roots, NSString *path, NSString *how, NSString *ot
     return 0;
 }
 
+/// Issue #318, section 4: each fresh read that answers unknown writes a row to the log, MMLogUnverifiedTable, and one
+/// that answers writes none. A walk of root lists path and a fresh read answers it. Then git worktree prune and add at
+/// the same path, a new admin dir with the same text, while the walk the first unknown asks for waits on the repos
+/// queue: three fresh reads in a row answer unknown, changed since the walk, and write one row between them, so a
+/// caller that asks again and again cannot fill the log. Once that walk lists the new admin dir, a fresh read answers
+/// and writes none. saveCaches waits for the queued rows, as a cold CLI run does before it ends.
+static int Logged(NSString *root, NSString *path) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    Scan();
+    MMWorktree *w = TreeAt(path.stringByStandardizingPath);
+    MMGitFacts *known = w ? FreshOff(w) : nil;
+    if (!known) return 2;
+    NSInteger loggedKnown = Stat(@"unverifiedLogged");
+    NSString *admin = MMGitDirsOf(w.path)[@"gitDir"];
+    struct stat was, now;
+    BOOL had = admin && stat(admin.fileSystemRepresentation, &was) == 0;
+    [NSFileManager.defaultManager removeItemAtPath:w.path error:nil];
+    GitOff(w.repo, @[@"worktree", @"prune"]);
+    GitOff(w.repo, @[@"worktree", @"add", @"-q", w.path, known.branch ?: @"HEAD"]);
+    BOOL landed = had && [MMGitDirsOf(w.path)[@"gitDir"] isEqualToString:admin] && stat(admin.fileSystemRepresentation, &now) == 0 &&
+                  now.st_ino != was.st_ino;
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"repos", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSInteger walks = Stat(@"walksDone");
+    NSMutableArray *unknown = [NSMutableArray new];
+    for (int i = 0; i < 3; i++) [unknown addObject:FreshOff(w) ? @"facts" : @"nil"];
+    NSInteger unverified = Stat(@"freshUnverified"), changed = Stat(@"freshChangedSinceWalk"), logged = Stat(@"unverifiedLogged");
+    dispatch_semaphore_signal(gate);
+    double t0 = Now();
+    while (Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
+    Settle();
+    MMGitFacts *again = FreshOff(TreeAt(w.path) ?: w);
+    [ix saveCaches];
+    NSMutableArray *rows = [NSMutableArray new];
+    for (MMLogEntry *e in [MMLog.shared latest:MMLogUnverifiedTable expert:nil subject:w.path since:nil limit:100])
+        [rows addObject:[NSString stringWithFormat:@"%@|%@|%@|%@|%@", e.expert, e.state, e.body[@"why"],
+                         [e.body[@"path"] isEqual:w.path] ? @"name" : e.body[@"path"],
+                         [[e.body.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","]]];
+    Drain();
+    Print(@{@"landed": @((BOOL)landed), @"known": known.branch ?: NSNull.null, @"loggedKnown": @(loggedKnown),
+            @"unknown": [unknown componentsJoinedByString:@","], @"unverified": @(unverified), @"changedSinceWalk": @(changed),
+            @"logged": @(logged), @"again": again.branch ?: NSNull.null, @"loggedAfter": @(Stat(@"unverifiedLogged")),
+            @"rows": rows});
+    return 0;
+}
+
 /// Issue #318: a walk of root lists path, then a fresh read of it, a second walk and one more fresh read. The walk reads
 /// path's .git as the fresh read does, so the identity it lists is the one the fresh read finds: neither fresh read may
 /// come back changed since the walk, which would ask for a walk that lists the same identity again.
@@ -1007,6 +1056,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"aliased"] && a.count == 3) return Aliased(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"saved"] && a.count == 2) return Saved(a[0], a[1]);
         if ([cmd isEqualToString:@"removed"] && a.count == 3) return Removed(a[0], a[1], a[2]);
+        if ([cmd isEqualToString:@"logged"] && a.count == 2) return Logged(a[0], a[1]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
         fprintf(stderr, "unknown command\n");
