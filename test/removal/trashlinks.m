@@ -115,3 +115,6 @@ static void TrashLinkedNames(void) {
                             WhyName(WaitingAt(bTo)), YN(Exists(bTo))]);
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
 }
+
+// Issue #113: the lows still open after #124.
+#import "trashrefused.m"

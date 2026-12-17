@@ -294,6 +294,10 @@ NSUInteger MMRemovalAdoptStranded(MMUndoRecord *r, MMUndoRecord *parent);
 /// record that is no removal or whose lists cannot be read. *unread is YES when r's list is there and is not
 /// believed: not a list MinMacs wrote, or one that names an old path r never asked about. named nil is r's own.
 NSArray<NSDictionary *> *MMRemovalTrashStranded(MMUndoRecord *r, NSSet<NSString *> *named, BOOL *unread);
+/// The Trash folders an item whose old path was from can lie in now, issue #113: the person's own, and, when the real
+/// path of from's nearest folder still there lies in a volume under volumes, that volume's .Trashes/<uid>, spelled
+/// from the real paths of both. How from is spelled never picks a volume. volumes is /Volumes but in a check.
+NSArray<NSString *> *MMRemovalTrashesOf(NSString *from, NSString *volumes);
 /// What the records' "trashed" lists name, each Trash path with its id, for MMRemovalTrashStranded, and what the Trash
 /// list of a record that still acts, MMRemovalStillActs, names: it may have moved a file and not yet named it. A
 /// restored record names nothing: its Undo ran.

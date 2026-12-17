@@ -369,6 +369,7 @@ int main(int argc, char **argv) {
         TrashReviewed();
         TrashOwnNames();
         TrashLinkedNames();
+        TrashRefused();
         printf("END\n");
     }
     return 0;

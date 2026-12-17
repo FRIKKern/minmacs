@@ -80,16 +80,29 @@ static int InATrash(NSString *path) {
     return MMPathLiesInTrash(real, MMRemovalRealPath(NSHomeDirectory()), getuid(), test ? (MMRemovalRealPath(test) ?: @"") : nil) ? kThere : kNotThere;
 }
 
+NSArray<NSString *> *MMRemovalTrashesOf(NSString *from, NSString *volumes) {
+    NSMutableArray<NSString *> *out = [@[[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]] mutableCopy];
+    if (![from hasPrefix:@"/"] || ![volumes hasPrefix:@"/"]) return out;
+    // Issue #113: by the real path of the nearest folder of from that is still there, never by how from is spelled.
+    // A link into a volume finds that volume's Trash, and a volume that is a link to the start disk adds none.
+    NSString *real = nil;
+    for (NSString *dir = from.stringByDeletingLastPathComponent; !real; dir = dir.stringByDeletingLastPathComponent) {
+        real = MMRemovalRealPath([dir isEqualToString:@"/"] ? dir : [dir stringByAppendingString:@"/."]);
+        if ([dir isEqualToString:@"/"]) break;
+    }
+    NSString *root = MMRemovalRealPath([volumes isEqualToString:@"/"] ? volumes : [volumes stringByAppendingString:@"/."]);
+    if (!real || !root || ![real hasPrefix:[root stringByAppendingString:@"/"]]) return out;
+    NSString *name = [real substringFromIndex:root.length + 1].pathComponents.firstObject;
+    if (name.length && ![name isEqualToString:@"/"])
+        [out addObject:[NSString stringWithFormat:@"%@/%@/.Trashes/%u", root, name, (unsigned)getuid()]];
+    return out;
+}
+
 /// The Trash folders an item that was at from can lie in now: in a check the test home's own alone, else the
-/// person's Trash, and the Trash of from's volume when from lies under /Volumes.
+/// person's Trash, and the Trash of from's volume when its real path lies under /Volumes, MMRemovalTrashesOf.
 static NSArray<NSString *> *TrashesFor(NSString *from) {
     NSString *test = MMTrashFolder();
-    if (test) return @[test];
-    NSMutableArray<NSString *> *out = [@[[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]] mutableCopy];
-    NSArray<NSString *> *names = [from componentsSeparatedByString:@"/"];   // "", Volumes, <volume>, ...
-    if (names.count > 3 && [names[1] isEqualToString:@"Volumes"] && names[2].length)
-        [out addObject:[NSString stringWithFormat:@"/Volumes/%@/.Trashes/%u", names[2], (unsigned)getuid()]];
-    return out;
+    return test ? @[test] : MMRemovalTrashesOf(from, @"/Volumes");
 }
 
 /// Where the very file e names lies in a Trash. Its "to" first, then each name directly in the Trash folders of its
@@ -115,7 +128,10 @@ static void LookInTrash(NSDictionary *e, NSMutableDictionary *x) {
     for (NSString *trash in TrashesFor(MMRecordString(e, @"from"))) {
         struct stat st;
         // A volume with no Trash of this user's has nothing in it. Any other answer is a refused look, as below.
-        if (lstat(trash.fileSystemRepresentation, &st) != 0 && errno == ENOENT) continue;
+        if (lstat(trash.fileSystemRepresentation, &st) != 0) { if (errno != ENOENT) refused = refused ?: kRefused; continue; }
+        // A Trash that is a link or a file is no Trash: MinMacs does not look in it, and says so, issue #113.
+        if (S_ISLNK(st.st_mode)) { refused = refused ?: [NSString stringWithFormat:@"the Trash, %@, is a link, so MinMacs does not look in it and cannot say whether it is there", trash]; continue; }
+        if (!S_ISDIR(st.st_mode)) { refused = refused ?: [NSString stringWithFormat:@"the Trash, %@, is not a folder, so MinMacs cannot say whether it is there", trash]; continue; }
         NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:trash error:nil];
         if (!names) { refused = refused ?: kRefused; continue; }
         for (NSString *name in names) {
