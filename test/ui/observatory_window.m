@@ -74,11 +74,20 @@ int main(void) { @autoreleasepool {
     CHECK([view.card.rows isEqual:@[@"Bygg  1"]] && !view.card.banner.length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
     MMObservatoryHUDCard *card = view.card;
-    for (NSString *name in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua,
-                             NSAppearanceNameAccessibilityHighContrastDarkAqua,
-                             NSAppearanceNameAccessibilityHighContrastAqua]) {
-        host.window.appearance = [NSAppearance appearanceNamed:name];
-        CHECK([view.effectiveAppearance.name isEqual:name] && view.card == card);
+    NSArray<NSAppearanceName> *names = @[
+        NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAccessibilityHighContrastAqua,
+        NSAppearanceNameDarkAqua, NSAppearanceNameAqua
+    ];
+    // High-contrast names are match results only. AppKit applies Increase Contrast to the base appearance.
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    for (NSAppearanceName base in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]) {
+        host.window.appearance = [NSAppearance appearanceNamed:base];
+        [host.window.contentView displayIfNeeded];
+        NSAppearanceName name = base;
+        if (contrast) name = [base isEqual:NSAppearanceNameDarkAqua] ? NSAppearanceNameAccessibilityHighContrastDarkAqua
+                                                                    : NSAppearanceNameAccessibilityHighContrastAqua;
+        CHECK([[view.effectiveAppearance bestMatchFromAppearancesWithNames:names] isEqual:name]);
+        CHECK(view.card == card);
     }
     CHECK(button.enabled && view.card.reviewEnabled && presses == 0);
     [button performClick:nil];
