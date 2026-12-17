@@ -1147,6 +1147,22 @@ static BOOL IsListed(id listed, NSString *identity) {
         keyListed = nil;
     }
     if (readable && (force || !dirs)) dirs = MMGitDirsOf(path);
+    // Step 4: an update pass, not only a fresh read, keeps nothing under a key the walk listed when the checkout this
+    // name leads to now is not the one listed there: a link pointed elsewhere after followLink: checked it, or at a
+    // folder that is gone. Such a key holds what the folder's other names read. As followLink: does, the name then
+    // stands alone under its own name until the next walk, and what it leads to now is read there, or marked as none.
+    // An update pass starts no walk; one that ends meanwhile makes what this pass reads stale, through gen.
+    if (!fresh && readable && keyListed) {
+        NSDictionary *now = MMGitDirsOf(path);
+        if (!IsListed(keyListed, now ? MMGitIdentityOf(path, now) : nil)) {
+            @synchronized (self) {
+                // Never onto a key another listed name uses: its text may be the kernel's name of a shared folder.
+                if ([self keyShared:path besides:path]) return nil;
+                if ([_keys[path] isEqualToString:key]) _keys[path] = path;
+            }
+            key = path; keyListed = nil; dirs = now; force = YES;
+        }
+    }
     if (!dirs || !readable) {
         // A fresh read of a listed name whose git dirs cannot be read again is unknown, and clears nothing. A name
         // that may not be read says nothing about its folder. Nor does one whose key another listed name shares: that
@@ -1175,13 +1191,6 @@ static BOOL IsListed(id listed, NSString *identity) {
     if (fresh && listed && ![listed isEqual:identity]) {
         [self count:@"freshChangedSinceWalk" by:1];
         return [self unverified:path];
-    }
-    // Step 4: an update pass too keeps nothing under a key the walk listed when the checkout this name leads to now is
-    // not the one listed there, as when a link is pointed elsewhere after followLink: checked it. Such a key may hold
-    // what the folder's other names read. Nothing is kept, and the walk this asks for lists the name again.
-    if (!fresh && keyListed && !IsListed(keyListed, identity)) {
-        [self refresh:nil];
-        return nil;
     }
     [self count:@"fingerprintReads" by:1];
     NSDictionary *files = MMGitReadFiles(dirs[@"gitDir"], dirs[@"common"]);
@@ -1247,10 +1256,10 @@ static BOOL IsListed(id listed, NSString *identity) {
             return [self unverified:path];
     } else if (keyListed) {
         // Step 4: and again after git ran unpinned, so a link pointed elsewhere while it ran cannot lend the key another
-        // checkout's facts.
+        // checkout's facts. What it read is dropped; the next pass finds the change above and reads it alone.
         NSDictionary *now = MMGitDirsOf(path);
         if (!IsListed(keyListed, now ? MMGitIdentityOf(path, now) : nil)) {
-            [self refresh:nil];
+            @synchronized (self) { _marked[path] = w; }
             return nil;
         }
     }
