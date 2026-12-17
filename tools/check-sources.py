@@ -14,7 +14,9 @@ for name in ("SOURCES", "ACTOR_SOURCES"):
     if len(lists) != 1:
         sys.exit(f"build.sh: expected one {name} list")
     listed = lists[0].splitlines()
-    expected = [p for p in sources if p.startswith("Sources/Actor/") == (name == "ACTOR_SOURCES")]
+    # Only the week series constants are shared with the migration actor.
+    expected = [p for p in sources if p == "Sources/Core/Graph/MMHistoryWeek.m"
+                or p.startswith("Sources/Actor/") == (name == "ACTOR_SOURCES")]
     if listed != expected:
         for line in difflib.unified_diff(listed, expected, f"build.sh {name}", "Sources/**/*.m", lineterm=""):
             print(line, file=sys.stderr)
