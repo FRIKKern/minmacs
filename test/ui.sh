@@ -50,5 +50,19 @@ else
   check "ui: the Observatory view fixture builds without warnings" 0 1
 fi
 
+# The real window stays off screen. Only the caller supplies updates.
+ui_observatory_window="$MINMACS_HOME/observatory-window-$$"
+if clang -fobjc-arc -mmacosx-version-min=14.0 -ISources -Wall -Wextra -Wstrict-prototypes -Werror \
+    Sources/UI/MMHUDState.m Sources/UI/MMMinnieView.m Sources/UI/MMObservatory.m Sources/UI/MMObservatoryHUD.m \
+    Sources/UI/MMObservatoryView.m Sources/UI/MMObservatoryWindow.m test/ui/observatory_window.m \
+    -framework Cocoa -o "$ui_observatory_window"; then
+  assert_browser_allowed && fixture_run 20 env MINMACS_HOME="$MINMACS_HOME_P" "$ui_observatory_window"
+  check "ui: Quiet Observatory snapshot files, layout, motion and review presses" 0 "$?"
+else
+  check "ui: the Observatory window fixture builds without warnings" 0 1
+fi
+check "ui: the Observatory window schedules no idle work" 0 \
+  "$(grep -cE 'NSTimer|dispatch_|MMTimer\(|afterDelay|scheduledTimer|CVDisplayLink|CADisplayLink' Sources/UI/MMObservatoryWindow.m)"
+
 # Issue #12: the menu kit and the render check.
 . ./test/ui/ui.sh
