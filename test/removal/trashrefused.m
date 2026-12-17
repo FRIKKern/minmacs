@@ -2,7 +2,8 @@
 // refused, and where it looks for a volume's Trash. Each case goes red on the code before it:
 //   - an Undo whose core/trashed is a link, or a file, says that folder is refused, not that the list does not name it;
 //   - a Trash that is a link, or a file, is said to be one, never "neither ... nor in the Trash" nor a Full Disk
-//     Access refusal;
+//     Access refusal, and a Trash, or a volume's .Trashes above it, is opened with no link followed, and what
+//     lies in it is looked up from that open folder, never through a recorded path;
 //   - the volume whose Trash an old path can lie in comes from its real path, never from how it is spelled.
 // Every file is a fixture under <dir>, and the Trash is the test home's own, MMTrashFolder(): never the person's.
 
@@ -71,8 +72,56 @@ static void TrashRefused(void) {
        Has(asFile, @"neither at its old path nor in the Trash"), Has(asFile, @"Full Disk Access"), Has(asFile, @"put back")]);
     T(@"trash refused, and in both the item stays where it lies in the Trash, and goes back to its old path once the Trash is a folder again",
       @"yes yes REFUSED=2", [NSString stringWithFormat:@"%@ %@ %@", linkSaid.firstObject, flat.firstObject, Read(env)]);
+
+    // A recorded "to" spelled through a link to the Trash: MinMacs never looks through it. It opens the Trash itself,
+    // finds the item there by its id, and names it at the Trash's own path, never at the link's.
+    NSString *via = [base stringByAppendingPathComponent:@"trash-via"];
+    symlink(trash.fileSystemRepresentation, via.fileSystemRepresentation);
+    Write(env, @"REFUSED=3");
+    NSNumber *viaIno = MMFileIdentity(env)[@"ino"];
+    NSArray<NSString *> *viaRids = [StopInTrash(tree, env, @"after-list").firstObject componentsSeparatedByString:@" "];
+    NSString *viaWrap = viaRids.firstObject ?: @"", *viaPart = viaRids.count > 1 ? viaRids[1] : @"";
+    NSString *viaAt = TrashedByIno(viaIno) ?: @"(none)", *spelled = [via stringByAppendingPathComponent:viaAt.lastPathComponent];
+    NSMutableDictionary *forged = [TrashListed(viaPart).firstObject mutableCopy] ?: [NSMutableDictionary new];
+    forged[@"to"] = spelled;
+    ForgeTrashList(viaPart, @[forged]);
+    (void)MMRemovalRecoverStaged();
+    NSString *viaWords = [MMUndo.shared record:viaWrap].error ?: @"";
+    T(@"trash refused, a recorded Trash path through a link to the Trash: MinMacs never looks through the link, and names the item at the Trash's own path",
+      @"yes no yes", [NSString stringWithFormat:@"%@ %@ %@", Has(viaWords, [NSString stringWithFormat:@"it is in the Trash at %@,", viaAt]), Has(viaWords, spelled), YN(Exists(viaAt))]);
+    if (Exists(viaAt)) [fm moveItemAtPath:viaAt toPath:env error:nil];
+    [fm removeItemAtPath:via error:nil];
     [fm removeItemAtPath:env error:nil];
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
+
+    // Each Trash is opened name by name with no link followed: a volume's .Trashes that is a link, a Trash that is a
+    // link or a file, a volume with no .Trashes, and a home's .Trash that is a link.
+    NSString *uid = [NSString stringWithFormat:@"%u", (unsigned)getuid()], *v = [base stringByAppendingPathComponent:@"V"];
+    NSString *away = [base stringByAppendingPathComponent:@"away/.Trashes"];
+    NSString *(^opened)(NSString *) = ^NSString *(NSString *t) {
+        NSString *why = nil;
+        int fd = MMRemovalTrashOpen(t, &why);
+        if (fd >= 0) { close(fd); return @"open"; }
+        return why ?: @"none";
+    };
+    NSString *(^under)(NSString *) = ^NSString *(NSString *volume) { return [NSString stringWithFormat:@"%@/%@/.Trashes/%@", v, volume, uid]; };
+    [fm createDirectoryAtPath:under(@"Ext") withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:[away stringByAppendingPathComponent:uid] withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:[v stringByAppendingPathComponent:@"Lnk"] withIntermediateDirectories:YES attributes:nil error:nil];
+    symlink(away.fileSystemRepresentation, [v stringByAppendingPathComponent:@"Lnk/.Trashes"].fileSystemRepresentation);
+    [fm createDirectoryAtPath:[v stringByAppendingPathComponent:@"Flat/.Trashes"] withIntermediateDirectories:YES attributes:nil error:nil];
+    symlink([away stringByAppendingPathComponent:uid].fileSystemRepresentation, under(@"Flat").fileSystemRepresentation);
+    Write(under(@"File"), @"NOT A FOLDER");
+    [fm createDirectoryAtPath:[v stringByAppendingPathComponent:@"None"] withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *homeTrash = [base stringByAppendingPathComponent:@"H/.Trash"];
+    [fm createDirectoryAtPath:homeTrash.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    symlink([away stringByAppendingPathComponent:uid].fileSystemRepresentation, homeTrash.fileSystemRepresentation);
+    NSString *linkWords = @"is a link, so MinMacs does not look in it and cannot say whether it is there";
+    T(@"trash refused, each Trash opened with no link followed: a real one opens, a linked .Trashes, a linked or flat Trash and a linked home .Trash are refused in their own words, a missing one holds nothing",
+      [NSString stringWithFormat:@"open | the folder %@/Lnk/.Trashes that holds the Trash %@ | the Trash, %@, %@ | the Trash, %@, is not a folder, so MinMacs cannot say whether it is there | none | the Trash, %@, %@",
+       v, linkWords, under(@"Flat"), linkWords, under(@"File"), homeTrash, linkWords],
+      [NSString stringWithFormat:@"%@ | %@ | %@ | %@ | %@ | %@", opened(under(@"Ext")), opened(under(@"Lnk")), opened(under(@"Flat")), opened(under(@"File")),
+       opened(under(@"None")), opened(homeTrash)]);
 
     // L5. A volumes folder of the check's own, Volumes/Ext, reached by a link from elsewhere, and Volumes/Boot, a link
     // to a folder outside it, as /Volumes/Macintosh HD is a link to /.
