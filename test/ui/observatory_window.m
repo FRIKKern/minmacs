@@ -24,6 +24,10 @@ int main(void) { @autoreleasepool {
     if (![files createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]) return 1;
     NSString *path = [dir stringByAppendingPathComponent:@"hud.state.json"];
     NSString *link = [dir stringByAppendingPathComponent:@"link"];
+    NSString *alias = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *snapshotViaAlias = [alias stringByAppendingPathComponent:path.lastPathComponent];
+    NSString *leafLinkViaAlias = [alias stringByAppendingPathComponent:link.lastPathComponent];
+    NSString *empty = [dir stringByAppendingPathComponent:@"empty"];
     NSString *bad = [dir stringByAppendingPathComponent:@"corrupt"];
     NSString *large = [dir stringByAppendingPathComponent:@"oversized"];
     NSString *pipe = [dir stringByAppendingPathComponent:@"pipe"];
@@ -37,9 +41,11 @@ int main(void) { @autoreleasepool {
     CHECK([[full stringByAppendingString:@" "] writeToFile:large atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     CHECK([@"{" writeToFile:bad atomically:NO encoding:NSUTF8StringEncoding error:NULL]);
     CHECK([files createSymbolicLinkAtPath:link withDestinationPath:path error:NULL]);
+    CHECK([files createSymbolicLinkAtPath:alias withDestinationPath:dir error:NULL]);
+    CHECK([[NSData data] writeToFile:empty atomically:NO]);
     CHECK(mkfifo(pipe.fileSystemRepresentation, 0600) == 0);
 
-    NSMutableArray *failuresToRead = [@[missing, large, bad, link, dir, pipe] mutableCopy];
+    NSMutableArray *failuresToRead = [@[leafLinkViaAlias, missing, empty, large, bad, link, dir, pipe] mutableCopy];
     if (geteuid() != 0) {
         NSString *locked = [dir stringByAppendingPathComponent:@"unreadable"];
         CHECK([files copyItemAtPath:path toPath:locked error:NULL]);
@@ -68,7 +74,9 @@ int main(void) { @autoreleasepool {
     CHECK([view.card.rows isEqual:@[@"Bygg  1"]] && !view.card.banner.length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
     MMObservatoryHUDCard *card = view.card;
-    for (NSString *name in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]) {
+    for (NSString *name in @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua,
+                             NSAppearanceNameAccessibilityHighContrastDarkAqua,
+                             NSAppearanceNameAccessibilityHighContrastAqua]) {
         host.window.appearance = [NSAppearance appearanceNamed:name];
         CHECK([view.effectiveAppearance.name isEqual:name] && view.card == card);
     }
@@ -83,8 +91,9 @@ int main(void) { @autoreleasepool {
     CHECK([NSApp sendAction:button.action to:button.target from:button]);
     CHECK(presses == 1);
 
+    // A parent link is fine, even though a link at the leaf under that same parent is not.
     for (NSString *rejected in failuresToRead) {
-        CHECK([host reloadFromPath:path now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+        CHECK([host reloadFromPath:snapshotViaAlias now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
         CHECK(view.card.reviewEnabled && button.enabled);
         CHECK(![host reloadFromPath:rejected now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
         CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
