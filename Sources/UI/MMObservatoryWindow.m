@@ -117,6 +117,14 @@ static NSData *MMHUDSnapshot(NSString *path) {
     return self;
 }
 
+- (BOOL)reloadFromHome:(NSString *)home now:(uint64_t)now monotonicSec:(uint64_t)mono
+               reclaim:(const MMHUDReclaim *)reclaim completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion {
+    // The reader rejects an empty path before resolving or opening anything.
+    NSString *path = MMObservatorySnapshotPathForHome(home) ?: @"";
+    return [self reloadFromPath:path now:now monotonicSec:mono reclaim:reclaim
+               completedReceipt:completed reduceMotion:reduceMotion];
+}
+
 - (BOOL)reloadFromPath:(NSString *)path now:(uint64_t)now monotonicSec:(uint64_t)mono
                reclaim:(const MMHUDReclaim *)reclaim completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion {
     // Empty input takes the presenter's normal unavailable path, including Minnie and the button.
