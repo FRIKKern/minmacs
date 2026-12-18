@@ -7,6 +7,11 @@
 static unsigned failures;
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "observatory_window.m:%d: %s\n", __LINE__, #expr); failures++; } } while (0)
 
+static void checkGlass(NSAppearanceName name, MMHUDMode expected, uint32_t rgb) {
+    MMHUDMode mode = MMObservatoryModeForAppearanceName(name);
+    CHECK(mode == expected && MMHUDEvergreen[MMHUDGlass][mode] == rgb);
+}
+
 static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
     NSWindow *window = host.window;
     [window setContentSize:NSMakeSize(width, MMHUDPanelSize.height)];
@@ -17,10 +22,27 @@ static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
 }
 
 int main(void) { @autoreleasepool {
+    checkGlass(NSAppearanceNameAqua, MMHUDLight, 0xFAFDFB);
+    checkGlass(NSAppearanceNameDarkAqua, MMHUDDark, 0x151A17);
+    checkGlass(NSAppearanceNameAccessibilityHighContrastAqua, MMHUDHighContrastLight, 0xFFFFFF);
+    checkGlass(NSAppearanceNameAccessibilityHighContrastDarkAqua, MMHUDHighContrastDark, 0x000000);
+    CHECK(MMObservatoryModeForAppearanceName(nil) == MMHUDLight);
+    CHECK(MMObservatoryModeForAppearanceName(@"unknown") == MMHUDLight);
+
+    CHECK(MMObservatorySnapshotPathForHome(@"") == nil);
+    CHECK(MMObservatorySnapshotPathForHome(@"relative") == nil);
+    CHECK(MMObservatorySnapshotPathForHome(@"~/home") == nil);
+    CHECK(MMObservatorySnapshotPathForHome(@"/home\0suffix") == nil);
+    CHECK([MMObservatorySnapshotPathForHome(@"/fixture home/") isEqual:
+           @"/fixture home/Library/Application Support/MinMacs/v2/hud.state.json"]);
+
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     if (!home.length) return 1;
     NSFileManager *files = NSFileManager.defaultManager;
     NSString *dir = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([MMObservatorySnapshotPathForHome(dir) isEqual:
+           [dir stringByAppendingString:@"/Library/Application Support/MinMacs/v2/hud.state.json"]]);
+    CHECK(![files fileExistsAtPath:dir]);
     if (![files createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]) return 1;
     NSString *path = [dir stringByAppendingPathComponent:@"hud.state.json"];
     NSString *link = [dir stringByAppendingPathComponent:@"link"];
