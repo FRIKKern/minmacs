@@ -73,7 +73,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
     [super layout];
     NSSize size = self.bounds.size;
     CGFloat width = MMHUDColumnsForWidth(size.width).stageWidth;
-    _stage.frame = NSMakeRect(floor((size.width - width) / 2), 16, width, MAX(0, size.height - 32));
+    _stage.frame = NSMakeRect((size.width - width) / 2, 16, width, MAX(0, size.height - 32));
 }
 
 - (void)viewDidChangeEffectiveAppearance {
