@@ -336,7 +336,17 @@ static void KeepDryRun(NSDictionary *run) {
     }
 }
 
-static NSString *TailOf(NSString *s, NSUInteger n) { return s.length > n ? [s substringFromIndex:s.length - n] : (s ?: @""); }
+/// The last n UTF-16 units of s, never starting inside an emoji or other composed character: a cut that would land in
+/// one starts after it, so the tail is never half a character, which JSON cannot write, and never longer than n.
+static NSString *TailOf(NSString *s, NSUInteger n) {
+    if (s.length <= n) return s ?: @"";
+    NSUInteger from = s.length - n;
+    NSRange first = [s rangeOfComposedCharacterSequenceAtIndex:from];
+    return [s substringFromIndex:first.location == from ? from : NSMaxRange(first)];
+}
+#ifdef MM_TESTS
+NSString *MMClutterOutputTailForTests(NSString *s, NSUInteger n) { return TailOf(s, n); }
+#endif
 
 /// One run of the tool through MMRunTask: {exit, timedOut, didRun, output}. Only the child started here is signaled.
 static NSDictionary *RunCommand(NSString *path, NSArray<NSString *> *args, NSTimeInterval timeout) {

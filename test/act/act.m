@@ -1190,6 +1190,20 @@ static int Peak(NSString *dir, NSUInteger records, NSUInteger actions) {
     return done == actions ? 0 : 1;
 }
 
+/// Git and tool output kept in a record is cut to its tail. A cut that lands inside an emoji starts after it, so no
+/// half character reaches the record, its JSON or the error a person reads.
+static void UndoTail(void) {
+    NSString *tail = MMUndoTailForTests(@"ab\U0001F600cd", 3);   // a, b, the two halves of 😀, c, d: the cut lands in 😀
+    T(@"act: an output tail cut inside an emoji starts after it", @"cd", tail);
+    T(@"act: an output tail cut before an emoji keeps it whole", @"\U0001F600cd", MMUndoTailForTests(@"ab\U0001F600cd", 4));
+    T(@"act: an output tail cut inside a flag starts after it", @"!",
+      MMUndoTailForTests(@"x\U0001F1F3\U0001F1F4!", 3));
+    T(@"act: a short output tail stays whole", @"ok", MMUndoTailForTests(@"ok", 300));
+    T(@"act: no output tails to empty", @"", MMUndoTailForTests(nil, 300));
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"output": tail} options:0 error:nil];
+    T(@"act: an output tail cut inside an emoji writes as JSON", @"yes", YN(json != nil));
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 5 && !strcmp(argv[1], "peak")) {
@@ -1201,6 +1215,7 @@ int main(int argc, char **argv) {
         gStarted = [NSMutableArray new];
         if (!NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length) { fprintf(stderr, "MINMACS_HOME is not set\n"); return 2; }
         MMGraph.shared.source = [ACTSource new];
+        UndoTail();
         Modes();
         MustKeep();
         Plans();

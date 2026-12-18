@@ -124,7 +124,10 @@ MMPaceDecision MMPaceDecide(MMPaceFit fit, uint64_t freeBytes, uint64_t totalByt
     return d;
 }
 
-static NSString *Hours(double h) { return h < 10 ? [NSString stringWithFormat:@"%.1f h", h] : [NSString stringWithFormat:@"%.0f h", h]; }
+/// Tenths under 10 h, whole hours from there. The choice reads the value as shown: 9.96 h shows as "10 h", never "10.0 h".
+static NSString *Hours(double h) {
+    return round(h * 10) < 100 ? [NSString stringWithFormat:@"%.1f h", h] : [NSString stringWithFormat:@"%.0f h", h];
+}
 
 NSString *MMPaceWords(MMPaceFit fit, MMPaceDecision d) {
     if (!fit.measured) return [NSString stringWithFormat:@"rate not measured yet (%ld points over %.0f min), %@",

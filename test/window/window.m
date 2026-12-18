@@ -363,6 +363,12 @@ static void WindowModel(void) {
     T(@"window: the disk's size in the graph's line is the window's one size for it", @"yes",
       YN([m.diskHour.explain containsString:[NSString stringWithFormat:@"the %@ disk", MMWindowWholeText(m.ring.diskTotal, YES)]] &&
          [MMWindowWholeText(245107195904ull, YES) isEqualToString:@"245 GB"] && [MMWindowHourExplain(YES, 245107195904ull) isEqualToString:@"Lower means less room left on the 245 GB disk"]));
+    // KB rounds up, so the last kilobyte under a megabyte reads as 1 MB, never 1024 KB or 1000 KB.
+    T(@"window: sizes just under a MB read as 1 MB, never 1024 KB or 1000 KB", @"1 MB | 1 MB | 1 MB | 1 MB",
+      [@[MMWindowSizeText(1023 * 1024 + 1, NO), MMWindowSizeText((1ull << 20) - 513, NO), MMWindowSizeText(999 * 1000 + 1, YES),
+         MMWindowSizeText(1000 * 1000 - 501, YES)] componentsJoinedByString:@" | "]);
+    T(@"window: 1023 KB and 999 KB stay in KB", @"1023 KB | 999 KB | 1 KB",
+      [@[MMWindowSizeText(1023 * 1024, NO), MMWindowSizeText(999 * 1000, YES), MMWindowSizeText(12, YES)] componentsJoinedByString:@" | "]);
     T(@"window: a row with no such fact has no word", @"(nil)", [m row:[@"workforest:worktree:" stringByAppendingString:Dir(@"repo")]].state);
     T(@"window: a tabs row counts tabs and holds no bytes", @"3 0", [NSString stringWithFormat:@"%ld %llu", (long)tabs.tabs, tabs.bytes]);
     T(@"window: a tabs row with no bytes shows its count in its name and no size, and other rows show theirs", @"3 localhost tabs in Browser | no | :3001 Next.js | yes",

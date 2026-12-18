@@ -610,6 +610,9 @@ NNROW
   # 5 GB, and never as an earlier line's size either.
   check "noonoo: a size with a comma or two points in it is read as none" "-1 -1 -1 -1" \
     "$(nnx freed 'Total reclaimed space: 1,234 MB') $(nnx freed 'would free 1,5 GB') $(nnx freed 'would free 1.2.3 GB') $(nnx freed "$(printf 'Would remove: a (12MB)\nThis operation would free approximately 1,234MB of disk space.')")"
+  # A tool's output is kept as its tail, in the record, the error and commands.json. A cut inside an emoji starts after
+  # it: half an emoji has no UTF-8 and no JSON, so commands.json would stop being written.
+  check "noonoo: an output tail cut inside an emoji or a flag starts after it and writes as JSON" "cd 4 1 ok 0 json" "$(nnx tail)"
   check "noonoo: a row with no dry-run form says the last scan's size and runs nothing" "yes 1" \
     "$(nnx verb clean "$nnx_n" --command --dry-run 2>/dev/null | grep -q "would run $nnx_tool prune on .*by the last scan. It cannot be undone." && echo yes || echo no) $(nnx_files nodry)"
 

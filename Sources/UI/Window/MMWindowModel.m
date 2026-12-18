@@ -6,8 +6,9 @@
 NSArray<NSString *> *MMWindowSizeParts(uint64_t bytes, BOOL disk) {
     const double K = disk ? 1000.0 : 1024.0, M = K * K, G = M * K;
     if (bytes == 0) return @[@"0", @"MB"];
-    // Under a megabyte rounds up to kilobytes, so something that holds bytes never reads as zero.
-    if (bytes < M - K / 2) return @[[NSString stringWithFormat:@"%.0f", ceil(bytes / K)], @"KB"];
+    // Under a megabyte rounds up to kilobytes, so something that holds bytes never reads as zero. KB rounds up, so
+    // anything past 1023 KB (999 KB on disk) would read "1024 KB" or "1000 KB": MB starts there.
+    if (bytes <= M - K) return @[[NSString stringWithFormat:@"%.0f", ceil(bytes / K)], @"KB"];
     if (bytes < G - M / 2) return @[[NSString stringWithFormat:@"%.0f", bytes / M], @"MB"];
     double x = bytes / G;
     if (x >= 999.5) return @[[NSString stringWithFormat:@"%.1f", x / K], @"TB"];

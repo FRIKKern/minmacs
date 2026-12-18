@@ -17,8 +17,12 @@ static NSString *Str(id v) { return [v isKindOfClass:NSString.class] && [v lengt
 // wraps never leaves "45" on one line and "MB" on the next.
 static NSString *const kJoin = @"\u00a0";
 static NSString *Joined(NSString *t) { return [t stringByReplacingOccurrencesOfString:@" " withString:kJoin]; }
-/// A percent of one core as `minmacs self` says it: two decimals under 10.
-static NSString *Pct(double v) { return [NSString stringWithFormat:v < 10 ? @"%.2f%@%%" : @"%.1f%@%%", v, kJoin]; }
+/// A percent of one core as `minmacs self` says it: two decimals under 10. The rounded value picks the form, so a
+/// percent just under 10, such as 9.996, reads "10.0 %" as 10 does, never "10.00 %".
+static NSString *Pct(double v) {
+    NSString *two = [NSString stringWithFormat:@"%.2f", v];
+    return [NSString stringWithFormat:@"%@%@%%", two.doubleValue < 10 ? two : [NSString stringWithFormat:@"%.1f", v], kJoin];
+}
 /// A budget as it was set: "0.3", "1".
 static NSString *Budget(double v) { return [NSString stringWithFormat:@"%g", v]; }
 static NSString *Wakes(double v) { return [NSString stringWithFormat:@"%.2f", v]; }
