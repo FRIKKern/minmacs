@@ -195,6 +195,13 @@ int main(void) { @autoreleasepool {
     checkUnavailable(view, button, face);
     CHECK(presses == 1);
 
+    // A delayed replay from second 10 must not make the next reload count seconds 10–15 twice.
+    CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:15 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK(view.card.reviewEnabled && button.enabled && !view.card.banner.length);
+    CHECK([view presentData:snapshot now:1000 monotonicSec:10 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:15 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK(view.card.reviewEnabled && button.enabled && !view.card.banner.length);
+
     // Replaying the same bytes must still age from the first load at second zero.
     CHECK([view presentData:snapshot now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
     CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);

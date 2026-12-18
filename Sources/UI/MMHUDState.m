@@ -216,7 +216,9 @@ static NSDictionary *MMHUDObject(MMHUDReader *r, NSArray<NSString *> *keys, NSSt
     }
     uint64_t age = now - state.ts;
     if (repeat) {
-        uint64_t elapsed = mono > _mono ? mono - _mono : 0;
+        // A delayed replay must not rewind the baseline and count the same interval twice.
+        mono = MAX(mono, _mono);
+        uint64_t elapsed = mono - _mono;
         uint64_t advanced = elapsed > UINT64_MAX - _age ? UINT64_MAX : _age + elapsed;
         age = MAX(age, advanced);
     }
