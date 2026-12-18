@@ -88,6 +88,13 @@ static void Decide(void) {
     T(@"pace: urgent runs every 18 min, one tier deeper, with the Trash window at its 1 h floor", @"18 yes 1.0",
       [NSString stringWithFormat:@"%.0f %@ %.1f", studio.interval / 60, YN(studio.deeper), studio.trashWindow / 3600]);
     T(@"pace: the words say rate and time to full", @"rate 27.0 GiB/h, time to full 3.5 h", MMPaceWords(Measured(27), studio));
+    MMPaceDecision edge = studio;
+    edge.hoursToLimit = 9.96;
+    NSString *nearTen = MMPaceWords(Measured(27), edge);
+    edge.hoursToLimit = 9.94;
+    T(@"pace: a time to full that shows as 10 h reads 10 h, not 10.0 h; just under stays 9.9 h", @"10 h|9.9 h",
+      [NSString stringWithFormat:@"%@|%@", [nearTen componentsSeparatedByString:@"full "].lastObject,
+                                          [MMPaceWords(Measured(27), edge) componentsSeparatedByString:@"full "].lastObject]);
     MMPaceDecision busy = MMPaceDecide(Measured(3), 118ull << 30, total);
     T(@"pace: 3 GiB an hour is busy, full in about 32 h, runs every 2.6 h, not deeper, window 8 h", @"busy 31.7 2.6 no 7.9",
       [NSString stringWithFormat:@"%@ %.1f %.1f %@ %.1f", MMPaceLevelName(busy.level), busy.hoursToLimit, busy.interval / 3600, YN(busy.deeper), busy.trashWindow / 3600]);
