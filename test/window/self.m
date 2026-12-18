@@ -69,6 +69,14 @@ static void SelfRow(void) {
           [NSString stringWithFormat:@"over|%@|yes|no|no", cases[k][1]],
           [NSString stringWithFormat:@"%@|%@|%@|%@|%@", r.state, Plain([r factLabelled:@"Budget"].value), YN(r.attention), YN(r.needsYou), YN(r.quiet)]);
     }
+    // A percent just under 10 that rounds to 10 takes one decimal, as 10 does: never "10.00 %".
+    NSMutableArray *pcts = [NSMutableArray new];
+    for (NSNumber *v in @[@9.994, @9.996, @9.9999, @10, @10.04])
+        [pcts addObject:Plain(MMWindowSelfOverText(@{@"sinceLaunch": @{@"cpuPercent": v}, @"budgets": @{@"cpuPercent": @0.3}}, @"cpuSinceLaunch"))];
+    T(@"self: a CPU percent just under 10 reads 10.0 %, never 10.00 %",
+      @"over its CPU budget: 9.99 % against 0.3 % | over its CPU budget: 10.0 % against 0.3 % | over its CPU budget: 10.0 % against 0.3 % | "
+       "over its CPU budget: 10.0 % against 0.3 % | over its CPU budget: 10.0 % against 0.3 %",
+      [pcts componentsJoinedByString:@" | "]);
     // A rate now over a few seconds counts the window that draws it, so it is shown and not judged.
     NSDictionary *busyNow = MMSelfReportWith(4242, SelfRead(10, 100, 38 * MB, 7195), SelfRead(10.5, 100, 38 * MB, 7200), 5, @"2.0.0", nil);
     T(@"self: a busy few seconds now is shown, not judged", @"in budget yes",
