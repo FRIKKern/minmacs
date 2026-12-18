@@ -91,6 +91,9 @@
     NSString *lines = [_card.rows componentsJoinedByString:@"\n"];
     if (![_rows.stringValue isEqual:lines]) _rows.stringValue = lines;
     _reviewButton.enabled = _card.reviewEnabled;
+    // A fresh inventory can have rows but nothing cleanable and no notice.
+    NSString *reason = _card.banner.length ? _card.banner : @"Ingenting å gå gjennom";
+    _reviewButton.toolTip = _reviewButton.accessibilityHelp = _card.reviewEnabled ? nil : reason;
     self.needsLayout = YES;
 }
 
