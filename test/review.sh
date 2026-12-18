@@ -544,6 +544,12 @@ MINMACS_CLAUDE=/usr/bin/false "$RV" review "$rv_dir/fail.json" --model sonnet >"
 check "review reports failure with exit 1" 1 "$?"
 MINMACS_CLAUDE="$rv_dir/no-such-claude" "$RV" review "$rv_dir/fail.json" --model opus >"$rv_dir/out.json" 2>&1
 check "a missing CLI fails, and nothing else is tried" True "$(rv_get "j['error'].startswith('could not start no-such-claude')")"
+# A claude that fails with no JSON: its message is the error, cut at 300 UTF-16 units. The emoji takes units 300 and
+# 301, so the cut lands inside it and must go before it.
+printf '#!/bin/sh\nprintf %%0299d 0 >&2\nprintf '"'"'\\360\\237\\230\\200 and the rest\\n'"'"' >&2\nexit 1\n' >"$rv_dir/emoji-claude"
+chmod +x "$rv_dir/emoji-claude"
+MINMACS_CLAUDE="$rv_dir/emoji-claude" "$RV" review "$rv_dir/fail.json" --model opus >"$rv_dir/out.json" 2>/dev/null
+check "a long claude error is cut before an emoji, never through it" "1 True" "$? $(rv_get "j['error'] == '0' * 299")"
 rv_fx fail "$rv_app" --move "#api" >/dev/null
 "$RV" review "$rv_dir/fail.json" --model haiku >"$rv_dir/out.json"
 check "a failed review is not carried over" 5 "$(rv_get "j['decided'].get('model')")"
