@@ -1,10 +1,23 @@
 #import "MMObservatoryWindow.h"
+#include "Core/V2/MMState.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+MMHUDMode MMObservatoryModeForAppearanceName(NSAppearanceName name) {
+    if ([name isEqual:NSAppearanceNameAccessibilityHighContrastDarkAqua]) return MMHUDHighContrastDark;
+    if ([name isEqual:NSAppearanceNameAccessibilityHighContrastAqua]) return MMHUDHighContrastLight;
+    if ([name isEqual:NSAppearanceNameDarkAqua]) return MMHUDDark;
+    return MMHUDLight;
+}
+
+NSString *MMObservatorySnapshotPathForHome(NSString *home) {
+    if (![home hasPrefix:@"/"] || [home containsString:@"\0"]) return nil;
+    return [home stringByAppendingPathComponent:@"Library/Application Support/MinMacs/v2/" MMHUDFile];
+}
 
 // Resolve parent aliases such as /tmp, then refuse any new link on the physical path.
 static int MMOpenHUDSnapshot(NSString *path) {
@@ -71,10 +84,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
         NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAccessibilityHighContrastAqua,
         NSAppearanceNameDarkAqua, NSAppearanceNameAqua
     ]];
-    MMHUDMode mode = MMHUDLight;
-    if ([match isEqual:NSAppearanceNameDarkAqua]) mode = MMHUDDark;
-    else if ([match isEqual:NSAppearanceNameAccessibilityHighContrastAqua]) mode = MMHUDHighContrastLight;
-    else if ([match isEqual:NSAppearanceNameAccessibilityHighContrastDarkAqua]) mode = MMHUDHighContrastDark;
+    MMHUDMode mode = MMObservatoryModeForAppearanceName(match);
     uint32_t rgb = MMHUDEvergreen[MMHUDGlass][mode];
     [[NSColor colorWithSRGBRed:(rgb >> 16) / 255. green:((rgb >> 8) & 255) / 255.
                           blue:(rgb & 255) / 255. alpha:1] setFill];

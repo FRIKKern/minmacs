@@ -3,6 +3,12 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Unrecognized or missing appearance matches use the light palette.
+MMHUDMode MMObservatoryModeForAppearanceName(NSAppearanceName _Nullable name);
+
+/// Build the hud.state.v1 path without file access. Requires an absolute, NUL-free home.
+NSString * _Nullable MMObservatorySnapshotPathForHome(NSString *home);
+
 @interface MMObservatoryWindow : NSWindowController
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
