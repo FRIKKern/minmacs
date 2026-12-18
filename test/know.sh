@@ -59,6 +59,17 @@ python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'
 tout=$(python3 tools/validate_row.py "$K/badrows/typo/fake-agent.json" 2>&1); trc=$?
 check "the validator fails a working signal with an unknown key" "1 1" \
   "$trc $(printf '%s\n' "$tout" | grep -c 'unknown key within_second')"
+# A session id from argv is a name, never a pattern or a path, in the reference probe as in MMRegistry's
+# LiteralSessionID: `claude --resume '*'` must not read another session's transcript as its own.
+mkdir -p "$K/transcripts/p"; : >"$K/transcripts/p/real.jsonl"
+check "the reference probe reads a transcript only by a literal session id" "real:yes *:no ?eal:no [r]eal:no ../p/real:no ..:no :no" \
+  "$(python3 -I -B - "$PWD/tools" "$K/transcripts" <<'PYEOF'
+import sys; sys.path.insert(0, sys.argv[1]); import agents_probe
+row = {"session_store": {"per_session": sys.argv[2] + "/*/{session_id}.jsonl"}}
+print(" ".join("%s:%s" % (s, "no" if agents_probe.transcript_age(row, s)[0] is None else "yes")
+               for s in ("real", "*", "?eal", "[r]eal", "../p/real", "..", "")))
+PYEOF
+)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
