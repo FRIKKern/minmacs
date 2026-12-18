@@ -7,7 +7,7 @@ classifies what is running on this Mac. The Objective-C detector must agree with
   tools/agents_probe.py --row registry/agents/codex.json   evaluate one row only
   tools/agents_probe.py --rows tools/fixtures/host         evaluate every row in a directory
 """
-import ctypes, ctypes.util, glob, json, os, re, struct, subprocess, sys, time
+import ctypes, ctypes.util, glob, json, os, re, struct, subprocess, sys, time, unicodedata
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -106,9 +106,16 @@ def assertions():
         if m: out.setdefault(int(m.group(1)), []).append(m.group(2))
     return out
 
+def literal_session_id(sid):
+    """A session id from argv is a name, never a pattern or a path, as MMRegistry's LiteralSessionID: `claude --resume`
+    takes a search term, and * there would otherwise match every session's transcript."""
+    return (bool(sid) and sid not in (".", "..") and
+            not any(c in "/*?[\\{}" or unicodedata.category(c) in ("Cc", "Cf") for c in sid))
+
 def transcript_age(row, sid):
     store = row.get("session_store") or {}
-    pattern = store.get("per_session", "").replace("{session_id}", sid) if sid and store.get("per_session") else None
+    if not literal_session_id(sid): return None, None
+    pattern = store.get("per_session", "").replace("{session_id}", sid) if store.get("per_session") else None
     if not pattern: return None, None
     files = glob.glob(os.path.expanduser(pattern))
     if not files: return None, None
