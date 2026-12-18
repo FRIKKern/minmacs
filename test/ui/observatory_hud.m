@@ -108,8 +108,12 @@ static void rejectionAndRecovery(void) {
     NSString *zero = @"\"phase\":\"idle\",\"cpuPct\":0,\"freeMiB\":0,\"battery\":true,\"quiet\":false";
     CHECK([hud presentData:snapshot(zero, 10) now:1000 monotonicSec:13 reclaim:NULL completedReceipt:NO reduceMotion:NO]);
     CHECK([hud.card.cpuLabel isEqual:@"0 %"] && [hud.card.freeSpaceLabel isEqual:@"0 GiB"]);
+    // One MiB under 10 GiB on the wire reads as 10 GiB, the same as 10240 MiB, not 10,00 GiB.
+    NSString *edge = [zero stringByReplacingOccurrencesOfString:@"\"freeMiB\":0" withString:@"\"freeMiB\":10239"];
+    CHECK([hud presentData:snapshot(edge, 12) now:1000 monotonicSec:14 reclaim:NULL completedReceipt:NO reduceMotion:NO]);
+    CHECK([hud.card.freeSpaceLabel isEqual:@"10 GiB"]);
     NSString *huge = [pressure stringByReplacingOccurrencesOfString:@"18432" withString:@"18446744073709551615"];
-    CHECK([hud presentData:snapshot(huge, 11) now:1000 monotonicSec:14 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK([hud presentData:snapshot(huge, 13) now:1000 monotonicSec:15 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
     CHECK([hud.card.freeSpaceLabel isEqual:@"Ukjent"] && hud.card.canReview && face.mood == MMMinnieHungry);
 }
 
