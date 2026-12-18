@@ -84,18 +84,27 @@ BOOL MMHUDCanReview(MMHUDFreshness freshness, BOOL cleanable) {
     return cleanable && freshness.pulse == MMHUDCurrent && !freshness.estimateStale;
 }
 
+// GiB in 1/scale steps, rounded half up. Round only the remainder so INT64_MAX cannot overflow.
+static int64_t MMHUDGiBUnits(int64_t bytes, int64_t scale) {
+    const int64_t gib = 1LL << 30;
+    return bytes / gib * scale + (bytes % gib * scale + gib / 2) / gib;
+}
+
 NSString *MMHUDBytes(int64_t bytes, BOOL estimate) {
     const int64_t mib = 1LL << 20, gib = 1LL << 30;
     if (bytes < 0) return @"Ukjent";
     if (!bytes) return @"0 GiB";
     NSString *prefix = estimate ? @"ca. " : @"";
     if (bytes < mib) return [prefix stringByAppendingString:@"under 1 MiB"];
-    if (bytes < gib) return [NSString stringWithFormat:@"%@%lld MiB", prefix, (bytes + mib / 2) / mib];
+    // Pick unit and decimals from the rounded value, never the raw one: 1023.5 MiB reads
+    // 1,00 GiB, not 1024 MiB, and 10239 MiB reads 10 GiB, not 10,00 GiB beside 10240's 10 GiB.
+    if (bytes < gib - mib / 2) return [NSString stringWithFormat:@"%@%lld MiB", prefix, (bytes + mib / 2) / mib];
 
-    // Round only the remainder. Keep the comma independent of the system locale.
-    BOOL hundredths = !estimate && bytes < 10 * gib;
+    // Keep the comma independent of the system locale.
+    int64_t units = MMHUDGiBUnits(bytes, 100);
+    BOOL hundredths = !estimate && units < 1000;
     int64_t scale = hundredths ? 100 : 10;
-    int64_t units = bytes / gib * scale + (bytes % gib * scale + gib / 2) / gib;
+    if (!hundredths) units = MMHUDGiBUnits(bytes, scale);
     if (hundredths) return [NSString stringWithFormat:@"%lld,%02lld GiB", units / scale, units % scale];
     if (units % scale == 0) return [NSString stringWithFormat:@"%@%lld GiB", prefix, units / scale];
     return [NSString stringWithFormat:@"%@%lld,%lld GiB", prefix, units / scale, units % scale];

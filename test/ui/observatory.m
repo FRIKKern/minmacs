@@ -119,12 +119,22 @@ static void MMCheckNumbers(void) {
     TEXT(MMHUDBytes(mib - 1, YES), @"ca. under 1 MiB");
     TEXT(MMHUDBytes(mib, NO), @"1 MiB");
     TEXT(MMHUDBytes(3 * mib / 2, YES), @"ca. 2 MiB");
-    TEXT(MMHUDBytes(gib - 1, NO), @"1024 MiB");
+    // Unit and decimals follow the rounded value: no 1024 MiB and no 10,00 GiB.
+    TEXT(MMHUDBytes(gib - mib / 2 - 1, NO), @"1023 MiB");
+    TEXT(MMHUDBytes(gib - mib / 2 - 1, YES), @"ca. 1023 MiB");
+    TEXT(MMHUDBytes(gib - mib / 2, NO), @"1,00 GiB");
+    TEXT(MMHUDBytes(gib - mib / 2, YES), @"ca. 1 GiB");
+    TEXT(MMHUDBytes(gib - 1, NO), @"1,00 GiB");
+    TEXT(MMHUDBytes(gib - 1, YES), @"ca. 1 GiB");
     TEXT(MMHUDBytes(gib, NO), @"1,00 GiB");
     TEXT(MMHUDBytes(5 * gib / 4, NO), @"1,25 GiB");
     TEXT(MMHUDBytes(5 * gib / 4, YES), @"ca. 1,3 GiB");
     TEXT(MMHUDBytes(8 * gib, YES), @"ca. 8 GiB");
-    TEXT(MMHUDBytes(10 * gib - 1, NO), @"10,00 GiB");
+    TEXT(MMHUDBytes(10 * gib - gib / 200 - 1, NO), @"9,99 GiB");
+    TEXT(MMHUDBytes(10 * gib - gib / 200, NO), @"10 GiB");
+    TEXT(MMHUDBytes(10239 * mib, NO), @"10 GiB");
+    TEXT(MMHUDBytes(10 * gib - 1, NO), @"10 GiB");
+    TEXT(MMHUDBytes(10 * gib - 1, YES), @"ca. 10 GiB");
     TEXT(MMHUDBytes(10 * gib, NO), @"10 GiB");
     TEXT(MMHUDBytes(41 * gib + gib / 2, NO), @"41,5 GiB");
     TEXT(MMHUDBytes(INT64_MAX, YES), @"ca. 8589934592 GiB");
