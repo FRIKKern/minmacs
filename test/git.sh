@@ -190,6 +190,21 @@ printf 'changed\n' >>"$GX/away/a.txt"
 GO=$("$GT" facts "$GX/roots")
 check "  and the next walk reads its status again, since no stream sees it" "1|1" "$(gf "$GX/away" dirty)|$(gs statusRuns)"
 
+echo "-- a long commit subject is cut on a whole character"
+# A subject keeps at most 200 UTF-16 units. An emoji is two, so one that starts at unit 200 was cut in half, a lone
+# surrogate no UTF-8 or JSON holds. It now goes whole or not at all.
+GU="$G/subject/roots"; mkdir -p "$GU"; gu_e=$(printf '\360\237\230\200')
+gq init -q "$GU/split"; gc "$GU/split" a.txt one "$(printf '%0199d' 0 | tr 0 a)${gu_e}tail"
+gq init -q "$GU/whole"; gc "$GU/whole" a.txt one "$(printf '%0198d' 0 | tr 0 a)${gu_e}tail"
+GO=$("$GT" facts "$GU")
+gu() { printf '%s' "$GO" | python3 -c "
+import json,sys; j=json.load(sys.stdin); k=sys.argv[1]
+k=k if k in j['facts'] else k[len('/private'):]
+s=j['facts'][k]['subject']; want='a' * int(sys.argv[2]) + ('\U0001F600' if sys.argv[3] == 'e' else '')
+print('yes' if s == want else ascii(s))" "$1" "$2" "$3"; }
+check "git: an emoji across the 200th unit leaves the subject, not half of it" yes "$(gu "$GU/split" 199 -)"
+check "  and one that ends at the 200th unit stays whole" yes "$(gu "$GU/whole" 198 e)"
+
 echo "-- a root that is a link, issue #101"
 # A repo with a linked worktree and one in a hidden folder that only .git/worktrees names, under code, and a link root,
 # deeper than code as ~/Documents/github is deeper than the volume it leads to. The walk finds the first two by the
