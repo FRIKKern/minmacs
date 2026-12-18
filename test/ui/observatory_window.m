@@ -113,9 +113,15 @@ int main(void) { @autoreleasepool {
     CHECK(NSEqualSizes(host.window.contentView.bounds.size, MMHUDPanelSize));
     CHECK(host.window.animationBehavior == NSWindowAnimationBehaviorNone);
     CHECK(!view.card.reviewEnabled && !button.enabled);
+    // Odd widths leave half-point margins when the stage is fixed at 380 points.
+    checkLayout(host, 1021);
     checkLayout(host, 1020);
+    checkLayout(host, 1019);
     checkLayout(host, 960);
+    checkLayout(host, 959);
+    checkLayout(host, 741);
     checkLayout(host, 740);
+    checkLayout(host, 739);
     checkLayout(host, 600);
 
     MMHUDReclaim reclaim = {.cleanable = YES};
