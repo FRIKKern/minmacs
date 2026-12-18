@@ -54,6 +54,7 @@ NSString *MMHUDEstimateNotice(MMHUDFreshness freshness);
 BOOL MMHUDCanReview(MMHUDFreshness freshness, BOOL cleanable);
 
 /// Negative means unknown. Estimates use at most one decimal even below 10 GiB.
+/// Unit and decimals follow the rounded value, so no label reads 1024 MiB or 10,00 GiB.
 NSString *MMHUDBytes(int64_t bytes, BOOL estimate);
 
 extern const NSRect MMMinnieDockSlot;
