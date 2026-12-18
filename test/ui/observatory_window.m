@@ -37,6 +37,7 @@ static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
 
 static void checkUnavailable(MMObservatoryView *view, NSButton *button, MMMinnieView *face) {
     CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
+    CHECK([button.toolTip isEqual:view.card.banner] && [button.accessibilityHelp isEqual:view.card.banner]);
     CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
     CHECK(![[view valueForKey:@"summary"] stringValue].length && ![[view valueForKey:@"rows"] stringValue].length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
@@ -144,9 +145,16 @@ int main(void) { @autoreleasepool {
     [button performClick:nil];
     CHECK(presses == 1);
 
+    // The same row stays visible as the caller changes only the matching inventory.
+    MMHUDReclaim nothing = {.cleanable = NO};
+    CHECK([host reloadFromPath:path now:1000 monotonicSec:1 reclaim:&nothing completedReceipt:NO reduceMotion:YES]);
+    CHECK(!button.enabled && !view.card.banner.length && [view.card.rows isEqual:card.rows]);
+    CHECK([button.toolTip isEqual:@"Ingenting å gå gjennom"] && [button.accessibilityHelp isEqual:button.toolTip]);
+
     CHECK([host reloadFromPath:path now:1000 monotonicSec:1 reclaim:NULL completedReceipt:NO reduceMotion:NO]);
     CHECK(![[face valueForKey:@"reduceMotion"] boolValue]);
     CHECK(!view.card.reviewEnabled && !button.enabled && view.card.rows.count == 1);
+    CHECK([button.toolTip isEqual:@"Må oppdateres"] && [button.accessibilityHelp isEqual:button.toolTip]);
     // Send the action directly too, bypassing the disabled button.
     CHECK([NSApp sendAction:button.action to:button.target from:button]);
     CHECK(presses == 1);
@@ -155,6 +163,7 @@ int main(void) { @autoreleasepool {
     for (NSString *rejected in failuresToRead) {
         CHECK([host reloadFromPath:snapshotViaAlias now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
         CHECK(view.card.reviewEnabled && button.enabled);
+        CHECK(!button.toolTip.length && !button.accessibilityHelp.length);
         CHECK(![host reloadFromPath:rejected now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
         checkUnavailable(view, button, face);
         CHECK(presses == 1);
@@ -185,5 +194,6 @@ int main(void) { @autoreleasepool {
     CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
     CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
     CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
+    CHECK([button.toolTip isEqual:view.card.banner] && [button.accessibilityHelp isEqual:view.card.banner]);
     return failures ? 1 : 0;
 } }
