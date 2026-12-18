@@ -13,6 +13,9 @@ int main(void) { @autoreleasepool {
     Out(@"bytes in GB", @"1.2 GB", MMBytes(1229ull << 20));
     Out(@"bytes just under a GB read as a GB", @"1.0 GB", MMBytes((1ull << 30) - 1));
     Out(@"bytes in TB", @"1.5 TB", MMBytes(1536ull << 30));
+    Out(@"bytes just past 1023 KB read as a MB, never 1024 KB", @"1 MB", MMBytes(1023 * 1024 + 1));
+    Out(@"bytes half a KB under a MB read as a MB", @"1 MB", MMBytes((1ull << 20) - 513));
+    Out(@"1023 KB stays in KB", @"1023 KB", MMBytes(1023 * 1024));
     Out(@"a few bytes are never zero", @"1 KB", MMBytes(12));
     Out(@"zero bytes", @"0 KB", MMBytes(0));
     Out(@"duration in seconds", @"45s", MMDuration(45));
