@@ -166,7 +166,10 @@ static BOOL Run(NSString *path, NSArray *args, NSData *input, NSString *cwd, NSD
 static NSString *Trimmed(NSData *d, NSUInteger max) {
     NSString *s = [[[NSString alloc] initWithData:d ?: NSData.data encoding:NSUTF8StringEncoding] ?: @""
                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return s.length > max ? [s substringToIndex:max] : s;
+    if (s.length <= max) return s;
+    // Cut before a character that does not fit whole. An emoji is two UTF-16 units, and its first half alone is no
+    // character: the review's JSON could not carry the error then.
+    return [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:max].location];
 }
 
 static NSString *JSONText(id obj) { return [[NSString alloc] initWithData:MMReviewJSON(obj) encoding:NSUTF8StringEncoding]; }
