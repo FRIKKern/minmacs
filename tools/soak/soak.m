@@ -20,6 +20,12 @@
 #import "UI/MMSpecMenu.h"
 #import "UI/MMCardFit.h"
 
+// A fixture binary, as the bench. Without MM_TESTS, MMSetMode writes nothing (Core/MMStabilization.h), so every
+// mode stays at its default and the run stops at once with "not Idle". tools/soak/build.sh passes it.
+#ifndef MM_TESTS
+#error "tools/soak/soak.m needs -DMM_TESTS; build it with tools/soak/build.sh"
+#endif
+
 static BOOL Inside(NSString *path, NSString *dir) {
     NSString *p = path.stringByStandardizingPath, *d = dir.stringByStandardizingPath;
     return [p isEqualToString:d] || [p hasPrefix:[d stringByAppendingString:@"/"]];
@@ -134,7 +140,8 @@ int main(int argc, const char *argv[]) {
         NSMutableArray *notIdle = [NSMutableArray new];
         for (id<MMExpert> e in MMExperts()) {
             MMSetMode(e.expertID, MMModeIdle, @"soak");
-            if (MMModeFor(e.expertID) != MMModeIdle) [notIdle addObject:e.expertID];
+            // As the bench: the mode reads Idle and no scheduled review could run.
+            if (MMModeFor(e.expertID) != MMModeIdle || MMReviewAutomatic(e.expertID)) [notIdle addObject:e.expertID];
         }
         if (notIdle.count) { fprintf(stderr, "soak: not Idle: %s\n", [notIdle componentsJoinedByString:@" "].UTF8String); return 1; }
 
