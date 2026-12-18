@@ -198,6 +198,12 @@ static void Rest(void) {
     for (MMWindowSlice *sl in arcs) arcSum += sl.bytes;
     T(@"rest: the ring has at most 8 slices, the smallest merged into Everything else", @"8 rest:else yes 3",
       [NSString stringWithFormat:@"%lu %@ %@ %lu", (unsigned long)arcs.count, arcs.lastObject.group, YN(arcSum == 1045 * MB), (unsigned long)MMWindowRestArcs([many subarrayWithRange:NSMakeRange(8, 3)]).count]);
+    // No Everything else row: k7, k8 and k9 share the last slice under its key, never k7's, while eight rows keep theirs.
+    NSArray<MMWindowSlice *> *noElse = MMWindowRestArcs([many subarrayWithRange:NSMakeRange(0, 10)]);
+    NSArray<MMWindowSlice *> *eight = MMWindowRestArcs([many subarrayWithRange:NSMakeRange(0, 8)]);
+    T(@"rest: with no Everything else row, the rows past the room merge under its key, and eight rows keep their own", @"8 rest:else 276 rest:k7 8",
+      [NSString stringWithFormat:@"%lu %@ %llu %@ %lu", (unsigned long)noElse.count, noElse.lastObject.group, (unsigned long long)(noElse.lastObject.bytes / MB),
+       eight.lastObject.group, (unsigned long)eight.count]);
 
     // Quiet unless really unusual: a grown category says so, a calm one keeps its count.
     NSMutableArray *flat = [NSMutableArray new], *climb = [NSMutableArray new], *small = [NSMutableArray new];
