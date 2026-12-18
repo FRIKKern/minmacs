@@ -73,3 +73,7 @@ NSArray<NSString *> *MMClutterRunningQuitFirst(MMClutterKind *kind);
 /// MMRunningApps.
 typedef NSArray<NSString *> *(^MMClutterAppsProvider)(void);
 void MMClutterUseRunningApps(MMClutterAppsProvider provider);
+#ifdef MM_TESTS
+/// The tail of a cleanup tool's output that a run, its dry run in <noonoo>/commands.json and its error keep.
+NSString *MMClutterOutputTailForTests(NSString *s, NSUInteger n);
+#endif
