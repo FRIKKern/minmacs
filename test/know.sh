@@ -70,6 +70,14 @@ print(" ".join("%s:%s" % (s, "no" if agents_probe.transcript_age(row, s)[0] is N
                for s in ("real", "*", "?eal", "[r]eal", "../p/real", "..", "")))
 PYEOF
 )"
+# The reference probe writes a project under the home with ~, as MMInvestigate's Tilde: a sibling folder whose name
+# starts with the home's, or the home's path again deeper down, is not the home.
+check "the reference probe shortens only the home and paths inside it to ~" "~ ~/p /h/mmbobby/p /x/h/mmbob/p ~/a/h/mmbob" \
+  "$(HOME=/h/mmbob python3 -I -B - "$PWD/tools" <<'PYEOF'
+import sys; sys.path.insert(0, sys.argv[1]); import agents_probe
+print(" ".join(agents_probe.tilde(p) for p in ("/h/mmbob", "/h/mmbob/p", "/h/mmbobby/p", "/x/h/mmbob/p", "/h/mmbob/a/h/mmbob")))
+PYEOF
+)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
