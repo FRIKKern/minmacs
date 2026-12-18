@@ -33,6 +33,16 @@ int main(void) { @autoreleasepool {
     Out(@"plural of zero", @"0 worktrees", MMPlural(0, @"worktree"));
     Out(@"cut at the tail", @"checkout-f…", MMCut(@"checkout-flow-fix", 11));
     Out(@"no cut when it fits", @"short", MMCut(@"short", 11));
+    Out(@"a column cuts plain text to its width less a space", @"checkout-f… ", MMColumn(@"checkout-flow-fix", 12));
+    Out(@"a column that fits is padded", @"short     ", MMColumn(@"short", 10));
+    // An emoji and a decomposed accent are two UTF-16 units each: a cut by units once kept 4 of them in 10 places.
+    Out(@"a column of emoji keeps as many as its width allows", @"🎉🎉🎉🎉🎉🎉🎉🎉… ",
+        MMColumn([@"" stringByPaddingToLength:22 withString:@"🎉" startingAtIndex:0], 10));
+    Out(@"a column of decomposed accents keeps as many as its width allows", @"éééééééé… ",
+        [MMColumn([@"" stringByPaddingToLength:22 withString:@"e\u0301" startingAtIndex:0], 10) precomposedStringWithCanonicalMapping]);
+    Out(@"a right column of emoji keeps as many as its width allows", @"🎉🎉🎉🎉🎉🎉🎉🎉… ",
+        MMColumnRight([@"" stringByPaddingToLength:22 withString:@"🎉" startingAtIndex:0], 10));
+    Out(@"a column cut drops a space before the ellipsis", @"ab…  ", MMColumn(@"ab  cdefgh", 5));
     Out(@"sentence", @"Stays.", MMSentence(@"stays"));
     Out(@"capitalized title keeps its end", @"Vite server", MMCapitalized(@"vite server"));
     Out(@"an app name drops its parentheses", @"T3 Code Beta", MMAppName(@"T3 Code (Beta)"));
