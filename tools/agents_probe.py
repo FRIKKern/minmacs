@@ -147,6 +147,14 @@ def signals(row, surface, p, procs, held):
             if [n for n in held_names if not want or want.lower() in n.lower()]: reasons.append("holds a sleep assertion")
     return reasons, cpu, sid, age
 
+def tilde(path):
+    """path with the home folder as ~, as MMInvestigate's Tilde: only the home itself or a path inside it.
+    A sibling such as /Users/bobby under the home /Users/bob stays whole, and a later copy of the home is kept."""
+    home = os.path.expanduser("~")
+    if len(home) <= 1 or not path: return path
+    if path == home: return "~"
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
 def classify(row, surface, p, procs, reasons, cpu, sid, age, hosted):
     cwd = sh("lsof", "-a", "-p", str(p["pid"]), "-d", "cwd", "-Fn")
     cwd = next((l[1:] for l in cwd.splitlines() if l.startswith("n")), "")
@@ -155,7 +163,7 @@ def classify(row, surface, p, procs, reasons, cpu, sid, age, hosted):
     out = dict(harness=row["name"], id=row["id"], surface=surface["kind"], pid=p["pid"], tty=p["tty"],
                state=state, why=", ".join(reasons), cpu=round(cpu, 1),
                children=len(p["kids"]), session=sid, transcript_age=None if age is None else round(age),
-               project=cwd.replace(os.path.expanduser("~"), "~"))
+               project=tilde(cwd))
     if hosted: out["hosted"] = hosted
     return out
 
