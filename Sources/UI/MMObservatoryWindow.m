@@ -14,7 +14,7 @@ MMHUDMode MMObservatoryModeForAppearanceName(NSAppearanceName name) {
     return MMHUDLight;
 }
 
-NSString *MMObservatorySnapshotPathForHome(NSString *home) {
+NSString * _Nullable MMObservatorySnapshotPathForHome(NSString * _Nullable home) {
     if (![home hasPrefix:@"/"] || [home containsString:@"\0"]) return nil;
     return [home stringByAppendingPathComponent:@"Library/Application Support/MinMacs/v2/" MMHUDFile];
 }
@@ -23,10 +23,12 @@ NSString *MMObservatorySnapshotPathForHome(NSString *home) {
 static int MMOpenHUDSnapshot(NSString *path) {
     if (!path.length || [path containsString:@"\0"] || [path hasSuffix:@"/"]) return -1;
     NSString *parent = path.stringByDeletingLastPathComponent;
-    const char *directory = parent.length ? parent.fileSystemRepresentation : ".";
-    const char *leaf = path.lastPathComponent.fileSystemRepresentation;
-    char resolved[PATH_MAX];
-    if (!directory || !leaf || !realpath(directory, resolved)) return -1;
+    if (!parent.length) parent = @".";
+    // The fileSystemRepresentation getter can throw for unencodable paths.
+    char directory[PATH_MAX], leaf[PATH_MAX], resolved[PATH_MAX];
+    if (![parent getFileSystemRepresentation:directory maxLength:sizeof directory] ||
+        ![path.lastPathComponent getFileSystemRepresentation:leaf maxLength:sizeof leaf] ||
+        !realpath(directory, resolved)) return -1;
 
     int dirfd = open(resolved, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
     if (dirfd < 0) return -1;
@@ -117,10 +119,12 @@ static NSData *MMHUDSnapshot(NSString *path) {
     return self;
 }
 
-- (BOOL)reloadFromHome:(NSString *)home now:(uint64_t)now monotonicSec:(uint64_t)mono
+- (BOOL)reloadFromHome:(NSString * _Nullable)home now:(uint64_t)now monotonicSec:(uint64_t)mono
                reclaim:(const MMHUDReclaim *)reclaim completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion {
-    // The reader rejects an empty path before resolving or opening anything.
-    NSString *path = MMObservatorySnapshotPathForHome(home) ?: @"";
+    NSString *path = MMObservatorySnapshotPathForHome(home);
+    if (!path)
+        return [_observatory presentData:[NSData data] now:now monotonicSec:mono reclaim:reclaim
+                        completedReceipt:completed reduceMotion:reduceMotion];
     return [self reloadFromPath:path now:now monotonicSec:mono reclaim:reclaim
                completedReceipt:completed reduceMotion:reduceMotion];
 }
