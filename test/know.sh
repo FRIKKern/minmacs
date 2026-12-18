@@ -52,6 +52,13 @@ sed 's/"floor_percent": 0/"floor_percent": true/' test/know/rows/cpu/fake-cpu.js
 bout=$(python3 tools/validate_row.py "$K/badrows/bool/fake-cpu.json" 2>&1); brc=$?
 check "the validator fails a row with true for a number" "1 1" \
   "$brc $(printf '%s\n' "$bout" | grep -c 'floor_percent: expected number')"
+# NaN or Infinity is not JSON: MinMacs's NSJSONSerialization skips the row, so the validator must fail it too.
+mkdir -p "$K/badrows/nan"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_seconds']=float('nan'); json.dump(r, open(sys.argv[2],'w'))" \
+  "$R/fake-agent.json" "$K/badrows/nan/fake-agent.json"
+nout=$(python3 tools/validate_row.py "$K/badrows/nan/fake-agent.json" 2>&1); nrc=$?
+check "the validator fails a row with NaN, which is not JSON" "1 1 0" \
+  "$nrc $(printf '%s\n' "$nout" | grep -c 'not JSON: NaN is not allowed') $(printf '%s\n' "$nout" | grep -c Traceback)"
 # A typo in a working signal must fail, or the registry quietly falls back to its defaults.
 mkdir -p "$K/badrows/typo"
 python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_second']=5; json.dump(r, open(sys.argv[2],'w'))" \
