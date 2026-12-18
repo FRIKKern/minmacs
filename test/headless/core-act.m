@@ -113,6 +113,32 @@ static void Lid(void) {
 - (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
 @end
 
+/// The words a mode's plan gives for a go the review is not sure enough of. 0.796 rounds to 80%, which is what
+/// Proactive needs, so the words would say it is sure enough and still keep it.
+static NSString *ShortWhy(double confidence, MMMode mode) {
+    MMHeadlessAction *policy = [MMHeadlessAction new];
+    MMFinding *f = [MMFinding expert:@"core" kind:@"cache" stableKey:@"sure-fixture" build:^(MMFindingBuilder *b) {
+        b.title = @"fixture";
+        b.path = Path(@"sure-target");
+        b.proposal = [MMProposal verb:@"clean" title:@"Clean" reversibility:MMReversibleTrash];
+    }];
+    MMVerdict *v = [MMVerdict new];
+    v.kind = MMVerdictGo; v.word = @"go"; v.confidence = confidence; v.findingID = f.findingID; v.madeAt = NSDate.date;
+    MMReview *r = [MMReview new];
+    r.expert = @"core"; r.at = NSDate.date; r.mode = mode; r.verdicts = @{f.findingID: v};
+    MMPlanEntry *e = MMPlan(@[f], [policy factsFor:0], r, mode, policy).firstObject;
+    return e.act ? @"act" : e.why;
+}
+
+static void ShortConfidence(void) {
+    Check([ShortWhy(0.796, MMModeProactive) isEqualToString:@"the review is 79% sure; Proactive needs 80%"],
+          @"a confidence just under Proactive's is never shown as 80%");
+    Check([ShortWhy(0.75, MMModeProactive) isEqualToString:@"the review is 75% sure; Proactive needs 80%"],
+          @"a whole percent under Proactive's is shown as it is");
+    Check([ShortWhy(0.596, MMModeEager) isEqualToString:@"the review is 59% sure"],
+          @"a confidence just under Eager's is never shown as 60%");
+}
+
 static atomic_uint rejectedCommits;
 
 static int RejectCommit(void *context) {
@@ -166,6 +192,7 @@ int main(void) {
         Require(NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length && NSProcessInfo.processInfo.environment[@"MINMACS_INSOMNIA_CMD"].length,
                 @"run through core-act.sh");
         PathsAndOutput();
+        ShortConfidence();
         RunCommands();
         Lid();
         UnwritableUndoLog();

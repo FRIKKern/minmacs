@@ -236,6 +236,13 @@ NSString *MMMustKeep(MMFinding *f, MMFacts *facts, MMReview *r, id<MMExpertPolic
 @implementation MMPlanEntry
 @end
 
+/// A confidence below need as a whole percent. Rounding would say 80% for 0.796, as sure as Proactive needs, so the
+/// percent is cut down and stays under need's own.
+static long ShortPercent(double confidence, double need) {
+    double shown = floor(confidence * 100), most = round(need * 100) - 1;
+    return (long)MAX(0, shown < most ? shown : most);
+}
+
 /// What a mode does to a finding that MustKeep lets go. Sets *act and returns why.
 static NSString *ModeDecides(MMFinding *f, MMReview *r, MMMode m, id<MMExpertPolicy> policy, BOOL *act) {
     *act = NO;
@@ -254,7 +261,7 @@ static NSString *ModeDecides(MMFinding *f, MMReview *r, MMMode m, id<MMExpertPol
         if (f.proposal.reversibility == MMReversibleBundle) return @"it holds commits on no remote; Proactive keeps it, and Eager may act after a git bundle";
         if (v.kind != MMVerdictGo) return v.kind == MMVerdictKeep ? [@"the review keeps it: " stringByAppendingString:about] : @"the review is not sure";
         if (v.keepEvidence.length) return [@"evidence: " stringByAppendingString:v.keepEvidence];
-        if (v.confidence < kSureConfidence) return [NSString stringWithFormat:@"the review is %.0f%% sure; Proactive needs %.0f%%", v.confidence * 100, kSureConfidence * 100];
+        if (v.confidence < kSureConfidence) return [NSString stringWithFormat:@"the review is %ld%% sure; Proactive needs %.0f%%", ShortPercent(v.confidence, kSureConfidence), kSureConfidence * 100];
         *act = YES;
         return about.length ? about : @"the review lets it go";
     }
@@ -264,7 +271,7 @@ static NSString *ModeDecides(MMFinding *f, MMReview *r, MMMode m, id<MMExpertPol
     }
     if (v.kind == MMVerdictGo && v.keepEvidence.length) return [@"evidence: " stringByAppendingString:v.keepEvidence];
     if (v.kind == MMVerdictGo) return r.judgeError.length ? [@"the judge failed: " stringByAppendingString:r.judgeError]
-                                                         : [NSString stringWithFormat:@"the review is %.0f%% sure", v.confidence * 100];
+                                                         : [NSString stringWithFormat:@"the review is %ld%% sure", ShortPercent(v.confidence, kMinConfidence)];
     return v.kind == MMVerdictKeep ? [@"the review keeps it: " stringByAppendingString:about] : @"the review is not sure";
 }
 
