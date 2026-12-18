@@ -14,6 +14,12 @@ NSString * _Nullable MMObservatorySnapshotPathForHome(NSString *home);
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
 @property (nonatomic, readonly) MMObservatoryView *observatory;
 
+/// Reload the default snapshot for an absolute, NUL-free home. An invalid home
+/// clears the card and preserves the cursor without accessing the filesystem.
+- (BOOL)reloadFromHome:(NSString *)home now:(uint64_t)now monotonicSec:(uint64_t)mono
+               reclaim:(const MMHUDReclaim * _Nullable)reclaim
+      completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion;
+
 /// Read one hud.state.v1. The parent may contain links, but the file itself
 /// must be a regular file, never a link. A failed read or rejected document
 /// clears the visible card and preserves the cursor.

@@ -21,6 +21,13 @@ static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
     CHECK(NSMidX(frame) == width / 2 && NSContainsRect(window.contentView.bounds, frame));
 }
 
+static void checkUnavailable(MMObservatoryView *view, NSButton *button, MMMinnieView *face) {
+    CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
+    CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
+    CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
+    CHECK([NSApp sendAction:button.action to:button.target from:button]);
+}
+
 int main(void) { @autoreleasepool {
     checkGlass(NSAppearanceNameAqua, MMHUDLight, 0xFAFDFB);
     checkGlass(NSAppearanceNameDarkAqua, MMHUDDark, 0x151A17);
@@ -39,12 +46,12 @@ int main(void) { @autoreleasepool {
     NSString *home = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     if (!home.length) return 1;
     NSFileManager *files = NSFileManager.defaultManager;
-    NSString *dir = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-    CHECK([MMObservatorySnapshotPathForHome(dir) isEqual:
-           [dir stringByAppendingString:@"/Library/Application Support/MinMacs/v2/hud.state.json"]]);
-    CHECK(![files fileExistsAtPath:dir]);
-    if (![files createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]) return 1;
+    NSString *fixtureHome = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *dir = [fixtureHome stringByAppendingPathComponent:@"Library/Application Support/MinMacs/v2"];
     NSString *path = [dir stringByAppendingPathComponent:@"hud.state.json"];
+    CHECK([MMObservatorySnapshotPathForHome(fixtureHome) isEqual:path]);
+    CHECK(![files fileExistsAtPath:fixtureHome]);
+    if (![files createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL]) return 1;
     NSString *link = [dir stringByAppendingPathComponent:@"link"];
     NSString *alias = [home stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSString *snapshotViaAlias = [alias stringByAppendingPathComponent:path.lastPathComponent];
@@ -91,7 +98,7 @@ int main(void) { @autoreleasepool {
     checkLayout(host, 600);
 
     MMHUDReclaim reclaim = {.cleanable = YES};
-    CHECK([host reloadFromPath:path now:1000 monotonicSec:0 reclaim:&reclaim completedReceipt:NO reduceMotion:YES]);
+    CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:0 reclaim:&reclaim completedReceipt:NO reduceMotion:YES]);
     CHECK([view.card.title isEqual:@"▲ Under press"] && [view.card.summary containsString:@"CPU 18 %"]);
     CHECK([view.card.rows isEqual:@[@"Bygg  1"]] && !view.card.banner.length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
@@ -108,8 +115,9 @@ int main(void) { @autoreleasepool {
         NSAppearanceName name = base;
         if (contrast) name = [base isEqual:NSAppearanceNameDarkAqua] ? NSAppearanceNameAccessibilityHighContrastDarkAqua
                                                                     : NSAppearanceNameAccessibilityHighContrastAqua;
+        CHECK([[host.window.contentView.effectiveAppearance bestMatchFromAppearancesWithNames:names] isEqual:name]);
         CHECK([[view.effectiveAppearance bestMatchFromAppearancesWithNames:names] isEqual:name]);
-        CHECK(view.card == card);
+        CHECK(view.card == card && button.enabled && presses == 0);
     }
     CHECK(button.enabled && view.card.reviewEnabled && presses == 0);
     [button performClick:nil];
@@ -127,15 +135,21 @@ int main(void) { @autoreleasepool {
         CHECK([host reloadFromPath:snapshotViaAlias now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
         CHECK(view.card.reviewEnabled && button.enabled);
         CHECK(![host reloadFromPath:rejected now:1000 monotonicSec:2 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
-        CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
-        CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
-        CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
-        CHECK([NSApp sendAction:button.action to:button.target from:button]);
+        checkUnavailable(view, button, face);
         CHECK(presses == 1);
     }
 
-    // Replaying after a failed read still ages from the original observation.
-    CHECK([host reloadFromPath:path now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    // A truncated NUL-containing home would point at the valid fixture.
+    for (NSString *invalid in @[@"relative", @"", [fixtureHome stringByAppendingString:@"\0suffix"]]) {
+        CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:3 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+        CHECK(view.card.reviewEnabled && button.enabled && view.card.rows.count == 1);
+        CHECK(![host reloadFromHome:invalid now:1000 monotonicSec:3 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
+        checkUnavailable(view, button, face);
+        CHECK(presses == 1);
+    }
+
+    // Neither failed reads nor invalid homes restart the original snapshot's age.
+    CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
     CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
     return failures ? 1 : 0;
 } }
