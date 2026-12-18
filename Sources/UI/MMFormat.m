@@ -5,7 +5,8 @@ NSString *MMBytes(uint64_t b) {
     // Each unit starts where the smaller one would round up to 1024, so "1024 MB" never shows.
     if (b >= T - G / 20) return [NSString stringWithFormat:@"%.1f TB", b / T];
     if (b >= G - M / 2) return [NSString stringWithFormat:@"%.1f GB", b / G];
-    if (b >= M - K / 2) return [NSString stringWithFormat:@"%.0f MB", b / M];
+    // KB rounds up, so anything past 1023 KB would read "1024 KB": MB starts there.
+    if (b > M - K) return [NSString stringWithFormat:@"%.0f MB", b / M];
     // Under a kilobyte rounds up, so something that holds bytes never reads as zero.
     return [NSString stringWithFormat:@"%.0f KB", ceil(b / K)];
 }
