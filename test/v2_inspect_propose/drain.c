@@ -44,7 +44,9 @@ int main(int argc, char **argv) {
     signals = 0;
     bool overlapped = MMProbeRun(argv[1],"fixture","discover",NULL,&reply);
     assert(getpgid(child) == group && !kill(child,SIGKILL));
-    for (unsigned i = 0; i < 100 && !killpg(group,0); i++) usleep(10000);
+    // Orphaned, the grandchild is reaped by launchd. Until then Darwin keeps its
+    // group, and killpg(group,0) can fail with EPERM first: wait for ESRCH.
+    for (unsigned i = 0; i < 300 && !(killpg(group,0) == -1 && errno == ESRCH); i++) usleep(10000);
     assert(killpg(group,0) == -1 && errno == ESRCH);
     assert(!overlapped && launches == 1 && !signals);
     reused = 1;
