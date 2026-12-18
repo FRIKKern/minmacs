@@ -74,11 +74,18 @@ static NSString *Fit(NSString *s, NSUInteger width) {
     s = s ?: @"";
     if (width < 2 || !s.length) return @"";
     if (Chars(s) <= width - 1) return s;
-    // MMCut counts UTF-16 units. Cut on whole characters until it fits, leaving the column's last place as a space.
-    NSUInteger n = width - 1;
-    NSString *c = MMCut(s, n);
-    while (Chars(c) > width - 1 && n > 1) c = MMCut(s, --n);
-    return c;
+    // Keep width - 2 whole characters and the ellipsis, leaving the column's last place as a space. Counted as a
+    // person counts them, not in UTF-16 units as MMCut does: an emoji or a decomposed accent takes two units, and a
+    // cut by units gave a name of them only half its column.
+    __block NSUInteger kept = 0, end = 0;
+    [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences | NSStringEnumerationSubstringNotRequired
+                       usingBlock:^(NSString *x, NSRange r, NSRange er, BOOL *stop) {
+        if (kept == width - 2) { *stop = YES; return; }
+        kept++;
+        end = NSMaxRange(r);
+    }];
+    NSString *head = [[s substringToIndex:end] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    return [head stringByAppendingString:@"…"];
 }
 
 NSString *MMColumn(NSString *s, NSUInteger width) {
