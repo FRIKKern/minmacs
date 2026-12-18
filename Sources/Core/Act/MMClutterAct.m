@@ -262,7 +262,7 @@ int64_t MMClutterFreedFromOutput(NSString *output) {
     static NSRegularExpression *size, *words;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        size = [NSRegularExpression regularExpressionWithPattern:@"([0-9]+(?:\\.[0-9]+)?)\\s?([kKMGT]i?B|B|bytes)(?![A-Za-z])" options:0 error:nil];
+        size = [NSRegularExpression regularExpressionWithPattern:@"(?<![0-9])([0-9][0-9.,]*[0-9]|[0-9])\\s?([kKMGT]i?B|B|bytes)(?![A-Za-z])" options:0 error:nil];
         words = [NSRegularExpression regularExpressionWithPattern:@"free|reclaim|remov|delet|total|would" options:NSRegularExpressionCaseInsensitive error:nil];
     });
     int64_t found = -1;
@@ -271,7 +271,11 @@ int64_t MMClutterFreedFromOutput(NSString *output) {
         if (![words firstMatchInString:line options:0 range:all]) continue;
         NSTextCheckingResult *m = [size matchesInString:line options:0 range:all].lastObject;
         if (!m) continue;
-        double n = [line substringWithRange:[m rangeAtIndex:1]].doubleValue;
+        NSString *digits = [line substringWithRange:[m rangeAtIndex:1]];
+        // "1,234 MB" groups thousands in one locale and "1,5 GB" marks the decimal in another. Read in part, either
+        // is a wrong size, 234 MB or 5 GB, so a line whose last size is more than digits and one point names none.
+        if ([digits containsString:@","] || [digits componentsSeparatedByString:@"."].count > 2) { found = -1; continue; }
+        double n = digits.doubleValue;
         NSString *u = [line substringWithRange:[m rangeAtIndex:2]];
         double scale = 1;
         if (u.length >= 2 && ![u isEqualToString:@"bytes"]) {

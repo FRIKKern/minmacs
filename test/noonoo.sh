@@ -606,6 +606,10 @@ NNROW
   check "noonoo: the last dry run is a fact of the item" "$((nnx_kb * 1000)) 0" "$(nnx_show "$nnx_c" 'j["command"]["lastDryRun"]["wouldFree"], j["command"]["lastDryRun"]["exit"]' | tr -d '(),')"
   check "noonoo: what the tool output says is read in bytes" "1500000000 356515840 12000 -1" \
     "$(nnx freed 'Total reclaimed space: 1.5GB') $(nnx freed 'This operation would free approximately 340MiB of disk space.') $(nnx freed 'Deleted 12 kB') $(nnx freed 'Removed 3 packages')"
+  # A comma groups thousands in one locale and marks the decimal in another: never read as its last digits, 234 MB or
+  # 5 GB, and never as an earlier line's size either.
+  check "noonoo: a size with a comma or two points in it is read as none" "-1 -1 -1 -1" \
+    "$(nnx freed 'Total reclaimed space: 1,234 MB') $(nnx freed 'would free 1,5 GB') $(nnx freed 'would free 1.2.3 GB') $(nnx freed "$(printf 'Would remove: a (12MB)\nThis operation would free approximately 1,234MB of disk space.')")"
   check "noonoo: a row with no dry-run form says the last scan's size and runs nothing" "yes 1" \
     "$(nnx verb clean "$nnx_n" --command --dry-run 2>/dev/null | grep -q "would run $nnx_tool prune on .*by the last scan. It cannot be undone." && echo yes || echo no) $(nnx_files nodry)"
 
