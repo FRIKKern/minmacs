@@ -10,7 +10,13 @@
 #import "UI/MMFormat.h"
 #include <limits.h>
 
-static NSString *Pct(double v) { return [NSString stringWithFormat:v < 10 ? @"%.2f %%" : @"%.1f %%", v]; }
+/// A percent of one core: two decimals under 10. The rounded value picks the form, so a percent just under 10, such
+/// as 9.996, reads "10.0 %" as 10 does, never "10.00 %". Not static, so test/cli/self.m checks the very function.
+NSString *MMSelfCPUText(double v);
+NSString *MMSelfCPUText(double v) {
+    NSString *two = [NSString stringWithFormat:@"%.2f", v];
+    return [NSString stringWithFormat:@"%@ %%", two.doubleValue < 10 ? two : [NSString stringWithFormat:@"%.1f", v]];
+}
 static NSString *Mark(double v, double budget) { return v > budget ? @"over the budget" : @"within the budget"; }
 
 /// The seconds self measures over: --window, or 5 without it. 0 for a word, a flag self does not take or a bad
@@ -49,10 +55,10 @@ int MMSelfVerb(MMArgs *a) {
     double cpuNow = [now[@"cpuPercent"] doubleValue], cpuAll = [all[@"cpuPercent"] doubleValue];
     double wakeNow = [now[@"idleWakeupsPerSecond"] doubleValue], wakeAll = [all[@"idleWakeupsPerSecond"] doubleValue];
     [a print:@"MinMacs %@%@, pid %d, running for %@", version, build.length ? [@", build " stringByAppendingString:build] : @"", pid, MMDuration(second.running) ?: @"a few seconds"];
-    [a print:@"Now, over %g s:  CPU %@, %.2f idle wakeups a second", window, Pct(cpuNow), wakeNow];
-    [a print:@"Since launch:   CPU %@, %@ of %g %%; %.2f idle wakeups a second, %@ of %g", Pct(cpuAll), Mark(cpuAll, MMSelfBudgetCPU), MMSelfBudgetCPU,
+    [a print:@"Now, over %g s:  CPU %@, %.2f idle wakeups a second", window, MMSelfCPUText(cpuNow), wakeNow];
+    [a print:@"Since launch:   CPU %@, %@ of %g %%; %.2f idle wakeups a second, %@ of %g", MMSelfCPUText(cpuAll), Mark(cpuAll, MMSelfBudgetCPU), MMSelfBudgetCPU,
              wakeAll, Mark(wakeAll, MMSelfBudgetWakeups), MMSelfBudgetWakeups];
-    [a print:@"Tools it ran:   %@ CPU, %.1f s in all, counted once each has ended", Pct([all[@"childCpuPercent"] doubleValue]), second.childCPU];
+    [a print:@"Tools it ran:   %@ CPU, %.1f s in all, counted once each has ended", MMSelfCPUText([all[@"childCpuPercent"] doubleValue]), second.childCPU];
     [a print:@"Memory:         %.1f MB now, %@ of %llu MB; %.1f MB at most", second.footprint / 1048576.0,
              second.footprint > MMSelfBudgetMemory ? @"over the budget" : @"within the budget", MMSelfBudgetMemory / 1048576, second.peak / 1048576.0];
     [a print:@"Disk:           %.1f MB written, %.1f MB read since launch", second.written / 1e6, second.read / 1e6];
