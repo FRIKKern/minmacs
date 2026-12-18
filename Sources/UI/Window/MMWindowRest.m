@@ -145,7 +145,10 @@ NSArray<MMWindowSlice *> *MMWindowRestArcs(NSArray<MMWindowRow *> *rows) {
             [out addObject:s];
             continue;
         }
+        // A slice of one row keeps that row's key. Once a second row joins it, it is no one row's: Everything else's key
+        // names it, also with no Everything else row, so pointing at the first row never lights the others' bytes.
         if (!last) { last = [MMWindowSlice new]; last.group = hasElse ? MMWindowRestElseKey : r.key; }
+        else last.group = MMWindowRestElseKey;
         last.bytes += r.bytes;
     }
     if (last) [out addObject:last];
