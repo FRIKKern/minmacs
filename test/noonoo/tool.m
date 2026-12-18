@@ -14,6 +14,7 @@
 //   tool ask <path> <by>                          the row's own command for the item at path, through MMRunAction as by asks;
 //                                                 NN_CMD_TIMEOUT sets its time limit. Prints the record as JSON, or the refusal
 //   tool freed <text>                             what MMClutterFreedFromOutput reads from text
+//   tool tail                                     cuts of a tool output tail inside, before and in a flag after an emoji
 // NN_RUNNING_APPS names the bundle ids that count as running, comma separated, for the rows' quitFirst.
 // NN_PROJECTS names the checkouts, colon separated, as the index keeps them, each with its resolved path as realPath. NN_MERGED names the worktree whose git facts say squash-merged.
 // NN_AGENT_CWD adds a working agent session in that folder. With NN_AGENT_PID it runs as that process, and the facts
@@ -442,6 +443,16 @@ int main(int argc, const char *argv[]) {
         }
         if ([cmd isEqualToString:@"freed"] && args.count > 1) {
             printf("%lld\n", (long long)MMClutterFreedFromOutput([[args subarrayWithRange:NSMakeRange(1, args.count - 1)] componentsJoinedByString:@" "]));
+            return 0;
+        }
+        if ([cmd isEqualToString:@"tail"]) {
+            // a, b, the two halves of 😀, c, d: a cut of 3 lands inside 😀, a cut of 4 just before it. A flag is two
+            // composed halves of two units each.
+            NSString *inside = MMClutterOutputTailForTests(@"ab\U0001F600cd", 3);
+            NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"output": inside} options:0 error:nil];
+            printf("%s %lu %lu %s %lu %s\n", inside.UTF8String ?: "(half)", (unsigned long)MMClutterOutputTailForTests(@"ab\U0001F600cd", 4).length,
+                   (unsigned long)MMClutterOutputTailForTests(@"x\U0001F1F3\U0001F1F4!", 3).length, MMClutterOutputTailForTests(@"ok", 300).UTF8String,
+                   (unsigned long)MMClutterOutputTailForTests(nil, 300).length, json ? "json" : "no-json");
             return 0;
         }
         if ([cmd isEqualToString:@"ask"] && args.count > 2) {
