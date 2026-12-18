@@ -60,7 +60,8 @@ NSString *MMClutterCommandTitle(MMClutterKind *kind);
 /// What a cleanup tool's output says it frees or would free, in bytes, or -1 when it names no size.
 /// Reads the last size on a line that says free, reclaim, remove, delete, total or would, such as Docker's
 /// "Total reclaimed space: 1.2GB" or Homebrew's "would free approximately 340MB". kB, MB, GB and TB count in
-/// thousands, KiB, MiB, GiB and TiB in 1024s.
+/// thousands, KiB, MiB, GiB and TiB in 1024s. A size written with a comma, such as "1,234 MB" or "1,5 GB", or with
+/// two points is not read: that line names no size, and -1 holds unless a later line names one.
 int64_t MMClutterFreedFromOutput(NSString *output);
 /// The last dry run of a row's command, as -[MMClutterCommandAction lastDryRun] gave it, kept in
 /// <noonoo>/commands.json. nil before the first. It reads the file again only when the file changed, so it stats the
