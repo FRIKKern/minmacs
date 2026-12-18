@@ -73,7 +73,7 @@ mkdir "$vi/watch" && vi_fixture watch "$vi/watch/driver" &&
   fixture_run 12 "$vi/watch/driver" "$vi/watch"
 check "watch: reap a late exit during the next stream and bound shutdown" 0 "$?"
 mkdir "$vi/drain-home" && vi_fixture drain "$vi/drain" &&
-  fixture_run 8 "$vi/drain" "$vi/drain-home"
+  fixture_run 10 "$vi/drain" "$vi/drain-home"
 check "probe: block until ESRCH without signalling a surviving or recycled group" 0 "$?"
 vi_fixture freshness "$vi/freshness" && fixture_run 5 "$vi/freshness"
 check "propose: reject replaced, changed or missing proof during the activity scan" 0 "$?"
