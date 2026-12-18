@@ -537,9 +537,18 @@ static NSString *Quoted(NSArray<NSString *> *argv) {
     return [parts componentsJoinedByString:@" "];
 }
 
+/// The last max UTF-16 units of s, never starting inside an emoji or other composed character: a cut that would land
+/// in one starts after it, so the tail is never half a character and never longer than max.
 static NSString *Tail(NSString *s, NSUInteger max) {
-    return s.length > max ? [s substringFromIndex:s.length - max] : (s ?: @"");
+    if (s.length <= max) return s ?: @"";
+    NSUInteger from = s.length - max;
+    NSRange first = [s rangeOfComposedCharacterSequenceAtIndex:from];
+    return [s substringFromIndex:first.location == from ? from : NSMaxRange(first)];
 }
+
+#ifdef MM_TESTS
+NSString *MMUndoTailForTests(NSString *s, NSUInteger max) { return Tail(s, max); }
+#endif
 
 #pragma mark - The engine
 
