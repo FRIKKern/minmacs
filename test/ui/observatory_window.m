@@ -7,6 +7,20 @@
 static unsigned failures;
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "observatory_window.m:%d: %s\n", __LINE__, #expr); failures++; } } while (0)
 
+// Count calls to the file reader, including attempts with an empty path.
+@interface MMFixtureWindow : MMObservatoryWindow
+@property (nonatomic, readonly) NSUInteger reads;
+@end
+
+@implementation MMFixtureWindow
+- (BOOL)reloadFromPath:(NSString *)path now:(uint64_t)now monotonicSec:(uint64_t)mono
+               reclaim:(const MMHUDReclaim *)reclaim completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion {
+    _reads++;
+    return [super reloadFromPath:path now:now monotonicSec:mono reclaim:reclaim
+               completedReceipt:completed reduceMotion:reduceMotion];
+}
+@end
+
 static void checkGlass(NSAppearanceName name, MMHUDMode expected, uint32_t rgb) {
     MMHUDMode mode = MMObservatoryModeForAppearanceName(name);
     CHECK(mode == expected && MMHUDEvergreen[MMHUDGlass][mode] == rgb);
@@ -24,6 +38,7 @@ static void checkLayout(MMObservatoryWindow *host, CGFloat width) {
 static void checkUnavailable(MMObservatoryView *view, NSButton *button, MMMinnieView *face) {
     CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
     CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
+    CHECK(![[view valueForKey:@"summary"] stringValue].length && ![[view valueForKey:@"rows"] stringValue].length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
     CHECK([NSApp sendAction:button.action to:button.target from:button]);
 }
@@ -74,7 +89,13 @@ int main(void) { @autoreleasepool {
     CHECK([[NSData data] writeToFile:empty atomically:NO]);
     CHECK(mkfifo(pipe.fileSystemRepresentation, 0600) == 0);
 
-    NSMutableArray *failuresToRead = [@[leafLinkViaAlias, missing, empty, large, bad, link, dir, pipe] mutableCopy];
+    // An unpaired surrogate cannot be encoded as a filesystem name.
+    unichar surrogate = 0xD800;
+    NSString *invalidName = [NSString stringWithCharacters:&surrogate length:1];
+    NSString *invalidLeaf = [[dir stringByAppendingString:@"/"] stringByAppendingString:invalidName];
+    NSString *invalidParent = [invalidLeaf stringByAppendingString:@"/hud.state.json"];
+    NSMutableArray *failuresToRead = [@[leafLinkViaAlias, missing, empty, large, bad, link, dir, pipe,
+                                        invalidLeaf, invalidParent] mutableCopy];
     if (geteuid() != 0) {
         NSString *locked = [dir stringByAppendingPathComponent:@"unreadable"];
         CHECK([files copyItemAtPath:path toPath:locked error:NULL]);
@@ -84,7 +105,7 @@ int main(void) { @autoreleasepool {
 
     [NSApplication sharedApplication];
     __block unsigned presses = 0;
-    MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{ presses++; }];
+    MMFixtureWindow *host = [[MMFixtureWindow alloc] initWithHost:@"air" review:^{ presses++; }];
     MMObservatoryView *view = host.observatory;
     NSButton *button = [view valueForKey:@"reviewButton"];
     MMMinnieView *face = [view valueForKey:@"minnie"];
@@ -148,7 +169,20 @@ int main(void) { @autoreleasepool {
         CHECK(presses == 1);
     }
 
-    // Neither failed reads nor invalid homes restart the original snapshot's age.
+    // A missing home clears a live card without consulting the file reader.
+    CHECK(MMObservatorySnapshotPathForHome(nil) == nil);
+    NSData *snapshot = [full dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK([view presentData:snapshot now:1000 monotonicSec:4 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK(view.card.reviewEnabled && button.enabled && view.card.rows.count == 1 && view.card.summary.length);
+    NSUInteger reads = host.reads;
+    CHECK(![host reloadFromHome:nil now:1000 monotonicSec:5 reclaim:&reclaim completedReceipt:YES reduceMotion:YES]);
+    CHECK(host.reads == reads && reads > 0);
+    checkUnavailable(view, button, face);
+    CHECK(presses == 1);
+
+    // Replaying the same bytes must still age from the first load at second zero.
+    CHECK([view presentData:snapshot now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
+    CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
     CHECK([host reloadFromHome:fixtureHome now:1000 monotonicSec:16 reclaim:&reclaim completedReceipt:NO reduceMotion:NO]);
     CHECK([view.card.banner isEqual:@"16 s siden"] && !button.enabled && presses == 1);
     return failures ? 1 : 0;
