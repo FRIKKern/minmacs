@@ -143,6 +143,9 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 void MMSetRestartTestTimeout(NSTimeInterval seconds);
 void MMSetRestartBeforeReleaseForTest(dispatch_block_t block);
 #endif
+#ifdef MM_TESTS
+NSString *MMUndoTailForTests(NSString *s, NSUInteger max);   // the tail of git and tool output kept in a record
+#endif
 
 #pragma mark The one checked reader
 
