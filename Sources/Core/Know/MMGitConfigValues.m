@@ -41,7 +41,9 @@ NSNumber *MMGitConfigBool(NSString *v) {
 
 /// What a key every command reads takes: b a bool; s any value; p a path, which ~user or %(prefix) can make git die
 /// on; w: one of the words, as written; b: one of the words in any case, or a bool; bw: one of the words as written,
-/// or a bool; i:lo:hi an int from lo to hi, or one of the words after them in any case.
+/// or a bool; i:lo:hi an int from lo to hi, or one of the words after them in any case, where an empty word is the
+/// empty value. core.abbrev takes auto, and since git 2.31 a false bool too: no, false, off or empty, config.c:1566
+/// in 2.39.5, which is every digit. A true bool there is read as an int, which git refuses.
 static NSDictionary<NSString *, NSString *> *Kinds(void) {
     static NSDictionary *kinds; static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -62,7 +64,7 @@ static NSDictionary<NSString *, NSString *> *Kinds(void) {
             @"color.ui": @"b:never,always,auto", @"color.advice": @"b:never,always,auto", @"push.gpgsign": @"b:if-asked",
             @"push.default": @"w:nothing,matching,simple,upstream,tracking,current",
             @"branch.autosetupmerge": @"bw:always,inherit,simple", @"branch.autosetuprebase": @"w:never,local,remote,always",
-            @"core.abbrev": @"i:4:40:auto", @"core.compression": @"i:-1:9", @"core.loosecompression": @"i:-1:9",
+            @"core.abbrev": @"i:4:40:auto,false,no,off,", @"core.compression": @"i:-1:9", @"core.loosecompression": @"i:-1:9",
             @"pack.compression": @"i:-1:9"}];
         kinds = k;
     });

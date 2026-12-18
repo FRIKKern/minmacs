@@ -76,6 +76,10 @@ od_case b4; od_put "$ODF/root/usr/local/etc/gitconfig" '[core]\n\tfilemode = may
 od_case b5; od_put "$ODF/root/opt/local/etc/gitconfig" "[includeIf \"hasconfig:remote.*.url:**\"]\n\tpath = $ODF/url.inc\n"
 od_put "$ODF/url.inc" '[remote "other"]\n\turl = /nowhere\n'
 od_case b6; od_put "$ODF/root/opt/homebrew/etc/gitconfig" '[credential]\n\thelper = osxkeychain\n'   # Homebrew's own
+# core.abbrev's false values, which git 2.31 and later take as every digit, in any case and empty; and a true one,
+# which git reads as an int and refuses in every command.
+od_case b16; od_put "$ODF/root/opt/homebrew/etc/gitconfig" '[core]\n\tabbrev = no\n\tabbrev = FALSE\n\tabbrev = Off\n\tabbrev =\n'
+od_case b17; od_put "$ODF/root/opt/homebrew/etc/gitconfig" '[core]\n\tabbrev = true\n'
 # The keys of a usual global file that every git command reads, in values git takes.
 od_case b7; od_put "$ODF/global" '[core]\n\teditor = vim\n\tpager = less\n\tautocrlf = input\n\texcludesFile = ~/.gitignore\n\tquotePath = false\n\tabbrev = 12\n[user]\n\tname = fixture\n\temail = fixture@example.invalid\n\tuseConfigOnly = true\n[push]\n\tdefault = simple\n\tautoSetupRemote = true\n[branch]\n\tautoSetupMerge = always\n[color]\n\tui = auto\n[advice]\n\tstatusHints = false\n[credential]\n\thelper = osxkeychain\n[fetch]\n\tprune = true\n[pull]\n\trebase = true\n'
 # Round 2, S4: everyday lines in the files MinMacs's own git reads, the global, ~/.gitconfig and XDG: keys git
@@ -203,6 +207,8 @@ od_other=/opt/homebrew/etc/gitconfig; od_row b3 fatal "$od_unread" "$OD/empty"
 od_other=/usr/local/etc/gitconfig; od_row b4 fatal "$od_unread" "$OD/empty"
 od_other=/opt/local/etc/gitconfig; od_row b5 fatal "$od_unread" "$OD/empty"
 od_other=/opt/homebrew/etc/gitconfig; od_row b6 "origin/b6|[gone]" "$(od_gone b6)" "$OD/empty"; od_other=""
+od_other=/opt/homebrew/etc/gitconfig; od_row b16 "origin/b16|[gone]" "$(od_gone b16)" "$OD/empty"
+od_row b17 fatal "$od_unread" "$OD/empty"; od_other=""
 od_row b7 "origin/b7|[gone]" "$(od_gone b7)" "$OD/files/b7/global"
 od_row b8 "origin/b8|[gone]" "$(od_gone b8)" "$OD/files/b8/global"
 od_row b9 "origin/b9|[gone]" "$(od_gone b9)" "$OD/files/b9/global"
