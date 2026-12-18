@@ -689,7 +689,10 @@ NSDictionary *MMGitHistoryOf(NSString *dir, NSDictionary *files, BOOL isMain, MM
     NSRange space = [ct rangeOfString:@" "];
     if (st == 0 && space.location != NSNotFound) {
         NSString *subject = [[ct substringFromIndex:NSMaxRange(space)] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (subject.length) h[@"subject"] = subject.length > 200 ? [subject substringToIndex:200] : subject;
+        // At most 200 UTF-16 units, cut before a character that would not fit whole: half an emoji is a lone
+        // surrogate, which no UTF-8 or JSON holds.
+        if (subject.length > 200) subject = [subject substringToIndex:[subject rangeOfComposedCharacterSequenceAtIndex:200].location];
+        if (subject.length) h[@"subject"] = subject;
     }
     NSInteger left = 0, right = 0;
     NSString *def = files[@"defTip"];
