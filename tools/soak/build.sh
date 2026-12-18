@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the soak subject from every .m under Sources except main.m, plus tools/soak/soak.m, with build.sh's flags
-# for this Mac's architecture and -g, so leaks(1) names lines too. Then procstat, the fake agent and the fixture server.
+# for this Mac's architecture and -g, so leaks(1) names lines too. -DMM_TESTS as the bench builds: the soak is a
+# fixture binary, and outside a test build MMSetMode writes nothing, so no mode could be set to Idle. Then procstat, the fake agent and the fixture server.
 # Each file compiles on its own, eight at a time, then one link.
 # Usage: tools/soak/build.sh     BUILD_DIR=dir puts it in dir/soak, default build/soak. Prints the folder.
 #        SOAK_OBJS=dir           links the Sources objects in dir in place of compiling them
@@ -15,7 +16,7 @@ CC_TMP=$(mktemp -d "$OUT/clang-tmp.XXXXXX")
 trap 'rm -rf "$CC_TMP"' EXIT
 trap 'exit 1' HUP INT TERM
 clang() { TMPDIR="$CC_TMP" command clang "$@"; }
-FLAGS="-fobjc-arc -O2 -g -Wall -mmacosx-version-min=14.0 -arch $(uname -m) -ISources -DMM_VERSION=\"soak\""
+FLAGS="-fobjc-arc -O2 -g -Wall -mmacosx-version-min=14.0 -arch $(uname -m) -ISources -DMM_TESTS -DMM_VERSION=\"soak\""
 export FLAGS OUT
 # SOAK_OBJS names a folder of objects built already from the same Sources, such as the bench's in test.sh. Then only
 # soak.m compiles, and the Sources objects are linked as they are. tools_bench_bench.m.o is left out.
