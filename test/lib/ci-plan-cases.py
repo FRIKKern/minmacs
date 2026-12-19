@@ -259,6 +259,10 @@ def plan_cases():
     emit("a section of test/ in no shard stops the plan", "exit 1 no output",
          f"exit {result[0]} " + ("output" if result[1] else "no output"))
     emit("and names it", "yes", "yes" if "In no shard: ['newsection']" in result[2] else "no")
+    # test.sh runs ls test/*.sh, which skips dotfiles: an AppleDouble ._know.sh or an editor's .#git.sh is no section.
+    repo, head, _ = fixture(mutate_tree=lambda r: (write(r, "test/._know.sh", ""), write(r, "test/.#git.sh", "")))
+    emit("a dotfile in test/ such as ._know.sh is no section and does not stop the plan", "full 1 2 3 4 5 true",
+         summary(plan(repo, "push", {})))
     repo, head, _ = fixture(mutate_tree=lambda r: (r / "test" / "git.sh").unlink())
     result = plan(repo, "push", {})
     emit("a shard's section with no test/<section>.sh stops the plan", "exit 1 yes",

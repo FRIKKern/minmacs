@@ -88,7 +88,10 @@ def warn(message):
 
 
 def check_coverage(root="."):
-    expected = {path.stem for path in Path(root, "test").glob("*.sh")} - {"core", "soak"}
+    # The sections test.sh runs: ls test/*.sh, whose glob skips dotfiles. pathlib's glob does not, so a dotfile such as
+    # macOS's AppleDouble ._know.sh or an editor's .#know.sh lock is left out here too: test.sh never runs it.
+    expected = {path.stem for path in Path(root, "test").glob("*.sh")
+                if not path.name.startswith(".")} - {"core", "soak"}
     counts = Counter(section for sections in SHARDS.values() for section in sections.split())
     missing = sorted(expected - counts.keys())
     unknown = sorted(counts.keys() - expected)
