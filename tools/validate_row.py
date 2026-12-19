@@ -43,10 +43,20 @@ def no_duplicates(pairs):
         seen.add(k)
     return dict(pairs)
 
+def no_lone_surrogate(node):
+    # Python's json reads "\ud800" into a string; NSJSONSerialization fails on a surrogate without its pair, so MinMacs
+    # skips such a row. A key or a string anywhere in the row, in a list too, which no object hook sees.
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+    for k, v in items:
+        for s in (k, v):
+            if isinstance(s, str) and any("\ud800" <= c <= "\udfff" for c in s): raise ValueError(f"lone surrogate in {s!r}")
+        no_lone_surrogate(v)
+    return node
+
 bad = 0
 for f in sys.argv[1:]:
     errs = []
-    try: row = json.load(open(f), parse_constant=no_constant, parse_float=finite_float, object_pairs_hook=no_duplicates)
+    try: row = no_lone_surrogate(json.load(open(f), parse_constant=no_constant, parse_float=finite_float, object_pairs_hook=no_duplicates))
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
     if isinstance(row, dict):
