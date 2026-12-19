@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Structural check of a registry row against registry/schema.json. No dependencies.
    tools/validate_row.py registry/agents/codex.json [...]   exit 0 when every row passes"""
-import json, os, re, sys
+import json, math, os, re, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 S = json.load(open(os.path.join(ROOT, "registry/schema.json")))
 
@@ -29,6 +29,12 @@ def no_constant(name):
     # Python's json reads NaN, Infinity and -Infinity; NSJSONSerialization does not, so MinMacs skips such a row.
     raise ValueError(f"{name} is not allowed")
 
+def finite_float(text):
+    # Python's json reads 1e400 as infinity; NSJSONSerialization fails on a number out of range, so MinMacs skips such a row.
+    value = float(text)
+    if not math.isfinite(value): raise ValueError(f"{text} is out of range")
+    return value
+
 def no_duplicates(pairs):
     # Python's json keeps the last of two equal keys; NSJSONSerialization keeps the first, so MinMacs reads another row.
     seen = set()
@@ -40,7 +46,7 @@ def no_duplicates(pairs):
 bad = 0
 for f in sys.argv[1:]:
     errs = []
-    try: row = json.load(open(f), parse_constant=no_constant, object_pairs_hook=no_duplicates)
+    try: row = json.load(open(f), parse_constant=no_constant, parse_float=finite_float, object_pairs_hook=no_duplicates)
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
     if isinstance(row, dict):
