@@ -22,9 +22,28 @@ def links(output):
     return re.findall(r"^[ \t]+((?:[\w-]+[ \t]+)*)(/\S+)$", output, re.M)
 
 
+def closure(batch, linked):
+    seen = set()
+    while batch:
+        output = linked(*sorted(batch))
+        seen.update(batch)
+        batch = {p for attrs, p in links(output) if attrs.strip() in ("", "re-export", "weak-link")} - seen
+    return seen
+
+
+def forbidden(images):
+    return sorted(p for p in images if re.search("AppKit|UserNotifications|sqlite", p, re.I))
+
+
+# Exercise the recursive guard even when this host has a clean shared cache.
+sqlite = "/usr/lib/libsqlite3.dylib"
+graph = {"/actor": "  /bridge", "/bridge": "  weak-link "+sqlite, sqlite: "  /bridge"}
+assert forbidden(closure({"/actor"}, graph.__getitem__)) == [sqlite]
+
 batch = set()
 for arch in ("arm64", "x86_64"):
     for binary, identifier in ((root / "MinMacs.app", "no.guerrilla.minmacs"),
+                               (root / "minmacs-probe", "no.guerrilla.minmacs.probe"),
                                (actor, "no.guerrilla.minmacs.act"), (root / "minmacsd", "no.guerrilla.minmacs.daemon")):
         info = sp.check_output(["codesign", "-dvv", "--arch", arch, binary], stderr=sp.STDOUT, text=True)
         assert "runtime" in info and "Identifier="+identifier in info.splitlines(), info
@@ -44,12 +63,8 @@ for arch in ("arm64", "x86_64"):
         assert symbols and not re.search("MMGraph|MMReview|MMStore|sqlite3_| _kill$", symbols, re.M), path
         if path == archive:
             assert "OBJC_" not in symbols
-seen = set()
-while batch:
-    output = run("dyld_info", "-linked_dylibs", *sorted(batch))
-    seen.update(batch)
-    batch = {p for attrs, p in links(output) if attrs.strip() in ("", "re-export", "weak-link")} - seen
-bad = [p for p in seen if re.search("AppKit|UserNotifications", p)]
+seen = closure(batch, lambda *paths: run("dyld_info", "-linked_dylibs", *paths))
+bad = forbidden(seen)
 assert len(seen) > 10 and not bad, bad
 for flag in ("--root", "--clock", "--test-cdhash-file", "--quarantine-root", "--test-la-decision", "--studio-stop", "--fault"):
     assert flag.encode() not in actor.read_bytes(), flag

@@ -12,7 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef MM_APP_PULSE_OBJECT
-#include "Actor/MMVerifiedPeer.h"
+#include "MMObservatoryPeer.h"
 #endif
 
 static BOOL MMReady(int fd, short events, uint64_t deadline) {
@@ -60,10 +60,7 @@ static NSDictionary *MMExchange(int fd, NSString *root, MMHUDState *state, NSStr
     if (getpeereid(fd, &uid, &gid) || uid != getuid()) return nil;
     if (!trees) {
 #ifdef MM_APP_PULSE_OBJECT
-        audit_token_t audit;
-        char hash[41];
-        NSString *expected = actor ? @"no.guerrilla.minmacs.act" : @"no.guerrilla.minmacs.daemon";
-        if (!MMVerifyPeer(fd, expected, NULL, &audit, hash)) return nil;
+        if (!MMObservatoryVerifyPeer(fd, actor, NULL)) return nil;
 #else
         // Standalone legacy fixtures never have a production action channel.
         return nil;

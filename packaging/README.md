@@ -2,6 +2,33 @@
 
 `minmacs.rb.in` is the Homebrew cask for the tap, FRIKKern/homebrew-tap. `release.sh` fills it from the zip it built and writes `minmacs.rb` next to the zip. Nothing in this repo writes to the tap.
 
+## 2.0 candidate and rollback
+
+For M6 use the universal archive from the approved build in an isolated
+trial area. Verify the archive SHA-256 against the independently approved
+value before use. Leave the installed app, login item and CLI links intact.
+Do not use `--install`, the cask or the main-branch installer for this trial.
+Studio stays read-only under DELETE STOP until explicitly released.
+
+The app carries the daemon, actor, probe and four subprocesses in
+`Contents/Helpers`. Their shared registry is in `Contents/Resources/registry`.
+Sign the helpers first. The release script checks both slices before
+packaging and again after extraction. It emits `peer-candidates.json` from
+the extracted app. An administrator must review and publish it separately
+following the [actor startup order](../docs/2.0/contracts/actor.md).
+
+For rollback, stop new submissions, revoke the trial enrollment and stop the
+trial daemon at a safe job boundary. Verify the trial actor has exited.
+Preserve the journal, returns, quarantine and archive for reconciliation.
+Keep the actor disabled and resume the last approved read-only build after
+checking its hash. Never automate cleanup, journal replay or a 1.2 replacement.
+
+The separate developer install path in `build.sh` verifies a staged copy
+before swapping it in. It refuses to replace 1.x and retains the previous
+2.x bundle at the printed location. A failed replacement attempts to put
+the original bundle back. Do not treat a retained bundle as approved until
+its hash and read-only status are verified.
+
 ## Publishing a release
 
 `release.sh` stops before anything leaves this Mac. A person does the rest:

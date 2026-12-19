@@ -6,6 +6,7 @@
 // A localhost tab is a tab on localhost, 127.0.0.1 or ::1 at a port one of the plan's server parts stops. Tabs are read
 // through the tab bridge only: at once where the caller may wait, else in the background on
 // no.guerrilla.minmacs.minmacs.tabs, and there only when the bridge says no prompt would show.
+#import "Core/MMStabilization.h"
 #import "Experts/MinMacs/MMMinMacs.h"
 #import "Core/Runtime/MMTCPPort.h"
 #import "UI/MMFormat.h"
@@ -141,6 +142,7 @@ static id<MMExpertPolicy> HelperPolicy(void) {
             cmd ? [@" Restore starts it again with: " stringByAppendingString:cmd] : @" It has no command line to start it again."];
 }
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     NSString *cmd = self.command;
     // PATH in the record makes restore run the command through /bin/sh, not a login shell.
     if (cmd) [MMUndo.shared note:record payload:@{@"restart": @{@"command": cmd, @"cwd": self.finding.facts[@"cwd"] ?: @"",
@@ -323,6 +325,7 @@ static id<MMExpertPolicy> TabsPolicy(void) {
             MMPlural((NSInteger)urls.count, @"localhost tab"), self.finding.facts[@"name"], PortWords(self.finding.facts[@"ports"]), self.finding.facts[@"name"]];
 }
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     MMFinding *f = self.finding;
     NSString *bid = f.facts[@"bundleID"];
     MMProcKey k = self.key;

@@ -110,7 +110,7 @@ rl_r=$?
 check "release: release.sh exits 0" 0 "$rl_r"
 [ "$rl_r" = 0 ] || tail -8 "$rl/rel.txt"
 rl_zip="MinMacs-$rl_want.zip"
-for f in "$rl_zip" "$rl_zip.sha256" RELEASE_NOTES.md minmacs.rb release.txt; do
+for f in "$rl_zip" "$rl_zip.sha256" peer-candidates.json RELEASE_NOTES.md minmacs.rb release.txt; do
   check "release: release.sh writes $f" yes "$([ -s "$rl_out/$f" ] && echo yes || echo no)"
 done
 check "release: the build folder is gone from the release" no "$([ -e "$rl_out/build" ] && echo yes || echo no)"
@@ -120,6 +120,9 @@ mkdir -p "$rl/unzip" && ditto -x -k "$rl_out/$rl_zip" "$rl/unzip"
 check "release: the zip holds MinMacs.app at its top" "$rl_want" "$(rl_id "$rl/unzip/MinMacs.app" CFBundleShortVersionString)"
 check "release: the zip's app is universal" "x86_64 arm64" "$(lipo -archs "$rl/unzip/MinMacs.app/Contents/MacOS/MinMacs" 2>/dev/null)"
 check "release: the zip's app is signed" 0 "$(codesign --verify "$rl/unzip/MinMacs.app" 2>/dev/null; echo $?)"
+python3 -I packaging/verify-release.py "$rl/unzip/MinMacs.app" >"$rl/verified.json" &&
+  cmp "$rl/verified.json" "$rl_out/peer-candidates.json"
+check "release: archived hardened helpers and peer identities match" 0 "$?"
 check "release: the notes start with the version" "# MinMacs $rl_want" "$(head -1 "$rl_out/RELEASE_NOTES.md")"
 check "release: the notes hold the changelog's section" yes "$(grep -q '^### Changed from LocoHost' "$rl_out/RELEASE_NOTES.md" && echo yes || echo no)"
 check "release: the notes stop at the next version" 0 "$(grep -c '^## \[' "$rl_out/RELEASE_NOTES.md")"
@@ -181,9 +184,12 @@ printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - "$2"\nexit 0\n' 
 rl_rel --out "$rl/out-noent" --app "$APP"
 check "release: a signature without the entitlements stops the release" 1 "$?"
 check "release: and says why" 1 "$(grep -c 'entitlements are not packaging/MinMacs.entitlements' "$rl/rel.txt")"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+rl_rel --out "$rl/out-no-runtime" --app "$APP"
+check "release: correct app entitlements without hardened runtime fail" 1 "$?"
 cp packaging/MinMacs.entitlements "$rl/broad.entitlements"
 /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$rl/broad.entitlements" >/dev/null
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/broad.entitlements" >"$rl_hook"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/broad.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-broad" --app "$APP"
 check "release: a signature with an extra entitlement stops the release" 1 "$?"
 cat >"$rl/int.entitlements" <<'EOF'
@@ -196,11 +202,11 @@ cat >"$rl/int.entitlements" <<'EOF'
 </dict>
 </plist>
 EOF
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/int.entitlements" >"$rl_hook"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\nexit 0\n' "$rl/int.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-intent" --app "$APP"
 check "release: a signature with integer 1 instead of true stops the release" 1 "$?"
 check "release: and leaves no wrong-type zip" no "$([ -e "$rl/out-intent/$rl_zip" ] && echo yes || echo no)"
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && codesign --force --options runtime --sign - "$3"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && codesign --force --options runtime --sign - "$3"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-notarize-strip" --app "$APP"
 check "release: a notarize hook that drops entitlements stops the release" 1 "$?"
 check "release: and leaves no stripped zip" no "$([ -e "$rl/out-notarize-strip/$rl_zip" ] && echo yes || echo no)"
@@ -213,10 +219,10 @@ rm -rf "\$work"; mkdir -p "\$work"
 lipo "\$bin" -thin arm64 -output "\$work/arm64"
 lipo "\$bin" -thin x86_64 -output "\$work/x86_64"
 cp "\$work/arm64" "\$bin"
-codesign --force --sign - --entitlements "$ROOT/packaging/MinMacs.entitlements" "\$app" 2>/dev/null
+codesign --force -o runtime --sign - --entitlements "$ROOT/packaging/MinMacs.entitlements" "\$app" 2>/dev/null
 cp "\$bin" "\$work/arm64.signed"
 cp "\$work/x86_64" "\$bin"
-codesign --force --sign - --entitlements "$rl/int.entitlements" "\$app" 2>/dev/null
+codesign --force -o runtime --sign - --entitlements "$rl/int.entitlements" "\$app" 2>/dev/null
 cp "\$bin" "\$work/x86_64.signed"
 lipo -create "\$work/arm64.signed" "\$work/x86_64.signed" -output "\$bin"
 EOF
@@ -226,7 +232,7 @@ rl_rel --out "$rl/out-slice-sign" --app "$APP"
 check "release: bad x86_64 slice entitlement at sign stops the release" 1 "$?"
 check "release: and leaves no mixed-slice zip or checksum" "no no" \
   "$([ -e "$rl/out-slice-sign/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-slice-sign/$rl_zip.sha256" ] && echo yes || echo no)"
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && "%s" "$3" "%s"\nexit 0\n' \
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\n[ "$1" = notarize ] && "%s" "$3" "%s"\nexit 0\n' \
   "$ROOT/packaging/MinMacs.entitlements" "$rl/mix-arch.sh" "$rl/slice-notarize" >"$rl_hook"
 rl_rel --out "$rl/out-slice-notarize" --app "$APP"
 check "release: bad x86_64 slice entitlement at notarize stops the release" 1 "$?"
@@ -242,18 +248,18 @@ fi
 exec /usr/bin/ditto "\$@"
 EOF
 chmod +x "$rl/fake-ditto/ditto"
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 PATH="$rl/fake-ditto:$rl_fake:$PATH" HOME="$rl_home" MINMACS_SIGN_HOOK="$rl_hook" \
   ./release.sh --no-tests --allow-dirty --out "$rl/out-slice-zip" --app "$APP" >"$rl/rel.txt" 2>&1
 check "release: bad x86_64 slice entitlement in unpacked zip stops the release" 1 "$?"
 check "release: and removes zip and checksum after bad zip slice" "no no" \
   "$([ -e "$rl/out-slice-zip/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-slice-zip/$rl_zip.sha256" ] && echo yes || echo no)"
-printf '#!/bin/sh\nif [ "$1" = sign ]; then printf "#!/bin/sh\\nexit 0\\n" >"$2/Contents/MacOS/MinMacs"; chmod +x "$2/Contents/MacOS/MinMacs"; codesign --force --sign - --entitlements "%s" "$2"; fi\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+printf '#!/bin/sh\nif [ "$1" = sign ]; then printf "#!/bin/sh\\nexit 0\\n" >"$2/Contents/MacOS/MinMacs"; chmod +x "$2/Contents/MacOS/MinMacs"; codesign --force -o runtime --sign - --entitlements "%s" "$2"; fi\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-nonmacho" --app "$APP"
 check "release: non-Mach-O executable fails entitlement arch check closed" 1 "$?"
 check "release: and leaves no non-Mach-O zip or checksum" "no no" \
   "$([ -e "$rl/out-nonmacho/$rl_zip" ] && echo yes || echo no) $([ -e "$rl/out-nonmacho/$rl_zip.sha256" ] && echo yes || echo no)"
-printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
+printf '#!/bin/sh\n[ "$1" = sign ] && codesign --force -o runtime --sign - --entitlements "%s" "$2"\nexit 0\n' "$ROOT/packaging/MinMacs.entitlements" >"$rl_hook"
 rl_rel --out "$rl/out-ent" --app "$APP"
 check "release: a signature with exactly the entitlements file goes on" 0 "$?"
 printf '#!/bin/sh\nexit 3\n' >"$rl_hook"

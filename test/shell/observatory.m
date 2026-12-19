@@ -30,9 +30,14 @@
 @end
 
 @interface MMOffscreenShell : MMShell
+@property (copy) NSString *iconSymbol, *iconLabel;
 @end
 
 @implementation MMOffscreenShell
+- (void)updateObservatorySymbol:(NSString *)symbol label:(NSString *)label {
+    self.iconSymbol = symbol;
+    self.iconLabel = label;
+}
 - (NSString *)observatoryRoot { return NSProcessInfo.processInfo.environment[@"MINMACS_HOME"]; }
 - (void)orderObservatory:(id)sender {
     [self.observatoryWindow.window setFrameOrigin:NSMakePoint(-30000, -30000)];
@@ -169,6 +174,9 @@ static NSString *const returnID = @"33333333333333333333333333333333";
             @"targets": targets, @"preview": preview, @"exclusions": excluded, @"rejected": @[], @"pending": @[]} mutableCopy];
         assert(MMFixPreview(plan, state, args[@"mode"], ids, now));
         assert(!MMFixPreview(plan, state, args[@"mode"], ids, self.expiry));
+        plan[@"truncated"] = @YES;
+        assert(!MMFixPreview(plan, state, args[@"mode"], ids, now));
+        [plan removeObjectForKey:@"truncated"];
         plan[@"exclusions"] = @[];
         assert(!MMFixPreview(plan, state, args[@"mode"], ids, now));
         plan[@"exclusions"] = excluded;
@@ -239,6 +247,7 @@ int MMCheckObservatory(void) {
     NSMutableDictionary *hud = MMFixtureDocument(@"hud.state.v1.json", host, now);
     NSMutableDictionary *pulse = MMFixtureDocument(@MMPulseFile, host, now);
     hud[@"rows"] = @[@{@"kind": @"protected", @"count": @1}];
+    pulse[@"disk"][@"retention"] = @[@[@"t3db", @3, @"warn"], @[@"claude", @0, @"ok"]];
     pulse[@"disk"][@"reclaimMiB"] = @6144;
     pulse[@"disk"][@"reclaimAgeSec"] = @180;
     pulse[@"disk"][@"reclaimDirty"] = @NO;
@@ -265,6 +274,7 @@ int MMCheckObservatory(void) {
     assert([view.card.summary containsString:@"Ledig 18 GiB"]);
     NSString *text = [view.card.rows componentsJoinedByString:@"\n"];
     assert([text containsString:@"Kan frigjøres · ca. 6 GiB"] && [text containsString:@"Diskindeks · 18"]);
+    assert([text containsString:@"T3 · Vekst 3 MiB/døgn"] && ![text containsString:@"Claude · Vekst"]);
     assert([text containsString:@"Beholdes"] && [text containsString:@"Frigivelse ikke verifisert"]);
     NSButton *review = [view valueForKey:@"reviewButton"], *quiet = [view valueForKey:@"quietButton"];
     assert(!review.enabled && !view.card.reviewEnabled && quiet.enabled);
@@ -310,16 +320,15 @@ int MMCheckObservatory(void) {
 
     // With the panel shut, no more publications arrive to expire pressure.
     // Exercise the one-shot notification independently of the visible timer.
-    __block BOOL expired = NO;
-    __weak MMObservatoryFeed *weak = feed;
-    feed.onChange = ^{ if (weak.host && !weak.open && !weak.fresh) expired = YES; };
     pulse[@"seq"] = @11;
     pulse[@"ts"] = @(time(NULL) - 14);
     MMFixtureJSON(dir, @MMPulseFile, pulse);
     [feed refresh];
     MMWaitForCard(^BOOL { return feed.fresh; });
-    expired = NO;
-    MMWaitForCard(^BOOL { return expired; });
+    assert([shell.iconSymbol isEqual:@"exclamationmark.triangle.fill"]);
+    assert([shell.iconLabel containsString:@"Ledig 18 GiB"]);
+    MMWaitForCard(^BOOL { return [shell.iconLabel isEqual:@"Sensor utilgjengelig"]; });
+    assert([shell.iconSymbol isEqual:@"gauge.with.dots.needle.33percent"]);
     assert(!feed.fresh && !feed.canFix && !feed.canToggle && !shell.observatoryTimer);
     return 0;
 }

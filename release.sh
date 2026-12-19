@@ -16,7 +16,8 @@
 # The release folder holds:
 #   MinMacs-<version>.zip          MinMacs.app, made with ditto --keepParent
 #   MinMacs-<version>.zip.sha256   shasum -a 256 of the zip, in shasum's format
-#   RELEASE_NOTES.md               the version's section of the changelog, with install lines and the checksum
+#   RELEASE_NOTES.md               the version's section of the changelog, trial guidance and the checksum
+#   peer-candidates.json           verified peer hashes from the archive, pending administrator approval
 #   minmacs.rb                     packaging/minmacs.rb.in with the version and checksum filled in
 #   release.txt                    the version, commit, signing state and architectures, one key=value a line
 set -eu
@@ -30,7 +31,7 @@ RELEASE_DONE=0; ZIP=""; CHECK=""
 cleanup_incomplete() {
   if [ -n "$CHECK" ]; then rm -rf "$CHECK"; fi
   if [ "$RELEASE_DONE" != 1 ] && [ -n "$OUT" ] && [ -n "$ZIP" ]; then
-    rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"
+    rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256" "$OUT/peer-candidates.json"
   fi
 }
 trap cleanup_incomplete EXIT
@@ -132,10 +133,10 @@ if [ -n "$HOOK" ]; then
   [ -x "$HOOK" ] || die "MINMACS_SIGN_HOOK=$HOOK is not an executable"
   say "Signing through $HOOK"
   "$HOOK" sign "$APP" || die "the signing hook failed"
-  codesign --verify --deep --strict "$APP" 2>/dev/null || die "the signed app fails codesign --verify --strict"
-  check_entitlements "$APP" \
-    || die "the signed app's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"
 fi
+
+check_entitlements "$APP" || die "the signed app's entitlements are not packaging/MinMacs.entitlements"
+python3 -I packaging/verify-release.py "$APP" >/dev/null || die "invalid release bundle"
 
 ZIP="MinMacs-$V.zip"
 zipit() { rm -f "$OUT/$ZIP"; ditto -c -k --keepParent "$APP" "$OUT/$ZIP" || { rm -f "$OUT/$ZIP"; die "ditto could not zip the app"; }; }
@@ -161,19 +162,12 @@ CHECK=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-release-check.XXXXXX") \
   || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "could not make a temporary folder to check the zip"; }
 ditto -x -k "$OUT/$ZIP" "$CHECK" || { rm -rf "$CHECK" "$OUT/$ZIP" "$OUT/$ZIP.sha256"; CHECK=""; die "the zip does not unpack"; }
 got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/MinMacs.app/Contents/Info.plist" 2>/dev/null) || got=""
-signed=0
-ent_ok=0
-if [ -n "$HOOK" ]; then
-  codesign --verify --deep --strict "$CHECK/MinMacs.app" 2>/dev/null || signed=$?
-  check_entitlements "$CHECK/MinMacs.app" || ent_ok=$?
-else
-  codesign --verify "$CHECK/MinMacs.app" 2>/dev/null || signed=$?
-fi
+check_entitlements "$CHECK/MinMacs.app" || die "unexpected archived entitlements"
+python3 -I packaging/verify-release.py "$CHECK/MinMacs.app" >"$OUT/peer-candidates.json" ||
+  die "invalid archived release bundle"
 rm -rf "$CHECK"
 CHECK=""
-[ "$got" = "$V" ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the zip holds version '$got', not $V"; }
-[ "$signed" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip fails codesign --verify${HOOK:+ --deep --strict}"; }
-[ "$ent_ok" = 0 ] || { rm -f "$OUT/$ZIP" "$OUT/$ZIP.sha256"; die "the app in the zip's entitlements are not packaging/MinMacs.entitlements; sign with --entitlements packaging/MinMacs.entitlements"; }
+[ "$got" = "$V" ] || die "the zip holds version '$got', not $V"
 
 # 9. The release notes.
 if [ "$SIGNING" = "ad-hoc, not notarized" ]; then
@@ -185,10 +179,9 @@ fi
   printf '# MinMacs %s\n\n' "$V"
   [ -n "$DATE" ] && printf 'Released %s.\n\n' "$DATE"
   printf '%s\n' "$SECTION" | sed -e '/./,$!d'
-  printf '\n## Install\n\n'
-  printf 'With Homebrew: `brew install --cask frikkern/tap/minmacs`.\n\n'
-  printf 'From the zip: download `%s` and `%s.sha256` into one folder, then run `./install.sh --zip %s` from a checkout of this tag.\n\n' "$ZIP" "$ZIP" "$ZIP"
-  printf 'From source: `curl -fsSL https://raw.githubusercontent.com/FRIKKern/minmacs/v%s/install.sh | MINMACS_REF=v%s sh`.\n\n' "$V" "$V"
+  printf '\n## Release candidate\n\n'
+  printf 'Verify the approved checksum and use an isolated trial area. Keep the installed app, login item and links unchanged.\n\n'
+  printf 'Roll back by disabling the actor and returning to the approved read-only build. Preserve the journal and recovery data.\n\n'
   printf '%s\n\n' "$CAVEAT"
   printf 'SHA-256 of `%s`: `%s`\n' "$ZIP" "$SHA"
 } > "$OUT/RELEASE_NOTES.md"

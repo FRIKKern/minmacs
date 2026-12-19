@@ -8,6 +8,9 @@
 set -eu
 case "${1:-}" in
   sign)
+    for helper in "$2"/Contents/Helpers/*; do
+      codesign --force --options runtime --timestamp --preserve-metadata=identifier --sign "$MINMACS_SIGN_IDENTITY" "$helper"
+    done
     codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/MinMacs.entitlements" --sign "$MINMACS_SIGN_IDENTITY" "$2"
     ;;
   notarize)

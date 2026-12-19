@@ -1007,6 +1007,26 @@ static void IgnoredHold(void) {
        [NSString stringWithContentsOfFile:[second stringByAppendingPathComponent:@".env"] encoding:NSUTF8StringEncoding error:nil] ?: @"unreadable"]);
     [MMUndo.shared finish:k ok:NO freed:0 error:@"test"];
 
+    NSString *large = Path(@"ignored-large");
+    [fm createDirectoryAtPath:large withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray *names = [NSMutableArray array];
+    BOOL complete = YES;
+    for (int i = 0; i < 5; i++) {
+        NSString *name = [NSString stringWithFormat:@"output\n%d", i];
+        [names addObject:name];
+        NSString *path = [large stringByAppendingPathComponent:name];
+        Write(path, name);
+        complete &= truncate(path.fileSystemRepresentation, 21 << 20) == 0;
+    }
+    MMUndoRecord *big = [MMUndo.shared begin:gExpert kind:@"remove" finding:@"x" subject:@"large" why:@"test" by:@"manual" parent:nil payload:nil];
+    NSString *held = [MMUndo.shared recover:names from:large restoreTo:large record:big error:&err];
+    NSDictionary *savedLarge = MMRecordDict([MMUndo.shared record:big.rid].payload, @"recovery");
+    for (NSString *name in names)
+        complete &= [Inode([large stringByAppendingPathComponent:name]) isEqual:Inode([held stringByAppendingPathComponent:name])];
+    T(@"ignored hold: five 21 MiB files with newlines retain their inodes", @"yes",
+      YN(complete && [MMRecordStrings(savedLarge, @"saved") isEqual:names] && !MMRecordStrings(savedLarge, @"skipped").count));
+    [MMUndo.shared finish:big ok:NO freed:0 error:@"test"];
+
     NSString *plain = Path(@"ignored-copy/.env");
     [fm createDirectoryAtPath:plain.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
     Write(plain, @"KEEP=2");

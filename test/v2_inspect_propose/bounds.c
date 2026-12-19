@@ -63,6 +63,8 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < MMOwnerClasses; i++) s.owners[i] = MMUnknownSize;
     assert(MMRingAppend(&ring,(MMPoint){.time=86400},NULL));
     s.owners[2] = 10 << 20;
+    s.owners[3] = 1 << 20;
+    s.ownerWall[3] = 86460;
     s.owners[4] = 8 << 20;
     s.ownerWall[2] = 86460;
     s.ownerWall[4] = 86413;
@@ -71,7 +73,8 @@ int main(int argc, char **argv) {
     assert(MMRingOpen(&ring,dir) && ring.last == 86460);
     uint64_t bytes;
     assert(MMRingOwner(&ring,2,86460,&bytes) && bytes == s.owners[2]);
-    assert(!MMRingOwner(&ring,3,86460,&bytes));
+    assert(!MMRingOwner(&ring,1,86460,&bytes));
+    assert(MMRingOwner(&ring,3,86460,&bytes) && bytes == s.owners[3]);
     assert(MMRingOwnerAt(&ring,4,86413,&bytes) && bytes == s.owners[4]);
     assert(!MMRingOwnerAt(&ring,4,86460,&bytes));
     s.owners[2] += 3 << 20;
@@ -80,7 +83,8 @@ int main(int argc, char **argv) {
     char by[256] = "", retention[160] = "";
     int64_t rest = 7;
     MMAttribution(s,&ring,172860,by,retention,&rest);
-    assert(!strcmp(by,"[\"t3db\",3]") && rest == 4);
+    assert(!strcmp(by,"[\"t3db\",3],[\"claude\",0]") && rest == 4);
+    assert(strstr(retention,"[\"t3db\",3,\"warn\"]") && strstr(retention,"[\"claude\",0,\"ok\"]"));
     assert(strstr(retention,"[\"codex\",null,\"unknown\"]"));
     assert(MMRingAppend(&ring,(MMPoint){.time=172920},s.owners));
     *by = *retention = 0;

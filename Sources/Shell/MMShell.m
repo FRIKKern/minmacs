@@ -28,8 +28,12 @@ static NSString *const kLaunchedKey = @"core.launched";          // set on the f
 static NSString *const kLoginNoticeKey = @"core.loginNoticeUntil";   // seconds since 1970
 static NSString *const kOneIconExpert = @"minmacs";               // One Icon stands in for MinMacs's item in Settings
 NSString *const MMOneIconAutosaveName = @"minmacs.oneicon";
-/// Issue #62: the one icon opens the menu window in place of the menus. On by default. The menus of before stay
-/// reachable: defaults write no.guerrilla.minmacs core.window -bool NO, then open MinMacs again.
+// Only the separately linked legacy fixtures honor the old window preference.
+#ifdef MM_APP_PULSE_OBJECT
+static const BOOL kObservatoryOnly = YES;
+#else
+static const BOOL kObservatoryOnly = NO;
+#endif
 static NSString *const kWindowKey = @"core.window";
 static NSString *const kOneIconSymbol = @"gauge.with.dots.needle.33percent";
 /// How long the window, opened by a way to Settings, stays open whatever app comes to the front.
@@ -62,7 +66,7 @@ BOOL MMMayRegisterLoginItem(NSDictionary<NSString *, NSString *> *env, NSString 
 #endif
 }
 
-BOOL MMWindowMode(void) { return MMPrefBool(kWindowKey, YES); }
+BOOL MMWindowMode(void) { return kObservatoryOnly || MMPrefBool(kWindowKey, YES); }
 
 BOOL MMFirstLaunchAddsLogin(BOOL windowMode) { return !windowMode; }
 
@@ -352,6 +356,19 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 @implementation MMShell
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    if (kObservatoryOnly) {
+        // An isolated trial and an installed copy may have the same ID.
+        // Only suppress a duplicate of this exact bundle.
+        NSRunningApplication *me = NSRunningApplication.currentApplication;
+        for (NSRunningApplication *other in [NSRunningApplication runningApplicationsWithBundleIdentifier:me.bundleIdentifier ?: @"no.guerrilla.minmacs"]) {
+            if (other.processIdentifier < me.processIdentifier && [other.bundleURL isEqual:me.bundleURL]) {
+                [NSApp terminate:nil];
+                return;
+            }
+        }
+        [self launch];
+        return;
+    }
     // A second copy hands over to the one that runs: it opens Settings there, as opening MinMacs again does.
     if (MMAnotherInstanceRuns()) {
         [MMCoreSocket ask:@{@"verb": @"reopen"} timeout:1];
@@ -364,6 +381,17 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 
 /// The launch after the instance check, shared with the bench's headless start.
 - (void)launch {
+    // Do not open the legacy log, socket, graph or expert clocks. Ignore
+    // old icon preferences even when this build inherits a 1.x home.
+    if (kObservatoryOnly) {
+        MMExpertItem *one = [MMExpertItem new];
+        one.shell = self;
+        self.items = [NSMutableArray arrayWithObject:one];
+        [one make];
+        self.launched = YES;
+        if (self.settingsWaits) [self clickObservatory:one.item.button];
+        return;
+    }
     // The verbs the app adds to core.sock. Core answers ping and status itself.
     MMCoreServe(@"reopen", ^NSDictionary *(NSDictionary *req) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self showSettings:nil]; });
@@ -450,6 +478,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.observatoryWindow close];
     [self.observatoryTimer invalidate];
     self.observatoryFeed = nil;
+    if (kObservatoryOnly) return;
     [MMGraph.shared stopObserving:self.graphToken];
     MMCoreStop();
 }
@@ -547,8 +576,6 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         [view showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
         [view showChoices:feed.choices returns:feed.returns notice:feed.notice];
     }
-    NSStatusItem *item = [self itemFor:kOneIconExpert].item;
-    if (!item) return;
     // A closed menu has no ticking age label. Expire the whole sample,
     // including the pressure symbol, even when the writer dies silently.
     BOOL current = feed.fresh;
@@ -557,7 +584,12 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     NSString *label = feed.quiet ? [status stringByAppendingString:@" · Stay Quiet på"] : status;
     NSString *symbol = current && card.underPressure ? @"exclamationmark.triangle.fill" :
                        feed.quiet ? @"bell.slash" : kOneIconSymbol;
-    MMUpdateStatusItem(item, @"MinMacs", symbol, label, nil);
+    [self updateObservatorySymbol:symbol label:label];
+}
+
+- (void)updateObservatorySymbol:(NSString *)symbol label:(NSString *)label {
+    NSStatusItem *item = [self itemFor:kOneIconExpert].item;
+    if (item) MMUpdateStatusItem(item, @"MinMacs", symbol, label, nil);
 }
 
 - (void)reviewObservatory:(NSString *)identifier undo:(BOOL)undo {
@@ -778,6 +810,10 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 - (void)showSettings:(id)sender {
     // A URL that starts MinMacs arrives before the launch: it waits until Core runs and the icon is made.
     if (!self.launched) { self.settingsWaits = YES; return; }
+    if (kObservatoryOnly) {
+        if (!self.observatoryFeed.open) [self clickObservatory:[self itemFor:kOneIconExpert].item.button];
+        return;
+    }
     // With the menu window there is no other Settings, whether or not the window can show, as in the bench.
     if (MMWindowMode()) { [self showWindowSettings]; return; }
     if (!self.settings) {
@@ -848,6 +884,7 @@ BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqu
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     for (NSURL *u in urls) {
         MMRoute *r = MMRouteURL(u, nil);
+        if (kObservatoryOnly && r.kind != MMRouteSettings) continue;
         if (!MMLegacyEffectsAllowed() && r.kind != MMRouteSettings && r.kind != MMRouteAsk) continue;
         switch (r.kind) {
             case MMRouteQuit: [NSApp terminate:nil]; break;
@@ -894,14 +931,16 @@ void MMShellStopHeadless(id shell) {
 
 int MMMain(int argc, const char *argv[]) {
     MMStartupBegin();
-    // The window's feed lives in the shell, so the shell adds the verb that prints it, for the CLI and for the app.
-    MMAddVerb(MMWindowVerbSpec());
-    MMAddVerb(MMLogVerbSpec());
-    MMAddVerb(MMAskVerbSpec());
-    MMAddVerb(MMKeepVerbSpec());
-    MMAddVerb(MMPermsVerbSpec());
-    MMAddVerb(MMSettingsVerbSpec());
-    if (MMWantsCLI(argc, argv)) return MMRunCLI(argc, argv);
+    if (!kObservatoryOnly || MMWantsCLI(argc, argv)) {
+        // The window's feed lives in the shell, so the shell adds the verb that prints it, for the CLI and for the app.
+        MMAddVerb(MMWindowVerbSpec());
+        MMAddVerb(MMLogVerbSpec());
+        MMAddVerb(MMAskVerbSpec());
+        MMAddVerb(MMKeepVerbSpec());
+        MMAddVerb(MMPermsVerbSpec());
+        MMAddVerb(MMSettingsVerbSpec());
+        if (MMWantsCLI(argc, argv)) return MMRunCLI(argc, argv);
+    }
     NSApplication *app = NSApplication.sharedApplication;
     MMShell *delegate = [MMShell new];
     app.delegate = delegate;

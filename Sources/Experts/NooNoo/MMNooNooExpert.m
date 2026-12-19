@@ -389,7 +389,7 @@ static BOOL InApp(void) { return NSBundle.mainBundle.bundleIdentifier.length > 0
         [out addObject:finding];
     }
     @synchronized (self) { _made = made; }
-    if (InApp()) {
+    if (MMLegacyEffectsAllowed() && InApp()) {
         [self syncReview];
         BOOL hook = NO;
         @synchronized (self) { if (!_hooked) { _hooked = YES; hook = YES; } }
