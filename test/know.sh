@@ -121,6 +121,23 @@ os.environ["CLAUDE_CONFIG_DIR"] = ""; del os.environ["CODEX_HOME"]
 print(" ".join(out + ["|"] + seen() + [there("codex", "~/.codex/sessions")]))
 PYEOF
 )"
+# A transcript dated after now is no write, in the reference probe as in MMRegistry, which fires transcript_write only
+# for an age from 0 to within_seconds: a clock set back must not keep a session working until the clock catches up.
+mkdir -p "$K/transcripts/w"; : >"$K/transcripts/w/now.jsonl"; : >"$K/transcripts/w/later.jsonl"; : >"$K/transcripts/w/old.jsonl"
+check "the reference probe counts no transcript write dated after now" "now:yes later:no old:no" \
+  "$(python3 -I -B - "$PWD/tools" "$K/transcripts" <<'PYEOF' 2>&1
+import os, sys, time; sys.path.insert(0, sys.argv[1]); import agents_probe
+w = sys.argv[2] + "/w/"
+os.utime(w + "later.jsonl", (time.time() + 3600,) * 2); os.utime(w + "old.jsonl", (time.time() - 3600,) * 2)
+row = {"session_store": {"per_session": w + "{session_id}.jsonl"},
+       "working_signals": [{"signal": "transcript_write", "within_seconds": 30}]}
+surface = {"session_id_args": ["--resume"]}
+def fires(sid):
+    p = dict(pid=2, cpu=0.0, kids=[], argv=["fake", "--resume", sid])
+    return "%s:%s" % (sid, "yes" if agents_probe.signals(row, surface, p, {2: p}, {})[0] else "no")
+print(" ".join(fires(s) for s in ("now", "later", "old")))
+PYEOF
+)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
