@@ -48,7 +48,9 @@ def clean(s):
         if re.search(r'\s-(exec|execdir|ok|okdir|delete)\b', m.group(0)):
             return None
     return allowed.sub("", s)
-keys = sorted(f[:-3] for f in os.listdir("test") if f.endswith(".sh") and f != "core.sh")
+# The sections test.sh runs: ls test/*.sh, whose glob skips dotfiles, so an editor's lock .#git.sh (a link to nowhere)
+# or an AppleDouble ._know.sh is no section here either.
+keys = sorted(f[:-3] for f in os.listdir("test") if f.endswith(".sh") and not f.startswith(".") and f != "core.sh")
 unknown = only - set(keys)
 if unknown:
     sys.exit("build-tests: no section %s in test/" % ", ".join(sorted(unknown)))
