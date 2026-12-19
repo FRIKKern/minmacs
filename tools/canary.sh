@@ -213,6 +213,7 @@ if [ -z "$BASE" ]; then
 fi
 
 # The test sections the changed files reach. core.sh always runs first inside test.sh.
+# A section's name is lowercase letters, digits and _, as m0 and v2_act: the rule below and the retry read it so.
 changed() { { git diff --name-only "$BASE" HEAD 2>/dev/null; git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u; }
 gate_sections() {
   changed | awk '
@@ -240,7 +241,7 @@ gate_sections() {
     /^Sources\/Experts\/Insomnia\// { s["insomnia"]; s["perms"] }
     /^install.sh|^uninstall.sh|^release.sh/ { s["release"] }
     /^tools\/canary.sh|^tools\/provision.sh/ { s["provision"] }
-    /^test\/[a-z]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); s[k] }
+    /^test\/[a-z0-9_]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); s[k] }
     END { for (k in s) printf "%s ", k; if (render) printf "+render" }'
 }
 
@@ -302,7 +303,7 @@ if [ "$GATE" = 1 ] && [ "$GATE_BY" = local ]; then
     # A check that fails only under load is still worth knowing about, but not worth blocking every build for.
     # The sections that failed run once more on their own. If they pass, the run goes on and the failures are named
     # as flaky in the log and the release notes. If they fail again, the gate fails.
-    failed=$(LC_ALL=C awk '/^== [a-z]+$/ { sec = $2 } /^[[:space:]]*FAIL/ { if (sec != "") print sec }' "$HOME_DIR/gate.out" | sort -u | tr '\n' ' ')
+    failed=$(LC_ALL=C awk '/^== [a-z0-9_]+$/ { sec = $2 } /^[[:space:]]*FAIL/ { if (sec != "") print sec }' "$HOME_DIR/gate.out" | sort -u | tr '\n' ' ')
     first=$(grep -aE 'passed' "$HOME_DIR/gate.out" | tail -1)
     if [ -n "$failed" ] && BUILD_DIR="$OUT/test-build" nice -n 10 ./test.sh $failed >"$HOME_DIR/gate-again.out" 2>&1; then
       FLAKY="$(grep -aE '^[[:space:]]*FAIL' "$HOME_DIR/gate.out" | sed 's/^[[:space:]]*FAIL[[:space:]]*//' | cut -c1-90 | paste -sd ';' -)"
