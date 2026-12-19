@@ -19,7 +19,8 @@
 #   <prefix>/Applications/MinMacs.app
 #   <prefix>/.local/bin/minmacs    a link to the app's binary
 #   <prefix>/.local/bin/locohost   a link to the same binary, for a 2.x app. Run under that name it takes LocoHost 1.x commands.
-# A locohost that is a file and not a link is left as it is, and the script says so.
+# Replace only an unlinked 2.x app with 2.x. Keep the previous bundle and report its path.
+# Leave a standalone locohost alone. Refuse a standalone minmacs.
 #
 # With a prefix other than $HOME the script only copies and links. It never stops, launches or registers an app,
 # so tests run it inside their own folder.
@@ -58,7 +59,64 @@ REAL=0; [ "$(cd "$PREFIX" && pwd -P)" = "$(cd "$HOME" && pwd -P)" ] && REAL=1
 APPS="$PREFIX/Applications"; BINDIR="$PREFIX/.local/bin"; DEST="$APPS/MinMacs.app"
 BUNDLE_ID=no.guerrilla.minmacs
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-install.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
+BIN="$DEST/Contents/MacOS/MinMacs"
+LOCK="$APPS/.MinMacs.install.lock"
+TMP=""; TMP_ID=""; STAGE=""; LINKS=""; LOCKED=0; SWAPPING=0
+MM_LINK_ID=""; LH_LINK_ID=""
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+identity() { stat -f '%d:%i' "$1"; }
+move_aside() {
+  ! exists "$2" && mv -n "$1" "$2" && ! exists "$1"
+}
+
+# Restore only links we changed. Never overwrite a path somebody else filled.
+restore_link() {
+  target="$BINDIR/$1"
+  saved="$LINKS/$1.previous"
+  if [ -n "$2" ] && [ -L "$target" ] && [ "$(identity "$target")" = "$2" ]; then
+    move_aside "$target" "$LINKS/$1.failed" || warn "Could not move $target aside"
+  fi
+  if [ -L "$saved" ]; then
+    move_aside "$saved" "$target" || warn "Restore $target manually from $saved"
+  fi
+}
+
+finish() {
+  result=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if [ "$SWAPPING" = 1 ]; then
+    restore_link locohost "$LH_LINK_ID"
+    restore_link minmacs "$MM_LINK_ID"
+    if [ ! -L "$DEST" ] && [ -d "$DEST" ] && [ "$(identity "$DEST")" = "$NEW_ID" ]; then
+      move_aside "$DEST" "$NEW" || warn "Could not move the failed install aside"
+    fi
+    if exists "$OLD"; then
+      if move_aside "$OLD" "$DEST"; then
+        warn "Restored the previous app at $DEST"
+      else
+        warn "Restore the previous app manually from $OLD"
+      fi
+    fi
+    warn "Install failed. Check $STAGE and $LINKS for retained files"
+    result=1
+  fi
+  if [ -n "$LINKS" ]; then rmdir "$LINKS" 2>/dev/null || :; fi
+  if [ -n "$STAGE" ]; then rmdir "$STAGE" 2>/dev/null || :; fi
+  if [ "$LOCKED" = 1 ]; then rmdir "$LOCK" || warn "Check the install lock at $LOCK"; fi
+  # Only our private build/unzip scratch. Never traverse the install or backup.
+  if [ -n "$TMP_ID" ] && [ ! -L "$TMP" ] && [ "$(identity "$TMP")" = "$TMP_ID" ]; then
+    find -x "$TMP" -depth -delete || warn "Temporary files remain at $TMP"
+  fi
+  exit "$result"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+if [ -z "$SRC_APP" ]; then
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/minmacs-install.XXXXXX")
+  TMP_ID=$(identity "$TMP")
+fi
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 
 # 1. The app to install.
@@ -87,8 +145,9 @@ elif [ -z "$SRC_APP" ]; then
     BUILD_DIR="$TMP/build" sh "$HERE/build.sh" --no-install >/dev/null || die "build.sh failed"
     SRC_APP="$TMP/build/MinMacs.app"
   else
-    xcode-select -p >/dev/null 2>&1 && command -v clang >/dev/null 2>&1 \
-      || die "the Command Line Tools are missing. Run xcode-select --install, then this script again."
+    if ! xcode-select -p >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1; then
+      die "the Command Line Tools are missing. Run xcode-select --install, then this script again."
+    fi
     say "Fetching $REPO@$REF"
     mkdir "$TMP/src"
     curl -fsSL "$REPO/archive/$REF.tar.gz" | tar -xz -C "$TMP/src" --strip-components=1 || die "could not fetch $REF"
@@ -98,6 +157,8 @@ elif [ -z "$SRC_APP" ]; then
   fi
 fi
 
+while [ "${SRC_APP%/}" != "$SRC_APP" ]; do SRC_APP=${SRC_APP%/}; done
+[ -n "$SRC_APP" ] && [ ! -L "$SRC_APP" ] || die "Refusing a linked source app"
 [ -x "$SRC_APP/Contents/MacOS/MinMacs" ] || die "$SRC_APP is not a MinMacs.app"
 [ "$(plist "$SRC_APP" CFBundleIdentifier)" = "$BUNDLE_ID" ] || die "$SRC_APP is not MinMacs: its bundle id is not $BUNDLE_ID"
 codesign --verify "$SRC_APP" 2>/dev/null || die "$SRC_APP fails codesign --verify"
@@ -107,7 +168,33 @@ FLOOR=$(plist "$SRC_APP" LSMinimumSystemVersion); FLOOR=${FLOOR%%.*}
 OS=$(sw_vers -productVersion | cut -d. -f1)
 [ -z "$FLOOR" ] || [ "$OS" -ge "$FLOOR" ] || die "MinMacs $VERSION needs macOS $FLOOR or newer. This Mac runs $(sw_vers -productVersion)."
 
-# 2. Stop a running MinMacs, for a real install only.
+# 2. Reject unsafe replacements and verify the staged copy before asking anyone to quit.
+mkdir -p "$APPS" "$BINDIR"
+mkdir "$LOCK" 2>/dev/null || die "Cannot acquire install lock at $LOCK"
+LOCKED=1
+[ ! -L "$DEST" ] || die "Refusing to replace a linked app"
+PREVIOUS_ID=""
+if [ -e "$DEST" ]; then
+  PREVIOUS_ID=$(identity "$DEST")
+  [ "$(plist "$DEST" CFBundleIdentifier)" = "$BUNDLE_ID" ] || die "$DEST is not MinMacs"
+  case "$(plist "$DEST" CFBundleShortVersionString)" in
+    2.*) ;;
+    *) die "Only an existing 2.x app can be replaced" ;;
+  esac
+  [ "$MAJOR" = 2 ] || die "Refusing to replace a 2.x app with $VERSION"
+fi
+[ ! -e "$BINDIR/minmacs" ] || [ -L "$BINDIR/minmacs" ] || die "Refusing to replace a standalone minmacs"
+STAGE=$(mktemp -d "$APPS/.MinMacs.XXXXXX")
+LINKS=$(mktemp -d "$BINDIR/.MinMacs.XXXXXX")
+NEW="$STAGE/new.app"; OLD="$STAGE/previous.app"
+ditto "$SRC_APP" "$NEW"
+if [ -L "$NEW" ] || [ "$(plist "$NEW" CFBundleIdentifier)" != "$BUNDLE_ID" ] ||
+   [ "$(plist "$NEW" CFBundleShortVersionString)" != "$VERSION" ] ||
+   ! codesign --verify --deep --strict "$NEW"; then
+  die "Invalid staged app at $NEW"
+fi
+NEW_ID=$(identity "$NEW")
+
 if [ "$REAL" = 1 ] && pgrep -x MinMacs >/dev/null 2>&1; then
   say "Asking the running MinMacs to quit"
   open -g "minmacs://quit" 2>/dev/null || true
@@ -115,29 +202,34 @@ if [ "$REAL" = 1 ] && pgrep -x MinMacs >/dev/null 2>&1; then
   pgrep -x MinMacs >/dev/null 2>&1 && die "MinMacs is still running. Quit it from its menu, then run this again."
 fi
 
-# 3. The app. A new copy goes in beside the old one, then takes its place.
-if [ -e "$DEST" ]; then
-  [ "$(plist "$DEST" CFBundleIdentifier)" = "$BUNDLE_ID" ] || die "$DEST is not MinMacs, so it is left as it is"
+# 3. The EXIT handler covers the swap, link updates, version check and launch.
+SWAPPING=1
+if [ -n "$PREVIOUS_ID" ]; then
+  [ ! -L "$DEST" ] && [ "$(identity "$DEST")" = "$PREVIOUS_ID" ] || die "Installed app changed"
+  move_aside "$DEST" "$OLD" || die "Could not retain $DEST"
+  [ ! -L "$OLD" ] && [ "$(identity "$OLD")" = "$PREVIOUS_ID" ] || die "Installed app changed during swap"
 fi
-mkdir -p "$APPS"
-NEW="$APPS/.MinMacs.app.new.$$"; OLD="$APPS/.MinMacs.app.old.$$"
-rm -rf "$NEW"
-ditto "$SRC_APP" "$NEW"
-[ -e "$DEST" ] && mv "$DEST" "$OLD"
-mv "$NEW" "$DEST"
-rm -rf "$OLD"
-say "Installed MinMacs $VERSION at $DEST"
+move_aside "$NEW" "$DEST" || die "Could not install $DEST"
 
-# 4. The links. Only a link is replaced, never a file.
-BIN="$DEST/Contents/MacOS/MinMacs"
-mkdir -p "$BINDIR"
+# 4. Stage links on their own volume. Preserve dangling links too.
 link() {
-  if [ -e "$BINDIR/$1" ] && [ ! -L "$BINDIR/$1" ]; then
-    warn "$BINDIR/$1 is a file, not a link, so it is left as it is. Remove it and run this again to link $1."
+  target="$BINDIR/$1"
+  if [ -L "$target" ]; then
+    if [ "$(readlink "$target")" = "$BIN" ]; then return 0; fi
+    move_aside "$target" "$LINKS/$1.previous" || die "Could not save $target"
+  elif [ -e "$target" ]; then
+    [ "$1" != minmacs ] || die "Refusing to replace a standalone minmacs"
+    warn "$target is a file, not a link, so it is left as it is."
     return 0
   fi
-  ln -sfh "$BIN" "$BINDIR/$1"
-  say "Linked $BINDIR/$1"
+  pending="$LINKS/$1.new"
+  ln -s "$BIN" "$pending" || die "Could not stage a link for $target"
+  case "$1" in
+    minmacs) MM_LINK_ID=$(identity "$pending") ;;
+    locohost) LH_LINK_ID=$(identity "$pending") ;;
+  esac
+  move_aside "$pending" "$target" || die "Could not link $target"
+  say "Linked $target"
 }
 link minmacs
 if [ "$MAJOR" -ge 2 ] 2>/dev/null; then link locohost; fi
@@ -149,15 +241,22 @@ else
 fi
 case ":$PATH:" in *":$BINDIR:"*) ;; *) [ "$REAL" = 1 ] && warn "$BINDIR is not on your PATH" ;; esac
 
-# 5. Launch, for a real install only.
+# 5. A failed open rolls back. Login registration is optional after launch.
+if [ "$REAL" = 1 ] && [ "$NO_LAUNCH" != 1 ]; then
+  open "$DEST" || die "Could not launch $DEST"
+fi
+SWAPPING=0
+say "Installed MinMacs $VERSION at $DEST"
+if [ -d "$OLD" ]; then say "Previous build retained at $OLD"; fi
+if [ -L "$LINKS/minmacs.previous" ] || [ -L "$LINKS/locohost.previous" ]; then
+  say "Previous CLI links retained in $LINKS"
+fi
 [ "$REAL" = 1 ] || { say "Installed under $PREFIX. Nothing was launched."; exit 0; }
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 "$LSREG" -f "$DEST" >/dev/null 2>&1 || true
 [ "$NO_LAUNCH" = 1 ] && { say "Launch it with: open $DEST"; exit 0; }
-say "Launching"
-open "$DEST"
 if [ "$LOGIN" = 1 ]; then
-  sleep 2; open -g "minmacs://login-on"
-  say "Asked for Launch at Login. macOS may ask you to approve it once."
+  sleep 2
+  open -g "minmacs://login-on" || warn "Could not request Launch at Login"
 fi
 say "Done. Try: minmacs status"
