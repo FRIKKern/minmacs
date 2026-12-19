@@ -1,4 +1,19 @@
-"""Count removal spellings, including in comments and strings, like test/act.sh."""
+"""Count removal spellings, including in comments and strings, like test/act.sh.
+
+NOT COVERED. A green scan only says that the spellings below occur where
+scan.tsv says, as often as it says. The scan does not see:
+- `rm -f` or other shell removals inside command strings, e.g.
+  Sources/Core/Act/MMLid.m:90. The pattern only matches `rm -rf`.
+- `git worktree remove` and `git worktree prune` passed as argument arrays,
+  e.g. Sources/Core/Act/MMWorktreeAct.m:140, 792 and 914.
+- Removal through macros, function pointers (`unlink` without a parenthesis)
+  or dynamic selectors (NSSelectorFromString, performSelector:).
+- NSTask, posix_spawn or system() with commands built from joined strings.
+- Swift. A .swift file under Sources fails the scan as an unknown type; none
+  exist today.
+- Runtime safety. It checks spellings and counts, never what a call does.
+The pattern is not widened to these here.
+"""
 import os
 import re
 import stat
@@ -6,9 +21,17 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-# README prose is not source. Include headers, the C actor and future Objective-C++.
+# Include headers, the C actor and future Objective-C++. Every other file under
+# Sources fails unless this explicit list skips it: README prose and the empty
+# .gitkeep placeholders are not source.
 SUFFIXES = {".c", ".h", ".m", ".mm"}
-OPERATION = re.compile(r"removeItemAt\w*|(?:unlinkat|unlink|rmdir|removefile)(?=\s*\()|emptyTrash|rm -rf")
+SKIPPED_SUFFIXES = {".md"}
+SKIPPED_NAMES = {".gitkeep"}
+# `remove(` is C stdio. The word boundary and the parenthesis keep selectors such
+# as removeObject: and identifiers such as my_remove( out.
+OPERATION = re.compile(r"removeItemAt\w*"
+                       r"|(?:unlinkat|unlink|rmdir|removefileat|removefile|\bremove)(?=\s*\()"
+                       r"|emptyTrash|rm -rf")
 # MinMacs definitions and closing braces start in column one. Keep the full
 # Objective-C selector so two methods starting with runReserved: stay separate.
 SCOPE = re.compile(r"^}|^([-+])\s*\([^)]+\)([^;{}]+)\{"
@@ -48,10 +71,12 @@ def sources(root):
         for name in dirs:
             if (Path(folder) / name).is_symlink():
                 sys.exit(f"linked source directory: {folder}/{name}")
-        for name in files:
+        for name in sorted(files):
             path = Path(folder) / name
             if path.suffix in SUFFIXES:
                 yield str(path.relative_to(root)), read(path)
+            elif path.suffix not in SKIPPED_SUFFIXES and name not in SKIPPED_NAMES:
+                sys.exit(f"unknown source type: {path.relative_to(root)}")
 
 
 def scan(root, expected):
@@ -77,6 +102,10 @@ def scan(root, expected):
                 sys.exit(f"unexpected removal: {path}:{line} {function} {hit.group()} #{counts[key]}")
     if not files:
         sys.exit("no source files scanned")
+    # Sources has removal calls. Seeing none means the pattern or the tree broke,
+    # whatever the allowlist says.
+    if not counts:
+        sys.exit(f"no removal matches in {files} source files")
     for key, count in expected.items():
         if counts[key] != count:
             sys.exit(f"stale allowance: {' '.join(key)} expected {count}, saw {counts[key]}")

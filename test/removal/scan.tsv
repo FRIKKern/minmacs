@@ -1,4 +1,6 @@
 # Path from Sources	Function or selector	Operation	Count	Reviewed reason
+# Spellings and counts only. See "NOT COVERED" at the top of scan.py for what the scan does not see.
+# remove( and removefileat( are scanned too and have zero matches in Sources.
 Actor/MMJournal.c	compact	unlinkat	1	Clear the private .compact scratch file before rewriting retained journal rows.
 Actor/MMLegacy.m	writePlan	unlinkat	1	Clear a private .migrate-plan.pending left by an interrupted plan writer.
 Actor/MMMigrateV2.c	MMPublish	unlinkat	1	Clear the private pending file before exclusively publishing migration data.
