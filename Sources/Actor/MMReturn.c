@@ -191,7 +191,10 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     }
     m.parent=st.st_ino;
     if (!MMDigest(parent,leaf,m.digest,&m.files,&m.bytes,false) || !matches(parent,leaf,&m,true,false)) goto finish;
-    r->beforeBytes=r->afterBytes=m.bytes;
+    // Moving to Trash does not free the payload. Use the same filesystem
+    // measurement as permanent receipts, never the logical payload size.
+    if (!MMFreeBytes(parent,&r->beforeBytes)) goto finish;
+    r->afterBytes=UINT64_MAX;
     if (!MMRecord(&a->journal,r,MMPrepared,"prepared") || !MMAbsent(a->returns,r->rid)) goto finish;
     dir=MMPrivateDir(a->returns,r->rid,true);
     if (dir<0) goto finish;
@@ -228,12 +231,15 @@ bool MMRunAction(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires) {
     ok=MMAbsent(parent,leaf) && MMSyncDir(parent);
     if (ok) MMCrash("post-move");
 finish:
-    if (ok) completedTree(a,t,&f->probe.proof);
+    if (ok) {
+        completedTree(a,t,&f->probe.proof);
+        // A missing measurement must never invalidate a verified return.
+        (void)MMFreeBytes(parent,&r->afterBytes);
+    }
     if (f) { MMEndFacts(f); free(f); }
     close(parent);
     if (dir>=0) close(dir);
     r->canRestore=ok;
-    if (ok) r->afterBytes=0;
     if (!ok && changed) {
         MMRecord(&a->journal,r,MMUnknown,"reconcile_blocked");
         a->journal.blocked=true;

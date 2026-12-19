@@ -250,7 +250,7 @@ int main(int argc, char **argv) {
     // The actor validates its host/run against the first durable pulse.
     // A blocked return must not prevent read-only pulse service.
     MMRequest startup={0};
-    (void)MMBridge(&daemon.state,&startup,NULL,0,NULL,0,NULL);
+    (void)MMBridge(&daemon.state,&startup,NULL,0,0,NULL);
 #endif
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     dispatch_set_context(timer, &daemon);

@@ -53,6 +53,17 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
     unsigned count = 0;
     bool permanent = !strcmp(q->mode,"permanent");
     uint64_t now = MMSeconds(), wall = time(NULL), expiry = now+299, bytes = 0;
+    static char preview[64000], exclusions[64000];
+    *preview=0;
+    strcpy(exclusions,"[]");
+#ifdef MM_ACT_BRIDGE
+    const char *omitted[MMMaxRows]={0};
+    if (permanent) for (unsigned i=0;i<inventory->index.count;i++) {
+        const MMRow *r=inventory->index.rows+i;
+        if (!strcmp(r->kind,"trees") && !*r->rid)
+            omitted[i]=*r->grade=='V' ? r->reason : "not_selected";
+    }
+#endif
     char targets[8192] = "", rejected[8192] = "", pending[8192] = "";
     for (unsigned i = 0; i < q->count; i++) {
         const MMRow *r = rows[i];
@@ -75,7 +86,10 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
                 !strcmp(why,"missing_token")) MMRequestProof(r->id);
             char *list = deny ? rejected : pending;
             snprintf(item,sizeof item,"%s{\"id\":\"%s\",\"reason\":\"%s\"}",*list ? "," : "",r->id,why);
-            strlcat(list,item,8192);
+            if (strlcat(list,item,8192)>=8192) return "unavailable";
+#ifdef MM_ACT_BRIDGE
+            omitted[r-inventory->index.rows]=*r->grade=='R' ? "local_config" : why;
+#endif
             continue;
         }
         if (permanent && (strcmp(r->grade,"P") || strcmp(why,"verified"))) return "invalid";
@@ -83,10 +97,18 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         if (expiry > r->observed+299) expiry = r->observed+299;
         snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",*targets ? "," : "",
                  r->fingerprint,r->id);
-        strlcat(targets,item,sizeof targets);
+        if (strlcat(targets,item,sizeof targets)>=sizeof targets || UINT64_MAX-bytes<r->bytes) return "invalid";
+#ifdef MM_ACT_BRIDGE
+        omitted[r-inventory->index.rows]=NULL;
+#endif
         selected[count++] = r;
         bytes += r->bytes;
     }
+#ifdef MM_ACT_BRIDGE
+    if (!MMPreparePreview(inventory,selected,count,omitted,targets,preview,exclusions) ||
+        strlen(preview)+strlen(exclusions)+strlen(targets)+strlen(rejected)+strlen(pending)>63000)
+        return "unavailable";
+#endif
     char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
     // Preserve diagnostics, but only Fix Everything may mint a permanent plan.
     if (*targets && (!permanent || (count>=2 && count==q->count))) {
@@ -106,14 +128,15 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         MMInventoryUnlockTargets();
         if (!p) return "busy";
 #ifdef MM_ACT_BRIDGE
-        if (!MMBridge(state,q,canonical,expiry,selected,count,NULL)) return "unavailable";
+        if (!MMBridge(state,q,canonical,expiry,count,NULL)) return "unavailable";
 #endif
         snprintf(binding,sizeof binding,"\"planId\":\"%s\",\"planHash\":\"%s\",\"expiresAtMonoMs\":%llu",
                  p->id,p->hash,expiry*1000);
     }
-    snprintf(out,64000,"{%s,\"mode\":\"%s\",\"estimateMiB\":%llu,\"targets\":[%s],"
-             "\"rejected\":[%s],\"pending\":[%s]}",binding,q->mode,bytes>>20,targets,rejected,pending);
-    return NULL;
+    int n=snprintf(out,64000,"{%s,\"mode\":\"%s\",\"estimateMiB\":%llu,\"targets\":[%s],"
+             "\"rejected\":[%s],\"pending\":[%s],\"preview\":[%s],\"exclusions\":%s}",
+             binding,q->mode,bytes>>20,targets,rejected,pending,preview,exclusions);
+    return n<0 || n>=64000 ? "unavailable" : NULL;
 }
 
 static const char *inspect(const MMRequest *q, const MMInventory *inv, char *out) {
@@ -157,7 +180,7 @@ const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char r
 #ifdef MM_ACT_BRIDGE
         if (!error && (!strcmp(q->domain,"jobs") || !strcmp(q->domain,"staged"))) {
             static char jobs[62000];
-            if (!MMBridge(state,q,NULL,0,NULL,0,jobs)) return "unavailable";
+            if (!MMBridge(state,q,NULL,0,0,jobs)) return "unavailable";
             if (!strcmp(q->domain,"jobs") && *jobs) {
                 char *end = strchr(result,']'), tail[256];
                 if (!end || strlcpy(tail,end,sizeof tail) >= sizeof tail) return "unavailable";

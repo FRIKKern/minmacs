@@ -1,8 +1,9 @@
 #include "MMInventory.h"
-#include "Actor/MMChannel.h"
+#include "Actor/MMPreview.h"
 #include <fcntl.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -51,38 +52,113 @@ static bool launch(void) {
     return ok;
 }
 
-static void resolve(MMProbe *p, MMRow *tree, int fd, const char *path) {
-    for (unsigned i=0; i<delivery.count; i++) {
-        MMTarget *t = delivery.targets+i;
-        MMRow *r = &t->row;
-        if (strcmp(*r->rid ? r->rid : r->id,tree->id)) continue;
-        if (!MMGitPathsForTree(p,fd,t->admin,t->common)) continue;
-        if (!*r->rid) strcpy(t->path,path);
-        else {
-            const char *names[] = {".env",".env.local","node_modules","target"};
-            for (unsigned k=0; k<4; k++) {
-                char key[96], hash[65];
-                int n = snprintf(key,sizeof key,"%s/%s",tree->id,names[k]);
-                MMHash(key,n,hash);
-                if (!strncmp(hash,r->id,32) &&
-                    snprintf(t->path,sizeof t->path,"%s/%s",path,names[k]) >= PATH_MAX) *t->path = 0;
-            }
+static char paths[MMMaxRows][PATH_MAX];
+static const MMReply *indexRows;
+
+static void observe(const char *id,const char *path) {
+    for (unsigned i=0;i<indexRows->count;i++) {
+        const MMRow *r=indexRows->rows+i;
+        if (strcmp(r->kind,"trees")) continue;
+        if (!strcmp(r->id,id)) strcpy(paths[i],path);
+        if (strcmp(r->rid,id)) continue;
+        const char *names[]={".env",".env.local","node_modules","target"};
+        for (unsigned k=0;k<4;k++) {
+            char key[96],hash[65];
+            int n=snprintf(key,sizeof key,"%s/%s",id,names[k]);
+            MMHash(key,n,hash);
+            if (!strncmp(hash,r->id,32) && snprintf(paths[i],PATH_MAX,"%s/%s",path,names[k])>=PATH_MAX)
+                *paths[i]=0;
         }
     }
 }
 
-// Called only by the serial core socket thread, outside the inventory lock.
-bool MMBridge(const MMState *s, const MMRequest *q, const char *canonical, uint64_t expires,
-              const MMRow **rows, unsigned count, char *jobs) {
-    // Repeating exactly one live proposal does not require another
-    // discovery walk. Never skip delivery after a channel failure.
-    if (count && channel>=0 && delivery.count && !strcmp(canonical,delivery.canonical)) {
-        char byte;
-        if (recv(channel,&byte,1,MSG_PEEK|MSG_DONTWAIT)<0 && errno==EAGAIN) return true;
-        close(channel);
-        channel=-1;
+static void resolve(MMProbe *p,MMRow *tree,int fd,const char *path) {
+    (void)path;
+    for (unsigned i=0;i<delivery.count;i++) {
+        MMTarget *t=delivery.targets+i;
+        const MMRow *r=&t->row;
+        if (!strcmp(*r->rid ? r->rid : r->id,tree->id) &&
+            !MMGitPathsForTree(p,fd,t->admin,t->common)) *t->admin=0;
     }
+}
+
+static int byID(const void *a,const void *b) {
+    const MMRow *const *left=a,*const *right=b;
+    return strcmp((*left)->id,(*right)->id);
+}
+
+// Serial socket thread only. Resolve before taking the final generation lock.
+// No path ever comes from the caller. Fail closed on an incomplete preview.
+bool MMPreparePreview(const MMInventory *inv,const MMRow **rows,unsigned count,const char *const *why,
+                      char targets[8192],char preview[64000],char exclusions[64000]) {
     memset(&delivery,0,MMDeliveryHeader);
+    delivery.count=count;
+    for (unsigned i=0;i<count;i++) delivery.targets[i]=(MMTarget){.row=*rows[i]};
+    static MMProbe p;
+    p.reply.count=p.reply.partial=0;
+    strcpy(p.home,MMInventoryHome());
+    if (!MMStartupVolumes() || (p.homeFD=MMStartupDir(p.home))<0) return false;
+    struct stat st;
+    bool ok=!fstat(p.homeFD,&st);
+    if (ok) {
+        indexRows=&inv->index;
+        for (unsigned i=0;i<indexRows->count;i++) *paths[i]=0;
+        p.dev=st.st_dev;
+        p.observePath=observe;
+        MMDiscover(&p,resolve);
+        indexRows=NULL;
+    }
+    close(p.homeFD);
+    if (!ok) return false;
+    size_t used=1;
+    exclusions[0]='[';
+    const MMRow *kept[MMMaxRows];
+    unsigned keptCount=0;
+    for (unsigned i=0;i<inv->index.count;i++)
+        if (why[i]) kept[keptCount++]=inv->index.rows+i;
+    qsort(kept,keptCount,sizeof *kept,byID);
+    for (unsigned k=0;k<keptCount;k++) {
+        const MMRow *r=kept[k];
+        size_t i=r-inv->index.rows;
+        char path[2*PATH_MAX]="",size[32]="null";
+        if (*paths[i] && !MMPreviewPath(paths[i],path)) return false;
+        if (r->bytes!=MMUnknownSize) snprintf(size,sizeof size,"%llu",r->bytes);
+        int n=snprintf(exclusions+used,64000-used,
+            "%s{\"bytes\":%s,\"id\":\"%s\",\"path\":\"%s\",\"reason\":\"%s\"}",
+            used==1 ? "" : ",",size,r->id,path,why[i]);
+        if (n<0 || n>=(int)(64000-used)-2) return false;
+        used+=n;
+    }
+    strcpy(exclusions+used,"]");
+    MMHash(exclusions,used+1,delivery.exclusionsHash);
+    *targets=*preview=0;
+    for (unsigned i=0;i<count;i++) {
+        MMTarget *t=delivery.targets+i;
+        strcpy(t->path,paths[rows[i]-inv->index.rows]);
+        if (!*t->admin || !*t->path) return false;
+        for (unsigned j=0;j<inv->index.count;j++) {
+            const MMRow *child=inv->index.rows+j;
+            if (strcmp(child->kind,"trees") || strcmp(child->rid,t->row.id)) continue;
+            if (*t->output || strcmp(child->grade,"P") || strcmp(child->reason,"verified") ||
+                !*paths[j] || !strrchr(paths[j],'/')) return false;
+            strcpy(t->output,strrchr(paths[j],'/')+1);
+            strcpy(t->outputId,child->id);
+            strcpy(t->outputHash,child->fingerprint);
+            t->outputBytes=child->bytes;
+        }
+        char json[MMPreviewCapacity],hash[65],item[144];
+        if (!MMPreviewTarget(t,delivery.exclusionsHash,json,hash)) return false;
+        snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",i ? "," : "",hash,t->row.id);
+        if (strlcat(targets,item,8192)>=8192 || (i && strlcat(preview,",",64000)>=64000) ||
+            strlcat(preview,json,64000)>=64000) return false;
+    }
+    return true;
+}
+
+bool MMBridge(const MMState *s,const MMRequest *q,const char *canonical,uint64_t expires,
+              unsigned count,char *jobs) {
+    if (!count) memset(&delivery,0,MMDeliveryHeader);
+    if (count!=delivery.count) return false;
     strcpy(delivery.host,s->host);
     strcpy(delivery.run,s->run);
     delivery.uid = getuid();
@@ -97,24 +173,6 @@ bool MMBridge(const MMState *s, const MMRequest *q, const char *canonical, uint6
         strcpy(delivery.mode,q->mode);
         MMHash(canonical,strlen(canonical),delivery.hash);
         strlcpy(delivery.id,delivery.hash,sizeof delivery.id);
-        for (unsigned i=0; i<count; i++) delivery.targets[i] = (MMTarget){.row=*rows[i]};
-        static MMProbe p;
-        p.reply.count = 0;
-        strcpy(p.home,MMInventoryHome());
-        struct stat st;
-        if (!MMStartupVolumes() || (p.homeFD=MMStartupDir(p.home)) < 0) {
-            delivery.count=0;
-            return false;
-        }
-        if (!fstat(p.homeFD,&st)) {
-            p.dev = st.st_dev;
-            MMDiscover(&p,resolve);
-        }
-        close(p.homeFD);
-        for (unsigned i=0; i<count; i++) if (!*delivery.targets[i].path) {
-            delivery.count=0;
-            return false;
-        }
     }
     uint32_t length;
     static char reply[62000];

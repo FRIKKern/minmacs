@@ -1,6 +1,8 @@
 // Drive the ordinary target/action with a stand-in button. No app launch,
 // real status bar, legacy Core, graph, daemon or live home.
 #import "Shell/MMShell.h"
+#import "Shell/MMFixRunner.h"
+#include <CommonCrypto/CommonDigest.h>
 #import "Shell/MMObservatoryFeed.h"
 #import "UI/MMObservatoryWindow.h"
 #include "Core/V2/MMState.h"
@@ -90,13 +92,137 @@ static void MMFixtureReply(int listener, NSString *host) {
     NSDictionary *row = @{@"id": @"abcde12345678900abcde12345678900", @"class": @"V", @"rid": @"",
                           @"owner": @"t3-worktrees", @"reason": @"dirty", @"ageSec": @1, @"bytes": @42};
     NSDictionary *reply = @{@"v": @1, @"id": doc[@"id"], @"seq": @8, @"run": @"run_1",
-                            @"ok": @YES, @"result": @{@"rows": @[row]}, @"error": NSNull.null};
+                            @"ok": @YES, @"result": @{@"rows": @[row], @"nextCursor": NSNull.null, @"incomplete": @NO}, @"error": NSNull.null};
     NSData *body = [NSJSONSerialization dataWithJSONObject:reply options:0 error:NULL];
     n = htonl((uint32_t)body.length);
     assert(write(client, &n, sizeof n) == (ssize_t)sizeof n);
     assert(write(client, body.bytes, body.length) == (ssize_t)body.length);
     close(client);
     close(listener);
+}
+
+// Keep real pulse parsing, clocks, queue hops, review and reconciliation.
+// Only the socket responses and the person's decision are synthetic.
+static NSString *MMFixtureHash(NSString *prefix, id value) {
+    NSMutableData *input = [[prefix dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    [input appendData:[NSJSONSerialization dataWithJSONObject:value
+        options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:NULL]];
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(input.bytes, (CC_LONG)input.length, bytes);
+    NSMutableString *hex = [NSMutableString string];
+    for (unsigned i = 0; i < sizeof bytes; i++) [hex appendFormat:@"%02x", bytes[i]];
+    return hex;
+}
+
+static NSString *const firstID = @"11111111111111111111111111111111";
+static NSString *const secondID = @"22222222222222222222222222222222";
+static NSString *const returnID = @"33333333333333333333333333333333";
+
+@interface MMFixtureFeed : MMObservatoryFeed
+@property (atomic) unsigned submissions, lookups;
+@property (atomic) BOOL changed;
+@property (nonatomic, copy) NSDictionary *receipt;
+@property (nonatomic) uint64_t expiry;
+@end
+
+@implementation MMFixtureFeed
+- (NSArray *)treesForState:(MMHUDState *)state {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *key in @[firstID, secondID])
+        [rows addObject:@{@"id": key, @"class": @"P", @"reason": @"verified", @"rid": @"",
+                          @"bytes": @512, @"ageSec": @1}];
+    return rows;
+}
+
+- (NSDictionary *)exchange:(NSString *)verb state:(MMHUDState *)state args:(NSDictionary *)args sent:(BOOL *)sent {
+    assert(!NSThread.isMainThread);
+    if ([verb isEqual:@"inspect"]) {
+        NSString *key = args[@"id"];
+        if (key && ![key isEqual:returnID]) {
+            assert([key isEqual:self.receipt[@"requestId"]]);
+            self.lookups++;
+        }
+        return @{@"rows": self.receipt ? @[self.receipt] : @[]};
+    }
+    if ([verb isEqual:@"propose"]) {
+        NSArray *ids = args[@"findingIds"];
+        NSArray *excluded = @[@{@"id": @"44444444444444444444444444444444", @"path": @"/fixture/keep",
+                                @"bytes": @64, @"reason": @"dirty"}];
+        NSMutableArray *preview = [NSMutableArray array], *targets = [NSMutableArray array];
+        for (NSString *key in ids) {
+            NSDictionary *child = @{@"id": @"55555555555555555555555555555555", @"bytes": @8,
+                                    @"fingerprint": MMFixtureHash(@"", @[key]), @"path": @"/fixture/a/target"};
+            NSDictionary *item = @{@"id": key, @"bytes": @512, @"class": @"P1",
+                                   @"path": [key isEqual:firstID] ? @"/fixture/a" : @"/fixture/b",
+                                   @"fingerprint": MMFixtureHash(@"", @[key]),
+                                   @"subtargets": [key isEqual:firstID] ? @[child] : @[]};
+            [preview addObject:item];
+            [targets addObject:@{@"id": key, @"fingerprint": MMFixtureHash(MMFixtureHash(@"", excluded), item)}];
+        }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC) / NSEC_PER_SEC;
+        if (!self.expiry) self.expiry = now + 100;
+        NSDictionary *bound = @{@"expiresAt": @(self.expiry), @"host": state.host, @"mode": args[@"mode"],
+                                @"policyVersion": @1, @"run": state.run, @"targets": targets, @"uid": @(getuid())};
+        NSString *hash = MMFixtureHash(@"", bound);
+        NSMutableDictionary *plan = [@{@"planHash": hash, @"planId": [hash substringToIndex:32],
+            @"mode": args[@"mode"], @"expiresAtMonoMs": @(self.expiry * 1000), @"estimateMiB": @0,
+            @"targets": targets, @"preview": preview, @"exclusions": excluded, @"rejected": @[], @"pending": @[]} mutableCopy];
+        assert(MMFixPreview(plan, state, args[@"mode"], ids, now));
+        assert(!MMFixPreview(plan, state, args[@"mode"], ids, self.expiry));
+        plan[@"exclusions"] = @[];
+        assert(!MMFixPreview(plan, state, args[@"mode"], ids, now));
+        plan[@"exclusions"] = excluded;
+        NSMutableDictionary *altered = [preview[0] mutableCopy];
+        altered[@"subtargets"] = @[];
+        NSDictionary *original = preview[0];
+        preview[0] = altered;
+        assert(!MMFixPreview(plan, state, args[@"mode"], ids, now));
+        if (!self.changed) preview[0] = original;
+        return plan;
+    }
+    BOOL undo = [verb isEqual:@"undo"];
+    assert(sent && (undo || [verb isEqual:@"act"]));
+    assert(undo ? (args.count == 2 && [args[@"rid"] isEqual:returnID]) : args.count == 4);
+    self.submissions++;
+    NSString *mode = undo ? @"undo" : args[@"reclaim"];
+    BOOL reversible = [mode isEqual:@"reversible"];
+    self.receipt = @{@"requestId": args[@"requestId"], @"mode": mode, @"jobId": returnID, @"rid": returnID,
+                     @"status": undo ? @"restored" : @"done", @"canRestore": @(reversible),
+                     @"outcome": reversible ? @"done" : @"deleted", @"beforeBytes": @42, @"afterBytes": @42};
+    *sent = YES;
+    return nil; // lost acknowledgement
+}
+@end
+
+static void MMFixtureReview(NSString *root) {
+    MMFixtureFeed *feed = [[MMFixtureFeed alloc] initWithRoot:root];
+    feed.open = YES;
+    [feed refresh];
+    MMWaitForCard(^BOOL { return feed.card.reviewEnabled && feed.choices.count == 2; });
+    [feed review:nil undo:NO confirm:^BOOL(NSString *title, NSString *text) {
+        assert([title isEqual:@"Slettes permanent · kan ikke angres"] && [text containsString:@"/fixture/a/target"]);
+        assert([text containsString:@"/fixture/keep"] && [text containsString:@"GiB"]);
+        feed.changed = YES;
+        return YES;
+    }];
+    MMWaitForCard(^BOOL { return feed.canFix && [feed.notice containsString:@"endret"]; });
+    assert(!feed.submissions);
+    feed.changed = NO;
+    BOOL (^approve)(NSString *, NSString *) = ^BOOL(NSString *title, NSString *text) {
+        return NSThread.isMainThread && title.length && text.length;
+    };
+    [feed review:nil undo:NO confirm:approve];
+    MMWaitForCard(^BOOL { return feed.canFix && [feed.notice containsString:@"(0 byte)"]; });
+    assert(!feed.returns.count && feed.submissions == 1 && feed.lookups == 1);
+    [feed review:returnID undo:YES confirm:approve];
+    assert(feed.canFix);
+    [feed review:firstID undo:NO confirm:approve];
+    MMWaitForCard(^BOOL { return feed.returns.count == 1; });
+    assert(feed.submissions == 2 && feed.lookups == 2);
+    [feed review:returnID undo:YES confirm:approve];
+    MMWaitForCard(^BOOL { return feed.canFix && [feed.notice containsString:@"Gjenopprettet"]; });
+    assert(!feed.returns.count && feed.submissions == 3 && feed.lookups == 3);
+    feed.open = NO;
 }
 
 int MMCheckObservatory(void) {
@@ -118,6 +244,7 @@ int MMCheckObservatory(void) {
     pulse[@"disk"][@"reclaimDirty"] = @NO;
     MMFixtureJSON(dir, @MMHUDFile, hud);
     MMFixtureJSON(dir, @MMPulseFile, pulse);
+    MMFixtureReview(root);
     int listener = MMFixtureListen(dir);
     [shell prepareObservatory];
     MMObservatoryFeed *feed = shell.observatoryFeed;
@@ -180,5 +307,19 @@ int MMCheckObservatory(void) {
     assert([shell.observatoryWindow.observatory.card.banner isEqual:@"Sensor utilgjengelig"]);
     [shell.observatoryWindow close];
     assert(!feed.open && !shell.observatoryTimer);
+
+    // With the panel shut, no more publications arrive to expire pressure.
+    // Exercise the one-shot notification independently of the visible timer.
+    __block BOOL expired = NO;
+    __weak MMObservatoryFeed *weak = feed;
+    feed.onChange = ^{ if (weak.host && !weak.open && !weak.fresh) expired = YES; };
+    pulse[@"seq"] = @11;
+    pulse[@"ts"] = @(time(NULL) - 14);
+    MMFixtureJSON(dir, @MMPulseFile, pulse);
+    [feed refresh];
+    MMWaitForCard(^BOOL { return feed.fresh; });
+    expired = NO;
+    MMWaitForCard(^BOOL { return expired; });
+    assert(!feed.fresh && !feed.canFix && !feed.canToggle && !shell.observatoryTimer);
     return 0;
 }

@@ -235,6 +235,7 @@ static void scan(MMProbe *p, int fd, const char *root, const char *owner, unsign
         if (!*p->select || !strcmp(p->select,hash)) {
             MMRow *r = MMAdd(p,"trees",hash,owner);
             if (!r) { if (sub >= 0) close(sub); break; }
+            if (p->observePath) p->observePath(hash,path);
             r->dev = (uint32_t)st.st_dev;
             r->ino = st.st_ino;
             if (sub < 0) strcpy(r->reason,"volume_or_link");
