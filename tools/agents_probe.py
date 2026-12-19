@@ -133,7 +133,9 @@ def transcript_age(row, sid):
         except OSError: continue
         if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest): newest, path = st.st_mtime, f
     if newest is None: return None, None
-    return time.time() - newest, path
+    # Whole seconds, as TranscriptAge's time(NULL) - st_mtime. A file dated after now (a clock set back, a copy that kept
+    # a later time) has a negative age, which is no write: MMRegistry fires transcript_write only for 0 <= age <= within.
+    return int(time.time()) - int(newest), path
 
 def signals(row, surface, p, procs, held):
     """What a process shows right now: (reasons, tree cpu, session id, transcript age)."""
@@ -152,7 +154,7 @@ def signals(row, surface, p, procs, held):
             if any(k["name"] == s.get("name") and child_args_ok(s.get("args_contain", []), k, p["pid"]) for k in kids):
                 reasons.append(f"child {s['name']}")
         elif kind == "tree_cpu" and cpu >= s.get("floor_percent", 3): reasons.append(f"cpu {cpu:.0f}%")
-        elif kind == "transcript_write" and age is not None and age <= s.get("within_seconds", 30): reasons.append(f"transcript {age:.0f}s ago")
+        elif kind == "transcript_write" and age is not None and 0 <= age <= s.get("within_seconds", 30): reasons.append(f"transcript {age:.0f}s ago")
         elif kind == "tool_children" and [k for k in names if k in SHELLS]: reasons.append("tool shell running")
         elif kind == "power_assertion":
             want = s.get("name")
