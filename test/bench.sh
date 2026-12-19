@@ -328,5 +328,15 @@ bn_cold() { printf '{"kind": "scale", "launch": {"snapshotSeconds": %s}}\n' "$1"
 check "bench gate: a cold scan that never finished fails" \
   "FAIL a launch with no caches, whose snapshot never held every checkout's git facts" "$(bn_cold -1)"
 check "bench gate: a cold scan within its budget passes" "ok 12.5 s in a launch with no caches" "$(bn_cold 12.5)"
+# A warm walk that never ended within its 90 s writes -1 seconds too: a median of -1 fails, in either of two launches.
+bn_warm() { printf '{"kind": "scale", "cachesAtLaunch": true, "warm": {"seconds": {"n": 10, "median": %s}}}\n' "$1" >"$bn/warm.json"
+  printf '{"kind": "scale", "cachesAtLaunch": true, "warm": {"seconds": {"n": 10, "median": %s}}}\n' "$2" >"$bn/warm2.json"
+  python3 tools/bench/gate.py tools/bench/budgets.json "$bn/warm.json" "$bn/warm2.json" |
+    awk -F'\t' '$2 == "warm scan of 300 worktrees" {print $1, $3}'; }
+check "bench gate: a warm scan that never ended fails" \
+  "FAIL a launch whose warm walks, half of them or more, never ended" "$(bn_warm -1 -1)"
+check "bench gate: a warm scan that never ended fails beside one that did" \
+  "FAIL a launch whose warm walks, half of them or more, never ended" "$(bn_warm 1.5 -1)"
+check "bench gate: a warm scan within its budget passes" "ok 1.5 s in the later launch, median of 10 runs" "$(bn_warm 1.5 1.2)"
 
 bn_check_size "end of section"
