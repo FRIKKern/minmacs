@@ -25,6 +25,8 @@ typedef struct {
     dev_t dev;
     bool foreground, outputTargets;
     uint64_t gitDev, gitIno;
+    // Optional local observer, including excluded links and unregistered roots.
+    void (*observePath)(const char *id,const char *path);
     MMReply reply;
 } MMProbe;
 

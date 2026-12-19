@@ -1,6 +1,7 @@
 #ifdef MM_ACTOR_BUILD
 #import <Foundation/Foundation.h>
 #include "MMAuth.h"
+#include "MMPreview.h"
 #include "MMMigration.h"
 #include "Core/V2/MMPulse.h"
 #include "Probe/MMFields.h"
@@ -140,6 +141,8 @@ static bool stillCurrent(bool undo) {
     if (!connected() || !b->monoApprovedAt || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
         !MMJournalCheck(&actor.journal,reservationSize(b))) return false;
     if (undo) {
+        if (MMPulseReadFile(actor.dir,actor.host,time(NULL),&actor.approvalPulse)!=MMFreshPulse ||
+            strcmp(actor.approvalPulse.run,actor.run)) return false;
         if (!strcmp(work.receipt.mode,"migration"))
             return !strcmp(work.receipt.rid,b->rid) && !strcmp(work.receipt.manifest,b->hash) &&
                 MMLegacyLookup(&actor,&work.receipt);
@@ -161,9 +164,12 @@ static bool preflight(MMReceipt *r,bool preview) {
         ok=!MMMustKeep(&actor,t,f);
         if (ok) {
             const char *output=*t->row.rid ? "" : f->probe.outputDir;
-            if (*output) {
+            ok=!strcmp(t->output,output);
+            if (ok && *output) {
                 const MMRow *child=f->probe.reply.rows+1;
                 ok=f->probe.reply.count==2 && !strcmp(child->rid,t->row.id) &&
+                    !strcmp(child->id,t->outputId) && !strcmp(child->fingerprint,t->outputHash) &&
+                    child->bytes==t->outputBytes &&
                     !strcmp(child->grade,"P") && !strcmp(child->reason,"verified");
             }
             if (preview) {
@@ -343,9 +349,6 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
             }
         }
         if (p->expires<=now || p->expires-now>=300) return "expired";
-        if (MMPulseReadFile(actor.dir,actor.host,time(NULL),&pulse)!=MMFreshPulse ||
-            strcmp(pulse.run,actor.run)) return "stale";
-        actor.approvalPulse=pulse;
         memcpy(&work.plan,p,MMDeliveryHeader+p->count*sizeof(MMTarget));
         b.count=p->count;
         b.expires=p->expires;
@@ -354,6 +357,9 @@ static const char *submit(Request *q,MMPeer peer,char job[33]) {
         strcpy(r.mode,q->mode);
         strcpy(r.host,actor.host);
     }
+    if (MMPulseReadFile(actor.dir,actor.host,time(NULL),&pulse)!=MMFreshPulse ||
+        strcmp(pulse.run,actor.run)) return "stale";
+    actor.approvalPulse=pulse;
     newID(job);
     strcpy(r.job,job);
     if (!undo && b.count>1) {
@@ -388,8 +394,9 @@ static bool acceptPlan(MMDelivery *p) {
             !MMToken(r->id,32) || !MMToken(r->fingerprint,64) || !MMToken(r->owner,23) ||
             (*r->rid && !MMToken(r->rid,32)) || (*r->grade!='P' && *r->grade!='R') ||
             (i && strcmp(p->targets[i-1].row.id,r->id)>=0)) return false;
-        char item[144];
-        snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",i ? "," : "",r->fingerprint,r->id);
+        char item[144],json[MMPreviewCapacity],fingerprint[65];
+        if (!MMPreviewTarget(t,p->exclusionsHash,json,fingerprint)) return false;
+        snprintf(item,sizeof item,"%s{\"fingerprint\":\"%s\",\"id\":\"%s\"}",i ? "," : "",fingerprint,r->id);
         if (strlcat(targets,item,sizeof targets)>=sizeof targets) return false;
     }
     int len=snprintf(canonical,sizeof canonical,
@@ -419,7 +426,7 @@ static bool bridge(void) {
         strcpy(actor.run,p->run);
         requests=[NSMutableDictionary dictionary];
         actor.publish=progress;
-        if (!MMStudioStop(&actor)) {
+        if (MMVerifiedParent(getppid()) && !MMStudioStop(&actor)) {
             actor.returns=MMPrivateDir(actor.dir,"returns",true);
             bool journal=MMJournalOpen(&actor.journal,actor.dir);
             blocked=!MMReconcile(&actor) || !journal || actor.returns<0 || !MMLegacyCheck(&actor);
@@ -445,14 +452,14 @@ static bool bridge(void) {
             if (!e->open || strcmp(e->rid,e->root) || !MMLegacyReceipt(&actor,e->rid,&imported)) continue;
             r=&imported;
         }
-        if (*p->filter && strcmp(p->filter,r->job) && strcmp(p->filter,r->rid)) continue;
+        if (*p->filter && strcmp(p->filter,r->job) && strcmp(p->filter,r->rid) && strcmp(p->filter,r->request)) continue;
         if (offset++<p->cursor) continue;
         limit--;
         n+=snprintf(out+n,sizeof out-n,"%s{\"id\":\"%s\",\"jobId\":\"%s\",\"rid\":\"%s\",\"mode\":\"%s\","
             "\"status\":\"%s\",\"outcome\":\"%s\",\"reason\":\"%s\",\"ts\":%llu,\"beforeBytes\":%llu,"
-            "\"afterBytes\":%llu,\"canRestore\":%s}",n ? "," : "",r->job,r->job,r->rid,r->mode,
+            "\"afterBytes\":%llu,\"requestId\":\"%s\",\"canRestore\":%s}",n ? "," : "",r->job,r->job,r->rid,r->mode,
             states[r->stage],r->stage==MMDone && r->permanentConsent==1 && !strcmp(r->mode,"permanent") ?
-                "deleted" : states[r->stage],r->reason,r->ts,r->beforeBytes,r->afterBytes,r->canRestore?"true":"false");
+                "deleted" : states[r->stage],r->reason,r->ts,r->beforeBytes,r->afterBytes,r->request,r->canRestore?"true":"false");
     }
     pthread_mutex_unlock(&mutex);
     return MMTransfer(3,&n,sizeof n,true) && MMTransfer(3,out,n,true);

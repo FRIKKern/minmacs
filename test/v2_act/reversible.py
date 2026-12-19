@@ -32,6 +32,7 @@ class Service:
         info = sp.check_output(["codesign", "-dvvv", port], stderr=sp.STDOUT, text=True)
         self.peer = dict(identifier=re.search(r"^Identifier=(.+)", info, re.M)[1],
                          arch="arm64", cdhash=re.search(r"^CDHash=(.+)", info, re.M)[1])
+        assert self.peer["identifier"] == "no.guerrilla.minmacs"
         write(self.allow, [self.peer])
         self.args = [binary/"minmacsd-test", "--root", root, "--fixture-idle", "--test-cdhash-file",
                      self.allow, "--test-la-decision", decision, *flags]
@@ -57,13 +58,13 @@ class Service:
             self.process.terminate()
         self.process.wait(timeout=10)
 
-    def call(self, verb, args, error=None, machine=host, duplicate=False):
+    def call(self, verb, args, error=None, machine=host, duplicate=False, client=port):
         path = self.state/("act.sock" if verb in ("act", "undo") else "core.sock")
         data = json.dumps(dict(v=1, id="test", verb=verb, execution_host_id=machine, args=args)).encode()
         if duplicate:
             data = b'{"v":1,'+data[1:]
         packet = struct.pack("!I", len(data))+data
-        raw = sp.check_output([port, "unix", path], input=packet, timeout=5)
+        raw = sp.check_output([client, "unix", path], input=packet, timeout=5)
         assert raw and len(raw) == 4+struct.unpack("!I", raw[:4])[0], (verb, raw)
         reply = json.loads(raw[4:])
         assert reply["ok"] == (not error) and reply["error"] == error, (verb, args, reply)
@@ -135,6 +136,12 @@ def fixture(index, kind, decision="approve", *flags):
             service.call("act", dict(q, requestId=1), "invalid")
             service.call("act", dict(q, planHash=None), "invalid")
             service.call("act", dict(q, reclaim="automatic"), "invalid")
+            # The peer is explicitly enrolled, but for the wrong role.
+            wrong = binary/"wrong-peer"
+            info = sp.check_output(["codesign", "-dvvv", wrong], stderr=sp.STDOUT, text=True)
+            write(service.allow, [dict(identifier="no.guerrilla.minmacs.act", arch="arm64",
+                                       cdhash=re.search(r"^CDHash=(.+)", info, re.M)[1])])
+            service.call("act", q, "denied", client=wrong)
             service.allow.unlink()
             service.call("act", q, "denied")
             write(service.allow, [dict(service.peer, cdhash="0"*40)])
@@ -150,6 +157,8 @@ def fixture(index, kind, decision="approve", *flags):
         if index == 0:
             service.call("act", parallel, "busy")
             assert service.inspect("jobs", id=ack["jobId"])[0]["status"] == "pending_approval"
+            pending, = service.inspect("jobs", id=q["requestId"])
+            assert pending["jobId"] == ack["jobId"] and pending["requestId"] == q["requestId"]
         assert service.call("act", q) == ack
         service.call("act", dict(q, requestId="other"), "conflict")
         service.call("act", dict(q, planHash="f"*64), "conflict")
@@ -160,6 +169,8 @@ def fixture(index, kind, decision="approve", *flags):
         row = service.done(ack)
         removed = tree if kind == "P1" else tree/("node_modules" if kind == "P2" else ".env")
         assert row["canRestore"] and not removed.exists(), row
+        assert row["beforeBytes"] > 0 and 0 < row["afterBytes"] < 2**64-1
+        assert service.inspect("jobs", id=q["requestId"]) == [row]
         args = dict(rid=row["rid"], requestId="undo")
         if kind == "R":
             removed.write_text("occupied")
@@ -170,7 +181,8 @@ def fixture(index, kind, decision="approve", *flags):
         undo_ack = service.call("undo", args)
         assert time.monotonic()-start <= .15
         assert service.call("undo", args) == undo_ack
-        service.done(undo_ack, "restored")
+        restored = service.done(undo_ack, "restored")
+        assert service.inspect("jobs", id="undo") == [restored] and not restored["canRestore"]
         service.call("undo", dict(args, requestId="twice"), "conflict")
         assert removed.exists()
         if kind == "R":

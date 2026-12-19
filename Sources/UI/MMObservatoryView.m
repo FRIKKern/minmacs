@@ -39,6 +39,11 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 
 - (instancetype)initWithPulse:(NSDictionary *)pulse state:(MMHUDState *)state
                           age:(uint64_t)age kept:(NSArray<NSString *> *)kept {
+    return [self initWithPulse:pulse state:state age:age kept:kept canFix:NO];
+}
+
+- (instancetype)initWithPulse:(NSDictionary *)pulse state:(MMHUDState *)state age:(uint64_t)age
+                          kept:(NSArray<NSString *> *)kept canFix:(BOOL)canFix {
     if (!(self = [super init])) return nil;
     NSDictionary *disk = pulse[@"disk"];
     NSNumber *base = disk[@"reclaimAgeSec"];
@@ -48,7 +53,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     MMHUDPhase phase = available ? MMHUDPhaseFromToken(pulse[@"phase"]) : MMHUDUnknown;
     _title = MMHUDPhaseLabel(phase);
     _underPressure = phase == MMHUDPressure;
-    _reviewEnabled = NO;
+    _reviewEnabled = canFix && state && pulse && freshness.pulse == MMHUDCurrent;
     _summary = @"";
     _banner = MMHUDPulseNotice(freshness);
     _rows = @[];
@@ -106,7 +111,9 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     MMMinnieView *_minnie;
     NSTextField *_title, *_summary, *_banner, *_rows;
     NSScrollView *_scroll;
-    NSButton *_reviewButton, *_quietButton;
+    NSButton *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
+    NSArray<NSDictionary *> *_choices, *_returns;
+    NSString *_notice;
     void (^_review)(void);
 }
 
@@ -135,6 +142,13 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _quietButton = [NSButton checkboxWithTitle:@"Stay Quiet" target:self action:@selector(changeQuiet:)];
         [_quietButton sizeToFit];
         _quietButton.hidden = YES;
+        _singleButton = [NSButton buttonWithTitle:@"Enkeltvalg …" target:self action:@selector(choose:)];
+        _undoButton = [NSButton buttonWithTitle:@"Angre …" target:self action:@selector(choose:)];
+        for (NSButton *button in @[_singleButton, _undoButton]) {
+            [button sizeToFit];
+            button.hidden = YES;
+            [self addSubview:button];
+        }
         for (NSView *view in @[_minnie, _title, _summary, _banner, _scroll, _reviewButton, _quietButton])
             [self addSubview:view];
         [self displayCard];
@@ -155,11 +169,52 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 }
 
 - (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle {
+    if (_quietButton.hidden) {
+        _reviewButton.title = @"Fix Everything";
+        [_reviewButton sizeToFit];
+    }
     _quietButton.hidden = NO;
     _quietButton.state = quiet ? NSControlStateValueOn : NSControlStateValueOff;
     _quietButton.enabled = canToggle;
     [_minnie showMood:MMMinnieResting reduceMotion:YES];
     [self applyCard:card];
+}
+
+- (void)showChoices:(NSArray *)choices returns:(NSArray *)returns notice:(NSString *)notice {
+    _choices = choices;
+    _returns = returns;
+    _singleButton.hidden = _undoButton.hidden = NO;
+    _singleButton.enabled = choices.count > 0;
+    _undoButton.enabled = returns.count > 0;
+    if (![_notice isEqual:notice]) {
+        _notice = [notice copy];
+        [self applyCard:_card];
+        [_rows scrollPoint:NSZeroPoint];
+    }
+    self.needsLayout = YES;
+}
+
+- (void)choose:(NSButton *)sender {
+    if (!sender.enabled) return;
+    BOOL undo = sender == _undoButton;
+    NSMenu *menu = [NSMenu new];
+    for (NSDictionary *row in (undo ? _returns : _choices)) {
+        NSString *key = row[undo ? @"rid" : @"id"];
+        NSString *kind = [row[@"class"] isEqual:@"R"] ? @"Konfigurasjon" :
+                         [row[@"rid"] length] ? @"Byggprodukt" : @"Arbeidstre";
+        NSString *title = undo ? [NSString stringWithFormat:@"Kvittering · %@", key] :
+            [NSString stringWithFormat:@"%@ · %@ · %@", kind, [key substringToIndex:8],
+             MMHUDBytes([row[@"bytes"] longLongValue], YES)];
+        NSMenuItem *item = [menu addItemWithTitle:title action:@selector(chosen:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = key;
+        item.tag = undo;
+    }
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(sender.bounds)) inView:sender];
+}
+
+- (void)chosen:(NSMenuItem *)sender {
+    if (self.onChoice) self.onChoice(sender.representedObject, sender.tag != 0);
 }
 
 - (void)changeQuiet:(NSButton *)sender {
@@ -174,6 +229,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     _banner.stringValue = _card.banner;
     _banner.hidden = !_card.banner.length;
     NSString *lines = [_card.rows componentsJoinedByString:@"\n"];
+    if (_notice.length) lines = [NSString stringWithFormat:@"%@\n\n%@", _notice, lines];
     if (![_rows.stringValue isEqual:lines]) _rows.stringValue = lines;
     _reviewButton.enabled = _card.reviewEnabled;
     // A fresh inventory can have rows but nothing cleanable and no notice.
@@ -210,7 +266,13 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     NSSize button = _reviewButton.frame.size;
     _reviewButton.frameOrigin = NSMakePoint(inset + width - button.width, NSHeight(self.bounds) - inset - button.height);
     _quietButton.frameOrigin = NSMakePoint(inset, NSMidY(_reviewButton.frame) - NSHeight(_quietButton.frame) / 2);
-    _scroll.frame = NSMakeRect(inset, y, width, MAX(0, NSMinY(_reviewButton.frame) - y - 8));
+    CGFloat bottom = NSMinY(_reviewButton.frame);
+    if (!_singleButton.hidden) {
+        bottom -= NSHeight(_singleButton.frame) + 6;
+        _singleButton.frameOrigin = NSMakePoint(inset, bottom);
+        _undoButton.frameOrigin = NSMakePoint(inset + width - NSWidth(_undoButton.frame), bottom);
+    }
+    _scroll.frame = NSMakeRect(inset, y, width, MAX(0, bottom - y - 8));
     CGFloat listWidth = _scroll.contentSize.width;
     NSSize size = [_rows.cell cellSizeForBounds:NSMakeRect(0, 0, listWidth, CGFLOAT_MAX)];
     _rows.frame = NSMakeRect(0, 0, listWidth, ceil(size.height));

@@ -25,6 +25,15 @@ class Service(BaseService):
         self.verified(first, second)
         plan = self.call("propose", dict(mode="permanent", findingIds=[first, second]))
         assert plan["planId"] and [item["id"] for item in plan["targets"]] == [first, second], plan
+        def canonical(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        excluded = digest(canonical(plan["exclusions"]))
+        targets = [dict(id=item["id"], fingerprint=digest(excluded+canonical(item))) for item in plan["preview"]]
+        assert plan["targets"] == targets
+        pulse = json.loads((self.state/"system.pulse.v1.json").read_bytes())
+        bound = dict(expiresAt=plan["expiresAtMonoMs"]//1000, host=pulse["host"], mode="permanent",
+                     policyVersion=1, run=pulse["run"], targets=targets, uid=os.getuid())
+        assert digest(canonical(bound)) == plan["planHash"]
         return dict(planId=plan["planId"], planHash=plan["planHash"], reclaim="permanent", requestId=first)
 
     def call(self, *args, **kwargs):
@@ -730,7 +739,14 @@ def nested():
     setup("nested")
     produce()
     with Service(root, "approve", "--fault", "nested-done") as s:
-        ack = s.call("act", s.permanent(ident))
+        args = s.permanent(ident)
+        plan = s.call("propose", dict(mode="permanent", findingIds=[ident, second]))
+        parent, sibling = plan["preview"]
+        nested_output, = parent["subtargets"]
+        assert parent["path"] == str(tree) and nested_output["path"] == str(output)
+        assert nested_output["id"] == child and nested_output["bytes"] > 0
+        assert sibling["class"] == "P2" and sibling["path"] == str(later/"node_modules")
+        ack = s.call("act", args)
         wait((state/"fault-hit").exists)
     assert tree.is_dir() and not output.exists()
     before = snapshot(tree)

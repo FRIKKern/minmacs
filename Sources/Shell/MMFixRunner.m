@@ -3,6 +3,10 @@
 #import "Shell/MMFixRunner.h"
 #import "Shell/MMWindowFeed.h"
 #import "UI/MMFormat.h"
+#import "UI/MMHUDState.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <string.h>
+#include <unistd.h>
 
 @implementation MMFixResult
 @end
@@ -256,3 +260,127 @@ NSString *MMFixStepAction(NSString *kind) {
 }
 
 @end
+
+static BOOL MMFixHex(id value, NSUInteger length) {
+    return [value isKindOfClass:NSString.class] && [value length] == length &&
+           strspn([value UTF8String], "0123456789abcdef") == length;
+}
+
+static BOOL MMFixNumber(id n) {
+    return [n isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)n) == CFNumberGetTypeID() &&
+           !CFNumberIsFloatType((__bridge CFNumberRef)n) && [n longLongValue] >= 0;
+}
+
+static NSString *MMFixDigest(NSString *prefix, id value) {
+    NSData *bytes = [NSJSONSerialization dataWithJSONObject:value
+        options:NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes error:NULL];
+    if (!bytes || bytes.length > 65536) return nil;
+    NSMutableData *input = [[prefix dataUsingEncoding:NSASCIIStringEncoding] mutableCopy];
+    [input appendData:bytes];
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(input.bytes, (CC_LONG)input.length, hash);
+    NSMutableString *hex = [NSMutableString string];
+    for (unsigned i = 0; i < sizeof hash; i++) [hex appendFormat:@"%02x", hash[i]];
+    return hex;
+}
+
+static BOOL MMFixPath(id path) {
+    return [path isKindOfClass:NSString.class] && [path hasPrefix:@"/"] && [path length] > 1 &&
+        [path rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        [path rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound;
+}
+
+static NSString *MMFixSize(NSNumber *bytes) {
+    return [NSString stringWithFormat:@"%.3f GiB (%@ byte)", bytes.doubleValue / 1073741824., bytes];
+}
+
+static BOOL MMFixItem(NSDictionary *item) {
+    return [item isKindOfClass:NSDictionary.class] && MMFixHex(item[@"id"], 32) &&
+        MMFixHex(item[@"fingerprint"], 64) && MMFixPath(item[@"path"]) && MMFixNumber(item[@"bytes"]);
+}
+
+NSString *MMFixPreview(NSDictionary *plan, MMHUDState *state, NSString *mode, NSArray<NSString *> *ids, uint64_t now) {
+    if (![plan isKindOfClass:NSDictionary.class] || !state || ![plan[@"mode"] isEqual:mode] ||
+        !MMFixNumber(plan[@"expiresAtMonoMs"]) || ![plan[@"pending"] isEqual:@[]] ||
+        ![plan[@"rejected"] isEqual:@[]] || !MMFixHex(plan[@"planHash"], 64)) return nil;
+    BOOL permanent = [mode isEqual:@"permanent"];
+    if (permanent ? ids.count < 2 : (![mode isEqual:@"reversible"] || ids.count != 1)) return nil;
+    uint64_t ms = [plan[@"expiresAtMonoMs"] unsignedLongLongValue], expiry = ms / 1000;
+    if (ms % 1000 || expiry <= now || expiry - now >= 300) return nil;
+    NSArray *preview = plan[@"preview"], *exclusions = plan[@"exclusions"];
+    if (![preview isKindOfClass:NSArray.class] || preview.count != ids.count || ids.count > 64 ||
+        ![exclusions isKindOfClass:NSArray.class]) return nil;
+    NSString *excluded = MMFixDigest(@"", exclusions);
+    if (!excluded) return nil;
+    NSArray *ordered = [ids sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray *targets = [NSMutableArray array], *lines = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    uint64_t total = 0;
+    for (NSUInteger i = 0; i < preview.count; i++) {
+        NSDictionary *item = preview[i];
+        if (!MMFixItem(item) || item.count != 6 || ![ordered[i] isEqual:item[@"id"]] ||
+            [seen containsObject:ordered[i]]) return nil;
+        [seen addObject:ordered[i]];
+        NSString *kind = item[@"class"];
+        if (![kind isEqual:@"P1"] && ![kind isEqual:@"P2"] && (permanent || ![kind isEqual:@"R"])) return nil;
+        NSArray *children = item[@"subtargets"];
+        if (![children isKindOfClass:NSArray.class] || children.count > 1 ||
+            (children.count && ![kind isEqual:@"P1"])) return nil;
+        uint64_t size = [item[@"bytes"] unsignedLongLongValue];
+        if (size > INT64_MAX - total) return nil;
+        total += size;
+        [lines addObject:[NSString stringWithFormat:@"%@ · %@\n%@", kind, MMFixSize(item[@"bytes"]), item[@"path"]]];
+        for (NSDictionary *child in children) {
+            if (!MMFixItem(child) || child.count != 4 || [seen containsObject:child[@"id"]] ||
+                ![child[@"path"] hasPrefix:[item[@"path"] stringByAppendingString:@"/"]]) return nil;
+            [seen addObject:child[@"id"]];
+            [lines addObject:[NSString stringWithFormat:@"  Inkludert P2 · %@\n%@",
+                              MMFixSize(child[@"bytes"]), child[@"path"]]];
+        }
+        NSString *hash = MMFixDigest(excluded, item);
+        if (!hash) return nil;
+        [targets addObject:@{@"id": ordered[i], @"fingerprint": hash}];
+    }
+    if (![targets isEqual:plan[@"targets"]] || ![plan[@"estimateMiB"] isEqual:@(total >> 20)]) return nil;
+    NSDictionary *canonical = @{@"expiresAt": @(expiry), @"host": state.host, @"mode": mode, @"policyVersion": @1,
+                                @"run": state.run, @"targets": targets, @"uid": @(getuid())};
+    NSString *hash = MMFixDigest(@"", canonical);
+    if (![hash isEqual:plan[@"planHash"]] || ![[hash substringToIndex:32] isEqual:plan[@"planId"]]) return nil;
+    [lines insertObject:[NSString stringWithFormat:@"%@ · %lu mål · ca. %@\nPlan %@",
+                         state.host, (unsigned long)ids.count, MMFixSize(@(total)), [hash substringToIndex:12]] atIndex:0];
+    [lines addObject:exclusions.count ? @"Beholdes" : @"Ingen utelatelser"];
+    for (NSDictionary *row in exclusions) {
+        if (![row isKindOfClass:NSDictionary.class] || row.count != 4 || !MMFixHex(row[@"id"], 32) ||
+            [seen containsObject:row[@"id"]] || ![row[@"reason"] isKindOfClass:NSString.class] ||
+            (![row[@"path"] isEqual:@""] && !MMFixPath(row[@"path"])) ||
+            (row[@"bytes"] != NSNull.null && !MMFixNumber(row[@"bytes"]))) return nil;
+        [seen addObject:row[@"id"]];
+        NSString *size = row[@"bytes"] == NSNull.null ? @"Ukjent størrelse" : MMFixSize(row[@"bytes"]);
+        [lines addObject:[NSString stringWithFormat:@"%@ · %@\n%@", row[@"reason"], size,
+                          [row[@"path"] length] ? row[@"path"] : row[@"id"]]];
+    }
+    return [lines componentsJoinedByString:@"\n\n"];
+}
+
+BOOL MMFixCanUndo(NSDictionary *receipt) {
+    return [receipt isKindOfClass:NSDictionary.class] && [receipt[@"mode"] isEqual:@"reversible"] &&
+        [receipt[@"status"] isEqual:@"done"] && receipt[@"canRestore"] == (__bridge id)kCFBooleanTrue &&
+        MMFixHex(receipt[@"rid"], 32);
+}
+
+NSString *MMFixReceipt(NSDictionary *receipt) {
+    NSString *status = receipt[@"status"], *mode = receipt[@"mode"];
+    if ([status isEqual:@"restored"] && [mode isEqual:@"undo"]) return @"Gjenopprettet";
+    if (![status isEqual:@"done"]) return [NSString stringWithFormat:@"Resultat · %@ · %@",
+                                            status ?: @"Uavklart", receipt[@"reason"] ?: @"Ukjent årsak"];
+    BOOL reversible = MMFixCanUndo(receipt);
+    if (!reversible && (![mode isEqual:@"permanent"] || ![receipt[@"outcome"] isEqual:@"deleted"]))
+        return @"Uavklart kvittering";
+    NSString *label = reversible ? @"Fullført · Kan angres" : @"Slettet";
+    NSNumber *before = receipt[@"beforeBytes"], *after = receipt[@"afterBytes"];
+    if (!MMFixNumber(before) || !MMFixNumber(after))
+        return [label stringByAppendingString:@" · Måling utilgjengelig"];
+    long long change = after.longLongValue - before.longLongValue;
+    return [NSString stringWithFormat:@"%@\nEndring i ledig plass · %.3f GiB (%lld byte)\nFør · %@\nEtter · %@",
+            label, change / 1073741824., change, MMFixSize(before), MMFixSize(after)];
+}
