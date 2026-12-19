@@ -202,3 +202,13 @@ check "canary auto status: on" 1 "$(au_run status | grep -c 'Auto-update: on')"
 au_run off >/dev/null
 check "canary auto off: the agent is gone, and status says off" "no 1" "$([ -f "$au_pl" ] && echo yes || echo no) $(au_run status | grep -c 'Auto-update: off')"
 check "canary auto: a wrong word is refused" 1 "$(au_run sometimes >/dev/null; echo $?)"
+
+echo "-- canary.sh's local gate: the sections the changed paths reach, and the retry's failed sections, test/lib/canary-gate-cases.py"
+# Both awk programs, read from tools/canary.sh, on fixture paths and a fixture gate.out: m0 and the v2_* sections are
+# gated, and a FAIL in one is retried there, not in the section before it. One check per case.
+python3 -I test/lib/canary-gate-cases.py "$ROOT" >"$pv/canary-gate.out" 2>"$pv/canary-gate.err"; cg_rc=$?
+check "canary gate: the cases ran" yes "$([ "$cg_rc" -le 1 ] && [ "$(grep -c . "$pv/canary-gate.out")" -ge 14 ] && echo yes || echo no)"
+cg_tab=$(printf '\t')
+while IFS="$cg_tab" read -r cg_case cg_want cg_got; do
+  check "canary gate: $cg_case" "$cg_want" "$cg_got"
+done <"$pv/canary-gate.out"
