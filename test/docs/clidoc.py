@@ -110,6 +110,9 @@ def main():
            "goes ahead as `--yes` would. One that does not is not done without `--yes`: `locohost close --force`, a SIGKILL, "
            "is refused with a message that names what to add and exit 2, and `investigate` only shows what a run would cost. `MINMACS_UNATTENDED=0` says a person is here: "
            "then nothing is read without a TTY either, and a verb that would ask refuses instead.", "",
+           "## M0", "",
+           "During M0 stabilization MinMacs is read-only: a release build changes nothing and asks no model. "
+           "Before any request on `core.sock`, a form that changes things, such as `keep <what>`, a `mode` setter, `unattended on`, `where --go`, `investigate --yes` or `review --now`, is refused with \"MinMacs is read-only during M0 stabilization.\" and exit 3. Reads still answer. A bare `--dry-run`, `review --last`, `--list` or `--status`, and `ask`, which then answers from its rules alone, run in this process and never reach the app.", "",
            "## Exit codes", ""]
     for num, name, note in exit_codes(root):
         out.append("- **%d.** %s" % (num, (note[0].upper() + note[1:] + ".") if note else name[len("MMExit"):] + "."))

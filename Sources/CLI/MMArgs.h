@@ -10,7 +10,7 @@ enum {
     MMExitOK = 0,
     MMExitFailed = 1,        // the verb ran and something did not work, or nothing matched
     MMExitUsage = 2,         // an unknown verb, a missing argument or a bad value
-    MMExitNeedsApp = 3,      // the verb changes things, and no MinMacs app answers on core.sock
+    MMExitNeedsApp = 3,      // the verb changes things, and no MinMacs app answers on core.sock or M0 refuses it
 };
 
 @interface MMArgs : NSObject

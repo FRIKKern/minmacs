@@ -12,12 +12,16 @@ The app binary is also the command line tool. `install.sh` and `build.sh --insta
 
 No verb ever waits for a person, decision D3. When stdin is not a TTY, or `MINMACS_UNATTENDED=1` is set, or `minmacs unattended on` was run, the CLI reads nothing from stdin. A change that keeps a way back, such as a worktree removal or a plain stop that Undo starts again, goes ahead as `--yes` would. One that does not is not done without `--yes`: `locohost close --force`, a SIGKILL, is refused with a message that names what to add and exit 2, and `investigate` only shows what a run would cost. `MINMACS_UNATTENDED=0` says a person is here: then nothing is read without a TTY either, and a verb that would ask refuses instead.
 
+## M0
+
+During M0 stabilization MinMacs is read-only: a release build changes nothing and asks no model. Before any request on `core.sock`, a form that changes things, such as `keep <what>`, a `mode` setter, `unattended on`, `where --go`, `investigate --yes` or `review --now`, is refused with "MinMacs is read-only during M0 stabilization." and exit 3. Reads still answer. A bare `--dry-run`, `review --last`, `--list` or `--status`, and `ask`, which then answers from its rules alone, run in this process and never reach the app.
+
 ## Exit codes
 
 - **0.** OK.
 - **1.** The verb ran and something did not work, or nothing matched.
 - **2.** An unknown verb, a missing argument or a bad value.
-- **3.** The verb changes things, and no MinMacs app answers on core.sock.
+- **3.** The verb changes things, and no MinMacs app answers on core.sock or M0 refuses it.
 
 ## minmacs
 
