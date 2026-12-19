@@ -5,7 +5,9 @@
 The gate's two awk programs, read from tools/canary.sh itself, on fixture input, so nothing is built and no section
 runs:
 - gate_sections: the test sections the changed paths reach. Every test/<section>.sh but core and soak reaches its own
-  section, m0 and the v2_* sections among them;
+  section, m0 and the v2_* sections among them. A file in a folder of test/ that is no section (test/lib/, test/cli/,
+  ...) reaches only sections that have a test/<section>.sh, and soak is never gated: ./test.sh fails a section it
+  has no file for, and soak runs on its own;
 - the flaky retry: the sections whose checks failed in gate.out, read from test.sh's "== <section>" lines. A FAIL in
   m0 or a v2_* section names that section, not the one before it, which would pass alone and let a real failure
   through as flaky.
@@ -39,7 +41,7 @@ RETRY = program(r"failed=\$\(LC_ALL=C awk '(.*?)' \"\$HOME_DIR/gate\.out\"", "th
 def awk(prog, text):
     try:
         out = subprocess.run(["awk", prog], input=text, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
-                             universal_newlines=True, env=dict(os.environ, LC_ALL="C")).stdout
+                             universal_newlines=True, env=dict(os.environ, LC_ALL="C"), cwd=ROOT).stdout
     except (subprocess.CalledProcessError, OSError) as error:
         sys.exit(f"canary-gate-cases: awk failed: {error}")
     return out
@@ -75,6 +77,18 @@ emit("gate: MMRegistry reaches know and minmacs", "know minmacs", gate("Sources/
 emit("gate: nothing changed reaches nothing", "", gate())
 missed = [s for s in SECTIONS if gate(f"test/{s}.sh") != s]
 emit("gate: every test/<section>.sh but core and soak reaches its own section", "", " ".join(missed))
+emit("gate: test/soak.sh reaches nothing: soak never runs in a gate", "", gate("test/soak.sh"))
+emit("gate: a file in test/soak/ reaches nothing", "", gate("test/soak/agent.c"))
+emit("gate: test/lib/canary-gate-cases.py reaches provision, not lib", "provision", gate("test/lib/canary-gate-cases.py"))
+emit("gate: test/lib/ci-plan-cases.py reaches harness, not lib", "harness", gate("test/lib/ci-plan-cases.py"))
+emit("gate: a file in test/cli/ reaches review, not cli", "review", gate("test/cli/check.sh"))
+emit("gate: a file in test/privacy/ reaches review", "review", gate("test/privacy/check.sh"))
+emit("gate: a file in test/headless/ reaches act, migrate and shell", "act migrate shell", gate("test/headless/x.sh"))
+emit("gate: a file in test/senses-resilience/ reaches senses", "senses", gate("test/senses-resilience/check.sh"))
+# Every file in test/ that is no section file: what it reaches is a section ./test.sh has a file for, never soak.
+nosection = sorted({w for f in (ROOT / "test").rglob("*") if f.is_file()
+                    for w in gate(f.relative_to(ROOT).as_posix()).split() if w != "+render" and w not in SECTIONS})
+emit("gate: a file anywhere in test/ reaches only sections with a test/<section>.sh, never soak", "", " ".join(nosection))
 
 # the flaky retry
 emit("retry: a FAIL in v2_act after core names v2_act", "v2_act",
