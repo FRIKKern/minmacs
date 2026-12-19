@@ -59,6 +59,13 @@ python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'
 nout=$(python3 tools/validate_row.py "$K/badrows/nan/fake-agent.json" 2>&1); nrc=$?
 check "the validator fails a row with NaN, which is not JSON" "1 1 0" \
   "$nrc $(printf '%s\n' "$nout" | grep -c 'not JSON: NaN is not allowed') $(printf '%s\n' "$nout" | grep -c Traceback)"
+# 1e400 is valid JSON text, but Python reads it as infinity and NSJSONSerialization fails on it, so MinMacs skips the row.
+mkdir -p "$K/badrows/inf"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_seconds']=7; open(sys.argv[2],'w').write(json.dumps(r).replace('\"within_seconds\": 7', '\"within_seconds\": -1e400'))" \
+  "$R/fake-agent.json" "$K/badrows/inf/fake-agent.json"
+iout=$(python3 tools/validate_row.py "$K/badrows/inf/fake-agent.json" 2>&1); irc=$?
+check "the validator fails a row with a number out of range" "1 1 0" \
+  "$irc $(printf '%s\n' "$iout" | grep -c 'not JSON: -1e400 is out of range') $(printf '%s\n' "$iout" | grep -c Traceback)"
 # A typo in a working signal must fail, or the registry quietly falls back to its defaults.
 mkdir -p "$K/badrows/typo"
 python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_second']=5; json.dump(r, open(sys.argv[2],'w'))" \
