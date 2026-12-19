@@ -167,6 +167,10 @@ PV_SCRIPT="$pv/provision.sh" pv_run dev2 out2.json --dev --dry-run --json
 unset PV_BIN PV_SOURCE PV_SCRIPT   # a prefix on a function call outlives the call in sh
 check "provision: outside a checkout it uses the published canary.sh, and downloads nothing in a dry run" "1 no" \
   "$(pv_j dev2/out2.json "sum('the canary.sh published with it' in a for a in j['actions'])") $(ls "$pv/canary/canary.sh" >/dev/null 2>&1 && echo yes || echo no)"
+# Run as "sh provision.sh" from tools/, $0 has no slash. It is still this checkout's script, so it uses tools/canary.sh.
+(cd tools && PV_SCRIPT=provision.sh pv_run dev2 out3.json --dev --dry-run --json)
+check "provision: run as sh provision.sh from tools/, it uses this checkout's canary.sh" 1 \
+  "$(pv_j dev2/out3.json "sum(\"this checkout's tools/canary.sh\" in a for a in j['actions'])")"
 check "provision: an unknown option is a usage error" 2 "$(sh tools/provision.sh --nope >/dev/null 2>&1; echo $?)"
 
 echo "-- the built binary, cold, in a home of its own"
