@@ -6,6 +6,7 @@
 
 #define MMPulseFile "system.pulse.v1.json"
 #define MMHUDFile "hud.state.json"
+#define MMStayQuietFile "stay-quiet"
 typedef struct {
     uint64_t wall;
     double monotonic, awake;

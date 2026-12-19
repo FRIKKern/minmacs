@@ -115,6 +115,20 @@ int main(int argc, char **argv) {
         assert(start.delay == delays[i] && start.cooldown == (i == 4 || i == 5));
     }
     int dir = d.state.dir;
+    // A HUD preference changes the background/notice gates on the next
+    // sample, leaving the measured phase alone.
+    MMPhaseEngine engine = {0};
+    MMObservation observation = {.capacity=1ULL<<38, .freeBytes=1ULL<<36, .cpu=10,
+                                 .memory=MMGreen, .activityKnown=true};
+    MMDecision normal = MMPhaseStep(&engine, observation);
+    assert(normal.phase == MMNormal && normal.notices && normal.background);
+    int setting = MMOpenFile(dir, MMStayQuietFile, O_WRONLY | O_CREAT | O_EXCL);
+    assert(setting >= 0 && write(setting, "1", 1) == 1);
+    observation.quiet = stayQuiet(&d);
+    MMDecision quiet = MMPhaseStep(&engine, observation);
+    assert(quiet.phase == normal.phase && !quiet.notices && !quiet.background);
+    assert(pwrite(setting, "0", 1, 0) == 1 && !stayQuiet(&d));
+    assert(!close(setting) && !unlinkat(dir, MMStayQuietFile, 0));
     assert(!mkdirat(dir, "telemetry.ring", 0700));
     MMKernelSample sample = {.observation = {.wall = 1000, .capacity = 1ULL << 38,
                              .freeBytes = 1ULL << 36, .cpu = 10, .memory = MMGreen}};
