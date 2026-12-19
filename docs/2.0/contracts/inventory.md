@@ -13,7 +13,7 @@ Each example below is the value of `args`.
 {"domain":"trees","cursor":0,"limit":25}
 ```
 
-`inspect` accepts `disk`, `trees`, `ports`, `agents`, `history`, `jobs` and
+`inspect` accepts `disk`, `trees`, `ports`, `agents`, `history`, `jobs`, `returns` and
 `staged`. The optional `id` selects one finding or staging record. The cursor
 is a zero-based offset into matching rows. A page has at most 100 rows.
 `nextCursor` is null at the end. The index may change between reads.
@@ -21,6 +21,13 @@ is a zero-based offset into matching rows. A page has at most 100 rows.
 ages. A page reports `incomplete` during a rescan, on lost event coverage
 or when a slice failed. A missing root is empty. An inaccessible root
 leaves previous sizes and ages in place. Jobs report the worker's busy state, cumulative failures and pause time.
+The actor's `returns` index lists only open reversible and imported root receipts.
+Its optional `id` selects an exact return ID. Pages carry `rows`, `nextCursor`
+and an opaque `revision` that changes with the index or actor restart. Discard
+mixed revisions. A blocked actor replies with empty rows and a `reason`.
+The HUD checks the chosen receipt again by ID before and after confirmation.
+Only the actor can authorize and restore it.
+
 History keeps up to 60 free-space observations. Ports come from the local
 user's listening sockets. Agent counts come from the daemon's kernel sampler.
 

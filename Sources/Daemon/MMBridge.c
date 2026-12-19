@@ -191,6 +191,7 @@ bool MMBridge(const MMState *s,const MMRequest *q,const char *canonical,uint64_t
     strcpy(delivery.filter,q->filter);
     delivery.cursor = q->cursor;
     delivery.limit = q->limit;
+    if (!count && !strcmp(q->domain,"returns")) strcpy(delivery.mode,"returns");
     if (!launch()) return false;
     if (count) {
         delivery.count = count;

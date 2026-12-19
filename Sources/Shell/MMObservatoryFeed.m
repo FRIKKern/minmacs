@@ -91,7 +91,8 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     // Reader queue only.
     MMPulse _cursor;
     MMHUDStateCursor *_hud;
-    NSString *_expected;
+    NSString *_expected, *_returnRevision;
+    NSArray<NSDictionary *> *_cachedReturns;
     // Main thread only.
     MMObservatoryReading *_reading;
     NSArray<NSString *> *_kept;
@@ -213,6 +214,45 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     return MMObservatoryCall(_root, state, verb, args, sent);
 }
 
+// Reader queue only. One page checks the actor and its revision on each
+// refresh. Never page through closed jobs, or mix two versions of the index.
+- (NSArray *)openReturns:(MMHUDState *)state problem:(NSString **)problem {
+    NSMutableArray *all = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSString *revision = nil;
+    NSUInteger offset = 0;
+    uint64_t deadline = MMContinuousSeconds() + 15;
+    for (;;) {
+        NSDictionary *page = [self exchange:@"inspect" state:state
+            args:@{@"domain": @"returns", @"limit": @100, @"cursor": @(offset)} sent:NULL];
+        if (page[@"reason"]) {
+            *problem = [page[@"reason"] isEqual:@"daemon_unverified"]
+                ? @"Kun lesing · Registrer motoren og start den på nytt"
+                : @"Kun lesing · Gjenoppretting er sperret";
+            return nil;
+        }
+        NSArray *rows = page[@"rows"];
+        NSString *version = page[@"revision"];
+        if (![rows isKindOfClass:NSArray.class] || rows.count > 100 ||
+            ![version isKindOfClass:NSString.class] || !version.length) return nil;
+        if (!revision && [_returnRevision isEqual:version]) return _cachedReturns;
+        if (revision && ![revision isEqual:version]) return nil;
+        revision = version;
+        for (NSDictionary *row in rows) {
+            if (!MMFixCanUndo(row) || [seen containsObject:row[@"rid"]]) continue;
+            [seen addObject:row[@"rid"]];
+            [all addObject:row];
+        }
+        if (page[@"nextCursor"] == NSNull.null) break;
+        offset += rows.count;
+        if (!rows.count || ![page[@"nextCursor"] isEqual:@(offset)] ||
+            MMContinuousSeconds() > deadline) return nil;
+    }
+    _returnRevision = revision;
+    _cachedReturns = [all copy];
+    return _cachedReturns;
+}
+
 - (void)receive:(MMObservatoryReading *)reading {
     BOOL same = _reading.state && reading.state && _reading.state.epoch == reading.state.epoch &&
                 _reading.state.seq == reading.state.seq;
@@ -250,20 +290,9 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
                 // Never submit both a checkout and its output. Batch at the protocol limit.
                 if (verified && ![row[@"rid"] length] && permanent.count < 64) [permanent addObject:key];
             }
-            NSDictionary *history = [self exchange:@"inspect" state:reading.state
-                                               args:@{@"domain": @"jobs", @"limit": @100} sent:NULL];
-            NSMutableArray *returns = [NSMutableArray array];
             NSString *problem = nil;
-            if (![history[@"rows"] isKindOfClass:NSArray.class])
-                problem = @"Kun lesing · Kontroller registreringen av motoren og aktøren";
-            else for (NSDictionary *r in history[@"rows"]) {
-                if (![r isKindOfClass:NSDictionary.class]) continue;
-                if ([r[@"id"] isEqual:@"actor"])
-                    problem = [r[@"reason"] isEqual:@"daemon_unverified"]
-                        ? @"Kun lesing · Registrer motoren og start den på nytt"
-                        : @"Kun lesing · Gjenoppretting er sperret";
-                if (MMFixCanUndo(r)) [returns addObject:r];
-            }
+            NSArray *returns = [self openReturns:reading.state problem:&problem];
+            if (!returns && !problem) problem = @"Kun lesing · Kontroller registreringen av motoren og aktøren";
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.open && self.age <= 15) {
                     self->_serviceNotice = problem;
@@ -313,8 +342,8 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
 
 - (NSDictionary *)job:(NSString *)identifier state:(MMHUDState *)state request:(BOOL)request {
     NSDictionary *result = [self exchange:@"inspect" state:state
-        args:@{@"domain": @"jobs", @"id": identifier, @"limit": @100} sent:NULL];
-    if (![result[@"rows"] isKindOfClass:NSArray.class]) return nil;
+        args:@{@"domain": request ? @"jobs" : @"returns", @"id": identifier, @"limit": @100} sent:NULL];
+    if (result[@"reason"] || ![result[@"rows"] isKindOfClass:NSArray.class]) return nil;
     for (NSDictionary *row in result[@"rows"]) {
         if (![row isKindOfClass:NSDictionary.class]) continue;
         if (request && [row[@"requestId"] isEqual:identifier]) return row;

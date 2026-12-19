@@ -24,6 +24,10 @@ def run(fault):
     if fault == "saturated":
         sp.run([binary/"journal", state, rid], check=True, timeout=10)
         with Service(root) as server:
+            recent = server.inspect("jobs")
+            assert len(recent) >= 100 and not any(r.get("rid") == rid for r in recent)
+            old, = server.inspect("returns", id=rid)
+            assert old["rid"] == rid and old["mode"] == "reversible" and old["canRestore"]
             server.call("act", server.plan(digest(str(other))[:32]), "unavailable")
             target.write_bytes(b"occupied")
             for i in range(32):
