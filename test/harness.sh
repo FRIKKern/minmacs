@@ -326,6 +326,22 @@ MINMACS_HOME= python3 -I tools/bench/clutterfix.py "$hs_cf/home/clutter" "$hs_cf
 check "harness: clutterfix.py with no MINMACS_HOME refuses and makes no folder" "1 1 no" \
   "$? $(grep -c 'must lie inside MINMACS_HOME' "$hs_cf/unset.err") $([ -e "$hs_cf/home/clutter" ] && echo yes || echo no)"
 
+echo "-- tools/build-tests.sh: a dotfile in test/ is no section"
+# test.sh runs ls test/*.sh, which skips dotfiles. build-tests.sh listed test/ with os.listdir, so an editor's lock
+# .#a.sh, a link to nowhere, stopped it with a traceback, and an AppleDouble ._a.sh (a copy over SMB or exFAT) was read
+# as a section. A copy of the script runs in a tree whose one section has no compile, so nothing is built.
+hs_bt="$hs_dir/build-tests"; mkdir -p "$hs_bt/tools" "$hs_bt/test"
+cp tools/build-tests.sh "$hs_bt/tools/"
+printf 'a_dir="$MINMACS_HOME/a"\n' >"$hs_bt/test/a.sh"
+ln -s 'someone@host.1234:1766000000' "$hs_bt/test/.#a.sh"
+printf '\000\005\026\007\000\002\000\000Mac OS X        \377\376\000' >"$hs_bt/test/._a.sh"
+sh "$hs_bt/tools/build-tests.sh" >"$hs_bt/all.out" 2>&1
+check "harness: build-tests.sh skips test/.#a.sh and test/._a.sh, as test.sh does" "2 1 0" \
+  "$? $(grep -c '^build-tests: no compile found$' "$hs_bt/all.out") $(grep -c Traceback "$hs_bt/all.out")"
+sh "$hs_bt/tools/build-tests.sh" ._a >"$hs_bt/one.out" 2>&1
+check "harness: build-tests.sh takes no dotfile as a section asked for" "2 1" \
+  "$? $(grep -c '^build-tests: no section ._a in test/$' "$hs_bt/one.out")"
+
 echo "-- tools/ci-plan.py and ci.yml's plan, gate and merge-gate: fixture repositories and events, test/lib/ci-plan-cases.py"
 # The real plan on small repositories with GitHub's merge commit (an ordinary pull request, a train, a fork, a push, a
 # run by hand, a deletion, a rename, a base that moved, a train behind main, no parents fetched, a broken event, a
