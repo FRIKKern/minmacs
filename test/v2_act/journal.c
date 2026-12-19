@@ -23,8 +23,8 @@ static void saturation(const char *path,const char *rid) {
         int fd=MMOpenFile(j.dir,name,O_RDWR|O_CREAT);
         for (unsigned k=0;k<slots;k++) {
             batch[k]=*saved;
-            // Pin each slot with a distinct return, keeping the real one last.
-            if (i!=4 || k+1!=slots) snprintf(batch[k].rid,sizeof batch[k].rid,"pin-%u-%u",i,k);
+            // Pin each slot with a distinct return, keeping the real one behind newer jobs.
+            if (i || k) snprintf(batch[k].rid,sizeof batch[k].rid,"%016x%016x",i,k);
             stamp(batch+k,++j.serial);
         }
         assert(fd>=0 && pwrite(fd,batch,slots*sizeof *batch,0)==slots*sizeof *batch && MMFullSyncFile(fd));
