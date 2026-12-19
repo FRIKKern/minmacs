@@ -183,6 +183,11 @@ static const char *inspect(const MMRequest *q, const MMInventory *inv, char *out
 }
 
 const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char result[64000]) {
+#ifdef MM_ACT_BRIDGE
+    // The actor owns this index. No inventory snapshot or job history is needed.
+    if (!strcmp(q->verb,"inspect") && !strcmp(q->domain,"returns"))
+        return MMBridge(state,q,NULL,0,0,result) && *result ? NULL : "unavailable";
+#endif
     MMInventory snapshot;
     MMInventoryCopy(&snapshot);
     if (!strcmp(q->verb,"inspect")) {

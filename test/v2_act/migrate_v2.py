@@ -494,6 +494,14 @@ migrate(root, 74)
 idx.write_bytes(good)
 with Service(root) as service:
     assert service.inspect("jobs", id="a-old")[0]["canRestore"]
+    first = service.call("inspect", dict(domain="returns", limit=100))
+    assert first["nextCursor"] == len(first["rows"]) == 100
+    last = service.call("inspect", dict(domain="returns", cursor=open_roots-1))
+    assert last["revision"] == first["revision"] and last["nextCursor"] is None
+    tail, = last["rows"]
+    assert tail["mode"] == "migration" and tail["canRestore"]
+    assert service.inspect("returns", id=tail["rid"]) == [tail]
+    assert not service.inspect("returns", id="a-old-part")
     timings = []
     for rid in ["a-old", "standalone", "trash", "copy", "git", "w-config", "held", "purge",
                 "live0000", "live2000", "live3999"] + ["sample%02d" % i for i in range(20)]:
@@ -512,6 +520,8 @@ with Service(root) as service:
     assert (root/"from/nested/config").read_bytes() == b"nested\0data"
     assert (root/"from/tree/tracked").read_text() == "saved commit"
     assert (state/"returns/a-old/.restored").exists()
+    assert not service.inspect("returns", id="a-old")
+    assert service.call("inspect", dict(domain="returns", limit=1))["revision"] != first["revision"]
     tree = root/"from/wrapped"
     assert git("-C", tree, "rev-parse", "HEAD") == git("-C", root/"repo", "rev-parse", "HEAD")
     original = tree/"tracked"

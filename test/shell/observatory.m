@@ -124,7 +124,8 @@ static NSString *const secondID = @"22222222222222222222222222222222";
 static NSString *const returnID = @"33333333333333333333333333333333";
 
 @interface MMFixtureFeed : MMObservatoryFeed
-@property (atomic) unsigned submissions, lookups;
+@property (atomic) unsigned submissions, lookups, returnChecks;
+@property (nonatomic, copy) NSArray *newer;
 @property (atomic) BOOL changed;
 @property (nonatomic, copy) NSDictionary *receipt;
 @property (nonatomic) uint64_t expiry;
@@ -143,11 +144,33 @@ static NSString *const returnID = @"33333333333333333333333333333333";
     assert(!NSThread.isMainThread);
     if ([verb isEqual:@"inspect"]) {
         NSString *key = args[@"id"];
-        if (key && ![key isEqual:returnID]) {
-            assert([key isEqual:self.receipt[@"requestId"]]);
-            self.lookups++;
+        NSMutableArray *rows = [NSMutableArray arrayWithArray:self.newer ?: @[]];
+        if (self.receipt) [rows addObject:self.receipt];
+        if ([args[@"domain"] isEqual:@"returns"]) {
+            if (key) {
+                self.returnChecks++;
+                if (self.changed) {
+                    NSMutableDictionary *changed = [self.receipt mutableCopy];
+                    changed[@"jobId"] = secondID;
+                    rows[0] = changed;
+                }
+            }
+            [rows filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *row, NSDictionary *bindings) {
+                (void)bindings;
+                return [row[@"canRestore"] boolValue] && (!key || [key isEqual:row[@"rid"]]);
+            }]];
+        } else if (key) {
+            if (![key isEqual:self.receipt[@"rid"]]) {
+                assert([key isEqual:self.receipt[@"requestId"]]);
+                self.lookups++;
+            }
+            return @{@"rows": @[self.receipt]};
         }
-        return @{@"rows": self.receipt ? @[self.receipt] : @[]};
+        NSUInteger offset = [args[@"cursor"] unsignedIntegerValue];
+        NSUInteger size = MIN(rows.count - offset, [args[@"limit"] unsignedIntegerValue]);
+        return @{@"rows": [rows subarrayWithRange:NSMakeRange(offset, size)],
+                 @"nextCursor": offset + size < rows.count ? @(offset + size) : NSNull.null,
+                 @"revision": [NSString stringWithFormat:@"%u", self.submissions]};
     }
     if ([verb isEqual:@"propose"]) {
         NSArray *ids = args[@"findingIds"];
@@ -190,17 +213,74 @@ static NSString *const returnID = @"33333333333333333333333333333333";
     }
     BOOL undo = [verb isEqual:@"undo"];
     assert(sent && (undo || [verb isEqual:@"act"]));
-    assert(undo ? (args.count == 2 && [args[@"rid"] isEqual:returnID]) : args.count == 4);
+    assert(undo ? (args.count == 2 && [args[@"rid"] isEqual:self.receipt[@"rid"]]) : args.count == 4);
     self.submissions++;
     NSString *mode = undo ? @"undo" : args[@"reclaim"];
     BOOL reversible = [mode isEqual:@"reversible"];
-    self.receipt = @{@"requestId": args[@"requestId"], @"mode": mode, @"jobId": returnID, @"rid": returnID,
+    self.receipt = @{@"requestId": args[@"requestId"], @"mode": mode, @"jobId": returnID, @"rid": undo ? args[@"rid"] : returnID,
                      @"status": undo ? @"restored" : @"done", @"canRestore": @(reversible),
                      @"outcome": reversible ? @"done" : @"deleted", @"beforeBytes": @42, @"afterBytes": @42};
     *sent = YES;
     return nil; // lost acknowledgement
 }
 @end
+
+static void MMFixtureUndo(NSString *root, BOOL migrated) {
+    MMFixtureFeed *feed = [[MMFixtureFeed alloc] initWithRoot:root];
+    NSString *rid = migrated ? @"Legacy_1.A-7" : returnID;
+    feed.receipt = @{@"rid": rid, @"mode": migrated ? @"migration" : @"reversible",
+                     @"jobId": firstID, @"status": @"done", @"canRestore": @YES};
+    if (migrated) {
+        NSMutableDictionary *invalid = [feed.receipt mutableCopy];
+        for (NSString *bad in @[@"", @".", @"..", @"a/b", @"x y", @"ø", [firstID stringByAppendingString:
+                                   [secondID stringByAppendingString:@"x"]]]) {
+            invalid[@"rid"] = bad;
+            assert(!MMFixCanUndo(invalid));
+        }
+        invalid[@"rid"] = rid;
+        invalid[@"mode"] = @"reversible";
+        assert(!MMFixCanUndo(invalid));
+        invalid[@"mode"] = @"migration";
+        invalid[@"canRestore"] = @1;
+        assert(!MMFixCanUndo(invalid));
+        invalid[@"canRestore"] = @YES;
+        invalid[@"status"] = @"restored";
+        assert(!MMFixCanUndo(invalid));
+    } else {
+        // A mix of closed jobs and still-open receipts. The desired return
+        // is past page one even in the actor's filtered index.
+        NSMutableArray *newer = [NSMutableArray array];
+        for (unsigned i = 0; i < 202; i++) {
+            NSString *key = [NSString stringWithFormat:@"%032x", i];
+            [newer addObject:@{@"rid": key, @"jobId": key, @"status": @"done",
+                               @"mode": i % 2 ? @"permanent" : @"reversible", @"canRestore": i % 2 ? @NO : @YES}];
+        }
+        feed.newer = newer;
+    }
+    feed.open = YES;
+    [feed refresh];
+    MMWaitForCard(^BOOL { return feed.canFix; });
+    assert(feed.returns.count == (migrated ? 1 : 102) && [feed.returns.lastObject[@"rid"] isEqual:rid]);
+    if (migrated) {
+        [feed review:rid undo:YES confirm:^BOOL(NSString *title, NSString *text) {
+            assert([title isEqual:@"Angre"] && [text containsString:rid]);
+            feed.changed = YES;
+            return YES;
+        }];
+        MMWaitForCard(^BOOL { return feed.canFix && [feed.notice containsString:@"endret"]; });
+        assert(feed.returnChecks == 2 && !feed.submissions);
+        feed.changed = NO;
+        feed.returnChecks = 0;
+    }
+    [feed review:rid undo:YES confirm:^BOOL(NSString *title, NSString *text) {
+        assert([title isEqual:@"Angre"] && [text containsString:rid]);
+        return YES;
+    }];
+    MMWaitForCard(^BOOL { return feed.canFix && [feed.notice containsString:@"Gjenopprettet"]; });
+    assert(feed.returnChecks == 2 && feed.submissions == 1 && feed.lookups == 1);
+    assert(![[feed.returns valueForKey:@"rid"] containsObject:rid]);
+    feed.open = NO;
+}
 
 static void MMFixtureReview(NSString *root) {
     MMFixtureFeed *feed = [[MMFixtureFeed alloc] initWithRoot:root];
@@ -253,6 +333,8 @@ int MMCheckObservatory(void) {
     pulse[@"disk"][@"reclaimDirty"] = @NO;
     MMFixtureJSON(dir, @MMHUDFile, hud);
     MMFixtureJSON(dir, @MMPulseFile, pulse);
+    MMFixtureUndo(root, YES);
+    MMFixtureUndo(root, NO);
     MMFixtureReview(root);
     int listener = MMFixtureListen(dir);
     [shell prepareObservatory];

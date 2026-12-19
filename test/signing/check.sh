@@ -42,6 +42,13 @@ else
   echo x86_64 arm64
 fi
 EOF
+cat >"$bs/bin/mv" <<'EOF'
+#!/bin/sh
+for arg in "$@"; do last=$arg; done
+# Fail once, so a rollback can still move previous.app home.
+if [ "$last" = "${BS_FAIL_DEST:-}" ] && mkdir "$BS_HIT" 2>/dev/null; then exit 1; fi
+exec /bin/mv "$@"
+EOF
 printf '#!/bin/sh\nexit 0\n' >"$bs/bin/lsregister"
 chmod +x "$bs/bin/"*
 bs_run() {
@@ -86,9 +93,35 @@ check "build: a signed install explains how to verify access and restart" '1 1' 
 
 check "build: explicit replacement retains the previous app for rollback" previous \
   "$(cat "$bs/home/Applications"/.MinMacs.*/previous.app/previous-marker)"
-/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.2.0' "$bs/home/Applications/MinMacs.app/Contents/Info.plist"
+bs_apps="$bs/home/Applications"
+bs_dest="$bs_apps/MinMacs.app"
+bs_link="$bs/home/.local/bin/minmacs"
+printf 'original\n' >"$bs_dest/installed-marker"
+for bs_failure in "$bs_dest" "$bs_link"; do
+  bs_hit="$bs/hit-${bs_failure##*/}"
+  bs_run env BS_FAIL_DEST="$bs_failure" BS_HIT="$bs_hit" sh "$bs/build.sh" --install
+  check "build: failed rename to ${bs_failure##*/} rolls back the app and CLI" "1 hit original linked" \
+    "$? $([ -d "$bs_hit" ] && echo hit) $(cat "$bs_dest/installed-marker") $([ -f "$bs_link" ] && echo linked)"
+done
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.2.0' "$bs_dest/Contents/Info.plist"
 bs_build --install -
 check "build: refuses to replace 1.2" 1 "$?"
+ln -s "$bs_apps" "$bs/apps-alias"
+mkdir -p "$bs/other/MinMacs.app" "$bs/linked"
+printf 'unrelated\n' >"$bs/other/MinMacs.app/marker"
+ln -s "$bs_dest" "$bs/linked/MinMacs.app"
+for bs_path in "$bs_apps" "$bs_dest" "$bs_dest/Contents/new" "$bs/home" "$bs/apps-alias" \
+               "$bs/home/Other/../Applications" "$bs/linked"; do
+  for bs_flag in --no-install --install; do
+    bs_run env BUILD_DIR="$bs_path" sh "$bs/build.sh" "$bs_flag"
+    check "build: $bs_flag rejects ${bs_path#"$bs"/} before writing" "1 original untouched" \
+      "$? $(cat "$bs_dest/installed-marker") $([ ! -s "$bs/signed" ] && [ ! -e "$bs_path/clang.log" ] && echo untouched)"
+  done
+done
+check "build: refusing nested output creates no directory" no "$([ -e "$bs_dest/Contents/new" ] && echo yes || echo no)"
+bs_run env BUILD_DIR="$bs/other" sh "$bs/build.sh" --no-install
+check "build: a foreign bundle in a separate output directory survives" "1 unrelated" \
+  "$? $(cat "$bs/other/MinMacs.app/marker")"
 bs_tty_build MINMACS_UNATTENDED=1
 check "build: an unattended build with a terminal signs ad hoc" - "$(cat "$bs/signed")"
 check "build: an unattended build with a terminal never calls security" "" "$(cat "$bs/security.log")"

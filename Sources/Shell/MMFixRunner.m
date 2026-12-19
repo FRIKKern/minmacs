@@ -363,9 +363,21 @@ NSString *MMFixPreview(NSDictionary *plan, MMHUDState *state, NSString *mode, NS
 }
 
 BOOL MMFixCanUndo(NSDictionary *receipt) {
-    return [receipt isKindOfClass:NSDictionary.class] && [receipt[@"mode"] isEqual:@"reversible"] &&
-        [receipt[@"status"] isEqual:@"done"] && receipt[@"canRestore"] == (__bridge id)kCFBooleanTrue &&
-        MMFixHex(receipt[@"rid"], 32);
+    if (![receipt isKindOfClass:NSDictionary.class] || ![receipt[@"status"] isEqual:@"done"] ||
+        receipt[@"canRestore"] != (__bridge id)kCFBooleanTrue) return NO;
+    NSString *rid = receipt[@"rid"];
+    if ([receipt[@"mode"] isEqual:@"reversible"]) return MMFixHex(rid, 32);
+    // Imported roots have the actor's MMName grammar, not a generated v2 ID.
+    if (![receipt[@"mode"] isEqual:@"migration"] || !MMFixHex(receipt[@"jobId"], 32) ||
+        ![rid isKindOfClass:NSString.class] || !rid.length || rid.length > 64 ||
+        [rid isEqual:@"."] || [rid isEqual:@".."]) return NO;
+    static NSCharacterSet *invalid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"].invertedSet;
+    });
+    return [rid rangeOfCharacterFromSet:invalid].location == NSNotFound;
 }
 
 NSString *MMFixReceipt(NSDictionary *receipt) {
