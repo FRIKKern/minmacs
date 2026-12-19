@@ -77,6 +77,18 @@ print(" ".join("%s:%s" % (s, "no" if agents_probe.transcript_age(row, s)[0] is N
                for s in ("real", "*", "?eal", "[r]eal", "../p/real", "..", "")))
 PYEOF
 )"
+# Only a regular file is a transcript, in the reference probe as in MMRegistry's TranscriptAge: a dangling link or a
+# folder the per_session glob matches is skipped, and the probe neither crashes nor counts the folder as written.
+mkdir -p "$K/transcripts/q/folder.jsonl"; : >"$K/transcripts/q/file.jsonl"
+ln -s "$K/transcripts/q/gone" "$K/transcripts/q/dangling.jsonl"
+check "the reference probe skips a dangling link and a folder where a transcript should be" "file:yes dangling:no folder:no" \
+  "$(python3 -I -B - "$PWD/tools" "$K/transcripts" <<'PYEOF' 2>&1
+import sys; sys.path.insert(0, sys.argv[1]); import agents_probe
+row = {"session_store": {"per_session": sys.argv[2] + "/q/{session_id}.jsonl"}}
+print(" ".join("%s:%s" % (s, "no" if agents_probe.transcript_age(row, s)[0] is None else "yes")
+               for s in ("file", "dangling", "folder")))
+PYEOF
+)"
 # The reference probe writes a project under the home with ~, as MMInvestigate's Tilde: a sibling folder whose name
 # starts with the home's, or the home's path again deeper down, is not the home.
 check "the reference probe shortens only the home and paths inside it to ~" "~ ~/p /h/mmbobby/p /x/h/mmbob/p ~/a/h/mmbob" \
