@@ -51,6 +51,11 @@ def tree(procs, pid):
         if p: out.append(p); stack.extend(p["kids"])
     return out
 
+def contains(text, part):
+    """part occurs in text, as NSString's containsString:, which finds an empty string nowhere. A row entry "" then
+    claims no process, as in MMRegistry, not every process on the Mac."""
+    return bool(part) and part in text
+
 def matches(surface, p, absent=False):
     """0 when the surface does not match. Otherwise a score: how specific the match was.
     A process that matches two rows belongs to the more specific one, so the claude binary
@@ -60,13 +65,13 @@ def matches(surface, p, absent=False):
     spec = surface.get("process") or {}
     if not spec: return 0
     arg0 = p["argv"][0] if p["argv"] else ""
-    paths = [s for s in spec.get("path_contains", []) if s in arg0]
+    paths = [s for s in spec.get("path_contains", []) if contains(arg0, s)]
     named = os.path.basename(arg0) in spec.get("names", [])
     if not (paths or named): return 0
     if named and not paths and absent: return 0
     if any(a in p["argv"] for a in spec.get("exclude_args", [])): return 0
     need = spec.get("args_contain", [])
-    if not all(any(n in a for a in p["argv"]) for n in need): return 0
+    if not all(any(contains(a, n) for a in p["argv"]) for n in need): return 0
     return 1 + max([len(s) for s in paths] or [0]) + len(need)
 
 def row_matches(row, absent, p):
@@ -157,9 +162,10 @@ def signals(row, surface, p, procs, held):
         elif kind == "transcript_write" and age is not None and 0 <= age <= s.get("within_seconds", 30): reasons.append(f"transcript {age:.0f}s ago")
         elif kind == "tool_children" and [k for k in names if k in SHELLS]: reasons.append("tool shell running")
         elif kind == "power_assertion":
+            # No name, any assertion; a name, as MMRegistry, case ignored, and "" matches none.
             want = s.get("name")
             held_names = [n for x in t for n in held.get(x["pid"], []) if x["name"] != "caffeinate"]
-            if [n for n in held_names if not want or want.lower() in n.lower()]: reasons.append("holds a sleep assertion")
+            if [n for n in held_names if want is None or contains(n.lower(), want.lower())]: reasons.append("holds a sleep assertion")
     return reasons, cpu, sid, age
 
 def tilde(path):
