@@ -4,9 +4,9 @@
 # it again. A path made that way began with test output, and mkdir -p made a chain of folders of it in the workspace,
 # too long for actions/checkout to remove. This checks each guard against that: SIGPIPE back to default, check()
 # stopping on a lost log, testpath, tools/ci-group.sh, and ci.yml's step that clears such a workspace. Then the guards
-# against fixtures CI left in state U: fixture_run's time limit, test.sh's teardown order, and ci-group's stop of a
-# fixture's own group. Last, CI's choice of shards and its merge guard: tools/ci-plan.py, and which runs get gate,
-# merge-gate and a self-hosted runner (test/lib/ci-plan-cases.py).
+# against fixtures CI left in state U: fixture_run's time limit, test.sh's teardown order, ci-group's stop of a
+# fixture's own group, and clutterfix.py's refusals, which make nothing. Last, CI's choice of shards and its merge
+# guard: tools/ci-plan.py, and which runs get gate, merge-gate and a self-hosted runner (test/lib/ci-plan-cases.py).
 # Every fixture lives in $MINMACS_HOME/harness.$$. Every process it starts is in a process group it made, stopped by
 # that group's id or by its pid, and taken out of procs again.
 
@@ -313,6 +313,18 @@ check "harness: the window, render and fixture-app launchers ask the guard" "1 1
   "$(grep -c '^assert_browser_allowed || exit 1$' tools/render.sh) $(grep -c '! assert_browser_allowed; then$' test/window.sh) $(grep -c '! assert_browser_allowed; then$' test/minmacs.sh)"
 check "harness: every test or tool script that opens an app or captures the screen asks the guard" "" \
   "$(git grep -lE '^[^#]*(^|[^a-zA-Z_.-])(open -[a-zA-Z]*[agn]|screencapture|simctl boot)' -- 'test/*.sh' 'tools/*.sh' ':!tools/provision.sh' | xargs grep -L assert_browser_allowed | tr '\n' ' ')"
+
+echo "-- tools/bench/clutterfix.py: a clutter root it refuses is never made"
+# It once made the root before it checked it, so a root outside MINMACS_HOME, or a run with no MINMACS_HOME, left a
+# folder behind where the fixture had no business writing. Both refusals now come before its first write.
+hs_cf="$hs_dir/clutterfix"; mkdir -p "$hs_cf/home"
+MINMACS_HOME="$hs_cf/home" python3 -I tools/bench/clutterfix.py "$hs_cf/outside/clutter" "$hs_cf/roots" 0.01 \
+  >/dev/null 2>"$hs_cf/outside.err"
+check "harness: clutterfix.py refuses a root outside MINMACS_HOME and makes no folder for it" "1 1 no" \
+  "$? $(grep -c 'must lie inside MINMACS_HOME' "$hs_cf/outside.err") $([ -e "$hs_cf/outside" ] && echo yes || echo no)"
+MINMACS_HOME= python3 -I tools/bench/clutterfix.py "$hs_cf/home/clutter" "$hs_cf/roots" 0.01 >/dev/null 2>"$hs_cf/unset.err"
+check "harness: clutterfix.py with no MINMACS_HOME refuses and makes no folder" "1 1 no" \
+  "$? $(grep -c 'must lie inside MINMACS_HOME' "$hs_cf/unset.err") $([ -e "$hs_cf/home/clutter" ] && echo yes || echo no)"
 
 echo "-- tools/ci-plan.py and ci.yml's plan, gate and merge-gate: fixture repositories and events, test/lib/ci-plan-cases.py"
 # The real plan on small repositories with GitHub's merge commit (an ordinary pull request, a train, a fork, a push, a
