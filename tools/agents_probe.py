@@ -7,7 +7,7 @@ classifies what is running on this Mac. The Objective-C detector must agree with
   tools/agents_probe.py --row registry/agents/codex.json   evaluate one row only
   tools/agents_probe.py --rows tools/fixtures/host         evaluate every row in a directory
 """
-import ctypes, ctypes.util, glob, json, os, re, struct, subprocess, sys, time, unicodedata
+import ctypes, ctypes.util, glob, json, os, re, stat, struct, subprocess, sys, time, unicodedata
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -125,10 +125,15 @@ def transcript_age(row, sid):
     if not literal_session_id(sid): return None, None
     pattern = store.get("per_session", "").replace("{session_id}", sid) if store.get("per_session") else None
     if not pattern: return None, None
-    files = agent_glob(pattern)
-    if not files: return None, None
-    newest = max(files, key=os.path.getmtime)
-    return time.time() - os.path.getmtime(newest), newest
+    # Only regular files count, as MMRegistry's TranscriptAge: a folder the glob matches, a dangling link or a file
+    # removed since the glob is skipped, never a crash of the whole probe.
+    newest, path = None, None
+    for f in agent_glob(pattern):
+        try: st = os.stat(f)
+        except OSError: continue
+        if stat.S_ISREG(st.st_mode) and (newest is None or st.st_mtime > newest): newest, path = st.st_mtime, f
+    if newest is None: return None, None
+    return time.time() - newest, path
 
 def signals(row, surface, p, procs, held):
     """What a process shows right now: (reasons, tree cpu, session id, transcript age)."""
