@@ -214,6 +214,9 @@ fi
 
 # The test sections the changed files reach. core.sh always runs first inside test.sh.
 # A section's name is lowercase letters, digits and _, as m0 and v2_act: the rule below and the retry read it so.
+# test/<k>.sh, or a file in test/<k>/, reaches section k only when test/<k>.sh exists: ./test.sh fails a section it has
+# no file for, so a change in test/lib/ or test/cli/ failed the gate with "no section". Those folders reach the sections
+# that read them. core runs first anyway, and soak never runs in a gate (see below).
 changed() { { git diff --name-only "$BASE" HEAD 2>/dev/null; git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u; }
 gate_sections() {
   changed | awk '
@@ -241,7 +244,13 @@ gate_sections() {
     /^Sources\/Experts\/Insomnia\// { s["insomnia"]; s["perms"] }
     /^install.sh|^uninstall.sh|^release.sh/ { s["release"] }
     /^tools\/canary.sh|^tools\/provision.sh/ { s["provision"] }
-    /^test\/[a-z0-9_]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); s[k] }
+    /^test\/cli\/|^test\/privacy\// { s["review"] }
+    /^test\/headless\// { s["act"]; s["migrate"]; s["shell"] }
+    /^test\/senses-resilience\// { s["senses"] }
+    /^test\/lib\/canary-gate-cases/ { s["provision"] }
+    /^test\/lib\/ci-plan-cases/ { s["harness"] }
+    /^test\/[a-z0-9_]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); f = "test/" k ".sh"
+      if (k != "core" && k != "soak" && (getline line < f) >= 0) { close(f); s[k] } }
     END { for (k in s) printf "%s ", k; if (render) printf "+render" }'
 }
 
