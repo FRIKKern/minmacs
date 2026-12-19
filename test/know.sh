@@ -66,6 +66,19 @@ python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'
 iout=$(python3 tools/validate_row.py "$K/badrows/inf/fake-agent.json" 2>&1); irc=$?
 check "the validator fails a row with a number out of range" "1 1 0" \
   "$irc $(printf '%s\n' "$iout" | grep -c 'not JSON: -1e400 is out of range') $(printf '%s\n' "$iout" | grep -c Traceback)"
+# An integer, with no fraction or exponent, is read apart from 1e400: NSJSONSerialization makes it an NSDecimalNumber
+# and fails at 2^128 * 10^127 or more, about 3.4e165, which Python's json reads as an int. MinMacs skips that row, so
+# the validator must fail it too, and pass a row whose integer is just under the limit, which MinMacs reads.
+mkdir -p "$K/badrows/bigint" "$K/bigint-ok"
+bigint() { python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_seconds']=int(sys.argv[3]); json.dump(r, open(sys.argv[2],'w'))" \
+  "$R/fake-agent.json" "$1/fake-agent.json" "$(python3 -c "print($2)")"; }
+bigint "$K/badrows/bigint" '2**128 * 10**127'
+bigint "$K/bigint-ok" '-(2**128 * 10**127 - 1)'
+gout=$(python3 tools/validate_row.py "$K/badrows/bigint/fake-agent.json" 2>&1); grc=$?
+check "the validator fails a row with an integer out of NSJSONSerialization's range" "1 1 0" \
+  "$grc $(printf '%s\n' "$gout" | grep -c 'not JSON: the integer 340282366920... of 166 digits is out of range') $(printf '%s\n' "$gout" | grep -c Traceback)"
+check "the validator passes a row with an integer just under that range" 0 \
+  "$(python3 tools/validate_row.py "$K/bigint-ok/fake-agent.json" >/dev/null 2>&1; echo $?)"
 # A typo in a working signal must fail, or the registry quietly falls back to its defaults.
 mkdir -p "$K/badrows/typo"
 python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'][0]['within_second']=5; json.dump(r, open(sys.argv[2],'w'))" \
