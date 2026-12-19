@@ -29,7 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -427,17 +427,19 @@ def main_skip_cases():
     emit("main-skip: with no GITHUB_OUTPUT it still exits 0", "0 unset", f"{rc} {got}")
 
 
-def admit(runs, jobs, cap="1", fail=()):
+def admit(runs, jobs, cap="1", fail=(), more=None, once=True, days_ago=0):
     """tools/ci-admit.sh --once as run ME (started 10:00), with the workflow's pull request runs (dicts: id, minute
     started, status, branch, head repository) and each run's jobs ({run id: [(name, status), ...]}). fail: run ids
-    whose jobs cannot be read. Returns (exit status, the run ids it printed as ahead)."""
+    whose jobs cannot be read. more: more settings for the script. once: with --once. days_ago: every run started that
+    many days ago. Returns (exit status, the run ids it printed as ahead)."""
     counter[0] += 1
     d = WORK / f"admit{counter[0]}"
     d.mkdir()
     gh = d / "gh"
     gh.write_text(FAKE_GH_JQ)
     gh.chmod(0o755)
-    stamp = lambda minute: f"{datetime.now(timezone.utc):%Y-%m-%d}T{minute}:00Z"
+    day = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    stamp = lambda minute: f"{day:%Y-%m-%d}T{minute}:00Z"
 
     def answer(path, value):
         (d / fake_key(path)).write_text(json.dumps(value))
@@ -451,7 +453,9 @@ def admit(runs, jobs, cap="1", fail=()):
                    {"jobs": [{"name": n, "status": st} for n, st in run_jobs]})
     env = dict(BASE_ENV, PATH=f"{d}{os.pathsep}{BASE_ENV.get('PATH', '')}", FAKE_GH_DIR=str(d),
                GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID=str(ME), PR_RUN_CAP=cap, PR_RUN_STALE="24")
-    p = subprocess.run(["bash", str(ADMIT), "--once"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    env.update(more or {})
+    p = subprocess.run(["bash", str(ADMIT)] + ["--once"] * once, env=env, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
     ahead = sorted(int(line.split()[0]) for line in p.stdout.decode().splitlines() if re.match(r"\d+ ", line))
     return p.returncode, " ".join(map(str, ahead)) or "none"
 
@@ -496,6 +500,14 @@ def admit_cases():
     case("the last run listed having no shard does not hide the one before", "waits 41",
          [{"id": 41, "at": "09:50", "status": "queued"}, {"id": 45, "at": "09:55", "status": "in_progress"}],
          {41: shards_queued, 45: shards_done})
+    # A setting with a leading zero is still a whole number in decimal: bash's $(( )) read 08 as a bad octal number,
+    # which left no deadline, so the first wait failed the run; and the cap 00 is 0, no cap.
+    # Without --once: this run started a day ago, held by an older run, so 8 minutes are past and it goes anyway.
+    case("PR_RUN_WAIT_MAX 08 is 8 minutes: a run held past them goes anyway", "goes 41",
+         [{"id": 41, "at": "09:50", "status": "queued"}], {41: shards_queued}, once=False, days_ago=1,
+         more={"PR_RUN_WAIT_MAX": "08", "PR_RUN_STALE": "72"})
+    case("PR_RUN_CAP 00 is no cap", "goes none",
+         [{"id": 41, "at": "09:50", "status": "queued"}], {41: shards_queued}, cap="00")
     rc, _ = admit([{"id": 41, "at": "09:50", "status": "queued"}], {41: shards_queued}, fail=(41,))
     emit("ci-admit: a run's jobs it cannot read: --once says so and lets the run go, as on any API error", 0, rc)
 
