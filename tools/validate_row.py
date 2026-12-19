@@ -35,6 +35,16 @@ def finite_float(text):
     if not math.isfinite(value): raise ValueError(f"{text} is out of range")
     return value
 
+# NSJSONSerialization reads an integer, a number with no fraction or exponent, as an NSDecimalNumber: a mantissa under
+# 2^128 and an exponent up to 127. It fails on an integer of 2^128 * 10^127 or more (about 3.4e165), which Python's
+# json reads as an int, so MinMacs skips such a row.
+DECIMAL_LIMIT = 2 ** 128 * 10 ** 127
+
+def decimal_int(text):
+    value = int(text)
+    if abs(value) >= DECIMAL_LIMIT: raise ValueError(f"the integer {text[:12]}... of {len(text.lstrip('-'))} digits is out of range")
+    return value
+
 def no_duplicates(pairs):
     # Python's json keeps the last of two equal keys; NSJSONSerialization keeps the first, so MinMacs reads another row.
     seen = set()
@@ -56,7 +66,7 @@ def no_lone_surrogate(node):
 bad = 0
 for f in sys.argv[1:]:
     errs = []
-    try: row = no_lone_surrogate(json.load(open(f), parse_constant=no_constant, parse_float=finite_float, object_pairs_hook=no_duplicates))
+    try: row = no_lone_surrogate(json.load(open(f), parse_constant=no_constant, parse_float=finite_float, parse_int=decimal_int, object_pairs_hook=no_duplicates))
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
     if isinstance(row, dict):
