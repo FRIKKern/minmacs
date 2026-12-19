@@ -179,6 +179,8 @@ def fixture(index, kind, decision="approve", *flags):
         assert row["canRestore"] and not removed.exists(), row
         assert row["beforeBytes"] > 0 and 0 < row["afterBytes"] < 2**64-1
         assert service.inspect("jobs", id=q["requestId"]) == [row]
+        opened, = service.inspect("returns", id=row["rid"])
+        assert opened == {k: row[k] for k in ("rid", "jobId", "mode", "status", "canRestore")}
         args = dict(rid=row["rid"], requestId="undo")
         if kind == "R":
             removed.write_text("occupied")
@@ -191,6 +193,7 @@ def fixture(index, kind, decision="approve", *flags):
         assert service.call("undo", args) == undo_ack
         restored = service.done(undo_ack, "restored")
         assert service.inspect("jobs", id="undo") == [restored] and not restored["canRestore"]
+        assert not service.inspect("returns", id=row["rid"])
         service.call("undo", dict(args, requestId="twice"), "conflict")
         assert removed.exists()
         if kind == "R":

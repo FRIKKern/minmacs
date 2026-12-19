@@ -23,8 +23,32 @@ for a in "$@"; do
     *) echo "usage: ./build.sh [--install | --no-install | --daemon-only | --actor-only]" >&2; exit 2 ;;
   esac
 done
-BUILD_DIR="${BUILD_DIR:-build}"
-APP="$BUILD_DIR/MinMacs.app"
+# Check before mkdir, truncating a log, or installing a cleanup trap. Resolve
+# symlinks through existing parents even when the output does not exist yet.
+DEST="$HOME/Applications/MinMacs.app"
+BUILD_DIR=$(/usr/bin/python3 -IB - "${BUILD_DIR:-build}" "$DEST" <<'PY'
+import os
+import sys
+import unicodedata
+from pathlib import Path
+
+def paths(path):
+    # Also protect the name itself when Applications or the app is a link.
+    for name in (os.path.abspath(path), str(path.resolve())):
+        yield Path(unicodedata.normalize("NFD", name).casefold())
+
+build, dest = map(Path, sys.argv[1:])
+for output in paths(build):
+    for protected in (*paths(dest.parent), *paths(dest)):
+        if output == protected or output in protected.parents or protected in output.parents:
+            sys.exit("Refusing BUILD_DIR overlapping Applications or the installed app.")
+output = build.resolve()
+if "\n" in str(output) or (output / "MinMacs.app").is_symlink():
+    sys.exit("Refusing unsafe BUILD_DIR or linked app output.")
+print(output)
+PY
+)
+OUTPUT="$BUILD_DIR/MinMacs.app"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
 
 mkdir -p "$BUILD_DIR"
@@ -47,7 +71,15 @@ if [ "${MM_TEST_MODE:-0}" = 1 ]; then
 fi
 # clang with two -arch flags leaves an empty folder per input in TMPDIR. Its TMPDIR is a private folder, removed at exit.
 CC_TMP=$(mktemp -d "$BUILD_DIR/clang-tmp.XXXXXX")
-trap 'rm -rf "$CC_TMP"' EXIT
+identity() { /usr/bin/stat -f '%d:%i:%u:%B' "$1"; }
+private_id=$(identity "$CC_TMP")
+cleanup_build() {
+  if [ -n "$private_id" ] && [ -d "$CC_TMP" ] && [ ! -L "$CC_TMP" ] &&
+     [ "$(identity "$CC_TMP")" = "$private_id" ]; then
+    rm -rf "$CC_TMP"
+  fi
+}
+trap cleanup_build EXIT
 trap 'exit 1' HUP INT TERM
 clang() { TMPDIR="$CC_TMP" command clang "$@"; }
 # Sorted, so the link order is the same on every machine. Source paths must not hold spaces.
@@ -352,7 +384,8 @@ if [ -f registry/producers.tsv ]; then
 fi
 echo "Built $BUILD_DIR/$DAEMON ($(lipo -archs "$BUILD_DIR/$DAEMON"))"
 [ "$DAEMON_ONLY" = 0 ] || exit 0
-rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+APP="$CC_TMP/MinMacs.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
 if ! clang $CFLAGS -c Sources/Core/V2/MMPulse.c -o "$CC_TMP/hud-pulse.o" >>"$LOG" 2>&1 ||
    ! clang $CFLAGS -c Sources/Probe/MMFields.c -o "$CC_TMP/hud-fields.o" >>"$LOG" 2>&1 ||
@@ -393,12 +426,34 @@ if ! codesign --force -o runtime --sign "$SIGN_IDENTITY" --entitlements packagin
   printf 'Could not sign MinMacs with %s.\n' "$SIGN_IDENTITY" >&2
   exit 1
 fi
+# Publish only a complete signed bundle. Never adopt an existing directory
+# simply because its name is MinMacs.app. Only our last output may be retired.
+marker="$BUILD_DIR/.minmacs-build"
+identity "$APP" >"$CC_TMP/identity"
+if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+  echo "Refusing unsafe build marker." >&2
+  exit 1
+fi
+if [ -e "$OUTPUT" ] || [ -L "$OUTPUT" ]; then
+  previous_id=$(identity "$OUTPUT")
+  if [ ! -d "$OUTPUT" ] || [ -L "$OUTPUT" ] || [ ! -f "$marker" ] ||
+     [ -z "$previous_id" ] || [ "$previous_id" != "$(cat "$marker")" ]; then
+    echo "Unrecognized MinMacs.app output. Choose a fresh BUILD_DIR." >&2
+    exit 1
+  fi
+  mv "$OUTPUT" "$CC_TMP/previous.app"
+fi
+if ! mv "$APP" "$OUTPUT" || ! mv -fh "$CC_TMP/identity" "$marker"; then
+  if [ ! -e "$APP" ]; then mv "$OUTPUT" "$APP"; fi
+  if [ -d "$CC_TMP/previous.app" ]; then mv "$CC_TMP/previous.app" "$OUTPUT"; fi
+  exit 1
+fi
+APP="$OUTPUT"
 echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/MinMacs"))"
 [ "$INSTALL" = 1 ] || exit 0
 
 # Explicit developer installs only. Never discard the rollback copy or
 # replace 1.x. Release-candidate trials stay outside the installed app.
-DEST="$HOME/Applications/MinMacs.app"
 LINK="$HOME/.local/bin/minmacs"
 if [ -L "$DEST" ] || { [ -e "$LINK" ] && [ ! -L "$LINK" ]; }; then
   echo "Refusing to replace a linked app or a standalone CLI." >&2
@@ -416,15 +471,33 @@ mkdir -p "$HOME/Applications" "$HOME/.local/bin"
 stage=$(mktemp -d "$HOME/Applications/.MinMacs.XXXXXX")
 cp -R "$APP" "$stage/new.app"
 codesign --verify --deep --strict "$stage/new.app"
+# Prepare the link on its own volume. A failed rename leaves the old link
+# intact, even when the previous CLI pointed somewhere else.
+link_stage=$(mktemp -d "$HOME/.local/bin/.MinMacs.XXXXXX")
+ln -s "$DEST/Contents/MacOS/MinMacs" "$link_stage/minmacs"
+new_id=$(identity "$stage/new.app")
+rollback_install() {
+  # The link rename commits the switch. Never move a replacement that
+  # appeared at DEST after a failure or a trapped signal.
+  if [ -L "$link_stage/minmacs" ]; then
+    if [ ! -e "$stage/new.app" ] && [ -d "$DEST" ] && [ "$(identity "$DEST")" = "$new_id" ]; then
+      mv "$DEST" "$stage/new.app"
+    fi
+    if [ -d "$stage/previous.app" ] && [ ! -e "$DEST" ] && [ ! -L "$DEST" ]; then
+      mv "$stage/previous.app" "$DEST"
+    fi
+  fi
+  cleanup_build
+}
+trap rollback_install EXIT
 if [ -e "$DEST" ]; then
   mv "$DEST" "$stage/previous.app"
   echo "Previous build retained at $stage/previous.app"
 fi
-if ! mv "$stage/new.app" "$DEST" || ! ln -sfh "$DEST/Contents/MacOS/MinMacs" "$LINK"; then
-  if [ -d "$DEST" ] && [ ! -e "$stage/new.app" ]; then mv "$DEST" "$stage/new.app"; fi
-  if [ -d "$stage/previous.app" ] && [ ! -e "$DEST" ]; then mv "$stage/previous.app" "$DEST"; fi
-  exit 1
-fi
+mv "$stage/new.app" "$DEST"
+mv -fh "$link_stage/minmacs" "$LINK"
+trap cleanup_build EXIT
+rmdir "$link_stage"
 [ -d "$stage/previous.app" ] || rmdir "$stage"
 # URLs such as minmacs://quit must reach the installed app, not the copy in the build folder.
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
