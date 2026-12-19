@@ -65,7 +65,11 @@ def scale_values(scales):
     # The first launch's warm walks share the Mac with its 300 disk walks, and are reported, not gated.
     later = [s for s in scales if s.get("cachesAtLaunch")] or scales
     warm = [(s["warm"]["seconds"]["median"], s) for s in later if s.get("warm", {}).get("seconds", {}).get("n")]
-    if warm:
+    # bench scale writes -1 seconds for a warm walk that never ended within its 90 s, as for the cold scan: when half
+    # of a launch's runs or more never ended its median is -1, which as a number would read as the fastest walk and pass.
+    if any(not isinstance(got, (int, float)) or got < 0 for got, _ in warm):
+        v["warmScan300Seconds"] = (None, "a launch whose warm walks, half of them or more, never ended")
+    elif warm:
         got, s = max(warm, key=lambda x: x[0])
         v["warmScan300Seconds"] = (got, "the %s, median of %d runs" % (
             "later launch" if s.get("cachesAtLaunch") else "first launch", s["warm"]["seconds"]["n"]))
