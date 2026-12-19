@@ -82,7 +82,9 @@ class Service:
         return self.call("inspect", dict(domain=domain, **kw))["rows"]
 
     def plan(self, target, mode="reversible"):
-        wait(lambda: any(r["id"] == target and r["class"] in ("P", "R") for r in self.inspect("trees")))
+        # A target can fall outside the first 100 rows in oversized_preview.
+        wait(lambda: any(r["id"] == target and r["class"] in ("P", "R")
+                         for r in self.inspect("trees", id=target)))
         plan = self.call("propose", dict(mode=mode, findingIds=[target]))
         assert plan["planId"], plan
         return dict(planId=plan["planId"], planHash=plan["planHash"], reclaim=mode, requestId=target)
