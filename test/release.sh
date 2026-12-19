@@ -52,10 +52,52 @@ check "release: locohost help runs through its link" 0 "$?"
 check "release: locohost help lists LocoHost 1.x commands" yes "$(grep -q '^ *locohost list' "$rl/lh.txt" && echo yes || echo no)"
 check "release: the install says nothing was launched" yes "$(grep -q 'Nothing was launched' "$rl/out.txt" && echo yes || echo no)"
 
+rl_old_id=$(stat -f '%d:%i' "$rl_dest")
 rl_inst --app "$APP" --prefix "$rl_p"
 check "release: a second install over the first exits 0" 0 "$?"
-check "release: the upgrade leaves no temporary copies" 0 "$(ls -A "$rl_p/Applications" | grep -c '^\.MinMacs')"
-check "release: the upgrade leaves one app" 1 "$(ls "$rl_p/Applications" | grep -c .)"
+rl_old=$(sed -n 's/^==> Previous build retained at //p' "$rl/out.txt")
+check "release: the reported backup is the original bundle" "$rl_old_id" "$(stat -f '%d:%i' "$rl_old" 2>/dev/null)"
+check "release: the retained bundle still verifies" 0 "$(codesign --verify --deep --strict "$rl_old" 2>/dev/null; echo $?)"
+check "release: the upgrade leaves one visible app" 1 "$(ls "$rl_p/Applications" | grep -c .)"
+
+# Fail after the bundle swap and the first link change. The old app and both
+# links (including a dangling link) must return, with no launch or real HOME.
+rl_fail="$rl/prefix rollback"; rl_links="$rl_fail/.local/bin"
+rl_restore="$rl_fail/Applications/MinMacs.app"
+mkdir -p "$rl_links" "$rl_fail/Applications" "$rl/fail-link"
+ditto "$APP" "$rl_restore"
+rl_restore_id=$(stat -f '%d:%i' "$rl_restore")
+ln -s ../missing "$rl_links/minmacs"
+ln -s /usr/bin/true "$rl_links/locohost"
+cat >"$rl/fail-link/ln" <<'EOF'
+#!/bin/sh
+case "$3" in */locohost.new|*/locohost) echo hit >"$FAIL_LOG"; exit 1 ;; esac
+exec /bin/ln "$@"
+EOF
+chmod +x "$rl/fail-link/ln"
+(export PATH="$rl/fail-link:$PATH" FAIL_LOG="$rl/link-hit"; rl_inst --app "$APP" --prefix "$rl_fail")
+check "release: failed second link aborts the upgrade" 1 "$?"
+check "release: the link failure was reached" hit "$(cat "$rl/link-hit" 2>/dev/null)"
+check "release: rollback restores the original bundle" "$rl_restore_id" "$(stat -f '%d:%i' "$rl_restore" 2>/dev/null)"
+check "release: rollback restores the dangling link" ../missing "$(readlink "$rl_links/minmacs")"
+check "release: rollback restores locohost" /usr/bin/true "$(readlink "$rl_links/locohost")"
+rl_inst --app "$APP" --prefix "$rl_fail"
+check "release: a retry acquires the lock and succeeds" 0 "$?"
+
+rl_sy="$rl/prefix-linked"; mkdir -p "$rl_sy/Applications"
+ln -s "$rl_dest" "$rl_sy/Applications/MinMacs.app"
+rl_inst --app "$APP" --prefix "$rl_sy"
+check "release: refuse a linked destination" 1 "$?"
+check "release: the destination link remains intact" "$rl_dest" "$(readlink "$rl_sy/Applications/MinMacs.app")"
+ln -s "$APP" "$rl/source.app"
+rl_inst --app "$rl/source.app/" --prefix "$rl_p"
+check "release: refuse a linked source even with a trailing slash" 1 "$?"
+
+rl_dangling="$rl/prefix-dangling"; mkdir -p "$rl_dangling/Applications"
+ln -s ../missing.app "$rl_dangling/Applications/MinMacs.app"
+rl_inst --app "$APP" --prefix "$rl_dangling"
+check "release: refuse a dangling destination" 1 "$?"
+check "release: preserve a dangling destination" ../missing.app "$(readlink "$rl_dangling/Applications/MinMacs.app")"
 
 echo "-- install.sh refuses what is not MinMacs"
 rl_q="$rl/prefix-file"; mkdir -p "$rl_q/.local/bin"
@@ -88,6 +130,13 @@ rl_p1="$rl/prefix-one"; mkdir -p "$rl_p1"
 rl_inst --app "$rl_one" --prefix "$rl_p1"
 check "release: a 1.x app installs, though it answers no version verb" "0 1.2.0" "$? $(rl_id "$rl_p1/Applications/MinMacs.app" CFBundleShortVersionString)"
 check "release: and its minmacs link reaches its binary" yes "$([ -x "$rl_p1/.local/bin/minmacs" ] && echo yes || echo no)"
+
+rl_inst --app "$APP" --prefix "$rl_p1"
+check "release: a 2.x upgrade refuses an installed 1.x" 1 "$?"
+check "release: the installed 1.x remains intact" 1.2.0 "$(rl_id "$rl_p1/Applications/MinMacs.app" CFBundleShortVersionString)"
+rl_inst --app "$rl_one" --prefix "$rl_p"
+check "release: refuse a downgrade over 2.x" 1 "$?"
+check "release: the installed 2.x remains intact" "$rl_want" "$(rl_id "$rl_dest" CFBundleShortVersionString)"
 
 echo "-- release.sh"
 cat >"$rl_fake/git" <<EOF
@@ -296,8 +345,12 @@ check "release: a zip with no checksum is refused" 1 "$?"
 rl_inst --zip "$rl/$rl_zip" --prefix "$rl_z" --sha256 0000000000000000000000000000000000000000000000000000000000000000
 check "release: a zip with the wrong checksum is refused" 1 "$?"
 check "release: the refusal names the mismatch" yes "$(grep -q 'checksum mismatch' "$rl/out.txt" && echo yes || echo no)"
+rl_zip_id=$(stat -f '%d:%i' "$rl_z/Applications/MinMacs.app")
 rl_inst --zip "$rl/$rl_zip" --prefix "$rl_z" --sha256 "$rl_sha"
 check "release: a zip with --sha256 exits 0" 0 "$?"
+
+rl_zip_old=$(sed -n 's/^==> Previous build retained at //p' "$rl/out.txt")
+check "release: zip upgrades retain the previous app" "$rl_zip_id" "$(stat -f '%d:%i' "$rl_zip_old" 2>/dev/null)"
 
 echo "-- uninstall.sh"
 mkdir -p "$rl_p/Library/Application Support/MinMacs/locohost"

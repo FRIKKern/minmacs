@@ -29,6 +29,22 @@ before swapping it in. It refuses to replace 1.x and retains the previous
 the original bundle back. Do not treat a retained bundle as approved until
 its hash and read-only status are verified.
 
+## Approved release installs
+
+Outside the isolated trial, `install.sh` verifies the staged copy before
+requesting quit. A fresh install can still use the default legacy release.
+An upgrade requires two 2.x bundles. Linked apps and a standalone
+`minmacs` are refused. An unrelated standalone `locohost` stays in place.
+
+Save the printed paths to `previous.app` and any replaced CLI links.
+A failed swap, link update, version check or launch request triggers
+rollback. If another file occupies the destination, the installer reports
+the saved path for manual recovery. After a successful upgrade, verify
+the retained build before any manual rollback. With the app stopped,
+move the new bundle aside and return the verified previous bundle to
+its original path. Restore any saved links to their original names in
+`.local/bin` after moving the replacement links aside.
+
 ## Publishing a release
 
 `release.sh` stops before anything leaves this Mac. A person does the rest:
