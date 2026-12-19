@@ -66,6 +66,14 @@ python3 -c "import json,sys; r=json.load(open(sys.argv[1])); r['working_signals'
 tout=$(python3 tools/validate_row.py "$K/badrows/typo/fake-agent.json" 2>&1); trc=$?
 check "the validator fails a working signal with an unknown key" "1 1" \
   "$trc $(printf '%s\n' "$tout" | grep -c 'unknown key within_second')"
+# Two equal keys: Python's json keeps the last, MinMacs's NSJSONSerialization the first, so the validator would pass a
+# row MinMacs reads otherwise. Here the first confidence is not in the enum and the last is.
+mkdir -p "$K/badrows/dup"
+python3 -c "import json,sys; r=json.load(open(sys.argv[1])); t=json.dumps(r); open(sys.argv[2],'w').write('{\"confidence\": \"bogus\", ' + t[1:])" \
+  "$R/fake-agent.json" "$K/badrows/dup/fake-agent.json"
+dout=$(python3 tools/validate_row.py "$K/badrows/dup/fake-agent.json" 2>&1); drc=$?
+check "the validator fails a row with a duplicate key" "1 1 0" \
+  "$drc $(printf '%s\n' "$dout" | grep -c "not JSON: duplicate key 'confidence'") $(printf '%s\n' "$dout" | grep -c Traceback)"
 # A session id from argv is a name, never a pattern or a path, in the reference probe as in MMRegistry's
 # LiteralSessionID: `claude --resume '*'` must not read another session's transcript as its own.
 mkdir -p "$K/transcripts/p"; : >"$K/transcripts/p/real.jsonl"
