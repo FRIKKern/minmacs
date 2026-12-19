@@ -85,6 +85,22 @@ import sys; sys.path.insert(0, sys.argv[1]); import agents_probe
 print(" ".join(agents_probe.tilde(p) for p in ("/h/mmbob", "/h/mmbob/p", "/h/mmbobby/p", "/x/h/mmbob/p", "/h/mmbob/a/h/mmbob")))
 PYEOF
 )"
+# CLAUDE_CONFIG_DIR and CODEX_HOME move ~/.claude/ and ~/.codex/ in a row's presence and per_session globs, in the
+# reference probe as in MMRegistry's AgentPath; unset or empty, the home's own folder is read.
+mkdir -p "$K/moved/home/.claude/projects/q" "$K/moved/claude/projects/p" "$K/moved/codex/sessions"
+: >"$K/moved/claude/projects/p/real.jsonl"; : >"$K/moved/home/.claude/projects/q/old.jsonl"
+check "the reference probe reads a moved Claude or Codex home where CLAUDE_CONFIG_DIR and CODEX_HOME put it" \
+  "real:yes old:no codex:present nothing:absent | real:no old:yes codex:absent" \
+  "$(HOME="$K/moved/home" CLAUDE_CONFIG_DIR="$K/moved/claude" CODEX_HOME="$K/moved/codex" python3 -I -B - "$PWD/tools" <<'PYEOF'
+import os, sys; sys.path.insert(0, sys.argv[1]); import agents_probe
+row = {"session_store": {"per_session": "~/.claude/projects/*/{session_id}.jsonl"}}
+seen = lambda: ["%s:%s" % (s, "no" if agents_probe.transcript_age(row, s)[0] is None else "yes") for s in ("real", "old")]
+there = lambda name, p: "%s:%s" % (name, "absent" if agents_probe.row_absent({"presence": [p]}) else "present")
+out = seen() + [there("codex", "~/.codex/sessions"), there("nothing", "~/.claude/nothing")]
+os.environ["CLAUDE_CONFIG_DIR"] = ""; del os.environ["CODEX_HOME"]
+print(" ".join(out + ["|"] + seen() + [there("codex", "~/.codex/sessions")]))
+PYEOF
+)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
