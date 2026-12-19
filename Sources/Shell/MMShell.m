@@ -542,16 +542,34 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 - (void)displayObservatory {
     MMObservatoryFeed *feed = self.observatoryFeed;
     MMObservatoryHUDCard *card = feed.card;
-    if (feed.open)
-        [self.observatoryWindow.observatory showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
+    if (feed.open) {
+        MMObservatoryView *view = self.observatoryWindow.observatory;
+        [view showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
+        [view showChoices:feed.choices returns:feed.returns notice:feed.notice];
+    }
     NSStatusItem *item = [self itemFor:kOneIconExpert].item;
     if (!item) return;
-    NSString *status = card.summary.length ? [NSString stringWithFormat:@"%@ · %@ · %@", card.title,
-                                             card.summary, card.banner] : card.banner;
+    // A closed menu has no ticking age label. Expire the whole sample,
+    // including the pressure symbol, even when the writer dies silently.
+    BOOL current = feed.fresh;
+    NSString *status = current ? [NSString stringWithFormat:@"%@ · %@", card.title, card.summary]
+                               : @"Sensor utilgjengelig";
     NSString *label = feed.quiet ? [status stringByAppendingString:@" · Stay Quiet på"] : status;
-    NSString *symbol = card.underPressure ? @"exclamationmark.triangle.fill" :
+    NSString *symbol = current && card.underPressure ? @"exclamationmark.triangle.fill" :
                        feed.quiet ? @"bell.slash" : kOneIconSymbol;
     MMUpdateStatusItem(item, @"MinMacs", symbol, label, nil);
+}
+
+- (void)reviewObservatory:(NSString *)identifier undo:(BOOL)undo {
+    if (!MMPersonPresses()) return;
+    __weak MMObservatoryWindow *window = self.observatoryWindow;
+    [self.observatoryFeed review:identifier undo:undo confirm:^BOOL(NSString *title, NSString *text) {
+        MMObservatoryWindow *panel = window;
+        if (!panel.window.visible || MMUnattended()) return NO;
+        return MMAskPerson(title, @"Kontroller hele listen før du godkjenner lokalt.",
+                           undo ? @"Angre" : @"Fortsett", [panel reviewDetails:text]) &&
+               panel.window.visible && !MMUnattended();
+    }];
 }
 
 - (void)toggleQuiet:(id)sender {
@@ -573,7 +591,12 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     }
     if (feed.open) { [self.observatoryWindow close]; return; }
     __weak MMShell *weak = self;
-    self.observatoryWindow = [[MMObservatoryWindow alloc] initWithHost:feed.host ?: @"unavailable" review:^{}];
+    self.observatoryWindow = [[MMObservatoryWindow alloc] initWithHost:feed.host ?: @"unavailable" review:^{
+        [weak reviewObservatory:nil undo:NO];
+    }];
+    self.observatoryWindow.observatory.onChoice = ^(NSString *identifier, BOOL undo) {
+        [weak reviewObservatory:identifier undo:undo];
+    };
     self.observatoryWindow.window.delegate = self;
     self.observatoryWindow.observatory.onQuiet = ^(BOOL quiet) { [weak.observatoryFeed requestQuiet:quiet]; };
     feed.open = YES;
@@ -611,6 +634,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     self.observatoryTimer = nil;
     self.observatoryWindow.window.delegate = nil;
     self.observatoryWindow = nil;
+    [self displayObservatory];
 }
 
 /// Legacy cross-links and the old panel's memory fixture only.

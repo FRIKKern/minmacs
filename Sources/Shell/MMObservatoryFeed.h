@@ -8,14 +8,22 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithRoot:(NSString *)root;
 @property (nonatomic, copy, nullable) void (^onChange)(void);
 @property (nonatomic, readonly, nullable) NSString *host;
-@property (nonatomic, readonly) BOOL quiet, canToggle;
+@property (nonatomic, readonly) BOOL quiet, canToggle, fresh;
 @property (nonatomic, readonly) MMObservatoryHUDCard *card;
 @property (nonatomic) BOOL open;
+@property (nonatomic, readonly) NSArray<NSDictionary *> *choices, *returns;
+@property (nonatomic, readonly) NSString *notice;
+@property (nonatomic, readonly) BOOL canFix;
+/// nil selects the entire checked list. Undo always takes a separate receipt.
+- (void)review:(nullable NSString *)identifier undo:(BOOL)undo
+       confirm:(BOOL (^)(NSString *title, NSString *text))confirm;
 - (void)refresh;
 - (void)requestQuiet:(BOOL)quiet;
 @end
 
-/// Only local, same-generation inspect(trees) rows. Never a list of action targets.
-NSArray<NSString *> *MMObservatoryKept(NSString *root, MMHUDState *state);
+NSArray<NSString *> *MMObservatoryKeptRows(NSArray *rows);
+NSArray<NSDictionary *> * _Nullable MMObservatoryTrees(NSString *root, MMHUDState *state);
+NSDictionary * _Nullable MMObservatoryCall(NSString *root, MMHUDState *state, NSString *verb,
+                                           NSDictionary *args, BOOL * _Nullable sent);
 
 NS_ASSUME_NONNULL_END

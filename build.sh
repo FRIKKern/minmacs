@@ -323,7 +323,7 @@ for arch in arm64 x86_64; do
     grep -q 'warning:' "$LOG"; then cat "$LOG" >&2; exit 1; fi
 done
 lipo -create "$CC_TMP/$ACTOR-"* -output "$BUILD_DIR/$ACTOR"
-codesign --force -o runtime --sign "$SIGN_IDENTITY" "$BUILD_DIR/$ACTOR"
+codesign --force -o runtime --sign "$SIGN_IDENTITY" -i no.guerrilla.minmacs.act "$BUILD_DIR/$ACTOR"
 [ "$ACTOR_ONLY" = 0 ] || exit 0
 # CoreFoundation and IOKit bring in storage and UI frameworks transitively. Keep them in the sensor process.
 if ! clang $CFLAGS $TEST_FLAGS -DMM_ACT_BRIDGE=1 $DAEMON_SOURCES -o "$BUILD_DIR/$DAEMON" >>"$LOG" 2>&1 ||
@@ -340,7 +340,9 @@ if ! clang $CFLAGS $TEST_FLAGS -DMM_ACT_BRIDGE=1 $DAEMON_SOURCES -o "$BUILD_DIR/
   cat "$LOG" >&2; exit 1
 fi
 for binary in "$DAEMON" "$PROBE"; do
-  codesign --force -o runtime --sign "$SIGN_IDENTITY" "$BUILD_DIR/$binary"
+  identifier=no.guerrilla.minmacs.probe
+  [ "$binary" != "$DAEMON" ] || identifier=no.guerrilla.minmacs.daemon
+  codesign --force -o runtime --sign "$SIGN_IDENTITY" -i "$identifier" "$BUILD_DIR/$binary"
 done
 if [ -f registry/producers.tsv ]; then
   mkdir -p "$BUILD_DIR/probe-registry"
@@ -352,11 +354,12 @@ echo "Built $BUILD_DIR/$DAEMON ($(lipo -archs "$BUILD_DIR/$DAEMON"))"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
 if ! clang $CFLAGS -c Sources/Core/V2/MMPulse.c -o "$CC_TMP/hud-pulse.o" >>"$LOG" 2>&1 ||
+   ! clang $CFLAGS -c Sources/Probe/MMFields.c -o "$CC_TMP/hud-fields.o" >>"$LOG" 2>&1 ||
    ! clang -fobjc-arc $OPT -Wall -mmacosx-version-min=14.0 $ARCHS -DMM_APP_PULSE_OBJECT=1 \
     -ISources -DMM_VERSION="\"$VERSION\"" \
     -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications \
-    -framework QuartzCore -lsqlite3 \
-    $SOURCES "$CC_TMP/hud-pulse.o" -o "$APP/Contents/MacOS/MinMacs" >>"$LOG" 2>&1; then
+    -framework QuartzCore -framework Security -lsqlite3 \
+    $SOURCES "$CC_TMP/hud-pulse.o" "$CC_TMP/hud-fields.o" -o "$APP/Contents/MacOS/MinMacs" >>"$LOG" 2>&1; then
   cat "$LOG" >&2; echo "build failed" >&2; exit 1
 fi
 if grep -q "warning:" "$LOG"; then
@@ -378,7 +381,7 @@ cp registry/clutter/*.json "$APP/Contents/Resources/registry/clutter/"
 mkdir -p "$APP/Contents/Resources/registry/remote"
 cp registry/remote/*.json "$APP/Contents/Resources/registry/remote/"
 # The entitlements file is the one the release signature uses, so a hardened-runtime signature and this one agree.
-if ! codesign --force --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"; then
+if ! codesign --force -o runtime --sign "$SIGN_IDENTITY" --entitlements packaging/MinMacs.entitlements "$APP"; then
   printf 'Could not sign MinMacs with %s.\n' "$SIGN_IDENTITY" >&2
   exit 1
 fi

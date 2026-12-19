@@ -15,6 +15,9 @@ NSString * _Nullable MMObservatorySnapshotPathForHome(NSString * _Nullable home)
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
 @property (nonatomic, readonly) MMObservatoryView *observatory;
 
+/// Every line remains selectable, including paths wider than the panel.
+- (NSScrollView *)reviewDetails:(NSString *)details;
+
 /// Reload the default snapshot for an absolute, NUL-free home. A nil or invalid home
 /// clears the card and preserves the cursor without accessing the filesystem.
 - (BOOL)reloadFromHome:(NSString * _Nullable)home now:(uint64_t)now monotonicSec:(uint64_t)mono

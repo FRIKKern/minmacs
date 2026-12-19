@@ -183,6 +183,11 @@ propose([b, config["id"]], "overlap")
 plan = propose([config["id"]])
 assert plan["mode"] == "reversible" and [r["id"] for r in plan["targets"]] == [config["id"]]
 assert plan["estimateMiB"] == 0
+item, = plan["preview"]
+assert item["class"] == "R" and item["bytes"] == 1024 and not item["subtargets"]
+assert item["path"] == str(root / ".t3/worktrees/repo/linked/.env")
+assert plan["exclusions"] == [] and digest(digest("[]")+json.dumps(
+    item, sort_keys=True, separators=(",", ":"), ensure_ascii=False)) == plan["targets"][0]["fingerprint"]
 bound = dict(host=host, run=first["run"], uid=os.getuid(), mode=plan["mode"], policyVersion=1,
              targets=plan["targets"], expiresAt=plan["expiresAtMonoMs"]//1000, planHash=plan["planHash"])
 contract("plan.v1.json", json.dumps(bound).encode())
@@ -191,6 +196,9 @@ bind(bound, int(time.clock_gettime(time.CLOCK_MONOTONIC)))
 plan = propose([b, a], mode="permanent")
 assert [t["id"] for t in plan["targets"]] == [a] and plan["rejected"][0]["id"] == b
 assert not plan["planId"] and not plan["planHash"] and not plan["expiresAtMonoMs"]
+excluded = {row["id"]: row for row in plan["exclusions"]}
+assert excluded[b]["reason"] == "contains_config" and excluded[b]["path"].endswith("/linked")
+assert any(row["path"].endswith("/unknown") for row in excluded.values())
 assert not propose([a], mode="permanent")["planId"]
 unknown = next(r["id"] for r in rows if r["class"] == "V" and r["id"] != b)
 assert propose([unknown])["pending"] and propose([unknown])["planHash"] is None

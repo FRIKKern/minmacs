@@ -108,6 +108,10 @@ int main(void) { @autoreleasepool {
     __block unsigned presses = 0;
     MMFixtureWindow *host = [[MMFixtureWindow alloc] initWithHost:@"air" review:^{ presses++; }];
     MMObservatoryView *view = host.observatory;
+    NSScrollView *review = [host reviewDetails:@"/fixture/tree\n/fixture/tree/target"];
+    NSTextView *details = (NSTextView *)review.documentView;
+    CHECK(review.hasVerticalScroller && details.selectable && !details.editable);
+    CHECK([details.string isEqual:@"/fixture/tree\n/fixture/tree/target"]);
     NSButton *button = [view valueForKey:@"reviewButton"];
     MMMinnieView *face = [view valueForKey:@"minnie"];
     CHECK(view.window == host.window && !host.window.visible);

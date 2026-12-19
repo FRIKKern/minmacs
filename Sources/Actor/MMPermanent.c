@@ -136,7 +136,7 @@ static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
     const char *why="identity_changed";
     r->kind='W';
     if (!MMInventoryHash(parent,leaf,*skip ? skip : NULL,fingerprint) ||
-        !MMCurrent(a,t,expires) || !MMUnchanged(f)) goto end;
+        !MMCurrent(a,t,expires) || !MMUnchanged(f) || !MMFreeBytes(parent,&r->beforeBytes)) goto end;
     if (*skip) {
         // Close the first watch before starting the child's four-fd watch.
         MMEndFacts(f);
@@ -146,8 +146,7 @@ static bool worktree(MMActor *a,const MMTarget *t,MMReceipt *r,uint64_t expires,
         changed=true;
     }
     MMEndFacts(f);
-    if (MMRecheckTree(a,t,f,*skip ? &proof : NULL) || *f->probe.outputDir ||
-        !MMFreeBytes(parent,&r->beforeBytes)) goto end;
+    if (MMRecheckTree(a,t,f,*skip ? &proof : NULL) || *f->probe.outputDir) goto end;
     if ((!*skip && !MMRecord(&a->journal,r,MMPrepared,"prepared")) ||
         !MMSaveWorktree(a,t,r,&proof,parent,leaf,admin) ||
         !MMRecord(&a->journal,r,MMCommitting,"committing")) goto end;

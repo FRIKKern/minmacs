@@ -54,4 +54,11 @@ NSString *MMFixStepText(NSString *fixKind, NSString *name);
 /// The step's words with no name: "Stopping", "Wrapping up". For a button too small for a long name.
 NSString *MMFixStepAction(NSString *fixKind);
 
+// Observatory uses only immutable v2 values. No legacy action or graph path.
+@class MMHUDState;
+NSString * _Nullable MMFixPreview(NSDictionary *plan, MMHUDState *state, NSString *mode,
+                                   NSArray<NSString *> *ids, uint64_t now);
+BOOL MMFixCanUndo(NSDictionary *receipt);
+NSString *MMFixReceipt(NSDictionary *receipt);
+
 NS_ASSUME_NONNULL_END
