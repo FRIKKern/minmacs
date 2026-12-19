@@ -1,5 +1,5 @@
-// Optional detail for the already visible card. A single deadline bounds
-// the entire first page, including connection, framing and partial I/O.
+// One local connection per request. A single deadline bounds connection,
+// framing and partial I/O. Verify the service before sending action data.
 #import "MMObservatoryFeed.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -11,6 +11,9 @@
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef MM_APP_PULSE_OBJECT
+#include "Actor/MMVerifiedPeer.h"
+#endif
 
 static BOOL MMReady(int fd, short events, uint64_t deadline) {
     struct pollfd p = {.fd = fd, .events = events};
@@ -36,8 +39,13 @@ static BOOL MMTransfer(int fd, void *bytes, size_t size, short events, uint64_t 
     return YES;
 }
 
-static NSArray *MMInspectTrees(int fd, NSString *path, MMHUDState *state) {
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 150 * NSEC_PER_MSEC;
+static NSDictionary *MMExchange(int fd, NSString *root, MMHUDState *state, NSString *verb,
+                                NSDictionary *args, BOOL *sent) {
+    BOOL actor = [verb isEqual:@"act"] || [verb isEqual:@"undo"];
+    BOOL trees = [verb isEqual:@"inspect"] && [args[@"domain"] isEqual:@"trees"];
+    NSString *path = [root stringByAppendingPathComponent:actor ? @"v2/act.sock" : @"v2/core.sock"];
+    uint64_t budget = [verb isEqual:@"propose"] ? 500 : 150;
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + budget * NSEC_PER_MSEC;
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (![path getFileSystemRepresentation:addr.sun_path maxLength:sizeof addr.sun_path]) return nil;
     addr.sun_len = (uint8_t)SUN_LEN(&addr);
@@ -50,28 +58,73 @@ static NSArray *MMInspectTrees(int fd, NSString *path, MMHUDState *state) {
     uid_t uid;
     gid_t gid;
     if (getpeereid(fd, &uid, &gid) || uid != getuid()) return nil;
-    NSDictionary *request = @{@"v": @1, @"id": @"hud", @"verb": @"inspect", @"execution_host_id": state.host,
-                              @"args": @{@"domain": @"trees", @"limit": @100}};
+    if (!trees) {
+#ifdef MM_APP_PULSE_OBJECT
+        audit_token_t audit;
+        char hash[41];
+        NSString *expected = actor ? @"no.guerrilla.minmacs.act" : @"no.guerrilla.minmacs.daemon";
+        if (!MMVerifyPeer(fd, expected, NULL, &audit, hash)) return nil;
+#else
+        // Standalone legacy fixtures never have a production action channel.
+        return nil;
+#endif
+    }
+    NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
+    NSDictionary *request = @{@"v": @1, @"id": identifier, @"verb": verb, @"execution_host_id": state.host,
+                              @"args": args};
     NSData *body = [NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+    if (!body.length || body.length > 65536) return nil;
     uint32_t length = htonl((uint32_t)body.length);
     NSMutableData *frame = [NSMutableData dataWithBytes:&length length:sizeof length];
     [frame appendData:body];
-    if (!MMTransfer(fd, frame.mutableBytes, frame.length, POLLOUT, deadline) ||
-        !MMTransfer(fd, &length, sizeof length, POLLIN, deadline)) return nil;
+    if (!MMTransfer(fd, frame.mutableBytes, frame.length, POLLOUT, deadline)) return nil;
+    if (sent) *sent = YES;
+    if (!MMTransfer(fd, &length, sizeof length, POLLIN, deadline)) return nil;
     length = ntohl(length);
     if (!length || length > 65536) return nil;
     frame.length = length;
     if (!MMTransfer(fd, frame.mutableBytes, length, POLLIN, deadline)) return nil;
     NSDictionary *reply = [NSJSONSerialization JSONObjectWithData:frame options:0 error:NULL];
     if (![reply isKindOfClass:NSDictionary.class] || reply.count != 7 || ![reply[@"v"] isEqual:@1] ||
-        ![reply[@"id"] isEqual:@"hud"] || ![reply[@"run"] isEqual:state.run] ||
-        ![reply[@"seq"] isEqual:@(state.seq)] || ![reply[@"ok"] isEqual:@YES] ||
-        reply[@"error"] != NSNull.null || ![reply[@"result"] isKindOfClass:NSDictionary.class]) return nil;
-    NSArray *rows = reply[@"result"][@"rows"];
-    return [rows isKindOfClass:NSArray.class] && rows.count <= 100 ? rows : nil;
+        ![reply[@"id"] isEqual:identifier] || ![reply[@"run"] isEqual:state.run] ||
+        ![reply[@"seq"] isKindOfClass:NSNumber.class] || (trees && ![reply[@"seq"] isEqual:@(state.seq)]) ||
+        (!actor && [reply[@"seq"] unsignedLongLongValue] < state.seq)) return nil;
+    if (reply[@"ok"] == (__bridge id)kCFBooleanFalse && reply[@"result"] == NSNull.null &&
+        [reply[@"error"] isKindOfClass:NSString.class]) {
+        if (sent) *sent = NO;
+        return nil;
+    }
+    if (reply[@"ok"] != (__bridge id)kCFBooleanTrue || reply[@"error"] != NSNull.null ||
+        ![reply[@"result"] isKindOfClass:NSDictionary.class]) return nil;
+    return reply[@"result"];
 }
 
-static NSArray<NSString *> *MMObservatoryKeptRows(NSArray *rows) {
+NSDictionary *MMObservatoryCall(NSString *root, MMHUDState *state, NSString *verb, NSDictionary *args, BOOL *sent) {
+    if (sent) *sent = NO;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+    NSDictionary *result = MMExchange(fd, root, state, verb, args, sent);
+    close(fd);
+    return result;
+}
+
+NSArray<NSDictionary *> *MMObservatoryTrees(NSString *root, MMHUDState *state) {
+    NSMutableArray *all = [NSMutableArray array];
+    while (all.count < 640) {
+        NSDictionary *page = MMObservatoryCall(root, state, @"inspect",
+            @{@"domain": @"trees", @"limit": @100, @"cursor": @(all.count)}, NULL);
+        NSArray *rows = page[@"rows"];
+        if (![rows isKindOfClass:NSArray.class] || rows.count > 100 || rows.count + all.count > 640 ||
+            page[@"incomplete"] != (__bridge id)kCFBooleanFalse) return nil;
+        for (id row in rows) if (![row isKindOfClass:NSDictionary.class]) return nil;
+        [all addObjectsFromArray:rows];
+        if (page[@"nextCursor"] == NSNull.null) return [all copy];
+        if (!rows.count || ![page[@"nextCursor"] isEqual:@(all.count)]) return nil;
+    }
+    return nil;
+}
+
+NSArray<NSString *> *MMObservatoryKeptRows(NSArray *rows) {
     NSDictionary *reasons = @{
         @"dirty": @"Lokale endringer", @"locked": @"Git-lås", @"lockfile": @"Aktiv låsefil",
         @"active": @"I bruk", @"live_session": @"Aktiv økt", @"stash": @"Lagrede Git-endringer",
@@ -111,12 +164,4 @@ static NSArray<NSString *> *MMObservatoryKeptRows(NSArray *rows) {
                           reasons[why] ?: @"Frigivelse ikke verifisert"]];
     }
     return [lines copy];
-}
-
-NSArray<NSString *> *MMObservatoryKept(NSString *root, MMHUDState *state) {
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return @[];
-    NSArray *rows = MMInspectTrees(fd, [root stringByAppendingPathComponent:@"v2/core.sock"], state);
-    close(fd);
-    return rows ? MMObservatoryKeptRows(rows) : @[];
 }

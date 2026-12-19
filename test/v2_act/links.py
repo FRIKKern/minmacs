@@ -24,6 +24,10 @@ def links(output):
 
 batch = set()
 for arch in ("arm64", "x86_64"):
+    for binary, identifier in ((root / "MinMacs.app", "no.guerrilla.minmacs"),
+                               (actor, "no.guerrilla.minmacs.act"), (root / "minmacsd", "no.guerrilla.minmacs.daemon")):
+        info = sp.check_output(["codesign", "-dvv", "--arch", arch, binary], stderr=sp.STDOUT, text=True)
+        assert "runtime" in info and "Identifier="+identifier in info.splitlines(), info
     for binary in (actor, root / "minmacsd", root / "minmacs-probe"):
         sp.run(["codesign", "--verify", binary], check=True)
         assert "runtime" in sp.check_output(["codesign", "-dvv", "--arch", arch, binary],

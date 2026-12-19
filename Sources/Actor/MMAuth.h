@@ -25,5 +25,6 @@ NSArray<NSString *> *MMApprovalPages(const MMApproval *binding);
 #ifdef MM_TEST_MODE
 bool MMApprovalDelay(const char *decision, bool *approve, unsigned *milliseconds);
 #endif
+bool MMVerifiedParent(pid_t pid);
 bool MMAuthenticate(MMActor *a,int fd,MMPeer *peer);
 bool MMApprove(MMActor *a,MMApproval *binding);

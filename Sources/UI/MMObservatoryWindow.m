@@ -120,6 +120,21 @@ static NSData *MMHUDSnapshot(NSString *path) {
     return self;
 }
 
+- (NSScrollView *)reviewDetails:(NSString *)details {
+    NSScrollView *scroll = [NSTextView scrollableTextView];
+    scroll.frame = NSMakeRect(0, 0, 480, 300);
+    scroll.hasVerticalScroller = YES;
+    NSTextView *text = (NSTextView *)scroll.documentView;
+    text.editable = NO;
+    text.selectable = YES;
+    text.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    text.textContainer.widthTracksTextView = YES;
+    text.textContainer.lineBreakMode = NSLineBreakByCharWrapping;
+    text.string = details;
+    [text scrollRangeToVisible:NSMakeRange(0, 0)];
+    return scroll;
+}
+
 - (BOOL)reloadFromHome:(NSString * _Nullable)home now:(uint64_t)now monotonicSec:(uint64_t)mono
                reclaim:(const MMHUDReclaim *)reclaim completedReceipt:(BOOL)completed reduceMotion:(BOOL)reduceMotion {
     NSString *path = MMObservatorySnapshotPathForHome(home);

@@ -1,4 +1,5 @@
 #import "MMObservatoryFeed.h"
+#import "MMFixRunner.h"
 #include "Core/V2/MMPulse.h"
 #include "Core/V2/MMState.h"
 #include <errno.h>
@@ -94,7 +95,10 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     // Main thread only.
     MMObservatoryReading *_reading;
     NSArray<NSString *> *_kept;
-    BOOL _busy, _again, _saving;
+    NSArray<NSDictionary *> *_choices, *_returns;
+    NSArray<NSString *> *_permanent;
+    NSString *_notice;
+    BOOL _busy, _again, _saving, _working;
 }
 
 - (instancetype)initWithRoot:(NSString *)root {
@@ -120,12 +124,19 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     return MAX(now - ts, delta > UINT64_MAX - _reading.age ? UINT64_MAX : _reading.age + delta);
 }
 
+- (BOOL)fresh { return self.age <= 15; }
+- (BOOL)canReview { return _open && !_working && _reading.state && self.age <= 15; }
+- (BOOL)canFix { return self.canReview && _permanent.count >= 2; }
+- (NSArray *)choices { return self.canReview && _choices ? _choices : @[]; }
+- (NSArray *)returns { return self.canReview && _returns ? _returns : @[]; }
+- (NSString *)notice { return _notice ?: @""; }
+
 - (BOOL)canToggle { return !_saving && self.age <= 15; }
 
 - (MMObservatoryHUDCard *)card {
     uint64_t age = self.age;
     return [[MMObservatoryHUDCard alloc] initWithPulse:age == UINT64_MAX ? nil : _reading.pulse
-                                                state:_reading.state age:age kept:_kept ?: @[]];
+                                                state:_reading.state age:age kept:_kept ?: @[] canFix:self.canFix];
 }
 
 - (void)watchDirectory:(int)fd {
@@ -194,21 +205,62 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     });
 }
 
+- (NSArray *)treesForState:(MMHUDState *)state {
+    return MMObservatoryTrees(_root, state);
+}
+
+- (NSDictionary *)exchange:(NSString *)verb state:(MMHUDState *)state args:(NSDictionary *)args sent:(BOOL *)sent {
+    return MMObservatoryCall(_root, state, verb, args, sent);
+}
+
 - (void)receive:(MMObservatoryReading *)reading {
     BOOL same = _reading.state && reading.state && _reading.state.epoch == reading.state.epoch &&
                 _reading.state.seq == reading.state.seq;
+    BOOL newPulse = reading.pulse && ![reading.pulse isEqual:_reading.pulse];
     _reading = reading;
-    if (!same) _kept = nil;
+    if (newPulse && self.fresh) {
+        __weak MMObservatoryFeed *weak = self;
+        uint64_t delay = 16 - MIN(self.age, (uint64_t)15);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            MMObservatoryFeed *feed = weak;
+            if (feed && !feed.fresh && feed.onChange) feed.onChange();
+        });
+    }
+    if (!same) {
+        _kept = nil;
+        _choices = nil;
+        _returns = nil;
+        _permanent = nil;
+    }
     if (self.onChange) self.onChange();
-    BOOL inspect = NO;
-    for (MMHUDRow *row in reading.state.rows)
-        if ([row.kind isEqual:@"protected"] && row.count) inspect = YES;
-    if (_open && inspect && !_kept && self.age <= 15) {
+    if (_open && reading.state && !_kept && self.age <= 15) {
         dispatch_async(_queue, ^{
-            NSArray *rows = MMObservatoryKept(self->_root, reading.state);
+            NSArray *rows = [self treesForState:reading.state];
+            NSArray *kept = MMObservatoryKeptRows(rows ?: @[]);
+            NSMutableArray *choices = [NSMutableArray array], *permanent = [NSMutableArray array];
+            for (NSDictionary *row in rows) {
+                NSString *key = row[@"id"];
+                if (![key isKindOfClass:NSString.class] || key.length != 32 ||
+                    strspn(key.UTF8String, "0123456789abcdef") != 32 ||
+                    ![row[@"ageSec"] isKindOfClass:NSNumber.class] || [row[@"ageSec"] unsignedLongLongValue] >= 299 ||
+                    ![row[@"bytes"] isKindOfClass:NSNumber.class] || ![row[@"rid"] isKindOfClass:NSString.class]) continue;
+                BOOL verified = [row[@"class"] isEqual:@"P"] && [row[@"reason"] isEqual:@"verified"];
+                if (!verified && !([row[@"class"] isEqual:@"R"] && [row[@"reason"] isEqual:@"local_config"])) continue;
+                [choices addObject:row];
+                // Never submit both a checkout and its output. Batch at the protocol limit.
+                if (verified && ![row[@"rid"] length] && permanent.count < 64) [permanent addObject:key];
+            }
+            NSDictionary *history = [self exchange:@"inspect" state:reading.state
+                                               args:@{@"domain": @"jobs", @"limit": @100} sent:NULL];
+            NSMutableArray *returns = [NSMutableArray array];
+            if ([history[@"rows"] isKindOfClass:NSArray.class])
+                for (NSDictionary *r in history[@"rows"]) if (MMFixCanUndo(r)) [returns addObject:r];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.open && self.age <= 15) {
-                    self->_kept = rows;
+                    self->_kept = kept;
+                    self->_choices = [choices copy];
+                    self->_permanent = [permanent copy];
+                    self->_returns = [returns copy];
                     if (self.onChange) self.onChange();
                 }
                 [self finish];
@@ -235,6 +287,141 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
             self->_saving = NO;
             if (!saved) NSBeep();
             [self refresh];
+        });
+    });
+}
+
+// Reader queue only. Refresh both clocks and the host/run before a new effect.
+- (MMHUDState *)freshState:(MMHUDState *)state {
+    int dir = MMOpenObservatory(_root);
+    if (dir < 0) return nil;
+    MMObservatoryReading *reading = [self read:dir];
+    close(dir);
+    return reading.age <= 15 && reading.state.epoch == state.epoch && [reading.state.run isEqual:state.run] &&
+        reading.state.seq >= state.seq ? reading.state : nil;
+}
+
+- (NSDictionary *)job:(NSString *)identifier state:(MMHUDState *)state request:(BOOL)request {
+    NSDictionary *result = [self exchange:@"inspect" state:state
+        args:@{@"domain": @"jobs", @"id": identifier, @"limit": @100} sent:NULL];
+    if (![result[@"rows"] isKindOfClass:NSArray.class]) return nil;
+    for (NSDictionary *row in result[@"rows"]) {
+        if (![row isKindOfClass:NSDictionary.class]) continue;
+        if (request && [row[@"requestId"] isEqual:identifier]) return row;
+        if (!request && [row[@"rid"] isEqual:identifier] && MMFixCanUndo(row)) return row;
+    }
+    return nil;
+}
+
+- (void)endReview:(NSString *)notice {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_working = NO;
+        self->_notice = notice;
+        self->_kept = nil;
+        self->_choices = nil;
+        self->_permanent = nil;
+        self->_returns = nil;
+        if (self.onChange) self.onChange();
+        [self refresh];
+    });
+}
+
+// One submission. Only inspect may repeat, even if the acknowledgement was lost.
+- (void)follow:(NSString *)request job:(NSString *)job mode:(NSString *)mode
+         state:(MMHUDState *)state deadline:(uint64_t)deadline {
+    NSDictionary *row = [self job:request state:state request:YES];
+    NSString *status = row[@"status"];
+    BOOL summary = ![mode isEqual:@"permanent"] || [row[@"rid"] isEqual:row[@"jobId"]];
+    if (summary && (!job || [job isEqual:row[@"jobId"]]) && [mode isEqual:row[@"mode"]] &&
+        [@[@"done", @"restored", @"partial", @"failed", @"unknown"] containsObject:status ?: @""]) {
+        [self endReview:[NSString stringWithFormat:@"%@\nKvittering · %@", MMFixReceipt(row), row[@"rid"]]];
+        return;
+    }
+    if (MMContinuousSeconds() >= deadline) {
+        [self endReview:[NSString stringWithFormat:@"Uavklart · Ingen ny innsending\nForespørsel %@", request]];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), _queue, ^{
+        // A restart invalidates a proposal, but the journal may still hold
+        // a receipt for this host. Only the read may cross a run boundary.
+        int dir = MMOpenObservatory(self->_root);
+        MMObservatoryReading *latest = dir >= 0 ? [self read:dir] : nil;
+        if (dir >= 0) close(dir);
+        MMHUDState *lookup = [latest.state.host isEqual:state.host] ? latest.state : state;
+        [self follow:request job:job mode:mode state:lookup deadline:deadline];
+    });
+}
+
+- (void)submit:(NSDictionary *)args mode:(NSString *)mode state:(MMHUDState *)state {
+    BOOL sent = NO;
+    NSDictionary *ack = [self exchange:[mode isEqual:@"undo"] ? @"undo" : @"act" state:state args:args sent:&sent];
+    if (!sent) {
+        [self endReview:@"Avvist eller utilgjengelig · Kontroller på nytt"];
+        return;
+    }
+    NSString *job = [ack[@"jobId"] isKindOfClass:NSString.class] ? ack[@"jobId"] : nil;
+    [self follow:args[@"requestId"] job:job mode:mode state:state deadline:MMContinuousSeconds()+310];
+}
+
+- (void)review:(NSString *)identifier undo:(BOOL)undo confirm:(BOOL (^)(NSString *, NSString *))confirm {
+    if (!self.canReview || (!identifier && (undo || !self.canFix))) return;
+    if (identifier) {
+        BOOL found = NO;
+        for (NSDictionary *row in (undo ? _returns : _choices))
+            if ([row[undo ? @"rid" : @"id"] isEqual:identifier]) found = YES;
+        if (!found) return;
+    }
+    MMHUDState *state = _reading.state;
+    NSString *mode = undo ? @"undo" : identifier ? @"reversible" : @"permanent";
+    NSArray *ids = identifier ? @[identifier] : _permanent;
+    NSDictionary *query = @{@"mode": mode, @"findingIds": ids};
+    _working = YES;
+    _notice = @"Kontrollerer valget …";
+    if (self.onChange) self.onChange();
+    dispatch_async(_queue, ^{
+        MMHUDState *current = [self freshState:state];
+        NSDictionary *plan = nil;
+        NSString *text = nil;
+        if (current && undo) {
+            plan = [self job:identifier state:current request:NO];
+            if (plan) text = [NSString stringWithFormat:@"%@\nKvittering %@\nTilbake til opprinnelig plassering",
+                              current.host, identifier];
+        } else if (current) {
+            plan = [self exchange:@"propose" state:current args:query sent:NULL];
+            if (plan) text = MMFixPreview(plan, current, mode, ids, MMContinuousSeconds());
+        }
+        NSString *changed = @"Listen er endret eller ikke verifisert · Kontroller på nytt";
+        if (!text) { [self endReview:changed]; return; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *title = undo ? @"Angre" : identifier ? @"Enkeltvalg · Kan angres" :
+                              @"Slettes permanent · kan ikke angres";
+            if (!self.open || self.age > 15 || ![self->_reading.state.run isEqual:current.run] ||
+                !confirm(title, text) || !self.open) {
+                [self endReview:@"Avbrutt"];
+                return;
+            }
+            self->_notice = @"Venter på lokal godkjenning og kvittering …";
+            if (self.onChange) self.onChange();
+            dispatch_async(self->_queue, ^{
+                MMHUDState *fresh = [self freshState:current];
+                if (!fresh) { [self endReview:changed]; return; }
+                NSString *request = NSUUID.UUID.UUIDString.lowercaseString;
+                NSDictionary *args;
+                if (undo) {
+                    if (![plan isEqual:[self job:identifier state:fresh request:NO]]) {
+                        [self endReview:changed]; return;
+                    }
+                    args = @{@"rid": identifier, @"requestId": request};
+                } else {
+                    NSDictionary *check = [self exchange:@"propose" state:fresh args:query sent:NULL];
+                    if (![plan isEqual:check] || !MMFixPreview(check, fresh, mode, ids, MMContinuousSeconds())) {
+                        [self endReview:changed]; return;
+                    }
+                    args = @{@"planId": plan[@"planId"], @"planHash": plan[@"planHash"],
+                             @"reclaim": mode, @"requestId": request};
+                }
+                [self submit:args mode:mode state:fresh];
+            });
         });
     });
 }

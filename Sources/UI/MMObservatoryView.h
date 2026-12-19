@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSArray<NSString *> *rows;
 @property (nonatomic, readonly) BOOL reviewEnabled;
 @property (nonatomic, readonly) BOOL underPressure;
+- (instancetype)initWithPulse:(nullable NSDictionary *)pulse state:(nullable MMHUDState *)state
+                          age:(uint64_t)age kept:(NSArray<NSString *> *)kept canFix:(BOOL)canFix;
 - (void)requestReview:(void (^)(void))review;
 @end
 
@@ -27,6 +29,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
 @property (nonatomic, readonly) MMObservatoryHUDCard *card;
 @property (nonatomic, copy, nullable) void (^onQuiet)(BOOL quiet);
+@property (nonatomic, copy, nullable) void (^onChoice)(NSString *identifier, BOOL undo);
+- (void)showChoices:(NSArray<NSDictionary *> *)choices returns:(NSArray<NSDictionary *> *)returns
+             notice:(NSString *)notice;
 - (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle;
 
 /// Supply the same clocks and optional matching inventory as MMObservatoryHUD.

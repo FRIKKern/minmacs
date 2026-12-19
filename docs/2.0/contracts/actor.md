@@ -18,7 +18,8 @@ and removes the legacy execution paths under Rev 3 §7, lines 298 and 314.
 
 After its first pulse, minmacsd starts the actor and requests reconciliation
 before serving any client. The bridge can restart a disconnected actor.
-Only the inherited socketpair carries paths, registrations and complete proposal bindings. The actor reconstructs
+Only the inherited socketpair delivers executable targets and Git registrations to the actor.
+A local proposal exposes resolved paths for review. The actor reconstructs
 the canonical bytes before accepting a plan. Public callers cannot supply a
 path. The public socket is `v2/act.sock`, with the same framing, envelope and
 host requirements as the pulse socket.
@@ -31,14 +32,28 @@ is a JSON array. Each record has exactly three strings, for example
 [{"identifier":"no.guerrilla.minmacs","arch":"arm64","cdhash":"0000000000000000000000000000000000000000"}]
 ```
 
-The example hash is a placeholder. Enroll the signed client separately for
-each architecture using the actual 40 lowercase hex digits of its CDHash.
+The example hash is a placeholder. Enroll the HUD as `no.guerrilla.minmacs`,
+the actor as `no.guerrilla.minmacs.act` and the daemon as `no.guerrilla.minmacs.daemon`.
+The HUD verifies the actor on the connected socket before writing. The actor checks
+the HUD role independently of list membership and verifies its daemon parent.
+Enroll each signed binary separately for each architecture using the actual 40 lowercase hex digits of its CDHash.
 The actor opens the file without following links. A regular file with one
 link, owner root, group wheel and mode 0644 is required. An absent or invalid
 list denies requests. The actor checks the connected process by audit token,
 signing identifier, active architecture, CDHash, hardened runtime and
 entitlements. Test approvals and alternative lists exist only in the separate
 fixture executable.
+
+The public `targets` keep the plan.v1 shape. For each ordered `preview` row,
+compute the fingerprint as SHA-256 over the 64 lowercase ASCII hex digits of
+SHA-256 of the `exclusions` array followed by the row JSON. Both JSON values
+use compact UTF-8, sorted keys and literal slashes. A row binds its original
+probe fingerprint, class, path, bytes and nested output. Parent bytes already
+include nested output. Exclusions bind IDs, paths, sizes and reasons. An empty
+excluded path means the root is no longer visible. Never truncate to fit a frame.
+Observatory checks these fingerprints and the host, run, UID, mode, expiry and
+policy in the canonical plan hash. It repeats the proposal after confirmation.
+A change requires a new review.
 
 Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal.
 A single finding always requires reversible mode and keeps Undo. Only Fix
@@ -59,7 +74,9 @@ A daemon disconnect or restart cannot authorize the next target.
 Pass `rid` and a new `requestId`
 to `undo`. A successful acknowledgement gives a job ID and
 `pending_approval`. Inspect `jobs` with that ID on the daemon for the
-outcome. A retry with the same request and arguments returns the original
+outcome. When an acknowledgement is lost, inspect jobs with `id` set to the
+original `requestId` and match that field on the returned receipt. Observatory
+never resubmits an action automatically. A retry with the same request and arguments returns the original
 job ID. A second request cannot spend the same plan again.
 
 For a multi-target plan, the first row is the job summary. Its rid is the
@@ -81,7 +98,10 @@ The actor checks the entire plan again after approval, then each target
 at execution. A permanent job reports `outcome: "deleted"` and
 `canRestore: false` only after confirming absence. Its byte counts are
 available space on the target filesystem immediately before and after.
-Other writers and APFS snapshots may affect the difference.
+New reversible jobs also measure available space, including a zero change
+when moving to the Trash. An unavailable follow-up measurement is represented
+by UINT64_MAX and never affects return eligibility. Other writers and APFS
+snapshots may affect the difference.
 
 The actor owns the host lock on the private v2 directory. It also locks
 the checkout's common Git directory for each permanent operation, including

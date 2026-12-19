@@ -25,7 +25,8 @@ echo '     1 valid identities found'
 EOF
 cat >"$bs/bin/codesign" <<'EOF'
 #!/bin/sh
-if [ "$2" = -o ] && [ "$3" = runtime ]; then set -- --force "$4" "$5"; fi
+[ "$2" = -o ] && [ "$3" = runtime ] || exit 2
+set -- --force "$4" "$5"
 [ "$1" = --force ] && [ "$2" = --sign ] || exit 2
 printf '%s\n' "$3" >"$BS_SIGN_LOG"
 EOF
