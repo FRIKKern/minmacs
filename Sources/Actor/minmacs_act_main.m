@@ -70,6 +70,11 @@ static unsigned jobCount;
 // Request replay is independent of the journal and of legacy population.
 // Entries point into the bounded jobs array, all under the request mutex.
 static NSMutableDictionary<NSString *,NSNumber *> *requests;
+// Reader index under mutex. Keep only IDs, independent of job eviction.
+// Imported roots still get their receipt from the verified legacy index.
+static NSMutableOrderedSet<NSString *> *openIDs;
+static NSMutableDictionary<NSString *,NSString *> *returnJobs;
+static NSString *returnRevision;
 static struct {
     MMDelivery plan;
     MMApproval approval;
@@ -97,7 +102,15 @@ static void appendJob(const MMReceipt *r) {
 }
 
 static void publish(const MMReceipt *r) {
+    if (r->stage==MMDone && r->canRestore && !strcmp(r->mode,"reversible") && !strcmp(r->host,actor.host)) {
+        [openIDs addObject:@(r->rid)];
+        returnJobs[@(r->rid)]=@(r->job);
+        returnRevision=nil;
+    }
     if (r->stage==MMRestored) {
+        [openIDs removeObject:@(r->rid)];
+        [returnJobs removeObjectForKey:@(r->rid)];
+        returnRevision=nil;
         for (unsigned i=0;i<jobCount;i++) if (!strcmp(jobs[i].rid,r->rid)) jobs[i].canRestore=false;
     }
     for (unsigned i=0;i<jobCount;i++) if (!strcmp(jobs[i].job,r->job) && !strcmp(jobs[i].rid,r->rid)) {
@@ -416,16 +429,46 @@ static bool acceptPlan(MMDelivery *p) {
     return true;
 }
 
+// Called under mutex. Offset pages only traverse the requested open roots.
+// A point read never competes with failed undo attempts for a job page.
+static NSData *returnPage(const MMDelivery *p) {
+    if (blocked) return [NSJSONSerialization dataWithJSONObject:@{
+        @"rows":@[], @"reason":parentUnverified ? @"daemon_unverified" : @"reconcile_blocked"
+    } options:0 error:NULL];
+    if (!returnRevision) returnRevision=NSUUID.UUID.UUIDString;
+    NSMutableArray *rows=[NSMutableArray array];
+    NSString *filter=*p->filter ? @(p->filter) : nil;
+    NSUInteger count=filter ? ([openIDs containsObject:filter] ? 1 : 0) : openIDs.count;
+    uint64_t cursor=p->cursor;
+    while (cursor<count && rows.count<p->limit) {
+        NSString *rid=filter ?: openIDs[count-1-cursor];
+        NSString *job=returnJobs[rid], *mode=@"reversible";
+        if (!job) {
+            MMReceipt r;
+            if (!MMLegacyReceipt(&actor,rid.UTF8String,&r)) return nil;
+            job=@(r.job);
+            mode=@"migration";
+        }
+        [rows addObject:@{@"rid":rid, @"jobId":job, @"mode":mode, @"status":@"done", @"canRestore":@YES}];
+        cursor++;
+    }
+    return [NSJSONSerialization dataWithJSONObject:@{@"rows":rows, @"revision":returnRevision,
+        @"nextCursor":cursor<count ? @(cursor) : NSNull.null} options:0 error:NULL];
+}
+
 static bool bridge(void) {
     MMDelivery *p=&incoming;
     if (!MMTransfer(3,p,MMDeliveryHeader,false) || p->count>64 || p->uid!=getuid() ||
-        !MMToken(p->host,32) || !MMToken(p->run,32) || p->filter[64] ||
+        !MMToken(p->host,32) || !MMToken(p->run,32) || p->filter[64] || p->mode[11] || p->limit>100 ||
+        (*p->filter && !MMToken(p->filter,64)) ||
         !MMTransfer(3,p->targets,p->count*sizeof(MMTarget),false)) return false;
     if (!*actor.run) {
         if (MMPulseReadFile(actor.dir,p->host,time(NULL),&pulse)==MMInvalidPulse || strcmp(p->run,pulse.run)) return false;
         strcpy(actor.host,p->host);
         strcpy(actor.run,p->run);
         requests=[NSMutableDictionary dictionary];
+        openIDs=[NSMutableOrderedSet orderedSet];
+        returnJobs=[NSMutableDictionary dictionary];
         actor.publish=progress;
         // A late enrollment cannot activate an actor that skipped recovery.
         // Restart the pair to recheck the parent and reconcile a fresh run.
@@ -437,7 +480,13 @@ static bool bridge(void) {
             bool journal=MMJournalOpen(&actor.journal,actor.dir);
             blocked=!journal || actor.returns<0 || !MMReconcile(&actor) || !MMLegacyCheck(&actor);
             if (!blocked) journalFull=!MMJournalCheck(&actor.journal,6);
-            if (!blocked) for (unsigned i=0;i<actor.journal.count;i++) publish(actor.journal.records+i);
+            if (!blocked) {
+                for (size_t i=actor.legacyCount;i>0;i--) {
+                    MMEntry *e=actor.legacy+i-1;
+                    if (e->open && !strcmp(e->rid,e->root)) [openIDs addObject:@(e->rid)];
+                }
+                for (unsigned i=0;i<actor.journal.count;i++) publish(actor.journal.records+i);
+            }
         } else blocked=true;
     }
     if (strcmp(actor.run,p->run) || strcmp(actor.host,p->host) || !acceptPlan(p)) return false;
@@ -446,6 +495,13 @@ static bool bridge(void) {
     char out[61000]="";
     uint32_t n=0;
     pthread_mutex_lock(&mutex);
+    if (!p->count && !strcmp(p->mode,"returns")) {
+        NSData *page=returnPage(p);
+        pthread_mutex_unlock(&mutex);
+        if (!page || page.length>=sizeof out) return false;
+        n=(uint32_t)page.length;
+        return MMTransfer(3,&n,sizeof n,true) && MMTransfer(3,(void *)page.bytes,n,true);
+    }
     unsigned offset=0,limit=p->limit;
     if (!p->count && blocked && (!*p->filter || !strcmp(p->filter,"actor")))
         n=snprintf(out,sizeof out,"{\"id\":\"actor\",\"reason\":\"%s\"}",
