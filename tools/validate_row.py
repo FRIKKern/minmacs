@@ -25,10 +25,14 @@ def check(node, schema, path, errs):
     elif t == "boolean" and not isinstance(node, bool): errs.append(f"{path}: expected boolean")
     elif t == "number" and (isinstance(node, bool) or not isinstance(node, (int, float))): errs.append(f"{path}: expected number")
 
+def no_constant(name):
+    # Python's json reads NaN, Infinity and -Infinity; NSJSONSerialization does not, so MinMacs skips such a row.
+    raise ValueError(f"{name} is not allowed")
+
 bad = 0
 for f in sys.argv[1:]:
     errs = []
-    try: row = json.load(open(f))
+    try: row = json.load(open(f), parse_constant=no_constant)
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
     if isinstance(row, dict):
