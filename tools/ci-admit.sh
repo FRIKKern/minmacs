@@ -46,12 +46,16 @@ stale=${PR_RUN_STALE:-}; [ -n "$stale" ] || stale=6
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 me=${GITHUB_RUN_ID:?GITHUB_RUN_ID is not set}
 
+# A setting with a leading zero is still decimal: $(( )) reads 08 as a bad octal number and leaves the deadline unset,
+# and the cap 00 is 0.
+case "$cap" in *[!0-9]*) ;; *) cap=$((10#$cap)) ;; esac
 case "$cap" in
   off|0) echo "ci-admit: PR_RUN_CAP is $cap, no cap"; exit 0 ;;
   *[!0-9]*) echo "::warning::ci-admit: PR_RUN_CAP '$cap' is not a number; using 1"; cap=1 ;;
 esac
 case "$wait_max$poll$stale" in *[!0-9]*) echo "::warning::ci-admit: a setting is not a whole number; using defaults"
   wait_max=180 poll=60 stale=6 ;; esac
+wait_max=$((10#$wait_max)) poll=$((10#$poll)) stale=$((10#$stale))
 
 # This run's workflow and its attempt's start, also in epoch seconds (jq parses it, not date: date -d is GNU only and
 # date -j BSD only). Without them there is nothing to compare, so the run goes.
