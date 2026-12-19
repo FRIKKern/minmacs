@@ -339,8 +339,9 @@ if ! clang $CFLAGS $TEST_FLAGS -DMM_ACT_BRIDGE=1 $DAEMON_SOURCES -o "$BUILD_DIR/
        -o "$BUILD_DIR/minmacs-input" >>"$LOG" 2>&1 || grep -q "warning:" "$LOG"; then
   cat "$LOG" >&2; exit 1
 fi
-for binary in "$DAEMON" "$PROBE"; do
-  identifier=no.guerrilla.minmacs.probe
+for binary in "$DAEMON" "$PROBE" minmacs-chain minmacs-events minmacs-input minmacs-receipt; do
+  identifier=no.guerrilla.minmacs.${binary#minmacs-}
+  [ "$binary" != "$PROBE" ] || identifier=no.guerrilla.minmacs.probe
   [ "$binary" != "$DAEMON" ] || identifier=no.guerrilla.minmacs.daemon
   codesign --force -o runtime --sign "$SIGN_IDENTITY" -i "$identifier" "$BUILD_DIR/$binary"
 done
@@ -366,10 +367,17 @@ if grep -q "warning:" "$LOG"; then
   cat "$LOG" >&2; echo "build has warnings; fix them" >&2; exit 1
 fi
 
+# Keep the runtime peers and their subprocesses together. Sign nested code
+# before the outer bundle. Only the separate CI build has fixture flags.
+mkdir -p "$APP/Contents/Helpers"
+for binary in "$DAEMON" "$PROBE" "$ACTOR" minmacs-chain minmacs-events minmacs-input minmacs-receipt; do
+  cp "$BUILD_DIR/$binary" "$APP/Contents/Helpers/"
+done
 cp Info.plist "$APP/Contents/"
 [ -f AppIcon.icns ] && cp AppIcon.icns "$APP/Contents/Resources/"
 # Registry rows are data: every row that passes the validator ships with the app.
 mkdir -p "$APP/Contents/Resources/registry/agents"
+cp registry/producers.tsv "$APP/Contents/Resources/registry/"
 for r in registry/agents/*.json; do
   python3 tools/validate_row.py "$r" >/dev/null 2>&1 && cp "$r" "$APP/Contents/Resources/registry/agents/"
 done
@@ -388,10 +396,36 @@ fi
 echo "Built $APP $VERSION ($(lipo -archs "$APP/Contents/MacOS/MinMacs"))"
 [ "$INSTALL" = 1 ] || exit 0
 
-mkdir -p ~/Applications ~/.local/bin
-rm -rf ~/Applications/MinMacs.app
-cp -R "$APP" ~/Applications/
-ln -sf ~/Applications/MinMacs.app/Contents/MacOS/MinMacs ~/.local/bin/minmacs
+# Explicit developer installs only. Never discard the rollback copy or
+# replace 1.x. Release-candidate trials stay outside the installed app.
+DEST="$HOME/Applications/MinMacs.app"
+LINK="$HOME/.local/bin/minmacs"
+if [ -L "$DEST" ] || { [ -e "$LINK" ] && [ ! -L "$LINK" ]; }; then
+  echo "Refusing to replace a linked app or a standalone CLI." >&2
+  exit 1
+fi
+if [ -e "$DEST" ]; then
+  plist="$DEST/Contents/Info.plist"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = no.guerrilla.minmacs ] || exit 1
+  case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" in
+    2.*) ;;
+    *) echo "Only an existing 2.x build can be replaced." >&2; exit 1 ;;
+  esac
+fi
+mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+stage=$(mktemp -d "$HOME/Applications/.MinMacs.XXXXXX")
+cp -R "$APP" "$stage/new.app"
+codesign --verify --deep --strict "$stage/new.app"
+if [ -e "$DEST" ]; then
+  mv "$DEST" "$stage/previous.app"
+  echo "Previous build retained at $stage/previous.app"
+fi
+if ! mv "$stage/new.app" "$DEST" || ! ln -sfh "$DEST/Contents/MacOS/MinMacs" "$LINK"; then
+  if [ -d "$DEST" ] && [ ! -e "$stage/new.app" ]; then mv "$DEST" "$stage/new.app"; fi
+  if [ -d "$stage/previous.app" ] && [ ! -e "$DEST" ]; then mv "$stage/previous.app" "$DEST"; fi
+  exit 1
+fi
+[ -d "$stage/previous.app" ] || rmdir "$stage"
 # URLs such as minmacs://quit must reach the installed app, not the copy in the build folder.
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 case "$APP" in /*) ABS="$APP" ;; *) ABS="$PWD/$APP" ;; esac

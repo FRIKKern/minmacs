@@ -342,7 +342,7 @@ def clients():
             # through an enrolled peer without fresh owner authentication.
             write(s.allow, [])
             s.call(verb, args, "denied")
-            write(s.allow, [s.peer])
+            write(s.allow, s.enrolled)
             row = s.done(s.call(verb, args), "failed")
             assert row["reason"] == "denied" and not other.exists()
             assert before == (snapshot(tree), snapshot(state/"returns"), refs())
@@ -363,9 +363,9 @@ def approval():
                 s.call("act", args, "denied")
             else:
                 s.call("act", dict(args, reclaim="reversible"), "invalid")
-                write(s.allow, [dict(s.peer, cdhash="0"*40)])
+                write(s.allow, [s.daemon, s.actor, dict(s.peer, cdhash="0"*40)])
                 s.call("act", args, "denied")
-                write(s.allow, [s.peer])
+                write(s.allow, s.enrolled)
                 ack = s.call("act", args)
                 assert s.done(ack, "failed")["reason"] == "denied"
                 assert s.call("act", args) == ack

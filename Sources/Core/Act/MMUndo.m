@@ -28,7 +28,6 @@
 #import "Core/Runtime/MMTCPPort.h"
 #import "Core/Senses/MMSenses.h"
 
-static const uint64_t kRecoverFileMax = 20ull << 20, kRecoverTotalMax = 100ull << 20;   // as WorkForest's SaveIgnored
 static NSString *const kTable = @"undo";
 
 static NSTimeInterval RestartClock(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / (double)NSEC_PER_SEC; }
@@ -1025,7 +1024,7 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, BOOL
         // O_EXCL, never a truncating open: a name already there, such as .ENV beside .env on a disk that folds case or a hard
         // link this save just made, is refused and skipped, never written over, issue #305.
         int out = open(to.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; close(out); }
+        if (out >= 0) { ok = fcopyfile(in, out, NULL, COPYFILE_ALL) == 0; if (close(out)) ok = NO; }
     }
     close(in);
     return ok;
@@ -1033,10 +1032,11 @@ static BOOL RecoverOne(NSString *from, NSString *to, const struct stat *st, BOOL
 
 /// A folder entry by entry, when it holds a pipe, a socket or a device or its whole copy failed, issue #97: each plain
 /// file and symlink by itself, so they are saved, and what is not saved is named in skipped by its own path.
-static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, uint64_t *total, BOOL hold) {
+static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableArray *saved, NSMutableArray *skipped, BOOL hold) {
     NSFileManager *fm = NSFileManager.defaultManager;
     if (!MMMakeFolders(dst)) { [skipped addObject:rel]; return; }
     NSDirectoryEnumerator *e = [fm enumeratorAtPath:src];
+    if (!e) { [skipped addObject:rel]; return; }
     for (NSString *sub in e) @autoreleasepool {
         NSString *from = [src stringByAppendingPathComponent:sub], *to = [dst stringByAppendingPathComponent:sub];
         NSString *name = [rel stringByAppendingPathComponent:sub];
@@ -1046,7 +1046,7 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
             if (!MMMakeFolders(to)) { [skipped addObject:name]; [e skipDescendants]; }
             continue;
         }
-        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st, hold)) { [saved addObject:name]; *total += (uint64_t)st.st_size; }
+        if ((S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && RecoverOne(from, to, &st, hold)) [saved addObject:name];
         else [skipped addObject:name];
     }
 }
@@ -1064,17 +1064,16 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
 - (NSString *)recover:(NSArray<NSString *> *)files from:(NSString *)root restoreTo:(NSString *)original hold:(BOOL)hold
                record:(MMUndoRecord *)record error:(NSString **)error {
     NSFileManager *fm = NSFileManager.defaultManager;
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return nil; }
     NSString *dir = [[MMExpertDir(record.expert ?: @"core") stringByAppendingPathComponent:@"recovery"] stringByAppendingPathComponent:record.rid];
     if (!MMMakeFolders(dir)) {
         if (error) *error = @"the recovery folder could not be made";
         return nil;
     }
     NSMutableArray *saved = [NSMutableArray new], *skipped = [NSMutableArray new];
-    uint64_t total = 0;
     for (NSString *rel in files) {
         if (!rel.length || [rel hasPrefix:@"/"] || [rel.pathComponents containsObject:@".."]) { [skipped addObject:rel ?: @""]; continue; }
         NSString *src = [root stringByAppendingPathComponent:rel];
-        uint64_t size = 0;
         BOOL isDir = NO, odd = NO;
         if (![fm fileExistsAtPath:src isDirectory:&isDir]) { [skipped addObject:rel]; continue; }
         if (isDir) {
@@ -1082,20 +1081,18 @@ static void RecoverEach(NSString *src, NSString *dst, NSString *rel, NSMutableAr
             while ([e nextObject]) {
                 NSString *type = e.fileAttributes.fileType;
                 odd = odd || !([type isEqualToString:NSFileTypeRegular] || [type isEqualToString:NSFileTypeDirectory] || [type isEqualToString:NSFileTypeSymbolicLink]);
-                size += e.fileAttributes.fileSize; if (size > kRecoverTotalMax) break;
             }
-        } else size = [fm attributesOfItemAtPath:src error:nil].fileSize;
-        if (size > kRecoverFileMax || total + size > kRecoverTotalMax) { [skipped addObject:rel]; continue; }
+        }
         NSString *to = [dir stringByAppendingPathComponent:rel];
         MMMakeFolders(to.stringByDeletingLastPathComponent);
         struct stat own;
         BOOL there = lstat(src.fileSystemRepresentation, &own) == 0, folder = there && S_ISDIR(own.st_mode);
         if (hold && there && S_ISREG(own.st_mode)) {
-            if (RecoverOne(src, to, &own, YES)) { [saved addObject:rel]; total += size; }
+            if (RecoverOne(src, to, &own, YES)) [saved addObject:rel];
             else [skipped addObject:rel];
-        } else if (hold && folder) RecoverEach(src, to, rel, saved, skipped, &total, YES);
-        else if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) { [saved addObject:rel]; total += size; }
-        else if (folder) RecoverEach(src, to, rel, saved, skipped, &total, NO);
+        } else if (hold && folder) RecoverEach(src, to, rel, saved, skipped, YES);
+        else if (!odd && [fm copyItemAtPath:src toPath:to error:nil]) [saved addObject:rel];
+        else if (folder) RecoverEach(src, to, rel, saved, skipped, NO);
         else [skipped addObject:rel];
     }
     [self note:record payload:@{@"recovery": @{@"dir": dir, @"root": original ?: @"", @"saved": saved, @"skipped": skipped}}];

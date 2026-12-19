@@ -13,17 +13,21 @@ bool MMAuthenticate(MMActor *a,int fd,MMPeer *peer) {
 #else
     (void)a;
 #endif
-    return MMVerifiedParent(getppid()) && MMVerifyPeer(fd,@"no.guerrilla.minmacs",fixture,&peer->audit,peer->cdhash);
+    return MMVerifiedParent(a,getppid()) && MMVerifyPeer(fd,@"no.guerrilla.minmacs",fixture,&peer->audit,peer->cdhash);
 }
 
-bool MMVerifiedParent(pid_t pid) {
+bool MMVerifiedParent(const MMActor *a,pid_t pid) {
+    const char *fixture=NULL;
 #ifdef MM_TEST_MODE
-    return pid>1;
+    // Read-only probe fixtures without an approval list have no HUD peer.
+    fixture=a->allow;
+    if (!fixture) return false;
 #else
+    (void)a;
+#endif
     char hash[41];
     return MMVerifyCode(pid,@{(__bridge id)kSecGuestAttributePid:@(pid)},
-                        @"no.guerrilla.minmacs.daemon",NULL,hash) && getppid()==pid;
-#endif
+                        @"no.guerrilla.minmacs.daemon",fixture,hash) && getppid()==pid;
 }
 
 #ifdef MM_TEST_MODE

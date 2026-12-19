@@ -29,5 +29,14 @@ bool MMExecutable(char *path, const char *name) {
     uint32_t size = PATH_MAX;
     if (_NSGetExecutablePath(path, &size) || !strrchr(path, '/')) return false;
     strrchr(path, '/')[1] = 0;
+    // The bundle signs registry data under Resources. Standalone tools use
+    // the sibling registry. Neither path follows a symlink or takes '..'.
+    static const char suffix[]="/Contents/Helpers/";
+    size_t n=strlen(path);
+    if (!strcmp(name,"probe-registry") && n>=sizeof suffix-1 &&
+        !strcmp(path+n-(sizeof suffix-1),suffix)) {
+        path[n-strlen("Helpers/")]=0;
+        name="Resources/registry";
+    }
     return strlcat(path, name, PATH_MAX) < PATH_MAX;
 }

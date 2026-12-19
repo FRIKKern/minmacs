@@ -1,7 +1,6 @@
 // The app shell, pattern P56: the ordinary icon opens Quiet Observatory.
-// main.m registers the experts, then calls MMMain. With a verb in argv it runs the CLI and exits.
-// Until the CLI and Settings migration, MMCoreStart and the old window remain for those routes.
-// Turning off core.window retains the expert menus and the old One Icon option.
+// Only the compatibility CLI and legacy fixtures register experts. The
+// release HUD never starts the legacy graph or its socket.
 #import <Cocoa/Cocoa.h>
 
 @protocol MMExpert;
@@ -13,11 +12,10 @@ NSArray<NSString *> *MMBuiltInExpertClasses(void);
 /// Registers every class in MMBuiltInExpertClasses that exists in this binary. Returns how many it registered.
 NSUInteger MMRegisterBuiltInExperts(void);
 
-/// The menu bar app or the CLI, from argv. Call after the experts are registered.
+/// The menu bar app or the CLI, from argv. Register CLI experts before dispatch.
 int MMMain(int argc, const char *argv[]);
 
-/// Whether the one icon opens the menu window, issue #62: the pref core.window, YES while it has no value.
-/// With NO the icons open the menus of before, five icons or One Icon.
+/// Always YES in the release HUD. Fixtures may still exercise core.window.
 BOOL MMWindowMode(void);
 /// D3: YES when a link's CLI words act on something, such as tidy for run-now. Such a link asks a person who is
 /// here first, MMAskPerson, and runs unasked only while the Mac runs unattended.

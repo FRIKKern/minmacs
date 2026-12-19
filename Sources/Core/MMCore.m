@@ -370,6 +370,10 @@ void MMCoreSettleStaging(void) {
 }
 
 void MMCoreStart(void) {
+#ifdef MM_APP_PULSE_OBJECT
+    // The shipping HUD and its CLI never own a legacy sampler or writer.
+    return;
+#endif
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStart(); }); return; }
     if (gStarted) return;
     gStarted = YES;

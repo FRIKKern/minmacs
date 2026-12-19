@@ -253,6 +253,23 @@ def refused(service, rid, request):
     assert service.done(ack, "failed")["reason"] == "restore_refused"
 
 
+# Refuse linked sidecars before SQLite ever sees the snapshot. Keep the
+# original WAL-only transaction and every staged return untouched.
+for suffix in ("-wal", "-shm"):
+    for link in ("hard", "symbolic"):
+        root = case(link+suffix)
+        original, _ = create(root)
+        sidecar = root/("minmacs.sqlite"+suffix)
+        alias = root/"alias"
+        if link == "hard":
+            os.link(sidecar, alias)
+        else:
+            sidecar.rename(alias)
+            sidecar.symlink_to(alias)
+        migrate(root, 74)
+        assert all(sha(p) == digest for p, digest in original.items())
+        assert (root/"staged/a-old").exists() and not (root/"v2/migration.done").exists()
+
 for history in ("repeat", "putback", "occupied-done", "external"):
     root = case(history)
     create(root, history=history)

@@ -5,14 +5,12 @@ nothing. `./build.sh --actor-only` builds the C11 archive and the Foundation
 host. The host owns code-signing checks, LocalAuthentication and the Trash
 adapter. The daemon and probe have no UI dependencies.
 
-## M3a to M4
+## Release boundary
 
-M3a keeps `Sources/Core/Act/*.m`, `Sources/Experts/` and `Sources/CLI/`
-compiled. M0 (#417) enforces the production read-only lockdown while the
-five existing CI shards continue to exercise the legacy fixtures. Removing
-those entry points here would overlap M0 and strand the HUD, CLI and 30
-legacy `test/*.sh` suites. M4 migrates those callers and suites together
-and removes the legacy execution paths under Rev 3 §7, lines 298 and 314.
+The ordinary app starts Observatory directly. It ignores old icon preferences
+and never starts the legacy graph, expert clocks, log or socket. Compatibility
+CLI verbs still register experts under the M0 read-only guards. Legacy test
+executables keep the old graph and isolated fixtures.
 
 ## Proposal and approval
 
@@ -32,11 +30,25 @@ is a JSON array. Each record has exactly three strings, for example
 [{"identifier":"no.guerrilla.minmacs","arch":"arm64","cdhash":"0000000000000000000000000000000000000000"}]
 ```
 
-The example hash is a placeholder. Enroll the HUD as `no.guerrilla.minmacs`,
-the actor as `no.guerrilla.minmacs.act` and the daemon as `no.guerrilla.minmacs.daemon`.
-The HUD verifies the actor on the connected socket before writing. The actor checks
-the HUD role independently of list membership and verifies its daemon parent.
-Enroll each signed binary separately for each architecture using the actual 40 lowercase hex digits of its CDHash.
+The example hash is a placeholder. Enrollment is one administrative step
+before startup. Review the exact archive and all six records in
+`peer-candidates.json`. Publish the complete list atomically for both
+architectures. Use the final signed CDHashes, each with 40 lowercase hex
+digits. The array order has no significance.
+
+1. Start `no.guerrilla.minmacs.daemon` from that release. After its first
+   pulse the actor validates its daemon parent before opening the journal
+   for reconciliation. An unverified parent leaves that actor read-only.
+   The actor logs `daemon_unverified` and reports that reason through
+   `inspect` with `domain: "jobs", id: "actor"`. Other recovery failures
+   report `reconcile_blocked`. Correct enrollment and restart the daemon
+   and actor together. Editing the list cannot unblock a skipped recovery.
+2. Open the HUD. It verifies the daemon before proposal and job inspection,
+   and `no.guerrilla.minmacs.act` before writing to the action socket.
+3. The actor verifies the daemon again and checks the connecting HUD as
+   `no.guerrilla.minmacs`. Roles are distinct. It rechecks its parent after
+   local approval. A restart discards every plan and challenge.
+
 The actor opens the file without following links. A regular file with one
 link, owner root, group wheel and mode 0644 is required. An absent or invalid
 list denies requests. The actor checks the connected process by audit token,
@@ -53,7 +65,15 @@ include nested output. Exclusions bind IDs, paths, sizes and reasons. An empty
 excluded path means the root is no longer visible. Never truncate to fit a frame.
 Observatory checks these fingerprints and the host, run, UID, mode, expiry and
 policy in the canonical plan hash. It repeats the proposal after confirmation.
-A change requires a new review.
+A change requires a new review. Within one inventory generation the daemon
+reuses only the path lookup. It samples occupation, reopens the selected
+trees, reads Git registrations and checks the generation again.
+
+If the combined lists exceed 63,000 bytes the result has `truncated:true`,
+`reason:"preview_too_large"`, `limitBytes`, `targetCount` and `exclusionCount`.
+All arrays are empty. The plan ID, hash, expiry and estimate are null. No
+plan is reserved or delivered. Request a smaller selection or a reversible
+single item and review that proposal afresh.
 
 Pass `planId`, `planHash`, `reclaim` and `requestId` to `act`. The reclaim mode must match the proposal.
 A single finding always requires reversible mode and keeps Undo. Only Fix
