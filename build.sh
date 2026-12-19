@@ -164,6 +164,9 @@ Sources/Shell/MMAskClaude.m
 Sources/Shell/MMAskGains.m
 Sources/Shell/MMFixRunner.m
 Sources/Shell/MMKeepCLI.m
+Sources/Shell/MMObservatoryFeed.m
+Sources/Shell/MMObservatoryInspect.m
+Sources/Shell/MMObservatoryPulse.m
 Sources/Shell/MMPermsCLI.m
 Sources/Shell/MMPermsController.m
 Sources/Shell/MMShell.m
@@ -348,11 +351,12 @@ echo "Built $BUILD_DIR/$DAEMON ($(lipo -archs "$BUILD_DIR/$DAEMON"))"
 [ "$DAEMON_ONLY" = 0 ] || exit 0
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086
-if ! clang -fobjc-arc $OPT -Wall -mmacosx-version-min=14.0 $ARCHS \
+if ! clang $CFLAGS -c Sources/Core/V2/MMPulse.c -o "$CC_TMP/hud-pulse.o" >>"$LOG" 2>&1 ||
+   ! clang -fobjc-arc $OPT -Wall -mmacosx-version-min=14.0 $ARCHS -DMM_APP_PULSE_OBJECT=1 \
     -ISources -DMM_VERSION="\"$VERSION\"" \
     -framework Cocoa -framework IOKit -framework ServiceManagement -framework UserNotifications \
     -framework QuartzCore -lsqlite3 \
-    $SOURCES -o "$APP/Contents/MacOS/MinMacs" >>"$LOG" 2>&1; then
+    $SOURCES "$CC_TMP/hud-pulse.o" -o "$APP/Contents/MacOS/MinMacs" >>"$LOG" 2>&1; then
   cat "$LOG" >&2; echo "build failed" >&2; exit 1
 fi
 if grep -q "warning:" "$LOG"; then

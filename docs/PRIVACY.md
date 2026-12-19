@@ -4,7 +4,7 @@
 
 MinMacs asks a model only through the review broker and Investigate, both in `Sources/Core/Review`, and through Ask MinMacs when its rules have no answer, which uses the broker's own `claude` call, [below](#ask-minmacs). It runs the `claude` CLI on the person's own login, so the data goes where that CLI sends it, under that account. [REVIEW.md](REVIEW.md) says when a call happens and how the broker keeps calls few.
 
-This page lists every field a review sends, per expert, from the code that builds it. `./test.sh review` runs `test/docs/privacy.py`, which reads that code. It fails when an expert sends a key that is not in a table here, or when a table here names a key the code no longer sends. It also fails when a facts function writes a key it cannot name, such as one from a variable or a merged dictionary.
+This page lists every field a review sends, per expert, from the code that builds it. `./test.sh docs` runs `test/docs/privacy.py`, which reads that code. It fails when an expert sends a key that is not in a table here, or when a table here names a key the code no longer sends. It also fails when a facts function writes a key it cannot name, such as one from a variable or a merged dictionary.
 
 ## What is redacted
 
@@ -285,6 +285,6 @@ The log, `minmacs.sqlite` in the support folder, stays on this Mac. It holds eac
 
 The quiet holds that are active now sit in `quiet/holds.json` in the support folder, so every MinMacs process obeys them: each held pid with its start time, the reason, who asked, when, and which MinMacs process keeps the Mac awake for it. An entry leaves the file when its hold ends. `minmacs device` writes nothing. It prints the Mac's name, model, power, displays, load, the agents that run and the names other processes give their sleep assertions to whoever runs it, and sends nothing anywhere.
 
-A search of `Sources` for `http://` and `https://` strings finds only localhost URLs, which LocoHost uses to open or check a local server, and the check in `MMPulls.m` that a pull request's address is a web page before the window opens it. `NSURLSession` appears only in LocoHost's port check. The code holds no telemetry. The model calls, the reviews', Investigate's and an ask's, go out through the `claude` CLI, and the pull request asks through `gh`.
+A search of `Sources` for `http://` and `https://` strings finds only localhost URLs, which LocoHost uses to open or check a local server, and the checks in `MMPulls.m` and `Sources/UI/Window/MMWindowModel.m` that a pull request's address is a web page before the window opens it. `NSURLSession` appears only in LocoHost's port check. The code holds no telemetry. The model calls, the reviews', Investigate's and an ask's, go out through the `claude` CLI, and the pull request asks through `gh`.
 
 There is no switch yet that turns the review off for one expert. [PLAN.md](2.0/PLAN.md) section 10 asks for one.

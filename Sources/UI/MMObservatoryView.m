@@ -1,10 +1,17 @@
 #import "MMObservatoryView.h"
 
+static NSString *MMDisplayMiB(id value, BOOL estimate) {
+    if (![value isKindOfClass:NSNumber.class] || [value unsignedLongLongValue] > (INT64_MAX >> 20))
+        return @"Ukjent";
+    return MMHUDBytes([value longLongValue] << 20, estimate);
+}
+
 @implementation MMObservatoryHUDCard
 
 - (instancetype)initWithCard:(MMObservatoryCard *)card {
     if ((self = [super init])) {
         _title = card.phaseLabel;
+        _underPressure = card.state.phase == MMHUDPressure;
         _reviewEnabled = card.canReview;
         _banner = card.pulseNotice;
         _summary = @"";
@@ -30,6 +37,64 @@
     return self;
 }
 
+- (instancetype)initWithPulse:(NSDictionary *)pulse state:(MMHUDState *)state
+                          age:(uint64_t)age kept:(NSArray<NSString *> *)kept {
+    if (!(self = [super init])) return nil;
+    NSDictionary *disk = pulse[@"disk"];
+    NSNumber *base = disk[@"reclaimAgeSec"];
+    uint64_t seconds = [base isKindOfClass:NSNumber.class] ? base.unsignedLongLongValue : UINT64_MAX;
+    MMHUDFreshness freshness = MMHUDAges(age, seconds, [disk[@"reclaimDirty"] boolValue]);
+    BOOL available = pulse && freshness.pulse != MMHUDUnavailable;
+    MMHUDPhase phase = available ? MMHUDPhaseFromToken(pulse[@"phase"]) : MMHUDUnknown;
+    _title = MMHUDPhaseLabel(phase);
+    _underPressure = phase == MMHUDPressure;
+    _reviewEnabled = NO;
+    _summary = @"";
+    _banner = MMHUDPulseNotice(freshness);
+    _rows = @[];
+    if (!pulse) return self;
+
+    if (available) {
+        id cpu = pulse[@"cpuPct"];
+        NSString *percent = cpu == NSNull.null ? @"Ukjent" : [NSString stringWithFormat:@"%@ %%", cpu];
+        NSString *power = state.battery ? (state.battery.boolValue ? @" · Batteri" : @" · Nettstrøm") : @"";
+        _summary = [NSString stringWithFormat:@"CPU %@ · Ledig %@%@", percent, MMDisplayMiB(disk[@"freeMiB"], NO), power];
+        _banner = freshness.pulse == MMHUDCurrent ? [NSString stringWithFormat:@"Puls · %llu s siden", age]
+                                                  : [@"Kun status · " stringByAppendingString:_banner];
+    } else {
+        _banner = [NSString stringWithFormat:@"Sensor utilgjengelig · %llu s siden", age];
+    }
+
+    NSMutableArray *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"Kan frigjøres · %@", MMDisplayMiB(disk[@"reclaimMiB"], YES)]];
+    NSString *when = seconds >= UINT64_MAX - age ? @"Ukjent alder" :
+        [NSString stringWithFormat:@"%llu s siden", seconds + age];
+    [lines addObject:[NSString stringWithFormat:@"Diskindeks · %@%@", when,
+                      freshness.estimateStale ? @" · Må oppdateres" : @""]];
+    if (available) {
+        [lines addObject:@""];
+        [lines addObject:@"Beholdes"];
+        NSNumber *count = nil;
+        for (MMHUDRow *row in state.rows)
+            if ([row.kind isEqual:@"protected"]) count = @(row.count);
+        if (kept.count > count.unsignedLongLongValue) kept = @[];
+        [lines addObjectsFromArray:kept];
+        if (!count) [lines addObject:@"Ingen oppdatert liste"];
+        else if (!count.unsignedLongLongValue) [lines addObject:@"Ingen beskyttede arbeidstrær"];
+        else if (count.unsignedLongLongValue > kept.count) {
+            uint64_t remaining = count.unsignedLongLongValue - kept.count;
+            [lines addObject:[NSString stringWithFormat:@"%llu %@ · Frigivelse ikke verifisert",
+                              remaining, remaining == 1 ? @"arbeidstre" : @"arbeidstrær"]];
+        }
+        [lines addObject:@""];
+        NSDictionary *names = @{@"builds": @"Bygg", @"agents": @"Agenter", @"trees": @"Arbeidstrær"};
+        for (MMHUDRow *row in state.rows)
+            if (names[row.kind]) [lines addObject:[NSString stringWithFormat:@"%@  %llu", names[row.kind], row.count]];
+    }
+    _rows = [lines copy];
+    return self;
+}
+
 - (void)requestReview:(void (^)(void))review {
     if (self.reviewEnabled) review();
 }
@@ -41,7 +106,7 @@
     MMMinnieView *_minnie;
     NSTextField *_title, *_summary, *_banner, *_rows;
     NSScrollView *_scroll;
-    NSButton *_reviewButton;
+    NSButton *_reviewButton, *_quietButton;
     void (^_review)(void);
 }
 
@@ -67,7 +132,10 @@
         _scroll.documentView = _rows;
         _reviewButton = [NSButton buttonWithTitle:@"Gå gjennom" target:self action:@selector(review:)];
         [_reviewButton sizeToFit];
-        for (NSView *view in @[_minnie, _title, _summary, _banner, _scroll, _reviewButton])
+        _quietButton = [NSButton checkboxWithTitle:@"Stay Quiet" target:self action:@selector(changeQuiet:)];
+        [_quietButton sizeToFit];
+        _quietButton.hidden = YES;
+        for (NSView *view in @[_minnie, _title, _summary, _banner, _scroll, _reviewButton, _quietButton])
             [self addSubview:view];
         [self displayCard];
     }
@@ -83,7 +151,24 @@
 }
 
 - (void)displayCard {
-    _card = [[MMObservatoryHUDCard alloc] initWithCard:_hud.card];
+    [self applyCard:[[MMObservatoryHUDCard alloc] initWithCard:_hud.card]];
+}
+
+- (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle {
+    _quietButton.hidden = NO;
+    _quietButton.state = quiet ? NSControlStateValueOn : NSControlStateValueOff;
+    _quietButton.enabled = canToggle;
+    [_minnie showMood:MMMinnieResting reduceMotion:YES];
+    [self applyCard:card];
+}
+
+- (void)changeQuiet:(NSButton *)sender {
+    if (sender.enabled && self.onQuiet) self.onQuiet(sender.state == NSControlStateValueOn);
+}
+
+- (void)applyCard:(MMObservatoryHUDCard *)card {
+    _reviewButton.toolTip = nil;
+    _card = card;
     _title.stringValue = _card.title;
     _summary.stringValue = _card.summary;
     _banner.stringValue = _card.banner;
@@ -93,8 +178,13 @@
     _reviewButton.enabled = _card.reviewEnabled;
     // A fresh inventory can have rows but nothing cleanable and no notice.
     NSString *reason = _card.banner.length ? _card.banner : @"Ingenting å gå gjennom";
+    if (!_quietButton.hidden && [_card.banner hasPrefix:@"Puls"]) reason = @"Ingen kontrollert liste å gå gjennom";
     _reviewButton.toolTip = _reviewButton.accessibilityHelp = _card.reviewEnabled ? nil : reason;
     self.needsLayout = YES;
+}
+
+- (void)dealloc {
+    _reviewButton.toolTip = nil;
 }
 
 - (void)review:(id)sender {
@@ -119,6 +209,7 @@
 
     NSSize button = _reviewButton.frame.size;
     _reviewButton.frameOrigin = NSMakePoint(inset + width - button.width, NSHeight(self.bounds) - inset - button.height);
+    _quietButton.frameOrigin = NSMakePoint(inset, NSMidY(_reviewButton.frame) - NSHeight(_quietButton.frame) / 2);
     _scroll.frame = NSMakeRect(inset, y, width, MAX(0, NSMinY(_reviewButton.frame) - y - 8));
     CGFloat listWidth = _scroll.contentSize.width;
     NSSize size = [_rows.cell cellSizeForBounds:NSMakeRect(0, 0, listWidth, CGFLOAT_MAX)];

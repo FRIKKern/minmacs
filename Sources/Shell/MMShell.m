@@ -13,6 +13,8 @@
 #import "UI/MMSettings.h"
 #import "UI/MMSpecMenu.h"
 #import "UI/MMConfirm.h"
+#import "UI/MMObservatoryWindow.h"
+#import "Shell/MMObservatoryFeed.h"
 #import "Shell/MMWatchdog.h"
 #import "Shell/MMWindowCLI.h"
 #import "Shell/MMWindowController.h"
@@ -181,7 +183,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 @property BOOL opensWindow;                             // window mode: a click opens the menu window, and there is no menu
 @end
 
-@interface MMShell () <MMWindowLogin>
+@interface MMShell () <MMWindowLogin, NSWindowDelegate>
 @property (strong) NSMutableArray<MMExpertItem *> *items;
 @property (strong) MMSettings *settings;
 @property (strong) id graphToken;
@@ -190,7 +192,12 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 @property BOOL launched;                                // -launch has made the items; a way to Settings waits for it
 @property BOOL settingsWaits;                           // Settings was asked for before that
 @property (copy) NSString *askWaits;                    // or a link's question for Ask MinMacs was
-@property (strong) MMWindowHolder *windowHolder;       // made at the first click on the icon, in window mode
+@property (strong) MMObservatoryFeed *observatoryFeed;
+@property (strong) MMObservatoryWindow *observatoryWindow;
+@property (strong) NSTimer *observatoryTimer;
+- (void)prepareObservatory;
+- (void)clickObservatory:(NSStatusBarButton *)button;
+@property (strong) MMWindowHolder *windowHolder;       // legacy Settings, Ask and window fixtures
 @property (readonly) MMWindowPanel *windowPanel;       // the holder's panel, made again when it was let go
 @property (strong) MMWindowController *windowController;
 - (void)toggleWindow:(NSStatusBarButton *)button;
@@ -243,8 +250,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         // The window has no Hide Icon, and nothing else brings a hidden icon back. So whatever was saved, by Hide Icon
         // of before or by dragging the icon out of the bar, the icon is there at every start.
         self.item.visible = YES;
-        self.item.button.target = self;
-        self.item.button.action = @selector(clicked:);
+        [self wireButton:self.item.button];
+        [self.shell prepareObservatory];
         return;
     }
     self.menu = [NSMenu new];
@@ -253,7 +260,13 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     self.item.menu = self.menu;
 }
 
-- (void)clicked:(NSStatusBarButton *)sender { [self.shell toggleWindow:sender]; }
+- (void)wireButton:(NSButton *)button {
+    button.target = self;
+    button.action = @selector(clicked:);
+    [button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+}
+
+- (void)clicked:(NSStatusBarButton *)sender { [self.shell clickObservatory:sender]; }
 
 - (BOOL)visible { return self.item ? self.item.visible : MMPrefBool(self.visibleKey, YES); }
 
@@ -299,6 +312,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 }
 
 - (void)update:(MMSnapshot *)s {
+    if (self.opensWindow) return; // Only the v2 feed owns the ordinary icon.
     if (!self.expert) {
         NSInteger acts = 0;
         for (id<MMExpert> e in MMExperts()) acts += [MMStatusBadge([e badgeFor:s]) integerValue];
@@ -433,6 +447,9 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 }
 
 - (void)applicationWillTerminate:(NSNotification *)note {
+    [self.observatoryWindow close];
+    [self.observatoryTimer invalidate];
+    self.observatoryFeed = nil;
     [MMGraph.shared stopObserving:self.graphToken];
     MMCoreStop();
 }
@@ -505,7 +522,98 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     });
 }
 
-/// Window mode only: opens the menu window when it is closed, and never closes it. NO when the icon opens menus.
+// The default icon never calls the legacy window, builds a graph or waits for a reader.
+- (NSString *)observatoryRoot {
+#ifdef MM_TESTS
+    return NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] ?: @"";
+#else
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/MinMacs"];
+#endif
+}
+
+- (void)prepareObservatory {
+    if (self.observatoryFeed) return;
+    self.observatoryFeed = [[MMObservatoryFeed alloc] initWithRoot:self.observatoryRoot];
+    __weak MMShell *weak = self;
+    self.observatoryFeed.onChange = ^{ [weak displayObservatory]; };
+    [self.observatoryFeed refresh];
+}
+
+- (void)displayObservatory {
+    MMObservatoryFeed *feed = self.observatoryFeed;
+    MMObservatoryHUDCard *card = feed.card;
+    if (feed.open)
+        [self.observatoryWindow.observatory showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
+    NSStatusItem *item = [self itemFor:kOneIconExpert].item;
+    if (!item) return;
+    NSString *status = card.summary.length ? [NSString stringWithFormat:@"%@ · %@ · %@", card.title,
+                                             card.summary, card.banner] : card.banner;
+    NSString *label = feed.quiet ? [status stringByAppendingString:@" · Stay Quiet på"] : status;
+    NSString *symbol = card.underPressure ? @"exclamationmark.triangle.fill" :
+                       feed.quiet ? @"bell.slash" : kOneIconSymbol;
+    MMUpdateStatusItem(item, @"MinMacs", symbol, label, nil);
+}
+
+- (void)toggleQuiet:(id)sender {
+    (void)sender;
+    [self.observatoryFeed requestQuiet:!self.observatoryFeed.quiet];
+}
+
+- (void)clickObservatory:(NSStatusBarButton *)button {
+    MMObservatoryFeed *feed = self.observatoryFeed;
+    if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) {
+        NSMenu *menu = [NSMenu new];
+        menu.autoenablesItems = NO;
+        NSMenuItem *quiet = [menu addItemWithTitle:@"Stay Quiet" action:@selector(toggleQuiet:) keyEquivalent:@""];
+        quiet.target = self;
+        quiet.state = feed.quiet ? NSControlStateValueOn : NSControlStateValueOff;
+        quiet.enabled = feed.canToggle;
+        [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
+        return;
+    }
+    if (feed.open) { [self.observatoryWindow close]; return; }
+    __weak MMShell *weak = self;
+    self.observatoryWindow = [[MMObservatoryWindow alloc] initWithHost:feed.host ?: @"unavailable" review:^{}];
+    self.observatoryWindow.window.delegate = self;
+    self.observatoryWindow.observatory.onQuiet = ^(BOOL quiet) { [weak.observatoryFeed requestQuiet:quiet]; };
+    feed.open = YES;
+    [self displayObservatory];
+    if (button.window.screen) {
+        NSWindow *panel = self.observatoryWindow.window;
+        NSRect room = button.window.screen.visibleFrame;
+        NSRect anchor = [button.window convertRectToScreen:[button convertRect:button.bounds toView:nil]];
+        CGFloat x = MIN(NSMidX(anchor) - NSWidth(panel.frame) / 2, NSMaxX(room) - NSWidth(panel.frame));
+        [panel setFrameTopLeftPoint:NSMakePoint(MAX(NSMinX(room), x), NSMaxY(room))];
+    }
+    [self orderObservatory:button];
+    [feed refresh];
+    // The vnode watch follows publications even with the panel closed. Only a
+    // visible panel needs a clock for expiry and the five-second fallback read.
+    __block unsigned tick = 0;
+    self.observatoryTimer = [NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
+        MMShell *shell = weak;
+        if (!shell || !shell.observatoryFeed.open) { [timer invalidate]; return; }
+        [shell displayObservatory];
+        if (++tick % 5 == 0) [shell.observatoryFeed refresh];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.observatoryTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)orderObservatory:(id)sender {
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyAccessory) [NSApp activate];
+    [self.observatoryWindow showWindow:sender];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object != self.observatoryWindow.window) return;
+    self.observatoryFeed.open = NO;
+    [self.observatoryTimer invalidate];
+    self.observatoryTimer = nil;
+    self.observatoryWindow.window.delegate = nil;
+    self.observatoryWindow = nil;
+}
+
+/// Legacy cross-links and the old panel's memory fixture only.
 - (BOOL)showWindow {
     MMExpertItem *one = nil;
     for (MMExpertItem *x in self.items) if (x.opensWindow) one = x;

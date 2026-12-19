@@ -74,6 +74,10 @@ static NSDictionary *MMHUDPhases(void) {
              @"sprint": @(MMHUDSprint), @"pressure": @(MMHUDPressure)};
 }
 
+MMHUDPhase MMHUDPhaseFromToken(id token) {
+    return [MMHUDPhases()[token] unsignedIntegerValue];
+}
+
 // Only the root admits summary and rows. Their own closed key sets bound the nesting.
 static id MMHUDValue(MMHUDReader *r, NSString *key, NSError **error) {
     if ([key isEqual:@"summary"])
@@ -175,7 +179,7 @@ static NSDictionary *MMHUDObject(MMHUDReader *r, NSArray<NSString *> *keys, NSSt
     _seq = [_document[@"seq"] unsignedLongLongValue];
     _ts = [_document[@"ts"] unsignedLongLongValue];
     NSDictionary *summary = _document[@"summary"];
-    _phase = summary[@"phase"] == NSNull.null ? MMHUDUnknown : [MMHUDPhases()[summary[@"phase"]] unsignedIntegerValue];
+    _phase = MMHUDPhaseFromToken(summary[@"phase"]);
     _cpuPct = summary[@"cpuPct"] == NSNull.null ? nil : summary[@"cpuPct"];
     _freeMiB = summary[@"freeMiB"] == NSNull.null ? nil : summary[@"freeMiB"];
     _battery = summary[@"battery"] == NSNull.null ? nil : summary[@"battery"];

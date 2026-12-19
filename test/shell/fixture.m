@@ -7,6 +7,7 @@
 //   _review     saves a review that lets the idle fixture server go
 //   _selftest   prints the router, legacy name and login item checks as name, want and got, split by tabs
 #import <Foundation/Foundation.h>
+#include <string.h>
 #include <sys/socket.h>
 #import "Core/MMCore.h"
 #import "Experts/LocoHost/MMLocoHost.h"
@@ -643,8 +644,11 @@ static int SelfTest(MMArgs *a) {
 }
 @end
 
+extern int MMCheckObservatory(void);
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 2 && !strcmp(argv[1], "_observatory")) return MMCheckObservatory();
         [NSFileManager.defaultManager createDirectoryAtPath:Home() withIntermediateDirectories:YES attributes:nil error:nil];
         FSource *src = [FSource new];
         MMSetCLIFactSource(src);

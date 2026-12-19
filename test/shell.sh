@@ -141,8 +141,9 @@ sh_sources=$(find Sources -name '*.m' ! -path Sources/main.m ! -path 'Sources/Ex
   $sh_cc -c Sources/Shell/MMShell.m -o "$sh_dir/shell.o" &&
   $sh_cc -DMM_TESTS -DMM_RESTART_TESTS -c Sources/Core/Act/MMUndo.m -o "$sh_dir/undo.o" &&
   $sh_cc -DMM_RESTART_TESTS -c test/shell/fixture.m -o "$sh_dir/fixture.o" &&
+  $sh_cc -Werror -c test/shell/observatory.m -o "$sh_dir/observatory.o" &&
   $sh_cc -DMM_TESTS $sh_fw "$sh_dir/shell.o" $sh_sources Sources/Experts/LocoHost/*.m Sources/Experts/WorkForest/*.m \
-    "$sh_dir/undo.o" "$sh_dir/fixture.o" -o "$sh_fx"
+    "$sh_dir/undo.o" "$sh_dir/fixture.o" "$sh_dir/observatory.o" -o "$sh_fx"
 } >"$sh_dir/build.log" 2>&1
 check "shell: the fixture binary builds" 0 "$?"
 check "shell: Sources and the fixture have no warnings under -Wextra" 0 "$(grep -c 'warning:' "$sh_dir/build.log")"
@@ -155,6 +156,9 @@ mkdir -p "$MINMACS_HOME/fx/app/web" "$MINMACS_HOME/fx/old"
 jq_() { python3 -c "import json,sys; j=json.load(sys.stdin); print($1)" 2>/dev/null; }
 
 # The checks the fixture binary runs on the router, the legacy names and the login item guard.
+assert_browser_allowed && fixture_run 20 env MINMACS_HOME="$MINMACS_HOME_P/o$$" "$sh_fx" _observatory
+check "shell: ordinary icon, v2 snapshots, protected rows, quiet, expiry and teardown" 0 "$?"
+
 fx _selftest >"$sh_dir/self.txt" 2>&1
 check "shell: _selftest runs" 0 "$?"
 while IFS="$sh_tab" read -r sh_n sh_w sh_g; do check "shell: $sh_n" "$sh_w" "$sh_g"; done <"$sh_dir/self.txt"

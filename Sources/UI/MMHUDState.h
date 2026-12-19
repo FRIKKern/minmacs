@@ -4,6 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 enum { MMHUDStateMaxBytes = 65535 };
+MMHUDPhase MMHUDPhaseFromToken(id token);
 
 @interface MMHUDRow : NSObject
 @property (nonatomic, readonly) NSString *kind;

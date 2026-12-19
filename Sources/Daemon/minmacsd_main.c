@@ -2,6 +2,8 @@
 #include "Core/V2/MMPulse.h"
 #include "Core/V2/MMRing.h"
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <libproc.h>
 #include <pwd.h>
 #include <signal.h>
@@ -115,10 +117,25 @@ static bool publish(Daemon *d, MMKernelSample sample, MMDecision decision) {
     return true;
 }
 
+// An explicit local preference overrides the launch default. Never change
+// the phase engine or resume background work on a malformed preference.
+static bool stayQuiet(const Daemon *d) {
+    int fd = MMOpenFile(d->state.dir, MMStayQuietFile, O_RDONLY);
+    if (fd < 0) {
+        struct stat st;
+        return d->quiet || !fstatat(d->state.dir, MMStayQuietFile, &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT;
+    }
+    char bytes[2];
+    bool quiet = read(fd, bytes, sizeof bytes) != 1 || bytes[0] != '0';
+    close(fd);
+    return quiet;
+}
+
 static void record(Daemon *d, MMKernelSample sample, double awake) {
+    sample.observation.quiet = stayQuiet(d);
     MMObservation s = sample.observation;
     MMDecision decision = MMPhaseStep(&d->engine, s);
-    MMInventoryTick(!d->budget.dropped && !d->budget.stopJobs,sample,decision,d->quiet);
+    MMInventoryTick(!d->budget.dropped && !d->budget.stopJobs,sample,decision,s.quiet);
     MMMinute current = {.wall = s.wall, .monotonic = s.monotonic, .awake = awake};
     if (!d->tracking) {
         if (!d->state.minute.wall) d->state.minute.awake = awake;
@@ -167,7 +184,6 @@ static void tick(void *context) {
     if (d->fixtureIdle) sample.observation = (MMObservation){.wall=wall,.monotonic=now,.capacity=1ULL<<39,
         .freeBytes=1ULL<<37,.memory=MMGreen,.activityKnown=true};
 #endif
-    sample.observation.quiet = d->quiet;
     record(d, sample, awake);
 }
 

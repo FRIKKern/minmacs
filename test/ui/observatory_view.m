@@ -39,7 +39,27 @@ static void unavailable(MMObservatoryHUDCard *card) {
     CHECK(!card.reviewEnabled);
 }
 
+static void checkPulseAges(void) {
+    NSDictionary *pulse = @{@"phase": @"sprint", @"cpuPct": @34,
+                            @"disk": @{@"freeMiB": @41984, @"reclaimMiB": @6144,
+                                       @"reclaimAgeSec": @884, @"reclaimDirty": @NO}};
+    for (NSNumber *seconds in @[@15, @16, @60, @61]) {
+        uint64_t age = seconds.unsignedLongLongValue;
+        MMObservatoryHUDCard *card = [[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:age kept:@[]];
+        NSString *rows = [card.rows componentsJoinedByString:@"\n"];
+        CHECK([rows containsString:@"Kan frigjøres · ca. 6 GiB"]);
+        NSString *when = [NSString stringWithFormat:@"Diskindeks · %llu s siden", 884 + age];
+        CHECK([rows containsString:when] && [rows containsString:@"Må oppdateres"] == (age >= 16));
+        CHECK([card.banner hasPrefix:@"Puls"] == (age == 15));
+        CHECK([card.banner hasPrefix:@"Kun status"] == (age > 15 && age <= 60));
+        CHECK([card.banner hasPrefix:@"Sensor utilgjengelig"] == (age == 61));
+        CHECK([card.summary containsString:@"CPU 34 %"] == (age <= 60));
+        CHECK(!card.reviewEnabled);
+    }
+}
+
 int main(void) { @autoreleasepool {
+    checkPulseAges();
     MMViewFace *face = [MMViewFace new];
     MMObservatoryHUD *hud = [[MMObservatoryHUD alloc] initWithHost:@"air" minnie:face];
     unavailable(display(hud));
