@@ -24,16 +24,24 @@ def wait(fn, timeout=22):
     raise AssertionError("timeout waiting for "+str(fn))
 
 
+def enrollment(executable):
+    info = sp.check_output(["codesign", "-dvvv", executable], stderr=sp.STDOUT, text=True)
+    return dict(identifier=re.search(r"^Identifier=(.+)", info, re.M)[1],
+                arch="arm64", cdhash=re.search(r"^CDHash=(.+)", info, re.M)[1])
+
+
 class Service:
     def __init__(self, root, decision="approve", *flags):
         self.root = root
         self.state = root/"v2"
         self.allow = root/"peers.json"
-        info = sp.check_output(["codesign", "-dvvv", port], stderr=sp.STDOUT, text=True)
-        self.peer = dict(identifier=re.search(r"^Identifier=(.+)", info, re.M)[1],
-                         arch="arm64", cdhash=re.search(r"^CDHash=(.+)", info, re.M)[1])
-        assert self.peer["identifier"] == "no.guerrilla.minmacs"
-        write(self.allow, [self.peer])
+        self.peer = enrollment(port)
+        self.daemon = enrollment(binary/"minmacsd-test")
+        self.actor = enrollment(binary/"minmacs-act-test")
+        self.enrolled = [self.daemon, self.actor, self.peer]
+        assert [p["identifier"] for p in self.enrolled] == [
+            "no.guerrilla.minmacs.daemon", "no.guerrilla.minmacs.act", "no.guerrilla.minmacs"]
+        write(self.allow, self.enrolled)
         self.args = [binary/"minmacsd-test", "--root", root, "--fixture-idle", "--test-cdhash-file",
                      self.allow, "--test-la-decision", decision, *flags]
 
@@ -74,7 +82,9 @@ class Service:
         return self.call("inspect", dict(domain=domain, **kw))["rows"]
 
     def plan(self, target, mode="reversible"):
-        wait(lambda: any(r["id"] == target and r["class"] in ("P", "R") for r in self.inspect("trees")))
+        # A target can fall outside the first 100 rows in oversized_preview.
+        wait(lambda: any(r["id"] == target and r["class"] in ("P", "R")
+                         for r in self.inspect("trees", id=target)))
         plan = self.call("propose", dict(mode=mode, findingIds=[target]))
         assert plan["planId"], plan
         return dict(planId=plan["planId"], planHash=plan["planHash"], reclaim=mode, requestId=target)
@@ -138,15 +148,13 @@ def fixture(index, kind, decision="approve", *flags):
             service.call("act", dict(q, reclaim="automatic"), "invalid")
             # The peer is explicitly enrolled, but for the wrong role.
             wrong = binary/"wrong-peer"
-            info = sp.check_output(["codesign", "-dvvv", wrong], stderr=sp.STDOUT, text=True)
-            write(service.allow, [dict(identifier="no.guerrilla.minmacs.act", arch="arm64",
-                                       cdhash=re.search(r"^CDHash=(.+)", info, re.M)[1])])
+            write(service.allow, [service.daemon, enrollment(wrong)])
             service.call("act", q, "denied", client=wrong)
             service.allow.unlink()
             service.call("act", q, "denied")
-            write(service.allow, [dict(service.peer, cdhash="0"*40)])
+            write(service.allow, [service.daemon, service.actor, dict(service.peer, cdhash="0"*40)])
             service.call("act", q, "denied")
-            write(service.allow, [service.peer])
+            write(service.allow, service.enrolled)
             service.allow.chmod(0o666)
             service.call("act", q, "denied")
             service.allow.chmod(0o600)
@@ -196,7 +204,48 @@ def fixture(index, kind, decision="approve", *flags):
     print("  verified", kind, decision, "ack", round(elapsed*1000), "ms", flush=True)
 
 
+def late_enrollment():
+    root = binary.parent/("late%d" % os.getpid())
+    _, (tree, _) = make(root)
+    service = Service(root)
+    write(service.allow, [service.actor, service.peer])
+    with service:
+        blocked = [dict(id="actor", reason="daemon_unverified")]
+        assert service.inspect("jobs", id="actor") == blocked
+        assert not (service.state/"returns").exists()
+        write(service.allow, service.enrolled)
+        assert service.inspect("jobs", id="actor") == blocked
+        service.call("act", service.plan(digest(str(tree))[:32]), "denied")
+        assert tree.exists()
+    with service:
+        assert service.inspect("jobs", id="actor") == []
+        assert (service.state/"returns").is_dir() and tree.exists()
+        sp.run([binary/"hud-peer-check", service.state/"core.sock", service.state/"act.sock",
+                service.allow], check=True, timeout=5)
+
+
+def oversized_preview():
+    root = binary.parent/("big%d" % os.getpid())
+    _, trees = make(root)
+    # Unregistered checkouts are protected. Their full paths alone exceed the cap.
+    for i in range(300):
+        (root/"pilot-worktrees"/(str(i)+"x"*220)).mkdir()
+    with Service(root) as service:
+        ids = [digest(str(t))[:32] for t in trees]
+        wait(lambda: all(any(r["class"] == "P" for r in service.inspect("trees", id=k)) for k in ids))
+        args = dict(mode="permanent", findingIds=ids)
+        result = service.call("propose", args)
+        assert result["truncated"] is True and result["reason"] == "preview_too_large", result
+        assert result["limitBytes"] == 63000 and result["exclusionCount"] == 300 and result["targetCount"] == 2
+        assert all(result[k] is None for k in ("planId", "planHash", "expiresAtMonoMs"))
+        assert result["preview"] == result["targets"] == result["exclusions"] == []
+        assert service.call("propose", args) == result
+        assert service.plan(ids[0])["planId"] and all(t.exists() for t in trees)
+
+
 if __name__ == "__main__":
+    late_enrollment()
+    oversized_preview()
     fixture(0, "R", "delay_approve:500")
     fixture(1, "P1")
     fixture(2, "P2")

@@ -36,6 +36,7 @@ void MMRequestProof(const char *id);
 MMSummary MMInventorySummary(void);
 void MMAttribution(MMSummary s, const MMRing *ring, uint64_t wall, char by[256], char retention[160], int64_t *rest);
 const char *MMQuery(const MMState *state, const MMRequest *q, bool fresh, char result[64000]);
-bool MMPreparePreview(const MMInventory *, const MMRow **, unsigned, const char *const *,
+typedef enum { MMPreviewInvalid, MMPreviewComplete, MMPreviewTooLarge } MMPreviewResult;
+MMPreviewResult MMPreparePreview(const MMInventory *, const MMRow **, unsigned, const char *const *,
                       char targets[8192], char preview[64000], char exclusions[64000]);
 bool MMBridge(const MMState *, const MMRequest *, const char *, uint64_t, unsigned, char *);

@@ -596,7 +596,7 @@ void MMAttribution(MMSummary s, const MMRing *ring, uint64_t wall, char by[256],
         }
         if (i >= 2) {
             snprintf(item,sizeof item,"%s[\"%s\",%s,\"%s\"]",*retention ? "," : "",owners[i],amount,
-                     known ? "ok" : "unknown");
+                     !known ? "unknown" : recent>old ? "warn" : "ok");
             strlcat(retention,item,160);
         }
     }

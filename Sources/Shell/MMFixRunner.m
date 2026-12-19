@@ -300,7 +300,7 @@ static BOOL MMFixItem(NSDictionary *item) {
 }
 
 NSString *MMFixPreview(NSDictionary *plan, MMHUDState *state, NSString *mode, NSArray<NSString *> *ids, uint64_t now) {
-    if (![plan isKindOfClass:NSDictionary.class] || !state || ![plan[@"mode"] isEqual:mode] ||
+    if (![plan isKindOfClass:NSDictionary.class] || plan[@"truncated"] || !state || ![plan[@"mode"] isEqual:mode] ||
         !MMFixNumber(plan[@"expiresAtMonoMs"]) || ![plan[@"pending"] isEqual:@[]] ||
         ![plan[@"rejected"] isEqual:@[]] || !MMFixHex(plan[@"planHash"], 64)) return nil;
     BOOL permanent = [mode isEqual:@"permanent"];

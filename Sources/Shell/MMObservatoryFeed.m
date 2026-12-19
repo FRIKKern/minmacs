@@ -97,7 +97,7 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     NSArray<NSString *> *_kept;
     NSArray<NSDictionary *> *_choices, *_returns;
     NSArray<NSString *> *_permanent;
-    NSString *_notice;
+    NSString *_notice, *_serviceNotice;
     BOOL _busy, _again, _saving, _working;
 }
 
@@ -125,11 +125,11 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
 }
 
 - (BOOL)fresh { return self.age <= 15; }
-- (BOOL)canReview { return _open && !_working && _reading.state && self.age <= 15; }
+- (BOOL)canReview { return _open && !_working && !_serviceNotice && _reading.state && self.age <= 15; }
 - (BOOL)canFix { return self.canReview && _permanent.count >= 2; }
 - (NSArray *)choices { return self.canReview && _choices ? _choices : @[]; }
 - (NSArray *)returns { return self.canReview && _returns ? _returns : @[]; }
-- (NSString *)notice { return _notice ?: @""; }
+- (NSString *)notice { return _serviceNotice ?: _notice ?: @""; }
 
 - (BOOL)canToggle { return !_saving && self.age <= 15; }
 
@@ -253,10 +253,20 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
             NSDictionary *history = [self exchange:@"inspect" state:reading.state
                                                args:@{@"domain": @"jobs", @"limit": @100} sent:NULL];
             NSMutableArray *returns = [NSMutableArray array];
-            if ([history[@"rows"] isKindOfClass:NSArray.class])
-                for (NSDictionary *r in history[@"rows"]) if (MMFixCanUndo(r)) [returns addObject:r];
+            NSString *problem = nil;
+            if (![history[@"rows"] isKindOfClass:NSArray.class])
+                problem = @"Kun lesing · Kontroller registreringen av motoren og aktøren";
+            else for (NSDictionary *r in history[@"rows"]) {
+                if (![r isKindOfClass:NSDictionary.class]) continue;
+                if ([r[@"id"] isEqual:@"actor"])
+                    problem = [r[@"reason"] isEqual:@"daemon_unverified"]
+                        ? @"Kun lesing · Registrer motoren og start den på nytt"
+                        : @"Kun lesing · Gjenoppretting er sperret";
+                if (MMFixCanUndo(r)) [returns addObject:r];
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.open && self.age <= 15) {
+                    self->_serviceNotice = problem;
                     self->_kept = kept;
                     self->_choices = [choices copy];
                     self->_permanent = [permanent copy];
@@ -388,6 +398,10 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
                               current.host, identifier];
         } else if (current) {
             plan = [self exchange:@"propose" state:current args:query sent:NULL];
+            if (plan[@"truncated"] == (__bridge id)kCFBooleanTrue) {
+                [self endReview:@"For stor liste · Ingen plan opprettet. Prøv et enkeltvalg."];
+                return;
+            }
             if (plan) text = MMFixPreview(plan, current, mode, ids, MMContinuousSeconds());
         }
         NSString *changed = @"Listen er endret eller ikke verifisert · Kontroller på nytt";

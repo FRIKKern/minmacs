@@ -77,6 +77,15 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     [lines addObject:[NSString stringWithFormat:@"Diskindeks · %@%@", when,
                       freshness.estimateStale ? @" · Må oppdateres" : @""]];
     if (available) {
+        NSDictionary *owners = @{@"t3db": @"T3", @"claude": @"Claude", @"codex": @"Codex"};
+        for (NSArray *row in disk[@"retention"]) {
+            if (![row isKindOfClass:NSArray.class] || row.count != 3 || ![row[2] isEqual:@"warn"] ||
+                ![row[0] isKindOfClass:NSString.class] || !owners[row[0]]) continue;
+            NSString *reason = @"Kontroller lagringsgrensen";
+            if ([row[1] isKindOfClass:NSNumber.class] && [row[1] longLongValue] >= 0)
+                reason = [NSString stringWithFormat:@"Vekst %@ MiB/døgn", [row[1] longLongValue] ? row[1] : @"<1"];
+            [lines addObject:[NSString stringWithFormat:@"%@ · %@", owners[row[0]], reason]];
+        }
         [lines addObject:@""];
         [lines addObject:@"Beholdes"];
         NSNumber *count = nil;

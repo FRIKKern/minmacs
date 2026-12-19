@@ -2,6 +2,7 @@
 // Ported from NN's Apply and FreedByDelete, internal/leaks/module.go and internal/sizer. Every removed item keeps a
 // way back, MMRemoval.h, and MMRemovalDecide is asked on the item read fresh for the record's words: it goes to the
 // Trash. A tool command is always preceded by an APFS clone that undo copies back from.
+#import "Core/MMStabilization.h"
 #import "Core/Act/MMClutterAct.h"
 #import "Core/Act/MMUndo.h"
 #import "Core/Act/MMRemoval.h"
@@ -94,6 +95,7 @@ static NSString *MMPluralFolders(NSUInteger n);
 }
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     BOOL scoped = MMClutterElevatedTemp(self.item.kind.kindID);
     MMClutterItem *i = self.fresh ?: (MMClutterCheckedTrash(self.item.kind.kindID) ? nil : [self.catalog inspect:self.item]);
     if (!i) { if (error) *error = @"it is gone"; return NO; }
@@ -439,7 +441,7 @@ static uint64_t Allocated(NSArray<NSDictionary *> *audit) {
     MMClutterKind *k = i.kind;
     NSString *never = [NSString stringWithFormat:@"It cannot be undone. %@", k.rebuild.length ? [k.rebuild stringByAppendingString:@"."] : @"The tool fetches what it needs again."];
     NSArray *dry = self.dryArgs;
-    if (!dry || !self.toolPath) {
+    if (!MMLegacyEffectsAllowed() || !dry || !self.toolPath) {
         return [NSString stringWithFormat:@"would run %@ on %@, about %@ by the last scan. %@", k.cleanup,
                 i.path.stringByAbbreviatingWithTildeInPath, [NSByteCountFormatter stringFromByteCount:(long long)i.size.freedIfDeleted countStyle:NSByteCountFormatterCountStyleFile], never];
     }
@@ -460,6 +462,7 @@ static uint64_t Allocated(NSArray<NSDictionary *> *audit) {
 }
 
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
+    if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     MMClutterItem *i = self.fresh ?: [self.catalog inspect:self.item];
     if (!i) { if (error) *error = @"it is gone"; return NO; }
     MMClutterKind *k = i.kind;

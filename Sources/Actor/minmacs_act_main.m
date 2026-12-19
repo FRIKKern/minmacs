@@ -63,7 +63,7 @@ static MMDelivery plans[32],incoming;
 static MMPulse pulse;
 static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake=PTHREAD_COND_INITIALIZER;
-static bool active,blocked,quit,journalFull;
+static bool active,blocked,quit,journalFull,parentUnverified;
 enum { JobCapacity=6000000/sizeof(MMReceipt) };
 static MMReceipt jobs[JobCapacity];
 static unsigned jobCount;
@@ -138,7 +138,8 @@ static bool connected(void) {
 
 static bool stillCurrent(bool undo) {
     MMApproval *b=&work.approval;
-    if (!connected() || !b->monoApprovedAt || strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
+    if (!connected() || !MMVerifiedParent(&actor,getppid()) || !b->monoApprovedAt ||
+        strcmp(b->request,work.receipt.request) || MMNow()>=b->expires ||
         !MMJournalCheck(&actor.journal,reservationSize(b))) return false;
     if (undo) {
         if (MMPulseReadFile(actor.dir,actor.host,time(NULL),&actor.approvalPulse)!=MMFreshPulse ||
@@ -426,10 +427,15 @@ static bool bridge(void) {
         strcpy(actor.run,p->run);
         requests=[NSMutableDictionary dictionary];
         actor.publish=progress;
-        if (MMVerifiedParent(getppid()) && !MMStudioStop(&actor)) {
+        // A late enrollment cannot activate an actor that skipped recovery.
+        // Restart the pair to recheck the parent and reconcile a fresh run.
+        parentUnverified=!MMVerifiedParent(&actor,getppid());
+        if (parentUnverified)
+            fputs("minmacs-act: daemon_unverified, read-only until enrollment and daemon restart\n",stderr);
+        if (!parentUnverified && !MMStudioStop(&actor)) {
             actor.returns=MMPrivateDir(actor.dir,"returns",true);
             bool journal=MMJournalOpen(&actor.journal,actor.dir);
-            blocked=!MMReconcile(&actor) || !journal || actor.returns<0 || !MMLegacyCheck(&actor);
+            blocked=!journal || actor.returns<0 || !MMReconcile(&actor) || !MMLegacyCheck(&actor);
             if (!blocked) journalFull=!MMJournalCheck(&actor.journal,6);
             if (!blocked) for (unsigned i=0;i<actor.journal.count;i++) publish(actor.journal.records+i);
         } else blocked=true;
@@ -441,7 +447,9 @@ static bool bridge(void) {
     uint32_t n=0;
     pthread_mutex_lock(&mutex);
     unsigned offset=0,limit=p->limit;
-    if (!p->count && blocked && (!*p->filter || !strcmp(p->filter,"actor"))) n=snprintf(out,sizeof out,"{\"id\":\"actor\",\"reason\":\"reconcile_blocked\"}");
+    if (!p->count && blocked && (!*p->filter || !strcmp(p->filter,"actor")))
+        n=snprintf(out,sizeof out,"{\"id\":\"actor\",\"reason\":\"%s\"}",
+                   parentUnverified ? "daemon_unverified" : "reconcile_blocked");
     // Enumerate imported roots separately, without evicting jobs or
     // allocating one operational receipt for every legacy record.
     for (size_t i=0; !p->count && i<jobCount+actor.legacyCount && limit && n<sizeof out-1024;i++) {

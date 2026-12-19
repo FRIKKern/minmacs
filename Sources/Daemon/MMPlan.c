@@ -105,9 +105,19 @@ static const char *propose(const MMState *state, const MMRequest *q, const MMInv
         bytes += r->bytes;
     }
 #ifdef MM_ACT_BRIDGE
-    if (!MMPreparePreview(inventory,selected,count,omitted,targets,preview,exclusions) ||
-        strlen(preview)+strlen(exclusions)+strlen(targets)+strlen(rejected)+strlen(pending)>63000)
-        return "unavailable";
+    MMPreviewResult status=MMPreparePreview(inventory,selected,count,omitted,targets,preview,exclusions);
+    if (status==MMPreviewInvalid) return "unavailable";
+    if (status==MMPreviewTooLarge ||
+        strlen(preview)+strlen(exclusions)+strlen(targets)+strlen(rejected)+strlen(pending)>63000) {
+        // Never reserve or deliver a plan for a partial review.
+        unsigned excluded=0;
+        for (unsigned i=0;i<inventory->index.count;i++) excluded+=omitted[i]!=NULL;
+        snprintf(out,64000,"{\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null,"
+                 "\"mode\":\"%s\",\"estimateMiB\":null,\"targets\":[],\"preview\":[],\"exclusions\":[],"
+                 "\"pending\":[],\"rejected\":[],\"truncated\":true,\"reason\":\"preview_too_large\","
+                 "\"limitBytes\":63000,\"targetCount\":%u,\"exclusionCount\":%u}",q->mode,count,excluded);
+        return NULL;
+    }
 #endif
     char binding[256] = "\"planId\":null,\"planHash\":null,\"expiresAtMonoMs\":null";
     // Preserve diagnostics, but only Fix Everything may mint a permanent plan.
