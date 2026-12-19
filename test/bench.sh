@@ -313,5 +313,13 @@ bn_day() { printf '{"kind": "idle", "loadAverage": %s, "cores": 18, "inWindow": 
 check "bench gate: with --daily-tick a saturated run fails, named as no reading" \
   "FAIL no unsaturated reading today: load average 42.32 on 18 cores, so the window reads what else runs" "$(bn_day 42.32 47.796)"
 check "bench gate: with --daily-tick a run under its cores is gated" "ok 9.5 ms in mean" "$(bn_day 3.1 9.5)"
+# A ceiling under its budget, as the idle footprint's 20 MB under 45 MB and the wakeups' 0.5 under 1, fails between them.
+bn_tight() { printf '{"kind": "idle", "cpuPercent": 0.2, "footprintMB": %s, "interruptWakeupsPerSecond": %s, "inWindow": {"tickCPUms": {"n": 6, "mean": 9}}, "tickCost": {}}\n' "$2" "$3" >"$bn/tight.json"
+  printf '{"kind": "menus", "experts": {}}\n' >"$bn/tight-menus.json"
+  python3 tools/bench/gate.py $1 tools/bench/budgets.json "$bn/tight.json" "$bn/tight-menus.json" |
+    awk -F'\t' '$2 == "idle footprint" || $2 == "wakeups a second" {print $1, $3}' | tr '\n' ';'; }
+check "bench gate: over a ceiling under its budget fails" "FAIL 30 MB;FAIL 0.7 /s;" "$(bn_tight "" 30 0.7)"
+check "bench gate: under a ceiling under its budget passes" "ok 12 MB;ok 0.2 /s;" "$(bn_tight "" 12 0.2)"
+check "bench gate: with --strict, over a ceiling under its budget fails" "FAIL 30 MB;FAIL 0.7 /s;" "$(bn_tight --strict 30 0.7)"
 
 bn_check_size "end of section"
