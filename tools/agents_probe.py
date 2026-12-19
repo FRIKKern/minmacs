@@ -72,10 +72,18 @@ def matches(surface, p, absent=False):
 def row_matches(row, absent, p):
     return any(matches(s, p, absent) for s in row["surfaces"])
 
+def agent_glob(pattern):
+    """The paths a row's glob matches. ~/.claude/ and ~/.codex/ name the agent's own home folder, which
+    CLAUDE_CONFIG_DIR and CODEX_HOME move, as MMRegistry's AgentPath: a moved store is read where it is."""
+    for prefix, var in (("~/.claude/", "CLAUDE_CONFIG_DIR"), ("~/.codex/", "CODEX_HOME")):
+        to = os.environ.get(var, "")
+        if to and pattern.startswith(prefix): pattern = to + "/" + pattern[len(prefix):]; break
+    return glob.glob(os.path.expanduser(pattern))
+
 def row_absent(row):
     """True when the row has a presence list and none of its paths exists (~ and globs allowed)."""
     paths = row.get("presence") or []
-    return bool(paths) and not any(glob.glob(os.path.expanduser(x)) for x in paths)
+    return bool(paths) and not any(agent_glob(x) for x in paths)
 
 def child_args_ok(need, child, owner):
     """A child_process signal's args_contain: every entry must be an argument of the child. For -w
@@ -117,7 +125,7 @@ def transcript_age(row, sid):
     if not literal_session_id(sid): return None, None
     pattern = store.get("per_session", "").replace("{session_id}", sid) if store.get("per_session") else None
     if not pattern: return None, None
-    files = glob.glob(os.path.expanduser(pattern))
+    files = agent_glob(pattern)
     if not files: return None, None
     newest = max(files, key=os.path.getmtime)
     return time.time() - os.path.getmtime(newest), newest
