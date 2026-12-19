@@ -152,7 +152,8 @@ if [ "$UPDATE" = 1 ]; then
     need "the Command Line Tools, for python3, which canary.sh needs to install MinMacs" "xcode-select --install"
   else
     HERE=""
-    case "$0" in */provision.sh) [ -f "$0" ] && HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || echo "") ;; esac
+    # Run as "sh provision.sh" from tools/, $0 has no slash, and it is still this checkout's script.
+    case "$0" in provision.sh|*/provision.sh) [ -f "$0" ] && HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P || echo "") ;; esac
     if [ -n "$HERE" ] && [ -f "$HERE/canary.sh" ] && [ -f "$HERE/../build.sh" ]; then CS="$HERE/canary.sh"; CS_FROM="this checkout's tools/canary.sh"
     else CS="$TMP/canary.sh"; CS_FROM="the canary.sh published with it"; fi
     action "install MinMacs $CANARY, the newest canary: $CS_FROM runs update, with its checksum, health check and rollback"
