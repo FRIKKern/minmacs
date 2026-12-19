@@ -166,6 +166,21 @@ def fires(sid):
 print(" ".join(fires(s) for s in ("now", "later", "old")))
 PYEOF
 )"
+# An empty string is in no argument, path or assertion name, in the reference probe as in MMRegistry, whose
+# containsString: never finds "": a row entry "" must not claim every process, or every sleep assertion, as its own.
+check "the reference probe finds an empty path_contains, args_contain or assertion name nowhere" \
+  "path:no args:no name:no | path:yes args:yes name:yes" \
+  "$(python3 -I -B - "$PWD/tools" <<'PYEOF' 2>&1
+import sys; sys.path.insert(0, sys.argv[1]); import agents_probe
+p = dict(pid=2, cpu=0.0, kids=[], name="agent", argv=["/opt/mmx/agent", "--go"])
+yes = lambda x: "yes" if x else "no"
+path = lambda s: yes(agents_probe.matches({"process": {"path_contains": [s]}}, p))
+args = lambda s: yes(agents_probe.matches({"process": {"names": ["agent"], "args_contain": [s]}}, p))
+name = lambda s: yes(agents_probe.signals({"working_signals": [{"signal": "power_assertion", "name": s}]}, {}, p, {2: p},
+                                          {2: ["PreventUserIdleSystemSleep"]})[0])
+print("path:%s args:%s name:%s | path:%s args:%s name:%s" % (path(""), args(""), name(""), path("/opt/mmx/"), args("--go"), name("idle")))
+PYEOF
+)"
 
 # Starts a fixture in the background and adds its pid to procs. The pid lands in $LAST.
 start() { "$@" & LAST=$!; procs="$procs $LAST"; }
