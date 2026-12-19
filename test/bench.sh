@@ -321,5 +321,12 @@ bn_tight() { printf '{"kind": "idle", "cpuPercent": 0.2, "footprintMB": %s, "int
 check "bench gate: over a ceiling under its budget fails" "FAIL 30 MB;FAIL 0.7 /s;" "$(bn_tight "" 30 0.7)"
 check "bench gate: under a ceiling under its budget passes" "ok 12 MB;ok 0.2 /s;" "$(bn_tight "" 12 0.2)"
 check "bench gate: with --strict, over a ceiling under its budget fails" "FAIL 30 MB;FAIL 0.7 /s;" "$(bn_tight --strict 30 0.7)"
+# A launch with no caches whose snapshot never held every checkout's git facts writes -1 seconds: that fails, not passes.
+bn_cold() { printf '{"kind": "scale", "launch": {"snapshotSeconds": %s}}\n' "$1" >"$bn/cold.json"
+  python3 tools/bench/gate.py tools/bench/budgets.json "$bn/cold.json" |
+    awk -F'\t' '$2 == "cold scan of 300 worktrees" {print $1, $3}'; }
+check "bench gate: a cold scan that never finished fails" \
+  "FAIL a launch with no caches, whose snapshot never held every checkout's git facts" "$(bn_cold -1)"
+check "bench gate: a cold scan within its budget passes" "ok 12.5 s in a launch with no caches" "$(bn_cold 12.5)"
 
 bn_check_size "end of section"

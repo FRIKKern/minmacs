@@ -54,7 +54,13 @@ def scale_values(scales):
     v = {}
     cold = [s for s in scales if not s.get("cachesAtLaunch")]
     if cold:
-        v["coldScan300Seconds"] = (max(s["launch"]["snapshotSeconds"] for s in cold), "a launch with no caches")
+        got = [s.get("launch", {}).get("snapshotSeconds") for s in cold]
+        # bench scale writes -1 when no snapshot held every checkout's git facts within its wait. That scan never
+        # ended, so it fails: as a number it would read as the fastest scan and pass.
+        if any(not isinstance(g, (int, float)) or g < 0 for g in got):
+            v["coldScan300Seconds"] = (None, "a launch with no caches, whose snapshot never held every checkout's git facts")
+        else:
+            v["coldScan300Seconds"] = (max(got), "a launch with no caches")
     # The later launch when one is given: the walk the 10-minute timer runs in an app whose launch work is done.
     # The first launch's warm walks share the Mac with its 300 disk walks, and are reported, not gated.
     later = [s for s in scales if s.get("cachesAtLaunch")] or scales
