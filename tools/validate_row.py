@@ -29,10 +29,18 @@ def no_constant(name):
     # Python's json reads NaN, Infinity and -Infinity; NSJSONSerialization does not, so MinMacs skips such a row.
     raise ValueError(f"{name} is not allowed")
 
+def no_duplicates(pairs):
+    # Python's json keeps the last of two equal keys; NSJSONSerialization keeps the first, so MinMacs reads another row.
+    seen = set()
+    for k, _ in pairs:
+        if k in seen: raise ValueError(f"duplicate key {k!r}")
+        seen.add(k)
+    return dict(pairs)
+
 bad = 0
 for f in sys.argv[1:]:
     errs = []
-    try: row = json.load(open(f), parse_constant=no_constant)
+    try: row = json.load(open(f), parse_constant=no_constant, object_pairs_hook=no_duplicates)
     except Exception as e: print(f"FAIL {f}: not JSON: {e}"); bad += 1; continue
     check(row, S, "row", errs)
     if isinstance(row, dict):
