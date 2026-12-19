@@ -100,8 +100,9 @@ static NSData *MMHUDSnapshot(NSString *path) {
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review {
     NSRect frame = {NSZeroPoint, MMHUDPanelSize};
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:frame styleMask:style
+    NSPanel *window = [[NSPanel alloc] initWithContentRect:frame styleMask:style
                                                    backing:NSBackingStoreBuffered defer:YES];
+    window.hidesOnDeactivate = NO;
     if ((self = [super initWithWindow:window])) {
         window.title = @"Quiet Observatory";
         window.releasedWhenClosed = NO;

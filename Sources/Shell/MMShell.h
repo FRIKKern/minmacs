@@ -1,9 +1,7 @@
-// The app shell, pattern P56: one binary, one app, one icon that opens the menu window.
+// The app shell, pattern P56: the ordinary icon opens Quiet Observatory.
 // main.m registers the experts, then calls MMMain. With a verb in argv it runs the CLI and exits.
-// Without one it runs the menu bar app: MMCoreStart, core.sock, the icon and its window, the URL router and the
-// login item, which the window's welcome asks about before anything adds it. With the pref core.window off it is
-// one status item per registered expert, or One Icon, with their menus, the Settings window and a login item added
-// at first launch. Once after the import, the migration's follow-up of MMMigrate.h.
+// Until the CLI and Settings migration, MMCoreStart and the old window remain for those routes.
+// Turning off core.window retains the expert menus and the old One Icon option.
 #import <Cocoa/Cocoa.h>
 
 @protocol MMExpert;

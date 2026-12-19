@@ -81,7 +81,17 @@ If its child is still running at the next retry, it sends SIGKILL. It reaps the 
 before spawning another, backing off from 5 to 60 seconds on repeated failures.
 The helper never receives a state path or a client request.
 
-The daemon accepts `--stay-quiet`. Only the separate test daemon built with
+The ordinary menu bar click opens Quiet Observatory from memory. Only a matching
+HUD adds power and counts to the pulse. While open, the panel ages the sample
+through sleep, reads on directory changes and polls every five seconds. The
+first page of `inspect(trees)` adds reasons after opening. Without matching
+details it shows the protected count. These rows never grant review or action.
+
+Right-click the icon or use Stay Quiet in the panel to pause notices and heavy
+inventory jobs. The HUD atomically replaces its private `v2/stay-quiet` preference
+with one ASCII byte (`1` or `0`, mode 0600). The daemon reads it on the next
+sample without changing phase. Missing preferences use the `--stay-quiet` launch
+default. Invalid preferences keep work paused. Only the separate test daemon built with
 `MM_TEST_MODE=1` accepts `--root`, `--slow-probe`, `--fixture-idle` and `--clock`. The test executable requires a root.
 The default build installs and launches nothing.
 

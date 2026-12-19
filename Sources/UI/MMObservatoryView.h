@@ -8,9 +8,14 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MMObservatoryHUDCard : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithCard:(MMObservatoryCard *)card;
+/// A validated local pulse is authoritative. Counts and power require a matching HUD.
+/// Neither counts nor an estimate constitute a verified review list.
+- (instancetype)initWithPulse:(nullable NSDictionary *)pulse state:(nullable MMHUDState *)state
+                          age:(uint64_t)age kept:(NSArray<NSString *> *)kept;
 @property (nonatomic, readonly) NSString *title, *summary, *banner;
 @property (nonatomic, readonly) NSArray<NSString *> *rows;
 @property (nonatomic, readonly) BOOL reviewEnabled;
+@property (nonatomic, readonly) BOOL underPressure;
 - (void)requestReview:(void (^)(void))review;
 @end
 
@@ -21,6 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review;
 @property (nonatomic, readonly) MMObservatoryHUDCard *card;
+@property (nonatomic, copy, nullable) void (^onQuiet)(BOOL quiet);
+- (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle;
 
 /// Supply the same clocks and optional matching inventory as MMObservatoryHUD.
 /// A rejected snapshot returns NO and replaces the visible card with unavailable.
