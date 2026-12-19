@@ -10,7 +10,7 @@ tools/bench/scale.sh gives two scale runs, a launch with no caches and a later o
 Prints one line per budget, tab separated: a word, the budget's what, the value, the phase 6 budget, the ceiling.
   ok     within the phase 6 budget
   over   over the phase 6 budget and within today's ceiling, which phase 6 tuning is to close
-  FAIL   over the ceiling, or over the budget with --strict
+  FAIL   over the ceiling, or over the budget with --strict. A ceiling under the budget fails a value between the two
   skip   not measured, with the reason
 Exits 1 on any FAIL.
 """
@@ -145,8 +145,12 @@ def main():
             continue
         def within(limit):
             return got < limit if b.get("below") else got <= limit
-        ceiling = b["max"] if strict else b.get("ceiling", b["max"])
-        word = "ok" if within(b["max"]) else ("over" if within(ceiling) else "FAIL")
+        # Both lines bound the value from above. A ceiling under the budget, as issue #52 set for the idle footprint
+        # and wakeups, fails the gate on its own: over it is FAIL even within the budget. --strict fails over either.
+        ceiling = b.get("ceiling", b["max"])
+        if strict:
+            ceiling = min(ceiling, b["max"])
+        word = "ok" if within(b["max"]) and within(ceiling) else ("over" if within(ceiling) else "FAIL")
         failed += word == "FAIL"
         at = " in %s" % where if where else ""
         print("%s\t%s\t%s %s%s\tbudget %s %s\tceiling %s %s" % (word, what, got, b["unit"], at, b["max"], b["unit"], ceiling, b["unit"]))
