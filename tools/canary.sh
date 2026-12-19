@@ -217,7 +217,9 @@ fi
 # test/<k>.sh, or a file in test/<k>/, reaches section k only when test/<k>.sh exists: ./test.sh fails a section it has
 # no file for, so a change in test/lib/ or test/cli/ failed the gate with "no section". Those folders reach the sections
 # that read them. core runs first anyway, and soak never runs in a gate (see below).
-changed() { { git diff --name-only "$BASE" HEAD 2>/dev/null; git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u; }
+# --no-renames: git diff finds renames by default and then names only the new path, so a file moved out of
+# Sources/Core/Act/ reached only where it went, not the sections its old path reaches. Both sides, as tools/ci-plan.py.
+changed() { { git diff --name-only --no-renames "$BASE" HEAD 2>/dev/null; git diff --name-only --no-renames HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u; }
 gate_sections() {
   changed | awk '
     /^Sources\/UI\/Window\/|^Sources\/Shell\/MMWindow|^tools\/render/ { s["window"]; s["ui"]; render=1 }

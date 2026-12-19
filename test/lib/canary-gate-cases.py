@@ -10,7 +10,9 @@ runs:
   has no file for, and soak runs on its own;
 - the flaky retry: the sections whose checks failed in gate.out, read from test.sh's "== <section>" lines. A FAIL in
   m0 or a v2_* section names that section, not the one before it, which would pass alone and let a real failure
-  through as flaky.
+  through as flaky;
+- changed: the paths the gate reads, from a fixture git repository. A rename names both its old and its new path, so
+  the sections the old path reached still run.
 Prints one line per case, "name<TAB>want<TAB>got", which provision.sh hands to check. Exits 0 when every case got what
 it wants, 1 when one did not, and 2 when the programs could not be read or run.
 Standard library only; runs on macOS's /usr/bin/python3 (3.9).
@@ -20,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -35,6 +38,7 @@ def program(pattern, what):
 
 
 GATE = program(r"gate_sections\(\) \{\n  changed \| awk '(.*?)'\n\}", "gate_sections' awk program")
+CHANGED = program(r"\n(changed\(\) \{[^\n]*\})\n", "changed()")
 RETRY = program(r"failed=\$\(LC_ALL=C awk '(.*?)' \"\$HOME_DIR/gate\.out\"", "the flaky retry's awk program")
 
 
@@ -56,6 +60,40 @@ def gate(*paths):
 def retry(log):
     """The failed sections the retry names, as canary.sh joins them after sort -u."""
     return " ".join(sorted(set(awk(RETRY, log).split())))
+
+
+def changed(steps):
+    """The paths changed() prints in a fixture repository: steps(git) makes it and returns the gate's BASE."""
+    with tempfile.TemporaryDirectory() as repo:
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=repo, LC_ALL="C",
+                   GIT_AUTHOR_NAME="canary cases", GIT_AUTHOR_EMAIL="cases@invalid",
+                   GIT_COMMITTER_NAME="canary cases", GIT_COMMITTER_EMAIL="cases@invalid")
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "init.defaultBranch=main", *args], cwd=repo, env=env, check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
+        try:
+            git("init", "-q")
+            base = steps(git, Path(repo))
+            out = subprocess.run(["sh", "-c", CHANGED + "\nchanged"], cwd=repo, env=dict(env, BASE=base), check=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout
+        except (subprocess.CalledProcessError, OSError) as error:
+            sys.exit(f"canary-gate-cases: the changed() fixture failed: {error}")
+    return " ".join(out.split())
+
+
+def removal_fixture(git, repo, commit_move):
+    """Sources/Core/Act/MMRemoval.m at BASE, then moved to Sources/Core/Store/: committed, or only staged."""
+    (repo / "Sources/Core/Act").mkdir(parents=True)
+    (repo / "Sources/Core/Act/MMRemoval.m").write_text("// removal\n" * 20)
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (repo / "Sources/Core/Store").mkdir(parents=True)
+    git("mv", "Sources/Core/Act/MMRemoval.m", "Sources/Core/Store/MMRemoval.m")
+    if commit_move:
+        git("commit", "-q", "-m", "move")
+    return base
 
 
 bad = 0
@@ -101,5 +139,14 @@ emit("retry: failures in two sections name both", "act v2_pulse",
 emit("retry: no FAIL names nothing", "", retry("== core\n  ok    core: built\n== v2_act\n  ok    v2_act: fine\n"))
 unread = [s for s in SECTIONS if retry(f"== core\n  ok    core: built\n== {s}\n  FAIL  {s}: x\n") != s]
 emit("retry: a FAIL in every section but core and soak names that section", "", " ".join(unread))
+
+# changed: git diff finds renames by default and then prints only the new path, which reached store, not the old
+# path's act, removal and wrapup.
+both = "Sources/Core/Act/MMRemoval.m Sources/Core/Store/MMRemoval.m"
+moved = changed(lambda git, repo: removal_fixture(git, repo, True))
+emit("changed: a committed rename names its old and new path", both, moved)
+emit("changed: a committed rename reaches the old path's sections too", "act removal store wrapup", gate(*moved.split()))
+emit("changed: a staged rename names its old and new path", both,
+     changed(lambda git, repo: removal_fixture(git, repo, False)))
 
 sys.exit(1 if bad else 0)
