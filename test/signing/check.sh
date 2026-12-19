@@ -1,6 +1,8 @@
 # Exercise build.sh with fixture tools and an install that stays inside MINMACS_HOME.
 bs="$MINMACS_HOME/build-signing.$$"
-mkdir -p "$bs/bin" "$bs/tools" "$bs/Sources/Actor" "$bs/registry/clutter" "$bs/registry/remote" "$bs/packaging" "$bs/home"
+# With producers.tsv present, the probe packages both agents and clutter.
+mkdir -p "$bs/bin" "$bs/tools" "$bs/Sources/Actor" "$bs/packaging" "$bs/home" \
+  "$bs/registry/agents" "$bs/registry/clutter" "$bs/registry/remote"
 cp Info.plist "$bs/"
 cp tools/actor-lib.sh "$bs/tools/"
 sed 's|^LSREG=.*|LSREG="$PWD/bin/lsregister"|' build.sh >"$bs/build.sh"
@@ -61,8 +63,10 @@ bs_tty_build() {
   bs_run env -u MINMACS_SIGN_IDENTITY -u MINMACS_UNATTENDED "$@" \
     perl -e 'alarm shift; exec @ARGV' 20 /usr/bin/script -q /dev/null sh "$bs/build.sh" --no-install
 }
-bs_build --no-install
-check "build: a non-interactive build with no signing env succeeds" 0 "$?"
+bs_result=0
+bs_build --no-install || bs_result=$?
+[ "$bs_result" = 0 ] || tail -n 10 "$bs/build.out" >&2
+check "build: a non-interactive build with no signing env succeeds" 0 "$bs_result"
 check "build: a non-interactive build signs ad hoc by default" - "$(cat "$bs/signed")"
 check "build: a non-interactive build never calls security" "" "$(cat "$bs/security.log")"
 check "build: a build alone gives no restart instructions" 0 "$(grep -c 'Quit MinMacs' "$bs/build.out")"
