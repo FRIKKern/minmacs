@@ -24,12 +24,15 @@ FLOOR = 50e9
 root, bench = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 target = float(sys.argv[3]) * 1e9 if len(sys.argv) > 3 else 20e9
 home_env = os.environ.get("MINMACS_HOME", "")
-os.makedirs(root, exist_ok=True)
+# Both refusals come before the first write: a root outside MINMACS_HOME, or on a volume under the floor, is never made.
 if not home_env or not (os.path.realpath(root) + "/").startswith(os.path.realpath(home_env).rstrip("/") + "/"):
     sys.exit("clutterfix: the clutter root must lie inside MINMACS_HOME")
 
 
 def free(path):
+    # The nearest folder that exists, since the root is made only once the floor is cleared.
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
     s = os.statvfs(path)
     return s.f_bavail * s.f_frsize
 
@@ -38,6 +41,7 @@ before = free(root)
 if before < FLOOR:
     print("clutterfix: %.1f GB free, under the 50 GB floor; nothing made" % (before / 1e9), file=sys.stderr)
     sys.exit(3)
+os.makedirs(root, exist_ok=True)
 
 libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
 libc.clonefile.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
