@@ -41,7 +41,7 @@ if clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O
   -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va_lib" \
   -framework Foundation -framework Security -framework LocalAuthentication -o "$va/bin/approval"; then
   fixture_run 5 "$va/bin/approval" "$va"
-  check "actor: approval pages, delays, exact binding, expiry and single use" 0 "$?"
+  check "actor: approval pages, delays, Studio STOP, exact binding, expiry and single use" 0 "$?"
   # Only a contract mismatch counts. A surviving mutant, crash or timeout fails.
   for va_fault in other-action expired spent missing accept-all reject-all; do
     fixture_run 5 "$va/bin/approval" "$va" "$va_fault"
