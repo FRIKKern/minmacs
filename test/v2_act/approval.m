@@ -35,7 +35,22 @@ static uint64_t instant(void) {
     return after;
 }
 
-static int contract(MMActor *a,const MMApproval *plan) {
+// Faults live only in this fixture. Keep the same oracle and the same
+// MMApprove. A stale consumer uses the result for a different hash or
+// freezes the clock while approval is pending.
+static bool attempt(MMActor *a,const char *fault) {
+    bool swap=!strcmp(fault,"other-action") && change==OtherHash;
+    if (swap) change=Same;
+    if (!strcmp(fault,"expired") && after>=pending.expires) after=before;
+    if (!strcmp(fault,"missing") && !a->decision) a->decision="approve";
+    bool approved=MMApprove(a,&pending);
+    if (swap) pending.hash[63]='b';
+    if (!strcmp(fault,"accept-all")) return true;
+    if (!strcmp(fault,"reject-all")) return false;
+    return approved;
+}
+
+static int contract(MMActor *a,const MMApproval *plan,const char *fault) {
     const char *modes[]={"reversible","permanent","undo"};
     const char *decisions[]={"approve","cancel","unavailable",NULL};
     const char *changes[]={"same","hash","request","peer","mode","rid","target","challenge"};
@@ -69,7 +84,7 @@ static int contract(MMActor *a,const MMApproval *plan) {
         change=(enum Change)c;
         a->decision=decisions[d];
         bool want=windows[w].live && c==Same && decisions[d] && !strcmp(decisions[d],"approve");
-        bool got=MMApprove(a,&pending);
+        bool got=attempt(a,fault);
         if (got!=want) {
             fprintf(stderr,"approval mismatch: %s %s %s %u->%u expiry %u got %d want %d\n",
                     modes[m],decisions[d] ?: "missing",changes[c],windows[w].in,windows[w].out,
@@ -89,7 +104,12 @@ static int contract(MMActor *a,const MMApproval *plan) {
             change=Same;
             before=after=1001;
             reads=0;
-            assert(!MMApprove(a,&pending) && reads==1);
+            if (!strcmp(fault,"spent")) pending.monoApprovedAt=0;
+            if (MMApprove(a,&pending)) {
+                fprintf(stderr,"approval mismatch: %s accepted a spent binding\n",modes[m]);
+                return 42;
+            }
+            assert(reads==1);
         }
     }
     assert(cases==960 && allowed==6);
@@ -98,7 +118,7 @@ static int contract(MMActor *a,const MMApproval *plan) {
 }
 
 int main(int argc,char **argv) {
-    assert(argc==2);
+    assert(argc==2 || argc==3);
     bool approve;
     unsigned delay;
     assert(MMApprovalDelay("delay_approve:0",&approve,&delay) && approve && delay==0);
@@ -137,7 +157,7 @@ int main(int argc,char **argv) {
     pages=MMApprovalPages(&many);
     assert(pages.count>1 && [pages.lastObject hasSuffix:@"64. P1 /fixture/tree-63"]);
     for (NSString *page in pages) assert([page hasPrefix:@"permanent · cannot be undone\n"]);
-    int result=contract(&a,&plan);
+    int result=contract(&a,&plan,argc==3 ? argv[2] : "");
     close(fd);
     return result;
 }
