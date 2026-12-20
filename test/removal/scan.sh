@@ -13,7 +13,7 @@ scan Sources test/removal/scan.tsv
 fx=$(mktemp -d test/removal/scan.XXXXXXXX)
 trap 'rm -rf -- "$fx"' EXIT
 mkdir -p "$fx/review/Core/Review" "$fx/actor/Actor" "$fx/empty" "$fx/unreadable" "$fx/stale" "$fx/extra" "$fx/moved" \
-    "$fx/force/Core/Act" "$fx/recursive" "$fx/task" "$fx/git" "$fx/command" "$fx/prune" \
+    "$fx/force/Core/Act" "$fx/recursive" "$fx/verbose" "$fx/uppercase" "$fx/task" "$fx/git" "$fx/command" "$fx/prune" \
     "$fx/include/Actor" "$fx/swift/Shell" "$fx/zero" "$fx/stdio" "$fx/at" "$fx/lookalike/Docs"
 : >"$fx/none.tsv"
 reject() {
@@ -41,6 +41,12 @@ reject force none 'unexpected removal: Core/Act/Probe.m:1 probe rm -f #1'
 
 echo '# rm -r fixture' >"$fx/recursive/Probe.sh"
 reject recursive none 'unexpected removal: Probe.sh:1 <file> rm -r #1'
+
+echo 'void probe(void) { system("rm -rfv fixture"); }' >"$fx/verbose/Probe.c"
+reject verbose none 'unexpected removal: Probe.c:1 probe rm -rfv #1'
+
+echo 'void probe(void) { system("rm -Rf fixture"); }' >"$fx/uppercase/Probe.c"
+reject uppercase none 'unexpected removal: Probe.c:1 probe rm -Rf #1'
 
 echo 'void probe(NSTask *task) { task.launchPath = @"/bin/rm"; }' >"$fx/task/Probe.m"
 reject task none 'unexpected removal: Probe.m:1 probe /bin/rm #1'

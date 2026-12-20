@@ -2,6 +2,12 @@
 
 NOT COVERED. A green scan only says that the spellings below occur where
 scan.tsv says, as often as it says. The scan does not see:
+- Unflagged `rm x` or `rm -- x`, or split arguments such as
+  `execlp("rm","rm","-rf",…)` and `@[@"/usr/bin/env", @"rm", @"-rf", p]`.
+- Git commands with options or prefixes such as `git -C x worktree remove`,
+  `then git worktree remove`, `exec git worktree remove` or
+  `/opt/homebrew/bin/git worktree remove`.
+- Computed arguments such as `@[@"worktree", flag ? @"remove" : @"prune", wt]`.
 - Other shell removals or commands assembled from variables and fragments.
 - Removal through macros, function pointers (`unlink` without a parenthesis)
   or dynamic selectors (NSSelectorFromString, performSelector:).
@@ -28,7 +34,9 @@ SKIPPED_NAMES = {".gitkeep"}
 OPERATION = re.compile(r"removeItemAt\w*"
                        r"|(?:unlinkat|unlink|rmdir|removefileat|removefile|\bremove)(?=\s*\()"
                        r"|emptyTrash"
-                       r"|(?<![\w.-])rm[ \t]+-(?P<flags>rf|fr|r|f)(?=$|[\s\"';&|)])"
+                       # Match a flag cluster containing f, r or R. Keep the old -rf
+                       # prefix match even when an unfamiliar suffix follows.
+                       r"|(?<![\w.-])rm[ \t]+-(?P<flags>[diIPvWx]*[fRr][dfiIPRrvWx]*(?![\w-])|rf)"
                        # A task can set its executable and arguments separately.
                        r'|(?<=")/bin/rm(?=")'
                        # Require a shell or string boundary to skip Git mentions in prose.
