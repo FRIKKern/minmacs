@@ -41,7 +41,14 @@ if clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O
   -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va_lib" \
   -framework Foundation -framework Security -framework LocalAuthentication -o "$va/bin/approval"; then
   fixture_run 5 "$va/bin/approval" "$va"
-else false; fi
-check "actor: strict delays, 299s, 300s before and after approval, and consumed challenge" 0 "$?"
+  check "actor: approval pages, delays, exact binding, expiry and single use" 0 "$?"
+  # Only a contract mismatch counts. A surviving mutant, crash or timeout fails.
+  for va_fault in other-action expired spent missing accept-all reject-all; do
+    fixture_run 5 "$va/bin/approval" "$va" "$va_fault"
+    check "actor: approval contract catches $va_fault" 42 "$?"
+  done
+else
+  check "actor: compile approval fixture" 0 "$?"
+fi
 fixture_run 180 python3 -IB test/v2_act/interrupt.py "$va/bin" "$va/bin/hud-peer"
 check "actor: startup without requests, real worker faults, restarts and undo under saturation" 0 "$?"
