@@ -84,6 +84,21 @@ check "release: rollback restores locohost" /usr/bin/true "$(readlink "$rl_links
 rl_inst --app "$APP" --prefix "$rl_fail"
 check "release: a retry acquires the lock and succeeds" 0 "$?"
 
+# A held lock is reported with its age and never removed. A lock past ten minutes is called stale.
+rl_lk="$rl/prefix-locked"; rl_lock="$rl_lk/Applications/.MinMacs.install.lock"
+mkdir -p "$rl_lock"
+rl_inst --app "$APP" --prefix "$rl_lk"
+check "release: a held lock refuses the install" 1 "$?"
+check "release: a fresh lock is reported as another install" yes "$(grep -q 'Another install holds the lock at .*seconds ago' "$rl/out.txt" && echo yes || echo no)"
+check "release: a fresh lock stays in place" yes "$([ -d "$rl_lock" ] && echo yes || echo no)"
+check "release: a refused install leaves no app" no "$([ -e "$rl_lk/Applications/MinMacs.app" ] && echo yes || echo no)"
+touch -t 200001010000 "$rl_lock"
+rl_inst --app "$APP" --prefix "$rl_lk"
+check "release: a stale lock refuses the install" 1 "$?"
+check "release: a stale lock is reported with its age" yes "$(grep -q 'Stale install lock at .*minutes old' "$rl/out.txt" && echo yes || echo no)"
+check "release: the stale report says how to clear it" yes "$(grep -q 'rmdir ".*\.MinMacs\.install\.lock"' "$rl/out.txt" && echo yes || echo no)"
+check "release: a stale lock is not removed silently" yes "$([ -d "$rl_lock" ] && echo yes || echo no)"
+
 rl_sy="$rl/prefix-linked"; mkdir -p "$rl_sy/Applications"
 ln -s "$rl_dest" "$rl_sy/Applications/MinMacs.app"
 rl_inst --app "$APP" --prefix "$rl_sy"
@@ -134,6 +149,9 @@ check "release: and its minmacs link reaches its binary" yes "$([ -x "$rl_p1/.lo
 rl_inst --app "$APP" --prefix "$rl_p1"
 check "release: a 2.x upgrade refuses an installed 1.x" 1 "$?"
 check "release: the installed 1.x remains intact" 1.2.0 "$(rl_id "$rl_p1/Applications/MinMacs.app" CFBundleShortVersionString)"
+rl_inst --app "$rl_one" --prefix "$rl_p1"
+check "release: a 1.x install refuses an installed 1.x" 1 "$?"
+check "release: and the refusal names 2.x" yes "$(grep -q 'Only an existing 2.x app can be replaced' "$rl/out.txt" && echo yes || echo no)"
 rl_inst --app "$rl_one" --prefix "$rl_p"
 check "release: refuse a downgrade over 2.x" 1 "$?"
 check "release: the installed 2.x remains intact" "$rl_want" "$(rl_id "$rl_dest" CFBundleShortVersionString)"
@@ -390,6 +408,13 @@ check "release: uninstall removes the app under the spaced prefix" no "$([ -e "$
 check "release: uninstall removes the link under the spaced prefix" no "$([ -L "$rl_s/.local/bin/minmacs" ] && echo yes || echo no)"
 check "release: each script's help ends before its code" 0 \
   "$(for s in install.sh uninstall.sh release.sh; do ./$s --help; done | grep -cE '^set -')"
+# The help is the whole comment block after the shebang, with no line cut off at its end.
+for s in install.sh uninstall.sh release.sh; do
+  check "release: $s --help prints its header's last line" \
+    "$(awk 'NR == 1 { next } !/^#/ { exit } { l = $0 } END { sub(/^# ?/, "", l); print l }' "$s")" "$(./$s --help | tail -1)"
+  check "release: $s --help prints every header line" \
+    "$(awk 'NR == 1 { next } !/^#/ { exit } { n++ } END { print n }' "$s")" "$(./$s --help | wc -l | tr -d ' ')"
+done
 
 echo "-- nothing outside the prefix"
 # build.sh runs python3, which keeps its bytecode in ~/Library/Caches/com.apple.python. Nothing else may be there.
