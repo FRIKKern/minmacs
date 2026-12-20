@@ -61,6 +61,8 @@ jobs:
         run: node scripts/check-readme.mjs
       - name: Check the app source list
         run: python3 -I tools/check-sources.py
+      - name: Check reviewed removal calls and negative controls
+        run: time bash test/removal/scan.sh
       - name: Every section of test/ in one shard; pick the macOS shards
         id: plan
         run: python3 -I tools/ci-plan.py
