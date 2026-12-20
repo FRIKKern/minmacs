@@ -34,9 +34,10 @@ SKIPPED_NAMES = {".gitkeep"}
 OPERATION = re.compile(r"removeItemAt\w*"
                        r"|(?:unlinkat|unlink|rmdir|removefileat|removefile|\bremove)(?=\s*\()"
                        r"|emptyTrash"
-                       # Match a flag cluster containing f, r or R. Keep the old -rf
-                       # prefix match even when an unfamiliar suffix follows.
-                       r"|(?<![\w.-])rm[ \t]+-(?P<flags>[diIPvWx]*[fRr][dfiIPRrvWx]*(?![\w-])|rf)"
+                       # Prefer the full flag cluster. Keep the original literal as a
+                       # fallback even after a C escape such as \n or \t.
+                       r"|(?<![\w.-])rm[ \t]+-(?P<flags>[diIPvWx]*[fRr][dfiIPRrvWx]*)(?![\w-])"
+                       r"|rm -rf"
                        # A task can set its executable and arguments separately.
                        r'|(?<=")/bin/rm(?=")'
                        # Require a shell or string boundary to skip Git mentions in prose.

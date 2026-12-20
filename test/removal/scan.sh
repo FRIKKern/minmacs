@@ -14,7 +14,7 @@ fx=$(mktemp -d test/removal/scan.XXXXXXXX)
 trap 'rm -rf -- "$fx"' EXIT
 mkdir -p "$fx/review/Core/Review" "$fx/actor/Actor" "$fx/empty" "$fx/unreadable" "$fx/stale" "$fx/extra" "$fx/moved" \
     "$fx/force/Core/Act" "$fx/recursive" "$fx/verbose" "$fx/uppercase" "$fx/task" "$fx/git" "$fx/command" "$fx/prune" \
-    "$fx/include/Actor" "$fx/swift/Shell" "$fx/zero" "$fx/stdio" "$fx/at" "$fx/lookalike/Docs"
+    "$fx/newline" "$fx/tab" "$fx/include/Actor" "$fx/swift/Shell" "$fx/zero" "$fx/stdio" "$fx/at" "$fx/lookalike/Docs"
 : >"$fx/none.tsv"
 reject() {
     local result
@@ -47,6 +47,15 @@ reject verbose none 'unexpected removal: Probe.c:1 probe rm -rfv #1'
 
 echo 'void probe(void) { system("rm -Rf fixture"); }' >"$fx/uppercase/Probe.c"
 reject uppercase none 'unexpected removal: Probe.c:1 probe rm -Rf #1'
+
+# One allowed unlink makes a missed command pass the scan. Preserve the
+# literal C escapes in the source so the character before rm is n or t.
+printf 'Probe.m\tprobe\tunlink\t1\tFixture allows the one real call.\n' >"$fx/unlink.tsv"
+printf '%s\n' 'void probe(void) { unlink(x); system("true\nrm -rf fixture"); }' >"$fx/newline/Probe.m"
+reject newline unlink 'unexpected removal: Probe.m:1 probe rm -rf #1'
+
+printf '%s\n' 'void probe(void) { unlink(x); system("true;\trm -rf fixture"); }' >"$fx/tab/Probe.m"
+reject tab unlink 'unexpected removal: Probe.m:1 probe rm -rf #1'
 
 echo 'void probe(NSTask *task) { task.launchPath = @"/bin/rm"; }' >"$fx/task/Probe.m"
 reject task none 'unexpected removal: Probe.m:1 probe /bin/rm #1'
@@ -101,8 +110,7 @@ echo 'void probe(void) { [a removeObject:x]; [a removeAllObjects]; [self remove:
 echo '// confirm -f; rm -read; "/bin/rmdir"; "git worktree removed"; "worktree", "list"' >>"$fx/lookalike/Probe.m"
 echo 'remove(path); unlinkat(fd, name, 0);' >"$fx/lookalike/Docs/README.md"
 : >"$fx/lookalike/Docs/.gitkeep"
-printf 'Probe.m\tprobe\tunlink\t1\tFixture allows the one real call.\n' >"$fx/lookalike.tsv"
-if ! result=$(scan "$fx/lookalike" "$fx/lookalike.tsv" 2>&1) \
+if ! result=$(scan "$fx/lookalike" "$fx/unlink.tsv" 2>&1) \
         || [[ "$result" != 'reviewed 1 matches in 1 of 1 source files' ]]; then
     echo "FAIL: lookalike ($result)" >&2
     exit 1
