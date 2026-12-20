@@ -1,9 +1,101 @@
 #include "Actor/MMAuth.h"
 #include <assert.h>
 
-static uint64_t before,after;
+// MMApprove only. A session here is one evaluation on one binding, bounded
+// by both its expiry and 300 monotonic seconds from start. Only an unchanged
+// binding and an affirmative decision inside both limits may pass. Evaluation
+// spends the attempt even on refusal. A preflight refusal skips evaluation.
+//
+// This does not test real LocalAuthentication, peer verification, plan creation,
+// HUD confirmation, actor restart/disconnect, dispatch or filesystem effects.
+// No actor process or target is needed. Paths below are display strings only.
+static MMApproval pending;
 static unsigned reads;
-static uint64_t instant(void) { return reads++ ? after : before; }
+static uint64_t before,after;
+
+enum Change { Same, OtherHash, OtherRequest, OtherPeer, OtherMode, OtherReturn, OtherTarget, OtherChallenge };
+static enum Change change;
+
+// MMApprove takes its private copy between the two clock reads. Change only
+// the live fixture on the second read, after the decision and before comparison.
+static uint64_t instant(void) {
+    if (!reads++) return before;
+    switch (change) {
+        case Same: break;
+        case OtherHash: pending.hash[63]='b'; break;
+        case OtherRequest: strcpy(pending.request,"two"); break;
+        case OtherPeer: pending.peer.cdhash[0]='b'; break;
+        case OtherMode:
+            strcpy(pending.mode,!strcmp(pending.mode,"reversible") ? "permanent" : "reversible");
+            break;
+        case OtherReturn: strcpy(pending.rid,"return-b"); break;
+        case OtherTarget: strcpy(pending.targets[1].path,"/fixture/changed"); break;
+        case OtherChallenge: pending.challenge[0]^=1; break;
+    }
+    return after;
+}
+
+static int contract(MMActor *a,const MMApproval *plan) {
+    const char *modes[]={"reversible","permanent","undo"};
+    const char *decisions[]={"approve","cancel","unavailable",NULL};
+    const char *changes[]={"same","hash","request","peer","mode","rid","target","challenge"};
+    // Expected clock reads and eligibility are data, independent of the gate.
+    // Expiry 1301 deliberately isolates the age cap from the plan deadline.
+    const struct { unsigned in,out,end,calls; bool live; } windows[]={
+        {1000,1299,1300,2,true}, {1299,1299,1300,2,true},
+        {1000,1300,1300,2,false}, {1300,1300,1300,1,false},
+        {1000,1050,1050,2,false}, {1050,1050,1050,1,false},
+        {1000,1300,1301,2,false}, {1300,1300,1301,1,false},
+        {1001,1000,1300,2,false}, {999,1000,1300,1,false}
+    };
+    unsigned cases=0,allowed=0;
+    for (unsigned m=0;m<sizeof modes/sizeof *modes;m++)
+    for (unsigned d=0;d<sizeof decisions/sizeof *decisions;d++)
+    for (unsigned c=0;c<sizeof changes/sizeof *changes;c++)
+    for (unsigned w=0;w<sizeof windows/sizeof *windows;w++) @autoreleasepool {
+        pending=*plan;
+        strcpy(pending.mode,modes[m]);
+        memset(pending.hash,'a',64);
+        strcpy(pending.peer.cdhash,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        if (strcmp(pending.mode,"permanent")) {
+            pending.count=1;
+            memset(pending.targets,0,sizeof pending.targets);
+        }
+        if (!strcmp(pending.mode,"undo")) strcpy(pending.rid,"return-a");
+        pending.expires=windows[w].end;
+        before=windows[w].in;
+        after=windows[w].out;
+        reads=0;
+        change=(enum Change)c;
+        a->decision=decisions[d];
+        bool want=windows[w].live && c==Same && decisions[d] && !strcmp(decisions[d],"approve");
+        bool got=MMApprove(a,&pending);
+        if (got!=want) {
+            fprintf(stderr,"approval mismatch: %s %s %s %u->%u expiry %u got %d want %d\n",
+                    modes[m],decisions[d] ?: "missing",changes[c],windows[w].in,windows[w].out,
+                    windows[w].end,got,want);
+            return 42;
+        }
+        cases++;
+        allowed+=got;
+        assert(reads==windows[w].calls);
+        assert(pending.monoApprovedAt==(reads==2 ? after : 0));
+        const unsigned char zero[32]={0};
+        assert(!memcmp(pending.challenge,zero,sizeof zero));
+        if (reads==2) {
+            // Retry with a yes and valid time, so neither cancellation nor
+            // expiry can mask a missing single-use check.
+            a->decision="approve";
+            change=Same;
+            before=after=1001;
+            reads=0;
+            assert(!MMApprove(a,&pending) && reads==1);
+        }
+    }
+    assert(cases==960 && allowed==6);
+    printf("approval: %u cases, %u allowed, %u denied\n",cases,allowed,cases-allowed);
+    return 0;
+}
 
 int main(int argc,char **argv) {
     assert(argc==2);
@@ -45,20 +137,7 @@ int main(int argc,char **argv) {
     pages=MMApprovalPages(&many);
     assert(pages.count>1 && [pages.lastObject hasSuffix:@"64. P1 /fixture/tree-63"]);
     for (NSString *page in pages) assert([page hasPrefix:@"permanent · cannot be undone\n"]);
-    for (unsigned i=0;i<6;i++) {
-        a.decision=i==4 ? "cancel" : i==5 ? "unavailable" : "approve";
-        reads=0;
-        before=1000+(i==1 ? 300 : i==0 ? 299 : 0);
-        after=1000+(i==2 ? 300 : 299);
-        MMApproval b=plan;
-        assert(MMApprove(&a,&b)==(i==0 || i==3));
-        if (i==1) assert(reads==1);
-        else {
-            assert(b.monoApprovedAt==after && reads==2);
-            unsigned char zero[32]={0};
-            assert(!memcmp(b.challenge,zero,sizeof zero));
-            assert(!MMApprove(&a,&b));
-        }
-    }
+    int result=contract(&a,&plan);
     close(fd);
+    return result;
 }
