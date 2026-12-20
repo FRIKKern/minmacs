@@ -21,6 +21,7 @@
 #   <prefix>/.local/bin/locohost   a link to the same binary, for a 2.x app. Run under that name it takes LocoHost 1.x commands.
 # Replace only an unlinked 2.x app with 2.x. Keep the previous bundle and report its path.
 # Leave a standalone locohost alone. Refuse a standalone minmacs.
+# A lock older than ten minutes is reported as stale, with how to clear it. Nothing removes it for you.
 #
 # With a prefix other than $HOME the script only copies and links. It never stops, launches or registers an app,
 # so tests run it inside their own folder.
@@ -45,7 +46,7 @@ while [ $# -gt 0 ]; do
     --no-checksum) NO_SUM=1; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
     --login) LOGIN=1; shift ;;
-    -h|--help) sed -n '2,25p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0" 2>/dev/null; exit 0 ;;
     *) die "unknown option $1. Try --help." ;;
   esac
 done
@@ -61,6 +62,7 @@ BUNDLE_ID=no.guerrilla.minmacs
 
 BIN="$DEST/Contents/MacOS/MinMacs"
 LOCK="$APPS/.MinMacs.install.lock"
+LOCK_STALE=600
 TMP=""; TMP_ID=""; STAGE=""; LINKS=""; LOCKED=0; SWAPPING=0
 MM_LINK_ID=""; LH_LINK_ID=""
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -170,7 +172,18 @@ OS=$(sw_vers -productVersion | cut -d. -f1)
 
 # 2. Reject unsafe replacements and verify the staged copy before asking anyone to quit.
 mkdir -p "$APPS" "$BINDIR"
-mkdir "$LOCK" 2>/dev/null || die "Cannot acquire install lock at $LOCK"
+# A crash can leave the lock behind. Report its age so the person can tell a stale lock from a running install.
+take_lock() {
+  mkdir "$LOCK" 2>/dev/null && return 0
+  [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || die "Cannot acquire install lock at $LOCK"
+  since=$(stat -f %m "$LOCK" 2>/dev/null) || die "Cannot acquire install lock at $LOCK"
+  age=$(( $(date +%s) - since ))
+  if [ "$age" -ge "$LOCK_STALE" ]; then
+    die "Stale install lock at $LOCK: it is $((age / 60)) minutes old, and an install takes less than $((LOCK_STALE / 60)) minutes. If no install.sh is running, remove it with: rmdir \"$LOCK\""
+  fi
+  die "Another install holds the lock at $LOCK, taken $age seconds ago. Run this again when it finishes."
+}
+take_lock
 LOCKED=1
 [ ! -L "$DEST" ] || die "Refusing to replace a linked app"
 PREVIOUS_ID=""
