@@ -33,8 +33,15 @@ its hash and read-only status are verified.
 
 Outside the isolated trial, `install.sh` verifies the staged copy before
 requesting quit. A fresh install can still use the default legacy release.
-An upgrade requires two 2.x bundles. Linked apps and a standalone
-`minmacs` are refused. An unrelated standalone `locohost` stays in place.
+An upgrade requires two 2.x bundles. An installed 1.x app is never
+replaced, so installing 1.x over 1.x is refused too, as is 2.x over 1.x.
+Linked apps and a standalone `minmacs` are refused. An unrelated
+standalone `locohost` stays in place.
+
+Each install holds `Applications/.MinMacs.install.lock` while it runs. A
+second install reports the lock and its age. A lock older than ten
+minutes is reported as stale, with the `rmdir` command that clears it.
+Nothing removes it for you. Check that no `install.sh` is running first.
 
 Save the printed paths to `previous.app` and any replaced CLI links.
 A failed swap, link update, version check or launch request triggers
