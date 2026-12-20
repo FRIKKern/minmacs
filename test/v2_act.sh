@@ -38,12 +38,13 @@ if $va_cc test/v2_act/ringcheck.c "$va_lib" -o "$va/bin/ringcheck"; then
 else false; fi
 check "actor: WAL import, gaps, 23 owners, archive, index CRC and oldest open undo once" 0 "$?"
 if clang -fobjc-arc -DMM_ACTOR_BUILD=1 -DMM_TEST_MODE=1 -Wall -Wextra -Werror -O2 -mmacosx-version-min=14.0 \
-  -ISources test/v2_act/approval.m Sources/Actor/MMAuth.m "$va_lib" \
+  -ISources test/v2_act/approval.m "$va_lib" \
   -framework Foundation -framework Security -framework LocalAuthentication -o "$va/bin/approval"; then
   fixture_run 5 "$va/bin/approval" "$va"
   check "actor: approval pages, delays, Studio STOP, exact binding, expiry and single use" 0 "$?"
   # Only a contract mismatch counts. A surviving mutant, crash or timeout fails.
-  for va_fault in other-action expired spent missing accept-all reject-all; do
+  for va_fault in other-action other-peer other-request other-return other-mode late-copy \
+                  expired spent missing accept-all reject-all; do
     fixture_run 5 "$va/bin/approval" "$va" "$va_fault"
     check "actor: approval contract catches $va_fault" 42 "$?"
   done
