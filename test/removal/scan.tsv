@@ -1,22 +1,31 @@
 # Path from Sources	Function or selector	Operation	Count	Reviewed reason
 # Spellings and counts only. See "NOT COVERED" at the top of scan.py for what the scan does not see.
-# remove( and removefileat( are scanned too and have zero matches in Sources.
+# remove(, removefileat( and the exact "/bin/rm" literal have zero matches in Sources.
+# Git argument pairs (argv) count separately from command text in strings.
 Actor/MMJournal.c	compact	unlinkat	1	Clear the private .compact scratch file before rewriting retained journal rows.
 Actor/MMLegacy.m	writePlan	unlinkat	1	Clear a private .migrate-plan.pending left by an interrupted plan writer.
 Actor/MMMigrateV2.c	MMPublish	unlinkat	1	Clear the private pending file before exclusively publishing migration data.
 Actor/MMMigrateV2.c	snapshot	unlinkat	1	Refresh only owned single-link SQLite copies in the archive's legacy-staging directory.
+Actor/MMPermanent.c	git	git worktree remove (argv)	1	The observed permanent P1 path runs plain worktree removal after the final inventory and identity checks. The other branch verifies the ref.
 Actor/MMPermanent.c	worktree	unlinkat	1	MM_TEST_MODE watch-event fault removes the transient file it just created to exercise the veto.
 Actor/MMQuarantine.c	erase	unlinkat	1	Permanent P2 removal walks the approved inventory bottom-up and rechecks identity and Studio stop before unlinking.
 Actor/MMQuarantine.c	retireSeal	unlinkat	1	Retire the commit seal matched to the consenting journal entry and checkpoint.
 Actor/MMQuarantine.c	tidy	unlinkat	2	With the payload gone, remove the validated manifest and the empty receipt directory.
+Actor/MMReturn.c	MMRunAction	git worktree remove (argv)	1	Reversible removal saves the checkout, Git administration files and verified bundle before asking Git to remove the worktree.
 Actor/MMWorktree.c	MMForgetWorktree	unlinkat	1	Retire the private P1 manifest named by a validated receipt ID in the journal directory.
 Actor/minmacs_act_main.m	serve	unlinkat	1	Clear the private act.sock socket before binding the actor endpoint.
+Core/Act/MMLid.m	+installRule:	rm -f	1	The administrator script removes the fixed /etc/sudoers.d/insomnia rule if writing, chmod or visudo validation fails.
 Core/Act/MMRemovalApply.m	Unlink	removeItemAtPath	1	Legacy Act's checked removal helper for approved paths, staged items and eligible Trash entries.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyStagingFolder	unlinkat	1	Remove only fixed metadata names after checking the staging directory and its contents.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyStagingFolder	rmdir	1	Drop the empty staging folder only while its descriptor still matches the path.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyTrashHolder	rmdir	1	Drop an empty Trash holder only after checking its location and recorded identity.
 Core/Act/MMRemovalApply.m	MMRemovalDropUndoLock	unlinkat	1	Release a family-undo lock only if the open file still matches the lock path.
 Core/Act/MMRemovalStaging.m	WriteItems	unlinkat	1	Discard the newly created temporary list after a failed write or rename.
+Core/Act/MMWorktreeAct.m	MMWorktreePrune	git worktree prune (argv)	1	With legacy effects enabled, ask Git to prune stale worktree registrations in the supplied repository.
+Core/Act/MMWorktreeAct.m	RemoveAcrossVolumes	git worktree remove (argv)	1	Across volumes, remove the original checkout without force after saving ignored files and rechecking recoverability and identity.
+Core/Act/MMWorktreeAct.m	RemoveAcrossVolumes	git worktree remove	1	Diagnostic string when Git refuses to remove the original checkout.
+Core/Act/MMWorktreeAct.m	RemoveStaged	git worktree remove (argv)	1	Remove the guarded staged checkout without force after saving recovery files, rechecking identity and recording the removal step.
+Core/Act/MMWorktreeAct.m	RemoveStaged	git worktree remove	1	Diagnostic string when Git refuses to remove the staged checkout.
 Core/Review/MMInvestigate.m	-runReserved:subject:request:tier:system:schema:json:error:	removeItemAtPath	1	Discard the investigation's UUID audit file after reading it into the result.
 Core/Review/MMModel.m	RunClaude	removeItemAtPath	2	Clean up the private CallDir on cancellation or after the CLI returns, never a supplied working directory.
 Core/Runtime/MMCoreSocket.m	RemoveSocket	unlink	1	Remove the staged socket after matching it against the expected socket.
@@ -32,4 +41,5 @@ Core/V2/MMRing.c	initialize	unlinkat	1	Discard the temporary ring on failed vali
 Core/V2/MMState.c	recover	unlinkat	1	Recover a pending state write only after matching its generated name, epoch and file identity.
 Core/V2/MMState.c	replace	unlinkat	1	Discard the same temporary state file after an unsuccessful replacement.
 Daemon/MMServer.c	MMListen	unlinkat	1	Clear the private core.sock socket in the pinned directory before binding.
+Experts/WorkForest/MMWFCLI.m	Prune	git worktree prune	1	The dry-run JSON names the command in the would field and returns before calling MMWorktreePrune.
 Shell/MMObservatoryFeed.m	MMWriteQuiet	unlinkat	1	Discard the exclusively created quiet-setting temporary file after failed publication.
