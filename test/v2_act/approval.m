@@ -1,27 +1,46 @@
+#define __STDC_WANT_LIB_EXT1__ 1
 #include "Actor/MMAuth.h"
 #include <assert.h>
 
 // MMApprove only. A session here is one evaluation on one binding, bounded
 // by both its expiry and 300 monotonic seconds from start. Only an unchanged
-// binding and an affirmative decision inside both limits may pass. Evaluation
-// spends the attempt even on refusal. A preflight refusal skips evaluation.
+// binding, an affirmative decision inside both limits and Studio STOP clear
+// at entry and return may pass. Evaluation spends even a refused attempt.
+// A preflight refusal skips evaluation.
 //
 // This does not test real LocalAuthentication, peer verification, plan creation,
 // HUD confirmation, actor restart/disconnect, dispatch or filesystem effects.
 // No actor process or target is needed. Paths below are display strings only.
 static MMApproval pending;
+static MMActor *actor;
 static unsigned reads;
+static bool reviewed,lateCopy,stopOnReturn;
 static uint64_t before,after;
 
-enum Change { Same, OtherHash, OtherRequest, OtherPeer, OtherMode, OtherReturn, OtherTarget, OtherChallenge };
+enum Change { Same, OtherHash, OtherRequest, OtherPeer, OtherMode, OtherReturn, OtherTarget, OtherChallenge, DuringReview };
 static enum Change change;
 
-// MMApprove takes its private copy between the two clock reads. Change only
-// the live fixture on the second read, after the decision and before comparison.
-static uint64_t instant(void) {
-    if (!reads++) return before;
-    switch (change) {
-        case Same: break;
+// In test mode evaluate() checks MMFault after building the permanent
+// pages, before reading the simulated decision. Intercept just that probe
+// in this translation unit, without a worker, a sleep or a review file.
+static const char *reviewProbe(const MMApproval *snapshot) {
+    if (change==DuringReview) {
+        reviewed=true;
+        pending.hash[63]='b';
+        // Only the mutant refreshes MMApprove's writable local copy through
+        // evaluate's read-only view, as if it were first taken this late.
+        if (lateCopy) *(MMApproval *)snapshot=pending;
+    }
+    return NULL;
+}
+#define MMFault reviewProbe(b)
+#include "Actor/MMAuth.m"
+#undef MMFault
+
+static void changeBinding(enum Change field) {
+    switch (field) {
+        case Same:
+        case DuringReview: break;
         case OtherHash: pending.hash[63]='b'; break;
         case OtherRequest: strcpy(pending.request,"two"); break;
         case OtherPeer: pending.peer.cdhash[0]='b'; break;
@@ -32,19 +51,36 @@ static uint64_t instant(void) {
         case OtherTarget: strcpy(pending.targets[1].path,"/fixture/changed"); break;
         case OtherChallenge: pending.challenge[0]^=1; break;
     }
+}
+
+// The second read is after the reply but before the final binding and
+// STOP checks. Both directory descriptors point into the fixture.
+static uint64_t instant(void) {
+    if (!reads++) return before;
+    if (stopOnReturn) actor->stop=true;
+    changeBinding(change);
     return after;
 }
 
-// Faults live only in this fixture. Keep the same oracle and the same
-// MMApprove. A stale consumer uses the result for a different hash or
-// freezes the clock while approval is pending.
+// A stale consumer applies an approval to a different binding by deferring
+// exactly one change until after the gate has compared its private copy.
 static bool attempt(MMActor *a,const char *fault) {
-    bool swap=!strcmp(fault,"other-action") && change==OtherHash;
-    if (swap) change=Same;
+    const struct { const char *name; enum Change field; } swaps[]={
+        {"other-action",OtherHash}, {"other-peer",OtherPeer}, {"other-request",OtherRequest},
+        {"other-return",OtherReturn}, {"other-mode",OtherMode}
+    };
+    enum Change deferred=Same;
+    for (unsigned i=0;i<sizeof swaps/sizeof *swaps;i++) {
+        if (change!=swaps[i].field || strcmp(fault,swaps[i].name)) continue;
+        if (change==OtherReturn && !*pending.rid) continue; // swap two Undo IDs
+        deferred=change;
+        change=Same;
+        break;
+    }
     if (!strcmp(fault,"expired") && after>=pending.expires) after=before;
     if (!strcmp(fault,"missing") && !a->decision) a->decision="approve";
     bool approved=MMApprove(a,&pending);
-    if (swap) pending.hash[63]='b';
+    changeBinding(deferred);
     if (!strcmp(fault,"accept-all")) return true;
     if (!strcmp(fault,"reject-all")) return false;
     return approved;
@@ -53,7 +89,10 @@ static bool attempt(MMActor *a,const char *fault) {
 static int contract(MMActor *a,const MMApproval *plan,const char *fault) {
     const char *modes[]={"reversible","permanent","undo"};
     const char *decisions[]={"approve","cancel","unavailable",NULL};
-    const char *changes[]={"same","hash","request","peer","mode","rid","target","challenge"};
+    const char *changes[]={"same","hash","request","peer","mode","rid","target","challenge","during-review"};
+    const char *stops[]={"clear","entry","return"};
+    actor=a;
+    lateCopy=!strcmp(fault,"late-copy");
     // Expected clock reads and eligibility are data, independent of the gate.
     // Expiry 1301 deliberately isolates the age cap from the plan deadline.
     const struct { unsigned in,out,end,calls; bool live; } windows[]={
@@ -63,11 +102,15 @@ static int contract(MMActor *a,const MMApproval *plan,const char *fault) {
         {1000,1300,1301,2,false}, {1300,1300,1301,1,false},
         {1001,1000,1300,2,false}, {999,1000,1300,1,false}
     };
-    unsigned cases=0,allowed=0;
+    unsigned cases=0,allowed=0,retries=0;
+    enum { Clear, StopAtEntry, StopAtReturn } stop;
+    for (stop=Clear;stop<=StopAtReturn;stop++)
     for (unsigned m=0;m<sizeof modes/sizeof *modes;m++)
     for (unsigned d=0;d<sizeof decisions/sizeof *decisions;d++)
     for (unsigned c=0;c<sizeof changes/sizeof *changes;c++)
     for (unsigned w=0;w<sizeof windows/sizeof *windows;w++) @autoreleasepool {
+        // Only permanent approval presents review pages.
+        if (c==DuringReview && strcmp(modes[m],"permanent")) continue;
         pending=*plan;
         strcpy(pending.mode,modes[m]);
         memset(pending.hash,'a',64);
@@ -82,24 +125,30 @@ static int contract(MMActor *a,const MMApproval *plan,const char *fault) {
         after=windows[w].out;
         reads=0;
         change=(enum Change)c;
+        reviewed=false;
+        a->stop=stop==StopAtEntry;
+        stopOnReturn=stop==StopAtReturn;
         a->decision=decisions[d];
-        bool want=windows[w].live && c==Same && decisions[d] && !strcmp(decisions[d],"approve");
+        bool want=stop==Clear && windows[w].live && c==Same && decisions[d] && !strcmp(decisions[d],"approve");
         bool got=attempt(a,fault);
         if (got!=want) {
-            fprintf(stderr,"approval mismatch: %s %s %s %u->%u expiry %u got %d want %d\n",
-                    modes[m],decisions[d] ?: "missing",changes[c],windows[w].in,windows[w].out,
+            fprintf(stderr,"approval mismatch: STOP=%s %s %s %s %u->%u expiry %u got %d want %d\n",
+                    stops[stop],modes[m],decisions[d] ?: "missing",changes[c],windows[w].in,windows[w].out,
                     windows[w].end,got,want);
             return 42;
         }
         cases++;
         allowed+=got;
-        assert(reads==windows[w].calls);
+        assert(reads==(stop==StopAtEntry ? 1 : windows[w].calls));
+        assert(reviewed==(c==DuringReview && reads==2));
         assert(pending.monoApprovedAt==(reads==2 ? after : 0));
         const unsigned char zero[32]={0};
         assert(!memcmp(pending.challenge,zero,sizeof zero));
         if (reads==2) {
             // Retry with a yes and valid time, so neither cancellation nor
             // expiry can mask a missing single-use check.
+            retries++;
+            a->stop=stopOnReturn=false;
             a->decision="approve";
             change=Same;
             before=after=1001;
@@ -112,8 +161,8 @@ static int contract(MMActor *a,const MMApproval *plan,const char *fault) {
             assert(reads==1);
         }
     }
-    assert(cases==960 && allowed==6);
-    printf("approval: %u cases, %u allowed, %u denied\n",cases,allowed,cases-allowed);
+    assert(cases==3000 && allowed==6 && retries==1200);
+    printf("approval: %u cases, %u allowed, %u denied, %u retries\n",cases,allowed,cases-allowed,retries);
     return 0;
 }
 
