@@ -46,6 +46,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 - A worktree whose HEAD is on no remote but is squash-merged is removed in Eager only, after a bundle is saved (decision 7). Cursor's and Conductor's worktrees are shown, never removed (decision 6).
 - WorkForest 0.1's `removed.json` records are imported, so `restore <0.1 id>` still works. 0.1 syntax works under the `workforest` name.
 - `fetch` is gone: MinMacs never fetches. The merged pull request check through `gh` is gone too.
+- A scan never fetches in a partial clone either: its git runs with `GIT_NO_LAZY_FETCH=1`, `--no-lazy-fetch` where git takes it, and process-local `-c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never`, so a missing object is never downloaded behind a read and no gc starts. A read that needs a missing object fails, and that answer never counts as merged.
 
 ### Changed from Noo-Noo
 - Clutter is a catalog of rows as data in registry/clutter. Only a path a listed row names may be acted on, and system folders, the home folder and symlinks are always refused.

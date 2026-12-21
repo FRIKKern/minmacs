@@ -23,7 +23,8 @@ MMRunResult MMRunTask(NSTask *task, NSData *input, NSTimeInterval timeout, NSDat
 MMRunResult MMRunInDirectory(NSString *path, NSArray<NSString *> *args, NSDictionary<NSString *, NSString *> *env,
                              int directory, NSTimeInterval timeout, NSData **outData, NSData **errData);
 
-/// P24. git, read-only by default, with LC_ALL=C, GIT_OPTIONAL_LOCKS=0, no prompts and no pager.
+/// P24. git, read-only by default, with LC_ALL=C, GIT_OPTIONAL_LOCKS=0, no prompts and no pager. In a partial clone it
+/// never fetches a missing object and never runs gc: MMGitScanOptions and GIT_NO_LAZY_FETCH=1, so such a read fails.
 /// Starts from WF Common.m:71-105. Returns stdout without the trailing newline, or nil when git could not run
 /// or timed out. status is git's exit status, -1 when it did not run. status may be NULL.
 /// It runs through MMRun and never on main: called on main it returns nil with status -1.
@@ -32,10 +33,15 @@ MMRunResult MMRunInDirectory(NSString *path, NSArray<NSString *> *args, NSDictio
 NSString *MMGit(NSString *dir, NSArray<NSString *> *args, NSTimeInterval timeout, int *status);
 /// nil when no real git is installed, so the Xcode stub never prompts. $MINMACS_GIT names another git, only with $MINMACS_HOME set.
 NSString *MMGitPath(void);
-/// What every git child gets on top of MMRun's clean environment: LC_ALL=C, GIT_OPTIONAL_LOCKS=0, no prompts,
-/// no pager, and XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, _SYSTEM and _NOSYSTEM from ours; MMRun passes HOME. For a
-/// caller that runs git through MMRun itself.
+/// What every git child gets on top of MMRun's clean environment: LC_ALL=C, GIT_OPTIONAL_LOCKS=0, GIT_NO_LAZY_FETCH=1,
+/// no prompts, no pager, and XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL, _SYSTEM and _NOSYSTEM from ours; MMRun passes HOME.
+/// For a caller that runs git through MMRun itself.
 NSDictionary<NSString *, NSString *> *MMGitEnvironment(void);
+/// The options before -C that every git of MMGit, MMGitInput and MMGitPatchIds gets, process-local and never written to
+/// a config file: -c gc.auto=0, -c maintenance.auto=false and -c protocol.allow=never, so a scan starts no gc and no
+/// fetch, lazy or explicit, and --no-lazy-fetch first when git takes it, 2.44 and later. Off main only: the first call
+/// for a git path asks it once whether it takes --no-lazy-fetch.
+NSArray<NSString *> *MMGitScanOptions(NSString *git);
 /// Trimmed text from a small git metadata file. why, when given, receives the errno of a failed file read.
 NSString *MMReadLine(NSString *path, int *why);
 /// A file git reads as one path, a .git file, commondir or a worktree's gitdir, read as git reads it: only the \n and
