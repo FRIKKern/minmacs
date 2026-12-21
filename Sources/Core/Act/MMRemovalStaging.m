@@ -22,6 +22,9 @@
 
 static NSString *const kMarker = @".minmacs", *const kIgnore = @".gitignore", *const kIgnoreSays = @"*\n";
 static NSString *const kItems = @".minmacs-items";
+// Issue #113: keep the list readable after a rename, even when the new inode, device and UUID take more room.
+static const NSUInteger kFileLimit = 16 << 20;
+static const NSUInteger kIdentityReserve = 256;
 
 BOOL MMRemovalStagingOwnName(NSString *name) {
     return [name isEqualToString:kMarker] || [name isEqualToString:kIgnore] || [name isEqualToString:kItems];
@@ -30,7 +33,7 @@ BOOL MMRemovalStagingOwnName(NSString *name) {
 /// The text of the folder's own file name: a plain file of this user's, read in one read that never follows a link
 /// and never opens a pipe, MMReadOwnPlain, issue #113. nil for anything else.
 static NSData *OwnRead(NSString *folder, NSString *name) {
-    return MMReadOwnPlain([folder stringByAppendingPathComponent:name], 16 << 20, NULL);
+    return MMReadOwnPlain([folder stringByAppendingPathComponent:name], kFileLimit, NULL);
 }
 
 static NSDictionary *DecodeItems(NSData *data) {
@@ -45,7 +48,7 @@ static NSString *Text(NSData *data) {
 static NSString *OwnText(NSString *folder, NSString *name) { return Text(OwnRead(folder, name)); }
 
 NSDictionary *MMRemovalStagingItemsAt(int dir, int *why) {
-    return DecodeItems(MMReadOwnPlainAt(dir, kItems, 16 << 20, why));
+    return DecodeItems(MMReadOwnPlainAt(dir, kItems, kFileLimit, why));
 }
 
 static int OpenNewFile(int dir, NSString *name) {
@@ -65,9 +68,9 @@ static BOOL WriteAndClose(int fd, NSData *data) {
 }
 
 /// Writes the whole list before publishing it. Both names are in the same open directory.
-static BOOL WriteItems(int dir, NSDictionary *all, BOOL newList) {
+static BOOL WriteItems(int dir, NSDictionary *all, BOOL newList, NSUInteger reserve) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:all options:0 error:nil];
-    if (!data) return NO;
+    if (!data || data.length > kFileLimit - reserve) return NO;
     NSString *temp = [kItems stringByAppendingFormat:@".%@", NSUUID.UUID.UUIDString];
     int fd = OpenNewFile(dir, temp);
     if (fd < 0) return NO;
@@ -86,7 +89,7 @@ BOOL MMRemovalStagingNoteItem(int dir, NSString *name, NSString *from, NSString 
     NSMutableDictionary *entry = [@{@"from": from, @"part": rid} mutableCopy];
     [entry addEntriesFromDictionary:identity ?: @{}];
     all[name] = entry;
-    return WriteItems(dir, all, newList);
+    return WriteItems(dir, all, newList, kIdentityReserve);
 }
 
 BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identity) {
@@ -98,7 +101,7 @@ BOOL MMRemovalStagingNoteIdentity(int dir, NSString *name, NSDictionary *identit
     [entry removeObjectsForKeys:@[@"ino", @"dev"]];
     [entry addEntriesFromDictionary:identity];
     all[name] = entry;
-    return WriteItems(dir, all, NO);
+    return WriteItems(dir, all, NO, 0);
 }
 
 NSString *MMRemovalStagingListsAnother(NSString *stagedAt) {
@@ -114,7 +117,7 @@ void MMRemovalStagingForgetItem(int dir, NSString *name) {
     NSMutableDictionary *all = [MMRemovalStagingItemsAt(dir, NULL) mutableCopy];
     if (!all[name]) return;
     [all removeObjectForKey:name];
-    (void)WriteItems(dir, all, NO);
+    (void)WriteItems(dir, all, NO, 0);
 }
 
 BOOL MMRemovalStagingMarkerSays(NSString *folder, NSString *rid) {
@@ -171,7 +174,7 @@ int MMRemovalStagingMake(NSString *folder, NSString *rid) {
     if (!DirectoryIsAt(dir, folder) || fstat(dir, &st) != 0 || st.st_uid != getuid()) goto done;
     // A repo that holds this folder never lists it as untracked. Write the marker last, after the ignore file.
     ok = made ? WriteNewText(dir, kIgnore, kIgnoreSays) && WriteNewText(dir, kMarker, rid)
-              : [Text(MMReadOwnPlainAt(dir, kMarker, 16 << 20, NULL)) isEqualToString:rid];
+              : [Text(MMReadOwnPlainAt(dir, kMarker, kFileLimit, NULL)) isEqualToString:rid];
 done:
     if (!ok && dir >= 0) close(dir);
     if (root >= 0) close(root);
