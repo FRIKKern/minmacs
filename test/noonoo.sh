@@ -492,7 +492,7 @@ PY
   echo "-- growth outside the catalog, issue #89"
   # Use a small home beside the catalog fixtures, sharing the same trends log.
   nn_daily="$nn/daily/home"
-  nn_sample() { nnr="$nn/daily" nnt home-sample "$1"; }
+  nn_sample() { (nnr="$nn/daily"; nnt home-sample "$1"); }
   mkdir -p "$nn_daily/Side projects/nested" "$nn_daily/.hidden" "$nn_daily/Unreadable/denied" \
     "$nn_daily/Documents" "$nn_daily/Library" "$nn_daily/.Trash"
   ln -s "$nn_daily/Side projects" "$nn_daily/Folder link"
