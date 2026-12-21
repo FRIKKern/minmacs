@@ -79,8 +79,9 @@ PYEOF
 cat >"$gr_git" <<'SHEOF'
 #!/bin/sh
 read -r failed <"$0.fail"
-case "$failed:${4-}:${5-}" in
-  batch:diff-tree:*|whole:diff:--no-color) exit 128 ;;
+# The subcommand follows --no-pager, after MMGitScanOptions and -C, whatever their number.
+case "$failed: $* " in
+  "batch:"*" --no-pager diff-tree "*|"whole:"*" --no-pager diff --no-color "*) exit 128 ;;
 esac
 exec /usr/bin/git "$@"
 SHEOF

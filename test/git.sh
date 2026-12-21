@@ -262,6 +262,7 @@ check "  and after the link moves to a main checkout on the same branch, it is a
 . test/git/outside.sh
 . test/git/resilience.sh
 . test/git/identity.sh
+. test/git/lazy.sh
 
 echo "-- bench: about 100 worktrees"
 GB="$G/bench/roots"; mkdir -p "$GB"

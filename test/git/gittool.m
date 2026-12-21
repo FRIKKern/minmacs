@@ -22,6 +22,8 @@
 //   saved <root> <path>                   a walk with the git queue held: what the last launch's cache shows, #318
 //   removed <root> <path> <how>           a fresh read of path, its checkout changed by how, then its removal, #318
 //   logged <root> <path>                  fresh reads of path known, unknown three times, known again: the log's rows, #318
+//   lazy <path> <blob> <base> <head>      in a partial clone, git's environment and options, a read of a missing blob
+//                                         through MMGit and a diff that needs it through MMGitPatchIds
 #import <Foundation/Foundation.h>
 #import "Core/Act/MMRemoval.h"
 #import "Core/Act/MMUndo.h"
@@ -275,6 +277,25 @@ static int PatchFailure(NSString *path) {
     });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     Print(@{ @"status": @(status) });
+    return 0;
+}
+
+/// Off main, in path, a partial clone that lacks blob: MMGitEnvironment's GIT_NO_LAZY_FETCH, MMGitScanOptions for
+/// MMGitPath, and the status of MMGit reading blob and of MMGitPatchIds diffing base and head, which needs blob.
+static int Lazy(NSString *path, NSString *blob, NSString *base, NSString *head) {
+    __block NSDictionary *j = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        int cat = -1, ids = -1;
+        NSString *catOut = MMGit(path, @[@"cat-file", @"-p", blob], 30, &cat);
+        NSString *idsOut = MMGitPatchIds(path, @[@"diff", @"--no-color", @"--no-ext-diff", @"--no-renames", base, head, @"--"],
+                                         nil, 30, &ids);
+        j = @{ @"env": MMGitEnvironment()[@"GIT_NO_LAZY_FETCH"] ?: NSNull.null, @"options": MMGitScanOptions(MMGitPath()) ?: @[],
+               @"cat": @(cat), @"catOut": catOut ?: NSNull.null, @"ids": @(ids), @"idsOut": idsOut ?: NSNull.null };
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    Print(j);
     return 0;
 }
 
@@ -1110,6 +1131,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"logged"] && a.count == 2) return Logged(a[0], a[1]);
         if ([cmd isEqualToString:@"patch-failure"] && a.count == 1) return PatchFailure(a[0]);
         if ([cmd isEqualToString:@"lost-gitfile"] && a.count == 2) return LostGitfile(a[0], a[1]);
+        if ([cmd isEqualToString:@"lazy"] && a.count == 4) return Lazy(a[0], a[1], a[2], a[3]);
         fprintf(stderr, "unknown command\n");
         return 2;
     }
