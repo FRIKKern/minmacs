@@ -776,6 +776,7 @@ int main(int argc, const char *argv[]) {
         else if ([mode isEqualToString:@"log-undo"]) LogUndo();
         else if ([mode isEqualToString:@"trash-list"]) TrashList();
         else if ([mode isEqualToString:@"log-fold"]) LogFold();
+        else if ([mode isEqualToString:@"log-outside"]) LogOutside();
         else if ([mode isEqualToString:@"pulls"]) Pulls();
         else if ([mode isEqualToString:@"insides"]) Insides();
         else if ([mode isEqualToString:@"insides-controller"]) InsidesController();
