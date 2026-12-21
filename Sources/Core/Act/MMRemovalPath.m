@@ -118,8 +118,11 @@ NSString *MMRemovalRealPath(NSString *path) {
     if ([path isEqualToString:@"/"] || [asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return real;
     NSString *folder = MMRemovalRealPath([path.stringByDeletingLastPathComponent stringByAppendingString:@"/."]);
     NSStringCompareOptions how = fold ? NSCaseInsensitiveSearch : 0;
+    // Its folder may swap names with another folder and back while the folder's own real path is read. Then both
+    // answers name the other folder, and the item that lies there now. So the answer must still name the item after.
     BOOL same = folder && [folder isEqualToString:real.stringByDeletingLastPathComponent]
-        && [real.lastPathComponent compare:asked options:how] == NSOrderedSame;
+        && [real.lastPathComponent compare:asked options:how] == NSOrderedSame
+        && lstat(real.fileSystemRepresentation, &now) == 0 && now.st_dev == st.st_dev && now.st_ino == st.st_ino;
     return same ? real : nil;
 }
 
