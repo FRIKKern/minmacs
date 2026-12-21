@@ -2,7 +2,7 @@
 // pipe never came back. A pipe or a socket is now never opened: its real path is the real path of its folder and
 // its own name as that folder lists it, and it is staged, put back and deleted by that name, as any other item is.
 // An item with a second name elsewhere, a hard link, goes by the name that was asked, and the other name stays.
-// And issue #98: an item renamed while its real path is read is never named by its new name.
+// And issue #98: an item renamed while its real path is read, or whose folder is, is never named by its new name.
 //
 //   Pipes ──▶ removaltest --pipe <case> <dir> ──▶ one line per check
 //             a second process, ended by its own alarm after kPipeLimit seconds
@@ -109,7 +109,8 @@ static void *AskOther(void *unused) {
 
 static char gSwapA[PATH_MAX], gSwapB[PATH_MAX];
 static volatile BOOL gSwapStop;
-/// Swaps the names of the files at gSwapA and gSwapB over and over, as a rename by someone else during a removal would.
+/// Swaps the names of the files or folders at gSwapA and gSwapB over and over, as a rename by someone else during a
+/// removal would.
 static void *SwapNames(void *unused) {
     while (!gSwapStop) (void)renameatx_np(AT_FDCWD, gSwapA, AT_FDCWD, gSwapB, RENAME_SWAP);
     return NULL;
@@ -275,6 +276,27 @@ static int PipeChild(NSString *which, NSString *dir) {
         gSwapStop = YES;
         if (swapping) pthread_join(swapper, NULL);
         Said([NSString stringWithFormat:@"%@ %lu %@", YN(swapping), (unsigned long)wrong, YN(named > 0)]);
+    } else if ([which isEqualToString:@"holders"]) {
+        // Issue #98, its folder: two folders, each with a file of one name a.txt, swap names for 3 s, while the real
+        // path of a.txt in the first is read. The answer lies in the first folder or is nil, never in the other.
+        NSString *a = [tree stringByAppendingPathComponent:@"h1"], *b = [tree stringByAppendingPathComponent:@"h2"];
+        NSString *asked = [a stringByAppendingPathComponent:@"a.txt"];
+        Write(asked, @"A=1");
+        Write([b stringByAppendingPathComponent:@"a.txt"], @"B=1");
+        NSString *real = [MMRemovalRealPath(tree) stringByAppendingPathComponent:@"h1/a.txt"];
+        strlcpy(gSwapA, a.fileSystemRepresentation, sizeof gSwapA);
+        strlcpy(gSwapB, b.fileSystemRepresentation, sizeof gSwapB);
+        pthread_t swapper;
+        BOOL swapping = real && pthread_create(&swapper, NULL, SwapNames, NULL) == 0;
+        NSUInteger named = 0, wrong = 0;
+        for (NSDate *until = [NSDate dateWithTimeIntervalSinceNow:3]; swapping && until.timeIntervalSinceNow > 0;) @autoreleasepool {
+            NSString *got = MMRemovalRealPath(asked);
+            if ([got isEqualToString:real]) named++;
+            else if (got) wrong++;
+        }
+        gSwapStop = YES;
+        if (swapping) pthread_join(swapper, NULL);
+        Said([NSString stringWithFormat:@"%@ %lu %@", YN(swapping), (unsigned long)wrong, YN(named > 0)]);
     } else return 2;
     return 0;
 }
@@ -355,6 +377,8 @@ static void Pipes(void) {
         @[@"pipe, waits: the person deletes it, and the file at its old path stays", @"nil gone NEWER=1 not listed"]]);
     PipeCase(@"rename", @[
         @[@"rename: while two files swap names for 3 s, the real path of the asked name is that name or nil, never the other, issue #98", @"yes 0 yes"]]);
+    PipeCase(@"holders", @[
+        @[@"rename: while two folders swap names for 3 s, the real path of a file asked in one lies in that one or is nil, never in the other, issue #98", @"yes 0 yes"]]);
     PipeCase(@"git", @[
         @[@"pipe: a folder whose .git is a pipe is read as no checkout, and the read comes back", @"no checkout"],
         @[@"pipe: a writer that waits on that .git pipe is not let through, since the pipe is never opened", @"still waits"]]);
