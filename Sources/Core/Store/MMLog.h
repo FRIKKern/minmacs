@@ -51,6 +51,10 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 /// Trends, such as "noonoo.disk.~/Library/Caches". Points sit in their own table, outside the append-only rows.
 /// One point per bucket is kept, and a newer value in the same bucket replaces it.
 - (void)addPoint:(NSString *)series value:(double)value at:(NSDate *)at bucket:(NSTimeInterval)bucket;
+/// Claims a bucket only if it was empty. NO also means the log could not record the claim.
+- (BOOL)claimPoint:(NSString *)series at:(NSDate *)at bucket:(NSTimeInterval)bucket;
+/// Dynamic series such as the daily home folders. The prefix is literal.
+- (NSArray<NSString *> *)pointSeriesWithPrefix:(NSString *)prefix;
 - (NSData *)points:(NSString *)series since:(NSDate *)since;   // packed MMTrendPoint values, oldest first
 /// Deletes the points of one series older than `before`, and returns how many went. Only the rows table is
 /// append-only: points are a trend's working set, and a series that keeps a few days prunes what is past them.

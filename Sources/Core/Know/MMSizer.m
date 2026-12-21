@@ -18,6 +18,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/vnode.h>
+#include <time.h>
 #include <unistd.h>
 
 static const NSTimeInterval kExactBudget = 30;   // seconds; past it exact gives the estimate
@@ -110,6 +111,7 @@ static void WalkDir(int dirfd, dev_t dev, BOOL atRoot, MMSize *size, BOOL (^stop
             if (f.dev != dev) continue;   // another volume mounted inside the tree
             if (type == VREG) visit(&f, dirfd, name);
             else if (type == VDIR) {
+                if (stop && stop()) break;
                 int sub = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
                 if (sub < 0) { size->errors++; continue; }
                 WalkDir(sub, dev, NO, size, stop, visit);
@@ -286,6 +288,24 @@ static BOOL MapExtents(int dirfd, const char *name, uint32_t inode, NSMutableDat
 }
 
 @implementation MMSizer
+
++ (NSNumber *)allocatedInDirectory:(int)fd untilUptime:(NSTimeInterval)deadline {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    MMSize size = {0};
+    NSMutableSet *linked = [NSMutableSet new];
+    __block uint64_t bytes = 0;
+    BOOL (^expired)(void) = ^BOOL { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (double)NSEC_PER_SEC >= deadline; };
+    WalkDir(fd, st.st_dev, YES, &size, expired, ^(const MMFileFacts *f, int dirfd, const char *name) {
+        if (f->links > 1) {
+            NSNumber *inode = @(f->fileID);
+            if ([linked containsObject:inode]) return;
+            [linked addObject:inode];
+        }
+        bytes += f->alloc;
+    });
+    return size.errors || expired() ? nil : @(bytes);
+}
 
 + (MMSize)quick:(NSString *)root {
     MMQuickTally *t = [MMQuickTally new];

@@ -168,6 +168,8 @@ extern NSNotificationName const MMClutterDidChangeNotification;
 - (MMClutterItem *)inspect:(MMClutterItem *)item;
 /// The trend of the whole volume's used bytes over the trend window, from the points the scans wrote. Issue #89.
 - (MMClutterTrend)volumeTrend;
+/// Top-level home folders measured on the latest daily pass with at least two readings. Log only, no walk.
+- (NSArray<NSDictionary *> *)homeFolderTrends;
 /// The row that lists path, or nil when no row does.
 - (MMClutterKind *)kindFor:(NSString *)path;
 /// Why path must not be touched, or nil when it may. Only a path a listed row names may ever be acted on.
