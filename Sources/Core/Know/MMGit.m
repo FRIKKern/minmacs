@@ -31,8 +31,12 @@ NSString *MMGitPath(void) {
 NSDictionary<NSString *, NSString *> *MMGitEnvironment(void) {
     static NSDictionary *env; static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // GIT_NO_LAZY_FETCH=1: in a partial clone (promisor remote, filter=blob:none) git never fetches a missing
+        // object behind a read's back, so a scan cannot pull gigabytes of packs. The read fails instead, and its
+        // answer is not known. Git 2.44 and later read it; older ones are stopped by MMGitScanOptions' protocol.allow.
         NSMutableDictionary *e = [@{ @"GIT_OPTIONAL_LOCKS": @"0", @"GIT_TERMINAL_PROMPT": @"0", @"GIT_PAGER": @"cat",
-                                     @"LC_ALL": @"C", @"GIT_ASKPASS": @"/usr/bin/false", @"SSH_ASKPASS": @"/usr/bin/false" } mutableCopy];
+                                     @"LC_ALL": @"C", @"GIT_ASKPASS": @"/usr/bin/false", @"SSH_ASKPASS": @"/usr/bin/false",
+                                     @"GIT_NO_LAZY_FETCH": @"1" } mutableCopy];
         NSDictionary *ours = NSProcessInfo.processInfo.environment;
         for (NSString *k in @[@"XDG_CONFIG_HOME", @"GIT_CONFIG_GLOBAL", @"GIT_CONFIG_SYSTEM", @"GIT_CONFIG_NOSYSTEM"]) if (ours[k]) e[k] = ours[k];
         env = e;
@@ -49,6 +53,30 @@ static NSDictionary<NSString *, NSString *> *PinnedEnvironment(NSDictionary<NSSt
     return e;
 }
 
+/// YES when git takes the --no-lazy-fetch option, git 2.44 and later. An older git stops at an option it does not
+/// know, so it is asked once per git path, off main, with no config of the person's or the repo's: `git
+/// --no-lazy-fetch version`. A probe that did not finish is not remembered and gives NO.
+static BOOL TakesNoLazyFetch(NSString *git) {
+    static NSMutableDictionary<NSString *, NSNumber *> *known; static dispatch_once_t once;
+    dispatch_once(&once, ^{ known = [NSMutableDictionary new]; });
+    @synchronized (known) { if (known[git]) return known[git].boolValue; }
+    NSDictionary *env = @{ @"GIT_CONFIG_NOSYSTEM": @"1", @"GIT_CONFIG_GLOBAL": @"/dev/null", @"GIT_TERMINAL_PROMPT": @"0",
+                           @"GIT_NO_LAZY_FETCH": @"1", @"LC_ALL": @"C" };
+    MMRunResult r = MMRun(git, @[@"--no-lazy-fetch", @"version"], nil, env, @"/", 5, NULL, NULL);
+    if (!r.didRun || r.timedOut || r.status < 0) return NO;
+    @synchronized (known) { known[git] = @(r.status == 0); }
+    return r.status == 0;
+}
+
+NSArray<NSString *> *MMGitScanOptions(NSString *git) {
+    // Process-local only: -c lives in this git's own environment and is never written to a config file.
+    // gc.auto=0 and maintenance.auto=false: a scan never starts git gc --auto or git maintenance in a person's repo.
+    // protocol.allow=never: no transport at all, so neither a lazy fetch of a missing object, on any git version,
+    // nor an explicit fetch can reach a remote from a scan.
+    NSArray *options = @[@"-c", @"gc.auto=0", @"-c", @"maintenance.auto=false", @"-c", @"protocol.allow=never"];
+    return git.length && TakesNoLazyFetch(git) ? [@[@"--no-lazy-fetch"] arrayByAddingObjectsFromArray:options] : options;
+}
+
 /// Runs git with input on stdin, pinned to pin's git dir and work tree when pin is given. The CLI and the checks may
 /// call it from any thread but main.
 NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *input, NSTimeInterval timeout,
@@ -58,8 +86,9 @@ NSString *MMGitPinnedInput(NSString *dir, NSArray<NSString *> *args, NSData *inp
     NSString *git = MMGitPath();
     if (!git || !dir.length) return nil;
     NSData *out = nil;
-    MMRunResult r = MMRun(git, [@[@"-C", dir, @"--no-pager"] arrayByAddingObjectsFromArray:args ?: @[]], input,
-                          PinnedEnvironment(pin), nil, timeout, &out, NULL);
+    NSArray *all = [[MMGitScanOptions(git) arrayByAddingObjectsFromArray:@[@"-C", dir, @"--no-pager"]]
+                    arrayByAddingObjectsFromArray:args ?: @[]];
+    MMRunResult r = MMRun(git, all, input, PinnedEnvironment(pin), nil, timeout, &out, NULL);
     if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     NSString *s = [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];
@@ -98,11 +127,15 @@ NSString *MMGitPinnedPatchIds(NSString *dir, NSArray<NSString *> *args, NSData *
     if (NSThread.isMainThread) return nil;
     NSString *git = MMGitPath();
     if (!git || !dir.length) return nil;
-    // $0 is git and $1 the folder. The rest are the first git's arguments, passed through untouched.
-    NSString *script = @"g=\"$0\"; d=\"$1\"; shift; \"$g\" -C \"$d\" --no-pager \"$@\" | \"$g\" -C \"$d\" patch-id --stable";
+    // $0 is git, $1 the folder and $2 how many of the rest are MMGitScanOptions, which both gits get. The rest after
+    // them are the first git's arguments, passed through untouched.
+    NSArray *options = MMGitScanOptions(git);
+    NSString *script = @"g=\"$0\"; d=\"$1\"; n=\"$2\"; shift 2; o=(); while [ \"$n\" -gt 0 ]; do o+=(\"$1\"); shift; n=$((n-1)); done; "
+                       @"\"$g\" \"${o[@]}\" -C \"$d\" --no-pager \"$@\" | \"$g\" \"${o[@]}\" -C \"$d\" patch-id --stable";
+    NSArray *all = [[@[@"-o", @"pipefail", @"-c", script, git, dir, [NSString stringWithFormat:@"%lu", (unsigned long)options.count]]
+                     arrayByAddingObjectsFromArray:options] arrayByAddingObjectsFromArray:args ?: @[]];
     NSData *out = nil;
-    MMRunResult r = MMRun(@"/bin/bash", [@[@"-o", @"pipefail", @"-c", script, git, dir] arrayByAddingObjectsFromArray:args ?: @[]], input,
-                          PinnedEnvironment(pin), nil, timeout, &out, NULL);
+    MMRunResult r = MMRun(@"/bin/bash", all, input, PinnedEnvironment(pin), nil, timeout, &out, NULL);
     if (r.status < 0 || !r.inputComplete) return nil;
     if (status) *status = r.status;
     return [[NSString alloc] initWithData:out ?: [NSData data] encoding:NSUTF8StringEncoding];

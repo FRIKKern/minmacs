@@ -168,7 +168,7 @@ check "polish: trees list leaves a status fingerprint for each of the seven chec
 # status may have rewritten an index, so a few may run, never one for every checkout.
 pl_n=$(pl_cold status --json)
 check "polish: status runs git status for fewer than the seven checkouts" yes "$([ "$pl_n" -lt 7 ] && echo yes || echo "$pl_n")"
-printf '  info  cold status ran git status %s times: %s\n' "$pl_n" "$(grep 'status --porcelain' "$pl/git.log" | awk '{print $2}' | sed "s|$pl/code/||" | tr '\n' ' ')"
+printf '  info  cold status ran git status %s times: %s\n' "$pl_n" "$(grep 'status --porcelain' "$pl/git.log" | awk '{for (i = 1; i < NF; i++) if ($i == "-C") { print $(i+1); break }}' | sed "s|$pl/code/||" | tr '\n' ' ')"
 check "polish: trees list forces git status again for each checkout" yes "$(n=$(pl_cold trees list --all --json); [ "$n" -ge 7 ] && echo yes || echo "$n")"
 check "polish: version, mode and where run no git" "0 0 0" "$(pl_cold version) $(pl_cold mode workforest --json) $(pl_cold where --port "$P" --json)"
 check "polish: where runs no git at all" 0 "$(: >"$pl/git.log"; MINMACS_COLD=1 MINMACS_GIT="$pl/bin/git-logged" "$BIN" where --port "$P" >/dev/null 2>&1; grep -c . "$pl/git.log")"
