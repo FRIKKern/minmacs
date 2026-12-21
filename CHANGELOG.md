@@ -54,6 +54,7 @@ MinMacs 2.0 joins five apps in one: MinMacs 1.2, LocoHost 0.1, WorkForest 0.1, N
 - Finished projects come first: build output of merged or ended worktrees. Disk trends come from one point a day per row.
 - No daemon or LaunchAgent. Scans run inside MinMacs, a row at most as often as the row says.
 - Offloading comes after 2.0 (decision 14). Docker, Colima, OrbStack and Homebrew rows only report.
+- A local Postgres's test databases follow barkpark's own reaper rule, issue #90: listed only with no connection and no file change for 48 hours, `barkpark_cloud_test_*` too, and a per-checkout `_wt_` name only when no checkout MinMacs knows still has its folder name. The data folder's row counts those whose worktree is gone. Nothing is dropped, and a failed or unexpected `psql` answer lists none.
 - A temp-folder family clean commits its member list before the first member moves, so Undo can put back a clean that stopped partway (issues #338 and #340). Each family record has its own lock, so a running clean holds back only its own Undo. Once everything still in the Trash folder is back, the record closes and names each member that cannot come back and why. A clean that stops before that list is committed removes its empty folder from the Trash, so it is never listed as stranded. A family clean left pending by a build before #339 has no committed member list and cannot be undone. Its members stay in its folder in the Trash until you move them out.
 
 ### Changed from Insomnia

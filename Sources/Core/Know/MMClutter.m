@@ -1461,7 +1461,7 @@ static NSArray *PostgresDatabases(NSString *cluster) {
                      "EXISTS (SELECT FROM pg_stat_activity AS a WHERE a.datid = d.oid)))) "
                      "FROM pg_database AS d JOIN pg_tablespace AS t ON t.oid = d.dattablespace "
                      "WHERE NOT d.datistemplate AND t.spcname = 'pg_default' "
-                     "AND d.datname ~ '^(barkpark_test_[A-Za-z0-9_-]+|bench)$'";
+                     "AND d.datname ~ '^(barkpark_(cloud_)?test_[A-Za-z0-9_-]+|bench)$'";
     NSDictionary *env = @{@"PGPASSFILE": @"/dev/null", @"PGCONNECT_TIMEOUT": @"2",
                           @"PGOPTIONS": @"-c default_transaction_read_only=on -c statement_timeout=2000 -c search_path=pg_catalog"};
     NSData *out = nil;
@@ -1473,34 +1473,96 @@ static NSArray *PostgresDatabases(NSString *cluster) {
     return [reply[@"databases"] isKindOfClass:NSArray.class] ? reply[@"databases"] : nil;
 }
 
+/// Whether a name the server sent is one this report may list: `bench`, or barkpark's `barkpark_test_<suffix>` and
+/// `barkpark_cloud_test_<suffix>`, the same pattern the query asks for. Any other name stays in the data folder.
+static BOOL PostgresTestName(NSString *name) {
+    if ([name isEqualToString:@"bench"]) return YES;
+    NSString *rest = nil;
+    for (NSString *prefix in @[@"barkpark_test_", @"barkpark_cloud_test_"])
+        if ([name hasPrefix:prefix]) rest = [name substringFromIndex:prefix.length];
+    if (!rest.length) return NO;
+    NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:
+                            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"] invertedSet];
+    return [rest rangeOfCharacterFromSet:bad].location == NSNotFound;
+}
+
+/// The worktree slug in a per-checkout test database name, `barkpark_test_wt_<slug>_<hash>` or
+/// `barkpark_cloud_test_wt_<slug>_<hash>`. "" for a name with no `_wt_` part, nil for one with no slug or no hash.
+static NSString *PostgresWorktreeSlug(NSString *name) {
+    for (NSString *prefix in @[@"barkpark_test_wt_", @"barkpark_cloud_test_wt_"]) {
+        if (![name hasPrefix:prefix]) continue;
+        NSString *rest = [name substringFromIndex:prefix.length];
+        NSRange last = [rest rangeOfString:@"_" options:NSBackwardsSearch];
+        if (last.location == NSNotFound || last.location == 0 || NSMaxRange(last) == rest.length) return nil;
+        return [rest substringToIndex:last.location];
+    }
+    return @"";
+}
+
+/// The slug barkpark's config/test.exs gives a checkout: its folder name in lower case, each run of characters other
+/// than a to z and 0 to 9 as one "_", the first 24 characters, with no "_" at either end.
+static NSString *PostgresCheckoutSlug(NSString *checkout) {
+    NSString *lower = checkout.lastPathComponent.lowercaseString;
+    NSMutableString *slug = [NSMutableString new];
+    BOOL gap = NO;
+    for (NSUInteger n = 0; n < lower.length; n++) {
+        unichar c = [lower characterAtIndex:n];
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            if (gap) [slug appendString:@"_"];
+            gap = NO;
+            [slug appendFormat:@"%C", c];
+        } else gap = YES;
+    }
+    if (gap) [slug appendString:@"_"];
+    NSString *cut = slug.length > 24 ? [slug substringToIndex:24] : slug;
+    return [cut stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"_"]];
+}
+
+static NSString *const kPostgresWorktreeGone = @"No checkout MinMacs knows has the folder name this database was made "
+                                                "for, PostgreSQL reports no connections, and its files were last changed "
+                                                "over two days ago";
+
 /// A name and no sessions come from PostgreSQL. The newest mtime comes from that database's files. With custom
 /// tablespaces the base folder may hold only part of a database, so those clusters stay as one data-folder report.
-static NSArray<MMClutterItem *> *StalePostgresDatabases(MMClutterItem *cluster, NSDate *now) {
+/// It follows barkpark's scripts/reap-test-databases.sh and only reports: a database is listed when it has no
+/// connection and its files are more than 48 hours old, and a `_wt_` name also needs its worktree gone. A `_wt_` name
+/// whose slug matches a checkout folder that exists stays in the data folder, and so does every `_wt_` name when
+/// MinMacs knows no checkout or the name has no slug, since then nothing shows its worktree is gone.
+static NSArray<MMClutterItem *> *StalePostgresDatabases(MMClutterItem *cluster, NSDate *now, NSArray<NSString *> *projects) {
     NSArray *tablespaces = [NSFileManager.defaultManager contentsOfDirectoryAtPath:
                             [cluster.path stringByAppendingPathComponent:@"pg_tblspc"] error:nil];
     if (!tablespaces || tablespaces.count) return @[];
     struct stat clusterStat;
     if (lstat(cluster.path.fileSystemRepresentation, &clusterStat) != 0) return @[];
     NSString *realCluster = Real(cluster.path);
+    NSMutableSet<NSString *> *checkouts = [NSMutableSet new];
+    for (NSString *p in projects) {
+        BOOL dir = NO;
+        if ([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&dir] && dir) [checkouts addObject:PostgresCheckoutSlug(p)];
+    }
     NSMutableArray *out = [NSMutableArray new];
     for (NSDictionary *db in PostgresDatabases(cluster.path)) {
         if (![db isKindOfClass:NSDictionary.class] || ![db[@"connected"] isEqual:@NO]) continue;
         NSString *name = Str(db[@"name"]);
         NSNumber *oid = [db[@"oid"] isKindOfClass:NSNumber.class] ? db[@"oid"] : nil;
         unsigned long long number = oid.unsignedLongLongValue;
-        if (!name || !number || number > UINT32_MAX) continue;
+        if (!name || !PostgresTestName(name) || !number || number > UINT32_MAX) continue;
+        NSString *slug = PostgresWorktreeSlug(name);
+        BOOL worktree = slug.length > 0;
+        if (!slug || (worktree && (!checkouts.count || [checkouts containsObject:slug]))) continue;
         NSString *relative = [NSString stringWithFormat:@"base/%llu", number];
         NSString *path = [cluster.path stringByAppendingPathComponent:relative];
         struct stat st;
         if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_dev != clusterStat.st_dev ||
             ![Real(path) isEqual:[realCluster stringByAppendingPathComponent:relative]]) continue;
         MMTreeFacts t = TreeFacts(path);
-        if (t.failed || t.tooBig || t.special || t.newest <= 0 || now.timeIntervalSince1970 - t.newest <= 86400) continue;
+        if (t.failed || t.tooBig || t.special || t.newest <= 0 || now.timeIntervalSince1970 - t.newest <= 48 * 3600) continue;
         MMClutterItem *item = [MMClutterItem new];
         item.kind = cluster.kind; item.path = path; item.members = @[path]; item.databaseName = name;
         item.lastUsed = [NSDate dateWithTimeIntervalSince1970:t.newest];
         item.state = MMClutterKept;
-        item.why = @"PostgreSQL reports no connections, and its files were last changed over a day ago";
+        item.why = worktree ? kPostgresWorktreeGone
+                        : @"PostgreSQL reports no connections, and its files were last changed over two days ago";
         [out addObject:item];
     }
     return out;
@@ -3023,9 +3085,17 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     found = [found filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(MMClutterItem *i, id _) { return i.why != kWholeSession; }]];
     NSDate *now = NSDate.date;
     NSMutableArray<MMClutterItem *> *databases = [NSMutableArray new];
-    for (MMClutterItem *i in found)
-        if ([i.kind.kindID isEqualToString:@"postgres-data"] && i.kind.reportOnly && i.kind.walk)
-            [databases addObjectsFromArray:StalePostgresDatabases(i, now)];
+    for (MMClutterItem *i in found) {
+        if (![i.kind.kindID isEqualToString:@"postgres-data"] || !i.kind.reportOnly || !i.kind.walk) continue;
+        NSArray<MMClutterItem *> *stale = StalePostgresDatabases(i, now, projects);
+        NSUInteger gone = 0;
+        for (MMClutterItem *d in stale) if ([d.why isEqualToString:kPostgresWorktreeGone]) gone++;
+        // Issue #90: the data folder's own row counts the test databases whose worktree is gone.
+        if (gone) i.why = [NSString stringWithFormat:@"%@. %lu test %@ named after a worktree that is gone %@ listed on %@ own",
+                           i.why, (unsigned long)gone, gone == 1 ? @"database" : @"databases", gone == 1 ? @"is" : @"are",
+                           gone == 1 ? @"its" : @"their"];
+        [databases addObjectsFromArray:stale];
+    }
     found = [found arrayByAddingObjectsFromArray:databases];
     [self size:found];
     NSMutableSet<NSString *> *guardedPaths = [NSMutableSet new];
