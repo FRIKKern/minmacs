@@ -8,13 +8,17 @@
 //   recover    how old a Wrap Up with no owner must be to be put back, OldAfter   MINMACS_STAGE_RECOVER_AFTER
 //   staging    where an item at argv[1] would be staged, StagingFolder, with      MINMACS_STAGE_BESIDE
 //              MINMACS_HOME set; "-" without it, so the person's support folder is never asked
+//   away       whether MMAwaySeconds is the planted 4242, "fake", or a reading    MINMACS_AWAY_SECONDS
+//              of the keyboard and mouse, "real"
 // Without MINMACS_HOME nothing here calls MMSupportDir, which would make ~/Library/Application Support/MinMacs, and
-// nothing reads prefs: the lines come from the environment, statfs, a volume UUID and the clock's constant alone.
+// nothing reads prefs: the lines come from the environment, statfs, a volume UUID, the HID idle time and the
+// clock's constant alone.
 // A check runs it with and without each switch and wants one answer. With MM_TESTS the same probe answers otherwise
 // for each, so it sees the switches it is meant to. Built with every other file of Sources/Core.
 #include "Core/Act/MMRemovalApply.m"
 #include "Core/Act/MMRemovalRecover.m"
 #import "Core/Know/MMClutter.h"
+#import "Core/Act/MMNotice.h"
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
@@ -35,6 +39,7 @@ int main(int argc, const char **argv) {
         } else {
             printf("staging -\n");
         }
+        printf("away %s\n", MMAwaySeconds() == 4242 ? "fake" : "real");
     }
     return 0;
 }
