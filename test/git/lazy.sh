@@ -91,9 +91,15 @@ lz_cli=$(MINMACS_HOME="$L/cli" MINMACS_ROOTS="$L/roots" MINMACS_CLUTTER_ROOT="$L
   python3 -c "
 import json,sys; j=json.load(sys.stdin)
 print(' '.join(str(t.get('merged')) for t in j['trees'] if t['path'].endswith('/lazy/roots/p/wt')) or 'no row')" 2>&1)
-check "git lazy: the cold CLI calls the partial clone's worktree not merged" none "$lz_cli"
-check "  and each git status, rev-list, diff and patch-id it ran had every option and GIT_NO_LAZY_FETCH=1" "yes|0" \
-  "$([ "$(grep -cE ' --no-pager (status|rev-list|diff|diff-tree) | patch-id --stable' "$L/git.log")" -gt 0 ] && echo yes || echo none)|$(grep -E ' --no-pager (status|rev-list|diff|diff-tree) | patch-id --stable' "$L/git.log" | grep -vc "^$lz_opts.* NLF=1\$")"
+# The CLI's JSON gives a branch that is not merged as null, which Python prints as None.
+check "git lazy: the cold CLI calls the partial clone's worktree not merged" None "$lz_cli"
+# Every git of its scan, MMGit's or the patch-id pipe's, show and merge-base included; only the probe has no -C.
+lz_scan() { grep -E ' --no-pager | patch-id --stable' "$L/git.log"; }
+check "  its scan ran git status, show, merge-base and the patch-id pipe" "yes yes yes yes" \
+  "$(for v in ' --no-pager status ' ' --no-pager show ' ' --no-pager merge-base ' ' patch-id --stable'; do
+       lz_scan | grep -q -- "$v" && printf 'yes ' || printf 'no(%s) ' "$v"; done | sed 's/ $//')"
+check "  and every git it ran had every option and GIT_NO_LAZY_FETCH=1" "0|0" \
+  "$(lz_scan | grep -vc "^$lz_opts.* NLF=1\$")|$(grep -v -e '^--no-lazy-fetch version NLF=1$' -e '^version NLF=1$' "$L/git.log" | grep -vc "^$lz_opts")"
 lz_same "the cold CLI"
 
 # The same origin cloned whole: the same rule calls it a squash merge, so only the missing blobs kept it above.
