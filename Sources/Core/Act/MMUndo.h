@@ -77,6 +77,10 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// deletes it from there once its undo window passed.
 /// With MINMACS_HOME set it moves item into MMTrashFolder() instead, so a test never touches the person's Trash.
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error;
+/// The same, only while the item is the one asked names, MMRemovalAskedIdentity, with nil for the item there now. The
+/// item and its folder are held open across the move. The system's call takes a name, so what went is looked at right
+/// after it: another item that took the name goes back, and the error says the item changed.
+- (NSURL *)trash:(NSURL *)item asked:(NSDictionary *)asked record:(MMUndoRecord *)record error:(NSError **)error;
 - (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error;
 /// A temp-folder family's members, all in one folder, to the Trash as one folder, so 45,000 empty folders are one
 /// item in the Trash and one entry in MinMacs's list and the record, not 45,000. A new empty folder named name is made

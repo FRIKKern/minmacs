@@ -249,7 +249,7 @@ static NSString *PayloadDamage(NSDictionary *p) {
     NSString *hd = HeldDamage(p);
     if (hd) return hd;
     if (p[@"asked"] && (![p[@"asked"] isKindOfClass:NSArray.class] || [MMRecordStrings(p, @"asked") count] != [p[@"asked"] count])) return @"asked is no list of paths";
-    for (NSString *k in @[@"removal", @"bundle", @"recovery", @"worktree", @"restart", @"relaunch"]) if (p[k] && !MMRecordDict(p, k)) return [k stringByAppendingString:@" is no dictionary"];
+    for (NSString *k in @[@"removal", @"bundle", @"recovery", @"worktree", @"restart", @"relaunch", @"askedAs"]) if (p[k] && !MMRecordDict(p, k)) return [k stringByAppendingString:@" is no dictionary"];
     for (NSString *k in @[@"stagedIn", @"path"]) if (p[k] && !MMRecordString(p, k)) return [k stringByAppendingString:@" is no text"];
     if (p[@"finishing"] && !IsFlag(p[@"finishing"])) return @"finishing is neither yes nor no";
     return nil;
@@ -712,13 +712,19 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
 }
 
 - (NSURL *)trash:(NSURL *)item record:(MMUndoRecord *)record error:(NSError **)error {
-    return [self trash:item checked:nil record:record error:error];
+    return [self trash:item checked:nil asked:nil record:record error:error];
+}
+- (NSURL *)trash:(NSURL *)item asked:(NSDictionary *)asked record:(MMUndoRecord *)record error:(NSError **)error {
+    return [self trash:item checked:nil asked:asked record:record error:error];
 }
 
 - (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error {
+    return [self trash:item checked:check asked:nil record:record error:error];
+}
+- (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check asked:(NSDictionary *)asked record:(MMUndoRecord *)record error:(NSError **)error {
     if (!MMLegacyEffectsAllowed()) return nil;
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:item checked:check record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:item checked:check asked:asked record:record identity:&identity error:error];
     if (!to) return nil;
     @synchronized (self) {
         NSMutableArray *t = [MMRecordList(record.payload, @"trashed") mutableCopy] ?: [NSMutableArray new];
@@ -732,27 +738,67 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     return to;
 }
 
+/// YES when what went to the Trash at to is known to be another item than the one asked for. moved is the identity the
+/// look at to gave, or nil when macOS refused that look, as it may without Full Disk Access. A refused look alone is
+/// no reason to call the move wrong: the held item says where it lies now, and with no answer there either the item is
+/// taken to have gone, so the record names it and an Undo can bring it back.
+static BOOL AnotherWent(const MMRemovalHeld *held, MMClutterTrashCheck *check, NSString *from, NSString *to, NSDictionary *moved) {
+    if (!held) return moved && (![moved[@"dev"] isEqual:check.identity[@"dev"]] || ![moved[@"ino"] isEqual:check.identity[@"ino"]]);
+    // Still under its own name: with a second name, a hard link, the other one went.
+    if (MMRemovalHeldAt(held, held->folder, from.lastPathComponent)) return YES;
+    if (moved) return !MMRemovalHeldAt(held, AT_FDCWD, to);
+    char at[PATH_MAX];
+    if (held->item < 0 || fcntl(held->item, F_GETPATH, at) != 0) return NO;
+    NSString *now = @(at);
+    // The kernel's path has every link resolved and to may not, so the Trash's own name and the item's are compared.
+    return now.length && !([now.lastPathComponent isEqualToString:to.lastPathComponent] &&
+        [now.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:to.stringByDeletingLastPathComponent.lastPathComponent]);
+}
+
 /// The move to the Trash and MinMacs's own list of it, before and after, for -trash:record:error: and for a family's
 /// folder. *identity is the identity the list holds for it in the Trash. The record is not written here.
-- (NSURL *)moveToTrash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record
+/// With no check the item is held with its folder until it is over, and must be the one asked names when that is given.
+/// An item with a check is not held here: another open of it would count as a use, and the check knows which it is.
+- (NSURL *)moveToTrash:(NSURL *)item checked:(MMClutterTrashCheck *)check asked:(NSDictionary *)asked record:(MMUndoRecord *)record
+             identity:(NSDictionary **)identityOut error:(NSError **)error {
+    if (check) return [self moveToTrash:item checked:check held:NULL record:record identity:identityOut error:error];
+    MMRemovalHeld held;
+    NSString *why = nil;
+    if (!MMRemovalHold(item.path, &held)) {
+        struct stat st;
+        BOOL gone = lstat(item.path.fileSystemRepresentation, &st) != 0 && (errno == ENOENT || errno == ENOTDIR);
+        why = gone ? @"it is gone" : @"MinMacs could not hold it to check which item it is, so it stays";
+    } else if (asked && !MMRemovalHeldIs(&held, asked)) why = @"another item lies there than the one MinMacs was to remove, so it stays";
+    @try {
+        if (!why) return [self moveToTrash:item checked:nil held:&held record:record identity:identityOut error:error];
+    } @finally { MMRemovalLetGo(&held); }
+    if (error) *error = [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: why}];
+    return nil;
+}
+
+- (NSURL *)moveToTrash:(NSURL *)item checked:(MMClutterTrashCheck *)check held:(const MMRemovalHeld *)held record:(MMUndoRecord *)record
              identity:(NSDictionary **)identityOut error:(NSError **)error {
     // Issue #74: MinMacs's own list names the item before it moves, so only what MinMacs sent there ever comes back
-    // from the Trash. When that list cannot be written the item stays where it is. With nothing at the path the move
-    // below fails and says so in its own words, and should something come there in between, no list names it.
-    NSDictionary *before = check ? check.identity : MMFileIdentity(item.path);
-    if (check) {
-        NSString *vol = VolumeOf(item.path);
-        if (vol) {
-            NSMutableDictionary *withVolume = [before mutableCopy];
-            withVolume[@"vol"] = vol;
-            before = withVolume;
-        }
+    // from the Trash. When that list cannot be written the item stays where it is.
+    NSDictionary *before = held ? @{@"ino": @(held->st.st_ino), @"dev": @(held->st.st_dev)} : check.identity;
+    NSString *vol = VolumeOf(item.path);
+    if (vol) {
+        NSMutableDictionary *withVolume = [before mutableCopy];
+        withVolume[@"vol"] = vol;
+        before = withVolume;
     }
     if (record.rid.length && before && !MMRemovalTrashListNote(record.rid, item.path, nil, before)) {
         if (error) *error = [NSError errorWithDomain:@"MMUndo" code:1 userInfo:@{NSLocalizedDescriptionKey: MMRemovalTrashListUnwritten}];
         return nil;
     }
     MM_TEST_STOP_TRASH("before-move");   // a check stops here, and at the two below, as a crash would, issue #113
+    // The last look, right before the one call that takes a name.
+    if (held && !MMRemovalHeldStill(held, item.path)) {
+        if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil);
+        if (error) *error = TrashItemChanged();
+        return nil;
+    }
+    MM_TEST_STOP_TRASH("trash-move");
     NSURL *to = nil;
     NSString *folder = MMTrashFolder();
     if (folder) to = MoveInto(folder, item, check, error);
@@ -762,12 +808,22 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
-    if (check.isChromeClone) {
+    MM_TEST_STOP_TRASH("trash-moved");
+    {
+        // Whatever the look before said, what went is looked at again. A Chrome clone that cannot be looked at counts as
+        // another one, since its check asks for more.
         NSDictionary *moved = MMFileIdentity(to.path);
-        if (![moved[@"dev"] isEqual:check.identity[@"dev"]] || ![moved[@"ino"] isEqual:check.identity[@"ino"]]) {
+        if (AnotherWent(held, check, item.path, to.path, moved) || (check.isChromeClone && !moved)) {
             // Roll back this move using the live result, without recording the replacement as an approved removal.
             NSString *problem = @"the item in the Trash could not be verified";
-            if (moved) {
+            if (!check.isChromeClone) {
+                // One rename that never writes over what lies at the old name now. When it cannot be, the item stays in
+                // the Trash, no list or record of MinMacs names it, and the error says where it is.
+                MM_TEST_STOP_TRASH("put-back");
+                BOOL back = renamex_np(to.path.fileSystemRepresentation, item.path.fileSystemRepresentation, RENAME_EXCL) == 0;
+                problem = back ? nil : [NSString stringWithFormat:@"it waits in the Trash at %@: %s", to.path, strerror(errno)];
+                if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil);
+            } else if (moved) {
                 NSMutableDictionary *entry = [moved mutableCopy];
                 entry[@"from"] = item.path;
                 entry[@"to"] = to.path;
@@ -848,7 +904,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
     MMOwnerOpensMadeFolder(AT_FDCWD, holder.fileSystemRepresentation);   // issue #179: an inherited umask took its x bit
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil asked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
     if (!to) return 0;
     struct stat ts;
@@ -915,8 +971,15 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
         }
         // A member on another volume than the Trash fails here with EXDEV and stays where it is: never a copy.
         unsigned int flags = checks ? RENAME_EXCL | RENAME_NOFOLLOW_ANY : RENAME_EXCL;
+        MM_TEST_STOP_TRASH("member-move");
         if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, flags) != 0) {
             [refused addObject:[NSString stringWithFormat:@"%@: %s", n, strerror(errno)]]; continue;
+        }
+        // Another item may have taken the name since the look. What went must be the member the record names.
+        if (lstat(dst.fileSystemRepresentation, &st) != 0 || st.st_ino != [planned[i][@"ino"] unsignedLongLongValue]) {
+            BOOL back = renamex_np(dst.fileSystemRepresentation, p.fileSystemRepresentation, RENAME_EXCL) == 0;
+            [refused addObject:[n stringByAppendingString:back ? @": it changed since MinMacs looked" : @": it changed since MinMacs looked, and what took its name waits in the family's folder in the Trash"]];
+            continue;
         }
         [moved addObject:planned[i]];
         MM_TEST_STOP_TRASH("after-member-move");
