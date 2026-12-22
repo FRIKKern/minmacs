@@ -392,6 +392,11 @@ void MMCoreStart(void) {
         MMRepairedOwnFolders(MMRepairOwnFolders());
         NoticeSkippedRows();   // a row file in the person's registry folder that MinMacs cannot read is named, not lost
         for (NSString *name in MMRemoveStaleFiles()) os_log(CoreLog(), "removed the old %{public}@", name);
+        // Issue #153: a setting changed outside MinMacs since the log last saw it, as by `defaults write`, gets its row
+        // by "outside" first, so the clear below and every later row start from what the pref really held.
+        MMLogWhenOpen(^(MMLog *log) {
+            for (NSString *key in MMLogSettingsChangedOutside(log)) os_log(CoreLog(), "setting %{public}@ changed outside MinMacs", key);
+        });
         // D2: there is no removal choice any more. An old Smart or Delete in the pref is cleared, so no build reads it.
         if (MMRemovalForgetOldChoice()) os_log(CoreLog(), "cleared the old removal choice: everything keeps a way back");
         // D9: a quiet hold the last run kept, whose process still runs, is kept awake again by this run.
