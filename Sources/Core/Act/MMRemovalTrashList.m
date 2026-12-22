@@ -129,7 +129,7 @@ NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to
             // inode alone, as for .minmacs-items.
             NSString *vol = MMRecordString(entry, @"vol");
             [entry removeObjectsForKeys:@[@"ino", @"dev", @"vol"]];
-            [entry addEntriesFromDictionary:identity];
+            [entry addEntriesFromDictionary:identity];   // and a purge mark that comes with it, in this one write
             if (vol && !MMRecordString(identity, @"vol")) entry[@"vol"] = vol;
             entry[@"to"] = to;
             // When it moved, as MinMacs saw it: the Trash's undo window counts from here, Act/MMTrashPurge.h.
@@ -210,6 +210,23 @@ BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDicti
             if (![MMRecordString(items[i], @"from") isEqualToString:from] || ![MMRecordString(items[i], @"to") isEqualToString:to]) continue;
             NSMutableDictionary *e = [items[i] mutableCopy];
             [e addEntriesFromDictionary:marks];
+            items[i] = e;
+            return Write(path, items);
+        }
+    }
+    return NO;
+}
+
+BOOL MMRemovalTrashListUnmark(NSString *rid, NSString *from, NSString *to, NSArray<NSString *> *marks) {
+    NSString *path = ListPath(rid);
+    if (!path || !from.length || !to.length) return NO;
+    for (NSString *k in marks) if ([@[@"from", @"to", @"ino", @"dev", @"vol", @"at"] containsObject:k]) return NO;
+    @synchronized (Lock()) {
+        NSMutableArray<NSDictionary *> *items = Read(path);
+        for (NSUInteger i = 0; i < items.count; i++) {
+            if (![MMRecordString(items[i], @"from") isEqualToString:from] || ![MMRecordString(items[i], @"to") isEqualToString:to]) continue;
+            NSMutableDictionary *e = [items[i] mutableCopy];
+            [e removeObjectsForKeys:marks];
             items[i] = e;
             return Write(path, items);
         }

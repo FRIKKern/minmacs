@@ -480,6 +480,12 @@ static NSDictionary *HeldAt(int held, NSString *to) {
     return now;
 }
 
+/// The path of name in the open folder dir, wherever that folder lies now, or otherwise when the kernel gives none.
+static NSString *PlaceIn(int dir, NSString *name, NSString *otherwise) {
+    char at[PATH_MAX];
+    return fcntl(dir, F_GETPATH, at) == 0 ? [@(at) stringByAppendingPathComponent:name] : otherwise;
+}
+
 /// Returns the item through the verified directory, without following links or replacing a new arrival.
 static NSString *MMRemovalReturnDisplacedItem(int dir, NSString *name, int held, struct stat original, NSString *path) {
     struct stat staged;
@@ -493,9 +499,7 @@ static NSString *MMRemovalReturnDisplacedItem(int dir, NSString *name, int held,
                          RENAME_EXCL | RENAME_NOFOLLOW_ANY) == 0) return nil;
         why = @(strerror(errno));
     }
-    char actual[PATH_MAX];
-    NSString *place = fcntl(dir, F_GETPATH, actual) == 0 ? [@(actual) stringByAppendingPathComponent:name] : @"MinMacs's staging folder";
-    return [NSString stringWithFormat:@"%@ could not leave %@: %@", path.lastPathComponent, place, why];
+    return [NSString stringWithFormat:@"%@ could not leave %@: %@", path.lastPathComponent, PlaceIn(dir, name, @"MinMacs's staging folder"), why];
 }
 
 /// The held folder's list and each part's undo record must agree before an earlier item goes back.
@@ -613,7 +617,8 @@ static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *recor
                     MM_TEST_STOP_TRASH("put-back");
                     if (renameatx_np(dir, name.fileSystemRepresentation, hold->folder, own.fileSystemRepresentation, RENAME_EXCL) != 0) {
                         // The list keeps the id of the item that was asked for, so nothing ever takes this one for it.
-                        if (error) *error = Problem([NSString stringWithFormat:@"another item took its place, and could not leave %@: %s", to, strerror(errno)]);
+                        int e = errno;
+                        if (error) *error = Problem([NSString stringWithFormat:@"another item took its place, and could not leave %@: %s", PlaceIn(dir, name, to), strerror(e)]);
                         return NO;
                     }
                     moved = NO;

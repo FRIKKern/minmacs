@@ -338,6 +338,123 @@ static void TrashedAgain(void) {
       [NSString stringWithFormat:@"%ld %@ %@", (long)later.deleted, SkipWhy(later, tr), YN(Exists(tr))]);
 }
 
+/// A check that passes the item it was made for: the aged-cache and temp rows, or a Chrome clone, with no scan.
+@interface PTCheck : MMClutterTrashCheck
+@property (copy) NSString *of;
+@property (copy) NSDictionary *is;
+@property BOOL clone;
+@end
+@implementation PTCheck
+- (NSDictionary *)identity { return self.is; }
+- (BOOL)isChromeClone { return self.clone; }
+- (BOOL)matchesPath:(NSString *)path { return [self matchesIdentityAtPath:path]; }
+- (NSString *)payloadUseProblemAtPath:(NSString *)path inUse:(BOOL *)inUse { return nil; }
+- (BOOL)matchesIdentityAtPath:(NSString *)path { return [path isEqualToString:self.of] && [MMFileIdentity(path)[@"ino"] isEqual:self.is[@"ino"]]; }
+@end
+
+/// Where the file with that identity lies directly in folder, or nil.
+static NSString *Lies(NSString *folder, NSDictionary *was) {
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
+        NSString *p = [folder stringByAppendingPathComponent:name];
+        if ([MMFileIdentity(p)[@"ino"] isEqual:was[@"ino"]]) return p;
+    }
+    return nil;
+}
+
+/// Runs act with every look in the test's Trash refused from right after the move, as without Full Disk Access. at runs
+/// at each point the move passes.
+static void Unseen(void (^at)(const char *point), void (^act)(void)) {
+    MMRemovalTestAtPoint = ^(const char *point) {
+        if (at) at(point);
+        if (!strcmp(point, "trash-moved")) (void)chmod(MMTrashFolder().fileSystemRepresentation, 0);
+    };
+    act();
+    MMRemovalTestAtPoint = nil;
+    (void)chmod(MMTrashFolder().fileSystemRepresentation, 0700);
+}
+
+/// Sends path to the Trash with a check, unseen. Its record ends done, as when other items of the same clean went.
+static MMUndoRecord *CheckedUnseen(NSString *path, BOOL clone, void (^at)(const char *point)) {
+    PTCheck *check = [PTCheck new];
+    check.of = path; check.is = MMFileIdentity(path); check.clone = clone;
+    __block MMUndoRecord *r = nil;
+    Unseen(at, ^{ OffMain(^{
+        r = [MMUndo.shared begin:@"pacetest" kind:@"trash" finding:path subject:path.lastPathComponent why:@"pace test" by:@"manual" parent:nil payload:@{@"asked": @[path]}];
+        [MMUndo.shared trash:[NSURL fileURLWithPath:path] checked:check record:r error:nil];
+        [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    }); });
+    return [MMUndo.shared record:r.rid];
+}
+
+/// Sends two members to the Trash as one folder. other, when given, takes the first one's name right before it moves, and a
+/// new file there keeps it from going back. full: MinMacs's list takes no write from then on until the act is over.
+static MMUndoRecord *FamilyOf(NSString *name, NSString *other, BOOL full) {
+    NSString *root = Path(name), *m1 = [root stringByAppendingPathComponent:@"m1"], *m2 = [root stringByAppendingPathComponent:@"m2"];
+    NSString *lists = [MMExpertDir(@"core") stringByAppendingPathComponent:@"trashed"];
+    [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *m in @[m1, m2]) [m writeToFile:m atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    __block BOOL swapped = NO;
+    __block MMUndoRecord *r = nil;
+    MMRemovalTestAtPoint = ^(const char *point) {
+        if (!strcmp(point, "member-move") && other && !swapped) {
+            swapped = YES;
+            (void)renamex_np(m1.fileSystemRepresentation, other.fileSystemRepresentation, RENAME_SWAP);
+            if (full) (void)chmod(lists.fileSystemRepresentation, 0500);
+        }
+        if (!strcmp(point, "put-back")) [@"new" writeToFile:m1 atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    };
+    OffMain(^{
+        r = [MMUndo.shared begin:@"pacetest" kind:@"trash" finding:root subject:name why:@"pace test" by:@"manual" parent:nil payload:nil];
+        (void)[MMUndo.shared trashMembers:@[m1, m2] checked:nil asFolder:name record:r refused:[NSMutableArray new] error:nil];
+        [MMUndo.shared finish:r ok:YES freed:0 error:nil];
+    });
+    MMRemovalTestAtPoint = nil;
+    (void)chmod(lists.fileSystemRepresentation, 0700);
+    return [MMUndo.shared record:r.rid];
+}
+static NSString *HeldAt(MMUndoRecord *r) { return MMRecordString(MMRecordDict(r.payload, @"held"), @"to"); }
+
+/// What the purge leaves once every window passed, with the person's own items let go too: what MinMacs moved and could
+/// not look at in the Trash, and another item that went in an item's place and could not go back.
+static void NeverLookedAt(void) {
+    NSTimeInterval t2 = NSDate.date.timeIntervalSince1970;
+    NSString *clone = Make(@"unseen-clone"), *plain = Make(@"unseen-plain"), *aged = Make(@"unseen-aged"), *asked = Make(@"unseen-asked"), *other = Make(@"unseen-other");
+    NSDictionary *cloneIs = MMFileIdentity(clone), *plainIs = MMFileIdentity(plain), *agedIs = MMFileIdentity(aged), *otherIs = MMFileIdentity(other);
+    MMUndoRecord *rClone = CheckedUnseen(clone, YES, nil), *rAged = CheckedUnseen(aged, NO, nil);
+    (void)CheckedUnseen(asked, NO, ^(const char *point) {
+        if (!strcmp(point, "after-final-check")) (void)renamex_np(asked.fileSystemRepresentation, other.fileSystemRepresentation, RENAME_SWAP);
+    });
+    __block MMUndoRecord *rPlain = nil;
+    Unseen(nil, ^{ rPlain = TrashIt(plain); });
+    // A family: another file takes the first member's name, and something new keeps it from going back. The same once more
+    // with a list that takes no write from the first member's move on, as on a full disk. Then one with nothing else in it.
+    NSString *third = Make(@"unseen-third"), *fourth = Make(@"unseen-fourth"), *m2 = Path(@"unseen-family/m2");
+    NSDictionary *thirdIs = MMFileIdentity(third), *fourthIs = MMFileIdentity(fourth);
+    MMUndoRecord *family = FamilyOf(@"unseen-family", third, NO), *full = FamilyOf(@"unseen-full", fourth, YES), *whole = FamilyOf(@"unseen-whole", nil, NO);
+    NSString *trash = MMTrashFolder(), *folder = HeldAt(family), *fullIn = HeldAt(full), *wholeIn = HeldAt(whole);
+    T(@"purge, unseen: each of them lies in the test's Trash", @"yes yes yes yes yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@", YN(nil != Lies(trash, cloneIs)), YN(nil != Lies(trash, agedIs)), YN(nil != Lies(trash, otherIs)), YN(nil != Lies(trash, plainIs)), YN(folder && Lies(folder, thirdIs) != nil)]);
+    NSString *(^left)(void) = ^NSString *{
+        return [NSString stringWithFormat:@"%@ %@ %@ %@", YN(nil != Lies(trash, cloneIs)), YN(nil != Lies(trash, otherIs)), YN(nil != Lies(trash, plainIs)), YN(folder && Lies(folder, thirdIs) != nil)];
+    };
+    (void)Purge(t2 + 48 * 3600, MMPaceTrashWindowDefault, NO, NO);
+    T(@"purge, unseen: a Chrome clone has no record, and the purge leaves it", @"0 yes", [NSString stringWithFormat:@"%lu %@", (unsigned long)MMRecordTrashed(rClone.payload).count, YN(nil != Lies(trash, cloneIs))]);
+    T(@"purge, unseen: another file that went, an item without a check and a family folder that holds another file all stay", @"yes yes yes yes", left());
+    T(@"purge, unseen: so does a family folder with another file in it when the list took no write once the members moved", @"yes yes",
+      [NSString stringWithFormat:@"%@ %@", YN(fullIn != nil), YN(fullIn && Lies(fullIn, fourthIs) != nil)]);
+    T(@"purge, unseen: a family folder with nothing but its members goes once its window passed", @"yes no", [NSString stringWithFormat:@"%@ %@", YN(wholeIn != nil), YN(Exists(wholeIn))]);
+    T(@"purge, unseen: an aged cache its record names goes once its window passed", @"1 no", [NSString stringWithFormat:@"%lu %@", (unsigned long)MMRecordTrashed(rAged.payload).count, YN(nil != Lies(trash, agedIs))]);
+    (void)Purge(t2 + 48 * 3600, MMPaceTrashWindowDefault, YES, NO);
+    T(@"purge, unseen: with the opt-in for the person's own items on, all of them stay", @"yes yes yes yes yes", [left() stringByAppendingFormat:@" %@", YN(fullIn && Lies(fullIn, fourthIs) != nil)]);
+    // Undo still brings back what a record names, and the family's folder stays with the other file in it.
+    __block NSString *one = nil, *many = nil;
+    OffMain(^{ one = [MMUndo.shared restore:rPlain.rid]; many = [MMUndo.shared restore:family.rid]; });
+    T(@"purge, unseen: after both passes Undo brings back the item without a check and the member that went", @"nil yes nil yes",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", one ?: @"nil", YN([MMFileIdentity(plain)[@"ino"] isEqual:plainIs[@"ino"]]), many ?: @"nil", YN(Exists(m2))]);
+    (void)Purge(t2 + 48 * 3600, MMPaceTrashWindowDefault, YES, NO);
+    T(@"purge, unseen: and after that Undo the other file in the family's folder still stays", @"yes", YN(folder && Lies(folder, thirdIs) != nil));
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: pacetest <dir>\n"); return 2; }
@@ -351,6 +468,7 @@ int main(int argc, char **argv) {
         Series();
         Trash();
         TrashedAgain();
+        NeverLookedAt();
         printf("END\n");
     }
     return 0;

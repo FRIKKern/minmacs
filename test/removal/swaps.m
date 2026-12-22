@@ -308,20 +308,21 @@ static int SwapChild(NSString *which, NSString *tree) {
         TwoFolders(tree);
         SwapAt("delete-now", ^{ Swap(h1, h2); }, ^{ said = AskThenAct(tree, h1, SwapDelete, nil, NULL); });
         Said([NSString stringWithFormat:@"%@ %@", TwoSay(tree), said]);
-        // macOS may refuse a look in the Trash. That alone does not make a right move wrong: the record names the item, so
-        // an Undo can bring it back. When another one went, the words still say so and where it waits.
+        // macOS may refuse a look in the Trash, here until the list and the record are written. That alone does not make a
+        // right move wrong: the record names the item, and an Undo brings it back. When another one went, the words still
+        // say so and where it waits.
         for (int wrong = 0; wrong < 2; wrong++) {
             TwoFolders(tree);
             MMRemovalTestAtPoint = ^(const char *at) {
                 if (wrong && !strcmp(at, "trash-move")) Swap(a, b);
                 if (!strcmp(at, "trash-moved")) (void)chmod(MMTrashFolder().fileSystemRepresentation, 0);
-                if (!strcmp(at, "after-move")) (void)chmod(MMTrashFolder().fileSystemRepresentation, 0700);
             };
             act(SwapTrash);
             MMRemovalTestAtPoint = nil;
             (void)chmod(MMTrashFolder().fileSystemRepresentation, 0700);
             Said([NSString stringWithFormat:@"%@ %@ %lu %@", TwoSay(tree), [said componentsSeparatedByString:@"|"][0], (unsigned long)MMRecordList(r.payload, @"trashed").count,
                   YN([said containsString:@"it waits in the Trash at"])]);
+            if (!wrong) Said([NSString stringWithFormat:@"%@ %@", Or([MMUndo.shared restore:r.rid]), TwoSay(tree)]);
             for (NSString *name in [fm contentsOfDirectoryAtPath:MMTrashFolder() error:nil])
                 if ([Read(In(MMTrashFolder(), name)) isEqualToString:wrong ? @"B" : @"A"]) [fm removeItemAtPath:In(MMTrashFolder(), name) error:nil];
         }
@@ -405,6 +406,7 @@ static void SwapCases(void) {
         @[@"swap, window, still open: a file that takes the name right before the system's delete goes, and MinMacs says so", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
         @[@"swap, window, still open: the same for a folder", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
         @[@"swap, window: a look in the Trash that macOS refuses does not make a right move wrong, and the record names the item", @"(none) B yes 1 no"],
+        @[@"swap, window: and an Undo brings that item back", @"nil A B"],
         @[@"swap, window: when another file went and the look is refused, the words say so and where it waits", @"(none) A no 0 yes"],
         @[@"swap, window: the other folder's name of one and the same file goes back too", @"yes yes no|it changed since MinMacs looked"],
         @[@"swap, window: a family member whose name was taken goes back, is named, and the next one still goes", @"1 B M1 no m1: it changed since MinMacs looked"],
