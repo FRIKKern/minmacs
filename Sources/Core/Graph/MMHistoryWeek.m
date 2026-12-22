@@ -68,8 +68,22 @@ NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NS
     return out;
 }
 
+NSTimeInterval MMHistoryWeekNewestEnd(MMLog *log, NSString *series, NSTimeInterval now) {
+    if (!ValidTime(now)) return 0;
+    NSData *data = [log points:series since:nil];
+    const MMTrendPoint *p = data.bytes;
+    NSTimeInterval current = floor(now / 3600) * 3600, newest = 0;
+    for (NSUInteger i = 0; i < data.length / sizeof *p; i++)
+        if (ValidBytes(p[i].value) && p[i].at > 0 && p[i].at < current) newest = MAX(newest, floor(p[i].at / 3600) * 3600 + 3600);
+    return newest;
+}
+
+BOOL MMHistoryWeekStale(NSTimeInterval newestEnd, NSTimeInterval now) {
+    return newestEnd > 0 && now - newestEnd >= MMHistoryWeekStaleHours * 3600.0;
+}
+
 MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values) {
-    MMHistoryWeekTrend t = {NO, 0, 0, 0, 0, -1};
+    MMHistoryWeekTrend t = {NO, 0, 0, 0, 0, -1, NO};
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     NSInteger first = -1, last = -1;
     for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
@@ -81,7 +95,8 @@ MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values) {
         last = i;
     }
     t.hours = (NSInteger)n;
-    if (t.hours < MMHistoryWeekTrendHours) return t;
+    t.stale = last >= 0 && (NSInteger)values.count - 1 - last >= MMHistoryWeekStaleHours;
+    if (t.stale || t.hours < MMHistoryWeekTrendHours) return t;
     double d = n * sxx - sx * sx;
     if (d <= 0) return t;
     t.measured = YES;
@@ -106,7 +121,9 @@ NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days) 
         if (m != NSNull.null || d != NSNull.null) [points addObject:@{@"at": @(from + i * 3600.0), @"memoryUsedMB": m, @"diskFreeMB": d}];
     }
     MMHistoryWeekTrend t = MMHistoryWeekTrendOf(disk);
-    NSDictionary *trend = @{@"hours": @(t.hours), @"perDayBytes": t.measured ? @(round(t.perDayBytes)) : NSNull.null,
+    NSTimeInterval newest = MMHistoryWeekNewestEnd(log, MMHistoryWeekDisk, now);
+    NSDictionary *trend = @{@"hours": @(t.hours), @"newestAt": newest > 0 ? @(newest) : NSNull.null, @"stale": @(MMHistoryWeekStale(newest, now)),
+                            @"perDayBytes": t.measured ? @(round(t.perDayBytes)) : NSNull.null,
                             @"fullInDays": t.measured && isfinite(t.fullInDays) && t.fullInDays >= 0 ? @(round(t.fullInDays * 10) / 10) : NSNull.null};
     return @{@"days": @(DaysInRange(days)), @"diskTrend": trend, @"hours": @(memory.count), @"stepSeconds": @3600, @"keepDays": @(MMHistoryWeekKeepDays),
              @"from": @(from), @"to": @(from + memory.count * 3600.0), @"memoryUsedMB": memoryMB, @"diskFreeMB": diskMB,

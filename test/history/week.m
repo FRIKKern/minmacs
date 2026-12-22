@@ -91,7 +91,21 @@ static void Trend(void) {
     MMLog *log = [[MMLog alloc] initWithPath:[MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"]];
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     long long H = (long long)floor(now / 3600);
+    // MM_TREND_BACK hours ago MinMacs stopped: the same fall, then nothing, with the 5-minute points of its last 2 hours.
+    NSInteger back = getenv("MM_TREND_BACK") ? atoi(getenv("MM_TREND_BACK")) : 0;
+    if (back) {
+        H -= back;
+        for (NSInteger i = 24; i > 0; i--) MMPaceNote(log, 18e9 + i * 1e9, H * 3600.0 - i * 300);
+    }
     for (NSInteger i = 0; i < n; i++) MMHistoryWeekWrite(log, (H - n + i) * 3600.0, -1, 18e9 + (n - 1 - i) * 125e6, now);
+    if (back) {
+        MMHistoryWeekTrend s = MMHistoryWeekTrendOf(MMHistoryWeekHours(log, MMHistoryWeekDisk, now, 8, NULL));
+        Check(@"trend: a series that stopped is stale and measures nothing", [NSString stringWithFormat:@"1 0 %ld -1", (long)n],
+              [NSString stringWithFormat:@"%d %d %ld %.0f", s.stale, s.measured, (long)s.hours, s.fullInDays]);
+        Check(@"trend: the newest hour's end is known", [NSString stringWithFormat:@"%.0f", H * 3600.0],
+              [NSString stringWithFormat:@"%.0f", MMHistoryWeekNewestEnd(log, MMHistoryWeekDisk, now)]);
+        return;
+    }
     MMHistoryWeekTrend t = MMHistoryWeekTrendOf(MMHistoryWeekHours(log, MMHistoryWeekDisk, now, 7, NULL));
     if (n >= MMHistoryWeekTrendHours)
         Check(@"trend: hours falling 3 GB a day measure it, over their span, and the disk full in 6 days", @"1 168 167 -3000000000 18000000000 6.0",

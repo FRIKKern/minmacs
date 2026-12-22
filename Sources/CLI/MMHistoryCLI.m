@@ -3,6 +3,7 @@
 // `minmacs history --days 7`: the hourly points of Graph/MMHistoryWeek.h, read from the log, so a cold CLI has them too.
 #import "CLI/MMCLI.h"
 #import "Core/MMCore.h"
+#import "Core/MMStabilization.h"
 #import "UI/MMFormat.h"
 #import "UI/Window/MMWindowModel.h"
 
@@ -24,20 +25,33 @@ static NSUInteger Filled(MMHistoryRing *r) {
     return n;
 }
 
-/// The hours that hold a value, and how long ago the first of them began, as a line says it.
-static NSString *Held(NSArray *values, NSString *name, BOOL disk) {
+/// A moment in this Mac's own time and format, for a measurement that is no longer new.
+static NSString *When(NSTimeInterval at) {
+    return [NSDateFormatter localizedStringFromDate:[NSDate dateWithTimeIntervalSince1970:at]
+                                          dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle];
+}
+
+/// The hours that hold a value, and how long ago the first of them began, as a line says it. newestEnd, when the newest
+/// hour of the series ended, is said once it is too old to pass for now.
+static NSString *Held(NSArray *values, NSString *name, BOOL disk, NSTimeInterval newestEnd, NSTimeInterval at) {
+    BOOL old = MMHistoryWeekStale(newestEnd, at);
     NSInteger first = -1, n = 0, last = -1;
     for (NSInteger i = 0; i < (NSInteger)values.count; i++) if (values[i] != NSNull.null) { if (first < 0) first = i; last = i; n++; }
+    if (!n && old) return [NSString stringWithFormat:@"%@: no hour kept in this time. The newest measurement is from %@.", name, When(newestEnd)];
     if (!n) return [NSString stringWithFormat:@"%@: no hour kept yet.", name];
     NSString *now = [NSByteCountFormatter stringFromByteCount:[values[last] longLongValue]
                                                    countStyle:disk ? NSByteCountFormatterCountStyleFile : NSByteCountFormatterCountStyleMemory];
-    return [NSString stringWithFormat:@"%@: %ld of %lu hours kept, the first %ld h ago, the newest %@.", name, (long)n,
-            (unsigned long)values.count, (long)((NSInteger)values.count - first), now];
+    return [NSString stringWithFormat:@"%@: %ld of %lu hours kept, the first %ld h ago, the newest %@%@.", name, (long)n,
+            (unsigned long)values.count, (long)((NSInteger)values.count - first), now,
+            old ? [NSString stringWithFormat:@", from %@", When(newestEnd)] : @""];
 }
 
 /// The disk's trend in one sentence: how much free space fell or grew, how much a day, and when the disk is full at that
-/// pace. Under a day of kept hours it says how many it has and claims nothing. Sizes count in thousands, DESIGN.md rule 10.
-static NSString *DiskTrend(MMHistoryWeekTrend t) {
+/// pace. Under a day of kept hours it says how many it has and claims nothing, and with no fresh hour it says when the
+/// newest was. Sizes count in thousands, DESIGN.md rule 10.
+static NSString *DiskTrend(MMHistoryWeekTrend t, NSTimeInterval newestEnd, NSTimeInterval at) {
+    if (MMHistoryWeekStale(newestEnd, at))
+        return [NSString stringWithFormat:@"Disk trend: none, since nothing newer than %@ was measured.", When(newestEnd)];
     if (!t.measured)
         return [NSString stringWithFormat:@"Disk trend: not measured yet. It needs a day of kept hours and has %ld of %d.",
                 (long)t.hours, MMHistoryWeekTrendHours];
@@ -54,12 +68,16 @@ static NSString *DiskTrend(MMHistoryWeekTrend t) {
 
 /// The disk's pace in one line, Core/MMPace.h: how fast it fills, how long until nearly full, and what the pace asks.
 static NSString *PaceLine(NSDictionary *p) {
-    if (![p[@"measured"] boolValue]) return [NSString stringWithFormat:@"Disk pace: not measured yet, %@ of 5-minute points in the last 3 hours. The schedule runs cleanup meanwhile.", p[@"points"]];
+    // A read-only build measures and cleans nothing, so it promises no run.
+    BOOL cleans = MMLegacyEffectsAllowed();
+    if ([p[@"stale"] boolValue]) return [NSString stringWithFormat:@"Disk pace: none, since nothing newer than %@ was measured.", When([p[@"newestAt"] doubleValue])];
+    if (![p[@"measured"] boolValue]) return [NSString stringWithFormat:@"Disk pace: not measured yet, %@ of 5-minute points in the last 3 hours.%@", p[@"points"],
+                                             cleans ? @" The schedule runs cleanup meanwhile." : @""];
     double per = [p[@"fillBytesPerHour"] doubleValue];
     NSString *rate = fabs(per) < 50e6 ? @"steady" : [NSString stringWithFormat:@"%@ %@ an hour", per > 0 ? @"filling" : @"freeing", MMWindowSizeText((uint64_t)llround(fabs(per)), YES)];
     id h = p[@"hoursToLimit"];
     NSString *full = [h isKindOfClass:NSNumber.class] ? ([h doubleValue] <= 0 ? @", under the limit now" : [NSString stringWithFormat:@", full in about %@ h", h]) : @"";
-    NSString *runs = [p[@"intervalSeconds"] doubleValue] > 0 ? [NSString stringWithFormat:@" Cleanup runs every %.0f min%@.", [p[@"intervalSeconds"] doubleValue] / 60, [p[@"deeper"] boolValue] ? @", one tier deeper" : @""]
+    NSString *runs = !cleans ? @"" : [p[@"intervalSeconds"] doubleValue] > 0 ? [NSString stringWithFormat:@" Cleanup runs every %.0f min%@.", [p[@"intervalSeconds"] doubleValue] / 60, [p[@"deeper"] boolValue] ? @", one tier deeper" : @""]
                                                              : @" Cleanup keeps its schedule.";
     return [NSString stringWithFormat:@"Disk pace: %@%@ (%@, the limit is %@ free).%@", rate, full, p[@"level"], MMWindowSizeText([p[@"limitBytes"] unsignedLongLongValue], YES), runs];
 }
@@ -110,10 +128,12 @@ static int Week(MMArgs *a, NSInteger days) {
     }
     [a print:@"The last %ld day%@, one value an hour, kept in the log. An hour with none is one the Mac was off or asleep, or MinMacs was not running.",
              (long)days, days == 1 ? @"" : @"s"];
-    [a print:@"%@", Held(MMHistoryWeekHours(log, MMHistoryWeekMemory, now, days, NULL), @"Memory used", NO)];
+    [a print:@"%@", Held(MMHistoryWeekHours(log, MMHistoryWeekMemory, now, days, NULL), @"Memory used", NO,
+                         MMHistoryWeekNewestEnd(log, MMHistoryWeekMemory, now), now)];
     NSArray *disk = MMHistoryWeekHours(log, MMHistoryWeekDisk, now, days, NULL);
-    [a print:@"%@", Held(disk, @"Disk free", YES)];
-    [a print:@"%@", DiskTrend(MMHistoryWeekTrendOf(disk))];
+    NSTimeInterval newest = MMHistoryWeekNewestEnd(log, MMHistoryWeekDisk, now);
+    [a print:@"%@", Held(disk, @"Disk free", YES, newest, now)];
+    [a print:@"%@", DiskTrend(MMHistoryWeekTrendOf(disk), newest, now)];
     [a print:@"%@", PaceLine(MMPaceNowJSON(log, now))];
     [a print:@"%@", SplitLine(Split())];
     return 0;
