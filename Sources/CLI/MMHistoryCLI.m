@@ -82,6 +82,14 @@ static NSString *PaceLine(NSDictionary *p) {
     return [NSString stringWithFormat:@"Disk pace: %@%@ (%@, the limit is %@ free).%@", rate, full, p[@"level"], MMWindowSizeText([p[@"limitBytes"] unsignedLongLongValue], YES), runs];
 }
 
+/// Said first while nothing measures the disk, so an old number never passes for a working one. nil while it is measured.
+static NSString *NotMeasuring(NSDictionary *p) {
+    if ([p[@"measuring"] boolValue]) return nil;
+    NSString *last = [p[@"newestAt"] isKindOfClass:NSNumber.class]
+        ? [NSString stringWithFormat:@"The newest measurement is from %@.", When([p[@"newestAt"] doubleValue])] : @"There is no measurement yet.";
+    return [NSString stringWithFormat:@"The disk is not being measured now. %@ MinMacs measures only while its app runs and can write its log.", last];
+}
+
 /// What came back on disk today, split: freed, and moved to the Trash where it can still come back.
 static NSDictionary *Split(void) {
     NSDictionary *s = [MMGains.shared summary:1 now:NSDate.date];
@@ -117,6 +125,7 @@ BOOL MMHistoryValid(MMArgs *a) { return Days(a) >= 0; }
 static int Week(MMArgs *a, NSInteger days) {
     MMLog *log = MMLog.shared;
     if (!log) { [a error:@"the log is not open yet"]; return 1; }
+    if (!log.isOpen) { [a error:@"MinMacs cannot open its log, so there is no history to show and the disk may not be measured now"]; return 1; }
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     if (a.json) {
         NSMutableDictionary *j = [MMHistoryWeekJSON(log, now, days) mutableCopy];
@@ -128,13 +137,16 @@ static int Week(MMArgs *a, NSInteger days) {
     }
     [a print:@"The last %ld day%@, one value an hour, kept in the log. An hour with none is one the Mac was off or asleep, or MinMacs was not running.",
              (long)days, days == 1 ? @"" : @"s"];
+    NSDictionary *pace = MMPaceNowJSON(log, now);
+    NSString *silent = NotMeasuring(pace);
+    if (silent) [a print:@"%@", silent];
     [a print:@"%@", Held(MMHistoryWeekHours(log, MMHistoryWeekMemory, now, days, NULL), @"Memory used", NO,
                          MMHistoryWeekNewestEnd(log, MMHistoryWeekMemory, now), now)];
     NSArray *disk = MMHistoryWeekHours(log, MMHistoryWeekDisk, now, days, NULL);
     NSTimeInterval newest = MMHistoryWeekNewestEnd(log, MMHistoryWeekDisk, now);
     [a print:@"%@", Held(disk, @"Disk free", YES, newest, now)];
     [a print:@"%@", DiskTrend(MMHistoryWeekTrendOf(disk), newest, now)];
-    [a print:@"%@", PaceLine(MMPaceNowJSON(log, now))];
+    [a print:@"%@", PaceLine(pace)];
     [a print:@"%@", SplitLine(Split())];
     return 0;
 }

@@ -1,7 +1,9 @@
 // The released app's own launch, for test/shell/released.sh: Sources built as build.sh builds the shipped binary, with
 // MM_APP_PULSE_OBJECT and without MM_TESTS, and this main in place of Sources/main.m. It starts the shell headless, waits
 // for the disk's points, and exits as Quit does. Anything the launch may never do ends the process with a status of its own.
-//   released <the test's user folder> <points noted after this time> <how many different times>
+//   released <the test's user folder> <points noted after this time> <how many different times> [shut]
+// With shut, a folder stands where the log belongs. It goes once the log has failed to open, and the same process must
+// then open the log and measure.
 #import "Core/MMCore.h"
 #import "Core/MMStabilization.h"
 #import "Shell/MMShell.h"
@@ -27,7 +29,8 @@ static void Never(Class c, SEL sel, int status) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 4) return 64;
+        if (argc < 4) return 64;
+        BOOL shut = argc > 4 && !strcmp(argv[4], "shut");
         // Before anything of MinMacs runs: the home folder and the support folder are both the test's.
         NSString *user = @(argv[1]);
         if (![NSHomeDirectory() isEqualToString:user] || ![MMSupportDir() hasPrefix:[user stringByAppendingString:@"/"]]) {
@@ -48,6 +51,14 @@ int main(int argc, const char *argv[]) {
         NSDate *after = [NSDate dateWithTimeIntervalSince1970:atof(argv[2])];
         NSInteger want = atoi(argv[3]);
         NSMutableSet<NSNumber *> *times = [NSMutableSet new];
+        if (shut) {
+            NSDate *failed = [NSDate dateWithTimeIntervalSinceNow:30];
+            while (!MMLog.shared && failed.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+            // The first tick has run and found it shut before the way is clear.
+            dispatch_sync(MMQueue(@"core", @"pace", QOS_CLASS_UTILITY), ^{});
+            if (!MMLog.shared || MMLog.shared.isOpen) return 94;
+            if (rmdir([MMSupportDir() stringByAppendingPathComponent:@"minmacs.sqlite"].fileSystemRepresentation) != 0) return 95;
+        }
         // The timer turns once a minute with 10 seconds of leeway, so two times take over a minute.
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:200];
         while ((NSInteger)times.count < want && until.timeIntervalSinceNow > 0) {

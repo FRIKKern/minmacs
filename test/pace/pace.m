@@ -69,6 +69,10 @@ static void Fit(void) {
     double (^fall)(NSInteger, NSTimeInterval) = ^double(NSInteger i, NSTimeInterval at) { return 200 * GiB - i * GiB; };
     T(@"pace: with the newest point 2 hours old there is no rate, and just before that there is", @"not measured 12.00", [NSString stringWithFormat:@"%@ %@",
       Rate(MMPaceFitOf(Points(10, now - 2 * 3600 - 9 * 300, 300, fall), now)), Rate(MMPaceFitOf(Points(10, now - 2 * 3600 - 8 * 300, 300, fall), now))]);
+    NSMutableArray *waits = [NSMutableArray new];
+    for (NSInteger n = 0; n <= 9; n++) [waits addObject:[NSString stringWithFormat:@"%.0f", MMPaceRetryAfter(n) / 60]];
+    T(@"pace: a log that does not open is tried again after 1 minute, then twice as long, and at least hourly", @"0 1 2 4 8 16 32 60 60 60 60",
+      [[waits componentsJoinedByString:@" "] stringByAppendingFormat:@" %.0f", MMPaceRetryAfter(NSIntegerMax) / 60]);
     // The window: points older than 3 hours, or after now, are left out.
     NSData *old = Points(20, now - 8 * 3600, 300, ^double(NSInteger i, NSTimeInterval at) { return 500 * GiB - i * 5 * GiB; });
     NSData *fresh = Points(20, now - 100 * 60, 300, ^double(NSInteger i, NSTimeInterval at) { return 200 * GiB - i * 0.25 * GiB; });
