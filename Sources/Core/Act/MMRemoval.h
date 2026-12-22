@@ -99,9 +99,10 @@ void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths);
 /// The same, with the identities a finding took before it judged the paths. An asked path that has none there, or
 /// another item by the time of the act, stays.
 void MMRemovalAskAs(MMUndoRecord *record, NSArray<NSString *> *paths, NSDictionary<NSString *, NSDictionary *> *identities);
-/// {path: {ino, dev, folderIno, folderDev}}: the item at each path now, a link as the link it is, and the folder that
+/// {path: {ino, dev, folderIno, folderDev, vol}}: the item at each path now, a link as the link it is, and the folder that
 /// holds it. The folder counts too: one file with a name in two folders has one inode, and only the folder tells its
-/// names apart.
+/// names apart. The folder is opened once and the item is looked up in it, so the two are always a pair that was there.
+/// vol is the UUID of the volume that holds them, and is left out when that has none.
 NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths);
 /// What the record's "askedAs" holds for path. nil when the record asked nothing at all, and empty, which no item
 /// matches, when it asked and holds none for this path.
@@ -336,9 +337,9 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts);
 /// once and waits until its input ends, so a check sees a record that still acts.
 void MMRemovalTestStopTrash(const char *point);
 /// Called first at every such point, in this process, so a check can swap names exactly there and not by luck. Its own
-/// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-moved" right after the move to
-/// the Trash and before the look at what went, "trash-move" and "member-move" between
-/// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
+/// points: "asked-folder" in MMRemovalIdentities, between the open of a folder and the look at its item, "path-opened",
+/// "path-named" and "path-reopened" in MMRemovalRealPath, "trash-moved" right after the move to the Trash and before
+/// the look at what went, "trash-move" and "member-move" between the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
 /// "delete-now" between the last look and a delete, and "put-back" before another item that moved goes back.
 typedef void (^MMRemovalTestPoint)(const char *point);
 extern MMRemovalTestPoint MMRemovalTestAtPoint;
@@ -400,6 +401,7 @@ NSString *MMRemovalStagingFolderWhyNot(NSString *folder, MMRemovalPlaces *places
 @interface MMRemovalPlaces : NSObject
 @property (copy) NSString *home, *support;              // the home folder and MinMacs's own folder
 @property (copy) NSString *volume;                      // the root of the volume that holds the path, "/" for the boot volume
+@property BOOL mounted;                                 // YES when the path is itself the root of a volume mounted there
 @property (copy) NSString *testHome;                    // MINMACS_HOME when set, else nil
 @property BOOL foldCase;                                // YES when that volume does not tell upper from lower case
 /// The places of the path as the disk says now. path is already real.
@@ -424,7 +426,8 @@ typedef struct {
     int item;                                           // the item, or -1 for what is never opened or cannot be: then st says which
     struct stat folderSt, st;                           // both as they were opened
 } MMRemovalHeld;
-/// Holds what lies at path. NO, with nothing held, when it is gone, changed meanwhile or its folder cannot be opened.
+/// Holds what lies at path. NO, with nothing held, when it is gone, changed meanwhile, its folder cannot be opened, or
+/// it is the root of a mounted volume, an item on another device than its folder.
 BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held);
 /// Closes both. Safe to call again.
 void MMRemovalLetGo(MMRemovalHeld *held);
@@ -432,13 +435,20 @@ void MMRemovalLetGo(MMRemovalHeld *held);
 BOOL MMRemovalHeldStill(const MMRemovalHeld *held, NSString *path);
 /// YES when the held item is what lies at name in the open folder.
 BOOL MMRemovalHeldAt(const MMRemovalHeld *held, int folder, NSString *name);
-/// YES when the held item and folder are the ones identity, MMRemovalAskedIdentity, names. All four numbers must fit.
+/// YES when the held item and folder are the ones identity, MMRemovalAskedIdentity, names. All four numbers must fit,
+/// and the volume's UUID when identity has one.
 BOOL MMRemovalHeldIs(const MMRemovalHeld *held, NSDictionary *identity);
+/// {ino, dev, vol} of the held item, as MMFileIdentity gives them for a path, read from what is held alone.
+NSDictionary *MMRemovalHeldIdentity(const MMRemovalHeld *held);
+/// The UUID of the volume that holds the folder open at dir, or nil. Read at the folder's own real path, and only
+/// while that path is still this very folder, by device and inode, as MMFileIdentity reads it at an item's folder.
+/// MMRemovalTrashStranded.m.
+NSString *MMRemovalVolumeOfFolder(int dir);
 
 /// The wall, as one rule on strings, so a check can ask it about / or the home folder and delete nothing.
 /// A path may be deleted only when all of these hold:
 ///   1. it is a full path, and one of asked: the paths the fresh finding named, each real
-///   2. it is not a volume root, and holds neither the home folder nor MinMacs's own folder
+///   2. it is not a volume root, one mounted in any folder too, and holds neither the home folder nor MinMacs's own folder
 ///   3. inside the home folder it lies at least 2 levels down, so never ~/Documents or ~/Library itself
 ///   4. outside the home folder it lies at least 3 levels below its volume's root, so never /Applications/X.app
 ///   5. with MINMACS_HOME set it lies inside MINMACS_HOME

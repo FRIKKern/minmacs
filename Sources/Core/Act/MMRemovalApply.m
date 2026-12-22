@@ -35,7 +35,7 @@ NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemo
     if (!named) return @"no fresh finding names it";
     // 2. Never a volume's root, the home folder, MinMacs's own folder, or anything that holds one of them.
     if (!volume.length || !home.length) return @"cannot verify where it lies";
-    if ([p isEqualToString:@"/"] || [p isEqualToString:volume]) return @"it is the root of a volume";
+    if ([p isEqualToString:@"/"] || [p isEqualToString:volume] || places.mounted) return @"it is the root of a volume";
     if (Holds(p, home)) return @"it holds the home folder";
     if (support.length && Holds(p, support)) return @"it holds MinMacs's own folder";
     if (Holds([home stringByAppendingPathComponent:as(@".Trash")], p) ||
@@ -113,10 +113,12 @@ static BOOL StillThere(const MMRemovalHeld *held, const struct stat *was) {
 /// it points at. Every delete of a person's file in Act is this one call.
 /// It takes a path, so a window is left: another item that takes the name after this last look is deleted in its place.
 /// Nothing brings that back, so the look after it only says so.
+/// The root of a mounted volume, an item on another device than its folder, is never deleted.
 static BOOL Unlink(const MMRemovalHeld *held, NSString *real, NSError **error) {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
-    struct stat was = held->st;
-    if ((held->item >= 0 && fstat(held->item, &was) != 0) || !DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent) ||
+    struct stat was = held->st, folder;
+    if ((held->item >= 0 && fstat(held->item, &was) != 0) || fstat(held->folder, &folder) != 0 || was.st_dev != folder.st_dev ||
+        !DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent) ||
         !MMRemovalHeldAt(held, held->folder, real.lastPathComponent)) { if (error) *error = Problem(kAnotherItem); return NO; }
     MM_TEST_STOP_TRASH("delete-now");
     NSError *e = nil;
@@ -575,8 +577,8 @@ static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *recor
             do { name = [NSString stringWithFormat:@"%lu.%@", (unsigned long)n++, real.lastPathComponent]; }
             while (fstatat(dir, name.fileSystemRepresentation, &(struct stat){0}, AT_SYMLINK_NOFOLLOW) == 0);
             NSString *to = [folder stringByAppendingPathComponent:name];
-            // The list names the item before it moves, issue #75.
-            NSDictionary *before = MMFileIdentity(real) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
+            // The list names the item before it moves, issue #75: the held one, never what lies at its name by now.
+            NSDictionary *mine = MMRemovalHeldIdentity(hold), *before = mine;
 #ifdef MM_TESTS
             // A check has the list hold another id before the rename, as a volume that gives a moved file a new id would.
             if (getenv("MINMACS_TEST_ID_MOVES_ON_RENAME") && MMRemovalTestHome()) {
@@ -594,6 +596,8 @@ static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *recor
             BOOL moved = NO;
             if (!noted) why = @"its staging folder's list could not be written";
             else if (!DirectoryStillAt(dir, folder)) why = @"its staging folder moved";
+            // The staging folder is on the item's volume, so a UUID that only one of the two gives says nothing for sure.
+            else if (!mine[@"vol"] && MMRemovalVolumeOfFolder(dir)) why = @"cannot verify which volume holds it";
             else if (!MMRemovalHeldStill(hold, real)) why = kAnotherItem;
             else {
                 MM_TEST_STOP_TRASH("stage-move");
@@ -631,7 +635,7 @@ static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *recor
                     NSDictionary *after = HeldAt(held, to);
                     if (after && (![after[@"ino"] isEqual:before[@"ino"]] || ![after[@"dev"] isEqual:before[@"dev"]])) (void)MMRemovalStagingNoteIdentity(dir, name, after);
                     // The record names the held item, never one that came to its place since.
-                    identity = after ?: (held < 0 && MMRemovalHeldAt(hold, dir, name) ? MMFileIdentity(to) : nil);
+                    identity = after ?: (held < 0 && MMRemovalHeldAt(hold, dir, name) ? mine : nil);
                     identity = identity ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
                 }
                 @synchronized (MMUndo.shared) {

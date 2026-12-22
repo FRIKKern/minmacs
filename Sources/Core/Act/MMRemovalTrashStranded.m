@@ -100,9 +100,7 @@ static NSArray<NSString *> *TrashesFor(NSString *from) {
     return test ? @[test] : MMRemovalTrashesOf(from, @"/Volumes");
 }
 
-/// The UUID of the volume that holds the folder open at dir, or nil. Read at the folder's own real path, and only
-/// while that path is still this very folder, by device and inode, as MMFileIdentity reads it at an item's folder.
-static NSString *VolumeOfFolder(int dir) {
+NSString *MMRemovalVolumeOfFolder(int dir) {
 #ifdef MM_TESTS
     // As MMFileIdentity's: a check can make the UUID unreadable. Only with MINMACS_HOME set.
     if (getenv("MINMACS_TEST_NO_VOLUME_UUID") && NSProcessInfo.processInfo.environment[@"MINMACS_HOME"].length) return nil;
@@ -128,7 +126,7 @@ static int AtIn(int dir, NSString *name, NSDictionary *e) {
     if (!vol) return kThere;
     // It lies on the folder's volume, unless it is a mount of its own.
     if (fstat(dir, &here) != 0 || here.st_dev != st.st_dev) return kNotThere;
-    NSString *now = VolumeOfFolder(dir);
+    NSString *now = MMRemovalVolumeOfFolder(dir);
     return !now ? kNoVolumeId : [now isEqualToString:vol] ? kThere : kNotThere;
 }
 
