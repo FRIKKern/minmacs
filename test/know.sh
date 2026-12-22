@@ -598,6 +598,8 @@ MINMACS_HOME="$K/delayed-status-$$" "$KT" delayed-status-writers
 check "a git status drop at 105 survives writers at 100, 102 and 105, then accepts 110" 0 "$?"
 MINMACS_HOME="$K/pruned-status-$$" "$KT" pruned-status-writers
 check "pruning preserves pending and persisted git drops at 105, rejects 102 and accepts 110" 0 "$?"
+MINMACS_HOME="$K/repeated-drops-$$" "$KT" repeated-status-drops
+check "a second git status drop keeps the history, beats a status saved between the two, and goes whole on a clock rollback" 0 "$?"
 MINMACS_HOME="$K/history-refresh-$$" "$KT" history-refresh
 check "a history refresh keeps the live git status observation time across a flush" 0 "$?"
 git init -q -b main "$K/identical-$$/checkout" && MINMACS_HOME="$K/identical-$$" "$KT" within 15 identical-status-refresh

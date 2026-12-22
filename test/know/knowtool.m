@@ -379,6 +379,43 @@ static int DelayedStatusWriters(void) {
     return [fresh[@"at"] isEqual:@110] && [fresh[@"value"] isEqual:clean] ? 0 : 7;
 }
 
+// Two changes before git status runs again: the second keeps the row's history, and still beats a clean status another
+// writer saved after the first. With the clock set back behind the row's date, the whole row goes.
+static int RepeatedStatusDrops(void) {
+    MMBufferedCache *(^openCache)(void) = ^{
+        return [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
+    };
+    NSString *key = [MMSupportDir() stringByAppendingPathComponent:@"checkout"];
+    MMWorktree *tree = [MMWorktree path:key real:key repo:key branch:@"main" locked:NO];
+    NSDictionary *kept = @{@"hfp": @"head", @"history": @{@"merged": @"none"}, @"status": @{@"dirty": @0, @"untracked": @0}};
+    NSMutableDictionary *clean = [kept mutableCopy];
+    clean[@"sfp"] = @"clean";
+    MMBufferedCache *watcher = openCache();
+    MMRepoIndex *index = [MMRepoIndex new];
+    [index setValue:watcher forKey:@"git"];
+    [watcher setValue:[clean copy] for:key fingerprint:@"" observedAt:90];
+    watcher.now = 100;
+    [index dropStatus:tree];
+    NSTimeInterval at = 0;
+    if (![[watcher peek:key observedAt:&at] isEqual:kept] || at != 100 || ![watcher saveNow]) return 1;
+    MMBufferedCache *writer = openCache();
+    [writer setValue:[clean copy] for:key fingerprint:@"" observedAt:102];
+    if (![writer saveNow] || ![openCache() peek:key][@"sfp"]) return 2;
+    watcher.now = 105;
+    [index dropStatus:tree];
+    if (![[watcher peek:key observedAt:&at] isEqual:kept] || at != 105 || ![watcher saveNow]) return 3;
+    if (![[openCache() peek:key observedAt:&at] isEqual:kept] || at != 105) return 4;
+    // A sample taken between the two drops stays out.
+    [watcher setValue:[clean copy] for:key fingerprint:@"" observedAt:103];
+    if (![[watcher peek:key observedAt:&at] isEqual:kept] || at != 105) return 5;
+
+    [writer setValue:[clean copy] for:key fingerprint:@"" observedAt:107];
+    if (![writer saveNow]) return 6;
+    watcher.now = 50;
+    [index dropStatus:tree];
+    return ![watcher peek:key] && [watcher saveNow] && ![openCache() peek:key] ? 0 : 7;
+}
+
 // A history refresh reuses the status sample's timestamp, both before and after a flush.
 static int HistoryRefresh(void) {
     MMBufferedCache *cache = [[MMBufferedCache alloc] initWithName:@"git" maxAge:0 persist:YES];
@@ -668,6 +705,7 @@ static int Command(NSString *cmd, NSArray<NSString *> *rest) {
         if ([cmd isEqualToString:@"delayed-writer"]) return DelayedWriter();
         if ([cmd isEqualToString:@"delayed-status-writers"]) return DelayedStatusWriters();
         if ([cmd isEqualToString:@"pruned-status-writers"]) return PrunedStatusWriters();
+        if ([cmd isEqualToString:@"repeated-status-drops"]) return RepeatedStatusDrops();
         if ([cmd isEqualToString:@"history-refresh"]) return HistoryRefresh();
         if ([cmd isEqualToString:@"identical-status-refresh"]) return IdenticalStatusRefresh();
         if ([cmd isEqualToString:@"in-flight-status"]) return InFlightStatus();

@@ -72,15 +72,27 @@ BOOL MMRemovalHeldStill(const MMRemovalHeld *held, NSString *path) {
         && MMRemovalHeldAt(held, held->folder, path.lastPathComponent);
 }
 
+/// The folder that holds the item at path, open for search, and in *st which folder it is. -1 when it cannot be opened.
+/// A link above the item is followed, as every link above an item is. The item itself is then asked for by its name in
+/// this open folder, so item and folder are always read as one pair, whatever is renamed meanwhile.
+static int OpenFolderOf(NSString *path, struct stat *st) {
+    int fd = open(path.stringByDeletingLastPathComponent.fileSystemRepresentation, O_SEARCH | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0 || fstat(fd, st) == 0) return fd;
+    close(fd);
+    return -1;
+}
+
 BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held) {
     *held = (MMRemovalHeld){.folder = -1, .item = -1};
     NSString *name = path.lastPathComponent;
     if (![path hasPrefix:@"/"] || !name.length || [@[@"/", @".", @".."] containsObject:name]) return NO;
     struct stat now;
-    // A link above the item is followed, as every link above an item is. The item itself never is.
-    held->folder = open(path.stringByDeletingLastPathComponent.fileSystemRepresentation, O_SEARCH | O_NONBLOCK | O_CLOEXEC);
-    BOOL ok = held->folder >= 0 && fstat(held->folder, &held->folderSt) == 0
-        && fstatat(held->folder, name.fileSystemRepresentation, &held->st, AT_SYMLINK_NOFOLLOW) == 0;
+    // An item on another device than its folder is the root of a volume mounted there, and is never held. A link is
+    // looked at as the link it is, which lies on its folder's device wherever it points.
+    held->folder = OpenFolderOf(path, &held->folderSt);
+    BOOL ok = held->folder >= 0
+        && fstatat(held->folder, name.fileSystemRepresentation, &held->st, AT_SYMLINK_NOFOLLOW) == 0
+        && held->st.st_dev == held->folderSt.st_dev;
     if (ok && !NeverOpened(held->st.st_mode)) {
         held->item = openat(held->folder, name.fileSystemRepresentation, O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
         // One its owner may not read is held by its id alone, as a pipe is.
@@ -94,18 +106,37 @@ BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held) {
 NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths) {
     NSMutableDictionary *out = [NSMutableDictionary new];
     for (NSString *p in paths) {
-        struct stat st, folder;
-        if (![p hasPrefix:@"/"] || lstat(p.fileSystemRepresentation, &st) != 0
-            || stat(p.stringByDeletingLastPathComponent.fileSystemRepresentation, &folder) != 0) continue;
-        out[p] = @{@"ino": @(st.st_ino), @"dev": @(st.st_dev), @"folderIno": @(folder.st_ino), @"folderDev": @(folder.st_dev)};
+        struct stat st, folder, named;
+        // A slash at the end asks for a folder, through a link too, and the name below has none. So it names no item.
+        if (![p hasPrefix:@"/"] || (p.length > 1 && [p hasSuffix:@"/"])) continue;
+        int dir = OpenFolderOf(p, &folder);
+        if (dir < 0) continue;
+        MM_TEST_STOP_TRASH("asked-folder");
+        // The whole path, spelled as it was asked, must lead to that very item as well.
+        if (fstatat(dir, p.lastPathComponent.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0
+            && lstat(p.fileSystemRepresentation, &named) == 0 && SameItem(&named, &st)) {
+            NSMutableDictionary *is = [@{@"ino": @(st.st_ino), @"dev": @(st.st_dev), @"folderIno": @(folder.st_ino), @"folderDev": @(folder.st_dev)} mutableCopy];
+            is[@"vol"] = MMRemovalVolumeOfFolder(dir);
+            out[p] = is;
+        }
+        close(dir);
     }
     return out;
+}
+
+NSDictionary *MMRemovalHeldIdentity(const MMRemovalHeld *held) {
+    NSMutableDictionary *is = [@{@"ino": @(held->st.st_ino), @"dev": @(held->st.st_dev)} mutableCopy];
+    is[@"vol"] = MMRemovalVolumeOfFolder(held->folder);
+    return is;
 }
 
 BOOL MMRemovalHeldIs(const MMRemovalHeld *held, NSDictionary *identity) {
     NSDictionary *is = @{@"ino": @(held->st.st_ino), @"dev": @(held->st.st_dev), @"folderIno": @(held->folderSt.st_ino), @"folderDev": @(held->folderSt.st_dev)};
     for (NSString *k in is) if (![is[k] isEqual:MMRecordNumber(identity, k)]) return NO;
-    return YES;
+    // Another volume can get a device number that was in use before. One whose UUID cannot be read now is not known to
+    // be the one that was asked.
+    NSString *vol = MMRecordString(identity, @"vol");
+    return !vol || [vol isEqualToString:MMRemovalVolumeOfFolder(held->folder) ?: @""];
 }
 
 #pragma mark - The real path
@@ -249,7 +280,14 @@ NSString *MMRemovalRealPath(NSString *path) {
     NSURL *volume = nil; NSNumber *sensitive = nil;
     [holder getResourceValue:&volume forKey:NSURLVolumeURLKey error:nil];
     [holder getResourceValue:&sensitive forKey:NSURLVolumeSupportsCaseSensitiveNamesKey error:nil];
-    p.volume = volume.path;
+    // The item itself and its folder, read as one pair: on another device than its folder it is the root of a volume.
+    // When it cannot be looked at, nothing says which volume holds it, and the wall then keeps every path.
+    struct stat folder, item;
+    int dir = OpenFolderOf(path, &folder);
+    BOOL seen = dir >= 0 && fstatat(dir, path.lastPathComponent.fileSystemRepresentation, &item, AT_SYMLINK_NOFOLLOW) == 0;
+    if (dir >= 0) close(dir);
+    p.mounted = seen && item.st_dev != folder.st_dev;
+    p.volume = seen ? volume.path : nil;
     // Not knowing counts as folding case, the reading that refuses more.
     p.foldCase = !sensitive.boolValue;
     return p;

@@ -98,6 +98,7 @@ if [ "$rm_r" = 0 ]; then
   rm_tab=$(printf '\t')
   while IFS="$rm_tab" read -r rm_tag rm_name rm_want rm_got; do
     [ "$rm_tag" = CHECK ] && check "$rm_name" "$rm_want" "$rm_got"
+    [ "$rm_tag" = NOTE ] && echo "  note  $rm_name"
   done <"$rm_dir/out.txt"
 
   echo "-- a check deletes only inside its own MINMACS_HOME"
