@@ -340,7 +340,12 @@ static MMWFTree *TreeFor(MMFinding *f, MMFacts *facts) {
     if (!t) return @"cannot verify: the worktree is gone or moved since it was listed";
     MMWFTree *was = MMWFTreeOf(f);
     if (was.head.length && t.head.length && ![was.head isEqualToString:t.head]) return @"cannot verify: its HEAD moved since it was listed";
-    return MMWFWorkKeeps(t);
+    NSString *work = MMWFWorkKeeps(t);
+    // Issue #126: a config line that the person's own, later git may refuse makes the remote branch not known. No mode,
+    // Eager neither, and no Clean Up lets an unmerged worktree go on that, in the plan or on the fresh facts right
+    // before it acts. Only Remove on that very worktree, the manual policy, may.
+    if (!work && !self.manual && t.remoteUnknown) return @"not merged and its remote branch could not be read";
+    return work;
 }
 
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r {
@@ -1135,20 +1140,27 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     NSArray *c = CleanUpCandidates(s, &text);
     if (!c.count) return;
     if (!MMUnattended() && !MMAskPerson([NSString stringWithFormat:@"Remove %@?", MMPlural(c.count, @"Stale Worktree")], text, @"Remove Them", nil)) return;
-    [self remove:c why:@"Clean Up from a link" by:@"url"];
+    [self cleanUp:c review:[s reviewFor:kExpert] why:@"Clean Up from a link" by:@"url"];
+}
+
+/// Remove on the one worktree the person pressed it on: the manual policy.
+- (void)removePressed:(MMFinding *)f why:(NSString *)why { [self remove:@[f] why:why by:@"manual" policy:MMWFManualPolicy() review:nil]; }
+
+/// Clean Up: the policy and the review its candidates were picked with hold again on the fresh facts, issue #126. The
+/// person said yes to a list, which may be minutes old, not to a worktree that changed since.
+- (void)cleanUp:(NSArray<MMFinding *> *)fs review:(MMReview *)r why:(NSString *)why by:(NSString *)by {
+    [self remove:fs why:why by:by policy:MMWFModePolicy() review:r];
 }
 
 /// Removes on the act queue, each one checked fresh by MMRunAction, then says what stayed.
-- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why { [self remove:fs why:why by:@"manual"]; }
-
-- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by {
+- (void)remove:(NSArray<MMFinding *> *)fs why:(NSString *)why by:(NSString *)by policy:(id<MMExpertPolicy>)policy review:(MMReview *)review {
     if (_removing || !fs.count) return;
     _removing = YES;
     dispatch_async(ActQueue(), ^{
         NSMutableArray *failed = [NSMutableArray new];
         for (MMFinding *f in fs) {
             NSString *err = nil;
-            MMUndoRecord *r = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, by, why, &err);
+            MMUndoRecord *r = MMRunAction(MMWFRemoveAction(f), policy, review, by, why, &err);
             if (!r || r.state != MMUndoDone) [failed addObject:[NSString stringWithFormat:@"%@: %@", f.title, err ?: r.error ?: @"it was not removed"]];
         }
         dispatch_async(dispatch_get_main_queue(), ^{ self->_removing = NO; self->_view = nil; });
@@ -1186,7 +1198,8 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
         NSString *list = nil;
         NSArray *c = CleanUpCandidates(s, &list);
         if (!c.count) return;
-        if (Confirm(present, [NSString stringWithFormat:@"Remove %@?", MMPlural(c.count, @"Stale Worktree")], list, @"Remove Them")) [self remove:c why:@"Clean Up"];
+        if (Confirm(present, [NSString stringWithFormat:@"Remove %@?", MMPlural(c.count, @"Stale Worktree")], list, @"Remove Them"))
+            [self cleanUp:c review:[s reviewFor:kExpert] why:@"Clean Up" by:@"manual"];
     } else if ([what isEqualToString:@"restore"] && key) {
         dispatch_async(ActQueue(), ^{
             NSString *problem = [MMUndo.shared restore:key];
@@ -1206,7 +1219,7 @@ static NSArray<MMFinding *> *CleanUpCandidates(MMSnapshot *s, NSString **text) {
     } else if ([what isEqualToString:@"remove"]) {
         if (Confirm(present, [NSString stringWithFormat:@"Remove the Worktree %@?", t.name],
                     @"It is checked again first. The branch stays, ignored files such as .env are saved, "
-                    @"and Recently Removed can restore it.", @"Remove")) [self remove:@[f] why:@"removed from the menu"];
+                    @"and Recently Removed can restore it.", @"Remove")) [self removePressed:f why:@"removed from the menu"];
     } else if ([what isEqualToString:@"wrap-up"]) {
         // The plan reads every expert's parts and their keeps, so it is made on the act queue. Main only asks.
         NSString *path = t.path, *name = t.name;
