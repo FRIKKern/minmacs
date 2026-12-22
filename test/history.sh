@@ -80,13 +80,42 @@ mkdir -p "$hs/trend" "$hs/trend10"
 hs_run trend MINMACS_HOME="$hs/trend"
 check "history: --days 7 says disk free falls 3 GB a day and the disk is full in about 6 days" yes \
   "$(env MINMACS_HOME="$hs/trend" "$BIN" history --days 7 2>/dev/null | grep -qx 'Disk free fell [0-9.]* GB in 7 days, about 3.0 GB a day. At that pace the disk is full in about 6 days.' && echo yes || echo no)"
-check "history: --days 7 --json gives diskTrend, -3 GB a day and fullInDays 6" "-3000000000 6.0 fullInDays hours perDayBytes" \
+check "history: --days 7 --json gives diskTrend, -3 GB a day and fullInDays 6" "-3000000000 6.0 fullInDays hours newestAt perDayBytes stale" \
   "$(env MINMACS_HOME="$hs/trend" "$BIN" history --days 7 --json 2>/dev/null | json '"%d %.1f %s" % (j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"], " ".join(sorted(j["diskTrend"])))')"
 hs_run trend MINMACS_HOME="$hs/trend10" MM_TREND_HOURS=10
 check "history: 10 hours say a day is needed and claim no trend" yes \
   "$(env MINMACS_HOME="$hs/trend10" "$BIN" history --days 7 2>/dev/null | grep -qx 'Disk trend: not measured yet. It needs a day of kept hours and has 10 of 24.' && echo yes || echo no)"
 check "history: 10 hours give diskTrend nulls in --json" "None None 10" \
   "$(env MINMACS_HOME="$hs/trend10" "$BIN" history --days 7 --json 2>/dev/null | json '"%s %s %d" % (j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"], j["diskTrend"]["hours"])')"
+echo "-- a series that stopped 36 hours ago: when the newest was measured, and no trend, rate or time to full"
+mkdir -p "$hs/stopped"
+hs_run trend MINMACS_HOME="$hs/stopped" MM_TREND_HOURS=100 MM_TREND_BACK=36
+for hs_days in 7 1; do
+  env MINMACS_HOME="$hs/stopped" "$BIN" history --days "$hs_days" >"$hs/stopped.txt" 2>/dev/null
+  check "history: --days $hs_days of a stopped series exits 0" 0 "$?"
+  check "history: --days $hs_days of a stopped series claims no trend, rate or time to full" "" \
+    "$(grep -E 'disk is full|full in|At that pace|a day\.$|[GM]B an hour|held steady' "$hs/stopped.txt")"
+  check "history: --days $hs_days of a stopped series says when the newest hour and point were measured" "1 1 1" \
+    "$(grep -cE '^Disk free: .*(, from|The newest measurement is from) .*[0-9]' "$hs/stopped.txt") $(grep -cE '^Disk trend: none, since nothing newer than .*[0-9].* was measured\.$' "$hs/stopped.txt") $(grep -cE '^Disk pace: none, since nothing newer than .*[0-9].* was measured\.$' "$hs/stopped.txt")"
+  check "history: --days $hs_days of a stopped series says first that nothing measures now, and since when" 1 \
+    "$(sed -n 2p "$hs/stopped.txt" | grep -cE '^The disk is not being measured now\. The newest measurement is from .*[0-9]')"
+done
+sed 's/^/  info  /' "$hs/stopped.txt"
+# A log that cannot be opened is not an empty history. The folder stands in its place.
+mkdir -p "$hs/shut/minmacs.sqlite"
+for hs_flag in "" --json; do
+  # shellcheck disable=SC2086
+  env MINMACS_HOME="$hs/shut" "$BIN" history --days 7 $hs_flag >"$hs/shut.out" 2>"$hs/shut.err"
+  check "history: --days 7 $hs_flag with a log that does not open fails, says so and shows no numbers" "1 0 1" \
+    "$? $(grep -c . "$hs/shut.out") $(grep -c 'cannot open its log' "$hs/shut.err")"
+done
+hs_out=$(env MINMACS_HOME="$hs/stopped" "$BIN" history --days 7 --json 2>/dev/null)
+check "history: --json of a stopped series is stale, with no rate and no time to full" "True None None True False None None" \
+  "$(printf '%s' "$hs_out" | json '"%s %s %s %s %s %s %s" % (j["diskTrend"]["stale"], j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"], j["pace"]["stale"], j["pace"]["measured"], j["pace"]["fillBytesPerHour"], j["pace"]["hoursToLimit"] or None)')"
+check "history: --json of a stopped series dates its newest hour and point 36 hours back" "yes yes" \
+  "$(printf '%s' "$hs_out" | json '" ".join("yes" if 36 <= (__import__("time").time() - at) / 3600 < 37.2 else "no" for at in (j["diskTrend"]["newestAt"], j["pace"]["newestAt"]))')"
+check "history: a fresh series is not stale" "False False" \
+  "$(env MINMACS_HOME="$hs/trend" "$BIN" history --days 7 --json 2>/dev/null | json '"%s %s" % (j["diskTrend"]["stale"], j["pace"]["stale"])')"
 env MINMACS_HOME="$hs/home" "$BIN" history --days 9 >/dev/null 2>&1
 check "history: --days takes 1 to 8 only" 2 "$?"
 check "history: the week's writer is the one file that names its series, and it writes through the log's points" "1 1 1" \

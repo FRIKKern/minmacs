@@ -34,6 +34,9 @@ NS_ASSUME_NONNULL_BEGIN
              notice:(NSString *)notice;
 - (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle;
 
+/// One line above the list and one explanation under it, such as what MinMacs cannot see on the disk. nil shows neither.
+- (void)showDisk:(nullable NSString *)line why:(nullable NSString *)why;
+
 /// Supply the same clocks and optional matching inventory as MMObservatoryHUD.
 /// A rejected snapshot returns NO and replaces the visible card with unavailable.
 - (BOOL)presentData:(NSData *)data now:(uint64_t)now monotonicSec:(uint64_t)mono

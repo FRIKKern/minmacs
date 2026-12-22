@@ -737,6 +737,10 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   check "noonoo: cold, the scan finds the checkout's build folders" "next-build node-modules" "$(nnc_kinds)"
   check "noonoo: cold, status counts the items of the last scan" yes \
     "$(nnc_bin status 2>/dev/null | grep '^Disk ' | grep -q ' 2 items' && echo yes || echo no)"
+  # A CLI with no app, as beside the released app, reads the account the app saved.
+  MINMACS_HOME="$nnc" MINMACS_CLUTTER_ROOT="$nnc/root" "$nn/tool" disk-save '{"measured":343597383680,"usedBefore":493921239040,"usedAfter":493921239040,"complete":true,"fullDisk":true,"parts":[],"locked":[],"lockedCount":0}'
+  check "noonoo: cold, the account the app saved is there and set against no real disk" "yes 0" \
+    "$([ -s "$nnc/core/disk-account.json" ] && echo yes || echo no) $(nnc_bin status 2>/dev/null | grep -c 'cannot see')"
   check "noonoo: cold, the scan left both folders in place" yes "$([ -f "$nnc_repo/node_modules/left-pad/index.js" ] && [ -f "$nnc_repo/.next/cache/page.html" ] && echo yes || echo no)"
   # A support-folder row whose numbers and flags are the wrong type is read with the defaults, never a crash.
   mkdir -p "$nnc/badrows"
@@ -756,6 +760,9 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
 
   . ./test/noonoo/chrome-clones.sh
   . ./test/noonoo/playwright.sh
+
+  # The account of the whole disk, on made-up numbers and a small disk image: test/noonoo/disk.sh.
+  . ./test/noonoo/disk.sh
 
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.
   . ./test/noonoo/removal.sh

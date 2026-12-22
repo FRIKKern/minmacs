@@ -252,6 +252,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
     NSDictionary<NSString *, MMGitFacts *> *_git;
     NSArray *_remote;
     MMChromeCloneInventory *_chromeCloneInventory;
+    MMDiskAccount *_diskAccount;
 }
 
 + (instancetype)generation:(uint64_t)generation sample:(MMSample *)sample power:(MMPower *)power
@@ -278,6 +279,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
 - (NSArray<MMWorktree *> *)worktrees { return _worktrees; }
 - (NSArray<MMClutterItem *> *)clutter { return _clutter; }
 - (MMChromeCloneInventory *)chromeCloneInventory { return _chromeCloneInventory; }
+- (MMDiskAccount *)diskAccount { return _diskAccount; }
 - (MMGitFacts *)gitFor:(MMWorktree *)w { return w.path ? _git[w.path] : nil; }
 - (NSArray<MMRemoteHost *> *)remoteHosts { return _remote ?: @[]; }
 
@@ -286,6 +288,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
                            worktrees:_worktrees clutter:_clutter git:_git];
     f->_remote = [hosts copy] ?: @[];
     f->_chromeCloneInventory = _chromeCloneInventory;
+    f->_diskAccount = _diskAccount;
     return f;
 }
 
@@ -295,6 +298,17 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
                            worktrees:_worktrees clutter:_clutter git:_git];
     f->_remote = _remote;
     f->_chromeCloneInventory = inventory;
+    f->_diskAccount = _diskAccount;
+    return f;
+}
+
+- (MMFacts *)withDiskAccount:(MMDiskAccount *)account {
+    if (account == _diskAccount) return self;
+    MMFacts *f = [MMFacts generation:_generation sample:_sample power:_power agents:_agents sessions:_sessions
+                           worktrees:_worktrees clutter:_clutter git:_git];
+    f->_remote = _remote;
+    f->_chromeCloneInventory = _chromeCloneInventory;
+    f->_diskAccount = account;
     return f;
 }
 
@@ -321,6 +335,7 @@ static NSString *DefaultFingerprint(NSString *stableKey, NSDictionary *facts) {
                            worktrees:trees clutter:_clutter git:git];
     f->_remote = _remote;
     f->_chromeCloneInventory = _chromeCloneInventory;
+    f->_diskAccount = _diskAccount;
     return f;
 }
 

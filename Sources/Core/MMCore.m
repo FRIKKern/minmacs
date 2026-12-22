@@ -126,7 +126,7 @@ static MMFacts *FactsFrom(uint64_t generation, MMSample *sample, MMPower *power,
     // The remote hosts this Mac serves through: a set lookup per process, and launchd's override file on a change.
     MMFacts *f = [[MMFacts generation:generation sample:sample power:power agents:agents sessions:MMSessions.shared.all
                                worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withRemoteHosts:[MMRemoteHosts.shared hostsIn:sample]];
-    return [f withChromeCloneInventory:MMClutterCatalog.shared.chromeCloneInventory];
+    return [[f withChromeCloneInventory:MMClutterCatalog.shared.chromeCloneInventory] withDiskAccount:MMDiskAccount.current];
 }
 
 - (void)noteExit:(NSValue *)key {
@@ -238,7 +238,7 @@ static void ServeCoreVerbs(void) {
 
 static BOOL gStarted;
 static _Atomic bool gRunning;   // gStarted, for any queue
-static id gSensesToken, gGraphToken, gReposToken, gGitToken, gClutterToken, gSessionsToken;
+static id gSensesToken, gGraphToken, gReposToken, gGitToken, gClutterToken, gDiskToken, gSessionsToken;
 static dispatch_source_t gReposTimer, gReviewTimer;
 static MMCoreSocket *gSocket;
 static NSMutableSet<NSString *> *gWatchedExits;   // main only: the pid:start keys handed to watchExits
@@ -310,6 +310,9 @@ static void StartClutter(void) {
     gClutterToken = [NSNotificationCenter.defaultCenter addObserverForName:MMClutterDidChangeNotification object:c queue:nil
                                                                 usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"clutter"]; }];
     [c start];
+    gDiskToken = [NSNotificationCenter.defaultCenter addObserverForName:MMDiskAccountDidChangeNotification object:nil queue:nil
+                                                             usingBlock:^(NSNotification *n) { [MMGraph.shared rebuild:@"disk"]; }];
+    MMDiskAccountStart();
 }
 
 static void StartReviews(void) {
@@ -371,7 +374,8 @@ void MMCoreSettleStaging(void) {
 
 void MMCoreStart(void) {
 #ifdef MM_APP_PULSE_OBJECT
-    // The shipping HUD and its CLI never own a legacy sampler or writer.
+    // The shipping HUD and its CLI never own a legacy sampler, graph, action or socket. The HUD's writers are the
+    // disk pace and the disk account, which MMShell starts by itself.
     return;
 #endif
     if (!NSThread.isMainThread) { dispatch_sync(dispatch_get_main_queue(), ^{ MMCoreStart(); }); return; }
@@ -501,6 +505,8 @@ void MMCoreStop(void) {
     if (gGitToken) { [NSNotificationCenter.defaultCenter removeObserver:gGitToken]; gGitToken = nil; }
     [MMClutterCatalog.shared stop];
     if (gClutterToken) { [NSNotificationCenter.defaultCenter removeObserver:gClutterToken]; gClutterToken = nil; }
+    MMDiskAccountStop();
+    if (gDiskToken) { [NSNotificationCenter.defaultCenter removeObserver:gDiskToken]; gDiskToken = nil; }
     [MMGraph.shared stopObserving:gGraphToken]; gGraphToken = nil;
     [MMSenses.shared stopObserving:gSensesToken]; gSensesToken = nil;
     [MMSenses.shared stop];

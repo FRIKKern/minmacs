@@ -114,6 +114,21 @@ int main(void) { @autoreleasepool {
     CHECK([details.string isEqual:@"/fixture/tree\n/fixture/tree/target"]);
     NSButton *button = [view valueForKey:@"reviewButton"];
     MMMinnieView *face = [view valueForKey:@"minnie"];
+    // What MinMacs cannot see: one line and one explanation above the list, and no trace of either without them.
+    NSTextField *disk = [view valueForKey:@"disk"], *why = [view valueForKey:@"diskWhy"];
+    NSScrollView *list = [view valueForKey:@"scroll"];
+    [host.window.contentView layoutSubtreeIfNeeded];
+    CGFloat listTop = NSMinY(list.frame);
+    CHECK(disk.hidden && why.hidden);
+    [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
+               why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
+    [host.window.contentView layoutSubtreeIfNeeded];
+    CHECK(!disk.hidden && !why.hidden && NSMaxY(disk.frame) <= NSMinY(why.frame) && NSMaxY(why.frame) <= NSMinY(list.frame));
+    CHECK(NSMinY([[view valueForKey:@"summary"] frame]) < NSMinY(disk.frame) && NSMaxX(why.frame) <= NSWidth(view.bounds));
+    CHECK(NSHeight(why.frame) >= 28 && NSHeight(list.frame) > 60);
+    [view showDisk:nil why:@"alone"];
+    [host.window.contentView layoutSubtreeIfNeeded];
+    CHECK(disk.hidden && why.hidden && !why.stringValue.length && NSMinY(list.frame) == listTop);
     CHECK(view.window == host.window && !host.window.visible);
     CHECK(NSEqualSizes(host.window.contentView.bounds.size, MMHUDPanelSize));
     CHECK(host.window.animationBehavior == NSWindowAnimationBehaviorNone);
