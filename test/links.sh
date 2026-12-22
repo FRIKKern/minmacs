@@ -43,7 +43,8 @@ check "and wip's commit on no remote is counted" 1 "$r"
 # ephemeral ports and report them after binding, so another job cannot claim a port between a probe and a bind.
 LN_PY='import http.server, os, sys
 os.setsid()
-with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as server:
+owner = int(sys.argv[3])
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as server:
     ports = [server.server_port]
     if sys.argv[2] == "extra":
         # An unlisted port on the same process as an allowed port.
@@ -52,11 +53,18 @@ with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandl
     with open(sys.argv[1] + ".tmp", "w") as ready:
         print(*ports, file=ready)
     os.replace(sys.argv[1] + ".tmp", sys.argv[1])
-    server.serve_forever()'
+    # SIGKILL skips the shell cleanup. Recheck even when idle or a client stalls (issue #58).
+    server.timeout = 0.5
+    while os.getppid() == owner:
+        server.handle_request()'
+# A mismatched parent models a harness lost before the fixture starts serving. Bound the check even if it regresses.
+( cd "$ln" && exec perl -e 'alarm shift; exec @ARGV' 10 python3 -c "$LN_PY" "$ln/orphan.ports" extra 0 )
+check "a detached links server exits when its harness is gone" 0 "$?"
+check "the orphan check reached both listeners" 2 "$(awk 'NR == 1 { print NF }' "$ln/orphan.ports")"
 ln_procs_before="$procs"
 ln_pids=""
 ln_serve() {
-    ( cd "$1" && exec python3 -c "$LN_PY" "$ln/$2.ports" "${3:-}" ) >"$ln/$2.log" 2>&1 &
+    ( cd "$1" && exec python3 -c "$LN_PY" "$ln/$2.ports" "${3:-}" "$$" ) >"$ln/$2.log" 2>&1 &
     ln_pids="$ln_pids $!"
     procs="$procs $!"
 }
