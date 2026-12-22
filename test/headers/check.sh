@@ -81,3 +81,13 @@ static BOOL F(NSDictionary *env) { return env[@"MM_TESTS"] != nil || env[@"MINMA
 PLANTED
 check "  and that check finds a read outside, in an #else of MM_TESTS, and not one inside" "1:MINMACS_TEST_ONE 8:MINMACS_FAKE_FOUR 13:MINMACS_FORCE_SIX" \
   "$(awk -f "$ts_awk" "$H/planted.m" | cut -d: -f2- | paste -sd' ' -)"
+cat >"$H/named.m" <<'PLANTED'
+static double A(void) { return atof(getenv("MINMACS_AWAY_SECONDS")); }
+#ifdef MM_TESTS
+static double B(void) { return [NSProcessInfo.processInfo.environment[@"MM_WORKER_IDLE"] doubleValue]; }
+#endif
+static int C(void) { return atoi(getenv("MINMACS_AUTOMATION_ANSWER")); }
+static BOOL D(void) { return getenv("MINMACS_AWAY_SECONDS_LATER") != NULL; }
+PLANTED
+check "  and it finds the switches only tests set by their names, MINMACS_AWAY_SECONDS and MINMACS_AUTOMATION_ANSWER, outside" \
+  "1:MINMACS_AWAY_SECONDS 5:MINMACS_AUTOMATION_ANSWER" "$(awk -f "$ts_awk" "$H/named.m" | cut -d: -f2- | paste -sd' ' -)"
