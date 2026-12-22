@@ -94,17 +94,51 @@ static NSString *WhyNot(NSString *path, MMUndoRecord *record, NSArray<NSString *
     return wall ? [@"MinMacs never deletes it: " stringByAppendingString:wall] : nil;
 }
 
-/// Unlinks the item at its real path. NSFileManager removes a symlink itself and never what it points at.
-/// Every delete of a person's file in Act is this one call.
-static BOOL Unlink(NSString *real, NSError **error) {
+/// What every act says of a name that another item has taken.
+static NSString *const kAnotherItem = @"another item lies there than the one MinMacs was to remove, so it stays";
+
+static BOOL DirectoryStillAt(int fd, NSString *path);
+
+/// YES when the held item is on the disk still, though a delete that was to take it went through: was is how it stood
+/// before. An item with more names than one loses one of them.
+static BOOL StillThere(const MMRemovalHeld *held, const struct stat *was) {
+    struct stat now;
+    char at[PATH_MAX];
+    if (held->item < 0 || fstat(held->item, &now) != 0) return NO;
+    if (!S_ISDIR(was->st_mode) && was->st_nlink > 1) return now.st_nlink >= was->st_nlink;
+    return fcntl(held->item, F_GETPATH, at) == 0 && lstat(at, &now) == 0 && now.st_dev == was->st_dev && now.st_ino == was->st_ino;
+}
+
+/// Deletes the held item, which lies at real, in the held folder. NSFileManager removes a symlink itself and never what
+/// it points at. Every delete of a person's file in Act is this one call.
+/// It takes a path, so a window is left: another item that takes the name after this last look is deleted in its place.
+/// Nothing brings that back, so the look after it only says so.
+static BOOL Unlink(const MMRemovalHeld *held, NSString *real, NSError **error) {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
+    struct stat was = held->st;
+    if ((held->item >= 0 && fstat(held->item, &was) != 0) || !DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent) ||
+        !MMRemovalHeldAt(held, held->folder, real.lastPathComponent)) { if (error) *error = Problem(kAnotherItem); return NO; }
+    MM_TEST_STOP_TRASH("delete-now");
     NSError *e = nil;
     BOOL ok = [NSFileManager.defaultManager removeItemAtPath:real error:&e];
     if (!ok && error) *error = e ?: Problem(@"it could not be deleted");
+    if (ok && StillThere(held, &was)) {
+        ok = NO;
+        if (error) *error = Problem(@"it is still there after the delete, so another item that took its name in that moment may have been deleted");
+    }
     return ok;
 }
 
-static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error);
+static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *record, NSError **error);
+
+/// Holds the item at real for an act, or says why not: it must be the very item, in the very folder, that lay at path
+/// when the record asked for it, and the folder must be the one the wall was asked about.
+static NSString *HoldAskedWhyNot(NSString *real, NSString *path, MMUndoRecord *record, MMRemovalHeld *held) {
+    if (!MMRemovalHold(real, held)) return NoRealPathWhyNot(real, @"it is gone", @"MinMacs never deletes it: cannot verify where it lies");
+    if (MMRemovalHeldIs(held, MMRemovalAskedIdentity(record, path)) && DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent)) return nil;
+    MMRemovalLetGo(held);
+    return kAnotherItem;
+}
 
 BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, NSError **error) {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
@@ -112,15 +146,20 @@ BOOL MMRemovalApply(NSString *path, MMRemovalDecision *d, MMUndoRecord *record, 
     if (![path hasPrefix:@"/"]) { if (error) *error = Problem(@"it has no full path"); return NO; }
     // Issue #113: never to the Trash by a path with a "." or ".." name, since MinMacs would not bring it back there.
     if (!d.deleteNow && ([path.pathComponents containsObject:@".."] || [path.pathComponents containsObject:@"."])) { if (error) *error = Problem(@"its path is not a real path"); return NO; }
-    if (!d.deleteNow) return [MMUndo.shared trash:[NSURL fileURLWithPath:path] record:record error:error] != nil;
+    if (!d.deleteNow) return [MMUndo.shared trash:[NSURL fileURLWithPath:path] asked:MMRemovalAskedIdentity(record, path) record:record error:error] != nil;
     NSString *real = nil;
     NSString *why = WhyNot(path, record, nil, &real);
+    MMRemovalHeld held = {.folder = -1, .item = -1};
+    why = why ?: HoldAskedWhyNot(real, path, record, &held);
     if (why) { if (error) *error = Problem(why); return NO; }
-    struct stat st;
     // A part of a Wrap Up: a later part may still refuse, so the item waits in a folder of MinMacs's own.
-    if (record.parentRid.length) return Stage(real, record, error);
+    if (record.parentRid.length) {
+        @try { return Stage(&held, real, record, error); } @finally { MMRemovalLetGo(&held); }
+    }
+    struct stat st;
     NSError *e = nil;
-    BOOL ok = Unlink(real, &e);
+    BOOL ok = Unlink(&held, real, &e);
+    MMRemovalLetGo(&held);
     BOOL left = lstat(real.fileSystemRepresentation, &st) == 0;
     @synchronized (MMUndo.shared) {
         NSMutableArray *gone = [MMRecordList(record.payload, @"deleted") mutableCopy] ?: [NSMutableArray new];
@@ -201,6 +240,44 @@ static NSString *AddedWhyNot(int held, NSTimeInterval movedAt) {
     return nil;
 }
 
+/// The rest of MMRemovalPurgeTrashed, on the item it holds. Every rename is relative to the held Trash.
+static NSString *PurgeHeld(const MMRemovalHeld *held, NSString *real, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed) {
+    mode_t kind = held->st.st_mode;
+    if (held->item < 0) return S_ISREG(kind) || S_ISDIR(kind) || S_ISLNK(kind) ? @"cannot hold it to check it" : @"it is a pipe, a socket or a device";
+    if ((unsigned long long)held->st.st_ino != MMRecordNumber(identity, @"ino").unsignedLongLongValue)
+        return @"another file is at its place in the Trash: its inode changed";
+    if (!DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent)) return @"cannot verify where it lies";
+    if (dryRun) {
+        NSString *later = AddedWhyNot(held->item, movedAt);
+        if (!later && freed) *freed = [MMSizer quick:real].freedIfDeleted;
+        return later;
+    }
+    NSString *safeTag = [[tag componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
+    NSString *name = real.lastPathComponent, *aside = [NSString stringWithFormat:@".minmacs-purge-%@-%llu", safeTag.length ? safeTag : @"item", (unsigned long long)held->st.st_ino];
+    if (renameatx_np(held->folder, name.fileSystemRepresentation, held->folder, aside.fileSystemRepresentation, RENAME_EXCL) != 0)
+        return [NSString stringWithFormat:@"it could not be set aside to delete: %s", strerror(errno)];
+    void (^back)(void) = ^{ (void)renameatx_np(held->folder, aside.fileSystemRepresentation, held->folder, name.fileSystemRepresentation, RENAME_EXCL); };
+    if (!MMRemovalHeldAt(held, held->folder, aside)) {
+        // Something else took the name between the check and the rename. It goes back, and nothing is deleted.
+        back();
+        return @"another file took its place in the Trash";
+    }
+    // The very file, held across the rename: was it in the Trash since MinMacs moved it, or put there again later?
+    NSString *later = AddedWhyNot(held->item, movedAt);
+    if (later) { back(); return later; }
+    NSString *asidePath = [real.stringByDeletingLastPathComponent stringByAppendingPathComponent:aside];
+    uint64_t size = [MMSizer quick:asidePath].freedIfDeleted;
+    NSError *e = nil;
+    if (!Unlink(held, asidePath, &e)) {
+        // What is left of it goes back to its name in the Trash, where the person sees it, never hidden. Another item
+        // that somebody put at the aside name is not MinMacs's to move.
+        if (MMRemovalHeldAt(held, held->folder, aside)) back();
+        return [@"it could not be deleted: " stringByAppendingString:e.localizedDescription ?: @"no reason given"];
+    }
+    if (freed) *freed = size;
+    return nil;
+}
+
 NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *tag, NSTimeInterval movedAt, BOOL dryRun, uint64_t *freed, BOOL *gone) {
     if (!dryRun && !MMLegacyEffectsAllowed()) return MMM0ReadOnlyReason;
     if (freed) *freed = 0;
@@ -218,53 +295,9 @@ NSString *MMRemovalPurgeTrashed(NSString *to, NSDictionary *identity, NSString *
     BOOL uuidUnread = NO;
     if (MMFileIsEntryCheck(real, identity, &uuidUnread) != 1)
         return uuidUnread ? @"cannot read the id of the volume that holds it" : @"another file is at its place in the Trash: its inode changed";
-    BOOL never = NO;
-    int held = MMRemovalOpenItem(real, &never);
-    if (held < 0) return never ? @"it is a pipe, a socket or a device" : @"cannot hold it to check it";
-    struct stat hs;
-    if (fstat(held, &hs) != 0 || (unsigned long long)hs.st_ino != MMRecordNumber(identity, @"ino").unsignedLongLongValue) {
-        close(held);
-        return @"another file is at its place in the Trash: its inode changed";
-    }
-    if (dryRun) {
-        NSString *later = AddedWhyNot(held, movedAt);
-        if (!later && freed) *freed = [MMSizer quick:real].freedIfDeleted;
-        close(held);
-        return later;
-    }
-    NSString *safeTag = [[tag componentsSeparatedByCharactersInSet:NSCharacterSet.alphanumericCharacterSet.invertedSet] componentsJoinedByString:@""];
-    NSString *aside = [real.stringByDeletingLastPathComponent stringByAppendingPathComponent:
-                       [NSString stringWithFormat:@".minmacs-purge-%@-%llu", safeTag.length ? safeTag : @"item", (unsigned long long)hs.st_ino]];
-    if (renameatx_np(AT_FDCWD, real.fileSystemRepresentation, AT_FDCWD, aside.fileSystemRepresentation, RENAME_EXCL) != 0) {
-        int e = errno;
-        close(held);
-        return [NSString stringWithFormat:@"it could not be set aside to delete: %s", strerror(e)];
-    }
-    struct stat as;
-    if (lstat(aside.fileSystemRepresentation, &as) != 0 || as.st_ino != hs.st_ino || as.st_dev != hs.st_dev) {
-        // Something else took the name between the check and the rename. It goes back, and nothing is deleted.
-        (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
-        close(held);
-        return @"another file took its place in the Trash";
-    }
-    // The very file, held across the rename: was it in the Trash since MinMacs moved it, or put there again later?
-    NSString *later = AddedWhyNot(held, movedAt);
-    if (later) {
-        (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
-        close(held);
-        return later;
-    }
-    close(held);
-    uint64_t size = [MMSizer quick:aside].freedIfDeleted;
-    NSError *e = nil;
-    if (!Unlink(aside, &e)) {
-        // What is left goes back to its name in the Trash, where the person sees it, never hidden.
-        if (lstat(aside.fileSystemRepresentation, &as) == 0)
-            (void)renameatx_np(AT_FDCWD, aside.fileSystemRepresentation, AT_FDCWD, real.fileSystemRepresentation, RENAME_EXCL);
-        return [@"it could not be deleted: " stringByAppendingString:e.localizedDescription ?: @"no reason given"];
-    }
-    if (freed) *freed = size;
-    return nil;
+    MMRemovalHeld held;
+    if (!MMRemovalHold(real, &held)) return @"cannot hold it to check it";
+    @try { return PurgeHeld(&held, real, identity, tag, movedAt, dryRun, freed); } @finally { MMRemovalLetGo(&held); }
 }
 
 #pragma mark - What a Wrap Up stages
@@ -512,12 +545,12 @@ static void MMRemovalTestReplaceStageDirectory(NSString *folder) {
 
 /// One rename into the staging folder. When that cannot be, the item stays where it is, listed as "unstaged": it is
 /// never copied and never deleted here. A directory that moves during the undo note aborts the Wrap Up.
-static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
+/// hold is the item as it was asked for, with its folder, held across the rename: another item at its name stays.
+static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *record, NSError **error) {
     NSString *failure = MMRecordString(record.payload, @"stagingFailure");
     if (failure) { if (error) *error = Problem(failure); return NO; }
-    struct stat st;
-    if (lstat(real.fileSystemRepresentation, &st) != 0) { if (error) *error = Problem(LookWhyNot(errno, @"it is gone", @"cannot verify where it lies")); return NO; }
-    NSString *why = nil;
+    struct stat st = hold->st;
+    NSString *why = nil, *own = real.lastPathComponent;
     NSString *folder = StagingFolder(real, record, &why);
     // A part has one staging folder, "stagedIn", and every check of its items asks that one, issue #79. An item that
     // would wait in another, on another volume, stays where it is, so what the part staged before can still go back.
@@ -527,9 +560,9 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
     if (folder && dir < 0) why = @"its staging folder could not be made";
     BOOL drop = NO;
     if (dir >= 0) {
-        // Hold the item open across the rename to verify its identity afterwards, including links. Pipes, sockets
+        // The item is held open across the rename to verify its identity afterwards, including links. Pipes, sockets
         // and devices are identified by lstat, issue #81.
-        int held = MMRemovalOpenItem(real, NULL);
+        int held = hold->item;
         @try {
 #ifdef MM_TESTS
             // A fixture takes the staging folder's name after its descriptor has been verified.
@@ -561,13 +594,27 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
             BOOL moved = NO;
             if (!noted) why = @"its staging folder's list could not be written";
             else if (!DirectoryStillAt(dir, folder)) why = @"its staging folder moved";
+            else if (!MMRemovalHeldStill(hold, real)) why = kAnotherItem;
             else {
+                MM_TEST_STOP_TRASH("stage-move");
 #ifdef MM_TESTS
                 if (replaceAtRename) MMRemovalTestReplaceStageDirectory(folder);
 #endif
                 // The held directory anchors the move, and an item that appeared at the destination stays there.
-                moved = renameatx_np(AT_FDCWD, real.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL) == 0;
+                moved = renameatx_np(hold->folder, own.fileSystemRepresentation, dir, name.fileSystemRepresentation, RENAME_EXCL) == 0;
                 if (!moved) why = [NSString stringWithFormat:@"it could not move to the staging folder: %s", strerror(errno)];
+                else if (!MMRemovalHeldAt(hold, dir, name) || MMRemovalHeldAt(hold, hold->folder, own)) {
+                    // Another item took the name after the look, and that one moved. It goes back where it was, never
+                    // over something that lies there now.
+                    MM_TEST_STOP_TRASH("put-back");
+                    if (renameatx_np(dir, name.fileSystemRepresentation, hold->folder, own.fileSystemRepresentation, RENAME_EXCL) != 0) {
+                        // The list keeps the id of the item that was asked for, so nothing ever takes this one for it.
+                        if (error) *error = Problem([NSString stringWithFormat:@"another item took its place, and could not leave %@: %s", to, strerror(errno)]);
+                        return NO;
+                    }
+                    moved = NO;
+                    why = kAnotherItem;
+                }
             }
             if (moved) {
                 NSDictionary *identity = nil;
@@ -583,7 +630,9 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
                     // only when the inode or device changed. Recovery keeps an item whose list id no longer matches.
                     NSDictionary *after = HeldAt(held, to);
                     if (after && (![after[@"ino"] isEqual:before[@"ino"]] || ![after[@"dev"] isEqual:before[@"dev"]])) (void)MMRemovalStagingNoteIdentity(dir, name, after);
-                    identity = MMFileIdentity(to) ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
+                    // The record names the held item, never one that came to its place since.
+                    identity = after ?: (held < 0 && MMRemovalHeldAt(hold, dir, name) ? MMFileIdentity(to) : nil);
+                    identity = identity ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
                 }
                 @synchronized (MMUndo.shared) {
                     if (identity && DirectoryStillAt(dir, folder)) {
@@ -619,7 +668,6 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
             if (noted) MMRemovalStagingForgetItem(dir, name);
             drop = !moved && DirectoryStillAt(dir, folder);
         } @finally {
-            if (held >= 0) close(held);
             close(dir);
         }
     }
@@ -630,6 +678,15 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
     }
     if (drop) MMRemovalDropEmptyStagingFolder(folder, record.parentRid);
     return YES;
+}
+
+/// Why the held item, which StagedWhyNot passed by its path, may not go, or nil: the entry and the list in the held
+/// folder itself must both name the very item that is held, and it must still lie there.
+static NSString *HeldStagedWhyNot(const MMRemovalHeld *held, NSString *real, NSDictionary *x) {
+    NSDictionary *bound = MMRecordDict(MMRemovalStagingItemsAt(held->folder, NULL), real.lastPathComponent);
+    NSNumber *ino = @(held->st.st_ino);
+    BOOL same = [ino isEqual:MMRecordNumber(x, @"ino")] && [ino isEqual:MMRecordNumber(bound, @"ino")];
+    return same && DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent) && MMRemovalHeldStill(held, real) ? nil : @"it is not the file that was staged";
 }
 
 /// Deletes what part r staged, or with only the one item staged at that path, each checked by StagedWhyNot first.
@@ -643,10 +700,14 @@ static int64_t FinishPart(MMUndoRecord *r, NSString *only, NSString **why) {
         found = YES;
         // Only the very file this Wrap Up staged, in the folder MinMacs made for it.
         NSString *real = nil, *no = StagedWhyNot(x, r, &real);
+        MMRemovalHeld held = {.folder = -1, .item = -1};
+        if (!no && !MMRemovalHold(real, &held)) no = NoRealPathWhyNot(real, @"it is gone", @"MinMacs never deletes it: cannot verify where it lies");
+        if (!no) no = HeldStagedWhyNot(&held, real, x);
         NSString *holder = real.stringByDeletingLastPathComponent;
         uint64_t before = no ? 0 : FreeOn(holder);
         NSError *e = nil;
-        if (!no && !Unlink(real, &e)) no = e.localizedDescription ?: @"it could not be deleted";
+        if (!no && !Unlink(&held, real, &e)) no = e.localizedDescription ?: @"it could not be deleted";
+        MMRemovalLetGo(&held);
         if (no) {
             // A delete that stopped partway leaves the rest of the item staged, and the entry says why.
             NSMutableDictionary *y = [x mutableCopy];

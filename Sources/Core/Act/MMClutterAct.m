@@ -34,6 +34,9 @@ NSArray<NSDictionary *> *MMClutterAudit(NSArray<NSString *> *paths) {
 @property (strong) MMFinding *finding;
 @property (strong) MMClutterCatalog *catalog;
 @property (strong) MMClutterItem *fresh;
+/// Which items lay at the paths before fresh was read, MMRemovalIdentities. What was judged is what may go: an item
+/// that took a name during that read, or since, stays.
+@property (copy) NSDictionary<NSString *, NSDictionary *> *judged;
 @end
 
 static NSString *MMPluralFolders(NSUInteger n);
@@ -60,7 +63,7 @@ static NSString *MMPluralFolders(NSUInteger n);
     if (self.item.chromeCloneIdentity && ![self.item.chromeCloneIdentity isEqualToString:self.finding.instanceKey])
         return @"it is no longer the same Chrome clone folder";
     if (self.isTool && !self.toolPath) return [NSString stringWithFormat:@"%@ is not installed", k.cleanupArgs.firstObject ?: @"the tool"];
-    MMClutterItem *now = [self.catalog inspect:self.item];
+    MMClutterItem *now = [self readNow];
     if (!now) return @"it is gone";
     if (now.state != MMClutterFree) return now.why ?: @"it is in use";
     // A family acts on its leftovers only, each judged again just now, the walls first, by inspect:. The rest stay.
@@ -74,6 +77,12 @@ static NSString *MMPluralFolders(NSUInteger n);
     }
     self.fresh = now;
     return nil;
+}
+
+/// The item read again now, with the identities of its paths taken first. A family names its members itself, by inode.
+- (MMClutterItem *)readNow {
+    self.judged = self.isFamily ? nil : MMRemovalIdentities([self.item.members ?: @[] arrayByAddingObject:self.item.path ?: @""]);
+    return [self.catalog inspect:self.item];
 }
 
 - (BOOL)isFamily { return [self.item.kind.signature isEqualToString:@"family"]; }
@@ -97,7 +106,7 @@ static NSString *MMPluralFolders(NSUInteger n);
 - (BOOL)perform:(MMUndoRecord *)record error:(NSString **)error {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = MMM0ReadOnlyReason; return NO; }
     BOOL scoped = MMClutterElevatedTemp(self.item.kind.kindID);
-    MMClutterItem *i = self.fresh ?: (MMClutterCheckedTrash(self.item.kind.kindID) ? nil : [self.catalog inspect:self.item]);
+    MMClutterItem *i = self.fresh ?: (MMClutterCheckedTrash(self.item.kind.kindID) ? nil : [self readNow]);
     if (!i) { if (error) *error = @"it is gone"; return NO; }
     if (scoped &&
         (record.parentRid.length || ![@[@"manual", @"cli"] containsObject:record.by ?: @""])) {
@@ -122,7 +131,7 @@ static NSString *MMPluralFolders(NSUInteger n);
     MMRemovalDecision *d = MMRemovalDecide(MMRemovalClutter, [MMRemovalFacts clutter:i], record.by);
     MMRemovalNote(record, d, nil);
     // The paths the item read a moment ago names. MMRemovalApply deletes no other.
-    MMRemovalAsk(record, i.members);
+    MMRemovalAskAs(record, i.members, self.judged);
     NSMutableArray *refused = [NSMutableArray new];
     NSInteger moved = 0;
     BOOL checked = MMClutterCheckedTrash(i.kind.kindID) || [i.kind.signature isEqualToString:@"aged-cache"];

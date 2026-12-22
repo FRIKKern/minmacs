@@ -520,9 +520,12 @@ NSDictionary *MMGitReadFiles(NSString *gitDir, NSString *common) {
     // NameUsable refuses could read the section of another name that reads the same, so its upstream is not known.
     BOOL named = f[@"branch"] && NameUsable(f[@"branch"]);
     if ((f[@"branch"] && !named) || (headUnread && !f[@"branch"])) f[@"upUnread"] = @YES;
-    NSDictionary *up = named ? MMGitConfigUpstream(common, gitDir, f[@"branch"], ^id(NSString *p) { return ConfigItems(p); }) : nil;
+    // Issue #126: a detached HEAD has no upstream, but the same config decides whether the person's git can answer there,
+    // so it is read for no branch, "", and only its "not known" counts.
+    NSDictionary *up = named || !f[@"branch"]
+        ? MMGitConfigUpstream(common, gitDir, f[@"branch"] ?: @"", ^id(NSString *p) { return ConfigItems(p); }) : nil;
     if (up[@"unknown"]) f[@"upUnread"] = @YES;
-    else if (up[@"ref"]) {
+    else if (named && up[@"ref"]) {
         NSString *ref = up[@"ref"];
         f[@"up"] = up[@"up"]; f[@"upRef"] = ref;
         NSString *tip = Resolve(common, ref, 0);

@@ -119,11 +119,21 @@ void MMRemovalNote(MMUndoRecord *record, MMRemovalDecision *d, NSString *key) {
     [MMUndo.shared note:record payload:@{@"removal": r}];
 }
 
-void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths) {
+void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths) { MMRemovalAskAs(record, paths, MMRemovalIdentities(paths)); }
+
+void MMRemovalAskAs(MMUndoRecord *record, NSArray<NSString *> *paths, NSDictionary<NSString *, NSDictionary *> *identities) {
     if (!record || !paths.count) return;
+    NSMutableDictionary *as = [MMRecordDict(record.payload, @"askedAs") mutableCopy] ?: [NSMutableDictionary new];
+    // A path asked again is the newest finding's item. With nothing there now, it is nobody's.
+    for (NSString *p in paths) as[p] = MMRecordDict(identities, p);
     NSMutableArray *asked = [record.payload[@"asked"] isKindOfClass:NSArray.class] ? [record.payload[@"asked"] mutableCopy] : [NSMutableArray new];
     for (NSString *p in paths) if (![asked containsObject:p]) [asked addObject:p];
-    [MMUndo.shared note:record payload:@{@"asked": asked}];
+    [MMUndo.shared note:record payload:@{@"asked": asked, @"askedAs": as}];
+}
+
+NSDictionary *MMRemovalAskedIdentity(MMUndoRecord *record, NSString *path) {
+    if (!MMRecordHas(record.payload, @"asked")) return nil;
+    return MMRecordDict(MMRecordDict(record.payload, @"askedAs"), path) ?: @{};
 }
 
 void MMRemovalDone(MMUndoRecord *record, NSString *key) {

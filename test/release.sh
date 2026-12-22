@@ -99,6 +99,82 @@ check "release: a stale lock is reported with its age" yes "$(grep -q 'Stale ins
 check "release: the stale report says how to clear it" yes "$(grep -q 'rmdir ".*\.MinMacs\.install\.lock"' "$rl/out.txt" && echo yes || echo no)"
 check "release: a stale lock is not removed silently" yes "$([ -d "$rl_lock" ] && echo yes || echo no)"
 
+# A failure before the swap leaves the staged copy. It is reported with its path and age, it stays, and the next install
+# neither uses it nor writes over it. No message holds a command: what a path names can change before a person pastes it.
+# The prefix has a space and a quote, as a person's folder may.
+rl_st="$rl/prefix staged's"; rl_sh="$rl/staged-home"; rl_sa="$rl_st/Applications"
+mkdir -p "$rl_sa" "$rl_sh/.Trash" "$rl/fail-verify" "$rl/fail-ditto"
+ditto "$APP" "$rl_sa/MinMacs.app"
+rl_st_app=$(stat -f '%d:%i' "$rl_sa/MinMacs.app")
+cat >"$rl/fail-verify/codesign" <<'EOF'
+#!/bin/sh
+case "$*" in *--deep*) exit 1 ;; esac
+exec /usr/bin/codesign "$@"
+EOF
+# Stages a link to the source app, or a file, in place of the copy.
+cat >"$rl/fail-ditto/ditto" <<'EOF'
+#!/bin/sh
+case "$RL_STAGE_AS" in link) exec ln -s "$1" "$2" ;; file) echo file >"$2" ;; esac
+EOF
+chmod +x "$rl/fail-verify/codesign" "$rl/fail-ditto/ditto"
+rl_staged() { HOME="$rl_sh" MINMACS_PREFIX= MINMACS_REF= ./install.sh --no-launch --app "$APP" --prefix "${1:-$rl_st}" >"$rl/out.txt" 2>&1; }
+rl_notes() { grep -c 'What looks like a staged copy' "$rl/out.txt"; }
+rl_commands() { grep -cE 'run:|(^|[^a-z])(mv|rm|rmdir) ' "$rl/out.txt"; }
+rl_there() { for rl_x in "$@"; do if [ -e "$rl_x" ] || [ -L "$rl_x" ]; then echo yes; else echo "no: $rl_x"; fi; done | sort -u; }
+(export PATH="$rl/fail-verify:$PATH"; rl_staged)
+check "release: a staged copy that does not verify stops the install" 1 "$?"
+rl_left=$(ls -d "$rl_sa"/.MinMacs.??????/new.app 2>/dev/null)
+check "release: one staged copy is left" 1 "$(printf '%s\n' "$rl_left" | grep -c .)"
+rl_left_dir=$(dirname "$rl_left"); rl_left_id=$(stat -f '%d:%i' "$rl_left" 2>/dev/null)
+check "release: the failed install says where it is and how old" 1 \
+  "$(grep -F "staged copy of this install is still at $rl_left, " "$rl/out.txt" | grep -c ', [0-9]* seconds old\.')"
+check "release: and gives no command for it" 0 "$(rl_commands)"
+check "release: the installed app was not swapped" "$rl_st_app" "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")"
+check "release: the lock is free again" no "$([ -e "$rl_sa/.MinMacs.install.lock" ] && echo yes || echo no)"
+
+# What was staged is a link or a file: it is not called the staged copy, and it stays, as does what the link leads to.
+for rl_as in link file; do
+  rl_pa="$rl/prefix staged $rl_as"; mkdir -p "$rl_pa"
+  (export PATH="$rl/fail-ditto:$PATH" RL_STAGE_AS="$rl_as"; rl_staged "$rl_pa")
+  check "release: a $rl_as in place of the staged copy stops the install" 1 "$?"
+  check "release: a $rl_as there is not called the staged copy, and gets no command" "1 0 0" \
+    "$(grep -c 'it is not the app this install staged' "$rl/out.txt") $(grep -c 'staged copy of this install' "$rl/out.txt") $(rl_commands)"
+  check "release: the $rl_as and the source app stay" yes "$(rl_there "$rl_pa"/Applications/.MinMacs.??????/new.app "$APP/Contents/Info.plist")"
+done
+
+# Old copies: one from an install that was killed, one that is no MinMacs, one with an earlier app beside it, a new one,
+# one whose Info.plist is a link, one whose name in the Trash is taken, and one whose folder's name ends in a newline,
+# with an empty neighbour that has the name without it.
+rl_nl='
+'
+printf 'left\n' >"$rl_left/left-by-the-test"
+mkdir -p "$rl_sa/.MinMacs.aaaaaa/new.app" "$rl_sa/.MinMacs.bbbbbb/previous.app" "$rl_sa/.MinMacs.cccccc" "$rl_sa/.MinMacs.dddddd" \
+  "$rl_sa/.MinMacs.eeeeee" "$rl_sa/.MinMacs.fffff$rl_nl" "$rl_sa/.MinMacs.fffff" "$rl_sh/.Trash/MinMacs staged eeeeee.app"
+for d in bbbbbb cccccc dddddd eeeeee "fffff$rl_nl"; do ditto "$APP" "$rl_sa/.MinMacs.$d/new.app"; done
+mv "$rl_sa/.MinMacs.dddddd/new.app/Contents/Info.plist" "$rl_sa/.MinMacs.dddddd/new.app/Contents/Other.plist"
+ln -s Other.plist "$rl_sa/.MinMacs.dddddd/new.app/Contents/Info.plist"
+for d in "$rl_left_dir" "$rl_sa/.MinMacs.dddddd" "$rl_sa/.MinMacs.eeeeee" "$rl_sa/.MinMacs.fffff$rl_nl"; do touch -t 200001010000 "$d"; done
+touch "$rl_sa/.MinMacs.cccccc"
+rl_staged
+check "release: the next install succeeds with old staged copies there" 0 "$?"
+check "release: it reports each of the seven once" 7 "$(rl_notes)"
+check "release: and gives no command for any of them" 0 "$(rl_commands)"
+check "release: it says where the old copy is and its age in days" 1 \
+  "$(grep -F "from an earlier install is at $rl_left, " "$rl/out.txt" | grep -c ', [0-9]* days old\.')"
+check "release: an earlier app beside a copy is pointed out" 1 "$(grep -F '/.MinMacs.bbbbbb/new.app, ' "$rl/out.txt" | grep -c 'Check that one first')"
+check "release: a name with a newline is shown on one line" 1 "$(grep -cF '/.MinMacs.fffff?/new.app, ' "$rl/out.txt")"
+check "release: the old copy is the same one, as it was" "$rl_left_id left" "$(stat -f '%d:%i' "$rl_left" 2>/dev/null) $(cat "$rl_left/left-by-the-test" 2>/dev/null)"
+check "release: every other copy, the neighbour and the Trash are still there" yes \
+  "$(rl_there "$rl_sa/.MinMacs.aaaaaa/new.app" "$rl_sa/.MinMacs.bbbbbb/new.app" "$rl_sa/.MinMacs.bbbbbb/previous.app" "$rl_sa/.MinMacs.cccccc/new.app" \
+    "$rl_sa/.MinMacs.dddddd/new.app" "$rl_sa/.MinMacs.eeeeee/new.app" "$rl_sa/.MinMacs.fffff$rl_nl/new.app" "$rl_sa/.MinMacs.fffff" "$rl_sh/.Trash/MinMacs staged eeeeee.app")"
+check "release: the old copy is not what was installed" "no no" \
+  "$([ -e "$rl_sa/MinMacs.app/left-by-the-test" ] && echo yes || echo no) $([ "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")" = "$rl_left_id" ] && echo yes || echo no)"
+rl_kept=$(sed -n 's/^==> Previous build retained at //p' "$rl/out.txt")
+check "release: the new install staged in a folder of its own" "$rl_st_app yes" \
+  "$(stat -f '%d:%i' "$rl_kept" 2>/dev/null) $([ "$(dirname "$rl_kept")" != "$rl_left_dir" ] && echo yes || echo no)"
+rl_staged
+check "release: a retained backup is not reported as a staged copy" "0 7" "$? $(rl_notes)"
+
 rl_sy="$rl/prefix-linked"; mkdir -p "$rl_sy/Applications"
 ln -s "$rl_dest" "$rl_sy/Applications/MinMacs.app"
 rl_inst --app "$APP" --prefix "$rl_sy"

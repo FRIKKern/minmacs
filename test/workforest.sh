@@ -392,6 +392,8 @@ kill "$wf_busy" 2>/dev/null
 . ./test/workforest/fresh.sh
 # trees list by project, DESIGN.md rule 15, on repos of its own.
 . ./test/workforest/projects.sh
+# tidy with no app running, and a git later than Apple's beside it, issue #126 part 3, on a repo of its own.
+. ./test/workforest/tidycold.sh
 
 echo "== recoverable removal checks Git's ident attribute"
 # Git's stat check can report a length change before the clean conversion runs. Stage one expansion, then

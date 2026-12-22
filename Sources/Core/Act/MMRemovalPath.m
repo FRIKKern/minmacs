@@ -18,10 +18,12 @@
 // or a socket, and for an open plain file whenever somebody asked for the other name last. MinMacs would then delete
 // a name no finding named. So such an item is named by the folder that was asked: EntryPath.
 #import "Core/Act/MMRemoval.h"
+#import "Core/Act/MMUndo.h"
 #import "Core/Store/MMStore.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /// YES for what is never opened: a named pipe, a socket, a device, and whatever else is no file, folder or link.
 static BOOL NeverOpened(mode_t mode) { return !S_ISREG(mode) && !S_ISDIR(mode) && !S_ISLNK(mode); }
@@ -45,6 +47,69 @@ int MMRemovalOpenItem(NSString *path, BOOL *never) {
     return fd;
 }
 
+#pragma mark - An item held for an act
+
+static BOOL SameItem(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && (a->st_mode & S_IFMT) == (b->st_mode & S_IFMT);
+}
+
+void MMRemovalLetGo(MMRemovalHeld *held) {
+    if (held->item >= 0) close(held->item);
+    if (held->folder >= 0) close(held->folder);
+    held->item = held->folder = -1;
+}
+
+BOOL MMRemovalHeldAt(const MMRemovalHeld *held, int folder, NSString *name) {
+    // An open item says which id it has now: a volume can give a file another one when it is renamed, issue #79.
+    struct stat is = held->st, now;
+    if (held->item >= 0 && fstat(held->item, &is) != 0) return NO;
+    return name.length && fstatat(folder, name.fileSystemRepresentation, &now, AT_SYMLINK_NOFOLLOW) == 0 && SameItem(&now, &is);
+}
+
+BOOL MMRemovalHeldStill(const MMRemovalHeld *held, NSString *path) {
+    struct stat now;
+    return stat(path.stringByDeletingLastPathComponent.fileSystemRepresentation, &now) == 0 && SameItem(&now, &held->folderSt)
+        && MMRemovalHeldAt(held, held->folder, path.lastPathComponent);
+}
+
+BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held) {
+    *held = (MMRemovalHeld){.folder = -1, .item = -1};
+    NSString *name = path.lastPathComponent;
+    if (![path hasPrefix:@"/"] || !name.length || [@[@"/", @".", @".."] containsObject:name]) return NO;
+    struct stat now;
+    // A link above the item is followed, as every link above an item is. The item itself never is.
+    held->folder = open(path.stringByDeletingLastPathComponent.fileSystemRepresentation, O_SEARCH | O_NONBLOCK | O_CLOEXEC);
+    BOOL ok = held->folder >= 0 && fstat(held->folder, &held->folderSt) == 0
+        && fstatat(held->folder, name.fileSystemRepresentation, &held->st, AT_SYMLINK_NOFOLLOW) == 0;
+    if (ok && !NeverOpened(held->st.st_mode)) {
+        held->item = openat(held->folder, name.fileSystemRepresentation, O_EVTONLY | O_SYMLINK | O_NONBLOCK | O_CLOEXEC);
+        // One its owner may not read is held by its id alone, as a pipe is.
+        ok = held->item < 0 ? errno == EACCES || errno == EPERM : fstat(held->item, &now) == 0 && SameItem(&now, &held->st);
+    }
+    ok = ok && MMRemovalHeldStill(held, path);
+    if (!ok) MMRemovalLetGo(held);
+    return ok;
+}
+
+NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths) {
+    NSMutableDictionary *out = [NSMutableDictionary new];
+    for (NSString *p in paths) {
+        struct stat st, folder;
+        if (![p hasPrefix:@"/"] || lstat(p.fileSystemRepresentation, &st) != 0
+            || stat(p.stringByDeletingLastPathComponent.fileSystemRepresentation, &folder) != 0) continue;
+        out[p] = @{@"ino": @(st.st_ino), @"dev": @(st.st_dev), @"folderIno": @(folder.st_ino), @"folderDev": @(folder.st_dev)};
+    }
+    return out;
+}
+
+BOOL MMRemovalHeldIs(const MMRemovalHeld *held, NSDictionary *identity) {
+    NSDictionary *is = @{@"ino": @(held->st.st_ino), @"dev": @(held->st.st_dev), @"folderIno": @(held->folderSt.st_ino), @"folderDev": @(held->folderSt.st_dev)};
+    for (NSString *k in is) if (![is[k] isEqual:MMRecordNumber(identity, k)]) return NO;
+    return YES;
+}
+
+#pragma mark - The real path
+
 /// The real path of the item at path as the folder that holds it says, with no open of the item: that folder's
 /// real path, and the item's own name as the folder lists it. So the answer is always the entry that was asked,
 /// whatever other names the item has. nil when the folder cannot be listed, or lists no one name for the item: the
@@ -56,6 +121,7 @@ static NSString *EntryPath(NSString *path) {
     NSString *folder = asked.length ? MMRemovalRealPath([holder stringByAppendingString:@"/."]) : nil;
     int dir = folder ? open(holder.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC) : -1;
     if (dir < 0) return nil;
+    MM_TEST_STOP_TRASH("path-reopened");
     char buf[PATH_MAX];
     struct stat st, now;
     // The folder that is listed must be the one whose real path was taken, and the item must lie in it.
@@ -91,6 +157,43 @@ static NSString *EntryPath(NSString *path) {
     return [real lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < PATH_MAX ? real : nil;
 }
 
+/// YES when real is where the names in path lead: each link on the way followed, the last one too, and every other
+/// name the asked one, spelled another way or in another case only where the folder that holds it folds case. The
+/// place is made of the asked names and the texts of links alone, never of what the kernel calls an open folder, so a
+/// folder on the way that is renamed meanwhile cannot put its new name in it, however often it is renamed.
+static BOOL NamesLeadTo(NSString *path, NSString *real) {
+    NSMutableArray<NSString *> *left = [[path componentsSeparatedByString:@"/"] mutableCopy], *names = [NSMutableArray new];
+    int links = 0;
+    while (left.count) {
+        NSString *name = left.firstObject;
+        [left removeObjectAtIndex:0];
+        if (!name.length || [name isEqualToString:@"."]) continue;
+        if ([name isEqualToString:@".."]) { if (names.count) [names removeLastObject]; continue; }
+        [names addObject:name];
+        NSString *at = [@"/" stringByAppendingString:[names componentsJoinedByString:@"/"]];
+        struct stat st;
+        if (lstat(at.fileSystemRepresentation, &st) != 0) return NO;
+        if (!S_ISLNK(st.st_mode)) continue;
+        char text[PATH_MAX];
+        ssize_t n = ++links <= 32 ? readlink(at.fileSystemRepresentation, text, sizeof text - 1) : -1;
+        if (n <= 0) return NO;
+        text[n] = 0;
+        NSString *target = @(text);
+        if (!target) return NO;
+        if ([target hasPrefix:@"/"]) [names removeAllObjects]; else [names removeLastObject];
+        [left replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:[target componentsSeparatedByString:@"/"]];
+    }
+    NSArray<NSString *> *got = [real isEqualToString:@"/"] ? @[] : [[real substringFromIndex:1] componentsSeparatedByString:@"/"];
+    if (got.count != names.count) return NO;
+    NSString *holder = @"/";
+    for (NSUInteger i = 0; i < names.count; i++) {
+        NSStringCompareOptions how = pathconf(holder.fileSystemRepresentation, _PC_CASE_SENSITIVE) == 0 ? NSCaseInsensitiveSearch : 0;
+        if ([got[i] compare:names[i] options:how] != NSOrderedSame) return NO;
+        holder = [holder stringByAppendingPathComponent:names[i]];
+    }
+    return YES;
+}
+
 NSString *MMRemovalRealPath(NSString *path) {
     if (![path hasPrefix:@"/"]) return nil;
     // The item itself is opened, a symlink as the link it is, and the kernel says where that is: every symlink above
@@ -98,6 +201,7 @@ NSString *MMRemovalRealPath(NSString *path) {
     BOOL never = NO;
     int fd = MMRemovalOpenItem(path, &never);
     if (fd < 0) return never ? EntryPath(path) : nil;
+    MM_TEST_STOP_TRASH("path-opened");
     char buf[PATH_MAX];
     struct stat st, now;
     NSString *real = fcntl(fd, F_GETPATH, buf) == 0 ? @(buf) : nil;
@@ -110,16 +214,22 @@ NSString *MMRemovalRealPath(NSString *path) {
     if (names) return EntryPath(path);
     if (!read || !st.st_nlink || !real.length || lstat(real.fileSystemRepresentation, &now) != 0
         || now.st_dev != st.st_dev || now.st_ino != st.st_ino) return nil;
+    MM_TEST_STOP_TRASH("path-named");
     // Issue #98: a rename while the item is open makes the kernel give the new name. The answer counts only when it
     // names the asked entry: its folder is the asked folder's real path, and its last name is the asked one, letter
-    // for letter, spelled another way, or in another case on a disk that folds case. "." and ".." name a folder
-    // through its path, and the root has no folder, so those answers stand as the kernel gives them.
+    // for letter, spelled another way, or in another case on a disk that folds case. The root has no folder, so that
+    // answer stands. "." and ".." name a folder through its path, and that is how the folder of every other item is
+    // asked below. The folder can be renamed while it is open just as the item can, so its answer counts only when the
+    // asked names lead there. Else item and folder could both be given the folder's new name, and agree on it.
     NSString *asked = path.lastPathComponent;
-    if ([path isEqualToString:@"/"] || [asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return real;
+    if ([path isEqualToString:@"/"]) return real;
+    if ([asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return NamesLeadTo(path, real) ? real : nil;
     NSString *folder = MMRemovalRealPath([path.stringByDeletingLastPathComponent stringByAppendingString:@"/."]);
     NSStringCompareOptions how = fold ? NSCaseInsensitiveSearch : 0;
+    // Reading the folder took time, and another item may lie at the answer by now. So it must still name the item.
     BOOL same = folder && [folder isEqualToString:real.stringByDeletingLastPathComponent]
-        && [real.lastPathComponent compare:asked options:how] == NSOrderedSame;
+        && [real.lastPathComponent compare:asked options:how] == NSOrderedSame
+        && lstat(real.fileSystemRepresentation, &now) == 0 && now.st_dev == st.st_dev && now.st_ino == st.st_ino;
     return same ? real : nil;
 }
 
@@ -128,6 +238,9 @@ NSString *MMRemovalRealPath(NSString *path) {
     MMRemovalPlaces *p = [MMRemovalPlaces new];
     p.home = MMRemovalRealPath(NSHomeDirectory());
     p.support = MMRemovalRealPath(MMSupportDir());
+    // MMSupportDir makes the folder, so with no real path it is there and nothing says where. The wall could then not
+    // tell what holds it, and keeps every path out, as it does when the home folder cannot be read.
+    if (!p.support) p.home = nil;
     NSString *test = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     // A test home that cannot be read keeps every path out, since nothing lies inside "".
     if (test.length) p.testHome = MMRemovalRealPath(test) ?: @"";

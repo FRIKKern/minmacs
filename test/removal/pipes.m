@@ -2,7 +2,7 @@
 // pipe never came back. A pipe or a socket is now never opened: its real path is the real path of its folder and
 // its own name as that folder lists it, and it is staged, put back and deleted by that name, as any other item is.
 // An item with a second name elsewhere, a hard link, goes by the name that was asked, and the other name stays.
-// And issue #98: an item renamed while its real path is read is never named by its new name.
+// And issue #98: an item renamed while its real path is read, or whose folder is, is never named by its new name.
 //
 //   Pipes ──▶ removaltest --pipe <case> <dir> ──▶ one line per check
 //             a second process, ended by its own alarm after kPipeLimit seconds
@@ -109,11 +109,15 @@ static void *AskOther(void *unused) {
 
 static char gSwapA[PATH_MAX], gSwapB[PATH_MAX];
 static volatile BOOL gSwapStop;
-/// Swaps the names of the files at gSwapA and gSwapB over and over, as a rename by someone else during a removal would.
+/// Swaps the names of the files or folders at gSwapA and gSwapB over and over, as a rename by someone else during a
+/// removal would.
 static void *SwapNames(void *unused) {
     while (!gSwapStop) (void)renameatx_np(AT_FDCWD, gSwapA, AT_FDCWD, gSwapB, RENAME_SWAP);
     return NULL;
 }
+
+// Names swapped while MinMacs acts, at fixed points.
+#import "swaps.m"
 
 /// The other side: run as `removaltest --pipe <case> <dir>`. An alarm ends it when a call waits on a pipe.
 static int PipeChild(NSString *which, NSString *dir) {
@@ -275,7 +279,37 @@ static int PipeChild(NSString *which, NSString *dir) {
         gSwapStop = YES;
         if (swapping) pthread_join(swapper, NULL);
         Said([NSString stringWithFormat:@"%@ %lu %@", YN(swapping), (unsigned long)wrong, YN(named > 0)]);
-    } else return 2;
+    } else if ([which isEqualToString:@"holders"]) {
+        // Issue #98, its folder: two folders that hold the same names swap names for 3 s, while the real paths of a
+        // file, a pipe and a file one folder down are read, all asked in the first. Each answer is the asked place or
+        // nil. One that names the other folder is wrong even when the item lay there at that moment: the kernel gave
+        // that name before the answer came back, nobody asked for it, and after the next swap another file has it. A
+        // swap after the answer cannot be counted here, since what is compared is the answer's text.
+        NSString *a = [tree stringByAppendingPathComponent:@"h1"], *b = [tree stringByAppendingPathComponent:@"h2"];
+        NSArray<NSString *> *items = @[@"a.txt", @"a.pipe", @"deep/a.txt"];
+        for (NSString *h in @[a, b]) {
+            Write([h stringByAppendingPathComponent:items[0]], h.lastPathComponent);
+            MakePipe([h stringByAppendingPathComponent:items[1]]);
+            Write([h stringByAppendingPathComponent:items[2]], h.lastPathComponent);
+        }
+        NSString *real = MMRemovalRealPath(a);
+        strlcpy(gSwapA, a.fileSystemRepresentation, sizeof gSwapA);
+        strlcpy(gSwapB, b.fileSystemRepresentation, sizeof gSwapB);
+        pthread_t swapper;
+        BOOL swapping = real && pthread_create(&swapper, NULL, SwapNames, NULL) == 0;
+        NSUInteger named[3] = {0}, wrong[3] = {0};
+        for (NSDate *until = [NSDate dateWithTimeIntervalSinceNow:3]; swapping && until.timeIntervalSinceNow > 0;) @autoreleasepool {
+            for (NSUInteger k = 0; k < 3; k++) {
+                NSString *got = MMRemovalRealPath([a stringByAppendingPathComponent:items[k]]);
+                if ([got isEqualToString:[real stringByAppendingPathComponent:items[k]]]) named[k]++;
+                else if (got) wrong[k]++;
+            }
+        }
+        gSwapStop = YES;
+        if (swapping) pthread_join(swapper, NULL);
+        for (NSUInteger k = 0; k < 3; k++) Said([NSString stringWithFormat:@"%@ %lu %@", YN(swapping), (unsigned long)wrong[k], YN(named[k] > 0)]);
+    } else if ([which hasPrefix:@"swap-"]) return SwapChild(which, tree);
+    else return 2;
     return 0;
 }
 
@@ -355,6 +389,11 @@ static void Pipes(void) {
         @[@"pipe, waits: the person deletes it, and the file at its old path stays", @"nil gone NEWER=1 not listed"]]);
     PipeCase(@"rename", @[
         @[@"rename: while two files swap names for 3 s, the real path of the asked name is that name or nil, never the other, issue #98", @"yes 0 yes"]]);
+    PipeCase(@"holders", @[
+        @[@"rename: while two folders swap names for 3 s, the real path of a file asked in one lies in that one or is nil, never in the other, issue #98", @"yes 0 yes"],
+        @[@"rename: the same for a pipe asked in that folder, which is named by its folder and never opened, issue #98", @"yes 0 yes"],
+        @[@"rename: the same for a file one folder further down, issue #98", @"yes 0 yes"]]);
+    SwapCases();
     PipeCase(@"git", @[
         @[@"pipe: a folder whose .git is a pipe is read as no checkout, and the read comes back", @"no checkout"],
         @[@"pipe: a writer that waits on that .git pipe is not let through, since the pipe is never opened", @"still waits"]]);
