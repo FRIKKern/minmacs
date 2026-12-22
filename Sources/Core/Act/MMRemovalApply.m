@@ -649,7 +649,7 @@ static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *recor
                     NSDictionary *after = HeldAt(held, to);
                     if (after && (![after[@"ino"] isEqual:before[@"ino"]] || ![after[@"dev"] isEqual:before[@"dev"]])) (void)MMRemovalStagingNoteIdentity(dir, name, after);
                     // The record names the held item, never one that came to its place since.
-                    identity = after ?: held < 0 && MMRemovalHeldAt(hold, dir, name) ? MMFileIdentity(to) : nil;
+                    identity = after ?: (held < 0 && MMRemovalHeldAt(hold, dir, name) ? MMFileIdentity(to) : nil);
                     identity = identity ?: @{@"ino": @(st.st_ino), @"dev": @(st.st_dev)};
                 }
                 @synchronized (MMUndo.shared) {
