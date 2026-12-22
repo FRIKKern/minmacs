@@ -55,6 +55,9 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 @property (readonly, copy, nullable) NSString *words;
 /// "27 GB left", while nearly full or with a headline.
 @property (readonly, copy, nullable) NSString *leftWords;
+/// The same for Observatory, in its Norwegian: one line and one explanation, or nil when the disk is accounted for to
+/// within 5 GB. A missing, unfinished or old walk is said as it is, with when it ran.
+@property (readonly, copy, nullable) NSString *observatoryLine, *observatoryWhy;
 /// The whole account in lines, for `clutter disk`.
 @property (readonly) NSArray<NSString *> *lines;
 @property (readonly) NSDictionary *json;
@@ -62,12 +65,23 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// The newest account: the running app's, else the saved walk set against a reading taken now. nil when the disk
 /// cannot be read, and in a test home. Any queue; it never walks.
 + (nullable MMDiskAccount *)current;
+/// The running app's account from memory, nil before its first reading. It reads nothing, so main may ask every second.
++ (nullable MMDiskAccount *)published;
+/// The volume that is read and walked: the startup Data volume. nil in a test home.
++ (nullable NSString *)volume;
+/// MMReadDisk, as the timer and the walk ask it.
++ (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out;
+/// Seconds from the start to the first look at whether a walk is due, and between two looks.
++ (NSTimeInterval)every;
 @end
 
 /// Posted when the words of the account changed.
 extern NSNotificationName const MMDiskAccountDidChangeNotification;
-/// Starts the timer on MMQueue(@"core", @"disk.account"): a reading every 5 minutes and a walk when one is due,
-/// once a day, every 6 hours while nearly full, sooner after an unfinished one.
+/// Starts the timer on MMQueue(@"core", @"disk.account") at background priority: one reading at once, one every
+/// 5 minutes, and a walk when one is due, once a day, every 6 hours while nearly full, sooner after an unfinished one.
+/// The released app starts this beside MMPaceStart and nothing else of Core. The first walk waits 5 minutes. Walks never
+/// overlap, since the queue is serial. A quit in the middle loses that walk only: the last one stays in core/disk-account.json,
+/// which is replaced whole, and the next start walks again.
 void MMDiskAccountStart(void);
 void MMDiskAccountStop(void);
 /// Walks at the next chance, for Scan Now. Does nothing unless started.

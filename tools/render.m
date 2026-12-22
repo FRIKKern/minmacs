@@ -9,6 +9,7 @@
 #import "UI/MMUI.h"
 #import "UI/MMSettings.h"
 #import "UI/MMSpecMenu.h"
+#import "UI/MMObservatoryWindow.h"
 #import "UI/Window/MMWindowParts.h"
 #import "Core/MMExpert.h"
 #import "Experts/LocoHost/MMLHHost.h"
@@ -929,6 +930,25 @@ static void RenderShell(NSString *out, NSDictionary<NSString *, NSAppearance *> 
           [NSString stringWithFormat:@"%@ against %@", cardHeights(hover), cardHeights(menus[@"shell-locohost-menu"])]);
 }
 
+/// Observatory, the released app's panel, at a small size: with a large part of the disk out of sight, and calm.
+static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearance *> *appearances, NSMutableArray *unwritten) {
+    NSDictionary *pulse = @{@"phase": @"normal", @"cpuPct": @12, @"disk": @{@"freeMiB": @20480, @"reclaimMiB": @2867, @"reclaimAgeSec": @120, @"reclaimDirty": @NO}};
+    for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm"]) {
+        MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{}];
+        MMObservatoryView *view = host.observatory;
+        [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:3 kept:@[]] quiet:NO canToggle:YES];
+        if ([what isEqualToString:@"unseen"])
+            [view showDisk:@"Ca. 140 GB på denne disken kan ikke MinMacs se"
+                       why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
+        [host.window setContentSize:NSMakeSize(460, 440)];
+        NSView *panel = host.window.contentView;
+        [panel layoutSubtreeIfNeeded];
+        host.window.contentView = [NSView new];
+        NSString *name = [NSString stringWithFormat:@"observatory-%@-%@.png", what, mode];
+        if (!appearances[mode] || !MMRenderView(panel, [out stringByAppendingPathComponent:name], appearances[mode])) [unwritten addObject:name];
+    }
+}
+
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc < 2) { fprintf(stderr, "usage: render <output folder>\n"); return 2; }
     [NSApplication sharedApplication];
@@ -1106,6 +1126,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     RenderShell(out, appearances, unwritten);
     RenderWindow(out, appearances, unwritten);
     RenderPerms(out, appearances, unwritten);
+    RenderObservatory(out, appearances, unwritten);
     Check(unwritten.count == 0, @"every PNG is written", [unwritten componentsJoinedByString:@", "]);
     // The menus still work after drawing: every card view went back to its item alone.
     NSInteger loose = 0;

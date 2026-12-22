@@ -124,6 +124,7 @@ fi
 sh_headless_cli "$MINMACS_HOME"
 check "shell: the headless CLI fixture passes" 0 "$?"
 . ./test/shell/released.sh
+. ./test/shell/released-disk.sh
 
 # A support folder of its own, so undo rows other sections wrote never reach these counts.
 sh_top="$MINMACS_HOME"

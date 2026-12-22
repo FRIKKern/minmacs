@@ -8,6 +8,7 @@
 #endif
 #import "Core/MMCore.h"
 #import "Core/MMPace.h"
+#import "Core/Know/MMDiskAccount.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
 #import "UI/MMUI.h"
@@ -389,6 +390,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     if (kObservatoryOnly) {
         MMLogOpenOffMain();
         MMPaceStart();
+        MMDiskAccountStart();   // reads names and sizes only, at background priority, and first after 5 minutes
         MMExpertItem *one = [MMExpertItem new];
         one.shell = self;
         self.items = [NSMutableArray arrayWithObject:one];
@@ -580,6 +582,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         MMObservatoryView *view = self.observatoryWindow.observatory;
         [view showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
         [view showChoices:feed.choices returns:feed.returns notice:feed.notice];
+        MMDiskAccount *disk = MMDiskAccount.published;
+        [view showDisk:disk.observatoryLine why:disk.observatoryWhy];
     }
     // A closed menu has no ticking age label. Expire the whole sample,
     // including the pressure symbol, even when the writer dies silently.

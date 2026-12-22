@@ -13,7 +13,10 @@ log, `minmacs.sqlite`, for one purpose. Once a minute it reads the home
 volume's free space and keeps it as one point per 5 minutes and one per hour,
 pruning older points of those series. This writes only trend points. The app
 starts no cleanup, undo, recovery, import, model call or process, and
-`MMLegacyEffectsAllowed` stays off. Compatibility
+`MMLegacyEffectsAllowed` stays off. It also accounts for the whole disk: from five
+minutes after launch, at most a few times a day and at background priority, it
+reads names and sizes on the startup volume, opens no file, and replaces
+`core/disk-account.json` with the result. Compatibility
 CLI verbs still register experts under the M0 read-only guards. Legacy test
 executables keep the old graph and isolated fixtures.
 

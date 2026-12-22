@@ -74,6 +74,23 @@ nd_say "with no dirs_cleaner nothing names it" "2.8 GB to free" "20 GB left · 1
 nd_say "clones counted past what is used never go below zero" "2.8 GB to free" "20 GB left · 1 item · Idle" \
   "About 460 GB used: 460 GB measured, under 1 GB not visible." "$nd_full" "$(nd_walk 470 460 460 1 1)"
 
+echo "-- the same, as Observatory says it"
+# nd_obs <name> <want, with a time written TIME> <reading> <walk> [hours old]
+nd_obs() {
+  nd_name=$1 nd_w=$2; shift 2
+  check "noonoo: disk, Observatory, $nd_name" "$nd_w" \
+    "$(nd_case "$@" | json 'j["observatory"]' | sed -E 's/[0-9]+\. [a-z]+ kl\. [0-9][0-9]:[0-9][0-9]/TIME/')"
+}
+nd_lock="Mappen $nd_cleaner er låst. Spør den som drifter Mac-en."
+nd_obs "a locked folder" "Ca. 140 GB på denne disken kan ikke MinMacs se | $nd_lock" "$nd_full" "$(nd_walk 320 460 460 1 1 $nd_cleaner)"
+nd_obs "a folder behind Full Disk Access" "Ca. 40 GB på denne disken kan ikke MinMacs se | Gi MinMacs full disktilgang i Systeminnstillinger." "$nd_full" "$(nd_walk 420 460 460 1 0 /Users/x/Documents)"
+nd_obs "no locked folder" "Ca. 6 GB på denne disken kan ikke MinMacs se | Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer." "$nd_full" "$(nd_walk 454 460 460 1 1)"
+nd_obs "quiet within 5 GB, also on a nearly full disk with a locked folder" quiet "$nd_full" "$(nd_walk 456 460 460 1 1 $nd_cleaner)"
+nd_obs "half a walk" "Bare en del av disken er målt | Ca. 120 av 460 GB ble målt TIME. MinMacs måler igjen av seg selv. $nd_lock" "$nd_full" "$(nd_walk 120 460 460 0 1 $nd_cleaner)"
+nd_obs "an old walk" "Målingen av disken er gammel | Den er fra TIME. MinMacs måler igjen av seg selv." "$nd_full" "$(nd_walk 320 460 460 1 1)" 72
+nd_obs "a disk that changed" "Målingen av disken stemmer ikke lenger | Den er fra TIME, og mye har endret seg. MinMacs måler igjen av seg selv." "$nd_full" "$(nd_walk 320 440 460 1 1)"
+nd_obs "no walk yet" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$nd_full" -
+
 echo "-- the walk behind it"
 nd_r="$nd/root"
 mkdir -p "$nd_r/Applications/Game" "$nd_r/Users/me/Documents" "$nd_r/Users/me/code" "$nd_r$nd_cleaner"

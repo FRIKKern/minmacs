@@ -310,6 +310,7 @@ static int DiskAccount(NSArray<NSString *> *args) {
     j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
     j[@"spoken"] = MMNNAccessibility(v);
     j[@"lines"] = a.lines;
+    j[@"observatory"] = a.observatoryLine ? [NSString stringWithFormat:@"%@ | %@", a.observatoryLine, a.observatoryWhy] : @"quiet";
     PrintJSON(j);
     return 0;
 }

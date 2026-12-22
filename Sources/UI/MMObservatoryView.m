@@ -118,7 +118,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 @implementation MMObservatoryView {
     MMObservatoryHUD *_hud;
     MMMinnieView *_minnie;
-    NSTextField *_title, *_summary, *_banner, *_rows;
+    NSTextField *_title, *_summary, *_disk, *_diskWhy, *_banner, *_rows;
     NSScrollView *_scroll;
     NSButton *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
     NSArray<NSDictionary *> *_choices, *_returns;
@@ -135,6 +135,12 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         _summary = [NSTextField wrappingLabelWithString:@""];
         _summary.textColor = NSColor.secondaryLabelColor;
+        _disk = [NSTextField wrappingLabelWithString:@""];
+        _disk.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        _diskWhy = [NSTextField wrappingLabelWithString:@""];
+        _diskWhy.font = [NSFont systemFontOfSize:12];
+        _diskWhy.textColor = NSColor.secondaryLabelColor;
+        _disk.hidden = _diskWhy.hidden = YES;
         _banner = [NSTextField labelWithString:@""];
         _banner.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
 
@@ -158,7 +164,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
             button.hidden = YES;
             [self addSubview:button];
         }
-        for (NSView *view in @[_minnie, _title, _summary, _banner, _scroll, _reviewButton, _quietButton])
+        for (NSView *view in @[_minnie, _title, _summary, _disk, _diskWhy, _banner, _scroll, _reviewButton, _quietButton])
             [self addSubview:view];
         [self displayCard];
     }
@@ -200,6 +206,16 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         [self applyCard:_card];
         [_rows scrollPoint:NSZeroPoint];
     }
+    self.needsLayout = YES;
+}
+
+- (void)showDisk:(NSString *)line why:(NSString *)why {
+    if (!line.length) why = nil;
+    if ([_disk.stringValue isEqual:line ?: @""] && [_diskWhy.stringValue isEqual:why ?: @""]) return;
+    _disk.stringValue = line ?: @"";
+    _diskWhy.stringValue = why ?: @"";
+    _disk.hidden = !line.length;
+    _diskWhy.hidden = !why.length;
     self.needsLayout = YES;
 }
 
@@ -269,6 +285,12 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     NSSize summary = [_summary.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)];
     _summary.frame = NSMakeRect(textX, NSMaxY(_title.frame) + 2, textWidth, ceil(summary.height));
     CGFloat y = MAX(NSMaxY(_minnie.frame), NSMaxY(_summary.frame)) + 12;
+    for (NSTextField *text in @[_disk, _diskWhy]) {
+        if (text.hidden) continue;
+        CGFloat height = ceil([text.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
+        text.frame = NSMakeRect(inset, y, width, height);
+        y += height + (text == _disk && !_diskWhy.hidden ? 2 : 12);
+    }
     _banner.frame = NSMakeRect(inset, y, width, 20);
     if (!_banner.hidden) y += 28;
 

@@ -1,5 +1,4 @@
 #import "Core/Know/MMDiskAccount.h"
-#import "Core/Know/MMClutter.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Senses/MMPermissions.h"
@@ -22,7 +21,7 @@ static const uint64_t kGB = 1024ull * 1024 * 1024;           // as MMBytes count
 static const uint64_t kHeadline = 10 * kGB;                  // MinMacs says it first from here
 static const uint64_t kTolerance = 5 * kGB;                  // the sum is named to within this
 static const NSTimeInterval kOld = 36 * 3600;
-static const NSTimeInterval kWalkBudget = 30 * 60;
+static const NSTimeInterval kWalkBudget = 60 * 60;           // at background priority, so it may take its time
 static const NSUInteger kMaxLocked = 200;
 
 #pragma mark - The volume's own numbers
@@ -44,22 +43,21 @@ BOOL MMReadDisk(NSString *path, MMDiskReading *out) {
     return YES;
 }
 
-/// The startup disk now. A test home never reads the person's disk: only a check's own build takes numbers, from
+/// The startup disk now, read through +volume. A test home never reads the person's disk: only a check's own build takes numbers, from
 /// $MINMACS_TEST_DISK_ACCOUNT as used,others,free,total.
 static BOOL ReadNow(MMDiskReading *out) {
+#ifdef MM_TESTS
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     if ([env[@"MINMACS_HOME"] length]) {
-#ifdef MM_TESTS
         NSArray<NSString *> *n = [env[@"MINMACS_TEST_DISK_ACCOUNT"] componentsSeparatedByString:@","];
         if (n.count != 4) return NO;
         *out = (MMDiskReading){ strtoull(n[0].UTF8String, NULL, 10), strtoull(n[1].UTF8String, NULL, 10),
                                 strtoull(n[2].UTF8String, NULL, 10), strtoull(n[3].UTF8String, NULL, 10) };
         return YES;
-#else
-        return NO;
-#endif
     }
-    return MMReadDisk(kDataVolume, out);
+#endif
+    NSString *volume = MMDiskAccount.volume;
+    return volume && [MMDiskAccount readVolume:volume into:out];
 }
 
 #pragma mark - Folders known by name
@@ -260,14 +258,14 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
     int cloud = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD);
     int disk = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
     if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) != 0) return nil;
-    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_UTILITY);
+    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
     NSDictionary *out = nil;
     int fd = open(root.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     struct stat st;
     if (fd >= 0 && fstat(fd, &st) == 0) {
         MMDiskWalker *w = [MMDiskWalker new];
         MMDiskReading before = {0}, after = {0};
-        MMReadDisk(root, &before);
+        [MMDiskAccount readVolume:root into:&before];
         w->dev = st.st_dev;
         w->fullDisk = fullDisk;
         w->deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(MAX(0, budget) * NSEC_PER_SEC);
@@ -287,7 +285,7 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
             if (k >= 0) close(k); else { int e = errno; [w failed:e at:p]; }
         }
         [w walk:fd length:0 depth:0 part:[w partAt:@"/"] split:YES];
-        MMReadDisk(root, &after);
+        [MMDiskAccount readVolume:root into:&after];
         NSMutableArray *parts = [NSMutableArray new], *locked = [NSMutableArray new];
         [w->parts sortUsingComparator:^NSComparisonResult(MMDiskPart *a, MMDiskPart *b) {
             return a->bytes == b->bytes ? [a.path compare:b.path] : a->bytes > b->bytes ? NSOrderedAscending : NSOrderedDescending;
@@ -351,6 +349,7 @@ static NSString *Ago(NSTimeInterval s) {
     }
     if (a->_headline || a->_nearlyFull) a->_leftWords = [GB(r.free / kGB) stringByAppendingString:@" left"];
     a->_words = [a makeWords];
+    [a sayForObservatory];
     return a;
 }
 
@@ -410,6 +409,51 @@ static NSString *Ago(NSTimeInterval s) {
     return [out componentsJoinedByString:@" "];
 }
 
+/// Observatory speaks Norwegian and stays calm: nothing while the disk is accounted for to within 5 GB.
+- (void)sayForObservatory {
+    if (!_reading.used) return;
+    NSString *when = nil;
+    if (_walk) {
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.locale = [NSLocale localeWithLocaleIdentifier:@"nb_NO"];
+        f.dateFormat = @"d. MMMM 'kl.' HH:mm";
+        when = [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:[_walk[@"at"] doubleValue]]];
+    }
+    NSString *locked = [NSString stringWithFormat:@"Mappen %@ er låst. Spør den som drifter Mac-en.", kDirsCleaner];
+    NSString *again = @"MinMacs måler igjen av seg selv.";
+    switch (_state) {
+        case MMDiskWhole: {
+            if (_cannotSee < kTolerance) return;
+            _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GB på denne disken kan ikke MinMacs se", Whole(_cannotSee)];
+            uint64_t n = Num(_walk, @"lockedCount");
+            NSMutableArray *why = [NSMutableArray new];
+            if (![_walk[@"fullDisk"] isEqual:@YES]) [why addObject:@"Gi MinMacs full disktilgang i Systeminnstillinger."];
+            if (self.cleanerLocked) [why addObject:locked];
+            else if (!why.count && n) [why addObject:[NSString stringWithFormat:@"%llu %@ låst. Spør den som drifter Mac-en.", n, n == 1 ? @"mappe er" : @"mapper er"]];
+            else if (!why.count) [why addObject:@"Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer."];
+            _observatoryWhy = [why componentsJoinedByString:@" "];
+            return;
+        }
+        case MMDiskPartial:
+            _observatoryLine = @"Bare en del av disken er målt";
+            _observatoryWhy = [NSString stringWithFormat:@"Ca. %llu av %llu GB ble målt %@. %@", Whole(_measured), Whole(_reading.used), when, again];
+            break;
+        case MMDiskMoved:
+            _observatoryLine = @"Målingen av disken stemmer ikke lenger";
+            _observatoryWhy = [NSString stringWithFormat:@"Den er fra %@, og mye har endret seg. %@", when, again];
+            break;
+        case MMDiskOld:
+            _observatoryLine = @"Målingen av disken er gammel";
+            _observatoryWhy = [NSString stringWithFormat:@"Den er fra %@. %@", when, again];
+            break;
+        case MMDiskUnmeasured:
+            _observatoryLine = @"Disken er ikke målt ennå";
+            _observatoryWhy = @"MinMacs måler den i bakgrunnen av seg selv.";
+            return;
+    }
+    if (self.cleanerLocked) _observatoryWhy = [NSString stringWithFormat:@"%@ %@", _observatoryWhy, locked];
+}
+
 - (NSString *)stateWord {
     return @[@"unmeasured", @"partial", @"moved", @"old", @"whole"][(NSUInteger)_state];
 }
@@ -466,7 +510,7 @@ static NSString *Ago(NSTimeInterval s) {
 
 /// What a reader sees of it, so a rebuild follows only a change someone could notice.
 - (NSString *)said {
-    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@", self.stateWord, _headline, _words, _leftWords, _walk[@"at"]];
+    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@", self.stateWord, _headline, _words, _leftWords, _observatoryLine, _walk[@"at"]];
 }
 
 #pragma mark The newest one
@@ -483,6 +527,13 @@ static MMStateFile *File(void) { return [MMStateFile fileNamed:@"disk-account" e
     MMDiskReading r;
     if (!ReadNow(&r)) return nil;
     return [self accountOf:[File() read] reading:r now:NSDate.date];
+}
+
++ (MMDiskAccount *)published { @synchronized (MMDiskAccount.class) { return gCurrent; } }
++ (NSTimeInterval)every { return 300; }
++ (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out { return MMReadDisk(path, out); }
++ (NSString *)volume {
+    return [NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] length] ? nil : kDataVolume;
 }
 
 static void Publish(MMDiskReading r) {
@@ -510,12 +561,12 @@ static void Tick(void) {
     if (!ReadNow(&r)) return;
     if (!gWalk) gWalk = [File() read];
     Publish(r);
-    NSString *base = MMClutterRoot(), *home = NSHomeDirectory().stringByStandardizingPath;
-    if (!base) return;                                               // a test home with no disk of its own
-    if ([home hasPrefix:[kDataVolume stringByAppendingString:@"/"]]) home = [home substringFromIndex:kDataVolume.length];
+    NSString *volume = MMDiskAccount.volume, *home = NSHomeDirectory();
+    if (!volume) return;                                             // a test home with no disk of its own
+    if ([home hasPrefix:[volume stringByAppendingString:@"/"]]) home = [home substringFromIndex:volume.length];
     BOOL full = MMPermFullDiskQuick() > 0;
     if (!Due(r, full)) return;
-    NSDictionary *walk = MMDiskWalk(base.length ? base : kDataVolume, base.length ? @"/home" : home, full, kWalkBudget, ^BOOL { return atomic_load(&gStop); });
+    NSDictionary *walk = MMDiskWalk(volume, home, full, kWalkBudget, ^BOOL { return atomic_load(&gStop); });
     if (!walk || atomic_load(&gStop)) return;
     gWalk = walk;
     [File() update:^id(id disk) { return walk; }];
@@ -526,10 +577,10 @@ void MMDiskAccountStart(void) {
     @synchronized (MMDiskAccount.class) {
         if (gTimer) return;
         atomic_store(&gStop, false);
-        dispatch_queue_t q = MMQueue(@"core", @"disk.account", QOS_CLASS_UTILITY);
-        gTimer = MMTimer(q, 300, 60, ^{
-            [MMJob run:@"disk.account" expert:@"core" on:q budget:kWalkBudget + 300 work:^(MMJob *job) { Tick(); }];
-        });
+        dispatch_queue_t q = MMQueue(@"core", @"disk.account", QOS_CLASS_BACKGROUND);
+        // No MMJob: a quit in the middle of a long walk is ordinary, and its breadcrumb would call that a crash.
+        NSTimeInterval every = MMDiskAccount.every;
+        gTimer = MMTimer(q, every, every / 5, ^{ Tick(); });
         // The saved walk shows at once. The first walk waits for the timer, clear of the launch.
         dispatch_async(q, ^{
             MMDiskReading r;
@@ -550,7 +601,7 @@ void MMDiskAccountStop(void) {
 void MMDiskAccountMeasureNow(void) {
     @synchronized (MMDiskAccount.class) { if (!gTimer) return; }
     atomic_store(&gAsked, true);
-    dispatch_async(MMQueue(@"core", @"disk.account", QOS_CLASS_UTILITY), ^{ if (atomic_load(&gAsked)) Tick(); });
+    dispatch_async(MMQueue(@"core", @"disk.account", QOS_CLASS_BACKGROUND), ^{ if (atomic_load(&gAsked)) Tick(); });
 }
 
 @end
