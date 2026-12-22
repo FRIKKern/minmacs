@@ -340,7 +340,11 @@ static MMWFTree *TreeFor(MMFinding *f, MMFacts *facts) {
     if (!t) return @"cannot verify: the worktree is gone or moved since it was listed";
     MMWFTree *was = MMWFTreeOf(f);
     if (was.head.length && t.head.length && ![was.head isEqualToString:t.head]) return @"cannot verify: its HEAD moved since it was listed";
-    return MMWFWorkKeeps(t);
+    NSString *work = MMWFWorkKeeps(t);
+    // Issue #126: a config line that the person's own, later git may refuse makes the remote branch not known. No mode,
+    // Eager neither, lets an unmerged worktree go on that, in the plan or on the fresh facts right before it acts.
+    if (!work && !self.manual && !t.done && [t.upstream isEqualToString:@"unknown"]) return @"not merged and its remote branch could not be read";
+    return work;
 }
 
 - (NSString *)reviewKeeps:(MMFinding *)f review:(MMReview *)r {

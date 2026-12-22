@@ -7,8 +7,9 @@
 #   clean   empty
 #   junk    core.lockFilePid = maybe, which Apple's git 2.39 ignores and git 2.56 refuses in every command
 # The person's shell may run the later git. Where that git cannot answer, no mode may let the unmerged worktree go.
-# The plan is read by the signed app's own CLI, $BIN, in a home where no app runs. It never removes anything there: a
-# tidy without --dry-run is refused. The one run that may remove is WorkForest's own, by path, on a fixture worktree.
+# Both plans are read by the signed app's own CLI, $BIN, in a home where no app runs: `trees plan`, which reads each
+# folder now, and `tidy --dry-run`, which does not, so it may only say that the files are not read yet. Neither removes
+# anything, and a tidy without --dry-run is refused. The one run that may remove is Eager's own, by path, on a fixture.
 echo "== tidy with no app running, and a later git on this Mac, issue #126 part 3"
 tc=$(mkdir -p "$wf/tidycold" && cd "$wf/tidycold" && pwd -P); testpath "$tc"
 mkdir -p "$tc/code/shop.wt" "$tc/user" "$tc/claude" "$tc/codex"
@@ -64,30 +65,24 @@ for tc_git in /opt/homebrew/bin/git /usr/local/bin/git /opt/local/bin/git; do
 done
 [ -n "$tc_later" ] || echo "  skip  no git from 2.56 on at /opt/homebrew/bin/git, /usr/local/bin/git or /opt/local/bin/git"
 
-# tc_plan <clean|junk> <mode>: tidy's plan, read cold. The review before it walked each folder, so its size is known; a
-# run that still says the files are not read yet has only queued the walk, and is asked again.
-tc_plan() {
-  for tc_try in 1 2 3 4 5; do
-    [ "$tc_try" = 1 ] || sleep 1
-    tc_run "$1" "$BIN" tidy workforest --dry-run --mode "$2" --json >"$tc/plan.json" 2>"$tc/plan.err"; tc_status=$?
-    grep -q 'its files are not read yet' "$tc/plan.json" || break
-  done
-}
-# tc_says <worktree>: "go" or "stays", and why.
+# tc_says <worktree>: "go" or "stays" and why, from trees plan, then the same from tidy, one line each.
 tc_says() {
   python3 -I -c "
 import json, sys
-j = json.load(open(sys.argv[1]))
-e = [e for x in j['experts'] for e in x['entries'] if e['finding'].endswith('/shop.wt/' + sys.argv[2])]
-print('; '.join(('go' if x['act'] else 'stays') + ': ' + x['why'] for x in e) or 'not listed')" "$tc/plan.json" "$1" 2>&1 | tail -1
+end = '/shop.wt/' + sys.argv[3]
+plan = [(p['remove'], p['why']) for p in json.load(open(sys.argv[1]))['plan'] if p['path'].endswith(end)]
+tidy = [(e['act'], e['why']) for x in json.load(open(sys.argv[2]))['experts'] for e in x['entries'] if e['finding'].endswith(end)]
+for rows in (plan, tidy): print('; '.join(('go' if act else 'stays') + ': ' + why for act, why in rows) or 'not listed')" "$tc/plan.json" "$tc/tidy.json" "$1" 2>&1 | tail -2
 }
 for tc_c in clean junk; do for tc_m in proactive eager; do
   tc_run "$tc_c" "$MM" trees review --model haiku --mode "$tc_m" --fresh >"$tc/review.log" 2>&1
   check "tidy cold: $tc_c, $tc_m: the review runs" 0 "$?"
-  tc_plan "$tc_c" "$tc_m"
-  tc_gone=$(tc_says gone); tc_merged=$(tc_says merged)
-  printf '  row   %-5s %-9s gone %s | merged %s\n' "$tc_c" "$tc_m" "$tc_gone" "$tc_merged"
-  check "tidy cold: $tc_c, $tc_m: the plan exits 0 and is a dry run" "0 True" "$tc_status $(json "j['dryRun']" <"$tc/plan.json")"
+  tc_run "$tc_c" "$BIN" trees plan --mode "$tc_m" --json >"$tc/plan.json" 2>"$tc/plan.err"; tc_status=$?
+  tc_run "$tc_c" "$BIN" tidy workforest --dry-run --mode "$tc_m" --json >"$tc/tidy.json" 2>"$tc/tidy.err"
+  check "tidy cold: $tc_c, $tc_m: both plans exit 0 and change nothing" "0 0 True True" \
+    "$tc_status $? $(json "j['dryRun']" <"$tc/plan.json") $(json "j['dryRun']" <"$tc/tidy.json")"
+  tc_gone=$(tc_says gone | head -1); tc_merged=$(tc_says merged | head -1); tc_tidy=$(tc_says gone | tail -1)
+  printf '  row   %-5s %-9s plan: gone %s | merged %s | tidy: gone %s\n' "$tc_c" "$tc_m" "$tc_gone" "$tc_merged" "$tc_tidy"
   if [ "$tc_c" = clean ]; then
     check "tidy cold: clean, $tc_m: both may go" "go go" "${tc_gone%%:*} ${tc_merged%%:*}"
   else
@@ -97,6 +92,7 @@ for tc_c in clean junk; do for tc_m in proactive eager; do
       *) tc_r=$tc_gone ;;
     esac
     check "tidy cold: junk, $tc_m: the unmerged worktree stays, since its remote branch is not known" kept "$tc_r"
+    check "tidy cold: junk, $tc_m: and tidy lets it stay too" stays "${tc_tidy%%:*}"
   fi
 done; done
 
@@ -114,6 +110,7 @@ check "tidy cold: every worktree, HEAD, branch and file is as it was" "$tc_befor
 
 # Eager's own run, as the app runs it, checks again right before it acts. The unmerged worktree is still there after it.
 tc_run junk "$MM" mode workforest eager >/dev/null 2>&1
-tc_run junk "$MM" trees auto --mode eager --path "$tc/code/shop.wt/gone" --json >"$tc/auto.json" 2>"$tc/auto.err"
-check "tidy cold: junk: Eager's own run takes no action on the unmerged worktree" "0 0" "$? $(json "len(j['actions'])" <"$tc/auto.json")"
+tc_run junk "$MM" trees auto --mode eager --path "$tc/code/shop.wt/gone" --json >"$tc/auto.json" 2>"$tc/auto.err"; tc_status=$?
+printf '  row   junk  Eager runs: %s\n' "$(json "[(x['removed'], x['error']) for x in j['actions']]" <"$tc/auto.json")"
+check "tidy cold: junk: Eager's own run takes no action on the unmerged worktree" "0 0" "$tc_status $(json "len(j['actions'])" <"$tc/auto.json")"
 check "tidy cold: junk: and every worktree, HEAD, branch and file is as it was" "$tc_before" "$(tc_state)"
