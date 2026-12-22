@@ -47,8 +47,9 @@ An install that fails before the swap leaves its staged copy in
 `Applications/.MinMacs.<six characters>/new.app`. It prints that path, the
 copy's age and a command that moves the copy to the Trash. The next install
 reports it again. No install uses the copy, writes over it or removes it.
-There is no command when the copy cannot be read as MinMacs, or when an
-earlier app lies beside it: check those yourself.
+The next install gives no command when the copy cannot be read as MinMacs,
+when an earlier app lies beside it, or when it is under ten minutes old and
+`build.sh --install`, which takes no lock, may still be using it.
 
 Save the printed paths to `previous.app` and any replaced CLI links.
 A failed swap, link update, version check or launch request triggers

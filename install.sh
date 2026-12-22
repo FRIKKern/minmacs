@@ -91,8 +91,9 @@ staged_command() {
   name=${1##*/.MinMacs.}
   printf 'mv -n %s %s && rmdir %s' "$(quoted "$1/new.app")" "$(quoted "$HOME/.Trash/MinMacs staged $name.app")" "$(quoted "$1")"
 }
-# Copies that earlier installs staged and never swapped in. They are only reported. The lock is held, so none of them
-# belongs to an install that runs now. A command is printed only for a copy that is MinMacs, with no earlier app beside it.
+# Copies that earlier installs staged and never swapped in. They are only reported. The lock is held, so no other
+# install.sh owns one, but build.sh --install stages here too and takes no lock. So a command is printed only for a copy
+# older than an install can take, that is MinMacs, with no earlier app beside it.
 report_left_copies() {
   for left in "$APPS"/.MinMacs.??????; do
     if [ -L "$left" ] || [ ! -d "$left" ] || ! exists "$left/new.app"; then continue; fi
@@ -101,6 +102,8 @@ report_left_copies() {
       warn "$told An earlier app is beside it at $left/previous.app. Check that one first."
     elif [ -L "$left/new.app" ] || [ "$(plist "$left/new.app" CFBundleIdentifier)" != "$BUNDLE_ID" ]; then
       warn "$told It could not be read as a MinMacs.app, so check what it is first."
+    elif [ $(( $(date +%s) - $(stat -f %m "$left" 2>/dev/null || date +%s) )) -lt "$LOCK_STALE" ]; then
+      warn "$told It is so new that build.sh --install may still be using it, so leave it for now."
     else
       warn "$told To move it to the Trash, run: $(staged_command "$left")"
     fi

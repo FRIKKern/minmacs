@@ -124,21 +124,25 @@ check "release: and gives one command for it" 1 "$(grep -c "run: mv -n '.*' && r
 check "release: the installed app was not swapped" "$rl_st_app" "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")"
 check "release: the lock is free again" no "$([ -e "$rl_sa/.MinMacs.install.lock" ] && echo yes || echo no)"
 
-# An old copy from an install that was killed, one that is no MinMacs, and one with an earlier app beside it.
+# An old copy from an install that was killed, one that is no MinMacs, one with an earlier app beside it, and one so new
+# that build.sh --install, which takes no lock, may still be using it.
 printf 'left\n' >"$rl_left/left-by-the-test"; touch -t 200001010000 "$rl_left_dir"
 mkdir -p "$rl_sa/.MinMacs.aaaaaa/new.app" "$rl_sa/.MinMacs.bbbbbb/previous.app"
-ditto "$APP" "$rl_sa/.MinMacs.bbbbbb/new.app"
+mkdir -p "$rl_sa/.MinMacs.cccccc"
+for d in bbbbbb cccccc; do ditto "$APP" "$rl_sa/.MinMacs.$d/new.app"; done
+touch "$rl_sa/.MinMacs.cccccc"
 rl_staged
 check "release: the next install succeeds with old staged copies there" 0 "$?"
-check "release: it reports each of the three once" 3 "$(rl_notes)"
+check "release: it reports each of the four once" 4 "$(rl_notes)"
 check "release: it says where the old copy is and its age in days" 1 \
   "$(grep -F "left its staged copy at $rl_left, " "$rl/out.txt" | grep -c ', [0-9]* days old\.')"
-check "release: only the one that is surely a lone MinMacs copy gets a command" "1 1" \
+check "release: only the old, lone MinMacs copy gets a command" "1 1" \
   "$(grep -c 'run: mv -n' "$rl/out.txt") $(grep -F "$rl_left, " "$rl/out.txt" | grep -c 'run: mv -n')"
 check "release: what is no MinMacs is to be checked first" 1 "$(grep -F '/.MinMacs.aaaaaa/new.app, ' "$rl/out.txt" | grep -c 'check what it is first')"
 check "release: an earlier app beside a copy is pointed out" 1 "$(grep -F '/.MinMacs.bbbbbb/new.app, ' "$rl/out.txt" | grep -c 'Check that one first')"
+check "release: a copy that may still be in use is to be left for now" 1 "$(grep -F '/.MinMacs.cccccc/new.app, ' "$rl/out.txt" | grep -c 'leave it for now')"
 check "release: the old copy is the same one, as it was" "$rl_left_id left" "$(stat -f '%d:%i' "$rl_left" 2>/dev/null) $(cat "$rl_left/left-by-the-test" 2>/dev/null)"
-check "release: the other two are still there" "yes yes yes" "$(for d in aaaaaa/new.app bbbbbb/new.app bbbbbb/previous.app; do [ -d "$rl_sa/.MinMacs.$d" ] && echo yes || echo no; done | xargs)"
+check "release: the other three are still there" "yes yes yes yes" "$(for d in aaaaaa/new.app bbbbbb/new.app bbbbbb/previous.app cccccc/new.app; do [ -d "$rl_sa/.MinMacs.$d" ] && echo yes || echo no; done | xargs)"
 check "release: the old copy is not what was installed" "no no" \
   "$([ -e "$rl_sa/MinMacs.app/left-by-the-test" ] && echo yes || echo no) $([ "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")" = "$rl_left_id" ] && echo yes || echo no)"
 check "release: the new install staged in a folder of its own" yes \
@@ -151,7 +155,7 @@ check "release: the printed command works as printed" 0 "$?"
 check "release: it moves the copy to the Trash and drops its empty folder" "$rl_left_id no" \
   "$(stat -f '%d:%i' "$rl_sh/.Trash/"MinMacs\ staged*.app 2>/dev/null) $([ -e "$rl_left_dir" ] && echo yes || echo no)"
 rl_staged
-check "release: after that only the other two are reported, and no retained backup is" "0 2" "$? $(rl_notes)"
+check "release: after that only the other three are reported, and no retained backup is" "0 3" "$? $(rl_notes)"
 
 rl_sy="$rl/prefix-linked"; mkdir -p "$rl_sy/Applications"
 ln -s "$rl_dest" "$rl_sy/Applications/MinMacs.app"
