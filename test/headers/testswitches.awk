@@ -1,6 +1,8 @@
 # Issue #132: a switch named for a test, any "..._TEST...", "..._STAGE...", "..._FAKE..." or "..._FORCE..." string,
 # is read only in a check's own build, inside #ifdef MM_TESTS or #if defined(MM_TESTS). Prints file:line:name for each
-# such string outside that branch. "MM_TESTS" itself, the name of the build flag, is not a switch.
+# such string outside that branch. "MM_TESTS" itself, the name of the build flag, is not a switch. The switches
+# that are only for tests but whose names do not say so are listed by name in BEGIN, as the quoted string itself.
+BEGIN { n_named = split("MINMACS_AWAY_SECONDS MM_WORKER_IDLE MINMACS_AUTOMATION_ANSWER", named, " ") }
 FNR == 1 { depth = 0; tests = 0 }
 /^[ \t]*#[ \t]*if/ {
     depth++
@@ -17,4 +19,5 @@ tests == 0 {
         if (name != "MM_TESTS") print FILENAME ":" FNR ":" name
         line = substr(line, RSTART + RLENGTH)
     }
+    for (i = 1; i <= n_named; i++) if (index($0, "\"" named[i] "\"")) print FILENAME ":" FNR ":" named[i]
 }
