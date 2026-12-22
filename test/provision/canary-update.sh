@@ -6,8 +6,10 @@ gh() { return 127; }
 git() { echo "git $*" >>"$HOME/calls.log"; return 127; }
 launchctl() { echo "launchctl $*" >>"$HOME/calls.log"; }
 open() { echo "open $*" >>"$HOME/calls.log"; }
-sleep() { :; }
-ps() { [ ! -e "$HOME/runs" ] || echo "4242 1 $HOME/Applications/MinMacs.app/Contents/MacOS/MinMacs"; }
+# The health check waits 60 s once: what happens to the Mac in that minute.
+CU_PID=$$; export CU_PID
+sleep() { if [ "$1" = 60 ] && [ -f "$HOME/in-health.sh" ]; then sh "$HOME/in-health.sh" || :; fi; }
+ps() { [ ! -e "$HOME/runs" ] || echo "$(cat "$HOME/runs" | grep . || echo 4242) 1 $HOME/Applications/MinMacs.app/Contents/MacOS/MinMacs"; }
 curl() {   # -fsSL <url> -o <file>
   echo "${2##*/}" >>"$HOME/downloads.log"
   [ -f "$CU_RELEASE/${2##*/}" ] || return 22

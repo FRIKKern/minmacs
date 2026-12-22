@@ -5,8 +5,9 @@
 #
 # On any Mac, no checkout needed:
 #   canary.sh update            install the newest published canary, only when it is newer than the installed app;
-#                               roll back if it does not come up. The same, older or not known: it says so and stops
-#   canary.sh update --resume   the same, after lifting the hold a rollback left
+#                               roll back if it does not come up. The same, older or not known: it says so and stops.
+#                               A canary that failed its health check here is not tried again
+#   canary.sh update --resume   the same, after lifting the hold a rollback left, and trying a failed canary once more
 #   canary.sh status            what runs here, and what the newest published canary is
 #   canary.sh rollback          install the build that ran before this one, and hold update until update --resume
 #   canary.sh list              the builds kept here, newest first
@@ -41,6 +42,7 @@ HOME_DIR="${MINMACS_CANARY_HOME:-$HOME/.local/share/minmacs-canary}"
 LOG="$HOME_DIR/canary.log"
 KEEP=5
 HOLD="$HOME_DIR/hold"   # written by rollback: update installs nothing while it is there
+FAILED="$HOME_DIR/failed"   # the stamp of the last canary that failed its health check here
 # The rule update follows, as a number of its own. The kept copy that auto runs is only replaced by a script with the
 # same number or a higher one, so a canary from a branch without the rule cannot bring the old behaviour back.
 UPDATE_RULE=2
@@ -53,18 +55,27 @@ mkdir -p "$HOME_DIR/builds"
 # PlistBuddy says that a file is missing on stdout, so that is asked first.
 plist() { [ -f "$1/Contents/Info.plist" ] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 logline() { printf '%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >>"$LOG"; }
+# Logs why update installed nothing, unless the log's last line says the same: the hourly job would fill it.
+log_skip() { [ "$(tail -1 "$LOG" 2>/dev/null | cut -f2-)" = "nothing installed: $1" ] || logline "nothing installed: $1"; }
+no_update() { log_skip "$1"; die "$1. Nothing was installed."; }
+# One update or rollback at a time. The kernel holds the lock on fd 9 for as long as this script runs, and drops it
+# however the script ends, so a run that was cut off leaves nothing to clear. What an install starts does not get fd 9.
+take_lock() {
+  exec 9>>"$HOME_DIR/lock"
+  python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null
+}
 # The app's own process: started by launchd from ~/Applications, not a CLI run or its _walk helper.
 running_pid() { ps -axo pid=,ppid=,comm= | awk -v app="$APPS/Contents/MacOS/MinMacs" '$2 == 1 && $3 == app { print $1; exit }'; }
 installed_stamp() { plist "$APPS" CFBundleVersion || true; }
 cost_line() {
-  "$BIN" self --window 10 --json 2>/dev/null | python3 -I -c 'import sys,json; j=json.load(sys.stdin); print("cpu now %.2f %%, footprint %.0f MB, over: %s" % (j["now"]["cpuPercent"], j["memory"]["footprintBytes"]/1048576, ",".join(j["over"]) or "none"))' 2>/dev/null \
+  "$BIN" self --window 10 --json 2>/dev/null 9>&- | python3 -I -c 'import sys,json; j=json.load(sys.stdin); print("cpu now %.2f %%, footprint %.0f MB, over: %s" % (j["now"]["cpuPercent"], j["memory"]["footprintBytes"]/1048576, ",".join(j["over"]) or "none"))' 2>/dev/null \
     || echo "no self verb in this build"
 }
 
 # Installs a kept build with the install.sh that came with it: it quits the running app, swaps the new one in
 # atomically, links the CLI and launches it.
 install_kept() {   # $1: the build's folder, holding MinMacs.app and install.sh
-  sh "$1/install.sh" --app "$1/MinMacs.app" >"$HOME_DIR/install.out" 2>&1 || { cat "$HOME_DIR/install.out" >&2; return 1; }
+  sh "$1/install.sh" --app "$1/MinMacs.app" >"$HOME_DIR/install.out" 2>&1 9>&- || { cat "$HOME_DIR/install.out" >&2; return 1; }
 }
 
 # Up within 30 s, then 60 s with the same pid, so a crash or a crash loop shows. Prints "ok <pid>" or why not.
@@ -145,19 +156,27 @@ PY
 # Ends the run, installing nothing, unless the published canary is newer and no rollback holds it.
 only_newer() {   # $1: the canary's build.json
   held
-  verdict=$(newer_canary "$1") || die "could not compare the canary with the installed app. Nothing was installed."
+  verdict=$(newer_canary "$1") || no_update "could not compare the canary with the installed app"
   why=${verdict#*"$(printf '\t')"}
   case "$verdict" in
-    newer*) return 0 ;;
+    newer*)
+      stamp=$(python3 -I -c 'import sys,json; print(json.load(open(sys.argv[1]))["stamp"])' "$1")
+      [ "$(cat "$FAILED" 2>/dev/null)" = "$stamp" ] || return 0
+      log_skip "$stamp failed its health check here"
+      say "Nothing was installed: $stamp failed its health check here. The next canary is tried. To try this one again: canary.sh update --resume" ;;
     same*)
-      if [ -n "$(running_pid)" ]; then say "Already running the newest canary, $why."
-      else say "The newest canary, $why, is installed, but the app is not running. Nothing was started."; fi ;;
-    *) say "Nothing was installed: $why." ;;
+      if [ -n "$(running_pid)" ]; then log_skip "already running the newest canary, $why"; say "Already running the newest canary, $why."
+      else
+        log_skip "the newest canary, $why, is installed, but the app is not running"
+        say "The newest canary, $why, is installed, but the app is not running. Nothing was started."
+      fi ;;
+    *) log_skip "$why"; say "Nothing was installed: $why." ;;
   esac
   exit 0
 }
 held() {
   [ -e "$HOLD" ] || return 0
+  log_skip "updates are on hold, $(cat "$HOLD" 2>/dev/null)"
   say "Nothing was installed: updates are on hold, $(cat "$HOLD" 2>/dev/null). To lift the hold: canary.sh update --resume"
   exit 0
 }
@@ -187,10 +206,14 @@ keep_installed() {
 
 keep_newest() { ls -1t "$HOME_DIR/builds" | sed -n "$((KEEP + 1)),\$p" | while read -r old; do rm -rf "${HOME_DIR:?}/builds/$old"; done; }
 
-# Installs the build in $1, checks it, and rolls back to the one that ran before when the check fails.
+# Sets prev, the kept build install_checked goes back to: the app installed now, or nothing when there is none.
+keep_prev() {   # $1: the folder of the build to install
+  prev=""; [ ! -d "$APPS" ] || prev=$(keep_installed "$1") || no_update "could not keep a copy of the installed app to roll back to"
+}
+
+# Installs the build in $1, checks it, and rolls back to prev when the check fails and the failed build still stands
+# there. Another build came from somebody else meanwhile, and stays.
 install_checked() {   # $1: the build's folder, $2: its stamp, $3: what the log says it came from
-  if [ -d "$APPS" ]; then prev=$(keep_installed "$1") || die "could not keep a copy of the installed app to roll back to. Nothing was installed."
-  else prev=$(ls -1t "$HOME_DIR/builds" | grep -v "^$(basename "$1")$" | head -1 || true); fi
   say "Installing $2"
   install_kept "$1" || { logline "$2	$3	install failed"; die "the install failed"; }
   say "Health check: up within 30 s, then 60 s without a restart"
@@ -201,10 +224,18 @@ install_checked() {   # $1: the build's folder, $2: its stamp, $3: what the log 
     say "Running $2 ($h). $c."
     return 0
   fi
-  logline "$2	$3	health failed: $h	rolling back"
+  logline "$2	$3	health failed: $h"
   say "Health check failed: $h."
   rm -rf "$1"
-  if [ -n "$prev" ]; then
+  stands=$(installed_stamp)
+  if [ "$stands" != "$2" ]; then
+    logline "no rollback: ${stands:-no app} was installed meanwhile"
+    say "Another build was installed meanwhile, ${stands:-none that can be read}, so nothing is rolled back."
+    return 1
+  fi
+  [ "$3" != update ] || echo "$2" >"$FAILED"
+  if [ -z "$prev" ]; then say "No MinMacs was installed before, so there is nothing to go back to. $2 stays installed."
+  else
     say "Rolling back to $prev"
     install_kept "$HOME_DIR/builds/$prev" && touch "$HOME_DIR/builds/$prev" && logline "rollback to $prev"
   fi
@@ -235,6 +266,7 @@ case "${1:-}" in
   rollback)
     prev=$(ls -1t "$HOME_DIR/builds" 2>/dev/null | sed -n 2p)
     [ -n "$prev" ] || die "no earlier build is kept"
+    take_lock || die "another update or rollback is running. Try again in two minutes."
     # Before the install, so an hourly update that runs meanwhile sees it.
     echo "since a rollback by hand from $(installed_stamp) at $(date '+%Y-%m-%d %H:%M')" >"$HOLD" || die "could not hold updates. Nothing was installed."
     say "Rolling back to $prev"
@@ -281,26 +313,27 @@ PLIST
     esac
     exit 0 ;;
   update)
-    case "${2:-}" in
-      "") ;;
-      --resume) [ ! -e "$HOLD" ] || { rm -f "$HOLD"; logline "hold lifted"; say "The hold on updates is lifted."; } ;;
-      *) die "update takes --resume or nothing, not $2" ;;
-    esac
+    case "${2:-}" in ""|--resume) ;; *) die "update takes --resume or nothing, not $2" ;; esac
+    take_lock || no_update "another update or rollback is running"
+    if [ "${2:-}" = --resume ]; then
+      [ ! -e "$HOLD" ] || { rm -f "$HOLD"; logline "hold lifted"; say "The hold on updates is lifted."; }
+      rm -f "$FAILED"
+    fi
     held
     t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
     say "Looking for the newest canary of $REPO"
-    download build.json "$t/build.json" || die "could not read the newest canary: no network, or none is published. Nothing was installed."
+    download build.json "$t/build.json" || no_update "could not read the newest canary: no network, or none is published"
     only_newer "$t/build.json"
-    stamp=$(python3 -I -c 'import sys,json; print(json.load(open(sys.argv[1]))["stamp"])' "$t/build.json")
     say "Taking the canary: $why."
-    for f in MinMacs-canary.zip MinMacs-canary.zip.sha256 install.sh; do download "$f" "$t/$f" || die "could not download $f. Nothing was installed."; done
+    for f in MinMacs-canary.zip MinMacs-canary.zip.sha256 install.sh; do download "$f" "$t/$f" || no_update "could not download $f"; done
     want=$(awk '{print $1; exit}' "$t/MinMacs-canary.zip.sha256"); got=$(shasum -a 256 "$t/MinMacs-canary.zip" | awk '{print $1}')
-    [ "$want" = "$got" ] || die "checksum mismatch: got $got, want $want. Nothing was installed."
+    [ "$want" = "$got" ] || no_update "checksum mismatch: got $got, want $want"
     # Checked before it joins the kept builds, so rollback never finds a build that is not what its name says.
     mkdir "$t/build"
     ditto -x -k "$t/MinMacs-canary.zip" "$t/build" && cp "$t/install.sh" "$t/build/install.sh"
-    [ "$(plist "$t/build/MinMacs.app" CFBundleVersion)" = "$stamp" ] || die "the zip does not hold $stamp. Nothing was installed."
-    # Once more: a person may have installed another build, or rolled back, while the download ran.
+    [ "$(plist "$t/build/MinMacs.app" CFBundleVersion)" = "$stamp" ] || no_update "the zip does not hold $stamp"
+    keep_prev "$t/build"
+    # Once more, right before the install: a person may have installed another build meanwhile.
     only_newer "$t/build.json"
     out="$HOME_DIR/builds/$(echo "$stamp" | tr '+' '-')-$(date +%H%M%S)"
     mv "$t/build" "$out"
@@ -323,7 +356,7 @@ while [ $# -gt 0 ]; do
     --gate) [ $# -ge 2 ] || die "--gate needs local or ci"
             case "$2" in local|ci) GATE_BY="$2" ;; *) die "--gate is local or ci, not $2" ;; esac; shift 2 ;;
     --base) [ $# -ge 2 ] || die "--base needs a ref"; BASE="$2"; shift 2 ;;
-    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1. Try --help." ;;
   esac
 done
@@ -480,6 +513,7 @@ if [ "$GATE" = 1 ] && [ "$GATE_BY" = local ]; then
   rm -rf "$OUT/test-build" "$OUT/render-build" "$OUT/render"
 fi
 
+keep_prev "$OUT"
 install_checked "$OUT" "$STAMP" "built, gate: $GATED${FLAKY:+, flaky: $FLAKY}, $(( $(date +%s) - T0 )) s" || exit 1
 [ "$PUBLISH" = 1 ] || exit 0
 

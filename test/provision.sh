@@ -219,9 +219,9 @@ echo "-- canary.sh update: only a newer canary is installed, on made-up Macs, te
 cu="$pv/update"; mkdir -p "$cu"; CU_SCRIPT="${CU_SCRIPT:-$ROOT/tools/canary.sh}"
 cu_git() { env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=cases GIT_AUTHOR_EMAIL=cases@invalid \
   GIT_COMMITTER_NAME=cases GIT_COMMITTER_EMAIL=cases@invalid git -C "$cu/repo" -c commit.gpgsign=false "$@"; }
-# A history of its own: one, two, three in a row, and side, which starts at one.
+# A history of its own: one, two, three, four in a row, and side, which starts at one.
 mkdir "$cu/repo"; cu_git init -q -b main
-for c in one two three; do cu_git commit -q --allow-empty -m "$c"; cu_git tag "$c"; done
+for c in one two three four; do cu_git commit -q --allow-empty -m "$c"; cu_git tag "$c"; done
 cu_git checkout -q -b other one; cu_git commit -q --allow-empty -m side; cu_git tag side
 cu_c() { cu_git rev-parse --short=7 "$1"; }
 sed -n '/^build_json() {/,/^}/p' tools/canary.sh >"$cu/build-json.sh"
@@ -323,6 +323,45 @@ cu_mac fails 2.0.0 "2.0.0+$two"; cu_release fails 2.0.0 three; echo "2.0.0+$thre
 k="$cu/fails/home/.local/share/minmacs-canary/builds/older"; mkdir -p "$k"; cu_app "$k" 2.0.0 "2.0.0+$one"; cp "$cu/fails/release/install.sh" "$k/"
 check "canary update: a failed health check brings back the installed build" "1 2.0.0+$two 2.0.0+$three 2.0.0+$two" \
   "$(cu_run fails update) $(cu_has fails) $(cu_installs fails)"
+
+check "canary update: the hourly job does not try that canary again" "0 2.0.0+$two 1 2.0.0+$three 2.0.0+$two" \
+  "$(cu_run fails update) $(cu_has fails) $(cu_said fails "failed its health check here") $(cu_installs fails)"
+check "canary update --resume: tries it again" "1 2.0.0+$three 2.0.0+$two 2.0.0+$three 2.0.0+$two" "$(cu_run fails update --resume) $(cu_installs fails)"
+cu_release fails 2.0.0 four
+check "canary update: another canary is tried by itself" "0 2.0.0+$(cu_c four)" "$(cu_run fails update) $(cu_has fails)"
+
+cu_mac replaced 2.0.0 "2.0.0+$one"; cu_release replaced 2.0.0 two; cu_app "$cu/replaced/by-hand" 2.0.0 "2.0.0+$three"
+echo "ditto '$cu/replaced/by-hand/MinMacs.app' \"\$HOME/Applications/MinMacs.app\"; echo 9999 >\"\$HOME/runs\"" >"$cu/replaced/home/in-health.sh"
+check "canary update: a newer build installed during the health check is not rolled back" "1 2.0.0+$three 2.0.0+$two" \
+  "$(cu_run replaced update) $(cu_has replaced) $(cu_installs replaced)"
+
+cu_mac bare; cu_release bare 2.0.0 two; echo "2.0.0+$two" >"$cu/bare/home/dead"
+k="$cu/bare/home/.local/share/minmacs-canary/builds/older"; mkdir -p "$k"; cu_app "$k" 2.0.0 "2.0.0+$one"; cp "$cu/bare/release/install.sh" "$k/"
+check "canary update: with no app before, a failed canary does not start an old kept build" "1 2.0.0+$two 2.0.0+$two" \
+  "$(cu_run bare update) $(cu_has bare) $(cu_installs bare)"
+
+echo "-- one update at a time, and a run that was cut off does not stop the next"
+cu_mac twice 2.0.0 "2.0.0+$one"; cu_release twice 2.0.0 two
+cat >"$cu/twice/home/in-health.sh" <<SH
+mv "\$HOME/in-health.sh" "\$HOME/in-health.ran"
+sh -c ". '$ROOT/test/provision/canary-update.sh'" sh update >"\$HOME/second.out" 2>&1
+sh -c ". '$ROOT/test/provision/canary-update.sh'" sh rollback >"\$HOME/third.out" 2>&1
+SH
+check "canary update: a second update, and a rollback, during one are refused" "0 2.0.0+$two 1 1 2.0.0+$two" \
+  "$(cu_run twice update) $(cu_has twice) $(grep -c "another update or rollback is running" "$cu/twice/home/second.out") $(grep -c "another update or rollback is running" "$cu/twice/home/third.out") $(cu_installs twice)"
+cu_mac cut 2.0.0 "2.0.0+$one"; cu_release cut 2.0.0 two
+echo 'mv "$HOME/in-health.sh" "$HOME/in-health.ran"; kill -9 "$CU_PID"' >"$cu/cut/home/in-health.sh"
+cu_run cut update >/dev/null 2>&1; cu_release cut 2.0.0 three
+check "canary update: the one after a run killed in its health check goes on" "yes 0 2.0.0+$three" \
+  "$([ -f "$cu/cut/home/in-health.ran" ] && echo yes || echo no) $(cu_run cut update) $(cu_has cut)"
+
+echo "-- canary.log says why nothing was installed, once for each new reason"
+cu_mac log 2.0.0 "2.0.0+$three"; cu_release log 2.0.0 two; k="$cu/log/home/.local/share/minmacs-canary/canary.log"
+cu_run log update >/dev/null; cu_run log update >/dev/null
+check "canary log: the same reason twice is one line, with its time" "1 1" \
+  "$(grep -c . "$k") $(grep -cE "^20[0-9-]+T[0-9:]+[+-][0-9]+	nothing installed: the canary 2.0.0\+$two does not contain" "$k")"
+mv "$cu/log/release/build.json" "$cu/log/release/away.json"; cu_run log update >/dev/null
+check "canary log: another reason is another line" "2 1" "$(grep -c . "$k") $(tail -1 "$k" | grep -c 'nothing installed: could not read the newest canary')"
 
 echo "-- the kept copy that auto runs is not replaced by a script with the old rule"
 cu_mac kept 2.0.0 "2.0.0+$one"; cu_release kept 2.0.0 two
