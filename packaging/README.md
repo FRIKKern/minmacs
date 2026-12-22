@@ -44,12 +44,12 @@ minutes is reported as stale, with the `rmdir` command that clears it.
 Nothing removes it for you. Check that no `install.sh` is running first.
 
 An install that fails before the swap leaves its staged copy in
-`Applications/.MinMacs.<six characters>/new.app`. It prints that path, the
-copy's age and a command that moves the copy to the Trash. The next install
-reports it again. No install uses the copy, writes over it or removes it.
-The next install gives no command when the copy cannot be read as MinMacs,
-when an earlier app lies beside it, or when it is under ten minutes old and
-`build.sh --install`, which takes no lock, may still be using it.
+`Applications/.MinMacs.<six characters>/new.app`. It prints that path and
+the copy's age, and the next install reports it again. No install uses the
+copy, writes over it or removes it. There is no command to paste, since what
+a path names can change before it is run. Check that no install is running
+and what the folder holds, then move the copy to the Trash yourself. An app
+named `previous.app` beside it is an earlier app: check that one first.
 
 Save the printed paths to `previous.app` and any replaced CLI links.
 A failed swap, link update, version check or launch request triggers

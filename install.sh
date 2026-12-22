@@ -22,8 +22,8 @@
 # Replace only an unlinked 2.x app with 2.x. Keep the previous bundle and report its path.
 # Leave a standalone locohost alone. Refuse a standalone minmacs.
 # A lock older than ten minutes is reported as stale, with how to clear it. Nothing removes it for you.
-# A staged copy left by an install that failed is reported with its path, its age and a command that moves it to the
-# Trash. No install uses it, writes over it or removes it.
+# A staged copy left by an install that failed is reported with its path and its age. No install uses it, writes over it
+# or removes it. Check it and move it to the Trash yourself.
 #
 # With a prefix other than $HOME the script only copies and links. It never stops, launches or registers an app,
 # so tests run it inside their own folder.
@@ -83,29 +83,18 @@ age_words() {
   elif [ "$s" -lt 172800 ]; then echo "$((s / 3600)) hours old"
   else echo "$((s / 86400)) days old"; fi
 }
-# A path in single quotes, so the printed command names it and nothing in it runs.
-quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-# The command a person can run to put a staged copy away. It keeps a way back, and rmdir leaves a folder that holds
-# anything else.
-staged_command() {
-  name=${1##*/.MinMacs.}
-  printf 'mv -n %s %s && rmdir %s' "$(quoted "$1/new.app")" "$(quoted "$HOME/.Trash/MinMacs staged $name.app")" "$(quoted "$1")"
-}
-# Copies that earlier installs staged and never swapped in. They are only reported. The lock is held, so no other
-# install.sh owns one, but build.sh --install stages here too and takes no lock. So a command is printed only for a copy
-# older than an install can take, that is MinMacs, with no earlier app beside it.
+# A path for a message, on one line: a control character in it shows as "?".
+shown() { printf '%s' "$1" | LC_ALL=C tr '[:cntrl:]' '?'; }
+# Copies that earlier installs staged and never swapped in. They are only reported, with no command: what a path names
+# can change before a person pastes one. The name alone does not prove what a folder is, so the words say so too.
 report_left_copies() {
   for left in "$APPS"/.MinMacs.??????; do
     if [ -L "$left" ] || [ ! -d "$left" ] || ! exists "$left/new.app"; then continue; fi
-    told="An earlier install left its staged copy at $left/new.app, $(age_words "$left"). This install does not use it, and nothing removes it for you."
+    told="What looks like a staged copy from an earlier install is at $(shown "$left/new.app"), $(age_words "$left"). This install does not use it, and nothing removes it for you."
     if exists "$left/previous.app"; then
-      warn "$told An earlier app is beside it at $left/previous.app. Check that one first."
-    elif [ -L "$left/new.app" ] || [ "$(plist "$left/new.app" CFBundleIdentifier)" != "$BUNDLE_ID" ]; then
-      warn "$told It could not be read as a MinMacs.app, so check what it is first."
-    elif [ $(( $(date +%s) - $(stat -f %m "$left" 2>/dev/null || date +%s) )) -lt "$LOCK_STALE" ]; then
-      warn "$told It is so new that build.sh --install may still be using it, so leave it for now."
+      warn "$told An earlier app is beside it, at $(shown "$left/previous.app"). Check that one first."
     else
-      warn "$told To move it to the Trash, run: $(staged_command "$left")"
+      warn "$told Another install may still be using it if it is new. Check what it is before you move it to the Trash."
     fi
   done
 }
@@ -145,13 +134,12 @@ finish() {
   fi
   if [ -n "$LINKS" ]; then rmdir "$LINKS" 2>/dev/null || :; fi
   if [ -n "$STAGE" ]; then rmdir "$STAGE" 2>/dev/null || :; fi
-  # A failure before the swap leaves the staged copy where it is. Say where, how old it is and what the person can run.
+  # A failure before the swap leaves the staged copy where it is. Say where and how old it is, and no command.
   if [ "$SWAPPING" = 0 ] && [ "$result" != 0 ] && [ -n "$NEW" ] && exists "$NEW"; then
-    told="The staged copy of this install is still at $NEW, $(age_words "$STAGE"). It was not installed, and nothing removes it for you."
-    if [ ! -L "$STAGE" ] && [ "$(identity "$STAGE")" = "$STAGE_ID" ]; then
-      warn "$told To move it to the Trash, run: $(staged_command "$STAGE")"
+    if [ ! -L "$STAGE" ] && [ "$(identity "$STAGE")" = "$STAGE_ID" ] && [ ! -L "$NEW" ] && [ -d "$NEW" ]; then
+      warn "The staged copy of this install is still at $(shown "$NEW"), $(age_words "$STAGE"). It was not installed, and nothing removes it for you. Check it before you move it to the Trash."
     else
-      warn "$told Its folder changed during the install, so check what it is first."
+      warn "Something is still at $(shown "$NEW"), and it is not the app this install staged. Nothing removes it for you. Check what it is first."
     fi
   fi
   if [ "$LOCKED" = 1 ]; then rmdir "$LOCK" || warn "Check the install lock at $LOCK"; fi
