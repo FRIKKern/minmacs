@@ -338,7 +338,8 @@ void MMRemovalTestStopTrash(const char *point);
 /// Called first at every such point, in this process, so a check can swap names exactly there and not by luck. Its own
 /// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-move" and "member-move" between
 /// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
-/// "delete-now" between the last look and a delete, and "put-back" before another item that moved goes back.
+/// "delete-now" between the last look and a delete, "delete-tree" once a folder to empty is open, "delete-name" between
+/// the look at one file's name and its delete, and "put-back" before another item that moved goes back.
 extern void (^MMRemovalTestAtPoint)(const char *point);
 #define MM_TEST_STOP_TRASH(point) MMRemovalTestStopTrash(point)
 #else

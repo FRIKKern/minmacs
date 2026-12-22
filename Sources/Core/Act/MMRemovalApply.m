@@ -6,6 +6,7 @@
 #import "Core/Act/MMUndo.h"
 #import "Core/Store/MMStore.h"
 #import "Core/Know/MMSizer.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/attr.h>
@@ -109,24 +110,67 @@ static BOOL StillThere(const MMRemovalHeld *held, const struct stat *was) {
     return fcntl(held->item, F_GETPATH, at) == 0 && lstat(at, &now) == 0 && now.st_dev == was->st_dev && now.st_ino == was->st_ino;
 }
 
-/// Deletes the held item, which lies at real, in the held folder. NSFileManager removes a symlink itself and never what
-/// it points at. Every delete of a person's file in Act is this one call.
-/// It takes a path, so a window is left: another item that takes the name after this last look is deleted in its place.
-/// Nothing brings that back, so the look after it only says so.
+/// Removes the item is from the open folder dir, where it lies at name, and nothing else. 0 when it went, else an
+/// errno, ESTALE when another item lies at name. A symlink goes as a link. A folder is emptied through its own open
+/// descriptor, checked to be that very folder, so names swapped above it never lead the delete into another tree. It
+/// stops at the first name that cannot go, and never enters another volume.
+/// The system deletes by name alone, so one window is left: between the look at a name and the call after it.
+static int RemoveAt(int dir, const char *name, const struct stat *is) {
+    struct stat now;
+    if (fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) != 0) return errno;
+    if (now.st_dev != is->st_dev || now.st_ino != is->st_ino || (now.st_mode & S_IFMT) != (is->st_mode & S_IFMT)) return ESTALE;
+    if (!S_ISDIR(now.st_mode)) {
+        MM_TEST_STOP_TRASH("delete-name");
+        return unlinkat(dir, name, 0) == 0 ? 0 : errno;
+    }
+    int fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno;
+    DIR *list = fstat(fd, &now) == 0 && now.st_dev == is->st_dev && now.st_ino == is->st_ino ? fdopendir(fd) : NULL;
+    if (!list) { close(fd); return ESTALE; }
+    MM_TEST_STOP_TRASH("delete-tree");
+    int failed = 0;
+    // Read again until a pass removes nothing: a volume may skip names while others go.
+    for (BOOL went = YES; went && !failed;) {
+        went = NO;
+        rewinddir(list);
+        for (;;) {
+            errno = 0;
+            struct dirent *e = readdir(list);
+            if (!e) { failed = errno; break; }
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            struct stat child;
+            if (fstatat(fd, e->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) {
+                if (errno == ENOENT) continue;
+                failed = errno;
+                break;
+            }
+            failed = child.st_dev != is->st_dev ? EXDEV : RemoveAt(fd, e->d_name, &child);
+            if (failed) break;
+            went = YES;
+        }
+    }
+    closedir(list);   // closes fd as well
+    if (failed) return failed;
+    if (fstatat(dir, name, &now, AT_SYMLINK_NOFOLLOW) != 0) return errno;
+    if (now.st_dev != is->st_dev || now.st_ino != is->st_ino) return ESTALE;
+    return unlinkat(dir, name, AT_REMOVEDIR) == 0 ? 0 : errno;
+}
+
+/// Deletes the held item, which lies at real, in the held folder. Every delete of a person's file in Act is this one
+/// call. The look after it says so when the held item is still there: then another one went in the window RemoveAt has.
 static BOOL Unlink(const MMRemovalHeld *held, NSString *real, NSError **error) {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
     struct stat was = held->st;
     if ((held->item >= 0 && fstat(held->item, &was) != 0) || !DirectoryStillAt(held->folder, real.stringByDeletingLastPathComponent) ||
         !MMRemovalHeldAt(held, held->folder, real.lastPathComponent)) { if (error) *error = Problem(kAnotherItem); return NO; }
     MM_TEST_STOP_TRASH("delete-now");
-    NSError *e = nil;
-    BOOL ok = [NSFileManager.defaultManager removeItemAtPath:real error:&e];
-    if (!ok && error) *error = e ?: Problem(@"it could not be deleted");
-    if (ok && StillThere(held, &was)) {
-        ok = NO;
+    int e = RemoveAt(held->folder, real.lastPathComponent.fileSystemRepresentation, &was);
+    if (e && error) *error = Problem(e == ESTALE ? kAnotherItem : e == ENOENT ? @"it is gone" : @(strerror(e)));
+    if (!e && StillThere(held, &was)) {
         if (error) *error = Problem(@"it is still there after the delete, so another item that took its name in that moment may have been deleted");
+        return NO;
     }
-    return ok;
+    return e == 0;
 }
 
 static BOOL Stage(const MMRemovalHeld *hold, NSString *real, MMUndoRecord *record, NSError **error);
