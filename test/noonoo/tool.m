@@ -14,6 +14,11 @@
 //   tool ask <path> <by>                          the row's own command for the item at path, through MMRunAction as by asks;
 //                                                 NN_CMD_TIMEOUT sets its time limit. Prints the record as JSON, or the refusal
 //   tool freed <text>                             what MMClutterFreedFromOutput reads from text
+//   tool disk-account <used,others,free,total> <walk JSON, or -> [hours old]   the account of made-up numbers, with the
+//                                                 menu's header and summary as they fit the menu
+//   tool disk-walk <root> <home> <full 0|1> <budget> [file]   one walk of the volume at root, with what the volume says;
+//                                                 file grows by 1 MB once the walk has begun
+//   tool disk-save <walk JSON>                    keeps a walk as the app does, timed now
 //   tool tail                                     cuts of a tool output tail inside, before and in a flag after an emoji
 // NN_RUNNING_APPS names the bundle ids that count as running, comma separated, for the rows' quitFirst.
 // NN_PROJECTS names the checkouts, colon separated, as the index keeps them, each with its resolved path as realPath. NN_MERGED names the worktree whose git facts say squash-merged.
@@ -136,8 +141,8 @@ static NSArray<NSString *> *Projects(void) {
     MMPower *power = disk ? MMPowerFrom(@{@"diskTotal": @(disk.longLongValue)}) : free ? MMPowerFrom(@{}) : nil;
     if ([power respondsToSelector:NSSelectorFromString(@"dataVolumeFreeBytes")])
         [power setValue:@(free.longLongValue) forKey:@"dataVolumeFreeBytes"];
-    return [MMFacts generation:generation sample:sample power:power agents:@[] sessions:sessions
-                     worktrees:trees clutter:MMClutterCatalog.shared.items git:git];
+    return [[MMFacts generation:generation sample:sample power:power agents:@[] sessions:sessions
+                      worktrees:trees clutter:MMClutterCatalog.shared.items git:git] withDiskAccount:MMDiskAccount.current];
 }
 - (MMFacts *)freshFactsFor:(MMFinding *)finding { return [self factsFor:0]; }
 @end
@@ -277,6 +282,61 @@ static int Render(NSString *out) {
     return 0;
 }
 
+#pragma mark The account of the disk
+
+static NSDictionary *WalkJSON(NSString *text, double hoursOld) {
+    NSDictionary *d = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![d isKindOfClass:NSDictionary.class]) return nil;
+    NSMutableDictionary *walk = [d mutableCopy];
+    walk[@"at"] = @(NSDate.date.timeIntervalSince1970 - hoursOld * 3600);
+    return walk;
+}
+
+static int DiskAccount(NSArray<NSString *> *args) {
+    NSArray<NSString *> *n = [args[1] componentsSeparatedByString:@","];
+    if (n.count != 4) return 2;
+    MMDiskReading r = { strtoull(n[0].UTF8String, NULL, 10), strtoull(n[1].UTF8String, NULL, 10),
+                        strtoull(n[2].UTF8String, NULL, 10), strtoull(n[3].UTF8String, NULL, 10) };
+    MMDiskAccount *a = [MMDiskAccount accountOf:WalkJSON(args[2], args.count > 3 ? args[3].doubleValue : 0) reading:r now:NSDate.date];
+    MMNNView *v = [MMNNView new];
+    MMNNRow *row = [MMNNRow new];
+    row.name = @"pip cache"; row.section = MMNNCaches; row.freed = 3006477107; row.actionTitle = @"Move to Trash"; row.findingID = @"x";
+    v.rows = @[row]; v.modeName = @"Idle"; v.disk = a;
+    MMMenuSpec *m = MMNNMenuFor(v, nil);
+    NSMutableDictionary *j = [a.json mutableCopy];
+    j[@"adds"] = @(a.measured + a.notYet + a.cannotSee == r.used);
+    j[@"header"] = [NSString stringWithFormat:@"%@ %@", m.headerBig, m.headerUnit];
+    j[@"line"] = m.headerLine ?: @"";
+    j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
+    j[@"spoken"] = MMNNAccessibility(v);
+    j[@"lines"] = a.lines;
+    PrintJSON(j);
+    return 0;
+}
+
+static int DiskWalk(NSArray<NSString *> *args) {
+    __block BOOL grown = args.count < 6;
+    NSDictionary *walk = MMDiskWalk(args[1], args[2], args[3].boolValue, args[4].doubleValue, ^BOOL {
+        if (!grown) {
+            grown = YES;
+            NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:args[5]];
+            [h seekToEndOfFile];
+            [h writeData:[NSMutableData dataWithLength:1 << 20]];
+            [h closeFile];
+        }
+        return NO;
+    });
+    MMDiskReading r;
+    if (!walk || !MMReadDisk(args[1], &r)) return 1;
+    MMDiskAccount *a = [MMDiskAccount accountOf:walk reading:r now:NSDate.date];
+    NSMutableDictionary *j = [walk mutableCopy];
+    j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
+    j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet);
+    j[@"adds"] = @(a.measured + a.notYet + a.cannotSee == r.used);
+    PrintJSON(j);
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "usage: tool <command> ...\n"); return 2; }
@@ -296,6 +356,12 @@ int main(int argc, const char *argv[]) {
                 MMUseSizerOpen(OpenWithTrashDenied);
             }
             return MMWorkerChildMain();
+        }
+        if ([cmd isEqualToString:@"disk-account"] && args.count > 2) return DiskAccount(args);
+        if ([cmd isEqualToString:@"disk-walk"] && args.count > 4) return DiskWalk(args);
+        if ([cmd isEqualToString:@"disk-save"] && args.count > 1) {
+            NSDictionary *walk = WalkJSON(args[1], 0);
+            return [[MMStateFile fileNamed:@"disk-account" expert:@"core"] update:^id(id disk) { return walk; }] ? 0 : 1;
         }
         NNPermProbe *probe = [NNPermProbe new];
         probe.disk = Env(@"NN_FULL_DISK").integerValue;
@@ -329,7 +395,7 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"verb"] && args.count > 1) {
             NSString *name = args[1];
             BOOL window = [name isEqualToString:@"window"], performance = [name isEqualToString:@"performance"];
-            if (window || performance) MMRegisterExpert(e);
+            if (window || performance || Env(@"MINMACS_TEST_DISK_ACCOUNT")) MMRegisterExpert(e);
             NSArray *verbs = e.verbs;
             if (window) verbs = @[MMWindowVerbSpec()];
             else if (performance || [name isEqualToString:@"status"]) verbs = MMCoreVerbs();

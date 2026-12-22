@@ -120,6 +120,38 @@ static void WalkDir(int dirfd, dev_t dev, BOOL atRoot, MMSize *size, BOOL (^stop
     free(buf);
 }
 
+int MMSizerEachEntry(int dirfd, BOOL (^visit)(const MMSizerEntry *)) {
+    struct attrlist al = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID,
+        .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
+        .forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONE_REFCNT,
+    };
+    static const size_t kBuf = 64 * 1024;
+    char *buf = malloc(kBuf);
+    if (!buf) return ENOMEM;
+    int error = 0;
+    for (BOOL more = YES; more;) {
+        int n = getattrlistbulk(dirfd, &al, buf, kBuf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) error = errno;
+        if (n <= 0) break;
+        const char *entry = buf;
+        for (int i = 0; more && i < n; i++) {
+            uint32_t len; memcpy(&len, entry, sizeof len);
+            MMFileFacts f = {0}; fsobj_type_t type = VNON; const char *name = "";
+            Unpack(entry, &f, &type, &name);
+            entry += len;
+            MMSizerEntry e = { .name = name, .dev = f.dev, .file = type == VREG, .folder = type == VDIR, .links = f.links,
+                               .fileID = f.fileID, .allocated = f.alloc, .privateBytes = f.hasPriv ? f.priv : 0, .cloneID = f.cloneID,
+                               .sharesWithClones = f.hasClone && f.cloneID && f.hasRefcnt && f.refcnt > 1 && (f.flags & EF_MAY_SHARE_BLOCKS) };
+            more = visit(&e);
+        }
+    }
+    free(buf);
+    return error;
+}
+
 /// Walks root, a folder or one file.
 static void WalkRoot(NSString *root, MMSize *size, BOOL (^stop)(void), MMFileVisit visit) {
     const char *path = root.fileSystemRepresentation;

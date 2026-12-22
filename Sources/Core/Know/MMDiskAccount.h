@@ -1,0 +1,76 @@
+// The account of the whole disk: every byte the startup Data volume says is used is measured and named, not measured
+// yet, or something MinMacs cannot see. The three always add up to used, so nothing goes missing between them.
+//
+//   used       ATTR_VOL_SPACEUSED of the Data volume alone. statfs counts the whole APFS container, so macOS itself,
+//              swap and any other volume in it are told apart as "others" and never read as hidden.
+//   measured   one metadata walk of that volume. A hard-linked file counts once, and so do the blocks a clone family
+//              shares, so the sum compares with what the volume says it uses.
+//   not yet    what an unfinished walk left, or what was written since the walk ended.
+//   cannot see what a finished walk did not find: locked folders, folders behind Full Disk Access, local snapshots,
+//              deleted files an app still holds open, and the file system's own bookkeeping.
+//
+// A walk that is unfinished, too old, or ran while the disk moved a lot never gives a "cannot see" size.
+// Everything here only reads names and sizes. It opens no file, asks for no permission or password, and offers no
+// removal: without Full Disk Access it leaves alone every folder macOS would ask the person about.
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// One reading of a volume, in bytes. others is what the rest of its container uses.
+typedef struct { uint64_t used, others, free, total; } MMDiskReading;
+/// Reads the volume path lies on. NO when the volume does not say.
+BOOL MMReadDisk(NSString *path, MMDiskReading *out);
+
+/// Walks the volume mounted at root, on root's own device only. home is the home folder relative to root.
+/// {at, complete, usedBefore, usedAfter, measured, files, fullDisk, parts: [{path, bytes}], lockedCount,
+///  locked: [{path, why}]}, why being "permission" or "fullDisk". Paths start at "/", without root. nil when root
+/// cannot be read. Blocks up to budget seconds; stop may end it sooner.
+NSDictionary *_Nullable MMDiskWalk(NSString *root, NSString *_Nullable home, BOOL fullDisk, NSTimeInterval budget,
+                                   BOOL (^_Nullable stop)(void));
+
+/// What a folder that is known by name is, in one sentence, or nil.
+NSString *_Nullable MMDiskKnownFolder(NSString *path);
+
+typedef NS_ENUM(NSInteger, MMDiskAccountState) {
+    MMDiskUnmeasured,    // no walk ended yet
+    MMDiskPartial,       // the last walk did not finish
+    MMDiskMoved,         // the disk changed too much during the walk, or shrank too much since, for the sum to hold
+    MMDiskOld,           // the last walk is too old
+    MMDiskWhole,         // the three parts are known
+};
+
+/// One account, immutable: a walk set against a reading. Pure, so a check builds it from made-up numbers.
+@interface MMDiskAccount : NSObject
++ (instancetype)accountOf:(nullable NSDictionary *)walk reading:(MMDiskReading)reading now:(NSDate *)now;
+@property (readonly) MMDiskAccountState state;
+@property (readonly) MMDiskReading reading;
+/// used == measured + notYet + cannotSee, always.
+@property (readonly) uint64_t measured, notYet, cannotSee;
+@property (readonly) BOOL nearlyFull;                       // under a tenth of the disk is free
+/// "About 140 GB" when MinMacs cannot see about 10 GB or more, else nil. The menu's headline and `minmacs status`.
+@property (readonly, copy, nullable) NSString *headline;
+/// "MinMacs cannot see about 140 GB on this disk.", with headline.
+@property (readonly, copy, nullable) NSString *headlineSentence;
+/// The sum, why, and what the person can do, most important first. nil when the disk has room and adds up.
+@property (readonly, copy, nullable) NSString *words;
+/// "27 GB left", while nearly full or with a headline.
+@property (readonly, copy, nullable) NSString *leftWords;
+/// The whole account in lines, for `clutter disk`.
+@property (readonly) NSArray<NSString *> *lines;
+@property (readonly) NSDictionary *json;
+
+/// The newest account: the running app's, else the saved walk set against a reading taken now. nil when the disk
+/// cannot be read, and in a test home. Any queue; it never walks.
++ (nullable MMDiskAccount *)current;
+@end
+
+/// Posted when the words of the account changed.
+extern NSNotificationName const MMDiskAccountDidChangeNotification;
+/// Starts the timer on MMQueue(@"core", @"disk.account"): a reading every 5 minutes and a walk when one is due,
+/// once a day, every 6 hours while nearly full, sooner after an unfinished one.
+void MMDiskAccountStart(void);
+void MMDiskAccountStop(void);
+/// Walks at the next chance, for Scan Now. Does nothing unless started.
+void MMDiskAccountMeasureNow(void);
+
+NS_ASSUME_NONNULL_END

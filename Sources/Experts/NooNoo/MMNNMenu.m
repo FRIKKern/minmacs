@@ -98,8 +98,14 @@ MMMenuSpec *MMNNMenuWithTrash(MMNNView *v, MMNNHandlers *h, BOOL includeTrash) {
     uint64_t all = FreedOf(v.rows);
     m.headerBig = MMBytes(all);
     m.headerUnit = @"to free";
+    // A small number to free on a disk that is nearly full, with a large part of it out of sight, would mislead alone.
+    // So what MinMacs cannot see leads, and what it can free follows. `minmacs status` prints this same header.
+    NSString *unseen = v.disk.headline;
+    if (unseen) { m.headerBig = unseen; m.headerUnit = @"MinMacs cannot see"; }
     // The header's second line in order of what matters, each part only while the line still fits the kit's width.
     NSMutableArray *parts = [NSMutableArray new];
+    if (unseen) [parts addObject:[MMBytes(all) stringByAppendingString:@" to free"]];
+    if (v.disk.leftWords) [parts addObject:v.disk.leftWords];
     NSInteger projects = OwnersOf(finished);
     if (projects) [parts addObject:MMPlural(projects, @"finished project")];
     else [parts addObject:MMPlural((NSInteger)v.rows.count, @"item")];
@@ -115,6 +121,7 @@ MMMenuSpec *MMNNMenuWithTrash(MMNNView *v, MMNNHandlers *h, BOOL includeTrash) {
     m.headerLine = [line componentsJoinedByString:@" · "];
 
     NSMutableArray *summary = [NSMutableArray new];
+    if (v.disk.words.length) [summary addObject:v.disk.words];
     if (v.chromeCloneLine.length) [summary addObject:v.chromeCloneLine];
     if (includeTrash && v.trashPermissionDenied) [summary addObject:@"Trash needs Full Disk Access."];
     if (v.growthLine.length) [summary addObject:v.growthLine];
@@ -226,6 +233,7 @@ NSString *MMNNAccessibility(MMNNView *v) {
     NSArray *finished = RowsIn(v, MMNNFinished);
     NSInteger projects = OwnersOf(finished);
     uint64_t all = FreedOf(v.rows);
-    if (projects) return [NSString stringWithFormat:@"%@, %@ to free", MMPlural(projects, @"finished project"), MMBytes(all)];
-    return [NSString stringWithFormat:@"%@ to free", MMBytes(all)];
+    NSString *free = [MMBytes(all) stringByAppendingString:@" to free"];
+    if (projects) free = [NSString stringWithFormat:@"%@, %@", MMPlural(projects, @"finished project"), free];
+    return v.disk.headlineSentence ? [NSString stringWithFormat:@"%@ %@", v.disk.headlineSentence, free] : free;
 }

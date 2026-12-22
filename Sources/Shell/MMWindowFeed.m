@@ -169,9 +169,10 @@ MMWindowModel *MMWindowModelFrom(MMSnapshot *s, MMPerformance *p, MMWindowExtras
     MMWindowGroup *caches = Group(kCaches, @"Caches", extras.cachesLooked, MMWindowDisk, p.diskGroups, @[MMPerformanceClutter], s, inFix);
     caches.note = (extras.readChromeCloneInventory ? extras.chromeCloneInventory : s.facts.chromeCloneInventory).line;
     if (caches.note && !caches.rows.count) caches.emptyNote = nil;
-    m.diskGroups = @[
-        Group(MMPerformanceWorktrees, @"Worktrees", extras.worktreesLooked, MMWindowDisk, p.diskGroups, @[MMPerformanceWorktrees], s, inFix),
-        caches];
+    // The disk side opens with what MinMacs cannot see, above its first group.
+    MMWindowGroup *trees = Group(MMPerformanceWorktrees, @"Worktrees", extras.worktreesLooked, MMWindowDisk, p.diskGroups, @[MMPerformanceWorktrees], s, inFix);
+    trees.note = s.facts.diskAccount.headlineSentence;
+    m.diskGroups = @[trees, caches];
 
     // MinMacs itself, a row of Apps and helpers like any app of its size, judged against its own budgets. No fix names
     // it: the MinMacs expert leaves its own process out of every app, and Act never signals MinMacs. Its hour is the

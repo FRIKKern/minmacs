@@ -119,6 +119,7 @@ Sources/Core/Graph/MMHistoryWeek.m
 Sources/Core/Know/MMAppInsides.m
 Sources/Core/Know/MMClutter.m
 Sources/Core/Know/MMCmuxInsides.m
+Sources/Core/Know/MMDiskAccount.m
 Sources/Core/Know/MMFactCache.m
 Sources/Core/Know/MMGit.m
 Sources/Core/Know/MMGitConfig.m

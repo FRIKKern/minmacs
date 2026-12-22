@@ -414,6 +414,7 @@ static uint64_t NNStr(NSString *s, uint64_t salt) { return NNMix((s ? s.hash ^ (
 
 - (uint64_t)inputDigestFrom:(MMFacts *)facts {
     uint64_t h = NNMix(facts.clutter.count + 1);
+    h += NNObj(facts.diskAccount, 30);           // a new object only when its words changed
     for (MMClutterItem *i in facts.clutter) {
         h += NNObj(i, 1) + NNObj(i.kind, 2);
         MMClutterKind *k = i.kind;
@@ -607,6 +608,7 @@ static void RunOffMain(dispatch_block_t block) {
     h.scanNow = ^{
         MMClutterCatalog *c = me.catalog;
         dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
+        MMDiskAccountMeasureNow();
     };
     return h;
 }
@@ -770,6 +772,7 @@ static void RunOffMain(dispatch_block_t block) {
 - (id)prepareFor:(MMSnapshot *)s {
     MMNNView *v = [self makeViewForFindings:[s findingsFor:kExpert]];
     v.chromeCloneLine = s.facts.chromeCloneInventory.line;
+    v.disk = s.facts.diskAccount;
     return v;
 }
 
@@ -843,7 +846,7 @@ static void RunOffMain(dispatch_block_t block) {
 
 - (NSString *)badgeFor:(MMSnapshot *)s { return nil; }
 - (NSString *)accessibilityStateFor:(MMSnapshot *)s { return MMNNAccessibility([self viewFor:s]); }
-- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0 && !s.facts.chromeCloneInventory.stale; }
+- (BOOL)fieldEmptyIn:(MMSnapshot *)s { return [s findingsFor:kExpert].count == 0 && !s.facts.chromeCloneInventory.stale && !s.facts.diskAccount.headline; }
 
 #pragma mark Verbs
 
@@ -905,6 +908,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         }
         if (a.inApp && MMGraph.shared.latest) {
             dispatch_async(MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY), ^{ [c scan]; });
+            MMDiskAccountMeasureNow();
             if (a.json) [a printJSON:@{@"started": @YES}];
             else [a print:@"Scan of every row started"];
             return MMExitOK;
@@ -931,6 +935,13 @@ static NSDictionary *ItemJSON(MMFinding *f) {
             return ![f.facts[@"kindID"] isEqualToString:@"trash"];
         }];
         fs = [fs filteredArrayUsingPredicate:visible];
+    }
+    if ([sub isEqualToString:@"disk"]) {
+        MMDiskAccount *disk = s.facts.diskAccount;
+        if (!disk) { [a error:@"minmacs: the disk's own numbers cannot be read"]; return MMExitFailed; }
+        if (a.json) [a printJSON:disk.json];
+        else for (NSString *line in disk.lines) [a print:@"%@", line];
+        return MMExitOK;
     }
     if ([sub isEqualToString:@"trends"]) {
         NSMutableArray *out = [NSMutableArray new];
@@ -1001,6 +1012,7 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         return MMExitOK;
     }
     v.chromeCloneLine = inventory.line;
+    v.disk = s.facts.diskAccount;
     MMMenuSpec *m = MMNNMenuFor(v, nil);
     [a print:@"Disk: %@ %@ · %@", m.headerBig, m.headerUnit, m.headerLine];
     if (m.summary.length) [a print:@"%@", m.summary];
@@ -1149,7 +1161,7 @@ static BOOL ValidClean(MMArgs *a) {
 
 - (NSArray<MMVerbSpec *> *)verbs {
     __weak MMNooNooExpert *me = self;
-    MMVerbSpec *clutter = [MMVerbSpec verb:@"clutter" usage:@"clutter [list | show <id|path> | trends | check <path> | scan] [--json] [--dry-run]   the caches, build output and leftovers on disk, who owns each and what deleting it frees" mutates:NO
+    MMVerbSpec *clutter = [MMVerbSpec verb:@"clutter" usage:@"clutter [list | show <id|path> | trends | disk | check <path> | scan] [--json] [--dry-run]   the caches, build output and leftovers on disk, who owns each and what deleting it frees" mutates:NO
                                        run:^int(MMArgs *a) { return [me clutter:a]; }];
     // Issue #85. With no app it walks the roots for the checkouts and takes the git facts the cache holds, as the menu does.
     clutter.reads = MMVerbReadsCachedGit;

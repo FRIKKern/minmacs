@@ -757,6 +757,9 @@ print(' '.join(sorted(i['kindID'] for i in j['items'] if i['path'].startswith(sy
   . ./test/noonoo/chrome-clones.sh
   . ./test/noonoo/playwright.sh
 
+  # The account of the whole disk, on made-up numbers and a small disk image: test/noonoo/disk.sh.
+  . ./test/noonoo/disk.sh
+
   # An old removal choice in the pref, issue #62 and D2, on this section's fixtures. It runs last.
   . ./test/noonoo/removal.sh
 fi
