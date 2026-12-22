@@ -21,6 +21,7 @@ const NSTimeInterval MMPaceMaxInterval = 6 * 3600;
 const NSTimeInterval MMPaceWindow = 3 * 3600;
 const NSTimeInterval MMPaceMaxPairGap = 30 * 60;
 const NSTimeInterval MMPaceStaleAfter = 2 * 3600;
+const NSTimeInterval MMPaceSilentAfter = 15 * 60;
 const NSInteger MMPaceMinPoints = 4;
 const NSTimeInterval MMPaceMinSpan = 20 * 60;
 const NSTimeInterval MMPaceTrashWindowDefault = 24 * 3600;
@@ -241,6 +242,7 @@ NSDictionary *MMPaceNowJSON(MMLog *log, NSTimeInterval now) {
     const MMTrendPoint *p = points.bytes;
     for (NSUInteger i = 0; i < points.length / sizeof *p; i++) if (p[i].at <= now) newest = MAX(newest, p[i].at);
     j[@"newestAt"] = newest > 0 ? @(newest) : NSNull.null;
+    j[@"measuring"] = @(newest > 0 && now - newest < MMPaceSilentAfter);
     j[@"stale"] = @(newest > 0 && now - newest >= MMPaceStaleAfter);
     MMLogEntry *last = log ? [log rows:@[MMPaceTable] before:0 limit:1].firstObject : nil;
     j[@"lastRun"] = last ? @(last.at.timeIntervalSince1970) : NSNull.null;
@@ -299,9 +301,33 @@ static void Run(MMPaceFit fit, MMPaceDecision d, uint64_t freeBytes, NSTimeInter
     });
 }
 
+NSTimeInterval MMPaceRetryAfter(NSInteger failures) {
+    return failures < 1 ? 0 : MIN(3600, 60 * pow(2, MIN(failures, 10) - 1));
+}
+
+/// YES once the log is open. A log that did not open at the start would else stay shut until MinMacs starts again, and
+/// nothing would be measured until then. Pace queue only.
+static BOOL LogOpens(MMLog *log) {
+    static NSInteger failures;
+    static NSTimeInterval next;                  // on the clock that also runs while the Mac sleeps
+    if (log.isOpen) return YES;
+    NSTimeInterval up = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9;
+    // The first failure was the open at the start. The timer turns once a minute, so half a turn early is due.
+    if (failures && up + 30 < next) return NO;
+    if (failures && [log reopen]) {
+        os_log(PaceLog(), "the log opened after %ld failed tries: measuring again", (long)failures);
+        failures = 0;
+        return YES;
+    }
+    failures++;
+    next = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9 + MMPaceRetryAfter(failures);
+    os_log_error(PaceLog(), "the log does not open, so the disk is not measured: next try in %.0f min", MMPaceRetryAfter(failures) / 60);
+    return NO;
+}
+
 void MMPaceTick(void) {
     MMLog *log = MMLog.shared;
-    if (!log) return;
+    if (!log || !LogOpens(log)) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
     uint64_t f, t;
     DiskNow(&f, &t);

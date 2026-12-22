@@ -20,9 +20,9 @@ rel_r=$?
 check "released: the variant people run builds with no warnings" 0 "$rel_r"
 [ "$rel_r" = 0 ] || tail -20 "$rel/build.log"
 
-rel_run() { # points noted after, how many different times
+rel_run() { # points noted after, how many different times, shut or nothing
   fixture_run 240 env CFFIXED_USER_HOME="$rel_user" MINMACS_HOME="$rel_own" TMPDIR="$rel/tmp/" \
-    "$rel/released" "$rel_user" "$1" "$2" >"$rel/run.out" 2>"$rel/run.err"
+    "$rel/released" "$rel_user" "$1" "$2" "${3:-}" >"$rel/run.out" 2>"$rel/run.err"
   rel_r=$?
   [ "$rel_r" = 0 ] || tail -20 "$rel/run.err"
 }
@@ -46,4 +46,11 @@ if [ "$rel_r" = 0 ]; then
   check "released: no file but the log's own was made, changed, moved or removed" 0 "$?"
   cat "$rel/diff.txt"
   check "released: it serves no core.sock" no "$([ -e "$rel_own/core.sock" ] && echo yes || echo no)"
+  # The log does not open at the start, and nobody starts the app again.
+  rel_user="$rel/user2"
+  rel_own="$rel_user/Library/Application Support/MinMacs"
+  mkdir -p "$rel_own/minmacs.sqlite"
+  rel_run 0 1 shut
+  check "released: a log that did not open at the start is tried again, and the app then measures" \
+    "0 times=1 core=0 purge=0 children=0 mainOpens=0" "$rel_r $(cat "$rel/run.out")"
 fi

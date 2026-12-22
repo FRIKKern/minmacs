@@ -39,6 +39,7 @@ extern const NSTimeInterval MMPaceMaxInterval;          // 6 hours
 extern const NSTimeInterval MMPaceWindow;               // 3 hours of points are fitted
 extern const NSTimeInterval MMPaceMaxPairGap;           // 30 minutes: a pair further apart spans a gap
 extern const NSTimeInterval MMPaceStaleAfter;           // 2 hours: with no newer point there is no rate
+extern const NSTimeInterval MMPaceSilentAfter;          // 15 minutes, three points missed: nothing measures now
 extern const NSInteger MMPaceMinPoints;                 // 4
 extern const NSTimeInterval MMPaceMinSpan;              // 20 minutes
 /// The undo window of what MinMacs sent to the Trash: 24 hours when calm, never under 1 hour.
@@ -87,8 +88,9 @@ NSTimeInterval MMPaceTrashWindowFor(double hoursToLimit);
 /// "rate 4.2 GiB/h, time to full 3.5 h", the words each run's log row and os_log line give.
 NSString *MMPaceWords(MMPaceFit fit, MMPaceDecision d);
 /// {measured, level, fillBytesPerHour, hoursToLimit, limitBytes, freeBytes, totalBytes, points, spanMinutes,
-///  intervalSeconds, deeper, trashWindowHours, lastRun, lastRunWhy, newestAt, stale}. newestAt is when the newest
-///  point was measured, null for none, and stale says it is MMPaceStaleAfter old. fillBytesPerHour and hoursToLimit are null when
+///  intervalSeconds, deeper, trashWindowHours, lastRun, lastRunWhy, newestAt, measuring, stale}. newestAt is when the newest
+///  point was measured, null for none. measuring is NO once it is MMPaceSilentAfter old or there is none, and stale says
+///  it is MMPaceStaleAfter old. fillBytesPerHour and hoursToLimit are null when
 /// not measured; hoursToLimit null too when the disk does not fill. Sizes in bytes, as every --json.
 NSDictionary *MMPaceJSON(MMPaceFit fit, MMPaceDecision d, uint64_t freeBytes, uint64_t totalBytes);
 
@@ -118,7 +120,10 @@ void MMPaceNote(MMLog *log, double freeBytes, NSTimeInterval at);
 /// decides, starts a run when one is due, and empties what MinMacs itself sent to the Trash once its window passed.
 /// A read-only build only measures, and measures once at the start too.
 void MMPaceStart(void);
-/// One sampling pass on the pace queue.
+/// How long to wait before the log is tried again after it failed to open this many times: 1 minute, twice as long each
+/// time, and never over an hour.
+NSTimeInterval MMPaceRetryAfter(NSInteger failures);
+/// One sampling pass on the pace queue. While the log is not open it only tries to open it, MMPaceRetryAfter.
 void MMPaceTick(void);
 void MMPaceStop(void);
 

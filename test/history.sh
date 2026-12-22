@@ -97,8 +97,18 @@ for hs_days in 7 1; do
     "$(grep -E 'disk is full|full in|At that pace|a day\.$|[GM]B an hour|held steady' "$hs/stopped.txt")"
   check "history: --days $hs_days of a stopped series says when the newest hour and point were measured" "1 1 1" \
     "$(grep -cE '^Disk free: .*(, from|The newest measurement is from) .*[0-9]' "$hs/stopped.txt") $(grep -cE '^Disk trend: none, since nothing newer than .*[0-9].* was measured\.$' "$hs/stopped.txt") $(grep -cE '^Disk pace: none, since nothing newer than .*[0-9].* was measured\.$' "$hs/stopped.txt")"
+  check "history: --days $hs_days of a stopped series says first that nothing measures now, and since when" 1 \
+    "$(sed -n 2p "$hs/stopped.txt" | grep -cE '^The disk is not being measured now\. The newest measurement is from .*[0-9]')"
 done
 sed 's/^/  info  /' "$hs/stopped.txt"
+# A log that cannot be opened is not an empty history. The folder stands in its place.
+mkdir -p "$hs/shut/minmacs.sqlite"
+for hs_flag in "" --json; do
+  # shellcheck disable=SC2086
+  env MINMACS_HOME="$hs/shut" "$BIN" history --days 7 $hs_flag >"$hs/shut.out" 2>"$hs/shut.err"
+  check "history: --days 7 $hs_flag with a log that does not open fails, says so and shows no numbers" "1 0 1" \
+    "$? $(grep -c . "$hs/shut.out") $(grep -c 'cannot open its log' "$hs/shut.err")"
+done
 hs_out=$(env MINMACS_HOME="$hs/stopped" "$BIN" history --days 7 --json 2>/dev/null)
 check "history: --json of a stopped series is stale, with no rate and no time to full" "True None None True False None None" \
   "$(printf '%s' "$hs_out" | json '"%s %s %s %s %s %s %s" % (j["diskTrend"]["stale"], j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"], j["pace"]["stale"], j["pace"]["measured"], j["pace"]["fillBytesPerHour"], j["pace"]["hoursToLimit"] or None)')"
