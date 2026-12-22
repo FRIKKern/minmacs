@@ -115,6 +115,9 @@ static void *SwapNames(void *unused) {
     return NULL;
 }
 
+// Names swapped while MinMacs acts, at fixed points.
+#import "swaps.m"
+
 /// The other side: run as `removaltest --pipe <case> <dir>`. An alarm ends it when a call waits on a pipe.
 static int PipeChild(NSString *which, NSString *dir) {
     alarm(kPipeLimit);
@@ -275,7 +278,8 @@ static int PipeChild(NSString *which, NSString *dir) {
         gSwapStop = YES;
         if (swapping) pthread_join(swapper, NULL);
         Said([NSString stringWithFormat:@"%@ %lu %@", YN(swapping), (unsigned long)wrong, YN(named > 0)]);
-    } else return 2;
+    } else if ([which hasPrefix:@"swap-"]) return SwapChild(which, tree);
+    else return 2;
     return 0;
 }
 
@@ -355,6 +359,7 @@ static void Pipes(void) {
         @[@"pipe, waits: the person deletes it, and the file at its old path stays", @"nil gone NEWER=1 not listed"]]);
     PipeCase(@"rename", @[
         @[@"rename: while two files swap names for 3 s, the real path of the asked name is that name or nil, never the other, issue #98", @"yes 0 yes"]]);
+    SwapCases();
     PipeCase(@"git", @[
         @[@"pipe: a folder whose .git is a pipe is read as no checkout, and the read comes back", @"no checkout"],
         @[@"pipe: a writer that waits on that .git pipe is not let through, since the pipe is never opened", @"still waits"]]);
