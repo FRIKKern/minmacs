@@ -16,6 +16,7 @@
 // say it put there, once the undo window passed, and the person's own items only with the opt-in on.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMClutter.h"
+#include <sys/mount.h>
 #include <sys/stat.h>
 @class MMUndoRecord, MMRemovalPlaces;
 
@@ -341,7 +342,8 @@ void MMRemovalTestStopTrash(const char *point);
 /// points: "asked-folder" in MMRemovalIdentities, between the open of a folder and the look at its item, "path-opened",
 /// "path-named" and "path-reopened" in MMRemovalRealPath, "trash-moved" right after the move to the Trash and before
 /// the look at what went, "trash-move" and "member-move" between the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
-/// "delete-now" between the last look and a delete, and "put-back" before another item that moved goes back.
+/// "after-final-check" between the last look at an item with a check and its move, "delete-now" between the last look and
+/// a delete, and "put-back" before another item that moved goes back.
 typedef void (^MMRemovalTestPoint)(const char *point);
 extern MMRemovalTestPoint MMRemovalTestAtPoint;
 #define MM_TEST_STOP_TRASH(point) MMRemovalTestStopTrash(point)
@@ -426,6 +428,8 @@ typedef struct {
     int folder;                                         // the folder, open for search
     int item;                                           // the item, or -1 for what is never opened or cannot be: then st says which
     struct stat folderSt, st;                           // both as they were opened
+    uint64_t name;                                      // the id of the one name it was asked by, MMRemovalHoldName, or 0
+    fsid_t volume;                                      // the volume that id is of
 } MMRemovalHeld;
 /// Holds what lies at path. NO, with nothing held, when it is gone, changed meanwhile, its folder cannot be opened, or
 /// it is the root of a mounted volume, an item on another device than its folder.
@@ -441,6 +445,24 @@ BOOL MMRemovalHeldAt(const MMRemovalHeld *held, int folder, NSString *name);
 BOOL MMRemovalHeldIs(const MMRemovalHeld *held, NSDictionary *identity);
 /// {ino, dev, vol} of the held item, as MMFileIdentity gives them for a path, read from what is held alone.
 NSDictionary *MMRemovalHeldIdentity(const MMRemovalHeld *held);
+/// Before a move to the Trash: keeps the id of the name path has in the held folder. A file has one id for each of its
+/// names, and a name keeps its id when it is renamed. 0 when the volume gives none. MMRemovalWent.m.
+void MMRemovalHoldName(MMRemovalHeld *held, NSString *path);
+/// What the system's move from the path from to the Trash path to took. seen is YES when a look at to was allowed. When
+/// macOS refused it, as it may without Full Disk Access, the held item and its name are asked where they lie now.
+/// Unknown is never the asked item: MinMacs then says where it lies, and no record names it.
+typedef NS_ENUM(int, MMRemovalWent) { MMRemovalWentUnknown, MMRemovalWentAsked, MMRemovalWentAnother };
+MMRemovalWent MMRemovalWhatWent(const MMRemovalHeld *held, NSString *from, NSString *to, BOOL seen);
+/// {ino, dev, vol} of the held item once it went: its id now, and the rest as read, which is what a look at it in the
+/// Trash gave, or what was read before the move when that look was refused.
+NSDictionary *MMRemovalWentIdentity(const MMRemovalHeld *held, NSDictionary *read);
+/// path with every link above it resolved now, or path itself when that cannot be read. Taken before a move, it is the
+/// place an item goes back to.
+NSString *MMRemovalOldPlace(NSString *path);
+/// One rename of what went to the Trash at to, back to was, MMRemovalOldPlace. It never writes over what lies there, and
+/// goes through no link on the way to either. went is its identity, when that is known: another item at to stays.
+/// Returns nil when it is back, else where it is and why.
+NSString *MMRemovalBackFromTrash(NSString *to, NSString *was, NSDictionary *went);
 /// The UUID of the volume that holds the folder open at dir, or nil. Read at the folder's own real path, and only
 /// while that path is still this very folder, by device and inode, as MMFileIdentity reads it at an item's folder.
 /// MMRemovalTrashStranded.m.
