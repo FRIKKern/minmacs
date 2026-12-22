@@ -37,6 +37,7 @@
 @property (readonly) NSString *repoName;
 @property (readonly) BOOL detached;
 @property (readonly) BOOL done;                          // merged, or its remote branch was deleted
+@property (readonly) BOOL remoteUnknown;                 // not merged, and its remote branch could not be read, issue #126
 @property (readonly) NSDate *lastWork;                   // the latest of the last commit, the newest file and the agent session
 @property (readonly) NSTimeInterval quiet;               // seconds since lastWork
 - (NSDictionary *)json;                                  // every field, for the finding's facts and --json

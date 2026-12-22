@@ -505,7 +505,9 @@ static int CleanUp(MMArgs *a) {
     for (MMFinding *f in c) {
         NSString *err = nil;
         NSString *why = merged ? @"merged, removed by clean-up --merged" : r.verdicts[f.findingID].reason ?: @"Clean Up";
-        MMUndoRecord *rec = MMRunAction(MMWFRemoveAction(f), MMWFManualPolicy(), nil, @"cli", why, &err);
+        // Issue #126: the policy that picked the candidates holds again on the fresh facts. With --merged too: one that is
+        // no longer merged by now, and whose remote branch is not known, stays.
+        MMUndoRecord *rec = MMRunAction(MMWFRemoveAction(f), MMWFModePolicy(), merged ? nil : r, @"cli", why, &err);
         BOOL done = rec && rec.state == MMUndoDone;
         NSString *kept = done ? @"" : err ?: rec.error ?: @"it failed";
         // As trees auto and remove do, each removal names its record, so the way back is one command.

@@ -24,7 +24,7 @@ extern _Thread_local BOOL MMWFReadNow;
 MMRules *MMWFRules(void);
 /// The tree of one finding, from its facts.
 MMWFTree *MMWFTreeOf(MMFinding *f);
-/// The keep checks a mode runs on fresh facts, and the one for an action the person asked for.
+/// The keep checks a mode and Clean Up run on fresh facts, and the one for Remove on the very worktree a person named.
 id<MMExpertPolicy> MMWFModePolicy(void);
 id<MMExpertPolicy> MMWFManualPolicy(void);
 /// Removes one worktree: a git bundle when commits are on no remote, ignored files saved, `git worktree remove`

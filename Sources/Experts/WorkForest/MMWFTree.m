@@ -21,6 +21,7 @@ static NSDate *Date(id v) { return [v isKindOfClass:NSNumber.class] && [v double
 - (NSString *)repoName { return self.repo.lastPathComponent ?: @""; }
 - (BOOL)detached { return !self.branch.length; }
 - (BOOL)done { return self.merged.length > 0 || [self.upstream isEqualToString:@"gone"]; }
+- (BOOL)remoteUnknown { return !self.done && [self.upstream isEqualToString:@"unknown"]; }
 
 - (NSDate *)lastWork {
     NSDate *d = self.lastCommit ?: self.created;
@@ -406,7 +407,9 @@ static void Status(MMWFTree *t, MMWFView *v, MMCardSpec *c, NSString *category) 
         return;
     }
     if ([v.mode isEqualToString:@"idle"] && !MMWFWorkKeeps(t)) {
-        c.statusWord = @"Stays."; c.statusText = @"Idle mode only reports. Clean Up and Remove are up to you.";
+        c.statusWord = @"Stays.";
+        c.statusText = t.remoteUnknown ? @"Idle mode only reports. Its remote branch could not be read, so Clean Up leaves it out. Remove is up to you."
+                                       : @"Idle mode only reports. Clean Up and Remove are up to you.";
         return;
     }
     NSString *next = @"";

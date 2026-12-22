@@ -20,7 +20,7 @@ The fingerprint holds HEAD, the merge state, the upstream, the dirty, untracked 
 ## Keeps
 
 - **Every mode, on fresh facts.** The main checkout, a missing folder, a worktree Cursor or Conductor made (decision 6), a protected branch, a lock, git facts not known yet, uncommitted or untracked files, commits on no remote that are not merged, a detached HEAD with commits no branch holds, a process inside, an agent session that works in it now or was active in the last day, a file change in the last day, files not walked yet, and a worktree made in the last day. HEAD that moved since the plan cannot be verified, so it stays.
-- **Every mode, Eager too.** Not merged, and its remote branch could not be read, as with a config line that a git later than MinMacs's own refuses (issue #126). Clean Up leaves it out as well. Remove on that worktree is still the person's to press.
+- **Every mode and Clean Up, on fresh facts too.** Not merged, and its remote branch could not be read, as with a config line that a git later than MinMacs's own refuses (issue #126). A detached HEAD tracks no branch, but the same config decides whether that git can answer, so it stays as well. Clean Up from the menu, a link or `trees clean-up`, with `--merged` or not, checks this again right before each removal. Only Remove on that very worktree, or `trees remove <path>`, may take it.
 - **Core's keeps.** No review, a failed or old review, a changed fingerprint, a timed keep and the `protect` list in `workforest/rules.json`.
 - **The review.** Worked on after the review.
 - **Proactive.** Not merged with the remote branch still there, or quiet for less than a week. A judged keep with evidence stays in every mode.
