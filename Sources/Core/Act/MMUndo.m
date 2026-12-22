@@ -753,6 +753,7 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         return nil;
     }
     MM_TEST_STOP_TRASH("before-move");   // a check stops here, and at the two below, as a crash would, issue #113
+    MM_TEST_STOP_TRASH("trash-move");
     NSURL *to = nil;
     NSString *folder = MMTrashFolder();
     if (folder) to = MoveInto(folder, item, check, error);
@@ -915,6 +916,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
         }
         // A member on another volume than the Trash fails here with EXDEV and stays where it is: never a copy.
         unsigned int flags = checks ? RENAME_EXCL | RENAME_NOFOLLOW_ANY : RENAME_EXCL;
+        MM_TEST_STOP_TRASH("member-move");
         if (renamex_np(p.fileSystemRepresentation, dst.fileSystemRepresentation, flags) != 0) {
             [refused addObject:[NSString stringWithFormat:@"%@: %s", n, strerror(errno)]]; continue;
         }

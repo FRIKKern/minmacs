@@ -321,9 +321,11 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts) {
 }
 
 #ifdef MM_TESTS
+void (^MMRemovalTestAtPoint)(const char *point);
 void MMRemovalTestStopTrash(const char *point) {
+    if (point && MMRemovalTestAtPoint) MMRemovalTestAtPoint(point);
     const char *at = getenv("MINMACS_TEST_STOP_TRASH"), *hold = getenv("MINMACS_TEST_HOLD_TRASH");
-    if (!point || !MMRemovalTestHome()) return;
+    if (!point || (!at && !hold) || !MMRemovalTestHome()) return;
     if (at && !strcmp(at, point)) _exit(0);
     // Held once, until the check closes this process's input: it still acts, as a Wrap Up between two steps does.
     static BOOL held;

@@ -56,6 +56,7 @@ static NSString *EntryPath(NSString *path) {
     NSString *folder = asked.length ? MMRemovalRealPath([holder stringByAppendingString:@"/."]) : nil;
     int dir = folder ? open(holder.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC) : -1;
     if (dir < 0) return nil;
+    MM_TEST_STOP_TRASH("path-reopened");
     char buf[PATH_MAX];
     struct stat st, now;
     // The folder that is listed must be the one whose real path was taken, and the item must lie in it.
@@ -98,6 +99,7 @@ NSString *MMRemovalRealPath(NSString *path) {
     BOOL never = NO;
     int fd = MMRemovalOpenItem(path, &never);
     if (fd < 0) return never ? EntryPath(path) : nil;
+    MM_TEST_STOP_TRASH("path-opened");
     char buf[PATH_MAX];
     struct stat st, now;
     NSString *real = fcntl(fd, F_GETPATH, buf) == 0 ? @(buf) : nil;
@@ -110,6 +112,7 @@ NSString *MMRemovalRealPath(NSString *path) {
     if (names) return EntryPath(path);
     if (!read || !st.st_nlink || !real.length || lstat(real.fileSystemRepresentation, &now) != 0
         || now.st_dev != st.st_dev || now.st_ino != st.st_ino) return nil;
+    MM_TEST_STOP_TRASH("path-named");
     // Issue #98: a rename while the item is open makes the kernel give the new name. The answer counts only when it
     // names the asked entry: its folder is the asked folder's real path, and its last name is the asked one, letter
     // for letter, spelled another way, or in another case on a disk that folds case. "." and ".." name a folder

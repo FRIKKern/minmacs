@@ -98,6 +98,7 @@ static NSString *WhyNot(NSString *path, MMUndoRecord *record, NSArray<NSString *
 /// Every delete of a person's file in Act is this one call.
 static BOOL Unlink(NSString *real, NSError **error) {
     if (!MMLegacyEffectsAllowed()) { if (error) *error = Problem(MMM0ReadOnlyReason); return 0; }
+    MM_TEST_STOP_TRASH("delete-now");
     NSError *e = nil;
     BOOL ok = [NSFileManager.defaultManager removeItemAtPath:real error:&e];
     if (!ok && error) *error = e ?: Problem(@"it could not be deleted");
@@ -562,6 +563,7 @@ static BOOL Stage(NSString *real, MMUndoRecord *record, NSError **error) {
             if (!noted) why = @"its staging folder's list could not be written";
             else if (!DirectoryStillAt(dir, folder)) why = @"its staging folder moved";
             else {
+                MM_TEST_STOP_TRASH("stage-move");
 #ifdef MM_TESTS
                 if (replaceAtRename) MMRemovalTestReplaceStageDirectory(folder);
 #endif
