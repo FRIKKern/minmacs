@@ -91,6 +91,43 @@ static NSString *EntryPath(NSString *path) {
     return [real lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < PATH_MAX ? real : nil;
 }
 
+/// YES when real is where the names in path lead: each link on the way followed, the last one too, and every other
+/// name the asked one, spelled another way or in another case only where the folder that holds it folds case. The
+/// place is made of the asked names and the texts of links alone, never of what the kernel calls an open folder, so a
+/// folder on the way that is renamed meanwhile cannot put its new name in it, however often it is renamed.
+static BOOL NamesLeadTo(NSString *path, NSString *real) {
+    NSMutableArray<NSString *> *left = [[path componentsSeparatedByString:@"/"] mutableCopy], *names = [NSMutableArray new];
+    int links = 0;
+    while (left.count) {
+        NSString *name = left.firstObject;
+        [left removeObjectAtIndex:0];
+        if (!name.length || [name isEqualToString:@"."]) continue;
+        if ([name isEqualToString:@".."]) { if (names.count) [names removeLastObject]; continue; }
+        [names addObject:name];
+        NSString *at = [@"/" stringByAppendingString:[names componentsJoinedByString:@"/"]];
+        struct stat st;
+        if (lstat(at.fileSystemRepresentation, &st) != 0) return NO;
+        if (!S_ISLNK(st.st_mode)) continue;
+        char text[PATH_MAX];
+        ssize_t n = ++links <= 32 ? readlink(at.fileSystemRepresentation, text, sizeof text - 1) : -1;
+        if (n <= 0) return NO;
+        text[n] = 0;
+        NSString *target = @(text);
+        if (!target) return NO;
+        if ([target hasPrefix:@"/"]) [names removeAllObjects]; else [names removeLastObject];
+        [left replaceObjectsInRange:NSMakeRange(0, 0) withObjectsFromArray:[target componentsSeparatedByString:@"/"]];
+    }
+    NSArray<NSString *> *got = [real isEqualToString:@"/"] ? @[] : [[real substringFromIndex:1] componentsSeparatedByString:@"/"];
+    if (got.count != names.count) return NO;
+    NSString *holder = @"/";
+    for (NSUInteger i = 0; i < names.count; i++) {
+        NSStringCompareOptions how = pathconf(holder.fileSystemRepresentation, _PC_CASE_SENSITIVE) == 0 ? NSCaseInsensitiveSearch : 0;
+        if ([got[i] compare:names[i] options:how] != NSOrderedSame) return NO;
+        holder = [holder stringByAppendingPathComponent:names[i]];
+    }
+    return YES;
+}
+
 NSString *MMRemovalRealPath(NSString *path) {
     if (![path hasPrefix:@"/"]) return nil;
     // The item itself is opened, a symlink as the link it is, and the kernel says where that is: every symlink above
@@ -112,14 +149,16 @@ NSString *MMRemovalRealPath(NSString *path) {
         || now.st_dev != st.st_dev || now.st_ino != st.st_ino) return nil;
     // Issue #98: a rename while the item is open makes the kernel give the new name. The answer counts only when it
     // names the asked entry: its folder is the asked folder's real path, and its last name is the asked one, letter
-    // for letter, spelled another way, or in another case on a disk that folds case. "." and ".." name a folder
-    // through its path, and the root has no folder, so those answers stand as the kernel gives them.
+    // for letter, spelled another way, or in another case on a disk that folds case. The root has no folder, so that
+    // answer stands. "." and ".." name a folder through its path, and that is how the folder of every other item is
+    // asked below. The folder can be renamed while it is open just as the item can, so its answer counts only when the
+    // asked names lead there. Else item and folder could both be given the folder's new name, and agree on it.
     NSString *asked = path.lastPathComponent;
-    if ([path isEqualToString:@"/"] || [asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return real;
+    if ([path isEqualToString:@"/"]) return real;
+    if ([asked isEqualToString:@"."] || [asked isEqualToString:@".."]) return NamesLeadTo(path, real) ? real : nil;
     NSString *folder = MMRemovalRealPath([path.stringByDeletingLastPathComponent stringByAppendingString:@"/."]);
     NSStringCompareOptions how = fold ? NSCaseInsensitiveSearch : 0;
-    // Its folder may swap names with another folder and back while the folder's own real path is read. Then both
-    // answers name the other folder, and the item that lies there now. So the answer must still name the item after.
+    // Reading the folder took time, and another item may lie at the answer by now. So it must still name the item.
     BOOL same = folder && [folder isEqualToString:real.stringByDeletingLastPathComponent]
         && [real.lastPathComponent compare:asked options:how] == NSOrderedSame
         && lstat(real.fileSystemRepresentation, &now) == 0 && now.st_dev == st.st_dev && now.st_ino == st.st_ino;
