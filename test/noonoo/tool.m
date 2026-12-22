@@ -15,6 +15,7 @@
 //                                                 NN_CMD_TIMEOUT sets its time limit. Prints the record as JSON, or the refusal
 //   tool freed <text>                             what MMClutterFreedFromOutput reads from text
 //   tool disk-account <used,others,free,total> <walk JSON, or -> [hours old]   the account of made-up numbers, with the
+//                                                 NN_DISK_SHOWN=<used>,<used>,.. are the same walk's readings shown before it;
 //                                                 menu's header and summary as they fit the menu
 //   tool disk-walk <root> <home> <full 0|1> <budget> [file]   one walk of the volume at root, with what the volume says;
 //                                                 file grows by 1 MB once the walk has begun. crossed counts
@@ -302,7 +303,13 @@ static int DiskAccount(NSArray<NSString *> *args) {
     if (n.count != 4) return 2;
     MMDiskReading r = { strtoull(n[0].UTF8String, NULL, 10), strtoull(n[1].UTF8String, NULL, 10),
                         strtoull(n[2].UTF8String, NULL, 10), strtoull(n[3].UTF8String, NULL, 10) };
-    MMDiskAccount *a = [MMDiskAccount accountOf:WalkJSON(args[2], args.count > 3 ? args[3].doubleValue : 0) reading:r now:NSDate.date];
+    MMDiskAccount *shown = nil;
+    for (NSString *used in [Env(@"NN_DISK_SHOWN") componentsSeparatedByString:@","]) {
+        MMDiskReading before = r;
+        before.used = strtoull(used.UTF8String, NULL, 10);
+        shown = [MMDiskAccount accountOf:WalkJSON(args[2], 0) reading:before now:NSDate.date after:shown];
+    }
+    MMDiskAccount *a = [MMDiskAccount accountOf:WalkJSON(args[2], args.count > 3 ? args[3].doubleValue : 0) reading:r now:NSDate.date after:shown];
     MMNNView *v = [MMNNView new];
     MMNNRow *row = [MMNNRow new];
     row.name = @"pip cache"; row.section = MMNNCaches; row.freed = 3006477107; row.actionTitle = @"Move to Trash"; row.findingID = @"x";

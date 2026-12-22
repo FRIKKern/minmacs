@@ -104,6 +104,28 @@ check "noonoo: disk, a roomy disk that took 72 GB since says so in the CLI too" 
 nd_obs "a saved walk with no reading of the disk is no walk" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$nd_full" "$(nd_walk 0 0 0 1 1)"
 check "noonoo: disk, Observatory's explanation changes what is published" True \
   "$([ "$(nd_case "$(nd_read 300 180)" "$(nd_walk 120 300 300 0 1)" | json 'j["said"].rsplit("|", 1)[0]')" != "$(nd_case "$(nd_read 310 170)" "$(nd_walk 120 300 300 0 1)" | json 'j["said"].rsplit("|", 1)[0]')" ] && echo True)"
+# A line that holds still. nd_gb <GB, with a fraction>: bytes.
+nd_gb() { python3 -c 'import sys; print(",".join(str(int(float(x) * 1073741824)) for x in sys.argv[1:]))' "$@"; }
+nd_near() { echo "$(nd_gb "$1"),$((14 * nd_g)),$((100 * nd_g)),$((494 * nd_g))"; }
+nd_flat=$(nd_walk 350 350 350 1 1); nd_ten=$(nd_walk 340 350 350 1 1)
+nd_line() { nd_case "$@" | json 'j["observatory"].split(" | ")[0]'; }
+nd_came() { echo "Ca. $1 GiB er kommet til siden forrige måling"; }
+check "noonoo: disk, Observatory's line comes at 5 GiB, stays at 4.5 and goes under 4" "quiet | $(nd_came 5) | $(nd_came 5) | quiet" \
+  "$(nd_line "$(nd_near 354.5)" "$nd_flat") | $(nd_line "$(nd_near 355)" "$nd_flat") | $(NN_DISK_SHOWN=$(nd_gb 355) nd_line "$(nd_near 354.6)" "$nd_flat") | $(NN_DISK_SHOWN=$(nd_gb 355) nd_line "$(nd_near 353.9)" "$nd_flat")"
+nd_hides="Ca. 10 GiB på denne disken kan ikke MinMacs se"
+check "noonoo: disk, what leads the line keeps the lead until the other is clearly larger" "$nd_hides | $nd_hides | $(nd_came 14) | $(nd_came 9)" \
+  "$(nd_line "$(nd_near 359)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359) nd_line "$(nd_near 362)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359 362) nd_line "$(nd_near 364)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359 364) nd_line "$(nd_near 359)" "$nd_ten")"
+nd_obs "4.5 GiB of each is 9 GiB not accounted for" "Ca. 5 GiB på denne disken kan ikke MinMacs se | Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer. Ca. 5 GiB er kommet til siden forrige måling." \
+  "$(nd_near 354.5)" "$(nd_walk 345.5 350 350 1 1)"
+nd_obs "a walk that nearly finished never says 100 of 100" "Bare en del av disken er målt | Målingen TIME ble ikke ferdig. MinMacs måler igjen av seg selv." "$(nd_read 100 380)" "$(nd_walk 99.8 100 100 0 1)"
+check "noonoo: disk, and neither does the CLI" "About 460 GB used. The last measuring did not finish. MinMacs measures again on its own." \
+  "$(nd_case "$nd_full" "$(nd_walk 459.8 460 460 0 1)" | json 'j["words"]')"
+# nd_next <row> <walk> <reading>: the pause after a walk that was the row-th early one.
+nd_next() { nd_case "$3" "$(printf '%s' "$2" | python3 -c 'import json,sys; w=json.load(sys.stdin); w["row"]=int(sys.argv[1]); print(json.dumps(w))' "$1")" | json 'j["next"]'; }
+check "noonoo: disk, a disk that never rests is measured after 30 minutes, 2 hours and then every 6" "1800 7200 21600 21600" \
+  "$(for n in 0 1 2 9; do nd_next $n "$nd_flat" "$(nd_near 370)"; done | paste -sd' ' -)"
+check "noonoo: disk, walks that do not finish wait 2 hours, then 6, and a quiet disk a day whatever came before" "7200 7200 21600 86400" \
+  "$(for n in 0 1 2; do nd_next $n "$(nd_walk 120 350 350 0 1)" "$(nd_near 350)"; done | paste -sd' ' -) $(nd_next 2 "$nd_flat" "$(nd_near 351)")"
 nd_over=$(nd_case "$nd_full" "$(nd_walk 470 460 460 1 1 '' 70)")
 check "noonoo: disk, folders that count more than is used are still listed, and the difference is said" "True True True" \
   "$(printf '%s' "$nd_over" | json '" ".join(str(x in j["lines"]) for x in ["     400.0 GB  /Applications", "      70.0 GB  /private/var/dirs_cleaner", "     -10.0 GB  blocks that clones share and that counted twice, or space freed since"])')"

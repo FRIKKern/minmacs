@@ -46,12 +46,16 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// One account, immutable: a walk set against a reading. Pure, so a check builds it from made-up numbers.
 @interface MMDiskAccount : NSObject
 + (instancetype)accountOf:(nullable NSDictionary *)walk reading:(MMDiskReading)reading now:(NSDate *)now;
+/// The same, following the account shown before it, so Observatory's line holds still: one that shows goes first under
+/// 4 GiB, and the part that leads it keeps the lead until the other is a quarter larger.
++ (instancetype)accountOf:(nullable NSDictionary *)walk reading:(MMDiskReading)reading now:(NSDate *)now after:(nullable MMDiskAccount *)shown;
 @property (readonly) MMDiskAccountState state;
 @property (readonly) MMDiskReading reading;
 /// used == measured + notYet + cannotSee, always.
 @property (readonly) uint64_t measured, notYet, cannotSee;
-/// How long after its walk the next is due: 30 minutes when 5 GB or more came since, or it does not hold; 2 hours when
-/// it did not finish; else 6 hours while nearly full, and a day.
+/// How long after its walk the next is due: 6 hours while nearly full, else a day. Sooner when 5 GB or more came since
+/// or the walk does not hold: 30 minutes, then 2 hours, then 6 hours while such walks follow each other, so a disk that
+/// never rests is not measured all day. One that did not finish starts at the 2 hours.
 @property (readonly) NSTimeInterval nextWalkAfter;
 @property (readonly) BOOL nearlyFull;                       // under a tenth of the disk is free
 /// "About 140 GB" when MinMacs cannot see about 10 GB or more, else nil. The menu's headline and `minmacs status`.
@@ -63,7 +67,7 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// "27 GB left", while nearly full or with a headline.
 @property (readonly, copy, nullable) NSString *leftWords;
 /// The same for Observatory, in its Norwegian and its GiB: one line and one explanation, or nil when the disk is
-/// accounted for to within 5 GiB. What came since the last walk counts as not accounted for. A missing, unfinished or old walk is said as it is, with when it ran.
+/// accounted for to within 5 GiB, what it cannot see and what came since the last walk taken together. What came since the last walk counts as not accounted for. A missing, unfinished or old walk is said as it is, with when it ran.
 @property (readonly, copy, nullable) NSString *observatoryLine, *observatoryWhy;
 /// The whole account in lines, for `clutter disk`.
 @property (readonly) NSArray<NSString *> *lines;

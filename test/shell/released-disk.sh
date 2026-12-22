@@ -29,8 +29,8 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   check "released: left alone, it looks after 5 minutes, and a test home has no disk" "every=300 volume=none" "$(rd_line own measure)"
   check "released: before the first measuring Observatory says so" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$(rd_line first measure)"
   check "released: then Observatory says what MinMacs cannot see, and why" "$rd_want" "$(rd_shown measure)"
-  check "released: 150 GiB later, with no new walk yet, Observatory says that first" yes \
-    "$(rd_line grown measure | grep -Eq '^Ca\. 150 GiB er kommet til siden forrige måling \| Disken ble målt .*\. MinMacs måler snart igjen\. Ca\. 140 GiB til kunne den ikke se\.$' && echo yes || rd_line grown measure)"
+  check "released: 300 GiB later, with no new walk yet, Observatory says that first" yes \
+    "$(rd_line grown measure | grep -Eq '^Ca\. 300 GiB er kommet til siden forrige måling \| Disken ble målt .*\. MinMacs måler snart igjen\. Ca\. 140 GiB til kunne den ikke se\.$' && echo yes || rd_line grown measure)"
   check "released: one walk, no Core and no child process" "walks=1 core=0 children=0" "$(tail -1 "$rd/measure.out")"
   rd_sum=$(shasum "$rd_own/core/disk-account.json" | cut -c1-40)
   rd_run quit

@@ -112,7 +112,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     Until(30, ^BOOL { return [shown() hasPrefix:@"Ca. "]; });
     printf("then %s\n", shown().UTF8String);
     if ([mode isEqualToString:@"measure"]) {
-        grown = 150ull << 30;
+        grown = 300ull << 30;
         Until(20, ^BOOL { return [shown() containsString:@"kommet til"]; });
         printf("grown %s\n", shown().UTF8String);
     }
