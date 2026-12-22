@@ -16,6 +16,7 @@
 // say it put there, once the undo window passed, and the person's own items only with the opt-in on.
 #import <Foundation/Foundation.h>
 #import "Core/Know/MMClutter.h"
+#include <sys/stat.h>
 @class MMUndoRecord, MMRemovalPlaces;
 
 /// The one way a removed thing goes: it keeps a way back, as the old Trash choice did. A record keeps it as "trash".
@@ -92,7 +93,19 @@ MMRemovalDecision *MMRemovalTestDeleteDecision(MMRemovalThing thing);
 void MMRemovalNote(MMUndoRecord *record, MMRemovalDecision *decision, NSString *key);
 /// Lists the paths the fresh finding names, as payload "asked", before the first one goes. MMRemovalApply refuses
 /// any path that is not on the list.
+/// Beside it, "askedAs" holds which item lies at each path as it is asked, MMRemovalIdentities, so what comes to that
+/// name later is never taken for it. A path with nothing there has none, and nothing that arrives there may go.
 void MMRemovalAsk(MMUndoRecord *record, NSArray<NSString *> *paths);
+/// The same, with the identities a finding took before it judged the paths. An asked path that has none there, or
+/// another item by the time of the act, stays.
+void MMRemovalAskAs(MMUndoRecord *record, NSArray<NSString *> *paths, NSDictionary<NSString *, NSDictionary *> *identities);
+/// {path: {ino, dev, folderIno, folderDev}}: the item at each path now, a link as the link it is, and the folder that
+/// holds it. The folder counts too: one file with a name in two folders has one inode, and only the folder tells its
+/// names apart.
+NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths);
+/// What the record's "askedAs" holds for path. nil when the record asked nothing at all, and empty, which no item
+/// matches, when it asked and holds none for this path.
+NSDictionary *MMRemovalAskedIdentity(MMUndoRecord *record, NSString *path);
 /// The act went through: "deleted" becomes what "wants" said. A part of a Wrap Up whose deletes wait in the staging
 /// folder says "staged" in its place, until MMRemovalFinishStaged, and one whose item could not be staged says
 /// "unstaged" and never deleted.
@@ -322,6 +335,10 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts);
 /// "list-write" between the Trash list's read and its write. When MINMACS_TEST_HOLD_TRASH says point it prints "held"
 /// once and waits until its input ends, so a check sees a record that still acts.
 void MMRemovalTestStopTrash(const char *point);
+/// Called first at every such point, in this process, so a check can swap names exactly there and not by luck. Its own
+/// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-move" and "member-move" between
+/// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder.
+extern void (^MMRemovalTestAtPoint)(const char *point);
 #define MM_TEST_STOP_TRASH(point) MMRemovalTestStopTrash(point)
 #else
 #define MM_TEST_STOP_TRASH(point) ((void)0)
@@ -397,6 +414,24 @@ NSString *MMRemovalRealPath(NSString *path);
 /// *never, when given, says so with YES.
 int MMRemovalOpenItem(NSString *path, BOOL *never);
 
+/// One item held for one act: the folder that holds it, open, and the item, open for its id alone. A name is never
+/// proof. What is moved or deleted is named relative to that folder, and only while the item held lies there.
+typedef struct {
+    int folder;                                         // the folder, open for search
+    int item;                                           // the item, or -1 for what is never opened or cannot be: then st says which
+    struct stat folderSt, st;                           // both as they were opened
+} MMRemovalHeld;
+/// Holds what lies at path. NO, with nothing held, when it is gone, changed meanwhile or its folder cannot be opened.
+BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held);
+/// Closes both. Safe to call again.
+void MMRemovalLetGo(MMRemovalHeld *held);
+/// YES while path still leads to the held folder and the held item still lies there: the look right before an act.
+BOOL MMRemovalHeldStill(const MMRemovalHeld *held, NSString *path);
+/// YES when the held item is what lies at name in the open folder.
+BOOL MMRemovalHeldAt(const MMRemovalHeld *held, int folder, NSString *name);
+/// YES when the held item and folder are the ones identity, MMRemovalAskedIdentity, names. All four numbers must fit.
+BOOL MMRemovalHeldIs(const MMRemovalHeld *held, NSDictionary *identity);
+
 /// The wall, as one rule on strings, so a check can ask it about / or the home folder and delete nothing.
 /// A path may be deleted only when all of these hold:
 ///   1. it is a full path, and one of asked: the paths the fresh finding named, each real
@@ -409,8 +444,9 @@ NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemo
 
 /// The one delete of an item in the Trash, Act/MMTrashPurge.h, which decides what may go. The item at to must lie
 /// directly in the person's Trash, or a check's own, and be the very file identity names, {ino, vol}, MMFileIsEntry.
-/// Held open, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in the same folder, checked
-/// once more by the held descriptor, and deleted. Something else at the new name goes back and nothing is deleted.
+/// Held open with its folder, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in that folder,
+/// checked by the held descriptor, and checked by it again right before the delete, which is relative to the held
+/// folder. Something else at the new name after the rename goes back, and nothing is deleted.
 /// movedAt, when above 0, is when MinMacs recorded the move: the date added APFS keeps for the held item must not lie
 /// more than 2 minutes past it, or the person put it back and trashed it again, same inode and all, and it is theirs:
 /// "it was put in the Trash again after MinMacs moved it there". A date added that cannot be read keeps it this time.
