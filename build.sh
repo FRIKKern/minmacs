@@ -108,6 +108,7 @@ Sources/Core/Act/MMRemovalStaging.m
 Sources/Core/Act/MMRemovalTrashList.m
 Sources/Core/Act/MMRemovalTrashStranded.m
 Sources/Core/Act/MMRemovalWaiting.m
+Sources/Core/Act/MMRemovalWent.m
 Sources/Core/Act/MMTrashPurge.m
 Sources/Core/Act/MMUndo.m
 Sources/Core/Act/MMWorktreeAct.m

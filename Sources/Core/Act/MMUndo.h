@@ -80,6 +80,10 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// The same, only while the item is the one asked names, MMRemovalAskedIdentity, with nil for the item there now. The
 /// item and its folder are held open across the move. The system's call takes a name, so what went is looked at right
 /// after it: another item that took the name goes back, and the error says the item changed.
+/// macOS may refuse that look without Full Disk Access. The held item then says where it lies, MMRemovalWhatWent, and the
+/// record names it as it does after a look, so an Undo brings it back once the Trash can be looked in.
+/// nil with *error whenever no Undo would bring the item back: it is at its old place, or the error says where it is.
+/// When the record or MinMacs's own list cannot be written after the move, as on a full disk, the item goes back.
 - (NSURL *)trash:(NSURL *)item asked:(NSDictionary *)asked record:(MMUndoRecord *)record error:(NSError **)error;
 - (NSURL *)trash:(NSURL *)item checked:(MMClutterTrashCheck *)check record:(MMUndoRecord *)record error:(NSError **)error;
 /// A temp-folder family's members, all in one folder, to the Trash as one folder, so 45,000 empty folders are one
@@ -133,6 +137,7 @@ typedef NS_ENUM(NSInteger, MMUndoState) { MMUndoPending, MMUndoDone, MMUndoFaile
 /// Moves each {from, to, ino, vol} back from to, its place in the Trash or in MinMacs's staging folder, to from. Each
 /// item on its own, only the very file that was moved away, MMFileIsEntry, and never over something at from. place
 /// names where it waits, for the words. Returns nil when every item is back, else what is not, in words.
+/// A look at its place that is refused, as without Full Disk Access, says so and never that the item is gone.
 /// It does not ask where to lies. restore and moveBackOnly ask first, issue #70: a "trashed" entry goes back only
 /// from directly in a Trash, MMPathLiesInTrash, and only when it says which file it is. A "staged" one goes back
 /// only from the staging folder MinMacs made for the record's Wrap Up, and only to the old path that folder's own
@@ -233,6 +238,8 @@ NSArray<NSString *> *MMRemovalTrashListRids(void);
 /// {"purgeSkipped": why} once its identity no longer held, so it is never tried again. Never changes from, to, the
 /// identity or the time it moved. NO when the list has no such entry or cannot be written.
 BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDictionary *marks);
+/// Takes marks, by key, off that entry again. The same rules and the same answer.
+BOOL MMRemovalTrashListUnmark(NSString *rid, NSString *from, NSString *to, NSArray<NSString *> *marks);
 
 /// P53. A tool's own cleanup command, run first in its dry-run form.
 /// New code. uv says direct edits to its cache are never safe, and Go's module cache is read-only on this Mac.
