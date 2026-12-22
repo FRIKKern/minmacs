@@ -337,7 +337,8 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts);
 void MMRemovalTestStopTrash(const char *point);
 /// Called first at every such point, in this process, so a check can swap names exactly there and not by luck. Its own
 /// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-move" and "member-move" between
-/// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder.
+/// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
+/// "delete-now" between the last look and a delete, and "put-back" before another item that moved goes back.
 extern void (^MMRemovalTestAtPoint)(const char *point);
 #define MM_TEST_STOP_TRASH(point) MMRemovalTestStopTrash(point)
 #else
@@ -445,8 +446,8 @@ NSString *MMRemovalWallWhyNot(NSString *path, NSArray<NSString *> *asked, MMRemo
 /// The one delete of an item in the Trash, Act/MMTrashPurge.h, which decides what may go. The item at to must lie
 /// directly in the person's Trash, or a check's own, and be the very file identity names, {ino, vol}, MMFileIsEntry.
 /// Held open with its folder, it is renamed with one exclusive rename to .minmacs-purge-<tag>-<inode> in that folder,
-/// checked by the held descriptor, and checked by it again right before the delete, which is relative to the held
-/// folder. Something else at the new name after the rename goes back, and nothing is deleted.
+/// checked by the held descriptor, and checked by it again right before the delete, which takes its path. Something
+/// else at the new name after the rename goes back, and nothing is deleted.
 /// movedAt, when above 0, is when MinMacs recorded the move: the date added APFS keeps for the held item must not lie
 /// more than 2 minutes past it, or the person put it back and trashed it again, same inode and all, and it is theirs:
 /// "it was put in the Trash again after MinMacs moved it there". A date added that cannot be read keeps it this time.

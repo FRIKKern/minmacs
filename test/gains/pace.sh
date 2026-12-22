@@ -31,7 +31,7 @@ fi
 
 echo "-- the purge deletes in one place, behind its own checks"
 check "pace: the purge's one delete is in MMRemovalApply.m, after the exclusive rename and the held identity check" "1 1 1" \
-  "$(grep -cF 'if (!Unlink(held, aside, &e)) {' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'renameatx_np(held->folder, name.fileSystemRepresentation, held->folder, aside.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'if (!MMRemovalHeldAt(held, held->folder, aside)) {' Sources/Core/Act/MMRemovalApply.m)"
+  "$(grep -cF 'if (!Unlink(held, asidePath, &e)) {' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'renameatx_np(held->folder, name.fileSystemRepresentation, held->folder, aside.fileSystemRepresentation, RENAME_EXCL)' Sources/Core/Act/MMRemovalApply.m) $(grep -cF 'if (!MMRemovalHeldAt(held, held->folder, aside)) {' Sources/Core/Act/MMRemovalApply.m)"
 check "pace: the purge's policy deletes nothing itself" 0 \
   "$(grep -cE 'removeItemAt|unlink\(|rmdir\(|removefile\(|emptyTrash|rm -rf' Sources/Core/Act/MMTrashPurge.m)"
 check "pace: the person's own Trash items go only with the opt-in, off unless a stored true" "1 1" \

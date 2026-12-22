@@ -800,7 +800,14 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         if (!same) {
             // Roll back this move using the live result, without recording the replacement as an approved removal.
             NSString *problem = @"the item in the Trash could not be verified";
-            if (moved) {
+            if (moved && !check.isChromeClone) {
+                // One rename that never writes over what lies at the old name now. When it cannot be, the item stays in
+                // the Trash, no list or record of MinMacs names it, and the error says where it is.
+                MM_TEST_STOP_TRASH("put-back");
+                BOOL back = renamex_np(to.path.fileSystemRepresentation, item.path.fileSystemRepresentation, RENAME_EXCL) == 0;
+                problem = back ? nil : [NSString stringWithFormat:@"it waits in the Trash at %@: %s", to.path, strerror(errno)];
+                if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil);
+            } else if (moved) {
                 NSMutableDictionary *entry = [moved mutableCopy];
                 entry[@"from"] = item.path;
                 entry[@"to"] = to.path;

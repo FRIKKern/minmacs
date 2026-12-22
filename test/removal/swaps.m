@@ -266,6 +266,31 @@ static int SwapChild(NSString *which, NSString *tree) {
             SwapAt("trash-move", ^{ Swap(pair[0], pair[1]); }, ^{ act(SwapTrash); });
             Said([NSString stringWithFormat:@"%@ %@ %lu", TwoSay(tree), said, (unsigned long)MMRecordList(r.payload, @"trashed").count]);
         }
+        // Something comes to the old name before the other file can go back: nothing is written over, and the words say
+        // where that file waits. In the Trash, then in the staging folder.
+        for (int how = SwapTrash; how >= SwapStage; how--) {
+            TwoFolders(tree);
+            const char *move = how == SwapTrash ? "trash-move" : "stage-move";
+            MMRemovalTestAtPoint = ^(const char *at) {
+                if (!strcmp(at, move)) Swap(a, b);
+                if (!strcmp(at, "put-back")) Write(a, @"NEW");
+            };
+            act(how);
+            MMRemovalTestAtPoint = nil;
+            NSString *folder = how == SwapTrash ? MMTrashFolder() : [StagedRoot() stringByAppendingPathComponent:r.parentRid], *at = @"nowhere";
+            for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil])
+                if ([Read(In(folder, name)) isEqualToString:@"B"]) at = In(folder, name);
+            Said([NSString stringWithFormat:@"%@ %@ %@ %@", TwoSay(tree), [said substringToIndex:2], YN([said containsString:at]), YN([said containsString:@"File exists"])]);
+            [fm removeItemAtPath:how == SwapTrash ? at : folder error:nil];
+        }
+        // The window of the delete: Apple's call takes a path, so another item that takes the name right before it goes in
+        // the asked one's place. This is what is left, not what is wanted. The record never says the asked one went.
+        TwoFolders(tree);
+        SwapAt("delete-now", ^{ Swap(a, b); }, ^{ act(SwapDelete); });
+        Said([NSString stringWithFormat:@"%@ %@", TwoSay(tree), said]);
+        TwoFolders(tree);
+        SwapAt("delete-now", ^{ Swap(h1, h2); }, ^{ said = AskThenAct(tree, h1, SwapDelete, nil, NULL); });
+        Said([NSString stringWithFormat:@"%@ %@", TwoSay(tree), said]);
         // One file with a name in each folder: the name that went is the other folder's, though its id is the asked one.
         TwoFolders(tree);
         NSString *one = In(h1, @"twin"), *two = In(h2, @"twin");
@@ -338,6 +363,10 @@ static void SwapCases(void) {
         @[@"swap, window: folders swapped there cannot turn the move: the asked file is staged, the other stays", @"B (none) yes|nil A"],
         @[@"swap, window: a file moved to the Trash in the asked one's place goes back, and the record lists none", @"B A no|it changed since MinMacs looked 0"],
         @[@"swap, window: the same when the folders swapped", @"B A no|it changed since MinMacs looked 0"],
+        @[@"swap, window: with something new at its name it is never written over: the other file waits in the Trash, and the words say where", @"NEW A no yes yes"],
+        @[@"swap, window: the same in the staging folder", @"NEW A no yes yes"],
+        @[@"swap, window, still open: a file that takes the name right before the system's delete goes, and MinMacs says so", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
+        @[@"swap, window, still open: the same for a folder", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
         @[@"swap, window: the other folder's name of one and the same file goes back too", @"yes yes no|it changed since MinMacs looked"],
         @[@"swap, window: a family member whose name was taken goes back, is named, and the next one still goes", @"1 B M1 no m1: it changed since MinMacs looked"],
         @[@"swap, window: and an Undo of that family brings back what went", @"nil M2"]]);

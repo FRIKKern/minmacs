@@ -15,7 +15,7 @@ Actor/MMReturn.c	MMRunAction	git worktree remove (argv)	1	Reversible removal sav
 Actor/MMWorktree.c	MMForgetWorktree	unlinkat	1	Retire the private P1 manifest named by a validated receipt ID in the journal directory.
 Actor/minmacs_act_main.m	serve	unlinkat	1	Clear the private act.sock socket before binding the actor endpoint.
 Core/Act/MMLid.m	+installRule:	rm -f	1	The administrator script removes the fixed /etc/sudoers.d/insomnia rule if writing, chmod or visudo validation fails.
-Core/Act/MMRemovalApply.m	RemoveAt	unlinkat	2	Legacy Act's one delete of approved paths, staged items and eligible Trash entries: relative to a held folder, right after the item's device and inode were matched.
+Core/Act/MMRemovalApply.m	Unlink	removeItemAtPath	1	Legacy Act's checked removal helper for approved paths, staged items and eligible Trash entries.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyStagingFolder	unlinkat	1	Remove only fixed metadata names after checking the staging directory and its contents.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyStagingFolder	rmdir	1	Drop the empty staging folder only while its descriptor still matches the path.
 Core/Act/MMRemovalApply.m	MMRemovalDropEmptyTrashHolder	rmdir	1	Drop an empty Trash holder only after checking its location and recorded identity.
