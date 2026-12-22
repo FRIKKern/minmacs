@@ -28,7 +28,7 @@ NSString *MMWindowLogWho(NSString *by, NSString *why) {
                         @"welcome": @"by you in the welcome", @"cli": @"from the command line", @"url": @"from a link", @"migration": @"by the move from the old apps",
                         @"unattended": @"on its own, unattended", @"timer": @"on its own, at the end of its set time",
                         @"proactive": @"on its own, Careful", @"eager": @"on its own, Eager", @"guard": @"by its own rule", @"run": @"in a Wrap Up",
-                        @"start": @"on its own, at start"};
+                        @"start": @"on its own, at start", @"outside": @"outside MinMacs"};
     return w[by ?: @""];
 }
 
@@ -97,8 +97,9 @@ static NSString *SettingSentence(NSString *key, id old, id now) {
                 [word isEqualToString:@"on"] ? @" Nothing waits for a person, and nothing asks to be confirmed." : @""];
     }
     if ([key isEqualToString:MMOneIconKey]) return [NSString stringWithFormat:@"Show One Icon turned %@.", OnOff(now) ?: @"off"];
-    if ([key isEqualToString:MMRemovalKey]) return [NSString stringWithFormat:@"The old removal choice%@ was cleared. Everything MinMacs removes keeps a way back.",
-                                                    Str(old) ? [NSString stringWithFormat:@", %@,", Str(old)] : @""];
+    // Set outside MinMacs, the old removal choice is read by nothing, and Core clears it at start.
+    if ([key isEqualToString:MMRemovalKey]) return Str(now) ? [NSString stringWithFormat:@"The old removal choice was set to %@. Nothing reads it, and MinMacs clears it at start.", Str(now)]
+        : [NSString stringWithFormat:@"The old removal choice%@ was cleared. Everything MinMacs removes keeps a way back.", Str(old) ? [NSString stringWithFormat:@", %@,", Str(old)] : @""];
     if ([key isEqualToString:@"insomnia.awake"]) return [NSString stringWithFormat:@"Keep awake now turned %@.", OnOff(now) ?: @"off"];
     if ([key isEqualToString:MMWindowWelcomedKey]) return @"Start was pressed in the welcome. The welcome does not come back.";
     return nil;

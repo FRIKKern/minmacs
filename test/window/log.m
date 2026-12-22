@@ -218,3 +218,51 @@ static void LogController(void) {
     Spin(0.3, ^BOOL { return NO; });
     T(@"log controller: closed again, a new row and a snapshot read nothing", @"0", @(MMWindowLogReads() - closed));
 }
+
+/// Issue #153: a setting changed where MinMacs could not see it, as by `defaults write` or `defaults delete`, gets a
+/// row at the next start, by "outside", from what the log last said to what the pref holds. A pref that still holds
+/// the logged value, the login item, which no pref holds, Keep Awake's keys, which its undo records change, and a key
+/// the log never named get none, and a second look writes nothing more.
+static void LogOutside(void) {
+    MMLog *log = MMLog.shared;
+    NSString *(^look)(void) = ^NSString * { return [[MMLogSettingsChangedOutside(log) sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@" "]; };
+    MMSetMode(@"locohost", MMModeEager, @"cli");
+    MMSetSetting(MMReviewModelKey, @"opus", @"settings");
+    MMSetSetting(MMOneIconKey, @YES, @"settings");
+    MMLogSetting(MMWindowLoginKey, @NO, @YES, @"welcome");
+    MMSetSetting(@"insomnia.awake", @YES, @"timer");
+    MMLogSetting(MMRemovalKey, @"delete", nil, @"start");
+    T(@"log outside: with each pref as the log last said it, no row is written", @"6 ", [NSString stringWithFormat:@"%lu %@",
+      (unsigned long)[log rows:@[MMLogSettingTable] before:0 limit:100].count, look()]);
+
+    MMSetPref(@"locohost.mode", @"idle");          // as `defaults write` would, with no row
+    MMSetPref(MMReviewModelKey, @"sonnet");
+    MMSetPref(MMOneIconKey, nil);                   // as `defaults delete` would
+    MMSetPref(MMRemovalKey, @"delete");
+    MMSetPref(@"insomnia.awake", @NO);              // as Keep Awake's own undo record does
+    MMSetPref(MMWindowLoginKey, @NO);               // the login item is no pref, so this is never compared
+    MMSetPref(@"workforest.mode", @"eager");        // a key the log never named
+    T(@"log outside: each pref that moved away from its newest row gets one row, and no other", @"core.oneIcon core.removal locohost.mode review.model", look());
+    T(@"log outside: a second look writes nothing more", @"10 ", [NSString stringWithFormat:@"%lu %@",
+      (unsigned long)[log rows:@[MMLogSettingTable] before:0 limit:100].count, look()]);
+
+    NSMutableArray *rows = [NSMutableArray new];
+    for (MMLogEntry *r in [log rows:@[MMLogSettingTable] before:0 limit:4]) {
+        NSDictionary *b = r.body;
+        [rows addObject:[NSString stringWithFormat:@"%@ %@ %@ %@", b[@"key"], b[@"old"] == NSNull.null ? @"nil" : b[@"old"], b[@"new"] == NSNull.null ? @"nil" : b[@"new"], b[@"by"]]];
+    }
+    T(@"log outside: each row holds the key, the value the log last held, the pref's value and outside",
+      @"locohost.mode eager idle outside | review.model opus sonnet outside | core.oneIcon 1 nil outside | core.removal nil delete outside", [rows componentsJoinedByString:@" | "]);
+
+    NSMutableArray *words = [NSMutableArray new];
+    for (MMWindowLogEntry *e in MMWindowLogRead(log, NSDate.date, 4, 0).entries) [words addObject:[NSString stringWithFormat:@"%@ [%@]", e.sentence, e.who ?: @"-"]];
+    T(@"log outside: the window and minmacs log say what changed, and that it changed outside MinMacs",
+      @"Stop idle servers changed from Eager to Off. [outside MinMacs] | The model reviews ask changed from opus to sonnet. [outside MinMacs] | "
+      @"Show One Icon turned off. [outside MinMacs] | The old removal choice was set to delete. Nothing reads it, and MinMacs clears it at start. [outside MinMacs]",
+      [words componentsJoinedByString:@" | "]);
+
+    // Core's start clears the old removal choice right after the look, and that row is the start's, not outside.
+    T(@"log outside: the start's clear follows from what the pref held, and the next look writes nothing", @"yes start delete ",
+      [NSString stringWithFormat:@"%@ %@ %@ %@", YN(MMRemovalForgetOldChoice()), [log rows:@[MMLogSettingTable] before:0 limit:1].firstObject.body[@"by"],
+       [log rows:@[MMLogSettingTable] before:0 limit:1].firstObject.body[@"old"], look()]);
+}
