@@ -9,6 +9,7 @@
 #import "UI/MMUI.h"
 #import "UI/MMSettings.h"
 #import "UI/MMSpecMenu.h"
+#import "UI/MMObservatory.h"
 #import "UI/MMObservatoryWindow.h"
 #import "UI/Window/MMWindowParts.h"
 #import "Core/MMExpert.h"
@@ -930,9 +931,13 @@ static void RenderShell(NSString *out, NSDictionary<NSString *, NSAppearance *> 
           [NSString stringWithFormat:@"%@ against %@", cardHeights(hover), cardHeights(menus[@"shell-locohost-menu"])]);
 }
 
-/// Observatory, the released app's panel, at a small size: with a large part of the disk out of sight, and calm.
+/// Observatory, the released app's panel, at a small size: with a large part of the disk out of sight, and calm. The panel
+/// picks its glass by the system's appearance names, which the loaded appearances here do not have, so each picture gets
+/// the same glass from the same table.
 static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearance *> *appearances, NSMutableArray *unwritten) {
     NSDictionary *pulse = @{@"phase": @"normal", @"cpuPct": @12, @"disk": @{@"freeMiB": @20480, @"reclaimMiB": @2867, @"reclaimAgeSec": @120, @"reclaimDirty": @NO}};
+    NSDictionary *modes = @{@"light": @(MMHUDLight), @"dark": @(MMHUDDark), @"contrast-light": @(MMHUDHighContrastLight), @"contrast-dark": @(MMHUDHighContrastDark)};
+    NSMutableArray *wrong = [NSMutableArray new];
     for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm"]) {
         MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{}];
         MMObservatoryView *view = host.observatory;
@@ -944,9 +949,20 @@ static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearan
         NSView *panel = host.window.contentView;
         [panel layoutSubtreeIfNeeded];
         host.window.contentView = [NSView new];
-        NSString *name = [NSString stringWithFormat:@"observatory-%@-%@.png", what, mode];
-        if (!appearances[mode] || !MMRenderView(panel, [out stringByAppendingPathComponent:name], appearances[mode])) [unwritten addObject:name];
+        uint32_t rgb = MMHUDEvergreen[MMHUDGlass][[modes[mode] intValue]];
+        CGFloat want[3] = {(rgb >> 16) / 255., ((rgb >> 8) & 255) / 255., (rgb & 255) / 255.};
+        NSBox *glass = [[NSBox alloc] initWithFrame:panel.bounds];
+        glass.boxType = NSBoxCustom; glass.borderWidth = 0;
+        glass.fillColor = [NSColor colorWithSRGBRed:want[0] green:want[1] blue:want[2] alpha:1];
+        [panel addSubview:glass positioned:NSWindowBelow relativeTo:nil];
+        NSString *name = [NSString stringWithFormat:@"observatory-%@-%@.png", what, mode], *path = [out stringByAppendingPathComponent:name];
+        if (!appearances[mode] || !MMRenderView(panel, path, appearances[mode])) { [unwritten addObject:name]; continue; }
+        NSColor *corner = [[NSBitmapImageRep imageRepWithData:[NSData dataWithContentsOfFile:path]] colorAtX:4 y:4];
+        CGFloat got[4] = {-1, -1, -1, -1};
+        if (corner.numberOfComponents == 4) [corner getComponents:got];
+        for (int i = 0; i < 3; i++) if (fabs(got[i] - want[i]) > 0.02) { [wrong addObject:name]; break; }
     }
+    Check(wrong.count == 0, @"Observatory's glass is that of each appearance", [wrong componentsJoinedByString:@", "]);
 }
 
 int main(int argc, char **argv) { @autoreleasepool {

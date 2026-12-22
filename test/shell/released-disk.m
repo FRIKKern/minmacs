@@ -67,6 +67,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     });
     if ([mode isEqualToString:@"cli"]) {                  // the CLI beside the app: it has no app to ask and never walks
         Swap(NSClassFromString(@"MMDiskWalker"), NSSelectorFromString(@"walk:length:depth:part:split:"), ^(id me) { _exit(104); });
+        MMRegisterBuiltInExperts();                       // as main does for a verb; the app alone never registers them
         const char *status[] = {"minmacs", "status"}, *disk[] = {"minmacs", "clutter", "disk"};
         int r = MMRunCLI(2, status);
         return MMRunCLI(3, disk) || r;

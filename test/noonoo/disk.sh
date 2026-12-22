@@ -98,7 +98,8 @@ check "noonoo: disk, and the next walk is due after 30 minutes, not a day" "1800
   "$(nd_case "$nd_filled" "$(nd_walk 348 350 350 1 1)" | json 'j["next"]') $(nd_case "$nd_full" "$(nd_walk 458 460 460 1 1)" | json 'j["next"]') $(nd_case "$(nd_read 200 280)" "$(nd_walk 198 200 200 1 1)" | json 'j["next"]') $(nd_case "$nd_full" "$(nd_walk 120 460 460 0 1)" | json 'j["next"]')"
 nd_obs "more came than it could not see" "Ca. 72 GiB er kommet til siden forrige måling | Disken ble målt TIME. MinMacs måler snart igjen. Ca. 20 GiB til kunne den ikke se." "$nd_filled" "$(nd_walk 330 350 350 1 1)"
 nd_obs "it could not see more than what came" "Ca. 100 GiB på denne disken kan ikke MinMacs se | $nd_lock Ca. 72 GiB er kommet til siden forrige måling." "$nd_filled" "$(nd_walk 250 350 350 1 1 $nd_cleaner)"
-nd_obs "4 GB more is no news" quiet "$(nd_read 354 100)" "$(nd_walk 348 350 350 1 1)"
+nd_obs "4 GB more is no news" quiet "$(nd_read 354 100)" "$(nd_walk 350 350 350 1 1)"
+nd_obs "4 GB more and 2 GB out of sight are 6 GB not accounted for" "Ca. 4 GiB er kommet til siden forrige måling | Disken ble målt TIME. MinMacs måler igjen av seg selv. Ca. 2 GiB til kunne den ikke se." "$(nd_read 354 100)" "$(nd_walk 348 350 350 1 1)"
 check "noonoo: disk, a roomy disk that took 72 GB since says so in the CLI too" "About 422 GB used: 348 GB measured, 72 GB not measured yet, 2 GB not visible." \
   "$(nd_case "$(nd_read 422 58)" "$(nd_walk 348 350 350 1 1)" | json 'j["words"]')"
 nd_obs "a saved walk with no reading of the disk is no walk" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$nd_full" "$(nd_walk 0 0 0 1 1)"
