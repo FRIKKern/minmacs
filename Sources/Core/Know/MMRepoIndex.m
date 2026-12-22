@@ -954,13 +954,17 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
             [_dropped addObject:w.path]; _marked[w.path] = w;
             _statusDrops[key] = @(++_statusTick);
         }
-        NSDictionary *v = caches ? [_git peek:key] : nil;
-        if ([v isKindOfClass:NSDictionary.class] && v[@"sfp"]) {
+        // A second change before git status has answered the first finds the row with its status already dropped. The
+        // row is dated again and keeps its history: a change among the files is no reason to read that again. The new
+        // date still beats a clean status another writer with a different snapshot saved in between. Only with no row,
+        // or a clock set back behind the row's date, does the whole row go, since such a date would not win.
+        NSTimeInterval at = 0, now = _git.editTime;
+        NSDictionary *v = caches ? [_git peek:key observedAt:&at] : nil;
+        if ([v isKindOfClass:NSDictionary.class] && (v[@"sfp"] || now > at)) {
             NSMutableDictionary *m = [v mutableCopy];
             [m removeObjectForKey:@"sfp"];
-            [_git setValue:m for:key fingerprint:@""];
+            [_git setValue:m for:key fingerprint:@"" observedAt:now];
         } else if (caches) {
-            // A writer with a different snapshot may have saved a clean status.
             [_git drop:key];
         }
     }
