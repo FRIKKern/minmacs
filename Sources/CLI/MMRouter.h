@@ -1,6 +1,7 @@
 // The one URL router, pattern P62. minmacs:// is the app's scheme, and the old apps' schemes stay as aliases,
 // so links and Shortcuts from LocoHost and MinMacs 1.x keep working. The router owns login and quit:
-//   <scheme>://quit, login-on, login-off and settings, for every scheme
+//   <scheme>://quit, login-on, login-off and settings, for every scheme. The released app follows only settings and,
+//                                  spelled exactly so, minmacs://quit: IsPlainQuit in Shell/MMShell.m
 //   minmacs://<expert>/<command>   the same as <legacy scheme of expert>://<command>
 //   locohost://<command>           LocoHost's -openURL:, with a CLI fallback when it has none
 //   minmacs://<command>            MinMacs 1.x: run, run-now, restore and review

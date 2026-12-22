@@ -76,6 +76,18 @@ static NSData *MMHUDSnapshot(NSString *path) {
     _stage.frame = NSMakeRect((size.width - width) / 2, 16, width, MAX(0, size.height - 32));
 }
 
+/// The app has no menu bar of its own, so Command-Q is the panel's, as in the menu window.
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    NSEventModifierFlags flags = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    // AppKit also offers a key no window took to every other window.
+    if (self.window.isKeyWindow && (flags & ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand &&
+        [e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) {
+        [NSApp terminate:nil];
+        return YES;
+    }
+    return [super performKeyEquivalent:e];
+}
+
 - (void)viewDidChangeEffectiveAppearance {
     [super viewDidChangeEffectiveAppearance];
     self.needsDisplay = YES;

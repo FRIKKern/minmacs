@@ -35,6 +35,16 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   rd_sum=$(shasum "$rd_own/core/disk-account.json" | cut -c1-40)
   rd_run quit
   check "released: a quit in the middle of a walk leaves the last account as it was" "0 $rd_sum" "$rd_r $(shasum "$rd_own/core/disk-account.json" | cut -c1-40)"
+  rd_run ways
+  check "released: no other link quits or opens anything" "0 links=19 quit=0 window=0" "$rd_r $(rd_line others ways)"
+  check "released: minmacs://quit quits" "quit=1" "$(rd_line link ways)"
+  check "released: a right-click offers Stay Quiet and, last, Quit MinMacs" "Stay Quiet|-|Quit MinMacs key=cmd-q enabled=1 quit=1" "$(rd_line menu ways)"
+  check "released: Command-Q quits while the window is in front, and no other key does" "behind=0 others=0 took=1 quit=1" "$(rd_line keys ways)"
+  rd_run leave
+  check "released: with the window open, both measurings run and a walk is under way" "window=1 disk=1 pace=1 walking=1" "$(rd_line before leave)"
+  check "released: a quit then stops both and ends the app at once, and never waits for the walk" "0 window=0 disk=0 pace=0 soon=1" "$rd_r $(rd_line after leave)"
+  check "released: and the saved account and the log are whole" "$rd_sum ok" \
+    "$(shasum "$rd_own/core/disk-account.json" | cut -c1-40) $(sqlite3 "$rd_own/minmacs.sqlite" 'PRAGMA integrity_check' 2>&1)"
   rd_run again
   check "released: the next start shows it at once, with no walk" "0 $rd_want | walks=0 core=0 children=0" "$rd_r $(rd_shown again) | $(tail -1 "$rd/again.out")"
   rd_run cli
