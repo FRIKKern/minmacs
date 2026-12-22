@@ -22,6 +22,8 @@
 # Replace only an unlinked 2.x app with 2.x. Keep the previous bundle and report its path.
 # Leave a standalone locohost alone. Refuse a standalone minmacs.
 # A lock older than ten minutes is reported as stale, with how to clear it. Nothing removes it for you.
+# A staged copy left by an install that failed is reported with its path and its age. No install uses it, writes over it
+# or removes it. Check it and move it to the Trash yourself.
 #
 # With a prefix other than $HOME the script only copies and links. It never stops, launches or registers an app,
 # so tests run it inside their own folder.
@@ -63,12 +65,38 @@ BUNDLE_ID=no.guerrilla.minmacs
 BIN="$DEST/Contents/MacOS/MinMacs"
 LOCK="$APPS/.MinMacs.install.lock"
 LOCK_STALE=600
-TMP=""; TMP_ID=""; STAGE=""; LINKS=""; LOCKED=0; SWAPPING=0
+TMP=""; TMP_ID=""; STAGE=""; STAGE_ID=""; NEW=""; LINKS=""; LOCKED=0; SWAPPING=0
 MM_LINK_ID=""; LH_LINK_ID=""
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 identity() { stat -f '%d:%i' "$1"; }
 move_aside() {
   ! exists "$2" && mv -n "$1" "$2" && ! exists "$1"
+}
+
+# How long ago a path last changed, in words.
+age_words() {
+  changed=$(stat -f %m "$1" 2>/dev/null) || { echo "of unknown age"; return 0; }
+  s=$(( $(date +%s) - changed ))
+  if [ "$s" -lt 0 ]; then s=0; fi
+  if [ "$s" -lt 120 ]; then echo "$s seconds old"
+  elif [ "$s" -lt 7200 ]; then echo "$((s / 60)) minutes old"
+  elif [ "$s" -lt 172800 ]; then echo "$((s / 3600)) hours old"
+  else echo "$((s / 86400)) days old"; fi
+}
+# A path for a message, on one line: a control character in it shows as "?".
+shown() { printf '%s' "$1" | LC_ALL=C tr '[:cntrl:]' '?'; }
+# Copies that earlier installs staged and never swapped in. They are only reported, with no command: what a path names
+# can change before a person pastes one. The name alone does not prove what a folder is, so the words say so too.
+report_left_copies() {
+  for left in "$APPS"/.MinMacs.??????; do
+    if [ -L "$left" ] || [ ! -d "$left" ] || ! exists "$left/new.app"; then continue; fi
+    told="What looks like a staged copy from an earlier install is at $(shown "$left/new.app"), $(age_words "$left"). This install does not use it, and nothing removes it for you."
+    if exists "$left/previous.app"; then
+      warn "$told An earlier app is beside it, at $(shown "$left/previous.app"). Check that one first."
+    else
+      warn "$told Another install may still be using it if it is new. Check what it is before you move it to the Trash."
+    fi
+  done
 }
 
 # Restore only links we changed. Never overwrite a path somebody else filled.
@@ -106,6 +134,14 @@ finish() {
   fi
   if [ -n "$LINKS" ]; then rmdir "$LINKS" 2>/dev/null || :; fi
   if [ -n "$STAGE" ]; then rmdir "$STAGE" 2>/dev/null || :; fi
+  # A failure before the swap leaves the staged copy where it is. Say where and how old it is, and no command.
+  if [ "$SWAPPING" = 0 ] && [ "$result" != 0 ] && [ -n "$NEW" ] && exists "$NEW"; then
+    if [ ! -L "$STAGE" ] && [ "$(identity "$STAGE")" = "$STAGE_ID" ] && [ ! -L "$NEW" ] && [ -d "$NEW" ]; then
+      warn "The staged copy of this install is still at $(shown "$NEW"), $(age_words "$STAGE"). It was not installed, and nothing removes it for you. Check it before you move it to the Trash."
+    else
+      warn "Something is still at $(shown "$NEW"), and it is not the app this install staged. Nothing removes it for you. Check what it is first."
+    fi
+  fi
   if [ "$LOCKED" = 1 ]; then rmdir "$LOCK" || warn "Check the install lock at $LOCK"; fi
   # Only our private build/unzip scratch. Never traverse the install or backup.
   if [ -n "$TMP_ID" ] && [ ! -L "$TMP" ] && [ "$(identity "$TMP")" = "$TMP_ID" ]; then
@@ -197,7 +233,9 @@ if [ -e "$DEST" ]; then
   [ "$MAJOR" = 2 ] || die "Refusing to replace a 2.x app with $VERSION"
 fi
 [ ! -e "$BINDIR/minmacs" ] || [ -L "$BINDIR/minmacs" ] || die "Refusing to replace a standalone minmacs"
+report_left_copies
 STAGE=$(mktemp -d "$APPS/.MinMacs.XXXXXX")
+STAGE_ID=$(identity "$STAGE")
 LINKS=$(mktemp -d "$BINDIR/.MinMacs.XXXXXX")
 NEW="$STAGE/new.app"; OLD="$STAGE/previous.app"
 ditto "$SRC_APP" "$NEW"
