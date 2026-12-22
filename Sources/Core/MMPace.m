@@ -242,7 +242,6 @@ NSDictionary *MMPaceNowJSON(MMLog *log, NSTimeInterval now) {
     const MMTrendPoint *p = points.bytes;
     for (NSUInteger i = 0; i < points.length / sizeof *p; i++) if (p[i].at <= now) newest = MAX(newest, p[i].at);
     j[@"newestAt"] = newest > 0 ? @(newest) : NSNull.null;
-    // && gives an int in C, and --json would print 1.
     j[@"measuring"] = @((BOOL)(newest > 0 && now - newest < MMPaceSilentAfter));
     j[@"stale"] = @((BOOL)(newest > 0 && now - newest >= MMPaceStaleAfter));
     MMLogEntry *last = log ? [log rows:@[MMPaceTable] before:0 limit:1].firstObject : nil;
