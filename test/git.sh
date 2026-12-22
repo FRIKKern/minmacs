@@ -165,11 +165,18 @@ check "git: the replay from the saved event id marks the changed worktree" 1 "$(
 gt_replay_status=$(printf '%s' "$GO" | json "'yes' if j['changedPath'] in j['statusPaths'] and not j['unexpectedStatusPaths'] else j['statusPaths']")
 check "  and git status runs only for checkouts covered by replay, with no history" "yes|0" \
   "$gt_replay_status|$(gs historyRuns)"
+# The check above failed now and then from 15 to 22 December 2026, always with one history too many. FSEvents may bring
+# a replay in more than one batch. A second batch that landed before git status had answered the first dropped the whole
+# cached row, history and all. This brings two batches every time.
+GO=$("$GT" restart-twice "$GP" "$GP/linked")
+check "git: a replay in two batches before the first walk runs git status once, with no history" "0|1|0|1" \
+  "$(printf '%s' "$GO" | json "j['runsHeld']")|$(gs statusRuns)|$(gs historyRuns)|$(printf '%s' "$GO" | json "j['facts']['dirty']")"
 
 echo "-- a change in the middle of an update pass"
 GO=$("$GT" midpass "$GR" "$W/cp")
 check "git: a change that lands before a pass reads the worktree runs git status once" 1 "$(printf '%s' "$GO" | json "j['beforeRead']")"
 check "  and a second change that lands after git ran runs it once more" 2 "$(printf '%s' "$GO" | json "j['afterGit']")"
+check "  and neither reads the history again" 0 "$(printf '%s' "$GO" | json "j['histories']")"
 
 echo "-- a branch switch and a lock show with no walk"
 GO=$("$GT" moves "$GM" "$GM/linked" "named")

@@ -7,6 +7,7 @@
 //   bench <root> <file> <repo>            cold scan, warm full scan, one file change, one default-branch commit, timed
 //   restart-a <root>                      cold scan, then stop and save the stream's event id and caches
 //   restart-b <root> <path>               a new process: FSEvents from the saved ids, a walk, and what git ran for
+//   restart-twice <root> <path>           a new process: the same change in two batches before the first walk
 //   midpass <root> <path>                 a change that lands in the middle of an update pass: how often git status ran
 //   moves <root> <path> <branch>          FSEvents on, a branch switch and a lock in path: when the index shows each
 //   linked <roots> <file>                 a walk, then a new file beside file handed over by its resolved folder
@@ -617,6 +618,28 @@ static int RestartB(NSString *root, NSString *path) {
     return 0;
 }
 
+/// A restart whose replay brings one change in two batches, both before the update pass has answered the first. FSEvents
+/// decides how it splits a replay, so this hands them over itself and holds the git queue until both have landed.
+static int RestartTwice(NSString *root, NSString *path) {
+    MMRepoIndex *ix = MMRepoIndex.shared;
+    ix.roots = @[root.stringByStandardizingPath];
+    dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+    dispatch_async(MMQueue(@"core", @"git", QOS_CLASS_UTILITY), ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+    NSSet *changed = [NSSet setWithObject:path.stringByStandardizingPath];
+    for (int i = 0; i < 2; i++) [ix invalidate:changed subtrees:NO];
+    NSInteger walks = Stat(@"walksDone");
+    [ix refresh:nil];
+    double t0 = Now();
+    while (Stat(@"walksDone") <= walks && Now() - t0 < 120) usleep(2000);
+    NSInteger held = Stat(@"statusRuns");
+    dispatch_semaphore_signal(gate);
+    Settle();
+    NSDictionary *g = [ix factsFor:TreeAt(path) wait:NO].json;
+    Drain();
+    Print(@{@"stats": ix.stats, @"facts": g ?: NSNull.null, @"runsHeld": @(held)});
+    return 0;
+}
+
 /// Issue #84: a change to w that lands while an update pass is at that worktree, as the stream's callback would
 /// bring it. Returns how many times git status ran, or -1 when the pass never came to the step.
 static NSInteger LandAt(NSString *step, MMWorktree *w, void (^startPass)(void)) {
@@ -643,12 +666,13 @@ static int MidPass(NSString *root, NSString *path) {
     MMWorktree *w = TreeAt(path);
     // A walk's pass reads the worktree's fingerprints and runs no git. The change lands before the pass reads the
     // cached status, so the pass itself answers it: one git status.
+    NSInteger histories = Stat(@"historyRuns");
     NSInteger beforeRead = LandAt(@"read", w, ^{ Scan(); });
     // A first change makes the pass run git status. A second one lands after git ran, so the answer may be older
-    // than it: one git status for each.
+    // than it: one git status for each. Neither moved a ref, so neither reads history.
     NSInteger afterGit = LandAt(@"write", w, ^{ [ix invalidate:[NSSet setWithObject:w.path] subtrees:NO]; });
     Drain();
-    Print(@{@"beforeRead": @(beforeRead), @"afterGit": @(afterGit)});
+    Print(@{@"beforeRead": @(beforeRead), @"afterGit": @(afterGit), @"histories": @(Stat(@"historyRuns") - histories)});
     return 0;
 }
 
@@ -1114,6 +1138,7 @@ int main(int argc, const char **argv) {
         if ([cmd isEqualToString:@"bench"] && a.count == 3) return Bench(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"restart-a"] && a.count == 1) return RestartA(a[0]);
         if ([cmd isEqualToString:@"restart-b"] && a.count == 2) return RestartB(a[0], a[1]);
+        if ([cmd isEqualToString:@"restart-twice"] && a.count == 2) return RestartTwice(a[0], a[1]);
         if ([cmd isEqualToString:@"midpass"] && a.count == 2) return MidPass(a[0], a[1]);
         if ([cmd isEqualToString:@"moves"] && a.count == 3) return Moves(a[0], a[1], a[2]);
         if ([cmd isEqualToString:@"linked"] && a.count == 2) return Linked(a[0], a[1]);
