@@ -102,7 +102,8 @@ void MMRemovalAskAs(MMUndoRecord *record, NSArray<NSString *> *paths, NSDictiona
 /// {path: {ino, dev, folderIno, folderDev, vol}}: the item at each path now, a link as the link it is, and the folder that
 /// holds it. The folder counts too: one file with a name in two folders has one inode, and only the folder tells its
 /// names apart. The folder is opened once and the item is looked up in it, so the two are always a pair that was there.
-/// vol is the UUID of the volume that holds them, and is left out when that has none.
+/// vol is the UUID of the volume that holds them, and is left out when that has none. A path with a slash at its end has
+/// no identity, so nothing asked by it may go.
 NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths);
 /// What the record's "askedAs" holds for path. nil when the record asked nothing at all, and empty, which no item
 /// matches, when it asked and holds none for this path.

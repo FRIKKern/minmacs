@@ -106,11 +106,15 @@ BOOL MMRemovalHold(NSString *path, MMRemovalHeld *held) {
 NSDictionary<NSString *, NSDictionary *> *MMRemovalIdentities(NSArray<NSString *> *paths) {
     NSMutableDictionary *out = [NSMutableDictionary new];
     for (NSString *p in paths) {
-        struct stat st, folder;
-        int dir = [p hasPrefix:@"/"] ? OpenFolderOf(p, &folder) : -1;
+        struct stat st, folder, named;
+        // A slash at the end asks for a folder, through a link too, and the name below has none. So it names no item.
+        if (![p hasPrefix:@"/"] || (p.length > 1 && [p hasSuffix:@"/"])) continue;
+        int dir = OpenFolderOf(p, &folder);
         if (dir < 0) continue;
         MM_TEST_STOP_TRASH("asked-folder");
-        if (fstatat(dir, p.lastPathComponent.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        // The whole path, spelled as it was asked, must lead to that very item as well.
+        if (fstatat(dir, p.lastPathComponent.fileSystemRepresentation, &st, AT_SYMLINK_NOFOLLOW) == 0
+            && lstat(p.fileSystemRepresentation, &named) == 0 && SameItem(&named, &st)) {
             NSMutableDictionary *is = [@{@"ino": @(st.st_ino), @"dev": @(st.st_dev), @"folderIno": @(folder.st_ino), @"folderDev": @(folder.st_dev)} mutableCopy];
             is[@"vol"] = MMRemovalVolumeOfFolder(dir);
             out[p] = is;

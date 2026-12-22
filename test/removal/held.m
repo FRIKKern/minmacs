@@ -115,6 +115,23 @@ static int HeldChild(NSString *which, NSString *tree) {
         TwoFolders(tree);
         SwapAt("asked-folder", ^{ (void)rename(h1.fileSystemRepresentation, h3.fileSystemRepresentation); }, ^{ said = AskThenAct(tree, a, SwapDelete, nil, NULL); });
         Said([NSString stringWithFormat:@"%@ %@ %@", Read(In(h3, @"a.txt")), Read(b), said]);
+    } else if ([which isEqualToString:@"held-slash"]) {
+        // A file, a link to a folder and a link to nothing, each asked with a slash at its end.
+        NSString *link = In(tree, @"link"), *lost = In(tree, @"lost");
+        TwoFolders(tree);
+        (void)symlink(h2.fileSystemRepresentation, link.fileSystemRepresentation);
+        (void)symlink(In(tree, @"nothing").fileSystemRepresentation, lost.fileSystemRepresentation);
+        for (NSString *p in @[a, link, lost]) {
+            NSString *said = AskThenAct(tree, [p stringByAppendingString:@"/"], SwapTrash, nil, NULL);
+            Said([NSString stringWithFormat:@"%@ %@ %@", YN(InodeAt(p) != 0), TwoSay(tree), said]);
+        }
+        NSMutableArray *got = [NSMutableArray new];
+        for (NSString *p in @[a, link, lost]) for (NSString *end in @[@"", @"/", @"//"])
+            [got addObject:YN(MMRemovalIdentities(@[[p stringByAppendingString:end]]).count == 1)];
+        for (NSString *p in @[a, lost]) [got addObject:YN(MMRemovalIdentities(@[[p stringByAppendingString:@"/."]]).count == 1)];
+        Said([got componentsJoinedByString:@" "]);
+        // A doubled slash on the way names the same file.
+        Said([NSString stringWithFormat:@"%@ %@", AskThenAct(tree, [h1 stringByAppendingString:@"//a.txt"], SwapTrash, nil, NULL), TwoSay(tree)]);
     } else if ([which isEqualToString:@"held-volume"]) {
         TwoFolders(tree);
         MMRemovalHeld held;
@@ -174,6 +191,12 @@ static void HeldCases(void) {
         @[@"held, pair: a link takes the folder's name once the folder is open: both files stay", [@"A B no|" stringByAppendingString:kStays]],
         @[@"held, pair: the folder disappears once it is open: both files stay", @"A B no|it is gone"]]];
     PipeCase(@"held-pair", pair);
+    PipeCase(@"held-slash", @[
+        @[@"held, slash: a file asked with a slash at its end stays", [@"yes A B no|" stringByAppendingString:kStays]],
+        @[@"held, slash: so does a link to a folder, and what it points at", [@"yes A B no|" stringByAppendingString:kStays]],
+        @[@"held, slash: so does a link that points at nothing", [@"yes A B no|" stringByAppendingString:kStays]],
+        @[@"held, slash: each has an identity by its plain name alone", @"yes no no yes no no yes no no no no"],
+        @[@"held, slash: a doubled slash on the way names the same file, and it goes", @"yes|nil (none) B"]]);
     PipeCase(@"held-volume", @[
         @[@"held, volume: the asked item is known by its volume's UUID too, and not when that is another one or cannot be read", @"yes no no yes"]]);
     PipeCase(@"held-list", @[
