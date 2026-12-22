@@ -136,22 +136,42 @@ nn_pg="$nnr/opt/homebrew/var/postgresql@16"
 mkdir -p "$nn_pg/base/16384"
 printf '16\n' >"$nn_pg/PG_VERSION"
 dd if=/dev/zero of="$nn_pg/base/16384/1259" bs=1024 count=64 2>/dev/null
-mkdir -p "$nn_pg/base/16385" "$nn_pg/base/16386" "$nn_pg/base/16387" "$nn_pg/pg_tblspc" "$nn/pg-socket"
-for nn_oid in 16385 16386 16387; do dd if=/dev/zero of="$nn_pg/base/$nn_oid/1259" bs=1024 count=64 2>/dev/null; done
-nn_old "$nn_pg/base/16384" "$nn_pg/base/16385" "$nn_pg/base/16386"
+mkdir -p "$nn_pg/pg_tblspc" "$nn/pg-socket"
+# Issue #90, as barkpark's scripts/reap-test-databases.sh judges: 16388 is named after the worktree feat, which exists;
+# 16389 after a worktree that is gone; 16390 too, but it is connected; 16391 was written 30 hours ago; 16392 is no
+# test database; 16393 has a _wt_ name with no slug; 16394 has a character the query's pattern refuses.
+for nn_oid in 16385 16386 16387 16388 16389 16390 16391 16392 16393 16394; do
+  mkdir -p "$nn_pg/base/$nn_oid"; dd if=/dev/zero of="$nn_pg/base/$nn_oid/1259" bs=1024 count=64 2>/dev/null
+done
+nn_old "$nn_pg/base/16384" "$nn_pg/base/16385" "$nn_pg/base/16386" "$nn_pg/base/16388" "$nn_pg/base/16389" \
+  "$nn_pg/base/16390" "$nn_pg/base/16392" "$nn_pg/base/16393" "$nn_pg/base/16394"
+find "$nn_pg/base/16391" -exec touch -h -t "$(date -v-30H +%Y%m%d%H%M)" {} + 2>/dev/null
 printf '1\n%s\n1\n5432\n%s\n' "$nn_pg" "$nn/pg-socket" >"$nn_pg/postmaster.pid"
 cat >"$nn/tools/psql" <<'SH'
 #!/bin/sh
-# A fixture response with an idle old database, a connected old one, and a recent one.
+# A fixture response with an idle old database, a connected old one, a recent one and the issue #90 cases. A file
+# beside the socket folder makes it fail (pg-fail), answer what is not JSON (pg-garbage) or name another data folder
+# (pg-otherdir).
 [ "$1 $2 $3 $4" = "-X -w -At -h" ] || exit 2
 case "$5" in */pg-socket) ;; *) exit 2 ;; esac
 [ "$PGPASSFILE" = /dev/null ] || exit 2
-case "${11}" in *pg_stat_activity*pg_database*) ;; *) exit 2 ;; esac
-printf '{"dataDirectory":"%s/root/opt/homebrew/var/postgresql@16","databases":[' "${5%/pg-socket}"
+case "${11}" in *pg_stat_activity*pg_database*barkpark_*cloud_*test_*) ;; *) exit 2 ;; esac
+d="${5%/pg-socket}"
+[ -e "$d/pg-fail" ] && { echo 'psql: error: connection to server failed' >&2; exit 2; }
+[ -e "$d/pg-garbage" ] && { printf 'barkpark_cloud_test_wt_gone_tree_9z8y|16389|f\n'; exit 0; }
+[ -e "$d/pg-otherdir" ] && d="$d/elsewhere"
+printf '{"dataDirectory":"%s/root/opt/homebrew/var/postgresql@16","databases":[' "$d"
 printf '%s' '{"oid":16384,"name":"barkpark_test_old","connected":false},'
 printf '%s' '{"oid":16385,"name":"barkpark_test_connected","connected":true},'
 printf '%s' '{"oid":16386,"name":"bench","connected":false},'
-printf '%s\n' '{"oid":16387,"name":"barkpark_test_recent","connected":false}]}'
+printf '%s' '{"oid":16387,"name":"barkpark_test_recent","connected":false},'
+printf '%s' '{"oid":16388,"name":"barkpark_test_wt_feat_1a2b3c","connected":false},'
+printf '%s' '{"oid":16389,"name":"barkpark_cloud_test_wt_gone_tree_9z8y","connected":false},'
+printf '%s' '{"oid":16390,"name":"barkpark_test_wt_gone_tree_9z8y","connected":true},'
+printf '%s' '{"oid":16391,"name":"barkpark_test_lane_30h","connected":false},'
+printf '%s' '{"oid":16392,"name":"myapp_dev","connected":false},'
+printf '%s' '{"oid":16393,"name":"barkpark_test_wt_nohash","connected":false},'
+printf '%s\n' '{"oid":16394,"name":"barkpark_test_bad name","connected":false}]}'
 SH
 chmod +x "$nn/tools/psql"
 
@@ -255,8 +275,18 @@ o=by.get(sys.argv[1],{}); d=by.get(sys.argv[2],{})
 print('yes' if M <= o.get('freed',0) < 2*M else 'no', 'yes' if 2*M <= d.get('freed',0) < 3*M else 'no')" "$nn_cm" "$nn_cmd")"
   check "noonoo: a local Postgres data folder is data, kept with its owner's setting, issue #90" "kept data yes" \
     "$(nn_item "$nn_pg" section) $(nn_item "$nn_pg" class) $(nn_item "$nn_pg" why | grep -q dropdb && echo yes || echo no)"
-  check "noonoo: old disconnected test and bench databases have their own sizes" "barkpark_test_old:65536 bench:65536" \
+  check "noonoo: old disconnected test and bench databases have their own sizes" \
+    "barkpark_cloud_test_wt_gone_tree_9z8y:65536 barkpark_test_old:65536 bench:65536" \
     "$(printf '%s' "$nn_list" | json '" ".join(sorted(i["databaseName"] + ":" + str(i["allocated"]) for i in j["items"] if "databaseName" in i and "action" not in i))')"
+  check "noonoo: a test database whose worktree is gone says so, issue #90" "kept yes" \
+    "$(nn_item "$nn_pg/base/16389" section) $(nn_item "$nn_pg/base/16389" why | grep -q '^No checkout MinMacs knows has the folder name' && echo yes || echo no)"
+  check "noonoo: a lane database says nothing of a worktree, and waits two days" "yes no" \
+    "$(nn_item "$nn_pg/base/16384" why | grep -q 'over two days ago$' && echo yes || echo no) $(nn_item "$nn_pg/base/16384" why | grep -q worktree && echo yes || echo no)"
+  check "noonoo: kept in the data folder: live worktree, connected, 30 hours old, unknown name, no slug, odd name" \
+    "absent absent absent absent absent absent" \
+    "$(for o in 16388 16390 16391 16392 16393 16394; do printf '%s ' "$(nn_item "$nn_pg/base/$o" section)"; done | sed 's/ $//')"
+  check "noonoo: the data folder's row counts the databases whose worktree is gone" yes \
+    "$(nn_item "$nn_pg" why | grep -q '1 test database named after a worktree that is gone is listed on its own$' && echo yes || echo no)"
   check "noonoo: clutter names a disconnected database and shows its allocation" 1 \
     "$(nnt verb clutter list 2>/dev/null | grep -Ec '^ +barkpark_test_old +64 KB on disk · no connections$')"
   check "noonoo: clean with no target is a usage error" "2 yes" \
@@ -529,6 +559,30 @@ print(db.get("databaseName"), db["allocated"] > cluster["allocated"], db["trend"
     "$(printf '%s' "$nn_pg_list" | json 'j["growthLine"].startswith("The Postgres data folder grew ")')"
   check "noonoo: clutter trends reports Postgres growth after the larger stale database" True \
     "$(nnt verb clutter trends --json 2>/dev/null | json 'j["growthLine"].startswith("The Postgres data folder grew ")')"
+
+  echo "-- Postgres test databases fail closed, issue #90"
+  # With no checkout known, no _wt_ name can be shown gone, so only the lane database is listed.
+  (nn_projects=":"; nnt scan >/dev/null 2>&1)
+  nn_pg_list=$(nnt verb clutter list --json 2>/dev/null)
+  check "noonoo: with no checkout known, a _wt_ database stays in the data folder" "barkpark_test_old bench" \
+    "$(printf '%s' "$nn_pg_list" | json '" ".join(sorted(i["databaseName"] for i in j["items"] if "databaseName" in i))')"
+  check "noonoo: and the data folder's row counts no gone worktree" no \
+    "$(printf '%s' "$nn_pg_list" | python3 -c 'import json, sys; print(next(i for i in json.load(sys.stdin)["items"] if i["path"] == sys.argv[1])["why"])' "$nn_pg" | grep -q 'worktree that is gone' && echo yes || echo no)"
+  for nn_pg_mode in pg-fail pg-garbage pg-otherdir; do
+    : >"$nn/$nn_pg_mode"
+    nnt scan >/dev/null 2>&1
+    nn_pg_list=$(nnt verb clutter list --json 2>/dev/null)
+    rm -f "$nn/$nn_pg_mode"
+    check "noonoo: when psql gives $nn_pg_mode, no database is listed and the data folder stays one kept report" "0 kept data no" \
+      "$(printf '%s' "$nn_pg_list" | json 'len([i for i in j["items"] if "databaseName" in i])') $(printf '%s' "$nn_pg_list" | python3 -c '
+import json, sys
+c = next(i for i in json.load(sys.stdin)["items"] if i["path"] == sys.argv[1])
+print(c["section"], c["class"], "yes" if "worktree" in c["why"] else "no")' "$nn_pg")"
+  done
+  nnt scan >/dev/null 2>&1
+  check "noonoo: after psql answers again, the gone worktree's database is listed again" kept "$(nn_item "$nn_pg/base/16389" section)"
+  check "noonoo: clean refuses a reported database and leaves its files" "refused yes" \
+    "$(nnt verb clean "$nn_pg/base/16389" >/dev/null 2>&1 && echo ran || echo refused) $([ -f "$nn_pg/base/16389/1259" ] && echo yes || echo no)"
 
   echo "-- a row's own cleanup command, for good, only when pressed: designs 74 and 75"
   # Fixture rows in $nn/rows name a fake tool unique to this run. The section runs last, since its rows add items.
