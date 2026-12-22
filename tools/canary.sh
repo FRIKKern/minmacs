@@ -4,10 +4,11 @@
 # reach. Every MINMACS_FULL_EVERY seconds (default 7200, two hours) the next gate runs every section but soak instead.
 #
 # On any Mac, no checkout needed:
-#   canary.sh update            install the newest published canary, if it is not the one running; roll back if it
-#                               does not come up
+#   canary.sh update            install the newest published canary, only when it is newer than the installed app;
+#                               roll back if it does not come up. The same, older or not known: it says so and stops
+#   canary.sh update --resume   the same, after lifting the hold a rollback left
 #   canary.sh status            what runs here, and what the newest published canary is
-#   canary.sh rollback          install the build that ran before this one
+#   canary.sh rollback          install the build that ran before this one, and hold update until update --resume
 #   canary.sh list              the builds kept here, newest first
 #   canary.sh auto on|off|status
 #                               a LaunchAgent runs update every hour (MINMACS_CANARY_EVERY seconds) and at login,
@@ -20,6 +21,11 @@
 #            diffs against the newest published canary, so what it shares was tested since the last one),
 #            --gate local|ci (default local: the gate runs ./test.sh here. ci: the gate is the workflow CI, finished
 #            green on this exact commit on GitHub, so nothing heavy runs on this Mac; needs a pushed clean commit, gh)
+#
+# Newer means: a higher version number, or the same number and the installed commit is in the canary's own history,
+# which publish writes into build.json as "contains". No clock, git or gh decides it on the Mac that updates. A build
+# with changes that were not committed, with no commit in its stamp, or from another branch cannot be placed in that
+# history, so update leaves it until its version number is passed or a person installs over it.
 #
 # A build is stamped CFBundleVersion <version>+<commit>[-dirty] and signed ad hoc again, so the commit that runs is
 # always known. The newest 5 builds are kept in $MINMACS_CANARY_HOME (default ~/.local/share/minmacs-canary), with a
@@ -34,13 +40,18 @@ TAG=canary
 HOME_DIR="${MINMACS_CANARY_HOME:-$HOME/.local/share/minmacs-canary}"
 LOG="$HOME_DIR/canary.log"
 KEEP=5
+HOLD="$HOME_DIR/hold"   # written by rollback: update installs nothing while it is there
+# The rule update follows, as a number of its own. The kept copy that auto runs is only replaced by a script with the
+# same number or a higher one, so a canary from a branch without the rule cannot bring the old behaviour back.
+UPDATE_RULE=2
 BIN="$HOME/.local/bin/minmacs"
 APPS="$HOME/Applications/MinMacs.app"
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'canary: %s\n' "$*" >&2; exit 1; }
 mkdir -p "$HOME_DIR/builds"
 
-plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
+# PlistBuddy says that a file is missing on stdout, so that is asked first.
+plist() { [ -f "$1/Contents/Info.plist" ] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 logline() { printf '%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*" >>"$LOG"; }
 # The app's own process: started by launchd from ~/Applications, not a CLI run or its _walk helper.
 running_pid() { ps -axo pid=,ppid=,comm= | awk -v app="$APPS/Contents/MacOS/MinMacs" '$2 == 1 && $3 == app { print $1; exit }'; }
@@ -69,11 +80,117 @@ health() {
   echo "ok $pid"
 }
 
+# Whether the published canary is newer than the installed app. Prints one word, a tab and the reason:
+#   newer   install it        same   it is installed        older, unclear   leave the installed app
+newer_canary() {   # $1: the canary's build.json
+  if [ -e "$APPS" ] || [ -L "$APPS" ]; then is_app=1; else is_app=0; fi
+  python3 -I - "$1" "$is_app" "$(installed_stamp)" "$(plist "$APPS" CFBundleShortVersionString || true)" <<'PY'
+import json, re, sys
+
+path, is_app, have, have_v = sys.argv[1:]
+
+def out(word, why):
+    print(word + "\t" + re.sub(r"\s+", " ", why))
+    sys.exit(0)
+
+def number(v):
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", v):
+        return None
+    n = [int(x) for x in v.split(".")]
+    while n and n[-1] == 0:
+        n.pop()
+    return n
+
+try:
+    with open(path, encoding="utf-8") as f:
+        j = json.load(f)
+    stamp, commit = j["stamp"], j["commit"]
+    m = re.fullmatch(r"([0-9.]+)\+([0-9a-f]{7,40})", stamp)
+    new = number(m.group(1))
+    if new is None or not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not commit.startswith(m.group(2)):
+        raise ValueError
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    out("unclear", "the canary's build.json cannot be read, or names no version and commit")
+
+if is_app == "0":
+    out("newer", "no MinMacs is installed")
+if have == stamp:
+    out("same", stamp)
+old = number(have_v)
+if old is None:
+    out("unclear", "the installed app's version cannot be read")
+name = have if have.startswith(have_v + "+") else have_v + (", build " + have if have else "")
+if new < old:
+    out("older", f"the installed {name} is newer than the canary {stamp}, by its version number")
+if new > old:
+    out("newer", f"{stamp} has a higher version number than the installed {name}")
+
+m = re.fullmatch(r"[0-9.]+\+([0-9a-f]{7,40})(-dirty)?", have)
+if not m:
+    out("unclear", f"the installed {name} does not say which commit it was built from")
+if m.group(2):
+    out("unclear", f"the installed {name} holds changes that were not committed")
+mine = m.group(1)
+if commit.startswith(mine):
+    out("same", have)
+contains = j.get("contains")
+if not isinstance(contains, list) or not contains or not all(isinstance(c, str) for c in contains):
+    out("unclear", f"the canary {stamp} does not list the commits it contains, so its age against the installed {name} is not known")
+if any(c.startswith(mine) for c in contains):
+    out("newer", f"{stamp} contains the installed {name}")
+out("unclear", f"the canary {stamp} does not contain the installed {name}, which is newer or from another branch")
+PY
+}
+
+# Ends the run, installing nothing, unless the published canary is newer and no rollback holds it.
+only_newer() {   # $1: the canary's build.json
+  held
+  verdict=$(newer_canary "$1") || die "could not compare the canary with the installed app. Nothing was installed."
+  why=${verdict#*"$(printf '\t')"}
+  case "$verdict" in
+    newer*) return 0 ;;
+    same*)
+      if [ -n "$(running_pid)" ]; then say "Already running the newest canary, $why."
+      else say "The newest canary, $why, is installed, but the app is not running. Nothing was started."; fi ;;
+    *) say "Nothing was installed: $why." ;;
+  esac
+  exit 0
+}
+held() {
+  [ -e "$HOLD" ] || return 0
+  say "Nothing was installed: updates are on hold, $(cat "$HOLD" 2>/dev/null). To lift the hold: canary.sh update --resume"
+  exit 0
+}
+
+# Replaces the kept copy of this script with $1, unless that one follows an older rule for update.
+keep_script() {
+  sh -n "$1" 2>/dev/null || return 1
+  rule=$(sed -n 's/^UPDATE_RULE=\([0-9][0-9]*\)$/\1/p' "$1" | head -1)
+  if [ "${rule:-0}" -lt "$UPDATE_RULE" ]; then say "The canary.sh offered here may install an older version, so it was not kept."; return 1; fi
+  cp "$1" "$HOME_DIR/canary.sh.new" && chmod 755 "$HOME_DIR/canary.sh.new" && mv -f "$HOME_DIR/canary.sh.new" "$HOME_DIR/canary.sh"
+}
+
+# The folder name of a kept build of the app installed now, for a rollback to what stood there and not to an older
+# build. A stamp with a clean commit names one build; any other app is copied first, with the install.sh in $1.
+keep_installed() {
+  have=$(installed_stamp)
+  if printf '%s\n' "$have" | grep -qE '^[0-9.]+\+[0-9a-f]{7,40}$'; then
+    for b in $(ls -1t "$HOME_DIR/builds"); do
+      [ "$HOME_DIR/builds/$b" = "$1" ] && continue
+      [ "$(plist "$HOME_DIR/builds/$b/MinMacs.app" CFBundleVersion)" = "$have" ] && { echo "$b"; return 0; }
+    done
+  fi
+  k=$(mktemp -d) && ditto "$APPS" "$k/MinMacs.app" && cp "$1/install.sh" "$k/install.sh" || return 1
+  b="installed-$(printf '%s' "${have:-unknown}" | tr -c 'A-Za-z0-9.' '-')-$(date +%Y%m%d%H%M%S)"
+  mv -n "$k" "$HOME_DIR/builds/$b" && echo "$b"
+}
+
 keep_newest() { ls -1t "$HOME_DIR/builds" | sed -n "$((KEEP + 1)),\$p" | while read -r old; do rm -rf "${HOME_DIR:?}/builds/$old"; done; }
 
 # Installs the build in $1, checks it, and rolls back to the one that ran before when the check fails.
 install_checked() {   # $1: the build's folder, $2: its stamp, $3: what the log says it came from
-  prev=$(ls -1t "$HOME_DIR/builds" | grep -v "^$(basename "$1")$" | head -1 || true)
+  if [ -d "$APPS" ]; then prev=$(keep_installed "$1") || die "could not keep a copy of the installed app to roll back to. Nothing was installed."
+  else prev=$(ls -1t "$HOME_DIR/builds" | grep -v "^$(basename "$1")$" | head -1 || true); fi
   say "Installing $2"
   install_kept "$1" || { logline "$2	$3	install failed"; die "the install failed"; }
   say "Health check: up within 30 s, then 60 s without a restart"
@@ -102,6 +219,7 @@ download() {   # $1: asset name, $2: where to
 case "${1:-}" in
   status)
     echo "Running here:      $(installed_stamp || echo none) (pid $(running_pid || true))"
+    [ -e "$HOLD" ] && echo "Updates:           on hold, $(cat "$HOLD"). To lift the hold: canary.sh update --resume"
     t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
     if download build.json "$t/build.json"; then
       python3 -I -c 'import sys,json; j=json.load(open(sys.argv[1])); print("Newest canary:     %s, %s, from %s, published %s" % (j["stamp"], j["subject"], j["branch"], j["published"]))' "$t/build.json"
@@ -117,12 +235,15 @@ case "${1:-}" in
   rollback)
     prev=$(ls -1t "$HOME_DIR/builds" 2>/dev/null | sed -n 2p)
     [ -n "$prev" ] || die "no earlier build is kept"
+    # Before the install, so an hourly update that runs meanwhile sees it.
+    echo "since a rollback by hand from $(installed_stamp) at $(date '+%Y-%m-%d %H:%M')" >"$HOLD" || die "could not hold updates. Nothing was installed."
     say "Rolling back to $prev"
-    install_kept "$HOME_DIR/builds/$prev" || die "the install failed"
+    install_kept "$HOME_DIR/builds/$prev" || die "the install failed. Updates are on hold until canary.sh update --resume."
     touch "$HOME_DIR/builds/$prev"
     h=$(health "$(plist "$HOME_DIR/builds/$prev/MinMacs.app" CFBundleVersion)") || true
     logline "rollback	$prev	health: $h"
     say "Now running $prev ($h)"
+    say "Updates are on hold, so the newer canary does not come back by itself. To lift the hold: canary.sh update --resume"
     exit 0 ;;
   auto)
     LA="${MINMACS_LAUNCHAGENTS:-$HOME/Library/LaunchAgents}"; LABEL=no.guerrilla.minmacs.canary-update
@@ -131,7 +252,7 @@ case "${1:-}" in
     case "${2:-status}" in
       on)
         if [ -f "$0" ]; then [ "$0" -ef "$me" ] || cp "$0" "$me"   # run through curl | sh, $0 is no file
-        else download canary.sh "$me.new" && sh -n "$me.new" && mv "$me.new" "$me" || die "could not fetch canary.sh"; fi
+        else download canary.sh "$me.fetched" && keep_script "$me.fetched" || die "could not fetch a canary.sh to keep"; fi
         chmod 755 "$me"; mkdir -p "$LA"
         cat >"$PL" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -160,20 +281,32 @@ PLIST
     esac
     exit 0 ;;
   update)
+    case "${2:-}" in
+      "") ;;
+      --resume) [ ! -e "$HOLD" ] || { rm -f "$HOLD"; logline "hold lifted"; say "The hold on updates is lifted."; } ;;
+      *) die "update takes --resume or nothing, not $2" ;;
+    esac
+    held
     t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
     say "Looking for the newest canary of $REPO"
-    download build.json "$t/build.json" || die "no canary is published"
+    download build.json "$t/build.json" || die "could not read the newest canary: no network, or none is published. Nothing was installed."
+    only_newer "$t/build.json"
     stamp=$(python3 -I -c 'import sys,json; print(json.load(open(sys.argv[1]))["stamp"])' "$t/build.json")
-    [ "$stamp" = "$(installed_stamp)" ] && { say "Already running the newest canary, $stamp."; exit 0; }
-    for f in MinMacs-canary.zip MinMacs-canary.zip.sha256 install.sh; do download "$f" "$t/$f" || die "could not download $f"; done
+    say "Taking the canary: $why."
+    for f in MinMacs-canary.zip MinMacs-canary.zip.sha256 install.sh; do download "$f" "$t/$f" || die "could not download $f. Nothing was installed."; done
     want=$(awk '{print $1; exit}' "$t/MinMacs-canary.zip.sha256"); got=$(shasum -a 256 "$t/MinMacs-canary.zip" | awk '{print $1}')
     [ "$want" = "$got" ] || die "checksum mismatch: got $got, want $want. Nothing was installed."
-    out="$HOME_DIR/builds/$(echo "$stamp" | tr '+' '-')-$(date +%H%M%S)"; mkdir -p "$out"
-    ditto -x -k "$t/MinMacs-canary.zip" "$out" && cp "$t/install.sh" "$out/install.sh"
-    [ "$(plist "$out/MinMacs.app" CFBundleVersion)" = "$stamp" ] || die "the zip does not hold $stamp"
+    # Checked before it joins the kept builds, so rollback never finds a build that is not what its name says.
+    mkdir "$t/build"
+    ditto -x -k "$t/MinMacs-canary.zip" "$t/build" && cp "$t/install.sh" "$t/build/install.sh"
+    [ "$(plist "$t/build/MinMacs.app" CFBundleVersion)" = "$stamp" ] || die "the zip does not hold $stamp. Nothing was installed."
+    # Once more: a person may have installed another build, or rolled back, while the download ran.
+    only_newer "$t/build.json"
+    out="$HOME_DIR/builds/$(echo "$stamp" | tr '+' '-')-$(date +%H%M%S)"
+    mv "$t/build" "$out"
     install_checked "$out" "$stamp" "update" || exit 1
     # The hourly copy updates itself with each canary, so a fix to this script reaches every Mac.
-    [ -f "$HOME_DIR/canary.sh" ] && download canary.sh "$t/canary.sh" && sh -n "$t/canary.sh" && cp "$t/canary.sh" "$HOME_DIR/canary.sh"
+    if [ -f "$HOME_DIR/canary.sh" ] && download canary.sh "$t/canary.sh"; then keep_script "$t/canary.sh" || true; fi
     exit 0 ;;
 esac
 
@@ -190,7 +323,7 @@ while [ $# -gt 0 ]; do
     --gate) [ $# -ge 2 ] || die "--gate needs local or ci"
             case "$2" in local|ci) GATE_BY="$2" ;; *) die "--gate is local or ci, not $2" ;; esac; shift 2 ;;
     --base) [ $# -ge 2 ] || die "--base needs a ref"; BASE="$2"; shift 2 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1. Try --help." ;;
   esac
 done
@@ -254,6 +387,14 @@ gate_sections() {
     /^test\/[a-z0-9_]+(\.sh|\/)/ { split($0, p, "/"); k = p[2]; sub(/\.sh$/, "", k); f = "test/" k ".sh"
       if (k != "core" && k != "soak" && (getline line < f) >= 0) { close(f); s[k] } }
     END { for (k in s) printf "%s ", k; if (render) printf "+render" }'
+}
+
+# build.json, what update reads. contains is every commit in this build's history, itself included: a Mac whose commit
+# is in it runs an older build. From a shallow checkout the list is short, and update then leaves what it cannot place.
+build_json() {   # $1: where to, $2: the stamp, $3: the gate's words
+  git rev-list HEAD >"$1.contains" || return 1
+  python3 -I -c 'import json,sys; j = dict(zip(["stamp","commit","subject","branch","gate","published"], sys.argv[3:])); j["contains"] = open(sys.argv[2]).read().split(); json.dump(j, open(sys.argv[1], "w"), indent=2)' \
+    "$1" "$1.contains" "$2" "$(git rev-parse HEAD)" "$(git log -1 --format=%s)" "$(git rev-parse --abbrev-ref HEAD)" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
@@ -349,8 +490,7 @@ ditto -c -k --keepParent "$OUT/MinMacs.app" "$p/MinMacs-canary.zip"
 (cd "$p" && shasum -a 256 MinMacs-canary.zip >MinMacs-canary.zip.sha256)
 cp install.sh "$p/install.sh"
 cp tools/canary.sh "$p/canary.sh"
-python3 -I -c 'import json,sys; json.dump(dict(zip(["stamp","commit","subject","branch","gate","published"], sys.argv[1:])), open(sys.argv[7], "w"), indent=2)' \
-  "$STAMP" "$(git rev-parse HEAD)" "$(git log -1 --format=%s)" "$(git rev-parse --abbrev-ref HEAD)" "$GATED" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$p/build.json"
+build_json "$p/build.json" "$STAMP" "$GATED" || die "could not write build.json. Nothing was published."
 notes="Canary $STAMP: $(git log -1 --format=%s), from branch $(git rev-parse --abbrev-ref HEAD), commit $(git rev-parse HEAD). Gate: $GATED.${FLAKY:+ Flaky under load, passed alone: $FLAKY.} Health-checked on the publishing Mac. Not a release: install with tools/canary.sh update."
 if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   gh release create "$TAG" -R "$REPO" --prerelease --title "Canary" --notes "$notes" --target main >/dev/null
