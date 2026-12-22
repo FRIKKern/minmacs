@@ -26,6 +26,7 @@
 #import "Core/Know/MMFactCache.h"
 #import "Core/Know/MMSizer.h"
 #import "Core/Know/MMClutter.h"
+#import "Core/Know/MMDiskAccount.h"
 #import "Core/Know/MMTreeDisk.h"
 #import "Core/Know/MMPulls.h"
 #import "Core/Know/MMAppInsides.h"

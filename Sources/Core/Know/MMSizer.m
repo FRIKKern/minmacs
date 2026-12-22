@@ -120,7 +120,7 @@ static void WalkDir(int dirfd, dev_t dev, BOOL atRoot, MMSize *size, BOOL (^stop
     free(buf);
 }
 
-int MMSizerEachEntry(int dirfd, BOOL (^visit)(const MMSizerEntry *)) {
+int MMSizerEachEntry(int dirfd, MMSizerVisit visit) {
     // Without FSOPT_PACK_INVAL_ATTRS each entry holds only the attributes its returned set names, in bit order: a folder
     // its mount status, a file its links and size.
     struct attrlist al = {

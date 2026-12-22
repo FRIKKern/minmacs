@@ -36,8 +36,9 @@ typedef struct {
     BOOL sharesWithClones;       // a full clone with another holder; privateBytes and cloneID say what it shares
     uint64_t cloneID;
 } MMSizerEntry;
+typedef BOOL (^MMSizerVisit)(const MMSizerEntry *entry);
 /// Calls visit for every entry of the open folder until it returns NO. 0, or the errno that ended the read.
-int MMSizerEachEntry(int dirfd, BOOL (^visit)(const MMSizerEntry *entry));
+int MMSizerEachEntry(int dirfd, MMSizerVisit visit);
 
 #ifdef MM_TESTS
 typedef int (*MMSizerOpenFn)(const char *path, int flags);
