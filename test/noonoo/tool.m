@@ -4,6 +4,7 @@
 // MMClutterRoot refuses a root outside MINMACS_HOME, and MMClutterToolPath runs only the fakes in $MINMACS_TOOLS.
 //   tool verb <clutter|clean|status|window|performance> [words...]   one verb as the app runs it
 //   tool scan                                     every row now, then the item count
+//   tool home-sample <days ago>                   run the app timer's daily home reading in the fixture
 //   tool scan-due [--json]                         only due rows, then 0 or 1 as text, or JSON with the inventory
 //   tool walls <dir>                              every path under dir that the walls let through, one per line
 //   tool record <kind> <days> <from> <to>         a recorded trend: one point a day for days back, today left out
@@ -45,6 +46,7 @@
 
 @interface MMClutterCatalog (NNTest)
 - (BOOL)verifyTrashMeasurement;
+- (void)sampleHomeFoldersAt:(NSDate *)now;
 @end
 
 static NSString *Env(NSString *k) { return NSProcessInfo.processInfo.environment[k]; }
@@ -340,6 +342,12 @@ int main(int argc, const char *argv[]) {
             }
             fprintf(stderr, "tool: no verb %s\n", args[1].UTF8String);
             return 2;
+        }
+        if ([cmd isEqualToString:@"home-sample"] && args.count == 2) {
+            NSString *guarded = [MMClutterHome() stringByAppendingPathComponent:@"Documents"];
+            MMVolumesUseClassifier(^NSString *(NSString *path) { return [path isEqual:guarded] ? @"in Documents" : nil; });
+            [c sampleHomeFoldersAt:[NSDate.date dateByAddingTimeInterval:-86400.0 * args[1].integerValue]];
+            return 0;
         }
         if ([cmd isEqualToString:@"scan"]) {
             [c forgetScanTimes];

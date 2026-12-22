@@ -312,17 +312,47 @@ NSUInteger MMLogMainThreadQueries(void) { return gMainQueries; }
     return [self select:sql args:args];
 }
 
-- (void)addPoint:(NSString *)series value:(double)value at:(NSDate *)at bucket:(NSTimeInterval)bucket {
-    if (!_db || !series.length) return;
+- (BOOL)writePoint:(NSString *)series value:(double)value at:(NSDate *)at bucket:(NSTimeInterval)bucket replace:(BOOL)replace {
+    if (!_db || !series.length) return NO;
+    __block BOOL wrote = NO;
     double t = (at ?: NSDate.date).timeIntervalSince1970;
     long long b = bucket > 0 ? (long long)floor(t / bucket) : (long long)floor(t);
     dispatch_sync(_q, ^{
         sqlite3_stmt *st = NULL;
-        if (sqlite3_prepare_v2(self->_db, "INSERT OR REPLACE INTO points (series, bucket, at, value) VALUES (?,?,?,?)", -1, &st, NULL) != SQLITE_OK) return;
+        const char *sql = replace ? "INSERT OR REPLACE INTO points (series, bucket, at, value) VALUES (?,?,?,?)"
+                                  : "INSERT OR IGNORE INTO points (series, bucket, at, value) VALUES (?,?,?,?)";
+        if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) != SQLITE_OK) return;
         BindText(st, 1, series); sqlite3_bind_int64(st, 2, b); sqlite3_bind_double(st, 3, t); sqlite3_bind_double(st, 4, value);
         if (sqlite3_step(st) != SQLITE_DONE) NSLog(@"MinMacs: log point: %s", sqlite3_errmsg(self->_db));
+        else wrote = sqlite3_changes(self->_db) == 1;
         sqlite3_finalize(st);
     });
+    return wrote;
+}
+
+- (void)addPoint:(NSString *)series value:(double)value at:(NSDate *)at bucket:(NSTimeInterval)bucket {
+    [self writePoint:series value:value at:at bucket:bucket replace:YES];
+}
+
+- (BOOL)claimPoint:(NSString *)series at:(NSDate *)at bucket:(NSTimeInterval)bucket {
+    return [self writePoint:series value:1 at:at bucket:bucket replace:NO];
+}
+
+- (NSArray<NSString *> *)pointSeriesWithPrefix:(NSString *)prefix {
+    if (!_db || !prefix.length) return @[];
+    NSMutableArray *names = [NSMutableArray new];
+    dispatch_sync(_q, ^{
+        sqlite3_stmt *st = NULL;
+        const char *sql = "SELECT DISTINCT series FROM points WHERE substr(series, 1, length(?1)) = ?1";
+        if (sqlite3_prepare_v2(self->_db, sql, -1, &st, NULL) != SQLITE_OK) return;
+        BindText(st, 1, prefix);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            NSString *name = Text(st, 0);
+            if (name) [names addObject:name];
+        }
+        sqlite3_finalize(st);
+    });
+    return names;
 }
 
 - (NSData *)points:(NSString *)series since:(NSDate *)since {

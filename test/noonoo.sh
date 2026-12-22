@@ -519,6 +519,40 @@ PY
   check "noonoo: in words, the whole disk has its own line" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^  The whole disk  *+[0-9.]* GB a day over 6 days, now 145.3 GB used$')"
   check "noonoo: and the growth no row names is said" 1 "$(printf '%s\n' "$nn_tt" | grep -c '^The rows explain .* a day of that. [0-9.]* GB a day grows in folders no row names.$')"
 
+  echo "-- growth outside the catalog, issue #89"
+  # Use a small home beside the catalog fixtures, sharing the same trends log.
+  nn_daily="$nn/daily/home"
+  nn_sample() { (nnr="$nn/daily"; nnt home-sample "$1"); }
+  mkdir -p "$nn_daily/Side projects/nested" "$nn_daily/.hidden" "$nn_daily/Unreadable/denied" \
+    "$nn_daily/Documents" "$nn_daily/Library" "$nn_daily/.Trash"
+  ln -s "$nn_daily/Side projects" "$nn_daily/Folder link"
+  ln -s "$nn_daily/Side projects" "$nn_daily/.hidden/link"
+  printf 'plain file\n' >"$nn_daily/Loose file"
+  nn_sample 32
+  nn_sample 1
+  check "noonoo: the expired reading is pruned and one day gives no trend" "1 []" \
+    "$(nnt points -home/Documents) $(nnt verb clutter trends --json 2>/dev/null | json 'j["homeFolders"]')"
+  dd if=/dev/zero of="$nn_daily/Side projects/nested/data" bs=1048576 count=2 2>/dev/null
+  ln "$nn_daily/Side projects/nested/data" "$nn_daily/Side projects/second link"
+  mkdir -p "$nn_daily/First reading"
+  nnt record '-home/Unreadable' 2 1000 2000
+  chmod 000 "$nn_daily/Unreadable/denied"
+  (nn_disk=0; nn_sample 0)
+  chmod 700 "$nn_daily/Unreadable/denied"
+  check "noonoo: links, loose files, Trash, guarded and incomplete folders get no new reading" "0 0 0 1 1 2" \
+    "$(nnt points '-home/Folder link') $(nnt points '-home/Loose file') $(nnt points -home/.Trash) $(nnt points -home/Documents) $(nnt points -home/Library) $(nnt points -home/Unreadable)"
+  nn_home=$(nnt verb clutter trends --json 2>/dev/null)
+  check "noonoo: home trends sort by growth, count hard links once and omit stale and single readings" True \
+    "$(printf '%s' "$nn_home" | json '[f["path"] for f in j["homeFolders"]] == ["~/Side projects", "~/.hidden"] and j["homeFolders"][0]["bytesPerDay"] == j["homeFolders"][0]["lastBytes"] == 2097152 and j["homeFolders"][1]["lastBytes"] == 0')"
+  check "noonoo: home readings never add to what the catalog explains" "$(printf '%s' "$nn_tr" | json 'j["volume"]["rowsBytesPerDay"]')" \
+    "$(printf '%s' "$nn_home" | json 'j["volume"]["rowsBytesPerDay"]')"
+  check "noonoo: in words, trends names the growing home folder" 1 \
+    "$(nnt verb clutter trends 2>/dev/null | grep -c '^  ~/Side projects  *+.* a day over 1 day, now ')"
+  mkdir -p "$nn_daily/Later today"
+  nn_sample 0
+  check "noonoo: even after a restart the daily pass does not walk again" "0 1 2" \
+    "$(nnt points '-home/Later today') $(nnt points -home/Documents) $(nnt points '-home/Side projects')"
+
   # MINMACS_TEST_HEADLESS=1 skips the image rendering, which runs only on a machine that may draw, as in test/minmacs.sh.
   if [ "${MINMACS_TEST_HEADLESS:-0}" != 1 ]; then
     echo "-- the menu and cards"

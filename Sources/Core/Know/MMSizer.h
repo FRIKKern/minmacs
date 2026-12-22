@@ -18,6 +18,9 @@ typedef struct {
 @interface MMSizer : NSObject
 /// Tier 1, every periodic walk: getattrlistbulk with ATTR_CMNEXT_PRIVATESIZE and clone ids.
 + (MMSize)quick:(NSString *)root;
+/// Daily folder trends need only allocated bytes. Borrows an open directory on its own volume.
+/// Returns nil on a walk error or when the time budget expires. Does not open regular files.
++ (NSNumber *)allocatedInDirectory:(int)fd untilUptime:(NSTimeInterval)deadline;
 /// Tier 2, right before an action: NN's extent union through F_LOG2PHYS_EXT, over all roots together.
 + (uint64_t)exact:(NSArray<NSString *> *)roots;
 /// Tier 3, for the undo record: free space on path's volume from statfs before and after action.

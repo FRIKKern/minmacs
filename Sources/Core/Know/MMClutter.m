@@ -31,6 +31,7 @@
 #include <sys/proc.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 NSNotificationName const MMClutterDidChangeNotification = @"MMClutterDidChangeNotification";
@@ -735,6 +736,7 @@ static NSString *StateName(MMClutterState s) { return s == MMClutterFree ? @"fre
 NSString *MMClutterSeries(NSString *kindID) { return [@"noonoo.disk." stringByAppendingString:kindID ?: @""]; }
 
 NSString *const MMClutterVolumeKind = @"-volume";
+static NSString *const kHomeSeries = @"-home/";   // a slash cannot occur in a catalog row id
 
 NSArray<NSString *> *MMClutterTestRowDirectories(void) {
     // MINMACS_CLUTTER_ROWS replaces both row folders only in a test home, as MINMACS_TEST_VOLUME_USED does:
@@ -3170,6 +3172,82 @@ static NSString *Split(NSArray<NSArray *> *parts) {
     if (rows.count) [self scanKinds:rows chromePaths:nil];
 }
 
+// Issue #89. The timer alone schedules this on a serial background queue. Claim the UTC day in the
+// log before opening home, so a restart, an interrupted walk or a second app cannot repeat the work.
+- (void)sampleHomeFoldersAt:(NSDate *)now {
+    MMLog *log = MMLog.shared;
+    NSString *prefix = MMClutterSeries(kHomeSeries);
+    if (![log claimPoint:prefix at:now bucket:86400]) return;
+    NSDate *since = [now dateByAddingTimeInterval:-kTrendDays * 86400];
+    for (NSString *series in [log pointSeriesWithPrefix:prefix]) [log prunePoints:series before:since];
+
+    if (!Env(@"MINMACS_HOME") && MMPathGuardedWhy(NSHomeDirectory())) return;
+    NSString *home = MMClutterHome();
+    if (!home.length || [home isEqualToString:@"/"] || MMBackgroundReadWhyNot(home)) return;
+    int fd = open(home.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat root;
+    if (fstat(fd, &root) != 0 || root.st_uid != getuid()) { close(fd); return; }
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return; }
+    // The background guard covers Desktop, Documents and Downloads. Library also contains guarded
+    // descendants (iCloud Drive and cloud providers). Trash has its own opt-in and never belongs here.
+    NSTimeInterval end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (double)NSEC_PER_SEC + 120;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) @autoreleasepool {
+        NSTimeInterval start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (double)NSEC_PER_SEC;
+        if (start >= end) break;
+        if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
+        NSString *name = [NSString stringWithUTF8String:entry->d_name];
+        if (!name.length || [name isEqual:@"."] || [name isEqual:@".."] ||
+            [name caseInsensitiveCompare:@".Trash"] == NSOrderedSame ||
+            [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) continue;
+        if ([name caseInsensitiveCompare:@"Library"] == NSOrderedSame && MMPermFullDiskQuick() <= 0) continue;
+        if (MMBackgroundReadWhyNot([home stringByAppendingPathComponent:name])) continue;
+        struct stat before, after;
+        if (fstatat(fd, entry->d_name, &before, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(before.st_mode) ||
+            before.st_dev != root.st_dev || before.st_uid != getuid()) continue;
+        int child = openat(fd, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child < 0) continue;
+        NSNumber *bytes = nil;
+        if (fstat(child, &after) == 0 && after.st_dev == before.st_dev && after.st_ino == before.st_ino)
+            bytes = [MMSizer allocatedInDirectory:child untilUptime:MIN(end, start + 30)];
+        close(child);
+        if (bytes && fstatat(fd, entry->d_name, &after, AT_SYMLINK_NOFOLLOW) == 0 &&
+            after.st_dev == before.st_dev && after.st_ino == before.st_ino)
+            [log addPoint:[prefix stringByAppendingString:name] value:bytes.doubleValue at:now bucket:86400];
+    }
+    closedir(dir);
+}
+
+- (NSArray<NSDictionary *> *)homeFolderTrends {
+    MMLog *log = MMLog.shared;
+    NSString *prefix = MMClutterSeries(kHomeSeries);
+    NSDate *now = NSDate.date, *since = [now dateByAddingTimeInterval:-kTrendDays * 86400];
+    NSData *passes = [log points:prefix since:since];
+    if (!passes.length) return @[];
+    const MMTrendPoint *dates = passes.bytes;
+    double latest = dates[passes.length / sizeof(MMTrendPoint) - 1].at;
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSString *series in [log pointSeriesWithPrefix:prefix]) {
+        if (series.length <= prefix.length) continue;
+        NSData *data = [log points:series since:since];
+        const MMTrendPoint *points = data.bytes;
+        NSUInteger n = data.length / sizeof(MMTrendPoint);
+        if (n < 2 || points[n - 1].at != latest) continue;    // no stale size after a skip, error or move
+        MMClutterTrend t = MMClutterTrendOf(data, now);
+        if (!t.ok) continue;
+        NSString *path = [@"~/" stringByAppendingString:[series substringFromIndex:prefix.length]];
+        [out addObject:@{@"path": path, @"bytesPerDay": @(t.bytesPerDay), @"windowDays": @(t.windowDays),
+                         @"points": @(t.points), @"firstBytes": @(t.firstBytes), @"lastBytes": @(t.lastBytes)}];
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSComparisonResult order = [b[@"bytesPerDay"] compare:a[@"bytesPerDay"]];
+        return order == NSOrderedSame ? [a[@"path"] compare:b[@"path"]] : order;
+    }];
+    return out;
+}
+
 - (MMClutterTrend)volumeTrend {
     NSDate *now = NSDate.date;
     return MMClutterTrendOf([MMLog.shared points:MMClutterSeries(MMClutterVolumeKind) since:[now dateByAddingTimeInterval:-kTrendDays * 86400]], now);
@@ -3254,7 +3332,9 @@ static NSString *Split(NSArray<NSArray *> *parts) {
             if (scoped && !paths) [catalog recordChromeScanFailure];
             [catalog publishChromeCloneInventory:CompareChromeClones(paths, catalog.items)];
         });
+        dispatch_queue_t home = MMQueue(@"core", @"clutter.home", QOS_CLASS_BACKGROUND);
         _timer = MMTimer(q, kTimerEvery, 60, ^{
+            dispatch_async(home, ^{ [weak sampleHomeFoldersAt:NSDate.date]; });
             [MMJob run:@"clutter.scan" expert:@"core" on:q budget:900 work:^(MMJob *job) { [weak scanDue]; }];
         });
     }

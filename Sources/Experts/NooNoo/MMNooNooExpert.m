@@ -943,12 +943,14 @@ static NSDictionary *ItemJSON(MMFinding *f) {
         }
         MMNNView *v = [self makeViewForFindings:fs];
         // Issue #89: the whole volume beside the rows, so growth that no row names shows up as the difference.
-        MMClutterTrend vt = [MMClutterCatalog.shared volumeTrend];
+        MMClutterTrend vt = [c volumeTrend];
+        NSArray<NSDictionary *> *folders = [c homeFolderTrends];
         double explained = 0;
         for (NSDictionary *x in out) explained += [x[@"trend"][@"bytesPerDay"] doubleValue];
         uint64_t swap = MMClutterSwapUsed();
         if (a.json) {
             NSMutableDictionary *j = [@{@"trends": out, @"growthLine": v.growthLine ?: @"", @"swapBytes": @(swap)} mutableCopy];
+            j[@"homeFolders"] = folders;
             if (vt.ok) j[@"volume"] = @{@"bytesPerDay": @(vt.bytesPerDay), @"windowDays": @(vt.windowDays), @"firstBytes": @(vt.firstBytes),
                                         @"lastBytes": @(vt.lastBytes), @"rowsBytesPerDay": @(explained)};
             [a printJSON:j];
@@ -969,6 +971,13 @@ static NSDictionary *ItemJSON(MMFinding *f) {
                 double rest = vt.bytesPerDay - MAX(0, explained);
                 [a print:@"The rows explain %@ a day of that. %@ a day grows in folders no row names.", MMBytes((uint64_t)MAX(0, explained)), MMBytes((uint64_t)rest)];
             }
+        }
+        if (folders.count) [a print:@"Home folders (sizes can overlap catalog rows)"];
+        for (NSDictionary *folder in folders) {
+            double rate = [folder[@"bytesPerDay"] doubleValue];
+            [a print:@"  %-28@ %@%@ a day over %@, now %@", folder[@"path"], rate < 0 ? @"-" : @"+",
+                     MMBytes((uint64_t)fabs(rate)), MMPlural([folder[@"windowDays"] integerValue], @"day"),
+                     MMBytes([folder[@"lastBytes"] unsignedLongLongValue])];
         }
         if (swap >= 1024ull * 1024 * 1024) [a print:@"Swap holds %@ of the disk now. It comes back when memory does.", MMBytes(swap)];
         return MMExitOK;
