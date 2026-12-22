@@ -24,6 +24,11 @@ typedef struct { NSTimeInterval at; double value; } MMTrendPoint;
 + (instancetype)shared;
 /// The same log at another path, for tests and for the CLI's --home.
 - (instancetype)initWithPath:(NSString *)path;
+/// NO when the file could not be opened. Reads then give nothing and writes keep nothing.
+@property (readonly, getter=isOpen) BOOL open;
+/// Tries again when it is not open, and returns whether it is open now. May wait as long as the first open. One queue at
+/// a time, never main. Only the pace calls it.
+- (BOOL)reopen;
 #ifdef MM_TESTS
 /// Install or clear SQLite's commit hook on the fixture connection.
 - (void)setTestCommitHook:(int (*)(void *))hook;

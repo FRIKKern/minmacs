@@ -458,7 +458,7 @@ It changes things, so it runs only through the running app, unless `--dry-run` i
 The caches, build output and leftovers on disk, who owns each and what deleting it frees.
 
 ```
-clutter [list | show <id|path> | trends | check <path> | scan] [--json] [--dry-run]
+clutter [list | show <id|path> | trends | disk | check <path> | scan] [--json] [--dry-run]
 ```
 
 Flags: `--json`, `--dry-run`.

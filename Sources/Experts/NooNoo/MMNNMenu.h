@@ -2,6 +2,7 @@
 // beyond what the view holds, so tools/render.m draws it from fixture rows and the expert draws it from the graph.
 #import <Foundation/Foundation.h>
 #import "Core/MMExpert.h"
+#import "Core/Know/MMDiskAccount.h"
 
 /// Where a row sits in the menu.
 typedef NS_ENUM(NSInteger, MMNNSection) {
@@ -47,6 +48,7 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 /// The whole menu's input.
 @interface MMNNView : NSObject
 @property (copy) NSString *chromeCloneLine;
+@property (strong) MMDiskAccount *disk;                 // the account of the whole disk, or nil when it cannot be read
 @property (copy) NSArray<MMNNRow *> *rows;
 @property (copy) NSString *growthLine;                  // "The pnpm store grew 9.0 GB in 14 days.", or nil
 @property uint64_t trashBytes;                          // what the readable Trash holds
@@ -60,7 +62,8 @@ typedef NS_ENUM(NSInteger, MMNNSection) {
 MMMenuSpec *MMNNMenuFor(MMNNView *view, MMNNHandlers *handlers);
 MMMenuSpec *MMNNMenuWithTrash(MMNNView *view, MMNNHandlers *handlers, BOOL includeTrash);
 MMCardSpec *MMNNCardFor(MMNNRow *row, MMNNView *view, MMNNHandlers *handlers);
-/// The status item's accessibility state, such as "3 finished projects, 6.1 GB to free".
+/// The status item's accessibility state, such as "3 finished projects, 6.1 GB to free". What MinMacs cannot see on the
+/// disk comes first when it is about 10 GB or more.
 NSString *MMNNAccessibility(MMNNView *view);
 /// The growth line for a row's trend: ok, bytes per day, window in days, first and last bytes, the week ratio.
 /// nil when it does not grow fast: less than minBytes over the window, or slower than doubling in a week and

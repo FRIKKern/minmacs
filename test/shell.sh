@@ -123,6 +123,8 @@ if ! command -v check >/dev/null 2>&1; then
 fi
 sh_headless_cli "$MINMACS_HOME"
 check "shell: the headless CLI fixture passes" 0 "$?"
+. ./test/shell/released.sh
+. ./test/shell/released-disk.sh
 
 # A support folder of its own, so undo rows other sections wrote never reach these counts.
 sh_top="$MINMACS_HOME"
@@ -313,6 +315,19 @@ check "the app marks a verb it does not know apart from a usage error" "2 True" 
   "$(sh_askj '{"verb":"cli","cli":["nosuch"]}' | jq_ 'j["status"], j["unknownVerb"]' | tr '\n' ' ' | sed 's/ $//')"
 check "a usage error carries no unknown verb mark" "2 False" \
   "$(sh_askj '{"verb":"cli","cli":["mode","locohost","loud"]}' | jq_ 'j["status"], j.get("unknownVerb", False)' | tr '\n' ' ' | sed 's/ $//')"
+# A peer that hangs up before its answer: the app's write finds nobody, and must not end the app on SIGPIPE.
+python3 -I - "$MINMACS_HOME/core.sock" <<'PY'
+import socket, sys
+for words in (b'{"verb":"cli","cli":["status","--json"]}\n', b'{"verb":"ping"}\n') * 20:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    s.connect(sys.argv[1])
+    s.sendall(words)
+    s.close()
+PY
+check "40 peers sent a request and hung up before the answer" 0 "$?"
+check "the app still runs and answers after them" "running True" \
+  "$(kill -0 "$sh_srv" 2>/dev/null && echo running || echo gone) $(fx status --json | jq_ 'j["app"]')"
 kill "$sh_srv" 2>/dev/null; wait "$sh_srv" 2>/dev/null
 procs=$(printf ' %s ' "$procs" | sed "s/ $sh_srv / /")
 check "with the app gone the CLI runs cold again" False "$(fx status --json | jq_ 'j["app"]')"

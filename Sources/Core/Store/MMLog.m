@@ -67,8 +67,9 @@ static int ExecPatiently(sqlite3 *db, const char *sql, char **err) {
 }
 
 @implementation MMLog {
-    sqlite3 *_db;
+    sqlite3 *_db;                            // set once, on _q, and only after the schema is in place
     dispatch_queue_t _q;
+    NSString *_path;
 }
 
 // The shared log. Opening it may wait up to 15 seconds for another process's lock: the 5-second busy timeout,
@@ -119,26 +120,37 @@ NSUInteger MMLogMainThreadWrites(void) { return atomic_load(&gMainWrites); }
     if (!(self = [super init])) return nil;
     if (NSThread.isMainThread) atomic_fetch_add(&gMainOpens, 1);
     _q = MMQueue(@"core", @"log", QOS_CLASS_UTILITY);   // one queue for every log in this process
-    MMMakeFolders(path.stringByDeletingLastPathComponent);
-    if (sqlite3_open_v2(path.fileSystemRepresentation, &_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
-        NSLog(@"MinMacs: cannot open the log at %@: %s", path, _db ? sqlite3_errmsg(_db) : "no memory");
-        sqlite3_close(_db); _db = NULL;
-        return self;
+    _path = [path copy];
+    [self reopen];
+    return self;
+}
+
+- (BOOL)isOpen { return _db != NULL; }
+
+- (BOOL)reopen {
+    if (_db) return YES;
+    sqlite3 *db = NULL;
+    MMMakeFolders(_path.stringByDeletingLastPathComponent);
+    if (sqlite3_open_v2(_path.fileSystemRepresentation, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
+        NSLog(@"MinMacs: cannot open the log at %@: %s", _path, db ? sqlite3_errmsg(db) : "no memory");
+        sqlite3_close(db);
+        return NO;
     }
     // The app and the CLI write at the same time. WAL lets readers run beside a writer, and the timeout waits out a lock.
-    sqlite3_busy_timeout(_db, 5000);
+    sqlite3_busy_timeout(db, 5000);
     const char *steps[] = {kWAL, kSync, kSizeLimit, kSchema};
     for (size_t i = 0; i < sizeof steps / sizeof *steps; i++) {
         char *err = NULL;
-        int rc = ExecPatiently(_db, steps[i], &err);
-        if (rc != SQLITE_OK) NSLog(@"MinMacs: log schema: %s", err ?: sqlite3_errmsg(_db));
+        int rc = ExecPatiently(db, steps[i], &err);
+        if (rc != SQLITE_OK) NSLog(@"MinMacs: log schema: %s", err ?: sqlite3_errmsg(db));
         sqlite3_free(err);
         if (rc == SQLITE_OK) continue;
-        sqlite3_close(_db);
-        _db = NULL;
-        break;
+        sqlite3_close(db);
+        return NO;
     }
-    return self;
+    // Every read and write runs on _q, so none sees the connection before it is whole.
+    dispatch_sync(_q, ^{ self->_db = db; });
+    return YES;
 }
 
 - (void)dealloc { if (_db) sqlite3_close(_db); }

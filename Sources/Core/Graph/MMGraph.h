@@ -7,6 +7,7 @@
 #import "Core/Know/MMSessions.h"
 #import "Core/Know/MMGit.h"
 #import "Core/Know/MMClutter.h"
+#import "Core/Know/MMDiskAccount.h"
 #import "Core/Know/MMRemote.h"
 
 @class MMReview, MMHistoryView;
@@ -139,6 +140,7 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
 @property (readonly) NSArray<MMWorktree *> *worktrees;
 @property (readonly) NSArray<MMClutterItem *> *clutter;
 @property (readonly) MMChromeCloneInventory *chromeCloneInventory;
+@property (readonly) MMDiskAccount *diskAccount;        // the account of the whole disk, nil when it cannot be read
 - (MMGitFacts *)gitFor:(MMWorktree *)w;                 // cached facts, nil until the first scan ends
 /// The one way to make facts. Every array is copied. git maps a worktree path to its facts.
 /// Tests build facts by hand with this, so the graph needs no Senses or Know code to run.
@@ -158,6 +160,8 @@ typedef NS_ENUM(NSInteger, MMReversibility) {
 - (MMFacts *)withRemoteHosts:(NSArray<MMRemoteHost *> *)hosts;
 /// With the catalog's last directory-only check of the Chrome clone row.
 - (MMFacts *)withChromeCloneInventory:(MMChromeCloneInventory *)inventory;
+/// With the newest account of the disk, MMDiskAccount.current. The fact source adds it once per rebuild.
+- (MMFacts *)withDiskAccount:(MMDiskAccount *)account;
 @end
 
 /// Where the builder gets its facts. The app sets one source that reads Senses and Know.
