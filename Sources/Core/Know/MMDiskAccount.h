@@ -46,8 +46,8 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// One account, immutable: a walk set against a reading. Pure, so a check builds it from made-up numbers.
 @interface MMDiskAccount : NSObject
 + (instancetype)accountOf:(nullable NSDictionary *)walk reading:(MMDiskReading)reading now:(NSDate *)now;
-/// The same, following the account shown before it, so Observatory's line holds still: one that shows goes first under
-/// 4 GiB, and the part that leads it keeps the lead until the other is a quarter larger.
+/// The same, following the account shown before it, so Observatory's line holds still: one that shows about a walk goes
+/// first under 4 GiB. A new walk starts afresh.
 + (instancetype)accountOf:(nullable NSDictionary *)walk reading:(MMDiskReading)reading now:(NSDate *)now after:(nullable MMDiskAccount *)shown;
 @property (readonly) MMDiskAccountState state;
 @property (readonly) MMDiskReading reading;
@@ -55,8 +55,11 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 @property (readonly) uint64_t measured, notYet, cannotSee;
 /// How long after its walk the next is due: 6 hours while nearly full, else a day. Sooner when 5 GB or more came since
 /// or the walk does not hold: 30 minutes, then 2 hours, then 6 hours while such walks follow each other, so a disk that
-/// never rests is not measured all day. One that did not finish starts at the 2 hours.
+/// never rests is not measured all day. One that did not finish starts at the 2 hours. Always 30 minutes when 20 GB or
+/// more came since, or the disk became nearly full.
 @property (readonly) NSTimeInterval nextWalkAfter;
+/// Where in that row a walk now would stand, kept with it: 0 for one at its ordinary time.
+@property (readonly) uint64_t nextRow;
 @property (readonly) BOOL nearlyFull;                       // under a tenth of the disk is free
 /// "About 140 GB" when MinMacs cannot see about 10 GB or more, else nil. The menu's headline and `minmacs status`.
 @property (readonly, copy, nullable) NSString *headline;

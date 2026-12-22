@@ -16,7 +16,7 @@ locked = [{"path": p, "why": "permission" if p.startswith("/private") else "full
 cleaner = int(float(sys.argv[7]) * g)
 parts = [{"path": "/Applications", "bytes": m - cleaner}] + ([{"path": "/private/var/dirs_cleaner", "bytes": cleaner}] if cleaner else [])
 print(json.dumps({"measured": m, "usedBefore": before, "usedAfter": after, "complete": sys.argv[4] == "1", "fullDisk": sys.argv[5] == "1",
-                  "locked": locked, "lockedCount": len(locked), "parts": parts}))' "$1" "$2" "$3" "$4" "$5" "${6:-}" "${7:-0}"
+                  "locked": locked, "lockedCount": len(locked), "parts": parts, "nearlyFull": True}))' "$1" "$2" "$3" "$4" "$5" "${6:-}" "${7:-0}"
 }
 nd_cleaner=/private/var/dirs_cleaner
 nd_full=$(nd_read 460 20)
@@ -112,20 +112,32 @@ nd_line() { nd_case "$@" | json 'j["observatory"].split(" | ")[0]'; }
 nd_came() { echo "Ca. $1 GiB er kommet til siden forrige måling"; }
 check "noonoo: disk, Observatory's line comes at 5 GiB, stays at 4.5 and goes under 4" "quiet | $(nd_came 5) | $(nd_came 5) | quiet" \
   "$(nd_line "$(nd_near 354.5)" "$nd_flat") | $(nd_line "$(nd_near 355)" "$nd_flat") | $(NN_DISK_SHOWN=$(nd_gb 355) nd_line "$(nd_near 354.6)" "$nd_flat") | $(NN_DISK_SHOWN=$(nd_gb 355) nd_line "$(nd_near 353.9)" "$nd_flat")"
-nd_hides="Ca. 10 GiB på denne disken kan ikke MinMacs se"
-check "noonoo: disk, what leads the line keeps the lead until the other is clearly larger" "$nd_hides | $nd_hides | $(nd_came 14) | $(nd_came 9)" \
-  "$(nd_line "$(nd_near 359)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359) nd_line "$(nd_near 362)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359 362) nd_line "$(nd_near 364)" "$nd_ten") | $(NN_DISK_SHOWN=$(nd_gb 359 364) nd_line "$(nd_near 359)" "$nd_ten")"
+check "noonoo: disk, a new walk starts afresh: what showed about the last one does not hold its line" quiet \
+  "$(NN_DISK_OLDER=1 NN_DISK_SHOWN=$(nd_gb 355) nd_line "$(nd_near 354.6)" "$nd_flat")"
+check "noonoo: disk, with nothing shown before, each state has its line and none ends the process" "$(nd_came 20) | Ca. 10 GiB på denne disken kan ikke MinMacs se | Målingen av disken stemmer ikke lenger | Disken er ikke målt ennå" \
+  "$(nd_line "$(nd_near 370)" "$nd_flat") | $(nd_line "$(nd_near 350)" "$nd_ten") | $(nd_line "$(nd_near 340)" "$nd_flat") | $(nd_line "$(nd_near 350)" -)"
 nd_obs "4.5 GiB of each is 9 GiB not accounted for" "Ca. 5 GiB på denne disken kan ikke MinMacs se | Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer. Ca. 5 GiB er kommet til siden forrige måling." \
   "$(nd_near 354.5)" "$(nd_walk 345.5 350 350 1 1)"
 nd_obs "a walk that nearly finished never says 100 of 100" "Bare en del av disken er målt | Målingen TIME ble ikke ferdig. MinMacs måler igjen av seg selv." "$(nd_read 100 380)" "$(nd_walk 99.8 100 100 0 1)"
 check "noonoo: disk, and neither does the CLI" "About 460 GB used. The last measuring did not finish. MinMacs measures again on its own." \
   "$(nd_case "$nd_full" "$(nd_walk 459.8 460 460 0 1)" | json 'j["words"]')"
-# nd_next <row> <walk> <reading>: the pause after a walk that was the row-th early one.
-nd_next() { nd_case "$3" "$(printf '%s' "$2" | python3 -c 'import json,sys; w=json.load(sys.stdin); w["row"]=int(sys.argv[1]); print(json.dumps(w))' "$1")" | json 'j["next"]'; }
-check "noonoo: disk, a disk that never rests is measured after 30 minutes, 2 hours and then every 6" "1800 7200 21600 21600" \
-  "$(for n in 0 1 2 9; do nd_next $n "$nd_flat" "$(nd_near 370)"; done | paste -sd' ' -)"
-check "noonoo: disk, walks that do not finish wait 2 hours, then 6, and a quiet disk a day whatever came before" "7200 7200 21600 86400" \
+nd_same='{}'
+# nd_row <row> <walk> <reading> [JSON to add]: a walk that was the row-th early one.
+nd_row() { nd_case "$3" "$(printf '%s' "$2" | python3 -c 'import json,sys; w=json.load(sys.stdin); w["row"]=int(sys.argv[1]); w.update(json.loads(sys.argv[2])); print(json.dumps(w))' "$1" "${4:-"$nd_same"}")"; }
+nd_next() { nd_row "$@" | json 'str(int(j["next"])) + ">" + str(j["row"])'; }
+check "noonoo: disk, a disk that never rests is measured after 30 minutes, 2 hours and then every 6" "1800>1 7200>2 21600>2 21600>2" \
+  "$(for n in 0 1 2 9; do nd_next $n "$nd_flat" "$(nd_near 360)"; done | paste -sd' ' -)"
+check "noonoo: disk, walks that do not finish wait 2 hours, then 6, and a quiet disk a day whatever came before" "7200>1 21600>2 21600>2 86400>0" \
   "$(for n in 0 1 2; do nd_next $n "$(nd_walk 120 350 350 0 1)" "$(nd_near 350)"; done | paste -sd' ' -) $(nd_next 2 "$nd_flat" "$(nd_near 351)")"
+nd_low="$(nd_gb 351),0,$((20 * nd_g)),$((494 * nd_g))"
+check "noonoo: disk, after a long pause 20 GiB at once, or a disk that became nearly full, is measured after 30 minutes" "1800>1 1800>1 21600>0" \
+  "$(nd_next 2 "$nd_flat" "$(nd_near 370)") $(nd_next 2 "$nd_flat" "$nd_low" '{"nearlyFull": false}') $(nd_next 2 "$nd_flat" "$nd_low")"
+nd_soon() { json '"snart" in j["observatory"]'; }
+check "noonoo: disk, soon is said only when it is" "True False False" \
+  "$(nd_row 0 "$nd_flat" "$(nd_near 360)" | nd_soon) $(nd_row 2 "$nd_flat" "$(nd_near 360)" | nd_soon) $(NN_DISK_SHOWN=$(nd_gb 355) nd_case "$(nd_near 354.5)" "$nd_flat" | nd_soon)"
+check "noonoo: disk, a walk dated ahead of the clock is no walk, so the disk is measured" "unmeasured" "$(nd_case "$nd_full" "$nd_flat" -48 | json 'j["state"]')"
+check "noonoo: disk, nor is one whose lists hold something else" "unmeasured unmeasured" \
+  "$(nd_row 0 "$nd_flat" "$nd_full" '{"parts": "x"}' | json 'j["state"]') $(nd_row 0 "$nd_flat" "$nd_full" '{"locked": ["x"]}' | json 'j["state"]')"
 nd_over=$(nd_case "$nd_full" "$(nd_walk 470 460 460 1 1 '' 70)")
 check "noonoo: disk, folders that count more than is used are still listed, and the difference is said" "True True True" \
   "$(printf '%s' "$nd_over" | json '" ".join(str(x in j["lines"]) for x in ["     400.0 GB  /Applications", "      70.0 GB  /private/var/dirs_cleaner", "     -10.0 GB  blocks that clones share and that counted twice, or space freed since"])')"

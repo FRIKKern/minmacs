@@ -304,12 +304,15 @@ static int DiskAccount(NSArray<NSString *> *args) {
     MMDiskReading r = { strtoull(n[0].UTF8String, NULL, 10), strtoull(n[1].UTF8String, NULL, 10),
                         strtoull(n[2].UTF8String, NULL, 10), strtoull(n[3].UTF8String, NULL, 10) };
     MMDiskAccount *shown = nil;
+    // The same walk behind them all, unless NN_DISK_OLDER puts what showed on a walk of an hour before.
+    NSDictionary *walk = WalkJSON(args[2], args.count > 3 ? args[3].doubleValue : 0);
+    NSDictionary *behind = Env(@"NN_DISK_OLDER") ? WalkJSON(args[2], 1) : walk;
     for (NSString *used in [Env(@"NN_DISK_SHOWN") componentsSeparatedByString:@","]) {
         MMDiskReading before = r;
         before.used = strtoull(used.UTF8String, NULL, 10);
-        shown = [MMDiskAccount accountOf:WalkJSON(args[2], 0) reading:before now:NSDate.date after:shown];
+        shown = [MMDiskAccount accountOf:behind reading:before now:NSDate.date after:shown];
     }
-    MMDiskAccount *a = [MMDiskAccount accountOf:WalkJSON(args[2], args.count > 3 ? args[3].doubleValue : 0) reading:r now:NSDate.date after:shown];
+    MMDiskAccount *a = [MMDiskAccount accountOf:walk reading:r now:NSDate.date after:shown];
     MMNNView *v = [MMNNView new];
     MMNNRow *row = [MMNNRow new];
     row.name = @"pip cache"; row.section = MMNNCaches; row.freed = 3006477107; row.actionTitle = @"Move to Trash"; row.findingID = @"x";
@@ -321,7 +324,7 @@ static int DiskAccount(NSArray<NSString *> *args) {
     j[@"line"] = m.headerLine ?: @"";
     j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
     j[@"spoken"] = MMNNAccessibility(v);
-    j[@"lines"] = a.lines; j[@"next"] = @(a.nextWalkAfter); j[@"said"] = [a valueForKey:@"said"];
+    j[@"lines"] = a.lines; j[@"next"] = @(a.nextWalkAfter); j[@"row"] = @(a.nextRow); j[@"said"] = [a valueForKey:@"said"];
     j[@"observatory"] = a.observatoryLine ? [NSString stringWithFormat:@"%@ | %@", a.observatoryLine, a.observatoryWhy] : @"quiet";
     PrintJSON(j);
     return 0;

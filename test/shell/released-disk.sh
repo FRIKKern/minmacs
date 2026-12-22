@@ -40,6 +40,15 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   rd_run cli
   check "released: minmacs status and clutter disk read what the app measured" "0 1 1" \
     "$rd_r $(grep -c '^Disk  *About 140 GB MinMacs cannot see' "$rd/cli.out") $(grep -c '^MinMacs cannot see about 140 GB on this disk\.$' "$rd/cli.out")"
+  # A saved file that is JSON but no walk, and one dated ahead of the clock. Any mode but the named ones starts the app and
+  # waits for its line.
+  rd_was=$(cat "$rd_own/core/disk-account.json")
+  printf '[]' >"$rd_own/core/disk-account.json"
+  rd_run list
+  printf '%s' "$rd_was" | python3 -I -c 'import json,sys; w=json.load(sys.stdin); w["at"] += 1e6; print(json.dumps(w))' >"$rd_own/core/disk-account.json"
+  rd_run ahead
+  check "released: a broken saved file, or one from a clock that ran ahead, is measured anew" "$rd_want | walks=1 core=0 children=0 | $rd_want | walks=1 core=0 children=0" \
+    "$(rd_shown list) | $(tail -1 "$rd/list.out") | $(rd_shown ahead) | $(tail -1 "$rd/ahead.out")"
   chmod 700 "$rd_vol/private/var/dirs_cleaner"
   check "released: the measured files are as they were" "keep yes" "$(cat "$rd_user/code/file") $([ -d "$rd_vol/private/var/dirs_cleaner" ] && echo yes || echo no)"
 fi

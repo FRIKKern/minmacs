@@ -15,7 +15,8 @@ pruning older points of those series. This writes only trend points. The app
 starts no cleanup, undo, recovery, import, model call or process, and
 `MMLegacyEffectsAllowed` stays off. It also accounts for the whole disk: from five
 minutes after launch it measures once a day, every 6 hours while nearly full, and
-while the disk keeps changing after 30 minutes, then 2 hours, then every 6 hours.
+while the disk keeps changing after 30 minutes, then 2 hours, then every 6 hours,
+and always after 30 minutes when much came at once or the disk became nearly full.
 At background priority it reads names and sizes on the startup volume, opens no file, and replaces
 `core/disk-account.json` with the result. Compatibility
 CLI verbs still register experts under the M0 read-only guards. Legacy test

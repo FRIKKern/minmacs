@@ -21,6 +21,7 @@ static const uint64_t kGB = 1024ull * 1024 * 1024;           // as MMBytes count
 static const uint64_t kHeadline = 10 * kGB;                  // MinMacs says it first from here
 static const uint64_t kTolerance = 5 * kGB;                  // the sum is named to within this
 static const uint64_t kLetGo = 4 * kGB;                      // and a line that shows stays down to this
+static const uint64_t kJump = 20 * kGB;                      // so much since the last walk is measured soon, always
 static const NSTimeInterval kOld = 36 * 3600;
 static const NSTimeInterval kWalkBudget = 60 * 60;           // at background priority, so it may take its time
 static const NSUInteger kMaxLocked = 200;
@@ -245,7 +246,7 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
                 int sub = [self open:f->name in:fd];
                 if (sub < 0) { int e = errno; [self failed:e at:p ?: (@(self->path) ?: @"?")]; }
                 else {
-                    BOOL more = split && [self->expanded containsObject:p];
+                    BOOL more = split && p && [self->expanded containsObject:p];
                     self->beyond += !fits;
                     [self walk:sub length:fits ? len + 1 + n : len depth:depth + 1 part:split ? [self partAt:p] : part split:more];
                     self->beyond -= !fits;
@@ -346,11 +347,24 @@ static NSString *Ago(NSTimeInterval s) {
     return [NSString stringWithFormat:@"%ld days ago", h / 24];
 }
 
+static BOOL Listed(id list) {
+    if (!list) return YES;
+    if (![list isKindOfClass:NSArray.class]) return NO;
+    for (id x in list) if (![x isKindOfClass:NSDictionary.class] || ![x[@"path"] isKindOfClass:NSString.class]) return NO;
+    return YES;
+}
+
+/// The saved walk when it can be used, else nil, which measures anew. The file may hold any JSON, and a walk dated ahead
+/// of the clock, as after the clock was set back, would otherwise stay fresh until the clock caught up.
+static NSDictionary *Usable(id walk, NSDate *now) {
+    if (![walk isKindOfClass:NSDictionary.class] || ![walk[@"at"] isKindOfClass:NSNumber.class]) return nil;
+    if ([walk[@"at"] doubleValue] > now.timeIntervalSince1970 + 300 || !Num(walk, @"usedBefore") || !Num(walk, @"usedAfter")) return nil;
+    return Listed(walk[@"parts"]) && Listed(walk[@"locked"]) && Listed(walk[@"skipped"]) ? walk : nil;
+}
+
 @implementation MMDiskAccount {
     NSDictionary *_walk;
     NSTimeInterval _age;
-    int _leads;                  // Observatory's line: 0 none of these two, 1 what it cannot see, 2 what came since
-    BOOL _second;                // and the explanation names the other
     uint64_t _counted;           // what the walk's parts add up to, more than _measured when blocks counted twice
 }
 
@@ -361,15 +375,14 @@ static NSString *Ago(NSTimeInterval s) {
 + (instancetype)accountOf:(NSDictionary *)walk reading:(MMDiskReading)r now:(NSDate *)now after:(MMDiskAccount *)shown {
     MMDiskAccount *a = [self new];
     a->_reading = r;
-    a->_walk = [walk isKindOfClass:NSDictionary.class] && [walk[@"at"] isKindOfClass:NSNumber.class] &&
-               Num(walk, @"usedBefore") && Num(walk, @"usedAfter") ? walk : nil;
+    a->_walk = Usable(walk, now);
     uint64_t before = Num(a->_walk, @"usedBefore"), after = Num(a->_walk, @"usedAfter"), found = Num(a->_walk, @"measured");
     a->_age = MAX(0, now.timeIntervalSince1970 - [a->_walk[@"at"] doubleValue]);
     if (!a->_walk) a->_state = MMDiskUnmeasured;
     else if (a->_age > kOld) a->_state = MMDiskOld;
     else if (![a->_walk[@"complete"] isEqual:@YES]) a->_state = MMDiskPartial;
     // Space freed since the walk could have been measured or not, so past the tolerance the split is not known.
-    else if (Apart(before, after) > kTolerance || (after > r.used && after - r.used > (shown.state == MMDiskMoved ? kLetGo : kTolerance)))
+    else if (Apart(before, after) > kTolerance || (after > r.used && after - r.used > ([shown stood:MMDiskMoved on:a->_walk] ? kLetGo : kTolerance)))
         a->_state = MMDiskMoved;
     else a->_state = MMDiskWhole;
 
@@ -451,15 +464,29 @@ static NSString *Ago(NSTimeInterval s) {
     return [out componentsJoinedByString:@" "];
 }
 
-- (NSTimeInterval)nextWalkAfter {
-    if (!self.unsettled) return _nearlyFull ? 6 * 3600 : 24 * 3600;
-    uint64_t row = Num(_walk, @"row");
-    if (_state == MMDiskPartial && !row) row = 1;
-    return row == 0 ? 1800 : row == 1 ? 2 * 3600 : 6 * 3600;
-}
+/// What was written since the walk, also where the split is not known.
+- (uint64_t)came { return Num(_walk, @"usedAfter") < _reading.used ? _reading.used - Num(_walk, @"usedAfter") : 0; }
 
 /// The walk no longer says how the disk stands, so the next comes sooner.
 - (BOOL)unsettled { return _state == MMDiskMoved || _state == MMDiskPartial || (_state == MMDiskWhole && _notYet >= kTolerance); }
+
+/// Much came at once, or the disk became nearly full since the walk. Then the person needs the answer now, however
+/// often the disk was measured before.
+- (BOOL)urgent { return _walk && (self.came >= kJump || (_nearlyFull && ![_walk[@"nearlyFull"] isEqual:@YES])); }
+
+- (NSTimeInterval)nextWalkAfter {
+    if (self.urgent) return 1800;
+    if (!self.unsettled) return _nearlyFull ? 6 * 3600 : 24 * 3600;
+    uint64_t row = MIN(Num(_walk, @"row"), 2) + (_state == MMDiskPartial);
+    return row == 0 ? 1800 : row == 1 ? 2 * 3600 : 6 * 3600;
+}
+
+- (uint64_t)nextRow { return self.urgent ? 1 : self.unsettled ? MIN(Num(_walk, @"row"), 1) + 1 : 0; }
+
+/// YES when this was that state, and said so, about this very walk. NO for nil, as before the first one shows.
+- (BOOL)stood:(MMDiskAccountState)state on:(NSDictionary *)walk {
+    return _state == state && _observatoryLine && [_walk[@"at"] isEqual:walk[@"at"]];
+}
 
 /// Observatory speaks Norwegian and stays calm: nothing while the disk is accounted for to within 5 GiB.
 - (void)sayForObservatoryAfter:(MMDiskAccount *)shown {
@@ -475,17 +502,16 @@ static NSString *Ago(NSTimeInterval s) {
     NSString *again = @"MinMacs måler igjen av seg selv.";
     switch (_state) {
         case MMDiskWhole: {
-            if (_cannotSee + _notYet < (shown->_leads ? kLetGo : kTolerance)) return;
+            if (_cannotSee + _notYet < ([shown stood:MMDiskWhole on:_walk] ? kLetGo : kTolerance)) return;
             // The larger of the two leads. What came since the last walk may be anything, so it is never called hidden.
-            _leads = _notYet > _cannotSee ? 2 : 1;
-            uint64_t lead = shown->_leads == 2 ? _notYet : _cannotSee, other = shown->_leads == 2 ? _cannotSee : _notYet;
-            if (shown->_leads && other <= lead + lead / 4) _leads = shown->_leads;
-            lead = _leads == 2 ? _notYet : _cannotSee; other = _leads == 2 ? _cannotSee : _notYet;
+            BOOL came = _notYet > _cannotSee;
+            uint64_t lead = came ? _notYet : _cannotSee, other = came ? _cannotSee : _notYet;
             // The other is named when the first alone is no reason to say anything, or when it is one itself.
-            _second = other >= kGB && (lead < kTolerance || other >= (shown->_second ? kLetGo : kTolerance));
-            if (_leads == 2) {
+            BOOL both = other >= kGB && (lead < kTolerance || other >= kTolerance);
+            if (came) {
+                NSString *next = self.nextWalkAfter - _age <= 1800 ? @"MinMacs måler snart igjen." : again;
                 _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling", Whole(_notYet)];
-                _observatoryWhy = [NSString stringWithFormat:@"Disken ble målt %@. MinMacs måler snart igjen.%@", when, !_second ? @"" :
+                _observatoryWhy = [NSString stringWithFormat:@"Disken ble målt %@. %@%@", when, next, !both ? @"" :
                                    [NSString stringWithFormat:@" Ca. %llu GiB til kunne den ikke se.", Whole(_cannotSee)]];
                 return;
             }
@@ -496,7 +522,7 @@ static NSString *Ago(NSTimeInterval s) {
             if (self.cleanerLocked) [why addObject:locked];
             else if (!why.count && n) [why addObject:[NSString stringWithFormat:@"%llu %@ låst. Spør den som drifter Mac-en.", n, n == 1 ? @"mappe er" : @"mapper er"]];
             else if (!why.count) [why addObject:@"Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer."];
-            if (_second) [why addObject:[NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling.", Whole(_notYet)]];
+            if (both) [why addObject:[NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling.", Whole(_notYet)]];
             _observatoryWhy = [why componentsJoinedByString:@" "];
             return;
         }
@@ -629,10 +655,10 @@ static BOOL Due(MMDiskReading r, BOOL full, uint64_t *row) {
     if (atomic_exchange(&gAsked, false)) return YES;
     // A walk that gave no result is not tried again at once either.
     if (gTried && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - gTried < 1800 * NSEC_PER_SEC) return NO;
-    if (!gWalk) return YES;
     MMDiskAccount *a = [MMDiskAccount accountOf:gWalk reading:r now:NSDate.date];
+    if (a.state == MMDiskUnmeasured) return YES;                      // none, or none that can be used, so gWalk is one below
     if (full && ![gWalk[@"fullDisk"] isEqual:@YES]) return YES;      // Full Disk Access came on since
-    if (a.unsettled) *row = MIN(Num(gWalk, @"row") + 1, 2);
+    *row = a.nextRow;
     return a->_age >= a.nextWalkAfter;
 }
 
@@ -652,6 +678,7 @@ static void Tick(void) {
     if (!walk || atomic_load(&gStop)) return;
     NSMutableDictionary *kept = [walk mutableCopy];
     kept[@"row"] = @(row);
+    kept[@"nearlyFull"] = r.total && r.free < r.total / 10 ? @YES : @NO;
     gWalk = walk = kept;
     [File() update:^id(id disk) { return walk; }];
     if (ReadNow(&r)) Publish(r);
