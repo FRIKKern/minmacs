@@ -485,7 +485,13 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.observatoryWindow close];
     [self.observatoryTimer invalidate];
     self.observatoryFeed = nil;
-    if (kObservatoryOnly) return;
+    if (kObservatoryOnly) {
+        // Core never started here, so MMCoreStop would stop nothing. Neither of these waits: a walk of the disk that the
+        // process ends has saved nothing, and the last whole account stays.
+        MMPaceStop();
+        MMDiskAccountStop();
+        return;
+    }
     [MMGraph.shared stopObserving:self.graphToken];
     MMCoreStop();
 }
@@ -618,16 +624,24 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     [self.observatoryFeed requestQuiet:!self.observatoryFeed.quiet];
 }
 
+/// The icon's menu on a right-click.
+- (NSMenu *)observatoryMenu {
+    MMObservatoryFeed *feed = self.observatoryFeed;
+    NSMenu *menu = [NSMenu new];
+    menu.autoenablesItems = NO;
+    NSMenuItem *quiet = [menu addItemWithTitle:@"Stay Quiet" action:@selector(toggleQuiet:) keyEquivalent:@""];
+    quiet.target = self;
+    quiet.state = feed.quiet ? NSControlStateValueOn : NSControlStateValueOff;
+    quiet.enabled = feed.canToggle;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Quit MinMacs" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
+    return menu;
+}
+
 - (void)clickObservatory:(NSStatusBarButton *)button {
     MMObservatoryFeed *feed = self.observatoryFeed;
     if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) {
-        NSMenu *menu = [NSMenu new];
-        menu.autoenablesItems = NO;
-        NSMenuItem *quiet = [menu addItemWithTitle:@"Stay Quiet" action:@selector(toggleQuiet:) keyEquivalent:@""];
-        quiet.target = self;
-        quiet.state = feed.quiet ? NSControlStateValueOn : NSControlStateValueOff;
-        quiet.enabled = feed.canToggle;
-        [menu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
+        [self.observatoryMenu popUpMenuPositioningItem:nil atLocation:NSZeroPoint inView:button];
         return;
     }
     if (feed.open) { [self.observatoryWindow close]; return; }
@@ -890,9 +904,16 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 /// The words of a link that act on something: tidy stops, removes and cleans. review and restore do not.
 BOOL MMURLWordsAct(NSArray<NSString *> *words) { return [words.firstObject isEqualToString:@"tidy"]; }
 
+/// The one address besides Settings that the released app follows, letter for letter: install.sh and uninstall.sh open
+/// it. No sender is checked. macOS does not say reliably who opened a link, since `open` may be gone before it arrives,
+/// and a wrong no would stop every upgrade. A web page that opens it can only end the measuring until MinMacs opens
+/// again: nothing is lost, and nothing else happens.
+static BOOL IsPlainQuit(NSURL *u) { return [u.absoluteString.lowercaseString isEqualToString:@"minmacs://quit"]; }
+
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     for (NSURL *u in urls) {
         MMRoute *r = MMRouteURL(u, nil);
+        if (kObservatoryOnly && IsPlainQuit(u)) { [NSApp terminate:nil]; continue; }
         if (kObservatoryOnly && r.kind != MMRouteSettings) continue;
         if (!MMLegacyEffectsAllowed() && r.kind != MMRouteSettings && r.kind != MMRouteAsk) continue;
         switch (r.kind) {

@@ -369,3 +369,5 @@ void MMPaceStop(void) {
     if (gTimer) dispatch_source_cancel(gTimer);
     gTimer = nil;
 }
+
+BOOL MMPaceRunning(void) { return gTimer != nil; }

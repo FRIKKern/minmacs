@@ -125,6 +125,9 @@ void MMPaceStart(void);
 NSTimeInterval MMPaceRetryAfter(NSInteger failures);
 /// One sampling pass on the pace queue. While the log is not open it only tries to open it, MMPaceRetryAfter.
 void MMPaceTick(void);
+/// Stops the timer and waits for nothing. A tick under way writes its point whole or not at all.
 void MMPaceStop(void);
+/// Whether the timer runs. Main thread, as MMPaceStart and MMPaceStop.
+BOOL MMPaceRunning(void);
 
 NS_ASSUME_NONNULL_END
