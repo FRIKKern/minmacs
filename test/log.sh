@@ -44,6 +44,8 @@ if [ "$lg_r" = 0 ]; then
   lg_run log-undo
   echo "-- identical failures fold into one entry"
   lg_run log-fold
+  echo "-- a setting changed outside MinMacs gets its row at the next start, issue #153"
+  lg_run log-outside
   # The read is a range of the (tbl, row) index for each table, so its cost does not grow with the log.
   lg_plan=$(/usr/bin/sqlite3 "$lg_dir/home-log-words/minmacs.sqlite" "EXPLAIN QUERY PLAN SELECT * FROM (SELECT row FROM rows WHERE tbl = 'undo' AND row < 9e18 ORDER BY row DESC LIMIT 600) UNION ALL SELECT * FROM (SELECT row FROM rows WHERE tbl = 'setting' AND row < 9e18 ORDER BY row DESC LIMIT 600) ORDER BY row DESC LIMIT 600" 2>&1)
   check "log: each table's part is a search of the index rows_tbl, never a scan of the log" "2 0" \
@@ -165,6 +167,8 @@ check "log: every pref of review.model is written through MMSetSetting, with who
   "$(grep -rn 'MMSetPref(MMReviewModelKey' Sources | grep -c .)"
 check "log: Show One Icon and the old removal choice are written through MMSetSetting, with who, issue #153" "0 0 1 1" \
   "$(grep -rn 'MMSetPref(MMOneIconKey' Sources | grep -c .) $(grep -rn 'MMSetPref(MMRemovalKey' Sources | grep -c .) $(grep -c 'MMSetSetting(MMOneIconKey, @(on), @"settings")' Sources/Shell/MMShell.m) $(grep -c 'MMSetSetting(MMRemovalKey, nil, @"start")' Sources/Core/Act/MMRemoval.m)"
+check "log: Core's start looks for settings changed outside MinMacs once, before it clears the old removal choice, issue #153" "1 yes" \
+  "$(grep -rc 'MMLogSettingsChangedOutside(' Sources --include='*.m' | awk -F: '$1 != "Sources/Core/Store/MMLog.m" {s+=$2} END {print s+0}') $(awk '/MMLogSettingsChangedOutside\(log\)/ {o=NR} /MMRemovalForgetOldChoice\(\)/ {c=NR} END {print (o && c && o < c) ? "yes" : "no"}' Sources/Core/MMCore.m)"
 check "log: the login switch, Start, the unattended skip of the welcome and the old Settings window log the login item" "3 1" \
   "$(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMWindowController.m) $(grep -c 'MMLogSetting(MMWindowLoginKey' Sources/Shell/MMShell.m)"
 check "log: the keep-awake switches write undo records, so they need no setting row" "2 0" \

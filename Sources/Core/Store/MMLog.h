@@ -79,12 +79,21 @@ extern NSString *const MMLogSettingTable;               // @"setting"
 /// The table of keeps, one row per keep given or ended: {key, name, until, by}.
 extern NSString *const MMLogKeepTable;                  // @"keep"
 /// The one writer of a setting row. key is the pref, such as "locohost.mode", or "core.login" for the login item.
-/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome", "start".
+/// old and now are plain values, nil for none. by says who: "window", "settings", "cli", "migration", "welcome", "start",
+/// or "outside" for a change MinMacs found and did not make, MMLogSettingsChangedOutside.
 /// A change to the same value writes nothing. Safe from any queue: from main in the app the write goes to the log's
 /// own queue, MMLogWhenOpen, so main never touches SQLite.
 void MMLogSetting(NSString *key, id old, id now, NSString *by);
 /// MMSetPref, and its row through MMLogSetting with the value it held before.
 void MMSetSetting(NSString *key, id value, NSString *by);
+/// How many of the newest setting rows MMLogSettingsChangedOutside reads.
+enum { MMLogSettingsLookBack = 5000 };
+/// Issue #153. A setting changed where MinMacs could not see it, as by `defaults write`, gets its row: for each key
+/// the setting table names, the pref as it stands now is compared with the newest row's new value, and a difference
+/// is a row by "outside", from that value to the pref's. core.login, which no pref holds, and insomnia.*, which Keep
+/// Awake's undo records change, are left out. A key the log never named has no value to compare. Core's start calls
+/// it off main, before it writes any setting itself. Returns the keys it wrote a row for.
+NSArray<NSString *> *MMLogSettingsChangedOutside(MMLog *log);
 
 #pragma mark Runs
 

@@ -386,6 +386,27 @@ void MMSetSetting(NSString *key, id value, NSString *by) {
     MMLogSetting(key, old, value, by);
 }
 
+NSArray<NSString *> *MMLogSettingsChangedOutside(MMLog *log) {
+    if (!log || !MMLegacyEffectsAllowed()) return @[];
+    // Newest first, so the first row of a key is the value the log last saw. A row is written only on a change, so
+    // the newest rows reach back past every key's last one.
+    NSArray<MMLogEntry *> *rows = [log rows:@[MMLogSettingTable] before:0 limit:MMLogSettingsLookBack];
+    NSMutableSet<NSString *> *seen = [NSMutableSet new];
+    NSMutableArray<NSString *> *out = [NSMutableArray new];
+    for (MMLogEntry *r in rows) {
+        NSString *key = [r.body[@"key"] isKindOfClass:NSString.class] ? r.body[@"key"] : r.subject;
+        if (!key.length || [seen containsObject:key]) continue;
+        [seen addObject:key];
+        // The login item is no pref, and Keep Awake's switches change their prefs through undo records.
+        if ([key isEqualToString:@"core.login"] || [key hasPrefix:@"insomnia."]) continue;
+        id was = Plain(r.body[@"new"]), now = Plain(MMPref(key));
+        if ([was isEqual:now]) continue;
+        MMLogSetting(key, was, now, @"outside");
+        [out addObject:key];
+    }
+    return out;
+}
+
 #pragma mark - Runs
 
 NSString *const MMLogRunTable = @"run";
