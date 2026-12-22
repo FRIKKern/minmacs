@@ -142,7 +142,9 @@ elif [ "$INSTALLED" != true ]; then UPDATE=1
 elif [ "$HAVE" = "$CANARY" ]; then :
 elif ver_lt "${HAVE_V:-0}" "$CANARY_V"; then UPDATE=1
 elif ver_lt "$CANARY_V" "${HAVE_V:-0}"; then warn "MinMacs $HAVE is newer than the newest canary, $CANARY, so it stays"
-elif [ "$MODE" = fleet ]; then UPDATE=1            # same version, another commit: a fleet Mac runs the canary exactly
+# Same version, another commit: canary.sh update decides from the commits the canary lists, and takes only a newer one.
+elif [ "$MODE" = fleet ] && grep -q '"contains"' "$TMP/build.json"; then UPDATE=1
+elif [ "$MODE" = fleet ]; then warn "MinMacs $HAVE stays: the newest canary, $CANARY, does not list the commits it contains, so it may be older"
 else warn "MinMacs $HAVE is not the newest canary, $CANARY. It stays, as this is a person's Mac. To take the canary: tools/canary.sh update"
 fi
 
@@ -167,7 +169,9 @@ if [ "$UPDATE" = 1 ]; then
   fi
 fi
 if [ "$INSTALLED" = true ] && [ -n "$CANARY" ] && [ "$HAVE" = "$CANARY" ]; then done_ "MinMacs $HAVE, the newest canary, is installed"
-elif [ "$INSTALLED" = true ]; then done_ "MinMacs ${HAVE:-?} is installed"
+elif [ "$INSTALLED" = true ]; then
+  done_ "MinMacs ${HAVE:-?} is installed"
+  if [ "$UPDATE" = 1 ] && [ "$DRY" = 0 ]; then warn "MinMacs ${HAVE:-?} is not the newest canary, $CANARY. The lines of canary.sh update above say why"; fi
 elif [ "$MODE" = check ]; then need "MinMacs is not installed" "$UPDATE_CMD"; fi
 
 # ---- 2. The mode ----

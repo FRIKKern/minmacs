@@ -47,20 +47,22 @@ static NSString *AskThenAct(NSString *tree, NSString *path, SwapAct act, void (^
     return [NSString stringWithFormat:@"%@|%@", YN(ok), Or(why)];
 }
 
-/// Runs act, with swap made once, right after the wall's places were read: the last thing asked by path.
-static void SwapAfterWall(void (^swap)(void), void (^act)(void)) {
+/// Runs act, with swap made once, right after the wall's places were read for the nth time.
+static void SwapAfterWalls(int nth, void (^swap)(void), void (^act)(void)) {
     Method m = class_getClassMethod(MMRemovalPlaces.class, @selector(placesFor:));
     IMP was = method_getImplementation(m);
     MMRemovalPlaces *(*call)(id, SEL, NSString *) = (void *)was;
-    __block BOOL did = NO;
+    __block int left = nth;
     IMP mine = imp_implementationWithBlock(^MMRemovalPlaces *(id me, NSString *path) {
         MMRemovalPlaces *p = call(me, @selector(placesFor:), path);
-        if (!did) { did = YES; swap(); }
+        if (left > 0 && --left == 0) swap();
         return p;
     });
     method_setImplementation(m, mine);
     @try { act(); } @finally { method_setImplementation(m, was); imp_removeBlock(mine); }
 }
+/// The same the first time: the last thing asked by path.
+static void SwapAfterWall(void (^swap)(void), void (^act)(void)) { SwapAfterWalls(1, swap, act); }
 /// The same with swap made once, right after the first size was read.
 static void SwapAfterSize(void (^swap)(void), void (^act)(void)) {
     Method m = class_getClassMethod(MMSizer.class, @selector(quick:));
