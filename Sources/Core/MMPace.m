@@ -2,6 +2,7 @@
 #import "Core/MMStabilization.h"
 #import "Core/MMPace.h"
 #import "Core/Graph/MMHistory.h"
+#import "Core/Graph/MMHistoryWeek.h"
 #import "Core/Graph/MMGraph.h"
 #import "Core/Know/MMClutter.h"
 #import "Core/Review/MMReview.h"
@@ -19,6 +20,7 @@ const NSTimeInterval MMPaceMinInterval = 600;
 const NSTimeInterval MMPaceMaxInterval = 6 * 3600;
 const NSTimeInterval MMPaceWindow = 3 * 3600;
 const NSTimeInterval MMPaceMaxPairGap = 30 * 60;
+const NSTimeInterval MMPaceStaleAfter = 2 * 3600;
 const NSInteger MMPaceMinPoints = 4;
 const NSTimeInterval MMPaceMinSpan = 20 * 60;
 const NSTimeInterval MMPaceTrashWindowDefault = 24 * 3600;
@@ -64,6 +66,7 @@ MMPaceFit MMPaceFitOf(NSData *points, NSTimeInterval now) {
     f.span = kept[k - 1].at - kept[0].at;
     f.newestFree = kept[k - 1].value;
     f.newestAt = kept[k - 1].at;
+    if (now - f.newestAt >= MMPaceStaleAfter) return f;   // nothing newer was measured, so there is no rate now
     if (f.points < MMPaceMinPoints || f.span < MMPaceMinSpan) return f;
     // Theil-Sen over the pairs no further apart than the pair gap: a pair across a longer gap is never fitted.
     NSMutableData *slopeData = [NSMutableData dataWithLength:k * k / 2 * sizeof(double) + sizeof(double)];
@@ -229,10 +232,16 @@ NSDictionary *MMPaceNowJSON(MMLog *log, NSTimeInterval now) {
     if (now <= 0) now = NSDate.date.timeIntervalSince1970;
     uint64_t f, t;
     DiskNow(&f, &t);
-    MMPaceFit fit = log ? MMPaceFitOf([log points:MMPaceSeries since:[NSDate dateWithTimeIntervalSince1970:now - MMPaceWindow]], now)
-                        : (MMPaceFit){NO, 0, 0, 0, 0, 0, 0};
+    // The whole series, 12 hours of points, so the newest is known even when it is older than the window.
+    NSData *points = [log points:MMPaceSeries since:nil];
+    MMPaceFit fit = points ? MMPaceFitOf(points, now) : (MMPaceFit){NO, 0, 0, 0, 0, 0, 0};
     MMPaceDecision d = MMPaceDecide(fit, f, t);
     NSMutableDictionary *j = [MMPaceJSON(fit, d, f, t) mutableCopy];
+    NSTimeInterval newest = 0;
+    const MMTrendPoint *p = points.bytes;
+    for (NSUInteger i = 0; i < points.length / sizeof *p; i++) if (p[i].at <= now) newest = MAX(newest, p[i].at);
+    j[@"newestAt"] = newest > 0 ? @(newest) : NSNull.null;
+    j[@"stale"] = @(newest > 0 && now - newest >= MMPaceStaleAfter);
     MMLogEntry *last = log ? [log rows:@[MMPaceTable] before:0 limit:1].firstObject : nil;
     j[@"lastRun"] = last ? @(last.at.timeIntervalSince1970) : NSNull.null;
     j[@"lastRunWhy"] = [last.body[@"why"] isKindOfClass:NSString.class] ? last.body[@"why"] : NSNull.null;
@@ -248,6 +257,27 @@ static double NewestDisk(MMHistoryView *v) {
         if (m.passes && m.megabytes >= 0) return m.megabytes * 1048576.0;
     }
     return -1;
+}
+
+/// Each ended hour that has 5-minute points and no hourly point yet gets one, their mean. The points are in the log, so
+/// an hour MinMacs quit in is kept at the next start. Once an hour. Pace queue only.
+static void KeepHours(MMLog *log, NSTimeInterval now) {
+    static NSTimeInterval kept;
+    NSTimeInterval current = floor(now / 3600) * 3600, from = current - kKeep;
+    if (kept == current) return;
+    kept = current;
+    NSDate *since = [NSDate dateWithTimeIntervalSince1970:from];
+    NSData *have = [log points:MMHistoryWeekDisk since:since], *points = [log points:MMPaceSeries since:since];
+    const MMTrendPoint *h = have.bytes, *p = points.bytes;
+    for (NSTimeInterval hour = from; hour < current; hour += 3600) {
+        BOOL held = NO;
+        for (NSUInteger i = 0; i < have.length / sizeof *h; i++) held |= h[i].at >= hour && h[i].at < hour + 3600;
+        double sum = 0;
+        NSUInteger n = 0;
+        for (NSUInteger i = 0; i < points.length / sizeof *p; i++)
+            if (p[i].at >= hour && p[i].at < hour + 3600) { sum += p[i].value; n++; }
+        if (n && !held) MMHistoryWeekWrite(log, hour, -1, sum / n, now);   // -1: no memory is measured here
+    }
 }
 
 static void Run(MMPaceFit fit, MMPaceDecision d, uint64_t freeBytes, NSTimeInterval now, MMLog *log) {
@@ -273,10 +303,14 @@ void MMPaceTick(void) {
     MMLog *log = MMLog.shared;
     if (!log) return;
     NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    double newest = NewestDisk(MMHistory.shared.latest);
-    if (newest >= 0) MMPaceNote(log, newest, now);
     uint64_t f, t;
     DiskNow(&f, &t);
+    double newest = NewestDisk(MMHistory.shared.latest);
+    if (newest >= 0) MMPaceNote(log, newest, now);
+    else if (t) {   // no graph fills the history, as in the release app: the volume's own number, and the hours from it
+        MMPaceNote(log, f, now);
+        KeepHours(log, now);
+    }
     MMPaceFit fit = MMPaceFitOf([log points:MMPaceSeries since:[NSDate dateWithTimeIntervalSince1970:now - MMPaceWindow]], now);
     MMPaceDecision d = MMPaceDecide(fit, f, t);
     os_unfair_lock_lock(&gLock);
@@ -301,6 +335,8 @@ void MMPaceStart(void) {
     if (gTimer) return;
     dispatch_queue_t q = MMQueue(@"core", @"pace", QOS_CLASS_UTILITY);
     gTimer = MMTimer(q, 60, 10, ^{ MMPaceTick(); });
+    // A read-only tick only measures, so the first need not wait a minute.
+    if (!MMLegacyEffectsAllowed()) dispatch_async(q, ^{ MMPaceTick(); });
 }
 
 void MMPaceStop(void) {

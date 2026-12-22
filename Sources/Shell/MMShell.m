@@ -7,6 +7,7 @@
 #import <QuartzCore/CATransaction.h>
 #endif
 #import "Core/MMCore.h"
+#import "Core/MMPace.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
 #import "UI/MMUI.h"
@@ -381,9 +382,13 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 
 /// The launch after the instance check, shared with the bench's headless start.
 - (void)launch {
-    // Do not open the legacy log, socket, graph or expert clocks. Ignore
+    // Do not open the legacy socket, graph or expert clocks. Ignore
     // old icon preferences even when this build inherits a 1.x home.
+    // The log opens for one thing: the pace keeps the disk's free space in it. MMCoreStart is never called, so none of
+    // its recovery, import or cleanup runs, and MMPaceTick stops before its own in a read-only build.
     if (kObservatoryOnly) {
+        MMLogOpenOffMain();
+        MMPaceStart();
         MMExpertItem *one = [MMExpertItem new];
         one.shell = self;
         self.items = [NSMutableArray arrayWithObject:one];

@@ -65,6 +65,10 @@ static void Fit(void) {
     // Points only far apart: each pair spans a gap, so nothing is fitted.
     MMPaceFit apart = MMPaceFitOf(Points(5, now - 2.9 * 3600, 2400, ^double(NSInteger i, NSTimeInterval at) { return 100 * GiB - i * GiB; }), now);
     T(@"pace: points 40 minutes apart give no pairs and are not measured", @"not measured 0", [NSString stringWithFormat:@"%@ %ld", Rate(apart), (long)apart.pairs]);
+    // Stopped: a good hour of points whose newest is 2 hours old gives no rate, and one 5 minutes newer still does.
+    double (^fall)(NSInteger, NSTimeInterval) = ^double(NSInteger i, NSTimeInterval at) { return 200 * GiB - i * GiB; };
+    T(@"pace: with the newest point 2 hours old there is no rate, and just before that there is", @"not measured 12.00", [NSString stringWithFormat:@"%@ %@",
+      Rate(MMPaceFitOf(Points(10, now - 2 * 3600 - 9 * 300, 300, fall), now)), Rate(MMPaceFitOf(Points(10, now - 2 * 3600 - 8 * 300, 300, fall), now))]);
     // The window: points older than 3 hours, or after now, are left out.
     NSData *old = Points(20, now - 8 * 3600, 300, ^double(NSInteger i, NSTimeInterval at) { return 500 * GiB - i * 5 * GiB; });
     NSData *fresh = Points(20, now - 100 * 60, 300, ^double(NSInteger i, NSTimeInterval at) { return 200 * GiB - i * 0.25 * GiB; });

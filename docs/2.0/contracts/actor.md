@@ -8,7 +8,12 @@ adapter. The daemon and probe have no UI dependencies.
 ## Release boundary
 
 The ordinary app starts Observatory directly. It ignores old icon preferences
-and never starts the legacy graph, expert clocks, log or socket. Compatibility
+and never starts the legacy graph, expert clocks or socket. It opens the legacy
+log, `minmacs.sqlite`, for one purpose. Once a minute it reads the home
+volume's free space and keeps it as one point per 5 minutes and one per hour,
+pruning older points of those series. This writes only trend points. The app
+starts no cleanup, undo, recovery, import, model call or process, and
+`MMLegacyEffectsAllowed` stays off. Compatibility
 CLI verbs still register experts under the M0 read-only guards. Legacy test
 executables keep the old graph and isolated fixtures.
 
@@ -228,7 +233,9 @@ and put-back. Studio hosts are also stopped independently of the marker.
 
 ## One-time import
 
-Run `minmacs-act migrate` with both writers stopped. The mover locks the
+Run `minmacs-act migrate` with both writers stopped. The app is one of them,
+since it keeps the disk's free space in the legacy database. Quit it first and
+leave it closed until the import has finished. The mover locks the
 service and legacy database, clones the database and any WAL and shared
 memory files, checkpoints the copy, and reads its immutable URI with
 `/usr/bin/sqlite3`. No SQLite API is linked into the actor.
