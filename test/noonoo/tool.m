@@ -17,7 +17,10 @@
 //   tool disk-account <used,others,free,total> <walk JSON, or -> [hours old]   the account of made-up numbers, with the
 //                                                 menu's header and summary as they fit the menu
 //   tool disk-walk <root> <home> <full 0|1> <budget> [file]   one walk of the volume at root, with what the volume says;
-//                                                 file grows by 1 MB once the walk has begun
+//                                                 file grows by 1 MB once the walk has begun. crossed counts
+//                                                 the folders it entered on another volume. NN_DISK_HOOK is a command run once
+//                                                 the walk has begun, or, with NN_DISK_LATE, right before it opens the folder of
+//                                                 that name. NN_DISK_NO=mounts or reading makes that read fail
 //   tool disk-save <walk JSON>                    keeps a walk as the app does, timed now
 //   tool tail                                     cuts of a tool output tail inside, before and in a flag after an emoji
 // NN_RUNNING_APPS names the bundle ids that count as running, comma separated, for the rows' quitFirst.
@@ -41,6 +44,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <objc/runtime.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 
 // MMClutterItem reads an item back from JSON in its own file; the dryrun command builds one with several members.
@@ -309,13 +314,39 @@ static int DiskAccount(NSArray<NSString *> *args) {
     j[@"line"] = m.headerLine ?: @"";
     j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
     j[@"spoken"] = MMNNAccessibility(v);
-    j[@"lines"] = a.lines;
+    j[@"lines"] = a.lines; j[@"next"] = @(a.nextWalkAfter); j[@"said"] = [a valueForKey:@"said"];
     j[@"observatory"] = a.observatoryLine ? [NSString stringWithFormat:@"%@ | %@", a.observatoryLine, a.observatoryWhy] : @"quiet";
     PrintJSON(j);
     return 0;
 }
 
+static Method Swap(Class c, NSString *name, id block, IMP *was) {
+    Method m = class_getInstanceMethod(c, NSSelectorFromString(name));
+    if (m && was) *was = method_getImplementation(m);
+    if (m) method_setImplementation(m, imp_implementationWithBlock(block));
+    return m;
+}
+
 static int DiskWalk(NSArray<NSString *> *args) {
+    struct stat root;
+    if (stat(args[1].fileSystemRepresentation, &root) != 0) return 1;
+    dev_t dev = root.st_dev;
+    __block int crossed = 0, hooked = 0;
+    static IMP walked, opened;
+    NSString *hook = Env(@"NN_DISK_HOOK"), *late = Env(@"NN_DISK_LATE");
+    Class walker = NSClassFromString(@"MMDiskWalker"), meta = object_getClass(MMDiskAccount.class);
+    Swap(walker, @"walk:length:depth:part:split:", ^(id me, int fd, size_t len, int depth, id part, BOOL split) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_dev != dev) crossed++;
+        if (!depth && hook && !late) hooked = system(hook.UTF8String) == 0;
+        ((void (*)(id, SEL, int, size_t, int, id, BOOL))walked)(me, NSSelectorFromString(@"walk:length:depth:part:split:"), fd, len, depth, part, split);
+    }, &walked);
+    if (late) Swap(walker, @"open:in:", ^int(id me, const char *name, int fd) {
+        if (!strcmp(name, late.UTF8String)) hooked = system(hook.UTF8String) == 0;
+        return ((int (*)(id, SEL, const char *, int))opened)(me, NSSelectorFromString(@"open:in:"), name, fd);
+    }, &opened);
+    if ([Env(@"NN_DISK_NO") isEqualToString:@"mounts"]) Swap(meta, @"readMounts:", ^int(id me, struct statfs **out) { return -1; }, NULL);
+    if ([Env(@"NN_DISK_NO") isEqualToString:@"reading"]) Swap(meta, @"readVolume:into:", ^BOOL(id me, NSString *path, MMDiskReading *out) { return NO; }, NULL);
     __block BOOL grown = args.count < 6;
     NSDictionary *walk = MMDiskWalk(args[1], args[2], args[3].boolValue, args[4].doubleValue, ^BOOL {
         if (!grown) {
@@ -328,10 +359,11 @@ static int DiskWalk(NSArray<NSString *> *args) {
         return NO;
     });
     MMDiskReading r;
-    if (!walk || !MMReadDisk(args[1], &r)) return 1;
+    if (!walk) { printf("no walk\n"); return 0; }
+    if (!MMReadDisk(args[1], &r)) return 1;
     MMDiskAccount *a = [MMDiskAccount accountOf:walk reading:r now:NSDate.date];
     NSMutableDictionary *j = [walk mutableCopy];
-    j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
+    j[@"crossed"] = @(crossed); j[@"hooked"] = @(hooked); j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
     j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet);
     j[@"adds"] = a.measured + a.notYet + a.cannotSee == r.used ? @YES : @NO;
     PrintJSON(j);

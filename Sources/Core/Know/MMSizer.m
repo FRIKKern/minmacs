@@ -121,9 +121,12 @@ static void WalkDir(int dirfd, dev_t dev, BOOL atRoot, MMSize *size, BOOL (^stop
 }
 
 int MMSizerEachEntry(int dirfd, BOOL (^visit)(const MMSizerEntry *)) {
+    // Without FSOPT_PACK_INVAL_ATTRS each entry holds only the attributes its returned set names, in bit order: a folder
+    // its mount status, a file its links and size.
     struct attrlist al = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
         .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID,
+        .dirattr = ATTR_DIR_MOUNTSTATUS,
         .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
         .forkattr = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONE_REFCNT,
     };
@@ -132,19 +135,40 @@ int MMSizerEachEntry(int dirfd, BOOL (^visit)(const MMSizerEntry *)) {
     if (!buf) return ENOMEM;
     int error = 0;
     for (BOOL more = YES; more;) {
-        int n = getattrlistbulk(dirfd, &al, buf, kBuf, FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED);
+        int n = getattrlistbulk(dirfd, &al, buf, kBuf, FSOPT_ATTR_CMN_EXTENDED);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) error = errno;
         if (n <= 0) break;
         const char *entry = buf;
         for (int i = 0; more && i < n; i++) {
-            uint32_t len; memcpy(&len, entry, sizeof len);
-            MMFileFacts f = {0}; fsobj_type_t type = VNON; const char *name = "";
-            Unpack(entry, &f, &type, &name);
-            entry += len;
-            MMSizerEntry e = { .name = name, .dev = f.dev, .file = type == VREG, .folder = type == VDIR, .links = f.links,
-                               .fileID = f.fileID, .allocated = f.alloc, .privateBytes = f.hasPriv ? f.priv : 0, .cloneID = f.cloneID,
-                               .sharesWithClones = f.hasClone && f.cloneID && f.hasRefcnt && f.refcnt > 1 && (f.flags & EF_MAY_SHARE_BLOCKS) };
+            uint32_t size; memcpy(&size, entry, sizeof size);
+            const char *at = entry + sizeof size;
+            entry += size;
+            attribute_set_t got; memcpy(&got, at, sizeof got); at += sizeof got;
+            MMSizerEntry e = { .name = "", .links = 1 };
+            fsobj_type_t type = VNON;
+            uint64_t flags = 0;
+            uint32_t holders = 0, mount = 0;
+            #define TAKE(set, bit, field) if ((set) & (bit)) { memcpy(&(field), at, sizeof(field)); at += sizeof(field); }
+            if (got.commonattr & ATTR_CMN_NAME) {
+                attrreference_t name; memcpy(&name, at, sizeof name);
+                e.name = at + name.attr_dataoffset; at += sizeof name;
+            }
+            TAKE(got.commonattr, ATTR_CMN_DEVID, e.dev)
+            TAKE(got.commonattr, ATTR_CMN_OBJTYPE, type)
+            TAKE(got.commonattr, ATTR_CMN_FILEID, e.fileID)
+            TAKE(got.dirattr, ATTR_DIR_MOUNTSTATUS, mount)
+            TAKE(got.fileattr, ATTR_FILE_LINKCOUNT, e.links)
+            TAKE(got.fileattr, ATTR_FILE_ALLOCSIZE, e.allocated)
+            TAKE(got.forkattr, ATTR_CMNEXT_PRIVATESIZE, e.privateBytes)
+            TAKE(got.forkattr, ATTR_CMNEXT_CLONEID, e.cloneID)
+            TAKE(got.forkattr, ATTR_CMNEXT_EXT_FLAGS, flags)
+            TAKE(got.forkattr, ATTR_CMNEXT_CLONE_REFCNT, holders)
+            #undef TAKE
+            if (!*e.name) continue;
+            e.file = type == VREG; e.folder = type == VDIR;
+            e.mounted = (mount & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER)) != 0;
+            e.sharesWithClones = e.cloneID && holders > 1 && (flags & EF_MAY_SHARE_BLOCKS);
             more = visit(&e);
         }
     }

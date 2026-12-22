@@ -14,6 +14,8 @@
 // removal: without Full Disk Access it leaves alone every folder macOS would ask the person about.
 #import <Foundation/Foundation.h>
 
+struct statfs;
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// One reading of a volume, in bytes. others is what the rest of its container uses.
@@ -23,8 +25,10 @@ BOOL MMReadDisk(NSString *path, MMDiskReading *out);
 
 /// Walks the volume mounted at root, on root's own device only. home is the home folder relative to root.
 /// {at, complete, usedBefore, usedAfter, measured, files, fullDisk, parts: [{path, bytes}], lockedCount,
-///  locked: [{path, why}]}, why being "permission" or "fullDisk". Paths start at "/", without root. nil when root
-/// cannot be read. Blocks up to budget seconds; stop may end it sooner.
+///  locked: [{path, why}], skipped: [{path, why}]}, why being "permission" or "fullDisk", and for skipped "mounts" for
+/// /Volumes or "deep". Paths start at "/", without root. nil when root, its volume's own numbers or the list of
+/// mounted volumes cannot be read: with no such list no walk starts. It never opens a folder another volume is mounted
+/// on, one mounted during the walk included. Blocks up to budget seconds; stop may end it sooner.
 NSDictionary *_Nullable MMDiskWalk(NSString *root, NSString *_Nullable home, BOOL fullDisk, NSTimeInterval budget,
                                    BOOL (^_Nullable stop)(void));
 
@@ -46,6 +50,9 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 @property (readonly) MMDiskReading reading;
 /// used == measured + notYet + cannotSee, always.
 @property (readonly) uint64_t measured, notYet, cannotSee;
+/// How long after its walk the next is due: 30 minutes when 5 GB or more came since, or it does not hold; 2 hours when
+/// it did not finish; else 6 hours while nearly full, and a day.
+@property (readonly) NSTimeInterval nextWalkAfter;
 @property (readonly) BOOL nearlyFull;                       // under a tenth of the disk is free
 /// "About 140 GB" when MinMacs cannot see about 10 GB or more, else nil. The menu's headline and `minmacs status`.
 @property (readonly, copy, nullable) NSString *headline;
@@ -55,8 +62,8 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 @property (readonly, copy, nullable) NSString *words;
 /// "27 GB left", while nearly full or with a headline.
 @property (readonly, copy, nullable) NSString *leftWords;
-/// The same for Observatory, in its Norwegian: one line and one explanation, or nil when the disk is accounted for to
-/// within 5 GB. A missing, unfinished or old walk is said as it is, with when it ran.
+/// The same for Observatory, in its Norwegian and its GiB: one line and one explanation, or nil when the disk is
+/// accounted for to within 5 GiB. What came since the last walk counts as not accounted for. A missing, unfinished or old walk is said as it is, with when it ran.
 @property (readonly, copy, nullable) NSString *observatoryLine, *observatoryWhy;
 /// The whole account in lines, for `clutter disk`.
 @property (readonly) NSArray<NSString *> *lines;
@@ -71,6 +78,8 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 + (nullable NSString *)volume;
 /// MMReadDisk, as the timer and the walk ask it.
 + (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out;
+/// getmntinfo_r_np, as the walk asks it: the count, and a buffer the caller frees.
++ (int)readMounts:(struct statfs *_Nullable *_Nonnull)out;
 /// Seconds from the start to the first look at whether a walk is due, and between two looks.
 + (NSTimeInterval)every;
 @end

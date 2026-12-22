@@ -60,8 +60,9 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     Class meta = object_getClass(MMDiskAccount.class);
     Swap(meta, @selector(volume), ^NSString *(id me) { return volume; });
     // A volume that says it uses 140 GB, so all but the small files here is out of sight.
+    __block uint64_t grown = 0;
     Swap(meta, @selector(readVolume:into:), ^BOOL(id me, NSString *path, MMDiskReading *out) {
-        *out = (MMDiskReading){ 140ull << 30, 14ull << 30, 20ull << 30, 174ull << 30 };
+        *out = (MMDiskReading){ (140ull << 30) + grown, 14ull << 30, 20ull << 30, 500ull << 30 };
         return [path isEqualToString:volume];
     });
     if ([mode isEqualToString:@"cli"]) {                  // the CLI beside the app: it has no app to ask and never walks
@@ -109,8 +110,14 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
         printf("first %s\n", shown().UTF8String);
     }
     Until(30, ^BOOL { return [shown() hasPrefix:@"Ca. "]; });
+    printf("then %s\n", shown().UTF8String);
+    if ([mode isEqualToString:@"measure"]) {
+        grown = 150ull << 30;
+        Until(20, ^BOOL { return [shown() containsString:@"kommet til"]; });
+        printf("grown %s\n", shown().UTF8String);
+    }
     pid_t children[8];
-    printf("then %s\nwalks=%d core=%d children=%d\n", shown().UTF8String, walks, MMCoreRunning(),
+    printf("walks=%d core=%d children=%d\n", walks, MMCoreRunning(),
            proc_listchildpids(getpid(), children, sizeof children));
     [shell.observatoryWindow close];
     return 0;

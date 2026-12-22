@@ -30,6 +30,7 @@ typedef struct {
     const char *name;
     int32_t dev;                 // the volume the entry is on
     BOOL file, folder;           // a regular file, a folder, or neither
+    BOOL mounted;                // a folder another volume is mounted on now, or an automount: opening it leaves this volume
     uint32_t links;
     uint64_t fileID, allocated, privateBytes;
     BOOL sharesWithClones;       // a full clone with another holder; privateBytes and cloneID say what it shares

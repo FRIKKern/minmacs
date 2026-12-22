@@ -23,6 +23,7 @@ static const uint64_t kTolerance = 5 * kGB;                  // the sum is named
 static const NSTimeInterval kOld = 36 * 3600;
 static const NSTimeInterval kWalkBudget = 60 * 60;           // at background priority, so it may take its time
 static const NSUInteger kMaxLocked = 200;
+static const int kMaxDepth = 128;                             // one open folder a level, and an app may hold 256 files
 
 #pragma mark - The volume's own numbers
 
@@ -122,6 +123,8 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
     NSMutableDictionary<NSString *, NSString *> *locked;     // path: why
     NSMutableArray<NSString *> *lockedOrder;
     NSInteger lockedCount;
+    NSMutableArray<NSDictionary *> *skipped;                 // {path, why}
+    int beyond;                                              // levels below a path too long to keep
     NSSet<NSString *> *expanded;                 // folders whose children are parts of their own
     NSSet<NSString *> *asks;                     // folders of a home that macOS may ask about
     NSString *home;
@@ -133,7 +136,7 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
 @implementation MMDiskWalker
 
 - (instancetype)init {
-    if ((self = [super init])) { parts = [NSMutableArray new]; locked = [NSMutableDictionary new]; lockedOrder = [NSMutableArray new]; }
+    if ((self = [super init])) { parts = [NSMutableArray new]; locked = [NSMutableDictionary new]; lockedOrder = [NSMutableArray new]; skipped = [NSMutableArray new]; }
     return self;
 }
 
@@ -158,7 +161,7 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
 
 /// A folder that could not be read. One that went away, or whose contents only iCloud holds, holds nothing here.
 - (void)failed:(int)error at:(NSString *)p {
-    if (error == ENOENT || error == ENOTDIR || error == EDEADLK || error == ELOOP) return;
+    if (error == ENOENT || error == ENOTDIR || error == EDEADLK || error == ELOOP || error == EXDEV) return;
     if (error == EMFILE || error == ENFILE || error == ENOMEM) { incomplete = YES; return; }
     [self lock:p why:error == EPERM && !fullDisk ? @"fullDisk" : @"permission"];
 }
@@ -202,31 +205,54 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
     return x;
 }
 
-/// depth is how many folders deep path is. Only the first ones are compared with the lists of names.
+- (void)skip:(NSString *)p why:(NSString *)why {
+    if (skipped.count < kMaxLocked) [skipped addObject:@{@"path": p ?: @"?", @"why": why}];
+}
+
+/// Opens the folder name in fd, and only when it lies on the walk's own volume. -1 with errno, EXDEV for another volume,
+/// which can have been mounted after the entry was read.
+- (int)open:(const char *)name in:(int)fd {
+    int sub = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (sub < 0 || (fstat(sub, &st) == 0 && st.st_dev == dev)) return sub;
+    close(sub);
+    errno = EXDEV;
+    return -1;
+}
+
+/// depth is how many folders deep path is. Only the first ones are compared with the lists of names. A path too long to
+/// keep is walked all the same, under the last name that fit, and only a folder more than kMaxDepth deep is left out.
 - (void)walk:(int)fd length:(size_t)len depth:(int)depth part:(MMDiskPart *)part split:(BOOL)split {
     if (self.over) return;
     int error = MMSizerEachEntry(fd, ^BOOL(const MMSizerEntry *f) {
-        if (f->dev != self->dev) return YES;                  // another volume mounted here
+        if (f->dev != self->dev) return YES;
         if (f->file) { [self count:f in:part]; return YES; }
-        if (!f->folder) return YES;
+        if (!f->folder || f->mounted) return YES;             // another volume is mounted here
         size_t n = strlen(f->name);
-        if (len + n + 2 > sizeof self->path) { self->incomplete = YES; return YES; }
-        self->path[len] = '/';
-        memcpy(self->path + len + 1, f->name, n + 1);
-        if (!self.isMount) @autoreleasepool {
-            NSString *p = split || depth < 5 ? @(self->path) : nil;
+        BOOL fits = !self->beyond && len + n + 2 <= sizeof self->path;
+        if (fits) {
+            self->path[len] = '/';
+            memcpy(self->path + len + 1, f->name, n + 1);
+        }
+        // Other volumes are mounted in /Volumes, so nothing there is opened at all.
+        if (!depth && !strcmp(f->name, "Volumes")) [self skip:@"/Volumes" why:@"mounts"];
+        else if (depth >= kMaxDepth) [self skip:@(self->path) why:@"deep"];
+        else if (!fits || !self.isMount) @autoreleasepool {
+            NSString *p = fits && (split || depth < 5) ? @(self->path) : nil;
             if (p && [self asksAbout:p]) [self lock:p why:@"fullDisk"];
             else {
-                int sub = openat(fd, f->name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                int sub = [self open:f->name in:fd];
                 if (sub < 0) { int e = errno; [self failed:e at:p ?: (@(self->path) ?: @"?")]; }
                 else {
                     BOOL more = split && [self->expanded containsObject:p];
-                    [self walk:sub length:len + 1 + n depth:depth + 1 part:split ? [self partAt:p] : part split:more];
+                    self->beyond += !fits;
+                    [self walk:sub length:fits ? len + 1 + n : len depth:depth + 1 part:split ? [self partAt:p] : part split:more];
+                    self->beyond -= !fits;
                     close(sub);
                 }
             }
         }
-        self->path[len] = 0;
+        if (fits) self->path[len] = 0;
         return !self->incomplete;
     });
     if (error) [self failed:error at:len ? (@(path) ?: @"?") : @"/"];
@@ -235,14 +261,16 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
 @end
 
 /// Every mount point inside root, as a path from root, so the walk never touches another volume or an automount.
-static void ReadMounts(MMDiskWalker *w, const char *root) {
+/// NO when they cannot be read, and then no walk starts.
+static BOOL ReadMounts(MMDiskWalker *w, const char *root) {
     struct statfs *m = NULL;
-    int n = getmntinfo_r_np(&m, MNT_NOWAIT);
-    if (n <= 0) return;
+    int n = [MMDiskAccount readMounts:&m];
+    if (n <= 0 || !m) { free(m); return NO; }
     w->mounts = calloc((size_t)n, sizeof(char *));
+    if (!w->mounts) { free(m); return NO; }
     size_t len = strlen(root);
     BOOL data = !strcmp(root, kDataVolume.UTF8String);
-    for (int i = 0; w->mounts && i < n; i++) {
+    for (int i = 0; i < n; i++) {
         const char *at = m[i].f_mntonname;
         // The Data volume's folders show at "/" too, and a mount may be named either way.
         if (!strncmp(at, root, len) && at[len] == '/') at += len;
@@ -250,6 +278,7 @@ static void ReadMounts(MMDiskWalker *w, const char *root) {
         if (at[0] == '/' && at[1]) w->mounts[w->mountCount++] = strdup(at);
     }
     free(m);
+    return YES;
 }
 
 NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeInterval budget, BOOL (^stop)(void)) {
@@ -262,10 +291,10 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
     NSDictionary *out = nil;
     int fd = open(root.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     struct stat st;
-    if (fd >= 0 && fstat(fd, &st) == 0) {
-        MMDiskWalker *w = [MMDiskWalker new];
-        MMDiskReading before = {0}, after = {0};
-        [MMDiskAccount readVolume:root into:&before];
+    MMDiskWalker *w = [MMDiskWalker new];
+    MMDiskReading before = {0}, after = {0};
+    if (fd >= 0 && fstat(fd, &st) == 0 && [MMDiskAccount readVolume:root into:&before] && before.used &&
+        ReadMounts(w, root.fileSystemRepresentation)) {
         w->dev = st.st_dev;
         w->fullDisk = fullDisk;
         w->deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(MAX(0, budget) * NSEC_PER_SEC);
@@ -278,23 +307,23 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
         NSMutableSet *split = [NSMutableSet setWithArray:@[@"/Users", @"/private", @"/private/var"]];
         if (home.length) [split addObjectsFromArray:@[home, [home stringByAppendingString:@"/Library"]]];
         w->expanded = split;
-        ReadMounts(w, root.fileSystemRepresentation);
         // The folders known by name first, so a locked one is named even when the walk does not reach it.
         for (NSString *p in [Known().allKeys sortedArrayUsingSelector:@selector(compare:)]) {
-            int k = openat(fd, [p substringFromIndex:1].fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int k = [w open:[p substringFromIndex:1].fileSystemRepresentation in:fd];
             if (k >= 0) close(k); else { int e = errno; [w failed:e at:p]; }
         }
         [w walk:fd length:0 depth:0 part:[w partAt:@"/"] split:YES];
-        [MMDiskAccount readVolume:root into:&after];
+        // Without the volume's own number at the end there is nothing to hold the sum against, so there is no result.
+        BOOL held = [MMDiskAccount readVolume:root into:&after] && after.used;
         NSMutableArray *parts = [NSMutableArray new], *locked = [NSMutableArray new];
         [w->parts sortUsingComparator:^NSComparisonResult(MMDiskPart *a, MMDiskPart *b) {
             return a->bytes == b->bytes ? [a.path compare:b.path] : a->bytes > b->bytes ? NSOrderedAscending : NSOrderedDescending;
         }];
         for (MMDiskPart *p in w->parts) if (p->bytes) [parts addObject:@{@"path": p.path ?: @"?", @"bytes": @(p->bytes)}];
         for (NSString *p in w->lockedOrder) [locked addObject:@{@"path": p, @"why": w->locked[p]}];
-        out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": w->incomplete ? @NO : @YES, @"usedBefore": @(before.used),
+        if (held) out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": w->incomplete ? @NO : @YES, @"usedBefore": @(before.used),
                 @"usedAfter": @(after.used), @"measured": @(w->measured), @"files": @(w->files), @"fullDisk": @(fullDisk),
-                @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount)};
+                @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount), @"skipped": w->skipped};
     }
     if (fd >= 0) close(fd);
     if (cloud >= 0) setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, cloud);
@@ -319,12 +348,14 @@ static NSString *Ago(NSTimeInterval s) {
 @implementation MMDiskAccount {
     NSDictionary *_walk;
     NSTimeInterval _age;
+    uint64_t _counted;           // what the walk's parts add up to, more than _measured when blocks counted twice
 }
 
 + (instancetype)accountOf:(NSDictionary *)walk reading:(MMDiskReading)r now:(NSDate *)now {
     MMDiskAccount *a = [self new];
     a->_reading = r;
-    a->_walk = [walk isKindOfClass:NSDictionary.class] && [walk[@"at"] isKindOfClass:NSNumber.class] ? walk : nil;
+    a->_walk = [walk isKindOfClass:NSDictionary.class] && [walk[@"at"] isKindOfClass:NSNumber.class] &&
+               Num(walk, @"usedBefore") && Num(walk, @"usedAfter") ? walk : nil;
     uint64_t before = Num(a->_walk, @"usedBefore"), after = Num(a->_walk, @"usedAfter"), found = Num(a->_walk, @"measured");
     a->_age = MAX(0, now.timeIntervalSince1970 - [a->_walk[@"at"] doubleValue]);
     if (!a->_walk) a->_state = MMDiskUnmeasured;
@@ -342,6 +373,7 @@ static NSString *Ago(NSTimeInterval s) {
         a->_measured = a->_state == MMDiskPartial ? MIN(found, r.used) : 0;
         a->_notYet = r.used - a->_measured;
     }
+    a->_counted = MAX(found, a->_measured);
     a->_nearlyFull = r.total && r.free < r.total / 10;
     if (a->_cannotSee >= kHeadline) {
         a->_headline = [NSString stringWithFormat:@"About %@", GB(Whole(a->_cannotSee))];
@@ -387,7 +419,7 @@ static NSString *Ago(NSTimeInterval s) {
     if (!_reading.used) return nil;
     NSMutableArray *out = [NSMutableArray new];
     if (_state == MMDiskWhole) {
-        if (!_nearlyFull && _cannotSee < kTolerance) return nil;
+        if (!_nearlyFull && _cannotSee < kTolerance && _notYet < kTolerance) return nil;
         [out addObject:self.sum];
         if (_cannotSee >= kTolerance) [out addObjectsFromArray:self.why];
     } else {
@@ -409,7 +441,13 @@ static NSString *Ago(NSTimeInterval s) {
     return [out componentsJoinedByString:@" "];
 }
 
-/// Observatory speaks Norwegian and stays calm: nothing while the disk is accounted for to within 5 GB.
+- (NSTimeInterval)nextWalkAfter {
+    if (_state == MMDiskMoved || _notYet >= kTolerance) return _state == MMDiskPartial ? 2 * 3600 : 1800;
+    if (_state == MMDiskPartial) return 2 * 3600;
+    return _nearlyFull ? 6 * 3600 : 24 * 3600;
+}
+
+/// Observatory speaks Norwegian and stays calm: nothing while the disk is accounted for to within 5 GiB.
 - (void)sayForObservatory {
     if (!_reading.used) return;
     NSString *when = nil;
@@ -423,20 +461,28 @@ static NSString *Ago(NSTimeInterval s) {
     NSString *again = @"MinMacs måler igjen av seg selv.";
     switch (_state) {
         case MMDiskWhole: {
-            if (_cannotSee < kTolerance) return;
-            _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GB på denne disken kan ikke MinMacs se", Whole(_cannotSee)];
+            if (_cannotSee < kTolerance && _notYet < kTolerance) return;
+            // The larger of the two leads. What came since the last walk may be anything, so it is never called hidden.
+            if (_notYet > _cannotSee) {
+                _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling", Whole(_notYet)];
+                _observatoryWhy = [NSString stringWithFormat:@"Disken ble målt %@. MinMacs måler snart igjen.%@", when, _cannotSee < kTolerance ? @"" :
+                                   [NSString stringWithFormat:@" Ca. %llu GiB til kunne den ikke se.", Whole(_cannotSee)]];
+                return;
+            }
+            _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GiB på denne disken kan ikke MinMacs se", Whole(_cannotSee)];
             uint64_t n = Num(_walk, @"lockedCount");
             NSMutableArray *why = [NSMutableArray new];
             if (![_walk[@"fullDisk"] isEqual:@YES]) [why addObject:@"Gi MinMacs full disktilgang i Systeminnstillinger."];
             if (self.cleanerLocked) [why addObject:locked];
             else if (!why.count && n) [why addObject:[NSString stringWithFormat:@"%llu %@ låst. Spør den som drifter Mac-en.", n, n == 1 ? @"mappe er" : @"mapper er"]];
             else if (!why.count) [why addObject:@"Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer."];
+            if (_notYet >= kTolerance) [why addObject:[NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling.", Whole(_notYet)]];
             _observatoryWhy = [why componentsJoinedByString:@" "];
             return;
         }
         case MMDiskPartial:
             _observatoryLine = @"Bare en del av disken er målt";
-            _observatoryWhy = [NSString stringWithFormat:@"Ca. %llu av %llu GB ble målt %@. %@", Whole(_measured), Whole(_reading.used), when, again];
+            _observatoryWhy = [NSString stringWithFormat:@"Ca. %llu av %llu GiB ble målt %@. %@", Whole(_measured), Whole(_reading.used), when, again];
             break;
         case MMDiskMoved:
             _observatoryLine = @"Målingen av disken stemmer ikke lenger";
@@ -468,7 +514,7 @@ static NSString *Ago(NSTimeInterval s) {
     };
     if (_state == MMDiskWhole || _state == MMDiskPartial) {
         [out addObject:@"Measured"];
-        uint64_t rest = _measured;
+        uint64_t rest = _counted;                            // the parts as they were measured
         NSUInteger n = 0;
         for (NSDictionary *p in self.parts) {
             uint64_t b = Num(p, @"bytes");
@@ -480,6 +526,8 @@ static NSString *Ago(NSTimeInterval s) {
             if (what) [out addObject:[@"              " stringByAppendingString:what]];
         }
         row(@"smaller folders", rest);
+        if (_counted > _measured)
+            [out addObject:[NSString stringWithFormat:@"  %8.1f GB  blocks that clones share and that counted twice, or space freed since", -((_counted - _measured) / (double)kGB)]];
     }
     if (_notYet) { [out addObject:@"Not measured yet"]; row(_state == MMDiskWhole ? @"written since then" : @"the rest of the disk", _notYet); }
     if (_state == MMDiskWhole) {
@@ -495,6 +543,8 @@ static NSString *Ago(NSTimeInterval s) {
         [out addObject:[NSString stringWithFormat:@"  %@%@%@", x[@"path"], [x[@"why"] isEqual:@"fullDisk"] ? @", needs Full Disk Access" : @", locked",
                         what ? [@". " stringByAppendingString:what] : @""]];
     }
+    for (NSDictionary *x in [_walk[@"skipped"] isKindOfClass:NSArray.class] ? _walk[@"skipped"] : @[])
+        [out addObject:[NSString stringWithFormat:@"  %@, not measured: %@", x[@"path"], [x[@"why"] isEqual:@"mounts"] ? @"other disks are mounted there" : @"it lies too deep"]];
     if (_reading.others) [out addObject:[NSString stringWithFormat:@"Beside this volume, macOS itself, swap and other volumes use %.1f GB of the same disk.", _reading.others / (double)kGB]];
     return out;
 }
@@ -503,14 +553,16 @@ static NSString *Ago(NSTimeInterval s) {
     NSMutableDictionary *j = [@{@"state": self.stateWord, @"usedBytes": @(_reading.used), @"measuredBytes": @(_measured), @"notMeasuredYetBytes": @(_notYet),
         @"cannotSeeBytes": _state == MMDiskWhole ? @(_cannotSee) : NSNull.null, @"otherVolumesBytes": @(_reading.others), @"freeBytes": @(_reading.free),
         @"totalBytes": @(_reading.total), @"nearlyFull": @(_nearlyFull), @"headline": _headlineSentence ?: NSNull.null, @"words": _words ?: NSNull.null,
-        @"parts": self.parts, @"locked": self.locked, @"lockedCount": @(Num(_walk, @"lockedCount"))} mutableCopy];
+        @"parts": self.parts, @"locked": self.locked, @"lockedCount": @(Num(_walk, @"lockedCount")),
+        @"skipped": [_walk[@"skipped"] isKindOfClass:NSArray.class] ? _walk[@"skipped"] : @[]} mutableCopy];
     if (_walk) { j[@"measuredAt"] = _walk[@"at"]; j[@"fullDiskAccess"] = _walk[@"fullDisk"] ?: @NO; }
     return j;
 }
 
 /// What a reader sees of it, so a rebuild follows only a change someone could notice.
 - (NSString *)said {
-    return [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@", self.stateWord, _headline, _words, _leftWords, _observatoryLine, _walk[@"at"]];
+    return [@[self.stateWord, _headline ?: @"", _words ?: @"", _leftWords ?: @"", _observatoryLine ?: @"", _observatoryWhy ?: @"", _walk[@"at"] ?: @0]
+            componentsJoinedByString:@"|"];
 }
 
 #pragma mark The newest one
@@ -518,6 +570,7 @@ static NSString *Ago(NSTimeInterval s) {
 static MMDiskAccount *gCurrent;
 static NSDictionary *gWalk;
 static dispatch_source_t gTimer;
+static uint64_t gTried;                                       // when the last walk of this run ended, on the queue only
 static atomic_bool gStop, gAsked;
 
 static MMStateFile *File(void) { return [MMStateFile fileNamed:@"disk-account" expert:@"core"]; }
@@ -532,6 +585,7 @@ static MMStateFile *File(void) { return [MMStateFile fileNamed:@"disk-account" e
 + (MMDiskAccount *)published { @synchronized (MMDiskAccount.class) { return gCurrent; } }
 + (NSTimeInterval)every { return 300; }
 + (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out { return MMReadDisk(path, out); }
++ (int)readMounts:(struct statfs **)out { return getmntinfo_r_np(out, MNT_NOWAIT); }
 + (NSString *)volume {
     return [NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] length] ? nil : kDataVolume;
 }
@@ -548,12 +602,13 @@ static void Publish(MMDiskReading r) {
 }
 
 static BOOL Due(MMDiskReading r, BOOL full) {
-    if (atomic_exchange(&gAsked, false) || !gWalk) return YES;
+    if (atomic_exchange(&gAsked, false)) return YES;
+    // A walk that gave no result is not tried again at once either.
+    if (gTried && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - gTried < 1800 * NSEC_PER_SEC) return NO;
+    if (!gWalk) return YES;
     MMDiskAccount *a = [MMDiskAccount accountOf:gWalk reading:r now:NSDate.date];
     if (full && ![gWalk[@"fullDisk"] isEqual:@YES]) return YES;      // Full Disk Access came on since
-    NSTimeInterval every = a.nearlyFull ? 6 * 3600 : 24 * 3600;
-    if (a.state == MMDiskPartial || a.state == MMDiskMoved || a.notYet >= kHeadline) every = 2 * 3600;
-    return a->_age >= every;
+    return a->_age >= a.nextWalkAfter;
 }
 
 static void Tick(void) {
@@ -567,6 +622,7 @@ static void Tick(void) {
     BOOL full = MMPermFullDiskQuick() > 0;
     if (!Due(r, full)) return;
     NSDictionary *walk = MMDiskWalk(volume, home, full, kWalkBudget, ^BOOL { return atomic_load(&gStop); });
+    gTried = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!walk || atomic_load(&gStop)) return;
     gWalk = walk;
     [File() update:^id(id disk) { return walk; }];

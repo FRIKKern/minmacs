@@ -120,7 +120,7 @@ int main(void) { @autoreleasepool {
     [host.window.contentView layoutSubtreeIfNeeded];
     CGFloat listTop = NSMinY(list.frame);
     CHECK(disk.hidden && why.hidden);
-    [view showDisk:@"Ca. 140 GB på denne disken kan ikke MinMacs se"
+    [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
                why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
     [host.window.contentView layoutSubtreeIfNeeded];
     CHECK(!disk.hidden && !why.hidden && NSMaxY(disk.frame) <= NSMinY(why.frame) && NSMaxY(why.frame) <= NSMinY(list.frame));

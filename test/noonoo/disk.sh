@@ -82,14 +82,31 @@ nd_obs() {
     "$(nd_case "$@" | json 'j["observatory"]' | sed -E 's/[0-9]+\. [a-z]+ kl\. [0-9][0-9]:[0-9][0-9]/TIME/')"
 }
 nd_lock="Mappen $nd_cleaner er låst. Spør den som drifter Mac-en."
-nd_obs "a locked folder" "Ca. 140 GB på denne disken kan ikke MinMacs se | $nd_lock" "$nd_full" "$(nd_walk 320 460 460 1 1 $nd_cleaner)"
-nd_obs "a folder behind Full Disk Access" "Ca. 40 GB på denne disken kan ikke MinMacs se | Gi MinMacs full disktilgang i Systeminnstillinger." "$nd_full" "$(nd_walk 420 460 460 1 0 /Users/x/Documents)"
-nd_obs "no locked folder" "Ca. 6 GB på denne disken kan ikke MinMacs se | Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer." "$nd_full" "$(nd_walk 454 460 460 1 1)"
+nd_obs "a locked folder" "Ca. 140 GiB på denne disken kan ikke MinMacs se | $nd_lock" "$nd_full" "$(nd_walk 320 460 460 1 1 $nd_cleaner)"
+nd_obs "a folder behind Full Disk Access" "Ca. 40 GiB på denne disken kan ikke MinMacs se | Gi MinMacs full disktilgang i Systeminnstillinger." "$nd_full" "$(nd_walk 420 460 460 1 0 /Users/x/Documents)"
+nd_obs "no locked folder" "Ca. 6 GiB på denne disken kan ikke MinMacs se | Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer." "$nd_full" "$(nd_walk 454 460 460 1 1)"
 nd_obs "quiet within 5 GB, also on a nearly full disk with a locked folder" quiet "$nd_full" "$(nd_walk 456 460 460 1 1 $nd_cleaner)"
-nd_obs "half a walk" "Bare en del av disken er målt | Ca. 120 av 460 GB ble målt TIME. MinMacs måler igjen av seg selv. $nd_lock" "$nd_full" "$(nd_walk 120 460 460 0 1 $nd_cleaner)"
+nd_obs "half a walk" "Bare en del av disken er målt | Ca. 120 av 460 GiB ble målt TIME. MinMacs måler igjen av seg selv. $nd_lock" "$nd_full" "$(nd_walk 120 460 460 0 1 $nd_cleaner)"
 nd_obs "an old walk" "Målingen av disken er gammel | Den er fra TIME. MinMacs måler igjen av seg selv." "$nd_full" "$(nd_walk 320 460 460 1 1)" 72
 nd_obs "a disk that changed" "Målingen av disken stemmer ikke lenger | Den er fra TIME, og mye har endret seg. MinMacs måler igjen av seg selv." "$nd_full" "$(nd_walk 320 440 460 1 1)"
 nd_obs "no walk yet" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$nd_full" -
+
+# What fills the disk after a walk: 350 GB then, 422 GB now, and little out of sight at the time.
+nd_filled=$(nd_read 422 20)
+nd_obs "72 GB came since the last walk" "Ca. 72 GiB er kommet til siden forrige måling | Disken ble målt TIME. MinMacs måler snart igjen." "$nd_filled" "$(nd_walk 348 350 350 1 1 $nd_cleaner)"
+check "noonoo: disk, and the next walk is due after 30 minutes, not a day" "1800 21600 86400 7200" \
+  "$(nd_case "$nd_filled" "$(nd_walk 348 350 350 1 1)" | json 'j["next"]') $(nd_case "$nd_full" "$(nd_walk 458 460 460 1 1)" | json 'j["next"]') $(nd_case "$(nd_read 200 280)" "$(nd_walk 198 200 200 1 1)" | json 'j["next"]') $(nd_case "$nd_full" "$(nd_walk 120 460 460 0 1)" | json 'j["next"]')"
+nd_obs "more came than it could not see" "Ca. 72 GiB er kommet til siden forrige måling | Disken ble målt TIME. MinMacs måler snart igjen. Ca. 20 GiB til kunne den ikke se." "$nd_filled" "$(nd_walk 330 350 350 1 1)"
+nd_obs "it could not see more than what came" "Ca. 100 GiB på denne disken kan ikke MinMacs se | $nd_lock Ca. 72 GiB er kommet til siden forrige måling." "$nd_filled" "$(nd_walk 250 350 350 1 1 $nd_cleaner)"
+nd_obs "4 GB more is no news" quiet "$(nd_read 354 100)" "$(nd_walk 348 350 350 1 1)"
+check "noonoo: disk, a roomy disk that took 72 GB since says so in the CLI too" "About 422 GB used: 348 GB measured, 72 GB not measured yet, 2 GB not visible." \
+  "$(nd_case "$(nd_read 422 58)" "$(nd_walk 348 350 350 1 1)" | json 'j["words"]')"
+nd_obs "a saved walk with no reading of the disk is no walk" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$nd_full" "$(nd_walk 0 0 0 1 1)"
+check "noonoo: disk, Observatory's explanation changes what is published" True \
+  "$([ "$(nd_case "$(nd_read 300 180)" "$(nd_walk 120 300 300 0 1)" | json 'j["said"].rsplit("|", 1)[0]')" != "$(nd_case "$(nd_read 310 170)" "$(nd_walk 120 300 300 0 1)" | json 'j["said"].rsplit("|", 1)[0]')" ] && echo True)"
+nd_over=$(nd_case "$nd_full" "$(nd_walk 470 460 460 1 1 '' 70)")
+check "noonoo: disk, folders that count more than is used are still listed, and the difference is said" "True True True" \
+  "$(printf '%s' "$nd_over" | json '" ".join(str(x in j["lines"]) for x in ["     400.0 GB  /Applications", "      70.0 GB  /private/var/dirs_cleaner", "     -10.0 GB  blocks that clones share and that counted twice, or space freed since"])')"
 
 echo "-- the walk behind it"
 nd_r="$nd/root"
@@ -116,6 +133,26 @@ check "noonoo: disk, the walk left every file in place" yes \
   "$([ -f "$nd_r$nd_cleaner/old" ] && [ -f "$nd_r/Users/me/code/clone" ] && [ -f "$nd_r/Users/me/Documents/report" ] && echo yes || echo no)"
 rm -rf "$nd_r$nd_cleaner"
 check "noonoo: disk, no dirs_cleaner, no word of it" 0 "$(nnt disk-walk "$nd_r" /Users/me 1 60 | grep -c dirs_cleaner)"
+
+# One path longer than macOS takes, and one folder deeper than the walk goes. Neither stops the walk.
+python3 -I - "$nd/deep" <<'PY'
+import os, sys
+os.makedirs(sys.argv[1]); home = os.getcwd()
+os.chdir(sys.argv[1])
+for n in range(7):
+    os.mkdir(str(n) * 200); os.chdir(str(n) * 200)
+open("data", "wb").write(b"x" * 2097152)
+os.chdir(sys.argv[1])
+for n in range(140):
+    os.mkdir("d"); os.chdir("d")
+PY
+check "noonoo: disk, a path of 1400 characters is measured, and a folder 129 deep is left out and named" "True 2 ['deep']" \
+  "$(nnt disk-walk "$nd/deep" "" 1 60 | json 'str(j["complete"]) + " " + str(round(j["measured"] / 1048576)) + " " + str([x["why"] for x in j["skipped"]])')"
+mkdir -p "$nd/vols/Volumes/Other"; dd if=/dev/zero of="$nd/vols/Volumes/Other/file" bs=1048576 count=3 2>/dev/null
+check "noonoo: disk, /Volumes is never opened, and that is said" "0 [{'path': '/Volumes', 'why': 'mounts'}]" \
+  "$(nnt disk-walk "$nd/vols" "" 1 60 | json 'str(j["measured"] >> 20) + " " + str(j["skipped"])')"
+check "noonoo: disk, with no list of mounted volumes no walk starts" "no walk" "$(NN_DISK_NO=mounts nnt disk-walk "$nd_r" /Users/me 1 60)"
+check "noonoo: disk, with no reading of the volume there is no result" "no walk" "$(NN_DISK_NO=reading nnt disk-walk "$nd_r" /Users/me 1 60)"
 
 # A real APFS container with two volumes, which takes 1 GB or more, in an image that grows only as it fills, so the sum is held against what a volume itself says it uses.
 nd_img="$nd/disk.sparseimage"; nd_at="$nd/mount"; nd_two="$nd/mount2"; mkdir -p "$nd_at" "$nd_two"
@@ -151,6 +188,21 @@ if [ -n "$nd_dev" ]; then
   : >"$nd_at/Users/me/work/growing"
   check "noonoo: disk, a file that grows during the walk still adds up" "whole True" \
     "$(nnt disk-walk "$nd_at" /Users/me 1 60 "$nd_at/Users/me/work/growing" | json 'j["state"] + " " + str(j["adds"])')"
+  # The other volume inside the folder that is walked: mounted before the walk, once it has begun, and in the moment
+  # between the look at the folder and its opening. It is never entered.
+  if [ "$nd_other" = yes ]; then
+    nd_in="$nd_at/Users/me/inner"; mkdir -p "$nd_in"
+    nd_mount="/usr/sbin/diskutil mount nobrowse -mountPoint '$nd_in' ${nd_container}s2 >>'$nd/inner.txt' 2>&1"
+    nd_off() { /usr/sbin/diskutil unmount "$1" >>"$nd/inner.txt" 2>&1; }
+    nd_inner() { json 'str(j["crossed"]) + " " + str(j["hooked"]) + " " + str(round(j["measured"] / 1048576)) + " " + str(j["complete"])'; }
+    nd_off "$nd_two"
+    check "noonoo: disk, a volume mounted once the walk has begun is not entered" "0 1 71 True" "$(NN_DISK_HOOK="$nd_mount" nnt disk-walk "$nd_at" /Users/me 1 60 | nd_inner)"
+    check "noonoo: disk, nor one that was mounted before" "0 0 71 True" "$(nnt disk-walk "$nd_at" /Users/me 1 60 | nd_inner)"
+    nd_off "$nd_in"
+    check "noonoo: disk, nor one mounted right before the folder is opened" "0 1 71 True" \
+      "$(NN_DISK_LATE=inner NN_DISK_HOOK="$nd_mount" nnt disk-walk "$nd_at" /Users/me 1 60 | nd_inner)"
+    check "noonoo: disk, and the volume was mounted there all along" yes "$([ -f "$nd_in/other" ] && echo yes || { cat "$nd/inner.txt" >&2; echo no; })"
+  fi
   /usr/bin/hdiutil detach "$nd_dev" >/dev/null 2>&1 || /usr/bin/hdiutil detach -force "$nd_dev" >/dev/null 2>&1
 else
   cat "$nd/hdiutil.txt" "$nd/attach.txt" >&2

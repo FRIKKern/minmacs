@@ -938,7 +938,7 @@ static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearan
         MMObservatoryView *view = host.observatory;
         [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:3 kept:@[]] quiet:NO canToggle:YES];
         if ([what isEqualToString:@"unseen"])
-            [view showDisk:@"Ca. 140 GB på denne disken kan ikke MinMacs se"
+            [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
                        why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
         [host.window setContentSize:NSMakeSize(460, 440)];
         NSView *panel = host.window.contentView;
