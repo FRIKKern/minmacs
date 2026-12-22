@@ -336,11 +336,13 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts);
 /// once and waits until its input ends, so a check sees a record that still acts.
 void MMRemovalTestStopTrash(const char *point);
 /// Called first at every such point, in this process, so a check can swap names exactly there and not by luck. Its own
-/// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-move" and "member-move" between
+/// points: "path-opened", "path-named" and "path-reopened" in MMRemovalRealPath, "trash-moved" right after the move to
+/// the Trash and before the look at what went, "trash-move" and "member-move" between
 /// the last look and the move to the Trash, "stage-move" between the last look and the move to the staging folder,
 /// "delete-now" between the last look and a delete, "delete-tree" once a folder to empty is open, "delete-name" between
 /// the look at one file's name and its delete, and "put-back" before another item that moved goes back.
-extern void (^MMRemovalTestAtPoint)(const char *point);
+typedef void (^MMRemovalTestPoint)(const char *point);
+extern MMRemovalTestPoint MMRemovalTestAtPoint;
 #define MM_TEST_STOP_TRASH(point) MMRemovalTestStopTrash(point)
 #else
 #define MM_TEST_STOP_TRASH(point) ((void)0)

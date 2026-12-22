@@ -738,6 +738,23 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
     return to;
 }
 
+/// YES when what went to the Trash at to is known to be another item than the one asked for. moved is the identity the
+/// look at to gave, or nil when macOS refused that look, as it may without Full Disk Access. A refused look alone is
+/// no reason to call the move wrong: the held item says where it lies now, and with no answer there either the item is
+/// taken to have gone, so the record names it and an Undo can bring it back.
+static BOOL AnotherWent(const MMRemovalHeld *held, MMClutterTrashCheck *check, NSString *from, NSString *to, NSDictionary *moved) {
+    if (!held) return moved && (![moved[@"dev"] isEqual:check.identity[@"dev"]] || ![moved[@"ino"] isEqual:check.identity[@"ino"]]);
+    // Still under its own name: with a second name, a hard link, the other one went.
+    if (MMRemovalHeldAt(held, held->folder, from.lastPathComponent)) return YES;
+    if (moved) return !MMRemovalHeldAt(held, AT_FDCWD, to);
+    char at[PATH_MAX];
+    if (held->item < 0 || fcntl(held->item, F_GETPATH, at) != 0) return NO;
+    NSString *now = @(at);
+    // The kernel's path has every link resolved and to may not, so the Trash's own name and the item's are compared.
+    return now.length && !([now.lastPathComponent isEqualToString:to.lastPathComponent] &&
+        [now.stringByDeletingLastPathComponent.lastPathComponent isEqualToString:to.stringByDeletingLastPathComponent.lastPathComponent]);
+}
+
 /// The move to the Trash and MinMacs's own list of it, before and after, for -trash:record:error: and for a family's
 /// folder. *identity is the identity the list holds for it in the Trash. The record is not written here.
 /// With no check the item is held with its folder until it is over, and must be the one asked names when that is given.
@@ -791,16 +808,15 @@ static NSURL *MoveInto(NSString *folder, NSURL *item, MMClutterTrashCheck *check
         else if (![NSFileManager.defaultManager trashItemAtURL:item resultingItemURL:&to error:error]) to = nil;
     }
     if (!to) { if (record.rid.length) MMRemovalTrashListDrop(record.rid, item.path, nil); return nil; }
+    MM_TEST_STOP_TRASH("trash-moved");
     {
-        // Whatever the look before said, what went must be the item: in the Trash by its id now, and with a second name,
-        // a hard link, gone from its own folder, or another name of it went.
+        // Whatever the look before said, what went is looked at again. A Chrome clone that cannot be looked at counts as
+        // another one, since its check asks for more.
         NSDictionary *moved = MMFileIdentity(to.path);
-        BOOL same = held ? MMRemovalHeldAt(held, AT_FDCWD, to.path) && !MMRemovalHeldAt(held, held->folder, item.path.lastPathComponent)
-                         : [moved[@"dev"] isEqual:check.identity[@"dev"]] && [moved[@"ino"] isEqual:check.identity[@"ino"]];
-        if (!same) {
+        if (AnotherWent(held, check, item.path, to.path, moved) || (check.isChromeClone && !moved)) {
             // Roll back this move using the live result, without recording the replacement as an approved removal.
             NSString *problem = @"the item in the Trash could not be verified";
-            if (moved && !check.isChromeClone) {
+            if (!check.isChromeClone) {
                 // One rename that never writes over what lies at the old name now. When it cannot be, the item stays in
                 // the Trash, no list or record of MinMacs names it, and the error says where it is.
                 MM_TEST_STOP_TRASH("put-back");

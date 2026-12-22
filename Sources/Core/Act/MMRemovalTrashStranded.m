@@ -321,7 +321,7 @@ NSString *MMRemovalTrashStrandedWords(NSArray<MMUndoRecord *> *parts) {
 }
 
 #ifdef MM_TESTS
-void (^MMRemovalTestAtPoint)(const char *point);
+MMRemovalTestPoint MMRemovalTestAtPoint;
 void MMRemovalTestStopTrash(const char *point) {
     if (point && MMRemovalTestAtPoint) MMRemovalTestAtPoint(point);
     const char *at = getenv("MINMACS_TEST_STOP_TRASH"), *hold = getenv("MINMACS_TEST_HOLD_TRASH");

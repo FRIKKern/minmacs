@@ -116,13 +116,14 @@ static int RemoveAtChild(NSString *which, NSString *tree) {
             (void)setxattr(In(in, @"it/x").fileSystemRepresentation, XATTR_RESOURCEFORK_NAME, "fork", 4, 0, XATTR_NOFOLLOW);
         }, there, NULL));
     } else if ([which isEqualToString:@"removeat-deep"]) {
-        // 300 folders in each other, with the 256 open files an app gets. MinMacs holds one for each level.
-        struct rlimit was;
-        (void)getrlimit(RLIMIT_NOFILE, &was);
-        struct rlimit few = {.rlim_cur = 256, .rlim_max = was.rlim_max};
+        // 300 folders in each other, in a process that may hold 256 files open. MinMacs holds one for each level. The hard
+        // limit is set too, for this process alone, so nothing it calls can raise the number again.
+        struct rlimit few = {.rlim_cur = 256, .rlim_max = 256}, got = {0};
         (void)setrlimit(RLIMIT_NOFILE, &few);
+        (void)getrlimit(RLIMIT_NOFILE, &got);
         NSString *deep = [@"it" stringByPaddingToLength:2 + 2 * 300 withString:@"/d" startingAtIndex:0];
-        Said(Twice(tree, ^(NSString *in) { [fm createDirectoryAtPath:In(in, deep) withIntermediateDirectories:YES attributes:nil error:nil]; }, there, NULL));
+        NSString *said = Twice(tree, ^(NSString *in) { [fm createDirectoryAtPath:In(in, deep) withIntermediateDirectories:YES attributes:nil error:nil]; }, there, NULL);
+        Said([NSString stringWithFormat:@"%llu %@", (unsigned long long)got.rlim_cur, said]);
     } else if ([which isEqualToString:@"removeat-volume"]) {
         // Another volume mounted inside the folder, a disk image of this check's own. It is let go whatever happens.
         alarm(90);
@@ -167,7 +168,7 @@ static void RemoveAtCases(void) {
         @[@"delete, beside the system's: an ACL that denies only writing does not stop it", @"yes no|yes no|nil"],
         @[@"delete, beside the system's: extended attributes and a resource fork go with their file", @"yes no|yes no|nil"]]);
     PipeCase(@"removeat-deep", @[
-        @[@"delete, unlike the system's: 300 folders in each other are more than MinMacs may hold open, so they stay", @"yes no|no yes|Too many open files"]]);
+        @[@"delete, unlike the system's: 300 folders in each other are more than a process with 256 open files can hold, so they stay", @"256 yes no|no yes|Too many open files"]]);
     PipeCase(@"removeat-volume", @[
         @[@"delete, beside the system's: a volume mounted inside the folder keeps what it holds", @"yes 2 no OTHER|no OTHER|Cross-device link"]]);
 }
