@@ -99,6 +99,60 @@ check "release: a stale lock is reported with its age" yes "$(grep -q 'Stale ins
 check "release: the stale report says how to clear it" yes "$(grep -q 'rmdir ".*\.MinMacs\.install\.lock"' "$rl/out.txt" && echo yes || echo no)"
 check "release: a stale lock is not removed silently" yes "$([ -d "$rl_lock" ] && echo yes || echo no)"
 
+# A failure before the swap leaves the staged copy. It is reported with its path, its age and a command, it stays, and
+# the next install neither uses it nor writes over it. The prefix has a space and a quote, as a person's folder may.
+rl_st="$rl/prefix staged's"; rl_sh="$rl/staged-home"; rl_sa="$rl_st/Applications"
+mkdir -p "$rl_sa" "$rl_sh/.Trash" "$rl/fail-verify"
+ditto "$APP" "$rl_sa/MinMacs.app"
+rl_st_app=$(stat -f '%d:%i' "$rl_sa/MinMacs.app")
+cat >"$rl/fail-verify/codesign" <<'EOF'
+#!/bin/sh
+case "$*" in *--deep*) exit 1 ;; esac
+exec /usr/bin/codesign "$@"
+EOF
+chmod +x "$rl/fail-verify/codesign"
+rl_staged() { HOME="$rl_sh" MINMACS_PREFIX= MINMACS_REF= ./install.sh --no-launch --app "$APP" --prefix "$rl_st" >"$rl/out.txt" 2>&1; }
+rl_notes() { grep -c 'staged copy' "$rl/out.txt"; }
+(export PATH="$rl/fail-verify:$PATH"; rl_staged)
+check "release: a staged copy that does not verify stops the install" 1 "$?"
+rl_left=$(ls -d "$rl_sa"/.MinMacs.??????/new.app 2>/dev/null)
+check "release: one staged copy is left" 1 "$(printf '%s\n' "$rl_left" | grep -c .)"
+rl_left_dir=$(dirname "$rl_left"); rl_left_id=$(stat -f '%d:%i' "$rl_left" 2>/dev/null)
+check "release: the failed install says where it is and how old" 1 \
+  "$(grep -F "staged copy of this install is still at $rl_left, " "$rl/out.txt" | grep -c ', [0-9]* seconds old\.')"
+check "release: and gives one command for it" 1 "$(grep -c "run: mv -n '.*' && rmdir '.*'$" "$rl/out.txt")"
+check "release: the installed app was not swapped" "$rl_st_app" "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")"
+check "release: the lock is free again" no "$([ -e "$rl_sa/.MinMacs.install.lock" ] && echo yes || echo no)"
+
+# An old copy from an install that was killed, one that is no MinMacs, and one with an earlier app beside it.
+printf 'left\n' >"$rl_left/left-by-the-test"; touch -t 200001010000 "$rl_left_dir"
+mkdir -p "$rl_sa/.MinMacs.aaaaaa/new.app" "$rl_sa/.MinMacs.bbbbbb/previous.app"
+ditto "$APP" "$rl_sa/.MinMacs.bbbbbb/new.app"
+rl_staged
+check "release: the next install succeeds with old staged copies there" 0 "$?"
+check "release: it reports each of the three once" 3 "$(rl_notes)"
+check "release: it says where the old copy is and its age in days" 1 \
+  "$(grep -F "left its staged copy at $rl_left, " "$rl/out.txt" | grep -c ', [0-9]* days old\.')"
+check "release: only the one that is surely a lone MinMacs copy gets a command" "1 1" \
+  "$(grep -c 'run: mv -n' "$rl/out.txt") $(grep -F "$rl_left, " "$rl/out.txt" | grep -c 'run: mv -n')"
+check "release: what is no MinMacs is to be checked first" 1 "$(grep -F '/.MinMacs.aaaaaa/new.app, ' "$rl/out.txt" | grep -c 'check what it is first')"
+check "release: an earlier app beside a copy is pointed out" 1 "$(grep -F '/.MinMacs.bbbbbb/new.app, ' "$rl/out.txt" | grep -c 'Check that one first')"
+check "release: the old copy is the same one, as it was" "$rl_left_id left" "$(stat -f '%d:%i' "$rl_left" 2>/dev/null) $(cat "$rl_left/left-by-the-test" 2>/dev/null)"
+check "release: the other two are still there" "yes yes yes" "$(for d in aaaaaa/new.app bbbbbb/new.app bbbbbb/previous.app; do [ -d "$rl_sa/.MinMacs.$d" ] && echo yes || echo no; done | xargs)"
+check "release: the old copy is not what was installed" "no no" \
+  "$([ -e "$rl_sa/MinMacs.app/left-by-the-test" ] && echo yes || echo no) $([ "$(stat -f '%d:%i' "$rl_sa/MinMacs.app")" = "$rl_left_id" ] && echo yes || echo no)"
+check "release: the new install staged in a folder of its own" yes \
+  "$(rl_kept=$(sed -n 's/^==> Previous build retained at //p' "$rl/out.txt"); [ -n "$rl_kept" ] && [ "$(dirname "$rl_kept")" != "$rl_left_dir" ] && [ "$(stat -f '%d:%i' "$rl_kept")" = "$rl_st_app" ] && echo yes || echo no)"
+
+# The printed command, run as a person would: the copy goes to the Trash whole, and the next install says no more of it.
+rl_cmd=$(sed -n 's/^note: .* run: \(mv -n .*\)$/\1/p' "$rl/out.txt")
+HOME="$rl_sh" sh -c "$rl_cmd"
+check "release: the printed command works as printed" 0 "$?"
+check "release: it moves the copy to the Trash and drops its empty folder" "$rl_left_id no" \
+  "$(stat -f '%d:%i' "$rl_sh/.Trash/"MinMacs\ staged*.app 2>/dev/null) $([ -e "$rl_left_dir" ] && echo yes || echo no)"
+rl_staged
+check "release: after that only the other two are reported, and no retained backup is" "0 2" "$? $(rl_notes)"
+
 rl_sy="$rl/prefix-linked"; mkdir -p "$rl_sy/Applications"
 ln -s "$rl_dest" "$rl_sy/Applications/MinMacs.app"
 rl_inst --app "$APP" --prefix "$rl_sy"

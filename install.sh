@@ -22,6 +22,8 @@
 # Replace only an unlinked 2.x app with 2.x. Keep the previous bundle and report its path.
 # Leave a standalone locohost alone. Refuse a standalone minmacs.
 # A lock older than ten minutes is reported as stale, with how to clear it. Nothing removes it for you.
+# A staged copy left by an install that failed is reported with its path, its age and a command that moves it to the
+# Trash. No install uses it, writes over it or removes it.
 #
 # With a prefix other than $HOME the script only copies and links. It never stops, launches or registers an app,
 # so tests run it inside their own folder.
@@ -63,12 +65,46 @@ BUNDLE_ID=no.guerrilla.minmacs
 BIN="$DEST/Contents/MacOS/MinMacs"
 LOCK="$APPS/.MinMacs.install.lock"
 LOCK_STALE=600
-TMP=""; TMP_ID=""; STAGE=""; LINKS=""; LOCKED=0; SWAPPING=0
+TMP=""; TMP_ID=""; STAGE=""; STAGE_ID=""; NEW=""; LINKS=""; LOCKED=0; SWAPPING=0
 MM_LINK_ID=""; LH_LINK_ID=""
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 identity() { stat -f '%d:%i' "$1"; }
 move_aside() {
   ! exists "$2" && mv -n "$1" "$2" && ! exists "$1"
+}
+
+# How long ago a path last changed, in words.
+age_words() {
+  changed=$(stat -f %m "$1" 2>/dev/null) || { echo "of unknown age"; return 0; }
+  s=$(( $(date +%s) - changed ))
+  if [ "$s" -lt 0 ]; then s=0; fi
+  if [ "$s" -lt 120 ]; then echo "$s seconds old"
+  elif [ "$s" -lt 7200 ]; then echo "$((s / 60)) minutes old"
+  elif [ "$s" -lt 172800 ]; then echo "$((s / 3600)) hours old"
+  else echo "$((s / 86400)) days old"; fi
+}
+# A path in single quotes, so the printed command names it and nothing in it runs.
+quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# The command a person can run to put a staged copy away. It keeps a way back, and rmdir leaves a folder that holds
+# anything else.
+staged_command() {
+  name=${1##*/.MinMacs.}
+  printf 'mv -n %s %s && rmdir %s' "$(quoted "$1/new.app")" "$(quoted "$HOME/.Trash/MinMacs staged $name.app")" "$(quoted "$1")"
+}
+# Copies that earlier installs staged and never swapped in. They are only reported. The lock is held, so none of them
+# belongs to an install that runs now. A command is printed only for a copy that is MinMacs, with no earlier app beside it.
+report_left_copies() {
+  for left in "$APPS"/.MinMacs.??????; do
+    if [ -L "$left" ] || [ ! -d "$left" ] || ! exists "$left/new.app"; then continue; fi
+    told="An earlier install left its staged copy at $left/new.app, $(age_words "$left"). This install does not use it, and nothing removes it for you."
+    if exists "$left/previous.app"; then
+      warn "$told An earlier app is beside it at $left/previous.app. Check that one first."
+    elif [ -L "$left/new.app" ] || [ "$(plist "$left/new.app" CFBundleIdentifier)" != "$BUNDLE_ID" ]; then
+      warn "$told It could not be read as a MinMacs.app, so check what it is first."
+    else
+      warn "$told To move it to the Trash, run: $(staged_command "$left")"
+    fi
+  done
 }
 
 # Restore only links we changed. Never overwrite a path somebody else filled.
@@ -106,6 +142,15 @@ finish() {
   fi
   if [ -n "$LINKS" ]; then rmdir "$LINKS" 2>/dev/null || :; fi
   if [ -n "$STAGE" ]; then rmdir "$STAGE" 2>/dev/null || :; fi
+  # A failure before the swap leaves the staged copy where it is. Say where, how old it is and what the person can run.
+  if [ "$SWAPPING" = 0 ] && [ "$result" != 0 ] && [ -n "$NEW" ] && exists "$NEW"; then
+    told="The staged copy of this install is still at $NEW, $(age_words "$STAGE"). It was not installed, and nothing removes it for you."
+    if [ ! -L "$STAGE" ] && [ "$(identity "$STAGE")" = "$STAGE_ID" ]; then
+      warn "$told To move it to the Trash, run: $(staged_command "$STAGE")"
+    else
+      warn "$told Its folder changed during the install, so check what it is first."
+    fi
+  fi
   if [ "$LOCKED" = 1 ]; then rmdir "$LOCK" || warn "Check the install lock at $LOCK"; fi
   # Only our private build/unzip scratch. Never traverse the install or backup.
   if [ -n "$TMP_ID" ] && [ ! -L "$TMP" ] && [ "$(identity "$TMP")" = "$TMP_ID" ]; then
@@ -197,7 +242,9 @@ if [ -e "$DEST" ]; then
   [ "$MAJOR" = 2 ] || die "Refusing to replace a 2.x app with $VERSION"
 fi
 [ ! -e "$BINDIR/minmacs" ] || [ -L "$BINDIR/minmacs" ] || die "Refusing to replace a standalone minmacs"
+report_left_copies
 STAGE=$(mktemp -d "$APPS/.MinMacs.XXXXXX")
+STAGE_ID=$(identity "$STAGE")
 LINKS=$(mktemp -d "$BINDIR/.MinMacs.XXXXXX")
 NEW="$STAGE/new.app"; OLD="$STAGE/previous.app"
 ditto "$SRC_APP" "$NEW"
