@@ -304,7 +304,7 @@ static int DiskAccount(NSArray<NSString *> *args) {
     v.rows = @[row]; v.modeName = @"Idle"; v.disk = a;
     MMMenuSpec *m = MMNNMenuFor(v, nil);
     NSMutableDictionary *j = [a.json mutableCopy];
-    j[@"adds"] = @(a.measured + a.notYet + a.cannotSee == r.used);
+    j[@"adds"] = a.measured + a.notYet + a.cannotSee == r.used ? @YES : @NO;
     j[@"header"] = [NSString stringWithFormat:@"%@ %@", m.headerBig, m.headerUnit];
     j[@"line"] = m.headerLine ?: @"";
     j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
@@ -332,7 +332,7 @@ static int DiskWalk(NSArray<NSString *> *args) {
     NSMutableDictionary *j = [walk mutableCopy];
     j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
     j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet);
-    j[@"adds"] = @(a.measured + a.notYet + a.cannotSee == r.used);
+    j[@"adds"] = a.measured + a.notYet + a.cannotSee == r.used ? @YES : @NO;
     PrintJSON(j);
     return 0;
 }

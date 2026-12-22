@@ -84,7 +84,7 @@ dd if=/dev/zero of="$nd_r/Users/me/Documents/report" bs=1048576 count=2 2>/dev/n
 dd if=/dev/zero of="$nd_r$nd_cleaner/old" bs=1048576 count=4 2>/dev/null
 nd_mb='round(sum(p["bytes"] for p in j["parts"]) / 1048576), round(j["measured"] / 1048576), j["complete"]'
 nd_open=$(nnt disk-walk "$nd_r" /Users/me 1 60)
-check "noonoo: disk, a clone and a hard link count once, and the parts add up to what is measured" "(9, 9, True)" "$(printf '%s' "$nd_open" | json "$nd_mb")"
+check "noonoo: disk, a clone and a hard link count once, and the parts add up to what is measured" "9 9 True" "$(printf '%s' "$nd_open" | json "$nd_mb")"
 check "noonoo: disk, a readable dirs_cleaner is a part of its own" "4 0" \
   "$(printf '%s' "$nd_open" | json 'str([p["bytes"] >> 20 for p in j["parts"] if p["path"] == "/private/var/dirs_cleaner"][0]) + " " + str(j["lockedCount"])')"
 check "noonoo: disk, without Full Disk Access a folder macOS asks about is left alone" "[('/Users/me/Documents', 'fullDisk')] 7" \
@@ -100,17 +100,20 @@ check "noonoo: disk, the walk left every file in place" yes \
 rm -rf "$nd_r$nd_cleaner"
 check "noonoo: disk, no dirs_cleaner, no word of it" 0 "$(nnt disk-walk "$nd_r" /Users/me 1 60 | grep -c dirs_cleaner)"
 
-# A real APFS container with two volumes, so the sum is held against what a volume itself says it uses.
-nd_img="$nd/disk.dmg"; nd_at="$nd/mount"; nd_two="$nd/mount2"; mkdir -p "$nd_at" "$nd_two"
-fixture_run 120 /usr/bin/hdiutil create -size 400m -fs APFS -volname "mm-disk-$$" "$nd_img" >"$nd/hdiutil.txt" 2>&1
+# A real APFS container with two volumes, which takes 1 GB or more, in an image that grows only as it fills, so the sum is held against what a volume itself says it uses.
+nd_img="$nd/disk.sparseimage"; nd_at="$nd/mount"; nd_two="$nd/mount2"; mkdir -p "$nd_at" "$nd_two"
+fixture_run 120 /usr/bin/hdiutil create -type SPARSE -size 1200m -fs APFS -volname "mm-disk-$$" "$nd_img" >"$nd/hdiutil.txt" 2>&1
 /usr/bin/hdiutil attach -nobrowse -owners on -mountpoint "$nd_at" "$nd_img" >"$nd/attach.txt" 2>&1
 nd_dev=$(awk '/^\/dev\/disk/ {print $1; exit}' "$nd/attach.txt")
 check "noonoo: disk, the APFS fixture attaches" yes "$([ -n "$nd_dev" ] && [ "$(stat -f %d "$nd_at")" != "$(stat -f %d "$nd")" ] && echo yes || echo no)"
 if [ -n "$nd_dev" ]; then
   nd_vol=$(df "$nd_at" | awk 'NR == 2 {print $1}'); nd_container=${nd_vol%s*}
-  fixture_run 60 /usr/sbin/diskutil apfs addVolume "$nd_container" APFS "mm-other-$$" -mountpoint "$nd_two" >"$nd/addvolume.txt" 2>&1
+  fixture_run 60 /usr/sbin/diskutil apfs addVolume "$nd_container" APFS "mm-other-$$" -nomount >"$nd/addvolume.txt" 2>&1
+  # Mounted in a step of its own: only root may add a volume at a mount point of its choice.
+  /usr/sbin/diskutil mount nobrowse -mountPoint "$nd_two" "${nd_container}s2" >>"$nd/addvolume.txt" 2>&1
   nd_other=$([ "$(stat -f %d "$nd_two")" != "$(stat -f %d "$nd")" ] && echo yes || echo no)
   check "noonoo: disk, a second volume joins the container" yes "$nd_other"
+  [ "$nd_other" = yes ] || cat "$nd/addvolume.txt" >&2
   [ "$nd_other" = yes ] && dd if=/dev/zero of="$nd_two/other" bs=1048576 count=60 2>/dev/null
   mkdir -p "$nd_at/Users/me/work" "$nd_at/private/var/dirs_cleaner"
   dd if=/dev/zero of="$nd_at/Users/me/work/file" bs=1048576 count=40 2>/dev/null

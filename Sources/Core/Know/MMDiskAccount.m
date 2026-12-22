@@ -294,7 +294,7 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
         }];
         for (MMDiskPart *p in w->parts) if (p->bytes) [parts addObject:@{@"path": p.path ?: @"?", @"bytes": @(p->bytes)}];
         for (NSString *p in w->lockedOrder) [locked addObject:@{@"path": p, @"why": w->locked[p]}];
-        out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": @(!w->incomplete), @"usedBefore": @(before.used),
+        out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": w->incomplete ? @NO : @YES, @"usedBefore": @(before.used),
                 @"usedAfter": @(after.used), @"measured": @(w->measured), @"files": @(w->files), @"fullDisk": @(fullDisk),
                 @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount)};
     }
