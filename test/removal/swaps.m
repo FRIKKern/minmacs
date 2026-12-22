@@ -247,6 +247,21 @@ static int SwapChild(NSString *which, NSString *tree) {
         Said([NSString stringWithFormat:@"%@ %@", PathWithPlan(tree, @"h1", @"a.txt", "1011"), PathWithPlan(tree, @"h2", @"a.txt", "1011")]);
         Said([NSString stringWithFormat:@"%@ %@", PathWithPlan(tree, @"h1", @"a.pipe", "111"), PathWithPlan(tree, @"h1", @"a.pipe", "101")]);
         Said([NSString stringWithFormat:@"%@ %@", PathWithPlan(tree, @"h1", @"deep/a.txt", "1110"), PathWithPlan(tree, @"h1", @"deep/a.txt", "1011")]);
+    } else if ([which isEqualToString:@"swap-wall"]) {
+        // MinMacs's own folder is renamed while its real path is read, and back. With no answer for it the wall could not
+        // tell what holds it. The home folder is read first, with one point for it and one for its folder.
+        TwoFolders(tree);
+        NSString *real = MMRemovalRealPath(a), *own = MMSupportDir(), *aside = [own stringByAppendingString:@".aside"];
+        Said(MMRemovalWallWhyNot(real, @[real], [MMRemovalPlaces placesFor:real]) ?: @"may go");
+        __block int opened = 0, renamed = 0;
+        MMRemovalTestAtPoint = ^(const char *at) {
+            if (!strcmp(at, "path-opened") && ++opened == 3) renamed += rename(own.fileSystemRepresentation, aside.fileSystemRepresentation) == 0;
+            else if (!strcmp(at, "path-named") && renamed == 1) renamed += rename(aside.fileSystemRepresentation, own.fileSystemRepresentation) == 0;
+        };
+        MMRemovalPlaces *places = [MMRemovalPlaces placesFor:real];
+        MMRemovalTestAtPoint = nil;
+        if (renamed == 1) (void)rename(aside.fileSystemRepresentation, own.fileSystemRepresentation);
+        Said([NSString stringWithFormat:@"%d %@ %@", renamed, YN(places.support != nil), MMRemovalWallWhyNot(real, @[real], places) ?: @"may go"]);
     } else if ([which isEqualToString:@"swap-window"]) {
         // The window that is left, between the last look and the call that takes a name.
         __block NSString *said = nil;
@@ -291,6 +306,23 @@ static int SwapChild(NSString *which, NSString *tree) {
         TwoFolders(tree);
         SwapAt("delete-now", ^{ Swap(h1, h2); }, ^{ said = AskThenAct(tree, h1, SwapDelete, nil, NULL); });
         Said([NSString stringWithFormat:@"%@ %@", TwoSay(tree), said]);
+        // macOS may refuse a look in the Trash. That alone does not make a right move wrong: the record names the item, so
+        // an Undo can bring it back. When another one went, the words still say so and where it waits.
+        for (int wrong = 0; wrong < 2; wrong++) {
+            TwoFolders(tree);
+            MMRemovalTestAtPoint = ^(const char *at) {
+                if (wrong && !strcmp(at, "trash-move")) Swap(a, b);
+                if (!strcmp(at, "trash-moved")) (void)chmod(MMTrashFolder().fileSystemRepresentation, 0);
+                if (!strcmp(at, "after-move")) (void)chmod(MMTrashFolder().fileSystemRepresentation, 0700);
+            };
+            act(SwapTrash);
+            MMRemovalTestAtPoint = nil;
+            (void)chmod(MMTrashFolder().fileSystemRepresentation, 0700);
+            Said([NSString stringWithFormat:@"%@ %@ %lu %@", TwoSay(tree), [said componentsSeparatedByString:@"|"][0], (unsigned long)MMRecordList(r.payload, @"trashed").count,
+                  YN([said containsString:@"it waits in the Trash at"])]);
+            for (NSString *name in [fm contentsOfDirectoryAtPath:MMTrashFolder() error:nil])
+                if ([Read(In(MMTrashFolder(), name)) isEqualToString:wrong ? @"B" : @"A"]) [fm removeItemAtPath:In(MMTrashFolder(), name) error:nil];
+        }
         // One file with a name in each folder: the name that went is the other folder's, though its id is the asked one.
         TwoFolders(tree);
         NSString *one = In(h1, @"twin"), *two = In(h2, @"twin");
@@ -358,6 +390,9 @@ static void SwapCases(void) {
         @[@"swap, path: swapped around the folder's own look, from either side, the answer is nil, issue #98", @"nil nil"],
         @[@"swap, path: the same for a pipe, both ways, issue #98", @"nil nil"],
         @[@"swap, path: the same one folder further down, both ways, issue #98", @"nil nil"]]);
+    PipeCase(@"swap-wall", @[
+        @[@"swap, wall: with MinMacs's own folder read, the file may go", @"may go"],
+        @[@"swap, wall: with no real path for MinMacs's own folder, nothing may go", @"2 no cannot verify where it lies"]]);
     PipeCase(@"swap-window", @[
         @[@"swap, window: a file moved to the staging folder in the asked one's place goes back, and nothing is staged", [NSString stringWithFormat:@"B A yes|%@ 0", kStays]],
         @[@"swap, window: folders swapped there cannot turn the move: the asked file is staged, the other stays", @"B (none) yes|nil A"],
@@ -367,6 +402,8 @@ static void SwapCases(void) {
         @[@"swap, window: the same in the staging folder", @"NEW A no yes yes"],
         @[@"swap, window, still open: a file that takes the name right before the system's delete goes, and MinMacs says so", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
         @[@"swap, window, still open: the same for a folder", @"(none) A no|it is still there after the delete, so another item that took its name in that moment may have been deleted"],
+        @[@"swap, window: a look in the Trash that macOS refuses does not make a right move wrong, and the record names the item", @"(none) B yes 1 no"],
+        @[@"swap, window: when another file went and the look is refused, the words say so and where it waits", @"(none) A no 0 yes"],
         @[@"swap, window: the other folder's name of one and the same file goes back too", @"yes yes no|it changed since MinMacs looked"],
         @[@"swap, window: a family member whose name was taken goes back, is named, and the next one still goes", @"1 B M1 no m1: it changed since MinMacs looked"],
         @[@"swap, window: and an Undo of that family brings back what went", @"nil M2"]]);

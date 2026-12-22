@@ -238,6 +238,9 @@ NSString *MMRemovalRealPath(NSString *path) {
     MMRemovalPlaces *p = [MMRemovalPlaces new];
     p.home = MMRemovalRealPath(NSHomeDirectory());
     p.support = MMRemovalRealPath(MMSupportDir());
+    // MMSupportDir makes the folder, so with no real path it is there and nothing says where. The wall could then not
+    // tell what holds it, and keeps every path out, as it does when the home folder cannot be read.
+    if (!p.support) p.home = nil;
     NSString *test = NSProcessInfo.processInfo.environment[@"MINMACS_HOME"];
     // A test home that cannot be read keeps every path out, since nothing lies inside "".
     if (test.length) p.testHome = MMRemovalRealPath(test) ?: @"";
