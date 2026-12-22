@@ -23,7 +23,7 @@ pv_mac() {
   printf '{"unattended": %s, "pref": %s, "env": null}\n' "$pref" "$pref" >"$d/unattended.json"
   echo "$fw" >"$d/firewall"; echo "$fv" >"$d/filevault"; echo "$inapp" >"$d/in-app"
   [ "$auto" = unset ] || defaults write "$d/swu/su" AutomaticallyInstallMacOSUpdates -bool "$auto"
-  mkdir -p "$pv/canary"; printf '{"stamp": "2.0.0+abc1234", "commit": "abc1234"}\n' >"$pv/canary/build.json"
+  mkdir -p "$pv/canary"; printf '{"stamp": "2.0.0+abc1234", "commit": "abc1234", "contains": ["abc1234"]}\n' >"$pv/canary/build.json"
 }
 # pv_run <name> <out> <provision words...>: runs the checkout's tools/provision.sh on that Mac. PV_BIN, PV_SOURCE and
 # PV_SCRIPT name another minmacs, canary source or script for one run.
@@ -142,6 +142,12 @@ pv_mac newer build=2.1.0+fff version=2.1.0
 pv_run newer out.json --fleet --dry-run --json
 check "provision: a build newer than the canary stays, with a note" "0 1" \
   "$(pv_j newer/out.json "'%d %d' % (sum('install' in a for a in j['actions']), sum('newer than the newest canary' in x for x in j['warnings']))")"
+mkdir -p "$pv/canary-old"; printf '{"stamp": "2.0.0+abc1234", "commit": "abc1234"}\n' >"$pv/canary-old/build.json"
+pv_mac unlisted build=2.0.0+fff0000
+PV_SOURCE="$pv/canary-old" pv_run unlisted out.json --fleet --dry-run --json
+unset PV_BIN PV_SOURCE PV_SCRIPT   # a prefix on a function call outlives the call in sh
+check "provision: a canary that lists no commits does not replace another commit of its version" "0 1" \
+  "$(pv_j unlisted/out.json "'%d %d' % (sum('install MinMacs' in a for a in j['actions']), sum('may be older' in x for x in j['warnings']))")"
 # A MinMacs whose device --json gives no build: provision reads the version from "MinMacs 2.0.0, phase 1", comma and all.
 pv_mac nobuild build=none version=none
 pv_run nobuild out.json --dev --dry-run --json
@@ -206,6 +212,129 @@ check "canary auto status: on" 1 "$(au_run status | grep -c 'Auto-update: on')"
 au_run off >/dev/null
 check "canary auto off: the agent is gone, and status says off" "no 1" "$([ -f "$au_pl" ] && echo yes || echo no) $(au_run status | grep -c 'Auto-update: off')"
 check "canary auto: a wrong word is refused" 1 "$(au_run sometimes >/dev/null; echo $?)"
+
+echo "-- canary.sh update: only a newer canary is installed, on made-up Macs, test/provision/canary-update.sh"
+# Each case has a home of its own with a made-up app, and a folder that plays the published canary. Its install.sh only
+# copies the app. The network, launchctl, open, ps and sleep are functions, so nothing is fetched, started or waited for.
+cu="$pv/update"; mkdir -p "$cu"; CU_SCRIPT="${CU_SCRIPT:-$ROOT/tools/canary.sh}"
+cu_git() { env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=cases GIT_AUTHOR_EMAIL=cases@invalid \
+  GIT_COMMITTER_NAME=cases GIT_COMMITTER_EMAIL=cases@invalid git -C "$cu/repo" -c commit.gpgsign=false "$@"; }
+# A history of its own: one, two, three in a row, and side, which starts at one.
+mkdir "$cu/repo"; cu_git init -q -b main
+for c in one two three; do cu_git commit -q --allow-empty -m "$c"; cu_git tag "$c"; done
+cu_git checkout -q -b other one; cu_git commit -q --allow-empty -m side; cu_git tag side
+cu_c() { cu_git rev-parse --short=7 "$1"; }
+sed -n '/^build_json() {/,/^}/p' tools/canary.sh >"$cu/build-json.sh"
+# cu_app <folder> <version> <CFBundleVersion>
+cu_app() {
+  mkdir -p "$1/MinMacs.app/Contents"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string><key>CFBundleVersion</key><string>%s</string></dict></plist>\n' \
+    "$2" "$3" >"$1/MinMacs.app/Contents/Info.plist"
+}
+# cu_mac <name> [<version> <CFBundleVersion>]: a Mac with that app installed and running, or with none.
+cu_mac() { cd_="$cu/$1"; mkdir -p "$cd_/home/Applications" "$cd_/release"; [ $# -lt 3 ] || { cu_app "$cd_/home/Applications" "$2" "$3"; : >"$cd_/home/runs"; }; }
+# cu_release <name> <version> <commit's tag>: publishes that build to the Mac, build.json written by canary.sh's own code.
+cu_release() {
+  r="$cu/$1/release"; st="$2+$(cu_c "$3")"; z="$cu/$1/zip.$3"; cu_app "$z" "$2" "$st"
+  ditto -c -k --keepParent "$z/MinMacs.app" "$r/MinMacs-canary.zip"
+  (cd "$r" && shasum -a 256 MinMacs-canary.zip >MinMacs-canary.zip.sha256)
+  cat >"$r/install.sh" <<'SH'
+mkdir -p "$HOME/Applications" "$HOME/replaced"
+[ ! -d "$HOME/Applications/MinMacs.app" ] || mv "$HOME/Applications/MinMacs.app" "$HOME/replaced/$(ls "$HOME/replaced" | wc -l | tr -d ' ')"
+ditto "$2" "$HOME/Applications/MinMacs.app"
+: >"$HOME/runs"
+v=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$2/Contents/Info.plist")
+echo "$v" >>"$HOME/installs.log"
+if [ -f "$HOME/dead" ] && [ "$(cat "$HOME/dead")" = "$v" ]; then mv "$HOME/runs" "$HOME/ran"; fi
+SH
+  cp "$CU_SCRIPT" "$r/canary.sh"
+  cu_git checkout -q "$3"
+  [ ! -s "$cu/build-json.sh" ] || (cd "$cu/repo" && . "$cu/build-json.sh" && build_json "$r/build.json" "$st" "made up")
+  [ -f "$r/build.json" ] || printf '{"stamp": "%s", "commit": "%s"}\n' "$st" "$(cu_git rev-parse "$3")" >"$r/build.json"
+}
+cu_run() {   # <name> <canary.sh words...>; the output is out, the exit code goes to stdout
+  n="$1"; shift
+  (cd "$cu/$n/home" && pv_limit 60 env -u MINMACS_CANARY_HOME HOME="$cu/$n/home" CU_RELEASE="$cu/$n/release" CU_SCRIPT="$CU_SCRIPT" \
+    MINMACS_LAUNCHAGENTS="$cu/$n/home/la" MINMACS_NO_LAUNCHCTL=1 MINMACS_CANARY_REPO=none/none \
+    sh -c ". '$ROOT/test/provision/canary-update.sh'" sh "$@" </dev/null >"$cu/$n/out" 2>&1; echo $?)
+}
+cu_has() { [ -f "$cu/$1/home/Applications/MinMacs.app/Contents/Info.plist" ] || { echo none; return; }; /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$cu/$1/home/Applications/MinMacs.app/Contents/Info.plist"; }
+cu_said() { grep -cF "$2" "$cu/$1/out"; }
+cu_installs() { paste -sd' ' - <"$cu/$1/home/installs.log" 2>/dev/null; }
+one=$(cu_c one); two=$(cu_c two); three=$(cu_c three); side=$(cu_c side)
+
+# cu_case <what> <name> <want: exit, app, words in the output>
+cu_case() { check "canary update: $1" "$3 1" "$(cu_run "$2" update) $(cu_has "$2") $(cu_said "$2" "$4")"; }
+cu_mac behind 2.0.0 "2.0.0+$one"; cu_release behind 2.0.0 two
+cu_case "an older commit gets the canary that contains it" behind "0 2.0.0+$two" "contains the installed 2.0.0+$one"
+cu_mac ahead 2.0.0 "2.0.0+$three"; cu_release ahead 2.0.0 two
+cu_case "a newer commit stays" ahead "0 2.0.0+$three" "does not contain the installed 2.0.0+$three"
+check "canary update: and only build.json was fetched" build.json "$(paste -sd' ' - <"$cu/ahead/home/downloads.log")"
+cu_mac same 2.0.0 "2.0.0+$two"; cu_release same 2.0.0 two
+cu_case "the same build, running" same "0 2.0.0+$two" "Already running the newest canary"
+mv "$cu/same/home/runs" "$cu/same/home/stopped"
+cu_case "the same build, not running, is said so" same "0 2.0.0+$two" "is installed, but the app is not running"
+check "canary update: and nothing was started or installed" "no none" "$([ -e "$cu/same/home/calls.log" ] && echo yes || echo no) $([ -e "$cu/same/home/installs.log" ] && echo some || echo none)"
+cu_mac longer 2.0.0 "2.0.0+$(cu_git rev-parse --short=12 two)"; cu_release longer 2.0.0 two
+cu_case "the same commit, written longer, is the same build" longer "0 2.0.0+$(cu_git rev-parse --short=12 two)" "Already running the newest canary"
+cu_mac hand 2.0.0 20000; cu_release hand 2.0.0 two
+cu_case "a build by hand, with no commit, stays" hand "0 20000" "does not say which commit"
+cu_mac dirty 2.0.0 "2.0.0+$one-dirty"; cu_release dirty 2.0.0 two
+cu_case "a build with changes not committed stays" dirty "0 2.0.0+$one-dirty" "changes that were not committed"
+cu_mac side 2.0.0 "2.0.0+$side"; cu_release side 2.0.0 three
+cu_case "the same version from another branch stays" side "0 2.0.0+$side" "newer or from another branch"
+cu_mac major 2.1.0 "2.1.0+$one"; cu_release major 2.0.0 three
+cu_case "2.1.0 stays when the canary is 2.0.0, though its commit is newer" major "0 2.1.0+$one" "by its version number"
+cu_mac minor 2.0.0 20000; cu_release minor 2.1.0 two
+cu_case "2.0.0 gets the canary 2.1.0, with no commit to compare" minor "0 2.1.0+$two" "has a higher version number"
+cu_mac tenth 2.9.0 "2.9.0+$one"; cu_release tenth 2.10.0 two
+cu_case "2.10.0 is newer than 2.9.0" tenth "0 2.10.0+$two" "has a higher version number"
+cu_mac empty; cu_release empty 2.0.0 two
+cu_case "no app installed gets the canary" empty "0 2.0.0+$two" "no MinMacs is installed"
+cu_mac noplist; mkdir -p "$cu/noplist/home/Applications/MinMacs.app"; cu_release noplist 2.0.0 two
+cu_case "an installed app with no version to read stays" noplist "0 none" "version cannot be read"
+cu_mac offline 2.0.0 "2.0.0+$one"
+cu_case "no network: nothing changes, and it fails" offline "1 2.0.0+$one" "no network, or none is published"
+cu_mac broken 2.0.0 "2.0.0+$one"; cu_release broken 2.0.0 two; echo '{"stamp": "2.0' >"$cu/broken/release/build.json"
+cu_case "a broken build.json: nothing changes" broken "0 2.0.0+$one" "build.json cannot be read"
+cu_mac oldjson 2.0.0 "2.0.0+$one"; cu_release oldjson 2.0.0 two
+printf '{"stamp": "2.0.0+%s", "commit": "%s"}\n' "$two" "$(cu_git rev-parse two)" >"$cu/oldjson/release/build.json"
+cu_case "a build.json from before the list of commits: nothing changes" oldjson "0 2.0.0+$one" "does not list the commits"
+cu_mac race 2.0.0 "2.0.0+$one"; cu_release race 2.0.0 two; cu_app "$cu/race/by-hand" 2.0.0 "2.0.0+$three"
+echo "ditto '$cu/race/by-hand/MinMacs.app' \"\$HOME/Applications/MinMacs.app\"" >"$cu/race/home/meanwhile.sh"
+cu_case "a newer build installed while the download ran stays" race "0 2.0.0+$three" "does not contain the installed 2.0.0+$three"
+
+echo "-- canary.sh rollback by hand holds updates until a person lifts the hold"
+cu_mac back 2.0.0 "2.0.0+$one"; cu_release back 2.0.0 two
+cu_run back update >/dev/null
+check "canary rollback: goes back to what stood there, though canary.sh had not installed it" "0 2.0.0+$one 1" \
+  "$(cu_run back rollback) $(cu_has back) $(cu_said back "Updates are on hold")"
+cu_case "after a rollback the newer canary does not come back" back "0 2.0.0+$one" "updates are on hold"
+cu_release back 2.0.0 three
+cu_case "nor does a later canary" back "0 2.0.0+$one" "updates are on hold"
+cu_run back status >/dev/null
+check "canary status: says that updates are on hold" 1 "$(cu_said back "on hold, since a rollback by hand from 2.0.0+$two")"
+check "canary update --resume: lifts the hold and takes the canary" "0 2.0.0+$three 1" "$(cu_run back update --resume) $(cu_has back) $(cu_said back "hold on updates is lifted")"
+cu_case "and the next update is not held" back "0 2.0.0+$three" "Already running the newest canary"
+check "canary update: another word is refused" "1 1" "$(cu_run back update --force) $(cu_said back "update takes --resume")"
+
+echo "-- a canary that does not come up: back to what stood there, not to an older kept build"
+cu_mac fails 2.0.0 "2.0.0+$two"; cu_release fails 2.0.0 three; echo "2.0.0+$three" >"$cu/fails/home/dead"
+k="$cu/fails/home/.local/share/minmacs-canary/builds/older"; mkdir -p "$k"; cu_app "$k" 2.0.0 "2.0.0+$one"; cp "$cu/fails/release/install.sh" "$k/"
+check "canary update: a failed health check brings back the installed build" "1 2.0.0+$two 2.0.0+$three 2.0.0+$two" \
+  "$(cu_run fails update) $(cu_has fails) $(cu_installs fails)"
+
+echo "-- the kept copy that auto runs is not replaced by a script with the old rule"
+cu_mac kept 2.0.0 "2.0.0+$one"; cu_release kept 2.0.0 two
+k="$cu/kept/home/.local/share/minmacs-canary"; mkdir -p "$k"; echo "# before" >"$k/canary.sh"
+cu_run kept update >/dev/null
+check "canary update: the kept copy becomes the canary's script" yes "$(cmp -s "$k/canary.sh" "$CU_SCRIPT" && echo yes || echo no)"
+cu_release kept 2.0.0 three; echo 'echo an older script' >"$cu/kept/release/canary.sh"
+check "canary update: a script without the rule comes with a newer canary, and is not kept" "0 2.0.0+$three yes" \
+  "$(cu_run kept update) $(cu_has kept) $(cmp -s "$k/canary.sh" "$CU_SCRIPT" && echo yes || echo no)"
+check "canary auto on, through a pipe: such a script is refused, and no agent is written" "1 no yes" \
+  "$(cu_run kept auto on) $([ -d "$cu/kept/home/la" ] && echo yes || echo no) $(cmp -s "$k/canary.sh" "$CU_SCRIPT" && echo yes || echo no)"
+check "canary update: no case called git, launchctl or open" "" "$(cat "$cu"/*/home/calls.log 2>/dev/null)"
 
 echo "-- canary.sh's local gate: the sections the changed paths reach, and the retry's failed sections, test/lib/canary-gate-cases.py"
 # Both awk programs, read from tools/canary.sh, on fixture paths and a fixture gate.out: m0 and the v2_* sections are
