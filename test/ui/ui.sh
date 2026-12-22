@@ -30,21 +30,23 @@ check "the render build has no warnings" 0 "$(grep -c "warning:" "$MINMACS_HOME/
 # plus the status icons, in four appearances: 92. Insomnia's eight subjects, four of them Server Mode's, add eight menus and fifteen cards: 92.
 # WorkForest's docs card, which shows Wrap Up, issue #27: 4. The two menus a cross-link opens, LocoHost's and
 # WorkForest's with the linked card first, add 8. Noo-Noo's menu with the Chrome clone count adds 4.
-ui_want=200
+# Observatory's panel, with a large part of the disk out of sight and calm, adds 8.
+ui_want=208
 check "every PNG is there" "$ui_want" "$(ls "$ui_out"/*.png 2>/dev/null | wc -l | tr -d ' ')"
 for ui_name in locohost-menu locohost-card-checkout locohost-card-orbit locohost-card-docs locohost-card-postgres \
                workforest-menu workforest-card-promo workforest-card-search workforest-card-hooks workforest-card-limits \
                minmacs-menu minmacs-card-spotify minmacs-card-slack minmacs-card-chrome minmacs-card-figma \
-               noonoo-chrome-clones status; do
+               noonoo-chrome-clones observatory-unseen observatory-calm status; do
   ui_ok=yes
   for ui_mode in light dark contrast-light contrast-dark; do [ -s "$ui_out/$ui_name-$ui_mode.png" ] || ui_ok=no; done
   check "$ui_name in light, dark and Increase Contrast" yes "$ui_ok"
 done
 check "Increase Contrast renders differ from the plain ones" yes \
   "$([ "$(md5 -q "$ui_out/locohost-menu-light.png" 2>/dev/null)" != "$(md5 -q "$ui_out/locohost-menu-contrast-light.png" 2>/dev/null)" ] && echo yes || echo no)"
-# The kit's one width, at two pixels per point.
-ui_widths=$(for f in "$ui_out"/*.png; do sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/ {print $2}'; done | sort -u | tr '\n' ' ')
-check "every PNG has the kit's one width" "720 " "$ui_widths"
+# The kit's one width, at two pixels per point. Observatory is a panel, not a menu, and is rendered 460 points wide.
+ui_width() { while read -r f; do sips -g pixelWidth "$f" 2>/dev/null | awk '/pixelWidth/ {print $2}'; done | sort -u | tr '\n' ' '; }
+check "every PNG has the kit's one width" "720 " "$(find "$ui_out" -maxdepth 1 -name '*.png' ! -name 'observatory-*' | ui_width)"
+check "every Observatory PNG has the panel's width" "920 " "$(find "$ui_out" -maxdepth 1 -name 'observatory-*.png' | ui_width)"
 ui_fails=missing
 [ -f "$ui_out/checks.txt" ] && ui_fails=$(grep -c '^FAIL' "$ui_out/checks.txt")
 check "the render's DESIGN.md checks all pass" 0 "$ui_fails"

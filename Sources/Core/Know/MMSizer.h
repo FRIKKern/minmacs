@@ -25,6 +25,21 @@ typedef struct {
 + (int64_t)freedOnVolume:(NSString *)path by:(BOOL (^)(void))action;
 @end
 
+/// One entry of a folder as getattrlistbulk gives it, for the walk of the whole volume in MMDiskAccount.m.
+typedef struct {
+    const char *name;
+    int32_t dev;                 // the volume the entry is on
+    BOOL file, folder;           // a regular file, a folder, or neither
+    BOOL mounted;                // a folder another volume is mounted on now, or an automount: opening it leaves this volume
+    uint32_t links;
+    uint64_t fileID, allocated, privateBytes;
+    BOOL sharesWithClones;       // a full clone with another holder; privateBytes and cloneID say what it shares
+    uint64_t cloneID;
+} MMSizerEntry;
+typedef BOOL (^MMSizerVisit)(const MMSizerEntry *entry);
+/// Calls visit for every entry of the open folder until it returns NO. 0, or the errno that ended the read.
+int MMSizerEachEntry(int dirfd, MMSizerVisit visit);
+
 #ifdef MM_TESTS
 typedef int (*MMSizerOpenFn)(const char *path, int flags);
 /// Lets a fixture return a macOS permission error from the root directory open.

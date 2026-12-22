@@ -214,6 +214,7 @@ static MMFacts *ColdFacts(uint64_t generation, MMSample *s, MMWorktree *fresh, M
     // Round 2, B4: a pass still running from before, as one WaitForGit gave up on, may write this worktree's facts
     // after the fresh read; the read's own answer is what counts. None: no facts, which keeps. Issue #125: for every
     // name of the folder.
+    f = [f withDiskAccount:MMDiskAccount.current];           // the app's last walk, against a reading taken now
     return fresh.path.length ? [f withFreshGit:freshGit of:fresh] : f;
 }
 
