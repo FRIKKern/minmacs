@@ -881,7 +881,7 @@ static NSArray<NSDictionary *> *HeldMembers(NSDictionary *h) {
     if (mkdir(holder.fileSystemRepresentation, 0700) != 0) { if (error) *error = problem([NSString stringWithFormat:@"no folder could be made for them: %s", strerror(errno)]); return 0; }
     MMOwnerOpensMadeFolder(AT_FDCWD, holder.fileSystemRepresentation);   // issue #179: an inherited umask took its x bit
     NSDictionary *identity = nil;
-    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil record:record identity:&identity error:error];
+    NSURL *to = [self moveToTrash:[NSURL fileURLWithPath:holder] checked:nil asked:nil record:record identity:&identity error:error];
     // An empty folder MinMacs just made stays where it is when the Trash refuses it. Nothing is deleted.
     if (!to) return 0;
     struct stat ts;
