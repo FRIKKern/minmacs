@@ -32,14 +32,19 @@ NSArray *MMHistoryWeekHours(MMLog *log, NSString *series, NSTimeInterval now, NS
 /// from the first of them to the last. Under MMHistoryWeekTrendHours kept hours, measured is NO and nothing else is set.
 /// Otherwise perDayBytes is the slope of a least-squares line through the kept hours, a day's worth, below zero when it
 /// falls; newestBytes is the last kept value; fullInDays is how many days the newest lasts at that pace, -1 unless it falls.
-enum { MMHistoryWeekTrendHours = 24 };
-typedef struct { BOOL measured; NSInteger hours, spanHours; double perDayBytes, newestBytes, fullInDays; } MMHistoryWeekTrend;
+/// When the last MMHistoryWeekStaleHours hours hold none, stale is YES and measured NO: old hours say nothing about now.
+enum { MMHistoryWeekTrendHours = 24, MMHistoryWeekStaleHours = 2 };
+typedef struct { BOOL measured; NSInteger hours, spanHours; double perDayBytes, newestBytes, fullInDays; BOOL stale; } MMHistoryWeekTrend;
 MMHistoryWeekTrend MMHistoryWeekTrendOf(NSArray *values);
+/// When the newest kept hour of a series ended, however old it is, or 0 for none.
+NSTimeInterval MMHistoryWeekNewestEnd(MMLog *log, NSString *series, NSTimeInterval now);
+/// YES when a series whose newest hour ended then is too old for a trend. NO for 0, a series with no hour.
+BOOL MMHistoryWeekStale(NSTimeInterval newestEnd, NSTimeInterval now);
 /// What `minmacs history --days <n> --json` prints: {days, hours, stepSeconds, keepDays, from, to, memoryUsedMB,
 /// diskFreeMB, held: {memory, disk}, points: [{at, memoryUsedMB, diskFreeMB}], diskTrend: {perDayBytes, fullInDays,
-/// hours}}. The two arrays hold one value an hour, null where none was kept. points lists only the hours that hold one.
+/// hours, newestAt, stale}}. The two arrays hold one value an hour, null where none was kept. points lists only the hours that hold one.
 /// diskTrend is MMHistoryWeekTrendOf the disk side: perDayBytes whole, fullInDays with one decimal, both null when it
-/// is not measured, and fullInDays null too when the disk does not fill.
+/// is not measured, and fullInDays null too when the disk does not fill. newestAt is MMHistoryWeekNewestEnd, null for none.
 NSDictionary *MMHistoryWeekJSON(MMLog *log, NSTimeInterval now, NSInteger days);
 /// For the checks and for a reader's cache: the hours this process wrote, and how many of them on main, which stays
 /// zero; and how many times this process read the points.

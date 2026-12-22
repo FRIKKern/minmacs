@@ -108,6 +108,7 @@ Sources/Core/Act/MMRemovalStaging.m
 Sources/Core/Act/MMRemovalTrashList.m
 Sources/Core/Act/MMRemovalTrashStranded.m
 Sources/Core/Act/MMRemovalWaiting.m
+Sources/Core/Act/MMRemovalWent.m
 Sources/Core/Act/MMTrashPurge.m
 Sources/Core/Act/MMUndo.m
 Sources/Core/Act/MMWorktreeAct.m
@@ -119,6 +120,7 @@ Sources/Core/Graph/MMHistoryWeek.m
 Sources/Core/Know/MMAppInsides.m
 Sources/Core/Know/MMClutter.m
 Sources/Core/Know/MMCmuxInsides.m
+Sources/Core/Know/MMDiskAccount.m
 Sources/Core/Know/MMFactCache.m
 Sources/Core/Know/MMGit.m
 Sources/Core/Know/MMGitConfig.m

@@ -16,6 +16,8 @@
 // than 2 minutes past the recorded move: Finder's Put Back and a second move to the Trash keep the inode, so only that
 // date tells a folder the person trashed again from the one MinMacs moved. Later: skipped, and never tried again. Unreadable: kept
 // this pass, tried again on the next.
+// What the list marks as it is moved is never purged: an item that was not looked at in the Trash, and one that is there
+// in another's place, whose folder or old name could not take it back. Undo still brings back what the record names.
 // An item that was moved, replaced or put back is skipped, and its entry is marked so it is never tried again. The
 // pass writes one row of the log's purge table with what it deleted and what it skipped, and why.
 //
