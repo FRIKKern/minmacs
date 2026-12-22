@@ -130,7 +130,9 @@ check "tidy cold: junk: and every worktree, HEAD, branch and file is as it was" 
 # named has to read it again: Eager's own run, trees clean-up, the menu's Clean Up, workforest://clean-up, and
 # clean-up --merged, where the default branch moves back too, so the worktree is no longer merged. Each reason is
 # compared, so a run that stopped before that read, or for something else, fails. The home is $tc here, so the repo lies
-# inside it, as in the rest of the section. The review lets only one worktree go, so Clean Up has no other candidate.
+# inside it, as in the rest of the section. The review runs in Proactive, which asks no judge: Eager's fake judge lets
+# every worktree go, and the menu's Clean Up then takes the merged one too, as it may. Only gone goes, so Clean Up has
+# one candidate, and that is checked.
 echo "-- a line written after the plan, right before the action"
 printf '%s\n' "$(cat "$tc/home-clean/watching-since")" >"$tc/watching-since"
 tc_main=$(G -C "$tc_repo" rev-parse refs/remotes/origin/main); tc_first=$(G -C "$tc_repo" rev-list --max-parents=0 refs/remotes/origin/main)
@@ -146,11 +148,19 @@ tc_late() {
   unset WFCLI_BEFORE_FRESH
   return "$tc_status"
 }
+# tc_fresh <words>: "kept: kept" when MMRunAction kept it on its fresh facts for one of tc_kept's two reasons. A function,
+# since macOS's bash 3.2 does not read a case with an open pattern inside $( ).
+tc_fresh() {
+  case "$1" in
+    *"kept: "*) printf 'kept: %s\n' "$(tc_kept "$1")" ;;
+    *) printf 'not kept on fresh facts: %s\n' "${1:-no answer}" ;;
+  esac
+}
 cp "$tc/clean.config" "$tc/late.config"
 tc_late "" mode workforest eager >/dev/null
 for tc_way in eager clean-up menu link merged; do
   cp "$tc/clean.config" "$tc/late.config"
-  tc_late "" trees review --model haiku --mode eager --fresh >"$tc/review.log"
+  tc_late "" trees review --model haiku --mode proactive --fresh >"$tc/review.log"
   check "tidy cold: late, $tc_way: the review runs" 0 "$?"
   case $tc_way in
     eager) tc_late "$tc_junk" trees auto --mode eager --path "$tc/code/shop.wt/gone" --json >"$tc/late.json"
@@ -162,11 +172,12 @@ for tc_way in eager clean-up menu link merged; do
       tc_why=$(json "' '.join(x['why'] for x in j['results'])" <"$tc/late.json" 2>&1 | tail -1)
       G -C "$tc_repo" update-ref refs/remotes/origin/main "$tc_main" ;;
     *) tc_late "$tc_junk" _cleanup "$tc_way" >"$tc/late.json"
-      tc_why=$(json "'%d candidate: %s' % (j['candidates'], j['why'])" <"$tc/late.json" 2>&1 | tail -1) ;;
+      tc_why=$(json "' '.join(j['why'].split())" <"$tc/late.json" 2>&1 | tail -1)
+      check "tidy cold: late, $tc_way: Clean Up has the one candidate" 1 "$(json "j['candidates']" <"$tc/late.json" 2>&1 | tail -1)" ;;
   esac
   printf '  row   late  %-9s %s %s\n' "$tc_way" "$tc_why" "$(tail -1 "$tc/late.err")"
   check "tidy cold: late, $tc_way: the config was changed after the plan" yes "$(cmp -s "$tc/late.config" "$tc/junk.config" && echo yes || echo no)"
-  check "tidy cold: late, $tc_way: the worktree is kept on the fresh read" "kept: kept" "$(case "$tc_why" in *"kept: "*) printf 'kept: ' ;; esac)$(tc_kept "$tc_why")"
+  check "tidy cold: late, $tc_way: the worktree is kept on the fresh read" "kept: kept" "$(tc_fresh "$tc_why")"
   check "tidy cold: late, $tc_way: and every worktree, HEAD, branch and file is as it was" "$tc_before" "$(tc_state)"
 done
 
