@@ -34,6 +34,7 @@
 #import "Core/Runtime/MMWorker.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMLog.h"
+#import "Core/Senses/MMFolders.h"
 #import <sys/resource.h>
 #import <sys/stat.h>
 #import "../test-time.h"
@@ -59,6 +60,15 @@ static NSInteger Stat(NSString *k) { return MMRepoIndex.shared.stats[k].integerV
 // git status runs, so a second run for the changed checkout cannot hide a run in any other checkout.
 static NSMutableSet<NSString *> *statusPaths;
 static NSMutableSet<NSString *> *replayDirs, *replayRescans;
+static NSMutableArray<NSString *> *probe;
+static double probe0;
+static void Probe(NSString *step, NSString *path) {
+    @synchronized (probe) {
+        NSArray *c = path.pathComponents;
+        NSString *tail = [[c subarrayWithRange:NSMakeRange(c.count > 3 ? c.count - 3 : 0, MIN(c.count, (NSUInteger)3))] componentsJoinedByString:@"/"];
+        [probe addObject:[NSString stringWithFormat:@"%.0fms %@ %@", (Now() - probe0) * 1000, step, tail]];
+    }
+}
 
 NSDictionary<NSString *, NSString *> *MMGitDirsOf(NSString *path);
 NSDictionary *MMGitStatusOf(NSString *dir, NSDictionary *pin, NSMutableDictionary *counts);
@@ -603,6 +613,10 @@ static int RestartB(NSString *root, NSString *path) {
     ix.roots = @[root.stringByStandardizingPath];
     replayDirs = [NSMutableSet new];
     replayRescans = [NSMutableSet new];
+    probe = [NSMutableArray new]; probe0 = Now();
+    [MMFolderWatch setPassedOnForTesting:^(NSString *d, FSEventStreamEventId eid, FSEventStreamEventFlags f) {
+        Probe([NSString stringWithFormat:@"fsevent id=%llu flags=0x%x", eid, (unsigned)f], d);
+    }];
     StartWatching();   // replays from each root's saved event id
     Scan();
     [ix flushEventsForTesting];
@@ -614,7 +628,7 @@ static int RestartB(NSString *root, NSString *path) {
     Drain();
     Print(@{@"stats": ix.stats, @"facts": g ?: NSNull.null, @"worktrees": @(ix.worktrees.count),
             @"statusPaths": StatusPaths(), @"unexpectedStatusPaths": UnexplainedReplayStatuses(w),
-            @"changedPath": w.path ?: NSNull.null});
+            @"probe": probe, @"changedPath": w.path ?: NSNull.null});
     return 0;
 }
 
@@ -1121,6 +1135,7 @@ int main(int argc, const char **argv) {
         if ([@[@"watch", @"bench", @"restart-b", @"moves"] containsObject:cmd]) {
             statusPaths = [NSMutableSet new];
             MMRepoIndexTestStep = ^(NSString *step, NSString *path) {
+                Probe(step, path);
                 @synchronized (walkTrace) { [walkTrace observe:step path:path]; }
                 @synchronized (statusPaths) {
                     if ([step isEqualToString:@"status"]) [statusPaths addObject:path];

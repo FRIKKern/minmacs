@@ -960,7 +960,13 @@ discoveryErrors:(NSDictionary<NSString *, NSNumber *> *)discoveryErrors coldCLI:
         // or a clock set back behind the row's date, does the whole row go, since such a date would not win.
         NSTimeInterval at = 0, now = _git.editTime;
         NSDictionary *v = caches ? [_git peek:key observedAt:&at] : nil;
-        if ([v isKindOfClass:NSDictionary.class] && (v[@"sfp"] || now > at)) {
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep(!v ? @"drop:no-row" : v[@"sfp"] ? @"drop:status-there" : @"drop:already-dropped", w.path);
+#ifdef MM_REPLAY_OLD
+        BOOL again = NO;   // the rule from 476caa3b
+#else
+        BOOL again = now > at;
+#endif
+        if ([v isKindOfClass:NSDictionary.class] && (v[@"sfp"] || again)) {
             NSMutableDictionary *m = [v mutableCopy];
             [m removeObjectForKey:@"sfp"];
             [_git setValue:m for:key fingerprint:@"" observedAt:now];
@@ -1426,6 +1432,8 @@ static BOOL IsListed(id listed, NSString *identity) {
         (indexedDirs && ![indexedDirs isEqual:dirs]) || ![hfp isEqual:old[@"hfp"]]) {
         if (!pinned) { pin = MMGitPinOf(path, dirs); pinned = YES; }
         if (!pin) return [self unpinned:path drop:tookDrop];
+        if (MMRepoIndexTestStep) MMRepoIndexTestStep([NSString stringWithFormat:@"history:%@%@%@", !old ? @"no-row" : !history ? @"no-history" : @"has-history",
+            (indexedDirs && ![indexedDirs isEqual:dirs]) ? @",dirs" : @"", [hfp isEqual:old[@"hfp"]] ? @"" : @",hfp"], path);
         history = MMGitHistoryOf(path, files, w.isMain, _patchIds, pin, counts);
         [self count:@"historyRuns" by:1];
         *ran = YES;

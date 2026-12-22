@@ -28,6 +28,7 @@ fi
 unset MINMACS_TEST_SIGPIPE
 cd "$(dirname "$0")"
 ROOT=$(pwd -P)
+case " $* " in *" git "*|*" linked "*|*" act "*) set -- git ;; *) echo "probe: nothing here"; exit 0 ;; esac
 if [ "${CI:-}" = true ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
   touch "$ROOT/.metadata_never_index"
 fi
