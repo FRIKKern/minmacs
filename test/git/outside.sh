@@ -102,8 +102,11 @@ od_case n4; od_put "$ODF/global" '[index]\n\tmaxPathLen = junk\n'      # environ
 od_case n4r; od_put "$ODF/global" '[index]\n\tmaxPathLen = 3g\n'       # environment.c:745, past INT_MAX
 od_case n5; od_put "$ODF/global" '[core]\n\tcheckStat = Junk\n'        # environment.c:342
 od_case n6; od_put "$ODF/global" '[advice]\n\tdiverging = maybe\n'     # advice.c:187, a key 2.39 does not have
+# git v2.98.0-rc2 adds two:
+od_case n8; od_put "$ODF/global" '[core]\n\tuseNanosec = maybe\n'      # environment.c:575, not a bool
+od_case n9; od_put "$ODF/global" '[advice]\n\thistoryUpdateRefs = maybe\n'   # advice.c:61
 # What both take: the values in another case, another attr key with no value, a unit.
-od_case n7; od_put "$ODF/global" '[core]\n\tcheckStat = MINIMAL\n\tcommentString = //\n\tlockFilePid = 1\n[attr]\n\ttree = HEAD\n\tother\n[index]\n\tmaxPathLen = 4k\n[advice]\n\tdiverging = FALSE\n'
+od_case n7; od_put "$ODF/global" '[core]\n\tcheckStat = MINIMAL\n\tcommentString = //\n\tlockFilePid = 1\n\tuseNanosec = TRUE\n\tuseNanosec\n[attr]\n\ttree = HEAD\n\tother\n[index]\n\tmaxPathLen = 4k\n[advice]\n\tdiverging = FALSE\n\thistoryUpdateRefs = off\n'
 # Issue #126, part 2: a global includeIf "gitdir:" that matches the main checkout's git dir alone names a file with a
 # line every command refuses. git stops in the main checkout and works in the linked worktree, whose git dir is
 # main/.git/worktrees/wt. MinMacs judges the worktree by git in that worktree, so the remote branch is gone there.
@@ -142,14 +145,23 @@ done
 # sets od_other to it: the tool finds it under its own MINMACS_TEST_GIT_ROOT, and git reads it as GIT_CONFIG_SYSTEM,
 # as that git reads its own.
 od_other=""
+# od_ask <git> <id> <global file, or -> [VAR=value ...]: that git's answer for the row, under the row's environment.
+od_ask() {
+  od_ab=$1; od_ai=$2; od_ag=$3; shift 3
+  set -- HOME="$OD/files/$od_ai/home" GIT_CONFIG_SYSTEM="$OD/empty" "$@"
+  [ "$od_ag" = - ] || set -- GIT_CONFIG_GLOBAL="$od_ag" "$@"
+  od_a=$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
+    -u XDG_CONFIG_HOME "$@" ${od_other:+GIT_CONFIG_SYSTEM="$OD/files/$od_ai/root$od_other"} \
+    "$od_ab" -C "$ODR/$od_ai/wt" for-each-ref --format='%(upstream:short)|%(upstream:track)' "refs/heads/$od_ai" 2>/dev/null) ||
+    od_a=fatal
+  printf '%s' "$od_a"
+}
 od_row() {
   od_id=$1; od_gw=$2; od_mw=$3; od_gl=$4; shift 4
   od_w="$ODR/$od_id/wt"
+  od_git=$(od_ask git "$od_id" "$od_gl" "$@")
   set -- HOME="$OD/files/$od_id/home" GIT_CONFIG_SYSTEM="$OD/empty" "$@"
   [ "$od_gl" = - ] || set -- GIT_CONFIG_GLOBAL="$od_gl" "$@"
-  od_git=$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
-    -u XDG_CONFIG_HOME "$@" ${od_other:+GIT_CONFIG_SYSTEM="$OD/files/$od_id/root$od_other"} \
-    git -C "$od_w" for-each-ref --format='%(upstream:short)|%(upstream:track)' "refs/heads/$od_id" 2>/dev/null) || od_git=fatal
   od_out=$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_SYSTEM -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS \
     -u XDG_CONFIG_HOME "$@" ${od_other:+MINMACS_TEST_GIT_ROOT="$OD/files/$od_id/root"} "$GT" keeps "$ODR/$od_id")
   od_mm=$(printf '%s' "$od_out" | python3 -c "
@@ -218,8 +230,8 @@ od_row b12 fatal "origin/b12|True|False|keep: cannot verify what git holds of it
 od_other=/opt/homebrew/etc/gitconfig; od_row b13 "origin/b13|[gone]" "$od_unread" "$OD/empty"; od_other=""
 od_row b14 "origin/b14|[gone]" "$(od_gone b14)" -
 od_row b15 "origin/b15|[gone]" "$(od_gone b15)" - XDG_CONFIG_HOME="$OD/files/b15/xdg"
-# Issue #126: git 2.39 says gone, git 2.56 is fatal.
-for od_n in n1 n1e n4 n4r n5 n6; do od_row $od_n "origin/$od_n|[gone] or fatal" "$od_unknown" "$OD/files/$od_n/global"; done
+# Issue #126: git 2.39 says gone, git 2.56 is fatal; n8 and n9 are fatal from git 2.98.
+for od_n in n1 n1e n4 n4r n5 n6 n8 n9; do od_row $od_n "origin/$od_n|[gone] or fatal" "$od_unknown" "$OD/files/$od_n/global"; done
 od_row n2 "origin/n2|[gone] or fatal" "$od_unknown" -
 od_row n3 "origin/n3|[gone] or fatal" "$od_unknown" - XDG_CONFIG_HOME="$OD/files/n3/xdg"
 od_row n7 "origin/n7|[gone]" "$(od_gone n7)" "$OD/files/n7/global"
@@ -243,6 +255,39 @@ od_row e1 "elsewhere/e1|" "$od_unread" "$OD/empty" GIT_CONFIG_COUNT=1 GIT_CONFIG
 od_row e2 "elsewhere/e2|" "$od_unread" "$OD/empty" "GIT_CONFIG_PARAMETERS='branch.e2.remote'='elsewhere'"
 chmod 600 "$OD/files/g13/global"
 check "outside: git is never said to give back a worktree whose upstream git says is live, or that git refuses" "" "$od_lost"
+
+echo "-- the rows of issue #126 asked of each later git on this Mac, part 3"
+# MinMacs's own git is Apple's 2.39. The person's shell may run Homebrew's, /usr/local's or MacPorts' git, at the paths
+# MMGitPath and Files know; no package manager is run to find one. The rows above take either answer of git's, since
+# the git on PATH may be either. Here each later git must give the one its version gives: a key read from a git's
+# source only from that version on, 2.56 for n1 to n6 and 2.98 for n8 and n9, where it stops. o0 and n7 stay gone.
+# od_lrow <git> <its version> <since> <id> <git's answer> <global file, or -> [VAR=value ...]
+od_lrow() {
+  od_lb=$1; od_lgv=$2; od_ls=$3; od_li=$4; od_lw=$5; shift 5
+  if [ "$od_lgv" -lt "$od_ls" ]; then
+    echo "  skip  $od_li: $od_lb is older than $((od_ls / 1000)).$((od_ls % 1000))"; return
+  fi
+  check "outside $od_li: $od_lb answers" "$od_lw" "$(od_ask "$od_lb" "$od_li" "$@")"
+}
+od_later=""
+for od_lg in /opt/homebrew/bin/git /usr/local/bin/git /opt/local/bin/git; do
+  [ -x "$od_lg" ] || continue
+  od_lname=$(cd / && env -i PATH=/usr/bin:/bin HOME="$OD/files/o0/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    "$od_lg" --version 2>/dev/null)
+  od_lv=$(printf '%s\n' "$od_lname" | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+  [ -n "$od_lv" ] || continue
+  od_lv=$((${od_lv% *} * 1000 + ${od_lv#* }))
+  [ "$od_lv" -gt 2039 ] || continue
+  od_later="$od_later $od_lg"
+  echo "  git   $od_lg: $od_lname"
+  od_lrow "$od_lg" "$od_lv" 2040 o0 "origin/o0|[gone]" "$OD/empty"
+  od_lrow "$od_lg" "$od_lv" 2040 n7 "origin/n7|[gone]" "$OD/files/n7/global"
+  for od_n in n1 n1e n4 n4r n5 n6; do od_lrow "$od_lg" "$od_lv" 2056 $od_n fatal "$OD/files/$od_n/global"; done
+  od_lrow "$od_lg" "$od_lv" 2056 n2 fatal -
+  od_lrow "$od_lg" "$od_lv" 2056 n3 fatal - XDG_CONFIG_HOME="$OD/files/n3/xdg"
+  for od_n in n8 n9; do od_lrow "$od_lg" "$od_lv" 2098 $od_n fatal "$OD/files/$od_n/global"; done
+done
+[ -n "$od_later" ] || echo "  skip  no git later than 2.39 at /opt/homebrew/bin/git, /usr/local/bin/git or /opt/local/bin/git"
 
 echo "-- the fresh check before a removal reads config again"
 # config rewritten in place with the same size, inode and mtime to the nanosecond: origin's heads now map to
@@ -319,3 +364,15 @@ rp_plain=$("$RP" HOME="$OD/files/o0/home")
 rp_root=$("$RP" HOME="$OD/files/o0/home" MINMACS_TEST_GIT_ROOT="$OD/root")
 check "outside: with no MM_TESTS the system files are the Mac's own" 1 "$(printf '%s\n' "$rp_plain" | grep -c ' /etc/gitconfig$')"
 check "outside: with no MM_TESTS, MINMACS_TEST_GIT_ROOT changes no file read" "$rp_plain" "$rp_root"
+
+echo "-- the system file each later git on this Mac reads is one MinMacs reads, issue #126 part 3"
+# A git's system file is built into it, ETC_GITCONFIG, absolute for Homebrew's sysconfdir and MacPorts'. It is read
+# from the binary: asking the git would read that file, the Mac's own. A build without MM_TESTS must list it.
+for od_lg in $od_later; do
+  od_sys=$(LC_ALL=C grep -a -o '/[A-Za-z0-9._+/-]*etc/gitconfig' "$od_lg" | LC_ALL=C sort -u)
+  [ -n "$od_sys" ] || { echo "  skip  $od_lg: no absolute system file built in"; continue; }
+  for od_f in $od_sys; do
+    check "outside: $od_lg's system file $od_f is read" 1 \
+      "$(printf '%s\n' "$rp_plain" | grep -c -x -F -e "own $od_f" -e "theirs $od_f")"
+  done
+done
