@@ -16,8 +16,14 @@
 #import "Core/Act/MMNotice.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Store/MMStore.h"
+#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+// Issue #113: never publish a list recovery cannot read. Before moving, leave room for the Trash path
+// (up to six JSON bytes per byte for escaped control characters), timestamp and changed file identity.
+static const NSUInteger kListLimit = 4 << 20;
+static const NSUInteger kAfterMove = 6 * PATH_MAX + 256;
 
 /// The list's file for rid, or nil when rid is no name MinMacs gives a record: letters and digits only, so a record
 /// can never name a file outside the list's folder.
@@ -52,7 +58,7 @@ static BOOL Spelled(NSString *path) {
 static NSMutableArray<NSDictionary *> *Read(NSString *path) {
     if (!FolderIsOurs(path.stringByDeletingLastPathComponent)) return nil;
     int why = 0;
-    NSData *data = MMReadOwnPlain(path, 4 << 20, &why);
+    NSData *data = MMReadOwnPlain(path, kListLimit, &why);
     if (!data) return why == ENOENT ? [NSMutableArray new] : nil;
     id j = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     id items = [j isKindOfClass:NSDictionary.class] ? j[@"items"] : nil;
@@ -64,12 +70,12 @@ static NSMutableArray<NSDictionary *> *Read(NSString *path) {
     return [items mutableCopy];
 }
 
-static BOOL Write(NSString *path, NSArray<NSDictionary *> *items) {
+static BOOL Write(NSString *path, NSArray<NSDictionary *> *items, NSUInteger reserve) {
     NSString *dir = path.stringByDeletingLastPathComponent;
     if (!FolderIsOurs(dir) || ![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil] ||
         !FolderIsOurs(dir)) return NO;
     NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"items": items} options:NSJSONWritingWithoutEscapingSlashes error:nil];
-    return data && MMWriteOwnFile(path, data);   // issue #179: never through Foundation's own temporary folder
+    return data && data.length <= kListLimit - reserve && MMWriteOwnFile(path, data);   // issue #179: never through Foundation's own temporary folder
 }
 
 NSString *const MMRemovalTrashListUnwritten = @"MinMacs could not write its own list of what it sends to the Trash, so the item stays where it is";
@@ -141,7 +147,7 @@ NSDictionary *MMRemovalTrashListNote(NSString *rid, NSString *from, NSString *to
             [items addObject:entry];
         }
         MM_TEST_STOP_TRASH("list-write");   // a check holds here and turns the folder into a link, issue #113
-        if (!Write(path, items)) return nil;
+        if (!Write(path, items, to.length ? 0 : kAfterMove)) return nil;
         NSMutableDictionary *said = [NSMutableDictionary new];
         for (NSString *k in @[@"ino", @"dev", @"vol"]) if (entry[k]) said[k] = entry[k];
         return said;
@@ -159,7 +165,7 @@ void MMRemovalTrashListDrop(NSString *rid, NSString *from, NSString *to) {
             return [MMRecordString(e, @"from") isEqualToString:from] && (to.length ? [t isEqualToString:to] : !MMRecordHas(e, @"to"));
         }];
         [items removeObjectsAtIndexes:gone];
-        if (items && items.count != before) (void)Write(path, items);
+        if (items && items.count != before) (void)Write(path, items, 0);
     }
 }
 
@@ -211,7 +217,7 @@ BOOL MMRemovalTrashListMark(NSString *rid, NSString *from, NSString *to, NSDicti
             NSMutableDictionary *e = [items[i] mutableCopy];
             [e addEntriesFromDictionary:marks];
             items[i] = e;
-            return Write(path, items);
+            return Write(path, items, 0);
         }
     }
     return NO;
