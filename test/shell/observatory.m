@@ -339,6 +339,9 @@ int MMCheckObservatory(void) {
     int listener = MMFixtureListen(dir);
     [shell prepareObservatory];
     MMObservatoryFeed *feed = shell.observatoryFeed;
+    // The first result is still queued on main, even if the reader has finished.
+    assert([feed.card.title isEqual:@"Henter måling …"] && !feed.card.summary.length);
+    assert(!feed.canToggle && !feed.card.reviewEnabled);
     MMWaitForCard(^BOOL { return feed.canToggle; });
     assert(!shell.observatoryWindow && !shell.observatoryTimer);
     MMExpertItem *item = [MMExpertItem new];
@@ -388,9 +391,18 @@ int MMCheckObservatory(void) {
     assert(!review.enabled && !quiet.enabled && [view.card.title isEqual:@"Målingen er for gammel"]);
     assert([view.card.banner containsString:@"s siden"] && ![view.card.summary containsString:@"CPU"]);
     assert([[view.card.rows componentsJoinedByString:@" "] containsString:@"ca. 6 GiB"]);
-    assert(!unlink([dir stringByAppendingPathComponent:@MMPulseFile].fileSystemRepresentation));
+    // A file can exist and still be rejected. Its timestamp says nothing about service availability.
+    pulse[@"seq"] = @11;
+    pulse[@"ts"] = @(time(NULL) + 3600);
+    MMFixtureJSON(dir, @MMPulseFile, pulse);
     [feed refresh];
     MMWaitForCard(^BOOL { return [view.card.title isEqual:@"Ingen måling"]; });
+    MMObservatoryHUDCard *rejected = view.card;
+    assert([rejected.summary containsString:@"MinMacs får ikke lest en måling"] && !review.enabled && !quiet.enabled);
+    assert(!unlink([dir stringByAppendingPathComponent:@MMPulseFile].fileSystemRepresentation));
+    [feed refresh];
+    MMWaitForCard(^BOOL { return view.card != rejected && [view.card.title isEqual:@"Ingen måling"]; });
+    assert([view.card.summary isEqual:rejected.summary]);
     __block BOOL acted = NO;
     [view.card requestReview:^{ acted = YES; }];
     assert(!acted && !review.enabled && !quiet.enabled);

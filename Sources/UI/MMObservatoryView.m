@@ -12,6 +12,16 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 
 @implementation MMObservatoryHUDCard
 
+- (instancetype)initWaitingForPulse {
+    if ((self = [super init])) {
+        _title = @"Henter måling …";
+        _summary = @"";
+        _banner = @"";
+        _rows = @[];
+    }
+    return self;
+}
+
 - (instancetype)initWithCard:(MMObservatoryCard *)card {
     if ((self = [super init])) {
         _title = card.phaseLabel;
@@ -61,7 +71,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     _rows = @[];
     if (!pulse) {
         _title = @"Ingen måling";
-        _summary = @"Måletjenesten til MinMacs svarer ikke på denne maskinen. Sjekk at tjenesten er installert og kjører.";
+        _summary = @"MinMacs får ikke lest en måling. Sjekk at måletjenesten er installert og kjører.";
         _banner = @"Rydd og Hold ro krever en fersk måling.";
         return self;
     }

@@ -100,7 +100,7 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     NSArray<NSDictionary *> *_choices, *_returns;
     NSArray<NSString *> *_permanent;
     NSString *_notice, *_serviceNotice;
-    BOOL _busy, _again, _saving, _working;
+    BOOL _hasRead, _busy, _again, _saving, _working;
 }
 
 - (instancetype)initWithRoot:(NSString *)root {
@@ -136,6 +136,7 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
 - (BOOL)canToggle { return !_saving && self.age <= 15; }
 
 - (MMObservatoryHUDCard *)card {
+    if (!_hasRead) return [[MMObservatoryHUDCard alloc] initWaitingForPulse];
     uint64_t age = self.age;
     return [[MMObservatoryHUDCard alloc] initWithPulse:age == UINT64_MAX ? nil : _reading.pulse
                                                 state:_reading.state age:age kept:_kept ?: @[] canFix:self.canFix];
@@ -260,6 +261,7 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     BOOL same = _reading.state && reading.state && _reading.state.epoch == reading.state.epoch &&
                 _reading.state.seq == reading.state.seq;
     BOOL newPulse = reading.pulse && ![reading.pulse isEqual:_reading.pulse];
+    _hasRead = YES;
     _reading = reading;
     if (newPulse && self.fresh) {
         __weak MMObservatoryFeed *weak = self;

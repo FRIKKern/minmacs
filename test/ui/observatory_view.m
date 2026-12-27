@@ -44,8 +44,8 @@ static void checkPulseAges(void) {
                             @"disk": @{@"freeMiB": @41984, @"reclaimMiB": @6144,
                                        @"reclaimAgeSec": @884, @"reclaimDirty": @NO}};
     MMObservatoryHUDCard *missing = [[MMObservatoryHUDCard alloc] initWithPulse:nil state:nil age:UINT64_MAX kept:@[]];
-    CHECK([missing.title isEqual:@"Ingen måling"] && [missing.summary containsString:@"Måletjenesten til MinMacs svarer ikke"]);
-    CHECK([missing.summary containsString:@"Sjekk"] && ![missing.banner containsString:@"s siden"]);
+    CHECK([missing.title isEqual:@"Ingen måling"] && [missing.summary containsString:@"MinMacs får ikke lest en måling"]);
+    CHECK([missing.summary containsString:@"Sjekk at måletjenesten er installert og kjører"] && ![missing.banner containsString:@"s siden"]);
     CHECK(!missing.reviewEnabled && !missing.rows.count);
     for (NSNumber *seconds in @[@15, @16, @60, @61]) {
         uint64_t age = seconds.unsignedLongLongValue;

@@ -97,7 +97,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
 
     [NSApplication sharedApplication];
     // The same saved walk must survive a grant. Never contact System Settings.
-    BOOL granted = [mode isEqual:@"again"];
+    static _Atomic(BOOL) granted = NO;
     Swap(object_getClass(MMPermProbeNow()), @selector(fullDiskAccess), ^NSInteger(id me) {
         if (NSThread.isMainThread) _exit(105);
         return granted ? 1 : 0;
@@ -126,14 +126,21 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     printf("then %s\n", shown().UTF8String);
     NSTextField *space = [view valueForKey:@"freeSpace"];
     NSButton *access = [view valueForKey:@"accessButton"];
+    if (!access || !Until(3, ^BOOL { return !access.hidden && access.enabled; })) return 108;
     if (![view.card.title isEqual:@"Ingen måling"] || space.hidden ||
-        ![space.stringValue isEqual:@"Ledig plass på disken · 20 GiB"] || !access || opened) return 106;
-    if (granted) {
-        if (!access.hidden) return 107;
-    } else {
-        if (!Until(3, ^BOOL { return !access.hidden && access.enabled; })) return 108;
-        [access performClick:nil];
-        if (![opened isEqual:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) return 109;
+        ![space.stringValue isEqual:@"Ledig plass på disken · 20 GiB"] || opened) return 106;
+    [access performClick:nil];
+    if (![opened isEqual:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) return 109;
+    if ([mode isEqual:@"again"]) {
+        // Refresh the cached probe off main. Let the open panel's ordinary poll see the grant.
+        MMDiskAccount *saved = MMDiskAccount.published;
+        NSString *before = shown();
+        granted = YES;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            if (MMPermFullDiskFresh() != 1) _exit(111);
+        });
+        if (!Until(12, ^BOOL { return access.hidden; })) return 107;
+        if (!saved || MMDiskAccount.published != saved || ![shown() isEqual:before]) return 112;
     }
     if ([mode isEqualToString:@"measure"]) {
         // Same walk and same rounded words. The open panel still needs the latest free space.

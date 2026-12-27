@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Formatting and review gating require no AppKit objects.
 @interface MMObservatoryHUDCard : NSObject
 - (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWaitingForPulse;
 - (instancetype)initWithCard:(MMObservatoryCard *)card;
 /// A validated local pulse is authoritative. Counts and power require a matching HUD.
 /// Neither counts nor an estimate constitute a verified review list.
