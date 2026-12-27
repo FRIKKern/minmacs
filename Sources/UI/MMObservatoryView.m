@@ -6,6 +6,10 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     return MMHUDBytes([value longLongValue] << 20, estimate);
 }
 
+@interface MMObservatoryHUDCard ()
+@property (nonatomic, readonly) BOOL showsPulseSpace;
+@end
+
 @implementation MMObservatoryHUDCard
 
 - (instancetype)initWithCard:(MMObservatoryCard *)card {
@@ -54,20 +58,27 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     _title = MMHUDPhaseLabel(phase);
     _underPressure = phase == MMHUDPressure;
     _reviewEnabled = canFix && state && pulse && freshness.pulse == MMHUDCurrent;
-    _summary = @"";
-    _banner = MMHUDPulseNotice(freshness);
     _rows = @[];
-    if (!pulse) return self;
+    if (!pulse) {
+        _title = @"Ingen måling";
+        _summary = @"Måletjenesten til MinMacs svarer ikke på denne maskinen. Sjekk at tjenesten er installert og kjører.";
+        _banner = @"Rydd og Hold ro krever en fersk måling.";
+        return self;
+    }
 
     if (available) {
         id cpu = pulse[@"cpuPct"];
         NSString *percent = cpu == NSNull.null ? @"Ukjent" : [NSString stringWithFormat:@"%@ %%", cpu];
         NSString *power = state.battery ? (state.battery.boolValue ? @" · Batteri" : @" · Nettstrøm") : @"";
-        _summary = [NSString stringWithFormat:@"CPU %@ · Ledig %@%@", percent, MMDisplayMiB(disk[@"freeMiB"], NO), power];
-        _banner = freshness.pulse == MMHUDCurrent ? [NSString stringWithFormat:@"Puls · %llu s siden", age]
-                                                  : [@"Kun status · " stringByAppendingString:_banner];
+        _showsPulseSpace = [disk[@"freeMiB"] isKindOfClass:NSNumber.class];
+        NSString *space = _showsPulseSpace ? [@" · Ledig " stringByAppendingString:MMDisplayMiB(disk[@"freeMiB"], NO)] : @"";
+        _summary = [NSString stringWithFormat:@"CPU %@%@%@", percent, space, power];
+        _banner = freshness.pulse == MMHUDCurrent ? [NSString stringWithFormat:@"Målt for %llu s siden", age]
+                                                  : [NSString stringWithFormat:@"Kun status · Målt for %llu s siden", age];
     } else {
-        _banner = [NSString stringWithFormat:@"Sensor utilgjengelig · %llu s siden", age];
+        _title = @"Målingen er for gammel";
+        _summary = @"Sjekk at måletjenesten til MinMacs kjører.";
+        _banner = [NSString stringWithFormat:@"Sist målt for %llu s siden · Kun lesing", age];
     }
 
     NSMutableArray *lines = [NSMutableArray array];
@@ -118,16 +129,16 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 @implementation MMObservatoryView {
     MMObservatoryHUD *_hud;
     MMMinnieView *_minnie;
-    NSTextField *_title, *_summary, *_disk, *_diskWhy, *_banner, *_rows;
+    NSTextField *_title, *_summary, *_freeSpace, *_disk, *_diskWhy, *_banner, *_rows;
     NSScrollView *_scroll;
-    NSButton *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
+    NSButton *_accessButton, *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
     NSArray<NSDictionary *> *_choices, *_returns;
     NSString *_notice;
     void (^_review)(void);
 }
 
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review {
-    if ((self = [super initWithFrame:NSMakeRect(0, 0, MMHUDZoomSize.width, 264)])) {
+    if ((self = [super initWithFrame:NSMakeRect(0, 0, MMHUDZoomSize.width, 400)])) {
         _review = [review copy];
         _minnie = [[MMMinnieView alloc] initWithFrame:(NSRect){NSZeroPoint, MMMinnieDockSlot.size}];
         _hud = [[MMObservatoryHUD alloc] initWithHost:host minnie:_minnie];
@@ -135,13 +146,16 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         _summary = [NSTextField wrappingLabelWithString:@""];
         _summary.textColor = NSColor.secondaryLabelColor;
+        _freeSpace = [NSTextField labelWithString:@""];
+        _freeSpace.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        _freeSpace.hidden = YES;
         _disk = [NSTextField wrappingLabelWithString:@""];
         _disk.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _diskWhy = [NSTextField wrappingLabelWithString:@""];
         _diskWhy.font = [NSFont systemFontOfSize:12];
         _diskWhy.textColor = NSColor.secondaryLabelColor;
         _disk.hidden = _diskWhy.hidden = YES;
-        _banner = [NSTextField labelWithString:@""];
+        _banner = [NSTextField wrappingLabelWithString:@""];
         _banner.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
 
         // The wire permits 32 rows. Only the list scrolls, keeping notices in view.
@@ -152,9 +166,13 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _scroll.hasVerticalScroller = YES;
         _scroll.autohidesScrollers = YES;
         _scroll.documentView = _rows;
+        _accessButton = [NSButton buttonWithTitle:@"Åpne Full disktilgang" target:self action:@selector(openFullDiskAccess:)];
+        _accessButton.toolTip = @"Åpne Systeminnstillinger → Personvern og sikkerhet → Full disktilgang";
+        [_accessButton sizeToFit];
+        _accessButton.hidden = YES;
         _reviewButton = [NSButton buttonWithTitle:@"Gå gjennom" target:self action:@selector(review:)];
         [_reviewButton sizeToFit];
-        _quietButton = [NSButton checkboxWithTitle:@"Stay Quiet" target:self action:@selector(changeQuiet:)];
+        _quietButton = [NSButton checkboxWithTitle:@"Hold ro" target:self action:@selector(changeQuiet:)];
         [_quietButton sizeToFit];
         _quietButton.hidden = YES;
         _singleButton = [NSButton buttonWithTitle:@"Enkeltvalg …" target:self action:@selector(choose:)];
@@ -164,7 +182,8 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
             button.hidden = YES;
             [self addSubview:button];
         }
-        for (NSView *view in @[_minnie, _title, _summary, _disk, _diskWhy, _banner, _scroll, _reviewButton, _quietButton])
+        for (NSView *view in @[_minnie, _title, _summary, _banner, _freeSpace, _disk, _diskWhy,
+                               _accessButton, _scroll, _reviewButton, _quietButton])
             [self addSubview:view];
         [self displayCard];
     }
@@ -185,7 +204,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 
 - (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle {
     if (_quietButton.hidden) {
-        _reviewButton.title = @"Fix Everything";
+        _reviewButton.title = @"Rydd";
         [_reviewButton sizeToFit];
     }
     _quietButton.hidden = NO;
@@ -209,14 +228,25 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     self.needsLayout = YES;
 }
 
-- (void)showDisk:(NSString *)line why:(NSString *)why {
+- (void)showDisk:(NSString *)line why:(NSString *)why freeBytes:(NSNumber *)freeBytes needsFullDiskAccess:(BOOL)denied {
     if (!line.length) why = nil;
-    if ([_disk.stringValue isEqual:line ?: @""] && [_diskWhy.stringValue isEqual:why ?: @""]) return;
+    NSString *space = @"";
+    if (!_card.showsPulseSpace && freeBytes && freeBytes.unsignedLongLongValue <= INT64_MAX)
+        space = [@"Ledig plass på disken · " stringByAppendingString:MMHUDBytes(freeBytes.longLongValue, NO)];
+    if ([_disk.stringValue isEqual:line ?: @""] && [_diskWhy.stringValue isEqual:why ?: @""] &&
+        [_freeSpace.stringValue isEqual:space] && _accessButton.hidden == !denied) return;
+    _freeSpace.stringValue = space;
+    _freeSpace.hidden = !space.length;
     _disk.stringValue = line ?: @"";
     _diskWhy.stringValue = why ?: @"";
     _disk.hidden = !line.length;
     _diskWhy.hidden = !why.length;
+    _accessButton.hidden = !denied;
     self.needsLayout = YES;
+}
+
+- (void)openFullDiskAccess:(NSButton *)sender {
+    if (!sender.hidden && sender.enabled && self.onFullDiskAccess) self.onFullDiskAccess();
 }
 
 - (void)choose:(NSButton *)sender {
@@ -259,7 +289,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     _reviewButton.enabled = _card.reviewEnabled;
     // A fresh inventory can have rows but nothing cleanable and no notice.
     NSString *reason = _card.banner.length ? _card.banner : @"Ingenting å gå gjennom";
-    if (!_quietButton.hidden && [_card.banner hasPrefix:@"Puls"]) reason = @"Ingen kontrollert liste å gå gjennom";
+    if (!_quietButton.hidden && [_card.banner hasPrefix:@"Målt for "]) reason = @"Ingen kontrollert liste å gå gjennom";
     _reviewButton.toolTip = _reviewButton.accessibilityHelp = _card.reviewEnabled ? nil : reason;
     self.needsLayout = YES;
 }
@@ -285,14 +315,16 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     NSSize summary = [_summary.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)];
     _summary.frame = NSMakeRect(textX, NSMaxY(_title.frame) + 2, textWidth, ceil(summary.height));
     CGFloat y = MAX(NSMaxY(_minnie.frame), NSMaxY(_summary.frame)) + 12;
-    for (NSTextField *text in @[_disk, _diskWhy]) {
+    for (NSTextField *text in @[_banner, _freeSpace, _disk, _diskWhy]) {
         if (text.hidden) continue;
         CGFloat height = ceil([text.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
         text.frame = NSMakeRect(inset, y, width, height);
         y += height + (text == _disk && !_diskWhy.hidden ? 2 : 12);
     }
-    _banner.frame = NSMakeRect(inset, y, width, 20);
-    if (!_banner.hidden) y += 28;
+    if (!_accessButton.hidden) {
+        _accessButton.frameOrigin = NSMakePoint(inset, y);
+        y = NSMaxY(_accessButton.frame) + 12;
+    }
 
     NSSize button = _reviewButton.frame.size;
     _reviewButton.frameOrigin = NSMakePoint(inset + width - button.width, NSHeight(self.bounds) - inset - button.height);

@@ -931,20 +931,25 @@ static void RenderShell(NSString *out, NSDictionary<NSString *, NSAppearance *> 
           [NSString stringWithFormat:@"%@ against %@", cardHeights(hover), cardHeights(menus[@"shell-locohost-menu"])]);
 }
 
-/// Observatory, the released app's panel, at a small size: with a large part of the disk out of sight, and calm. The panel
+/// Observatory at a small size, with and without a current measurement and full disk access. The panel
 /// picks its glass by the system's appearance names, which the loaded appearances here do not have, so each picture gets
 /// the same glass from the same table.
 static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearance *> *appearances, NSMutableArray *unwritten) {
     NSDictionary *pulse = @{@"phase": @"normal", @"cpuPct": @12, @"disk": @{@"freeMiB": @20480, @"reclaimMiB": @2867, @"reclaimAgeSec": @120, @"reclaimDirty": @NO}};
     NSDictionary *modes = @{@"light": @(MMHUDLight), @"dark": @(MMHUDDark), @"contrast-light": @(MMHUDHighContrastLight), @"contrast-dark": @(MMHUDHighContrastDark)};
     NSMutableArray *wrong = [NSMutableArray new];
-    for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm"]) {
+    for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm", @"missing", @"stale"]) {
         MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{}];
         MMObservatoryView *view = host.observatory;
-        [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:3 kept:@[]] quiet:NO canToggle:YES];
-        if ([what isEqualToString:@"unseen"])
-            [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
-                       why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
+        BOOL missing = [what isEqual:@"missing"], stale = [what isEqual:@"stale"];
+        BOOL denied = missing || [what isEqual:@"unseen"];
+        uint64_t age = missing ? UINT64_MAX : stale ? 75 : 3;
+        [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:missing ? nil : pulse state:nil age:age kept:@[]]
+                   quiet:NO canToggle:age <= 15];
+        [view showChoices:@[] returns:@[] notice:@""];
+        [view showDisk:denied ? @"Ca. 140 GiB på denne disken kan ikke MinMacs se" : nil
+                   why:denied ? @"MinMacs målte disken uten full disktilgang." : nil
+             freeBytes:@(20ull << 30) needsFullDiskAccess:denied];
         [host.window setContentSize:NSMakeSize(460, 440)];
         NSView *panel = host.window.contentView;
         [panel layoutSubtreeIfNeeded];

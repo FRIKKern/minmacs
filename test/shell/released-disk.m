@@ -11,9 +11,11 @@
 #import "Core/Know/MMDiskAccount.h"
 #import "CLI/MMCLI.h"
 #import "Shell/MMShell.h"
+#import "Shell/MMPermsController.h"
 #import "UI/MMObservatoryWindow.h"
 #import <libproc.h>
 #import <objc/runtime.h>
+#include <stdatomic.h>
 
 #ifdef MM_TESTS
 #error The released app has no MM_TESTS
@@ -60,9 +62,9 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     Class meta = object_getClass(MMDiskAccount.class);
     Swap(meta, @selector(volume), ^NSString *(id me) { return volume; });
     // A volume that says it uses 140 GB, so all but the small files here is out of sight.
-    __block uint64_t grown = 0;
+    static _Atomic(uint64_t) grown = 0, available = 20ull << 30;
     Swap(meta, @selector(readVolume:into:), ^BOOL(id me, NSString *path, MMDiskReading *out) {
-        *out = (MMDiskReading){ (140ull << 30) + grown, 14ull << 30, 20ull << 30, 500ull << 30 };
+        *out = (MMDiskReading){ (140ull << 30) + grown, 14ull << 30, available, 500ull << 30 };
         return [path isEqualToString:volume];
     });
     if ([mode isEqualToString:@"cli"]) {                  // the CLI beside the app: it has no app to ask and never walks
@@ -94,6 +96,16 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     });
 
     [NSApplication sharedApplication];
+    // The same saved walk must survive a grant. Never contact System Settings.
+    BOOL granted = [mode isEqual:@"again"];
+    Swap(object_getClass(MMPermProbeNow()), @selector(fullDiskAccess), ^NSInteger(id me) {
+        if (NSThread.isMainThread) _exit(105);
+        return granted ? 1 : 0;
+    });
+    __block NSString *opened = nil;
+    Swap(object_getClass(MMPermsController.shared.actor), @selector(openPane:), ^(id me, NSString *url) {
+        opened = url;
+    });
     MMOffscreen *shell = [MMOffscreen new];
     shell.headless = YES;
     [shell launch];
@@ -112,7 +124,21 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     }
     Until(30, ^BOOL { return [shown() hasPrefix:@"Ca. "]; });
     printf("then %s\n", shown().UTF8String);
+    NSTextField *space = [view valueForKey:@"freeSpace"];
+    NSButton *access = [view valueForKey:@"accessButton"];
+    if (![view.card.title isEqual:@"Ingen måling"] || space.hidden ||
+        ![space.stringValue isEqual:@"Ledig plass på disken · 20 GiB"] || !access || opened) return 106;
+    if (granted) {
+        if (!access.hidden) return 107;
+    } else {
+        if (!Until(3, ^BOOL { return !access.hidden && access.enabled; })) return 108;
+        [access performClick:nil];
+        if (![opened isEqual:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) return 109;
+    }
     if ([mode isEqualToString:@"measure"]) {
+        // Same walk and same rounded words. The open panel still needs the latest free space.
+        available += 1ull << 29;
+        if (!Until(10, ^BOOL { return [space.stringValue containsString:@"20,5 GiB"]; })) return 110;
         grown = 300ull << 30;
         Until(20, ^BOOL { return [shown() containsString:@"kommet til"]; });
         printf("grown %s\n", shown().UTF8String);

@@ -1,5 +1,6 @@
 #import "MMObservatoryFeed.h"
 #import "MMFixRunner.h"
+#import "Core/Senses/MMPermissions.h"
 #include "Core/V2/MMPulse.h"
 #include "Core/V2/MMState.h"
 #include <errno.h>
@@ -194,13 +195,15 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
 - (void)refresh {
     if (_busy) { _again = YES; return; }
     _busy = YES;
-    BOOL watch = !_watch;
+    BOOL watch = !_watch, checkDisk = _open;
     dispatch_async(_queue, ^{
         int dir = MMOpenObservatory(self->_root);
         MMObservatoryReading *reading = dir >= 0 ? [self read:dir] : nil;
         if (!watch && dir >= 0) close(dir);
+        BOOL denied = checkDisk && MMPermFullDiskQuick() == 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (watch && dir >= 0) [self watchDirectory:dir];
+            if (checkDisk) self->_needsFullDiskAccess = denied;
             [self receive:reading];
         });
     });
