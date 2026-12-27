@@ -305,7 +305,9 @@ check "restoring it again fails" 1 "$?"
 check "restore with nothing left says so" "Nothing to restore." "$(fx restore)"
 sh_askj() { python3 -I -c 'import json,socket,sys
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(5); s.connect(sys.argv[1])
-s.sendall((sys.argv[2]+"\n").encode()); s.shutdown(socket.SHUT_WR); d=b""
+# Like the CLI, end the request with a newline. A fast reply can close the socket before shutdown.
+s.sendall((sys.argv[2]+"\n").encode())
+d=b""
 while True:
     b=s.recv(65536)
     if not b: break
