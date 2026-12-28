@@ -101,8 +101,9 @@ static BOOL BindPrivately(int fd, NSString *path, const struct sockaddr_un *to, 
     struct sockaddr_un at = { .sun_family = AF_UNIX };
     snprintf(at.sun_path, sizeof at.sun_path, "%s/s", dir);
     at.sun_len = (uint8_t)SUN_LEN(&at);
+    // Leave room for a burst of 40 clients and a follow-up before the accept queue gets a turn.
     BOOL ready = bind(fd, (struct sockaddr *)&at, at.sun_len) == 0 &&
-                 chmod(at.sun_path, 0600) == 0 && listen(fd, 16) == 0 && lstat(at.sun_path, bound) == 0;
+                 chmod(at.sun_path, 0600) == 0 && listen(fd, 64) == 0 && lstat(at.sun_path, bound) == 0;
     if (!ready) *why = [NSString stringWithFormat:@"core.sock: %s", strerror(errno)];
     // The instance lock is held. Replace a stale socket left by an earlier server, and preserve other files.
     if (ready) {

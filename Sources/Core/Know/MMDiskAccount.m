@@ -498,7 +498,6 @@ static NSDictionary *Usable(id walk, NSDate *now) {
         f.dateFormat = @"d. MMMM 'kl.' HH:mm";
         when = [f stringFromDate:[NSDate dateWithTimeIntervalSince1970:[_walk[@"at"] doubleValue]]];
     }
-    NSString *locked = [NSString stringWithFormat:@"Mappen %@ er låst. Spør den som drifter Mac-en.", kDirsCleaner];
     NSString *again = @"MinMacs måler igjen av seg selv.";
     switch (_state) {
         case MMDiskWhole: {
@@ -518,10 +517,11 @@ static NSDictionary *Usable(id walk, NSDate *now) {
             _observatoryLine = [NSString stringWithFormat:@"Ca. %llu GiB på denne disken kan ikke MinMacs se", Whole(_cannotSee)];
             uint64_t n = Num(_walk, @"lockedCount");
             NSMutableArray *why = [NSMutableArray new];
-            if (![_walk[@"fullDisk"] isEqual:@YES]) [why addObject:@"Gi MinMacs full disktilgang i Systeminnstillinger."];
-            if (self.cleanerLocked) [why addObject:locked];
-            else if (!why.count && n) [why addObject:[NSString stringWithFormat:@"%llu %@ låst. Spør den som drifter Mac-en.", n, n == 1 ? @"mappe er" : @"mapper er"]];
-            else if (!why.count) [why addObject:@"Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer."];
+            // A walk records access at measurement time, not the current setting. A locked
+            // folder has no measured size and cannot explain the whole gap by itself.
+            if (![_walk[@"fullDisk"] isEqual:@YES]) [why addObject:@"MinMacs målte disken uten full disktilgang."];
+            else if (n) [why addObject:[NSString stringWithFormat:@"%llu %@ låst. Størrelsen er ukjent.", n, n == 1 ? @"mappe er" : @"mapper er"]];
+            else [why addObject:@"Ingen mappe er låst. Øyeblikksbilder eller slettede filer som fortsatt er åpne, kan ta plassen. En omstart lukker slike filer."];
             if (both) [why addObject:[NSString stringWithFormat:@"Ca. %llu GiB er kommet til siden forrige måling.", Whole(_notYet)]];
             _observatoryWhy = [why componentsJoinedByString:@" "];
             return;
@@ -545,7 +545,6 @@ static NSDictionary *Usable(id walk, NSDate *now) {
             _observatoryWhy = @"MinMacs måler den i bakgrunnen av seg selv.";
             return;
     }
-    if (self.cleanerLocked) _observatoryWhy = [NSString stringWithFormat:@"%@ %@", _observatoryWhy, locked];
 }
 
 - (NSString *)stateWord {
@@ -644,7 +643,9 @@ static void Publish(MMDiskReading r) {
         if (!gTimer) return;
         MMDiskAccount *next = [MMDiskAccount accountOf:gWalk reading:r now:NSDate.date after:gCurrent];
         changed = ![gCurrent.said isEqualToString:next.said];
-        if (changed) gCurrent = next;
+        // Free space can change without changing the words. Keep the latest reading
+        // for the open panel without waking other readers for every change in bytes.
+        gCurrent = next;
     }
     if (changed) [NSNotificationCenter.defaultCenter postNotificationName:MMDiskAccountDidChangeNotification object:nil];
 }

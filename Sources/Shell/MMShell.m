@@ -583,7 +583,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         [view showStatus:card quiet:feed.quiet canToggle:feed.canToggle];
         [view showChoices:feed.choices returns:feed.returns notice:feed.notice];
         MMDiskAccount *disk = MMDiskAccount.published;
-        [view showDisk:disk.observatoryLine why:disk.observatoryWhy];
+        [view showDisk:disk.observatoryLine why:disk.observatoryWhy
+             freeBytes:disk ? @(disk.reading.free) : nil needsFullDiskAccess:feed.needsFullDiskAccess];
     }
     // A closed menu has no ticking age label. Expire the whole sample,
     // including the pressure symbol, even when the writer dies silently.
@@ -637,6 +638,9 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     }];
     self.observatoryWindow.observatory.onChoice = ^(NSString *identifier, BOOL undo) {
         [weak reviewObservatory:identifier undo:undo];
+    };
+    self.observatoryWindow.observatory.onFullDiskAccess = ^{
+        [MMPermsController.shared.actor openPane:MMPermPaneURL(MMPermFullDisk, nil)];
     };
     self.observatoryWindow.window.delegate = self;
     self.observatoryWindow.observatory.onQuiet = ^(BOOL quiet) { [weak.observatoryFeed requestQuiet:quiet]; };

@@ -43,6 +43,10 @@ static void checkPulseAges(void) {
     NSDictionary *pulse = @{@"phase": @"sprint", @"cpuPct": @34,
                             @"disk": @{@"freeMiB": @41984, @"reclaimMiB": @6144,
                                        @"reclaimAgeSec": @884, @"reclaimDirty": @NO}};
+    MMObservatoryHUDCard *missing = [[MMObservatoryHUDCard alloc] initWithPulse:nil state:nil age:UINT64_MAX kept:@[]];
+    CHECK([missing.title isEqual:@"Ingen måling"] && [missing.summary containsString:@"MinMacs får ikke lest en måling"]);
+    CHECK([missing.summary containsString:@"Sjekk at måletjenesten er installert og kjører"] && ![missing.banner containsString:@"s siden"]);
+    CHECK(!missing.reviewEnabled && !missing.rows.count);
     for (NSNumber *seconds in @[@15, @16, @60, @61]) {
         uint64_t age = seconds.unsignedLongLongValue;
         MMObservatoryHUDCard *card = [[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:age kept:@[]];
@@ -50,9 +54,11 @@ static void checkPulseAges(void) {
         CHECK([rows containsString:@"Kan frigjøres · ca. 6 GiB"]);
         NSString *when = [NSString stringWithFormat:@"Diskindeks · %llu s siden", 884 + age];
         CHECK([rows containsString:when] && [rows containsString:@"Må oppdateres"] == (age >= 16));
-        CHECK([card.banner hasPrefix:@"Puls"] == (age == 15));
+        NSString *elapsed = [NSString stringWithFormat:@"%llu s siden", age];
+        CHECK([card.banner containsString:elapsed]);
+        CHECK([card.banner hasPrefix:@"Målt for "] == (age == 15));
         CHECK([card.banner hasPrefix:@"Kun status"] == (age > 15 && age <= 60));
-        CHECK([card.banner hasPrefix:@"Sensor utilgjengelig"] == (age == 61));
+        CHECK([card.title isEqual:@"Målingen er for gammel"] == (age == 61));
         CHECK([card.summary containsString:@"CPU 34 %"] == (age <= 60));
         CHECK(!card.reviewEnabled);
     }

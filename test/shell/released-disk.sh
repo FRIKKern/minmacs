@@ -19,16 +19,14 @@ rd_run() {
   [ "$rd_r" = 0 ] || tail -20 "$rd/$1.err"
 }
 rd_line() { sed -n "s/^$1 //p" "$rd/$2.out"; }
-# The explanation names Full Disk Access first where the runner has none.
-rd_shown() { rd_line then "$1" | sed 's/ | Gi MinMacs full disktilgang i Systeminnstillinger\. / | /'; }
 if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   chmod 000 "$rd_vol/private/var/dirs_cleaner"
-  rd_want="Ca. 140 GiB på denne disken kan ikke MinMacs se | Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."
+  rd_want="Ca. 140 GiB på denne disken kan ikke MinMacs se | MinMacs målte disken uten full disktilgang."
   rd_run measure
   check "released: the app measures the disk and quits, with no scan, graph, review or log row" 0 "$rd_r"
   check "released: left alone, it looks after 5 minutes, and a test home has no disk" "every=300 volume=none" "$(rd_line own measure)"
   check "released: before the first measuring Observatory says so" "Disken er ikke målt ennå | MinMacs måler den i bakgrunnen av seg selv." "$(rd_line first measure)"
-  check "released: then Observatory says what MinMacs cannot see, and why" "$rd_want" "$(rd_shown measure)"
+  check "released: then Observatory says what MinMacs cannot see, and why" "$rd_want" "$(rd_line then measure)"
   check "released: 300 GiB later, with no new walk yet, Observatory says that first" yes \
     "$(rd_line grown measure | grep -Eq '^Ca\. 300 GiB er kommet til siden forrige måling \| Disken ble målt .*\. MinMacs måler snart igjen\. Ca\. 140 GiB til kunne den ikke se\.$' && echo yes || rd_line grown measure)"
   check "released: one walk, no Core and no child process" "walks=1 core=0 children=0" "$(tail -1 "$rd/measure.out")"
@@ -36,7 +34,7 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   rd_run quit
   check "released: a quit in the middle of a walk leaves the last account as it was" "0 $rd_sum" "$rd_r $(shasum "$rd_own/core/disk-account.json" | cut -c1-40)"
   rd_run again
-  check "released: the next start shows it at once, with no walk" "0 $rd_want | walks=0 core=0 children=0" "$rd_r $(rd_shown again) | $(tail -1 "$rd/again.out")"
+  check "released: the next start shows it at once, with no walk" "0 $rd_want | walks=0 core=0 children=0" "$rd_r $(rd_line then again) | $(tail -1 "$rd/again.out")"
   rd_run cli
   check "released: minmacs status and clutter disk read what the app measured" "0 1 1" \
     "$rd_r $(grep -c '^Disk  *About 140 GB MinMacs cannot see' "$rd/cli.out") $(grep -c '^MinMacs cannot see about 140 GB on this disk\.$' "$rd/cli.out")"
@@ -48,7 +46,7 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   printf '%s' "$rd_was" | python3 -I -c 'import json,sys; w=json.load(sys.stdin); w["at"] += 1e6; print(json.dumps(w))' >"$rd_own/core/disk-account.json"
   rd_run ahead
   check "released: a broken saved file, or one from a clock that ran ahead, is measured anew" "$rd_want | walks=1 core=0 children=0 | $rd_want | walks=1 core=0 children=0" \
-    "$(rd_shown list) | $(tail -1 "$rd/list.out") | $(rd_shown ahead) | $(tail -1 "$rd/ahead.out")"
+    "$(rd_line then list) | $(tail -1 "$rd/list.out") | $(rd_line then ahead) | $(tail -1 "$rd/ahead.out")"
   chmod 700 "$rd_vol/private/var/dirs_cleaner"
   check "released: the measured files are as they were" "keep yes" "$(cat "$rd_user/code/file") $([ -d "$rd_vol/private/var/dirs_cleaner" ] && echo yes || echo no)"
 fi
