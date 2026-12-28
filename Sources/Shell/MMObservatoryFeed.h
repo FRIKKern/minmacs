@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onChange)(void);
 @property (nonatomic, readonly, nullable) NSString *host;
 @property (nonatomic, readonly) BOOL quiet, canToggle, fresh;
+/// A confirmed refusal from the independent disk probe, even when no pulse can be read.
+@property (nonatomic, readonly) BOOL needsFullDiskAccess;
 @property (nonatomic, readonly) MMObservatoryHUDCard *card;
 @property (nonatomic) BOOL open;
 @property (nonatomic, readonly) NSArray<NSDictionary *> *choices, *returns;

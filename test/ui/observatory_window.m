@@ -44,6 +44,52 @@ static void checkUnavailable(MMObservatoryView *view, NSButton *button, MMMinnie
     CHECK([NSApp sendAction:button.action to:button.target from:button]);
 }
 
+// A verified list alone cannot rescue a stale or absent pulse. A disk warning
+// alone cannot take a fresh one away. Exercise the same panel across transitions.
+static void checkLivePanel(NSString *json) {
+    MMHUDState *state = [[MMHUDState alloc] initWithData:[json dataUsingEncoding:NSUTF8StringEncoding] error:NULL];
+    CHECK(state != nil);
+    NSDictionary *pulse = @{@"phase": @"pressure", @"cpuPct": @18, @"disk": @{@"freeMiB": @18432}};
+    MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:state.host review:^{}];
+    [host.window setContentSize:host.window.contentMinSize];
+    MMObservatoryView *view = host.observatory;
+    NSButton *review = [view valueForKey:@"reviewButton"], *quiet = [view valueForKey:@"quietButton"];
+    NSButton *access = [view valueForKey:@"accessButton"];
+    NSTextField *space = [view valueForKey:@"freeSpace"], *why = [view valueForKey:@"diskWhy"];
+    NSScrollView *list = [view valueForKey:@"scroll"];
+    for (NSNumber *seconds in @[@15, @16, @61, @(UINT64_MAX)]) {
+        uint64_t age = seconds.unsignedLongLongValue;
+        BOOL missing = age == UINT64_MAX, fresh = age <= 15;
+        MMObservatoryHUDCard *card = [[MMObservatoryHUDCard alloc] initWithPulse:missing ? nil : pulse
+            state:state age:age kept:@[] canFix:YES];
+        [view showStatus:card quiet:NO canToggle:fresh];
+        [view showChoices:@[] returns:@[] notice:@""];
+        for (NSNumber *refused in @[@YES, @NO]) {
+            BOOL denied = refused.boolValue;
+            [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
+                       why:denied ? @"MinMacs målte disken uten full disktilgang." : @"1 mappe er låst. Størrelsen er ukjent."
+                 freeBytes:@(20ull << 30) needsFullDiskAccess:denied];
+            [host.window.contentView layoutSubtreeIfNeeded];
+            CHECK([review.title isEqual:@"Rydd"] && [quiet.title isEqual:@"Hold ro"]);
+            CHECK(view.card.reviewEnabled == fresh && review.enabled == fresh && quiet.enabled == fresh);
+            CHECK(access.hidden == !denied && access.enabled);
+            CHECK(!why.hidden && NSMaxY(why.frame) <= NSMinY(list.frame) && NSHeight(list.frame) > 0);
+            if (denied) CHECK(NSMaxY(why.frame) <= NSMinY(access.frame) && NSMaxY(access.frame) <= NSMinY(list.frame));
+            CHECK(space.hidden == (age <= 60));
+            if (age > 60) {
+                CHECK([space.stringValue containsString:@"20 GiB"]);
+                CHECK([view.card.title isEqual:missing ? @"Ingen måling" : @"Målingen er for gammel"]);
+                CHECK([view.card.banner containsString:@"s siden"] == !missing);
+            } else {
+                CHECK([view.card.title isEqual:@"▲ Under press"] && [view.card.summary containsString:@"Ledig 18 GiB"]);
+                CHECK([view.card.banner hasPrefix:fresh ? @"Målt for " : @"Kun status"]);
+            }
+        }
+    }
+    [view showDisk:nil why:nil freeBytes:nil needsFullDiskAccess:YES];
+    CHECK(space.hidden && why.hidden && !access.hidden);
+}
+
 int main(void) { @autoreleasepool {
     checkGlass(NSAppearanceNameAqua, MMHUDLight, 0xFAFDFB);
     checkGlass(NSAppearanceNameDarkAqua, MMHUDDark, 0x151A17);
@@ -105,6 +151,7 @@ int main(void) { @autoreleasepool {
     }
 
     [NSApplication sharedApplication];
+    checkLivePanel(json);
     __block unsigned presses = 0;
     MMFixtureWindow *host = [[MMFixtureWindow alloc] initWithHost:@"air" review:^{ presses++; }];
     MMObservatoryView *view = host.observatory;
@@ -121,12 +168,13 @@ int main(void) { @autoreleasepool {
     CGFloat listTop = NSMinY(list.frame);
     CHECK(disk.hidden && why.hidden);
     [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se"
-               why:@"Gi MinMacs full disktilgang i Systeminnstillinger. Mappen /private/var/dirs_cleaner er låst. Spør den som drifter Mac-en."];
+               why:@"MinMacs målte disken uten full disktilgang. Ca. 72 GiB er kommet til siden forrige måling."
+         freeBytes:nil needsFullDiskAccess:NO];
     [host.window.contentView layoutSubtreeIfNeeded];
     CHECK(!disk.hidden && !why.hidden && NSMaxY(disk.frame) <= NSMinY(why.frame) && NSMaxY(why.frame) <= NSMinY(list.frame));
     CHECK(NSMinY([[view valueForKey:@"summary"] frame]) < NSMinY(disk.frame) && NSMaxX(why.frame) <= NSWidth(view.bounds));
     CHECK(NSHeight(why.frame) >= 28 && NSHeight(list.frame) > 60);
-    [view showDisk:nil why:@"alone"];
+    [view showDisk:nil why:@"alone" freeBytes:nil needsFullDiskAccess:NO];
     [host.window.contentView layoutSubtreeIfNeeded];
     CHECK(disk.hidden && why.hidden && !why.stringValue.length && NSMinY(list.frame) == listTop);
     CHECK(view.window == host.window && !host.window.visible);

@@ -109,7 +109,7 @@ static int Hang(NSString *held) {
     id parsed = [awake[@"out"] isKindOfClass:NSString.class] ? [NSJSONSerialization JSONObjectWithData:[awake[@"out"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
     T(@"  with its JSON", @"yes", YN([parsed isKindOfClass:NSDictionary.class]));
 
-    // 40 status-line calls at once, more than the listen backlog of 16: every one is answered.
+    // All 40 simultaneous status-line calls must get answers while the session read is held.
     __block _Atomic int answered = 0;
     dispatch_group_t g = dispatch_group_create();
     NSDate *t0 = NSDate.date;

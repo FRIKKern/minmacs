@@ -87,7 +87,7 @@ through sleep, reads on directory changes and polls every five seconds. The
 first page of `inspect(trees)` adds reasons after opening. Without matching
 details it shows the protected count. These rows never grant review or action.
 
-Right-click the icon or use Stay Quiet in the panel to pause notices and heavy
+Use **Stay Quiet** in the icon menu or **Hold ro** in the panel to pause notices and heavy
 inventory jobs. The HUD atomically replaces its private `v2/stay-quiet` preference
 with one ASCII byte (`1` or `0`, mode 0600). The daemon reads it on the next
 sample without changing phase. Missing preferences use the `--stay-quiet` launch

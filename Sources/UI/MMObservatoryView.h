@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Formatting and review gating require no AppKit objects.
 @interface MMObservatoryHUDCard : NSObject
 - (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWaitingForPulse;
 - (instancetype)initWithCard:(MMObservatoryCard *)card;
 /// A validated local pulse is authoritative. Counts and power require a matching HUD.
 /// Neither counts nor an estimate constitute a verified review list.
@@ -34,8 +35,10 @@ NS_ASSUME_NONNULL_BEGIN
              notice:(NSString *)notice;
 - (void)showStatus:(MMObservatoryHUDCard *)card quiet:(BOOL)quiet canToggle:(BOOL)canToggle;
 
-/// One line above the list and one explanation under it, such as what MinMacs cannot see on the disk. nil shows neither.
-- (void)showDisk:(nullable NSString *)line why:(nullable NSString *)why;
+/// The volume reading and the settings shortcut do not require a pulse or a completed walk.
+@property (nonatomic, copy, nullable) void (^onFullDiskAccess)(void);
+- (void)showDisk:(nullable NSString *)line why:(nullable NSString *)why
+       freeBytes:(nullable NSNumber *)freeBytes needsFullDiskAccess:(BOOL)denied;
 
 /// Supply the same clocks and optional matching inventory as MMObservatoryHUD.
 /// A rejected snapshot returns NO and replaces the visible card with unavailable.
