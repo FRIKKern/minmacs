@@ -114,6 +114,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
         MMObservatoryPanel *panel = [[MMObservatoryPanel alloc] initWithFrame:frame];
         panel.stage = _observatory;
         [panel addSubview:_observatory];
+        window.initialFirstResponder = _observatory;    // no focus ring until Tab is pressed
         window.contentView = panel;
         panel.needsLayout = YES;
         [window center];
