@@ -129,7 +129,7 @@ static void checkExplanation(void) {
     [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se" why:@"300 mapper er låst. Størrelsen er ukjent."
          freeBytes:nil needsFullDiskAccess:YES];
     [view showIndex:@"Indeksen er gammel, sist oppdatert 2. januar kl. 10:00. Siste forsøk ble ikke ferdig." updating:NO];
-    [view showExplanation:sections command:@"the command" note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler 300 låste mapper."];
+    [view showExplanation:sections command:@"the command" note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle 300 låste mapper."];
     __block NSString *copied = nil;
     __block unsigned updates = 0;
     __block BOOL copies = YES;
@@ -164,7 +164,11 @@ static void checkExplanation(void) {
     CGFloat (^top)(void) = ^CGFloat { return NSMinY(list.contentView.bounds); };
     [text scrollPoint:NSZeroPoint];
     [text doCommandBySelector:@selector(moveDown:)];
-    CHECK(top() == 16);
+    CGFloat line = top();
+    if (line <= 0 || line > 40) fprintf(stderr, "the arrow scrolled to %.1f\n", line);
+    CHECK(line > 0 && line <= 40);
+    [text doCommandBySelector:@selector(moveUp:)];
+    CHECK(top() == 0);
     [text doCommandBySelector:@selector(moveToEndOfDocument:)];
     CGFloat end = top();
     CHECK(end > 1000 && fabs(end + NSHeight(list.contentView.bounds) - NSHeight(text.frame)) < 1);

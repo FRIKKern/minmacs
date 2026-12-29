@@ -590,7 +590,8 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         NSArray *sections = disk.observatorySections;
         [view showExplanation:sections command:sections.count ? disk.diagnosticCommand : nil note:disk.diagnosticNote];
         BOOL updating = MMClutterIndex.updating;
-        NSString *index = [MMClutterIndex wordsFor:MMClutterIndex.updatedAt updating:updating failed:MMClutterIndex.failed now:NSDate.date];
+        NSString *index = [MMClutterIndex wordsFor:MMClutterIndex.updatedAt updating:updating failed:MMClutterIndex.failed
+                                             unread:MMClutterIndex.unread now:NSDate.date];
         [view showIndex:MMDiskAccount.measuring ? [index stringByAppendingString:@" Disken måles på nytt."] : index updating:updating];
     }
     // A closed menu has no ticking age label. Expire the whole sample,

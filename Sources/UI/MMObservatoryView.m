@@ -160,6 +160,9 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 
 - (void)moveUp:(id)sender { [self scrollBy:-16]; }
 - (void)moveDown:(id)sender { [self scrollBy:16]; }
+// AppKit may send these for the arrows in a text view that cannot be edited.
+- (void)scrollLineUp:(id)sender { [self scrollBy:-16]; }
+- (void)scrollLineDown:(id)sender { [self scrollBy:16]; }
 - (void)pageUp:(id)sender { [self scrollBy:-self.page]; }
 - (void)pageDown:(id)sender { [self scrollBy:self.page]; }
 - (void)scrollPageUp:(id)sender { [self scrollBy:-self.page]; }
@@ -229,7 +232,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _rows.selectable = YES;
         _rows.drawsBackground = NO;
         _rows.textContainerInset = NSZeroSize;
-        _rows.textContainer.lineFragmentPadding = 0;
+        _rows.textContainer.lineFragmentPadding = 2;    // in line with the labels above
         _rows.textContainer.widthTracksTextView = YES;
         _rows.verticallyResizable = YES;
         _rows.horizontallyResizable = NO;
@@ -245,9 +248,10 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _accessButton.toolTip = @"Åpne Systeminnstillinger → Personvern og sikkerhet → Full disktilgang";
         [_accessButton sizeToFit];
         _indexButton = [NSButton buttonWithTitle:@"Oppdater indeks" target:self action:@selector(refreshIndex:)];
-        _indexButton.toolTip = @"Leser navn og størrelser på nytt. Ingenting slettes.";
+        _indexButton.toolTip = @"Leser på nytt med git, hdiutil og, hvis PostgreSQL går, psql. Skriver MinMacs’ egen indeks og fjerner ingenting. "
+                               @"macOS kan spørre om tilgang til data fra andre apper.";
         _copyButton = [NSButton buttonWithTitle:@"Kopier kommando" target:self action:@selector(copyCommand:)];
-        _copyButton.toolTip = @"Kopierer en kommando for Terminal som måler de låste mappene. Den leser bare, og MinMacs kjører den ikke.";
+        _copyButton.toolTip = @"Kopierer en kommando for Terminal som prøver å måle de låste mappene. Den leser bare, og MinMacs kjører den ikke.";
         for (NSButton *button in @[_indexButton, _copyButton]) [button sizeToFit];
         _accessButton.hidden = _indexButton.hidden = _copyButton.hidden = YES;
         _reviewButton = [NSButton buttonWithTitle:@"Gå gjennom" target:self action:@selector(review:)];

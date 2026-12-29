@@ -64,19 +64,29 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   }
   rd_age() { python3 -I -c 'import json,sys; p=sys.argv[1]; j=json.load(open(p)); j["scanned"] = {k: t - 8 * 86400 for k, t in j["scanned"].items()}; json.dump(j, open(p, "w"))' "$rd_index"; }
   rm -f "$rd_index"
+  RD_WORKER_FAILS=1 rd_irun broken
+  check "released: when the walk for checkouts fails, no index is made, and it is not called updated" \
+    "0 | Indeksen er ikke laget ennå. Siste forsøk ble ikke ferdig. | none" "$rd_r | $(rd_time after broken) | $(rd_has)"
   rd_irun index
   check "released: with no index yet Observatory says so, and a press makes one" \
     "0 | Indeksen er ikke laget ennå. | enabled=0 Oppdaterer indeksen … Disken måles på nytt. | Indeksen ble sist oppdatert TIME. | 1 0" \
     "$rd_r | $(rd_line before index) | $(rd_line pressed index) | $(rd_time after index) | $(rd_has)"
-  check "released: Kopier kommando copies the command for the locked folder, and says what it does" \
-    "same=1 Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler 1 låst mappe. | sudo /usr/bin/du -xshc -- '$rd_vol/private/var/dirs_cleaner' | /usr/bin/sort -h" \
+  check "released: Kopier kommando copies the command for the locked folder, says what it does and starts nothing" \
+    "same=1 started=0 Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle 1 låst mappe. | sudo /usr/bin/du -xshc -- '$rd_vol/private/var/dirs_cleaner' | /usr/bin/sort -h" \
     "$(rd_line copied index) | $(rd_line command index)"
-  check "released: and MinMacs starts no process for it" children=0 "$(tail -1 "$rd/index.out" | awk '{print $3}')"
+  mkdir -p "$rd_user/shut"; chmod 000 "$rd_user/shut"
+  rd_run_roots=$rd_user/code:$rd_user/shut
+  rd_irun shut
+  rd_run_roots=
+  chmod 700 "$rd_user/shut"
+  check "released: with a project folder that cannot be read, the date never stands alone" \
+    "0 | Indeksen ble sist oppdatert TIME. 1 prosjektmappe kunne ikke leses og er ikke med. | 1 0" "$rd_r | $(rd_time after shut) | $(rd_has)"
   rd_age
   check "released: the index is made 8 days old" "1 8" "$(rd_has)"
   rd_irun aged
-  check "released: an old index says it is old, waits without Full Disk Access, and is then updated on its own" \
-    "0 | Indeksen er gammel, sist oppdatert TIME. | Indeksen er gammel, sist oppdatert TIME. | Indeksen ble sist oppdatert TIME. | 1 0" \
+  rd_part="1 prosjektmappe kunne ikke leses og er ikke med."
+  check "released: an old index says it is old, and what was not read, waits without Full Disk Access, and is then updated on its own" \
+    "0 | Indeksen er gammel, sist oppdatert TIME. $rd_part | Indeksen er gammel, sist oppdatert TIME. $rd_part | Indeksen ble sist oppdatert TIME. | 1 0" \
     "$rd_r | $(rd_time before aged) | $(rd_time refused aged) | $(rd_time after aged) | $(rd_has)"
   rd_age; mkdir -p "$rd_user/empty"
   rd_run_roots=$rd_user/empty

@@ -204,7 +204,8 @@ typedef NS_ENUM(NSInteger, MMMergeKind) {
 /// Each change marks worktrees through invalidate and may start a walk through refresh.
 - (void)startWatching;
 - (void)stopWatching;
-/// Counters since launch, for the checks and the bench: walks, walksDone, updates, fingerprintReads, statusRuns,
+/// Counters since launch, for the checks and the bench: walks, walksDone, walksFailed (of those done, the ones whose
+/// worker gave no answer, absent before the first), updates, fingerprintReads, statusRuns,
 /// historyRuns, gitRuns, patchIdsComputed, squashChecks, sizeWalks, freshUnverified, freshChangedSinceWalk,
 /// unverifiedLogged (rows of MMLogUnverifiedTable SQLite committed), and lastUpdateMs, lastUpdateRan and lastUpdateChecked for
 /// the last pass.

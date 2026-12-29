@@ -24,7 +24,7 @@
 //                                                 that name. NN_DISK_NO=mounts or reading makes that read fail
 //                                                 NN_DISK_SNAPSHOTS is JSON, a list of names or null for each volume, by the
 //                                                 last part of its mount path; volumes it does not name have none
-//   tool index-words <hours old, or -> <updating 0|1> <failed 0|1>   what Observatory says of the index, and whether a scan is due
+//   tool index-words <hours old, or -> <updating 0|1> <failed 0|1> [project folders not read]   what Observatory says of the index, and whether a scan is due
 //   tool disk-save <walk JSON>                    keeps a walk as the app does, timed now
 //   tool tail                                     cuts of a tool output tail inside, before and in a flag after an emoji
 // NN_RUNNING_APPS names the bundle ids that count as running, comma separated, for the rows' quitFirst.
@@ -386,6 +386,7 @@ static int DiskWalk(NSArray<NSString *> *args) {
     MMDiskAccount *a = [MMDiskAccount accountOf:walk reading:r now:NSDate.date];
     NSMutableDictionary *j = [walk mutableCopy];
     j[@"crossed"] = @(crossed); j[@"hooked"] = @(hooked); j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
+    j[@"sections"] = a.observatorySections; j[@"lines"] = a.lines;
     j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet); j[@"lockedMissing"] = @(a.lockedMissing);
     j[@"adds"] = a.measured + a.notYet + a.cannotSee == r.used ? @YES : @NO;
     PrintJSON(j);
@@ -416,7 +417,8 @@ int main(int argc, const char *argv[]) {
         if ([cmd isEqualToString:@"disk-walk"] && args.count > 4) return DiskWalk(args);
         if ([cmd isEqualToString:@"index-words"] && args.count > 3) {
             NSDate *now = NSDate.date, *updated = [args[1] isEqualToString:@"-"] ? nil : [now dateByAddingTimeInterval:-args[1].doubleValue * 3600];
-            printf("%s | due %d\n", [MMClutterIndex wordsFor:updated updating:args[2].boolValue failed:args[3].boolValue now:now].UTF8String,
+            printf("%s | due %d\n", [MMClutterIndex wordsFor:updated updating:args[2].boolValue failed:args[3].boolValue
+                                                      unread:args.count > 4 ? (NSUInteger)args[4].integerValue : 0 now:now].UTF8String,
                    [MMClutterIndex dueAfter:updated now:now]);
             return 0;
         }

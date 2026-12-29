@@ -67,8 +67,11 @@ static BOOL ReadNow(MMDiskReading *out) {
 
 /// "disk3" for /dev/disk3s5 and /dev/disk3s1s1: the APFS container a mounted volume lies in. nil for anything else.
 static NSString *Container(const char *from) {
-    int n = 0, end = 0;
-    return sscanf(from, "/dev/disk%d%n", &n, &end) == 1 && (!from[end] || from[end] == 's') ? [NSString stringWithFormat:@"disk%d", n] : nil;
+    static const char kDisk[] = "/dev/disk";
+    if (strncmp(from, kDisk, sizeof kDisk - 1)) return nil;
+    const char *number = from + sizeof kDisk - 1;
+    size_t digits = strspn(number, "0123456789");
+    return digits && (!number[digits] || number[digits] == 's') ? [NSString stringWithFormat:@"disk%.*s", (int)digits, number] : nil;
 }
 
 NSArray<NSString *> *MMReadSnapshots(NSString *mount) {
@@ -444,7 +447,8 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
         for (MMDiskPart *p in w->parts) if (p->bytes) [parts addObject:@{@"path": p.path ?: @"?", @"bytes": @(p->bytes)}];
         for (NSString *p in w->lockedOrder) [locked addObject:w->locked[p]];
         for (NSMutableDictionary *h in w->homes)
-            for (MMDiskPart *p in w->parts) if ([p.path isEqualToString:h[@"path"]]) h[@"bytes"] = @(p->bytes);
+            // A walk that stopped at the door measured nothing there, so the home then has no size, not 0.
+            for (MMDiskPart *p in w->parts) if ([p.path isEqualToString:h[@"path"]] && (p->bytes || !w->incomplete)) h[@"bytes"] = @(p->bytes);
         if (held) out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": w->incomplete ? @NO : @YES, @"usedBefore": @(before.used),
                 @"usedAfter": @(after.used), @"measured": @(w->measured), @"files": @(w->files), @"fullDisk": @(fullDisk),
                 @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount), @"skipped": w->skipped,
@@ -700,7 +704,7 @@ static NSString *SnapshotKinds(NSArray<NSString *> *names) {
     return [p componentsJoinedByString:@", "];
 }
 
-/// "root 210, _spotlight 6", most first.
+/// "root 20, _example 5", most first.
 static NSString *Owners(NSDictionary *group) {
     NSDictionary *owners = [group[@"owners"] isKindOfClass:NSDictionary.class] ? group[@"owners"] : @{};
     NSArray *sorted = [owners.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
@@ -770,10 +774,13 @@ static NSString *Shut(NSDictionary *x) { return [x[@"why"] isEqual:@"fullDisk"] 
     section(@"Øyeblikksbilder (APFS)", snaps);
 
     NSMutableArray *people = [NSMutableArray new];
+    BOOL whole = [_walk[@"complete"] isEqual:@YES], split = _state == MMDiskWhole || _state == MMDiskPartial;
     for (NSDictionary *h in self.homes) {
         uint64_t inside = Num(h, @"locked");
         NSString *state = h[@"why"] ? [Shut(h) stringByAppendingString:@" · størrelsen er ukjent"] :
-            [NSString stringWithFormat:@"%@ målt%@", Whole(Num(h, @"bytes")) ? [NSString stringWithFormat:@"%llu GiB", Whole(Num(h, @"bytes"))] : @"under 1 GiB",
+            !h[@"bytes"] ? @"ikke målt ennå" :
+            [NSString stringWithFormat:@"%@ målt%@%@%@", Whole(Num(h, @"bytes")) ? [NSString stringWithFormat:@"%llu GiB", Whole(Num(h, @"bytes"))] : @"under 1 GiB",
+             whole ? @"" : @" så langt", split ? @" · med i tallet over" : @"",
              inside ? [NSString stringWithFormat:@" · %@ er låst", Counted(inside, @"mappe i den", @"mapper i den")] : @""];
         [people addObject:[NSString stringWithFormat:@"%@ · eier %@ · %@", h[@"path"], Text(h, @"owner") ?: @"ukjent", state]];
     }
@@ -805,9 +812,9 @@ static NSString *Shut(NSDictionary *x) { return [x[@"why"] isEqual:@"fullDisk"] 
 }
 
 /// A path as one word for the shell. nil for a path with a control or an invisible character, which could end a paste early
-/// or show something else than what runs.
+/// or show something else than what runs, and for one with a backslash, which fish reads inside single quotes too.
 static NSString *Quoted(NSString *p) {
-    if (![p hasPrefix:@"/"] || [p rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+    if (![p hasPrefix:@"/"] || [p containsString:@"\\"] || [p rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
         [p rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return nil;
     return [NSString stringWithFormat:@"'%@'", [p stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
@@ -832,7 +839,7 @@ static NSString *Quoted(NSString *p) {
     uint64_t n = self.commandPaths.count, all = Num(_walk, @"lockedCount");
     if (!n) return nil;
     NSString *which = n < all ? [NSString stringWithFormat:@"%llu av %llu låste mapper", n, all] : Counted(n, @"låst mappe", @"låste mapper");
-    return [NSString stringWithFormat:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler %@.", which];
+    return [NSString stringWithFormat:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle %@.", which];
 }
 
 - (NSString *)stateWord {
@@ -881,8 +888,9 @@ static NSString *Quoted(NSString *p) {
     }
     for (NSDictionary *h in self.homes)
         [out addObject:[NSString stringWithFormat:@"Home folder %@, owned by %@: %@", h[@"path"], Text(h, @"owner") ?: @"?",
-                        h[@"why"] ? @"locked, size unknown" :
-                        [NSString stringWithFormat:@"%.1f GB measured, %llu locked inside", Num(h, @"bytes") / (double)kGB, Num(h, @"locked")]]];
+                        h[@"why"] ? @"locked, size unknown" : !h[@"bytes"] ? @"not measured yet" :
+                        [NSString stringWithFormat:@"%.1f GB measured%@, %llu locked inside", Num(h, @"bytes") / (double)kGB,
+                         [_walk[@"complete"] isEqual:@YES] ? @"" : @" so far", Num(h, @"locked")]]];
     for (NSDictionary *v in self.snapshots) {
         NSArray *names = Names(v);
         [out addObject:[NSString stringWithFormat:@"Snapshots on %@: %@", v[@"path"], !names ? @"cannot be read" :

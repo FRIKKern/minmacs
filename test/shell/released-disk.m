@@ -8,12 +8,16 @@
 //   released-disk focus <volume>     the person comes back from System Settings, with the access given and then taken away
 //   released-disk index <volume>     no index yet: the person presses for one, and copies the command for Terminal
 //   released-disk aged <volume>      an old index: it waits for Full Disk Access, then is updated with no press
+//   released-disk broken <volume>    no index yet, and with RD_WORKER_FAILS the walk for checkouts gives no answer
+//   released-disk shut <volume>      one of the project folders cannot be read
+//   released-disk _walk              the app's own worker, which it starts as its own binary
 //   released-disk lost <volume>      the checkouts cannot be found: a press leaves the index as it was
 //   released-disk cli <volume>       `minmacs status` and `minmacs clutter disk` with no app to answer
 #import "Core/MMCore.h"
 #import "Core/MMStabilization.h"
 #import "Core/Know/MMClutterIndex.h"
 #import "Core/Know/MMDiskAccount.h"
+#import "Core/Runtime/MMWorker.h"
 #import "CLI/MMCLI.h"
 #import "Shell/MMShell.h"
 #import "Shell/MMPermsController.h"
@@ -64,7 +68,16 @@ static BOOL Until(NSTimeInterval seconds, BOOL (^ready)(void)) {
     return ready();
 }
 
+static NSSet<NSNumber *> *Children(void) {
+    pid_t pids[64];
+    int n = proc_listchildpids(getpid(), pids, sizeof pids);
+    NSMutableSet *out = [NSMutableSet new];
+    for (int i = 0; i < n && i < 64; i++) [out addObject:@(pids[i])];
+    return out;
+}
+
 int main(int argc, const char *argv[]) { @autoreleasepool {
+    if (argc == 2 && !strcmp(argv[1], "_walk")) return getenv("RD_WORKER_FAILS") ? 64 : MMWorkerChildMain();
     if (argc != 3 || MMLegacyEffectsAllowed()) return 64;
     NSString *mode = @(argv[1]), *volume = @(argv[2]);
     if (![NSHomeDirectory() hasPrefix:[volume stringByAppendingString:@"/"]] || ![MMSupportDir() hasPrefix:NSHomeDirectory()]) return 90;
@@ -94,7 +107,9 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     Never(MMGraph.class, @selector(rebuild:));
     Never(MMSenses.class, @selector(start));
     Never(MMHistory.class, @selector(start));
-    Never(MMLog.class, @selector(append:rid:expert:subject:state:body:));
+    // A project folder that cannot be read is a notice, and a notice is a log row.
+    if ([mode isEqualToString:@"shut"]) Swap(MMLog.class, @selector(append:rid:expert:subject:state:body:), ^int64_t(id me) { return 0; });
+    else Never(MMLog.class, @selector(append:rid:expert:subject:state:body:));
     __block int walks = 0;
     Class walker = NSClassFromString(@"MMDiskWalker");
     SEL walk = NSSelectorFromString(@"walk:length:depth:part:split:");
@@ -156,7 +171,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
         if (!Until(4, ^BOOL { return !access.hidden; })) return 115;
         printf("focus given=hidden taken=shown\n");
     }
-    if ([mode isEqual:@"index"] || [mode isEqual:@"lost"]) {
+    if ([@[@"index", @"lost", @"broken", @"shut"] containsObject:mode]) {
         printf("before %s\n", index.stringValue.UTF8String);
         [update performClick:nil];
         printf("pressed enabled=%d %s\n", update.enabled, index.stringValue.UTF8String);
@@ -168,9 +183,20 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
         NSString *command = MMDiskAccount.published.diagnosticCommand;
         NSTextField *note = [view valueForKey:@"note"];
         if (copy.hidden || !note.hidden || !command) return 117;
+        // The scan's own processes, the worker and git, settle first. Whatever starts after the press is then its doing.
+        __block NSSet *before = Children();
+        __block NSDate *since = NSDate.date;
+        if (!Until(45, ^BOOL {
+            NSSet *now = Children();
+            if (![now isEqual:before]) { before = now; since = NSDate.date; }
+            return -since.timeIntervalSinceNow > 1;
+        })) return 118;
         [copy performClick:nil];
+        NSMutableSet *started = [NSMutableSet new];
+        Until(1, ^BOOL { [started unionSet:Children()]; return NO; });
+        [started minusSet:before];
         NSString *copied = [shell.commandPasteboard stringForType:NSPasteboardTypeString];
-        printf("copied same=%d %s\ncommand %s\n", [copied isEqual:command], note.hidden ? "" : note.stringValue.UTF8String, copied.UTF8String);
+        printf("copied same=%d started=%lu %s\ncommand %s\n", [copied isEqual:command], (unsigned long)started.count, note.hidden ? "" : note.stringValue.UTF8String, copied.UTF8String);
         [shell.commandPasteboard releaseGlobally];
     }
     if ([mode isEqual:@"aged"]) {

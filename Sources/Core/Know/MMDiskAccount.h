@@ -29,7 +29,7 @@ BOOL MMReadDisk(NSString *path, MMDiskReading *out);
 /// or "fullDisk", and for skipped "mounts" for /Volumes or "deep". Paths start at "/", without root.
 /// locked holds the first 500 paths and every locked home folder; lockedCount counts them all.
 /// homes: [{path, owner, bytes, locked, why}], every folder in /Users but the person's own and Shared, listed before the
-/// walk. bytes is what was measured in it, locked how many folders inside are shut, and why is set when it is shut itself.
+/// walk. bytes is what was measured in it, absent when the walk never came there, locked how many folders inside are shut, and why is set when it is shut itself.
 /// lockedGroups: {system, homes, own: {count, permission, fullDisk, owners: {name: count}}}, own being the person's home.
 /// snapshots: [{path, walked, names}], path being where the volume is mounted, and names null when they cannot be read. nil when root, its volume's own numbers or the list of
 /// mounted volumes cannot be read: with no such list no walk starts. It never opens a folder another volume is mounted
@@ -88,7 +88,7 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// How many locked folders are counted but not in the list.
 @property (readonly) uint64_t lockedMissing;
 /// A command that measures the folders permissions shut, for the person to run in Terminal. It only reads, and MinMacs
-/// never runs it. nil with no such folder. A path with a control or an invisible character is left out.
+/// never runs it. nil with no such folder. A path with a control or an invisible character, or a backslash, is left out.
 @property (readonly, copy, nullable) NSString *diagnosticCommand;
 /// What to say once it is copied, with how many of the locked folders it measures.
 @property (readonly, copy, nullable) NSString *diagnosticNote;

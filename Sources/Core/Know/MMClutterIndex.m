@@ -4,6 +4,7 @@
 #import "Core/Know/MMGit.h"
 #import "Core/Runtime/MMRuntime.h"
 #import "Core/Senses/MMPermissions.h"
+#import "Core/Store/MMStore.h"
 #include <unistd.h>
 
 static const NSTimeInterval kDaily = 24 * 3600;
@@ -14,6 +15,7 @@ static const NSTimeInterval kFindCheckouts = 120;
 static dispatch_source_t gTimer;
 static NSDate *gUpdated;
 static BOOL gUpdating, gFailed;
+static NSUInteger gUnread;
 static NSTimeInterval gTried;                            // system uptime, when the last scan of this run ended
 
 static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"clutter", QOS_CLASS_UTILITY); }
@@ -23,6 +25,15 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"clutter", QOS_CL
 + (NSDate *)updatedAt { @synchronized (self) { return gUpdated; } }
 + (BOOL)updating { @synchronized (self) { return gUpdating; } }
 + (BOOL)failed { @synchronized (self) { return gFailed; } }
+
++ (NSUInteger)unread { @synchronized (self) { return gUnread; } }
+
+/// From the walk's own file, so it holds after a restart too. A cold `clutter scan` keeps it in the same place.
+static NSUInteger SavedUnread(void) {
+    id disk = [[MMStateFile fileNamed:@"repo-scan" expert:@"workforest"] read];
+    id roots = [disk isKindOfClass:NSDictionary.class] ? disk[@"unreadableCLI"] : nil;
+    return [roots isKindOfClass:NSArray.class] ? [roots count] : 0;
+}
 
 + (NSDate *)saved {
     if (!MMClutterRoot()) return nil;                    // a test home with no stand-in for the disk
@@ -34,13 +45,14 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"clutter", QOS_CL
 static BOOL FindCheckouts(MMClutterCatalog *c) {
     MMRepoIndex *index = MMRepoIndex.shared;
     if (!index.roots.count) return YES;
-    NSInteger before = [index.stats[@"walksDone"] integerValue];
+    NSInteger before = [index.stats[@"walksDone"] integerValue], failed = [index.stats[@"walksFailed"] integerValue];
     [index refreshForColdCLI];
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:kFindCheckouts];
     while ([index.stats[@"walksDone"] integerValue] <= before) {
         if (until.timeIntervalSinceNow <= 0) return NO;
         usleep(20000);
     }
+    if ([index.stats[@"walksFailed"] integerValue] > failed) return NO;   // no answer is not "no checkouts"
     if (index.worktrees.count) return YES;
     // Roots that could not be read and a Mac with no checkouts look alike. Build output that is still there tells them apart.
     for (MMClutterItem *i in c.items) if (i.kind.names.count && access(i.path.fileSystemRepresentation, F_OK) == 0) return NO;
@@ -70,9 +82,11 @@ static BOOL FindCheckouts(MMClutterCatalog *c) {
     return age >= kDaily || age < -300;
 }
 
-+ (NSString *)wordsFor:(NSDate *)updated updating:(BOOL)updating failed:(BOOL)failed now:(NSDate *)now {
++ (NSString *)wordsFor:(NSDate *)updated updating:(BOOL)updating failed:(BOOL)failed unread:(NSUInteger)unread now:(NSDate *)now {
     if (updating) return @"Oppdaterer indeksen …";
-    NSString *last = failed ? @" Siste forsøk ble ikke ferdig." : @"";
+    NSString *last = !unread ? @"" : unread == 1 ? @" 1 prosjektmappe kunne ikke leses og er ikke med." :
+        [NSString stringWithFormat:@" %lu prosjektmapper kunne ikke leses og er ikke med.", (unsigned long)unread];
+    if (failed) last = [last stringByAppendingString:@" Siste forsøk ble ikke ferdig."];
     if (!updated) return [@"Indeksen er ikke laget ennå." stringByAppendingString:last];
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     BOOL thisYear = [calendar component:NSCalendarUnitYear fromDate:updated] == [calendar component:NSCalendarUnitYear fromDate:now];
@@ -88,8 +102,10 @@ static BOOL FindCheckouts(MMClutterCatalog *c) {
 static void Run(void) {
     BOOL done = [MMClutterIndex scan];
     NSDate *saved = [MMClutterIndex saved];
+    NSUInteger unread = SavedUnread();
     @synchronized (MMClutterIndex.class) {
         gUpdating = NO;
+        gUnread = unread;
         gFailed = !done;
         gUpdated = saved;
         gTried = NSProcessInfo.processInfo.systemUptime;
@@ -121,7 +137,8 @@ void MMClutterIndexStart(void) {
     }
     dispatch_async(Queue(), ^{
         NSDate *saved = [MMClutterIndex saved];
-        @synchronized (MMClutterIndex.class) { if (!gUpdated) gUpdated = saved; }
+        NSUInteger unread = SavedUnread();
+        @synchronized (MMClutterIndex.class) { if (!gUpdated) { gUpdated = saved; gUnread = unread; } }
     });
 }
 

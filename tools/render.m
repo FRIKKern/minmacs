@@ -941,7 +941,7 @@ static NSArray<NSDictionary *> *ExplainedDisk(BOOL full) {
             @"Utenom dette bruker macOS, vekselminne og andre volumer 14 GiB av samme disk."]},
         @{@"title": @"Øyeblikksbilder (APFS)", @"lines": @[@"Datavolumet: 2 · 1 fra macOS-oppdatering, 1 fra Time Machine",
             @"macOS-volumet: 1 · 1 fra macOS-oppdatering · utenfor tallet over", @"Størrelsen er ukjent."]},
-        @{@"title": @"Hjemmemapper for andre brukere", @"lines": @[@"/Users/kari · eier kari · 12 GiB målt",
+        @{@"title": @"Hjemmemapper for andre brukere", @"lines": @[@"/Users/kari · eier kari · 12 GiB målt · med i tallet over",
             @"/Users/ola · eier ola · stengt av rettigheter · størrelsen er ukjent"]},
         @{@"title": @"Låste systemmapper", @"lines": @[@"4 mapper · størrelsen er ukjent", @"Eier: root 3, _example 1", shut]},
     ] mutableCopy];
@@ -983,7 +983,7 @@ static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearan
             if (!blind) [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se" why:@"5 mapper er låst. Størrelsen er ukjent."
                              freeBytes:@(20ull << 30) needsFullDiskAccess:NO];
             [view showExplanation:ExplainedDisk(!blind) command:@"made up"
-                             note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler 5 låste mapper."];
+                             note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle 5 låste mapper."];
             view.onCopyCommand = ^BOOL(NSString *command) { return YES; };       // nothing reaches the clipboard
             if (!blind) [[view valueForKey:@"copyButton"] performClick:nil];
         }
