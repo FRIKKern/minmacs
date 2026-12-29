@@ -39,7 +39,7 @@ static void checkUnavailable(MMObservatoryView *view, NSButton *button, MMMinnie
     CHECK([view.card.banner isEqual:@"Sensor utilgjengelig"] && [view.card.title isEqual:@"Fase ukjent"]);
     CHECK([button.toolTip isEqual:view.card.banner] && [button.accessibilityHelp isEqual:view.card.banner]);
     CHECK(!view.card.rows.count && !view.card.summary.length && !view.card.reviewEnabled && !button.enabled);
-    CHECK(![[view valueForKey:@"summary"] stringValue].length && ![[view valueForKey:@"rows"] stringValue].length);
+    CHECK(![[view valueForKey:@"summary"] stringValue].length && ![[view valueForKey:@"rows"] string].length);
     CHECK([[face valueForKey:@"reduceMotion"] boolValue]);
     CHECK([NSApp sendAction:button.action to:button.target from:button]);
 }
@@ -88,6 +88,110 @@ static void checkLivePanel(NSString *json) {
     }
     [view showDisk:nil why:nil freeBytes:nil needsFullDiskAccess:YES];
     CHECK(space.hidden && why.hidden && !access.hidden);
+}
+
+static CGFloat luminance(NSColor *color) {
+    CGFloat c[4];
+    [[color colorUsingColorSpace:NSColorSpace.sRGBColorSpace] getComponents:c];
+    for (int i = 0; i < 3; i++) c[i] = c[i] <= 0.04045 ? c[i] / 12.92 : pow((c[i] + 0.055) / 1.055, 2.4);
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+
+/// WCAG's ratio of text laid over glass, with the text's own alpha counted in.
+static CGFloat contrast(NSColor *text, uint32_t rgb) {
+    NSColor *glass = [NSColor colorWithSRGBRed:(rgb >> 16) / 255. green:((rgb >> 8) & 255) / 255. blue:(rgb & 255) / 255. alpha:1];
+    NSColor *over = [text colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    over = [glass blendedColorWithFraction:over.alphaComponent ofColor:[over colorWithAlphaComponent:1]];
+    CGFloat a = luminance(over), b = luminance(glass);
+    return (MAX(a, b) + 0.05) / (MIN(a, b) + 0.05);
+}
+
+// The explanation, the command and the index, at the smallest size and with every button in view.
+static void checkExplanation(void) {
+    MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{}];
+    [host.window setContentSize:host.window.contentMinSize];
+    MMObservatoryView *view = host.observatory;
+    NSButton *access = [view valueForKey:@"accessButton"], *update = [view valueForKey:@"indexButton"], *copy = [view valueForKey:@"copyButton"];
+    NSTextField *index = [view valueForKey:@"index"], *note = [view valueForKey:@"note"], *why = [view valueForKey:@"diskWhy"];
+    NSTextView *text = [view valueForKey:@"rows"];
+    NSScrollView *list = [view valueForKey:@"scroll"];
+    CHECK(access.hidden && update.hidden && copy.hidden && index.hidden && note.hidden);
+
+    NSDictionary *pulse = @{@"phase": @"normal", @"cpuPct": @18, @"disk": @{@"freeMiB": @18432}};
+    NSMutableArray *paths = [NSMutableArray new];
+    for (int i = 0; i < 300; i++) [paths addObject:[NSString stringWithFormat:@"/private/var/folder-%d · eier root · stengt av rettigheter", i]];
+    NSArray *sections = @[@{@"title": @"Låste systemmapper", @"lines": @[@"300 mapper", @"Eier: root 300"]}, @{@"title": @"Alle låste mapper (300)", @"lines": paths}];
+    void (^status)(uint64_t) = ^(uint64_t age) {
+        [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:age kept:@[]] quiet:NO canToggle:YES];
+        [view showChoices:@[] returns:@[] notice:@"Kun lesing"];
+    };
+    status(3);
+    [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se" why:@"300 mapper er låst. Størrelsen er ukjent."
+         freeBytes:nil needsFullDiskAccess:YES];
+    [view showIndex:@"Indeksen er gammel, sist oppdatert 2. januar kl. 10:00. Siste forsøk ble ikke ferdig." updating:NO];
+    [view showExplanation:sections command:@"the command" note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler 300 låste mapper."];
+    __block NSString *copied = nil;
+    __block unsigned updates = 0;
+    __block BOOL copies = YES;
+    view.onCopyCommand = ^BOOL(NSString *command) { copied = command; return copies; };
+    view.onRefreshIndex = ^{ updates++; };
+    [copy performClick:nil];
+    [update performClick:nil];
+    CHECK([copied isEqual:@"the command"] && updates == 1);
+    [host.window.contentView layoutSubtreeIfNeeded];
+    NSArray<NSView *> *shown = @[why, index, access, update, copy, note, list];
+    for (NSView *a in shown) {
+        CHECK(!a.hidden && NSContainsRect(view.bounds, a.frame) && NSWidth(a.frame) > 0 && NSHeight(a.frame) > 0);
+        for (NSView *b in shown) CHECK(a == b || !NSIntersectsRect(a.frame, b.frame));
+    }
+    CHECK(NSHeight(list.frame) >= 40 && NSMinY(why.frame) < NSMinY(index.frame) && NSMinY(index.frame) < NSMinY(access.frame));
+    CHECK([note.stringValue hasPrefix:@"Kopiert."]);
+    copies = NO;
+    [copy performClick:nil];
+    CHECK([note.stringValue isEqual:@"Kommandoen ble ikke kopiert. Prøv igjen."]);
+
+    // The notice, then each cause, then the rows of before. Every line is there and the headings stand out.
+    NSRange notice = [text.string rangeOfString:@"Kun lesing"], first = [text.string rangeOfString:@"Låste systemmapper"],
+            last = [text.string rangeOfString:@"/private/var/folder-299 · eier root · stengt av rettigheter"], rows = [text.string rangeOfString:@"Anslaget målt"];
+    CHECK(notice.location == 0 && first.location != NSNotFound && first.location < last.location && last.location < rows.location && rows.location != NSNotFound);
+    NSFont *heading = [text.textStorage attribute:NSFontAttributeName atIndex:first.location effectiveRange:NULL],
+           *plain = [text.textStorage attribute:NSFontAttributeName atIndex:last.location effectiveRange:NULL];
+    CHECK([NSFontManager.sharedFontManager weightOfFont:heading] > [NSFontManager.sharedFontManager weightOfFont:plain]);
+
+    // By keyboard: the list takes focus, scrolls to its end and back, and keeps its place while the ages count up.
+    CHECK(text.acceptsFirstResponder && text.canBecomeKeyView && [host.window makeFirstResponder:text]);
+    CHECK(host.window.autorecalculatesKeyViewLoop && !text.editable && text.accessibilityLabel.length);
+    CGFloat (^top)(void) = ^CGFloat { return NSMinY(list.contentView.bounds); };
+    [text scrollPoint:NSZeroPoint];
+    [text doCommandBySelector:@selector(moveDown:)];
+    CHECK(top() == 16);
+    [text doCommandBySelector:@selector(moveToEndOfDocument:)];
+    CGFloat end = top();
+    CHECK(end > 1000 && fabs(end + NSHeight(list.contentView.bounds) - NSHeight(text.frame)) < 1);
+    [text doCommandBySelector:@selector(scrollPageUp:)];
+    CGFloat place = top();
+    CHECK(place < end && place > 0);
+    status(4);
+    [host.window.contentView layoutSubtreeIfNeeded];
+    CHECK(top() == place && [text.string containsString:@"folder-150"]);
+    [text doCommandBySelector:@selector(moveToBeginningOfDocument:)];
+    CHECK(top() == 0);
+
+    // While an update runs the button waits, and without a cause or a command nothing of them is left.
+    [view showIndex:@"Oppdaterer indeksen …" updating:YES];
+    [update performClick:nil];
+    CHECK(!update.enabled && updates == 1 && [index.stringValue isEqual:@"Oppdaterer indeksen …"]);
+    [view showDisk:nil why:nil freeBytes:nil needsFullDiskAccess:NO];
+    [view showExplanation:@[] command:nil note:nil];
+    CHECK(access.hidden && copy.hidden && note.hidden && !update.hidden && ![text.string containsString:@"Låste"]);
+
+    NSDictionary *glass = @{NSAppearanceNameAqua: @(MMHUDLight), NSAppearanceNameDarkAqua: @(MMHUDDark),
+        NSAppearanceNameAccessibilityHighContrastAqua: @(MMHUDHighContrastLight), NSAppearanceNameAccessibilityHighContrastDarkAqua: @(MMHUDHighContrastDark)};
+    for (NSAppearanceName name in glass) [[NSAppearance appearanceNamed:name] performAsCurrentDrawingAppearance:^{
+        uint32_t rgb = MMHUDEvergreen[MMHUDGlass][[glass[name] intValue]];
+        for (NSColor *color in @[[[view valueForKey:@"summary"] textColor], why.textColor, index.textColor, note.textColor,
+                                 [text.textStorage attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL]]) CHECK(contrast(color, rgb) >= 7);
+    }];
 }
 
 int main(void) { @autoreleasepool {
@@ -152,6 +256,7 @@ int main(void) { @autoreleasepool {
 
     [NSApplication sharedApplication];
     checkLivePanel(json);
+    checkExplanation();
     __block unsigned presses = 0;
     MMFixtureWindow *host = [[MMFixtureWindow alloc] initWithHost:@"air" review:^{ presses++; }];
     MMObservatoryView *view = host.observatory;

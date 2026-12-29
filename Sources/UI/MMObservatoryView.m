@@ -208,7 +208,6 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _title = [NSTextField labelWithString:@""];
         _title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         _summary = [NSTextField wrappingLabelWithString:@""];
-        _summary.textColor = NSColor.secondaryLabelColor;
         _freeSpace = [NSTextField labelWithString:@""];
         _freeSpace.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _freeSpace.hidden = YES;

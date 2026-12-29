@@ -145,6 +145,100 @@ nd_over=$(nd_case "$nd_full" "$(nd_walk 470 460 460 1 1 '' 70)")
 check "noonoo: disk, folders that count more than is used are still listed, and the difference is said" "True True True" \
   "$(printf '%s' "$nd_over" | json '" ".join(str(x in j["lines"]) for x in ["     400.0 GB  /Applications", "      70.0 GB  /private/var/dirs_cleaner", "     -10.0 GB  blocks that clones share and that counted twice, or space freed since"])')"
 
+echo "-- what the space nobody accounts for can be, each cause apart"
+# nd_more <walk> <python statements on w>: the walk with more in it, as a walk of this version keeps it.
+nd_more() {
+  printf '%s' "$1" | python3 -I -c '
+import json, sys
+w = json.load(sys.stdin)
+w.update(volume="/System/Volumes/Data", homes=[], snapshots=[{"path": "/System/Volumes/Data", "walked": True, "names": []}], lockedGroups={})
+def lock(path, why, owner, group):
+    w["locked"].append({"path": path, "why": why, "owner": owner})
+    w["lockedCount"] += 1
+    g = w["lockedGroups"].setdefault(group, {"count": 0, "owners": {}})
+    g["count"] += 1; g[why] = g.get(why, 0) + 1; g["owners"][owner] = g["owners"].get(owner, 0) + 1
+exec(sys.argv[1])
+print(json.dumps(w))' "$2"
+}
+nd_plain=$(nd_walk 320 460 460 1 1); nd_blind=$(nd_walk 320 460 460 1 0)
+# nd_part <title>: the lines under one heading, joined with " / ". Reads the account's JSON.
+nd_part() { python3 -I -c 'import json,sys; j=json.load(sys.stdin); print(" / ".join(l for s in j["sections"] if s["title"] == sys.argv[1] for l in s["lines"]) or "no such part")' "$1"; }
+nd_all() { json '"\n".join([s["title"] for s in j["sections"]] + [l for s in j["sections"] for l in s["lines"]])'; }
+nd_sum='Slik går tallene opp'
+check "noonoo: disk, explained: the numbers add up to what the volume uses, and the other volumes stay outside" \
+  "314 GiB målt / + 6 GiB kommet til siden målingen / + 140 GiB uten forklaring / = 460 GiB brukt på datavolumet / Utenom dette bruker macOS, vekselminne og andre volumer 14 GiB av samme disk." \
+  "$(nd_case "$nd_full" "$(nd_more "$(nd_walk 314 454 454 1 1)" '')" | nd_part "$nd_sum")"
+check "noonoo: disk, explained: and they do as rounded, whatever the fractions" "ok" "$(
+  for n in "350.4 300.5 310.6" "355.5 340.49 349.5" "399.5 350.5 398.4" "351.49 345.5 350.5" "460 459.6 460"; do
+    set -- $n
+    nd_case "$(nd_near "$1")" "$(nd_more "$(nd_walk "$2" "$3" "$3" 1 1)" '')" | python3 -I -c '
+import json, re, sys
+j = json.load(sys.stdin)
+for s in j["sections"][:1]:
+    parts = [int(re.search(r"(\d+) GiB", l).group(1)) for l in s["lines"] if not l.startswith(("=", "Utenom"))]
+    total = [int(re.search(r"(\d+) GiB", l).group(1)) for l in s["lines"] if l.startswith("=")]
+    if [sum(parts)] != total: print("off", s["lines"])'
+  done; echo ok)"
+nd_locks='lock("/private/var/one", "permission", "root", "system"); lock("/private/var/two", "permission", "root", "system"); lock("/private/var/index", "permission", "_index", "system")'
+nd_on=$(nd_case "$nd_full" "$(nd_more "$nd_plain" "$nd_locks")")
+check "noonoo: disk, explained: with Full Disk Access on, a locked system folder has its owner, and permissions shut it" \
+  "3 mapper · størrelsen er ukjent / Eier: root 2, _index 1 / Rettighetene stenger dem. Full disktilgang var på da disken ble målt, og åpner dem ikke." \
+  "$(printf '%s' "$nd_on" | nd_part 'Låste systemmapper')"
+check "noonoo: disk, explained: with Full Disk Access on, nothing says or hints that the access would open one" "0 True" \
+  "$(printf '%s' "$nd_on" | nd_all | grep -ciE 'gi (minmacs|full)?.*disktilgang|mangler|manglet|uten full|slå på|systeminnstillinger') $(printf '%s' "$nd_on" | json 'all("disktilgang" not in l or "åpner dem ikke" in l for s in j["sections"] for l in s["lines"]) and "disktilgang" not in j["observatory"]')"
+check "noonoo: disk, explained: each locked folder is listed with owner and reason" \
+  "/private/var/one · eier root · stengt av rettigheter / /private/var/two · eier root · stengt av rettigheter / /private/var/index · eier _index · stengt av rettigheter" \
+  "$(printf '%s' "$nd_on" | nd_part 'Alle låste mapper (3)')"
+nd_off=$(nd_case "$nd_full" "$(nd_more "$nd_blind" "$nd_locks"'; lock("/Users/me/Documents", "fullDisk", "me", "own")')")
+check "noonoo: disk, explained: without the access, only the folder that lacks it says so" \
+  "3 mapper · størrelsen er ukjent / Eier: root 2, _index 1 / Rettighetene stenger dem. Full disktilgang endrer ikke det. | 1 mappe · størrelsen er ukjent / Eier: me 1 / 1 mappe ble ikke lest, fordi MinMacs manglet full disktilgang." \
+  "$(printf '%s' "$nd_off" | nd_part 'Låste systemmapper') | $(printf '%s' "$nd_off" | nd_part 'Låste mapper i din egen hjemmemappe')"
+check "noonoo: disk, explained: other people's home folders have owner and size, or say they are shut" \
+  "/Users/kari · eier kari · 12 GiB målt · 2 mapper i den er låst / /Users/ola · eier ola · stengt av rettigheter · størrelsen er ukjent / /Users/old · eier ukjent · under 1 GiB målt" \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" 'w["homes"] = [{"path": "/Users/kari", "owner": "kari", "bytes": 12 * 1073741824, "locked": 2}, {"path": "/Users/ola", "owner": "ola", "locked": 1, "why": "permission"}, {"path": "/Users/old", "locked": 0}]')" | nd_part 'Hjemmemapper for andre brukere')"
+nd_snaps='w["snapshots"] = [{"path": "/", "walked": False, "names": ["com.apple.os.update-A"]}, {"path": "/System/Volumes/Data", "walked": True, "names": ["com.apple.TimeMachine.2030-01-01-000000.local", "com.apple.os.update-B", "com.apple.os.update-C", "backup"]}]'
+check "noonoo: disk, explained: snapshots are told by volume and maker, with no size made up" \
+  "Datavolumet: 4 · 2 fra macOS-oppdatering, 1 fra Time Machine, 1 fra andre / macOS-volumet: 1 · 1 fra macOS-oppdatering · utenfor tallet over / Størrelsen er ukjent." \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" "$nd_snaps")" | nd_part 'Øyeblikksbilder (APFS)')"
+check "noonoo: disk, explained: snapshots nobody could read are not none" "Datavolumet: kunne ikke leses / Størrelsen er ukjent. | Datavolumet: ingen" \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" 'w["snapshots"][0]["names"] = None')" | nd_part 'Øyeblikksbilder (APFS)') | $(nd_case "$nd_full" "$(nd_more "$nd_plain" '')" | nd_part 'Øyeblikksbilder (APFS)')"
+check "noonoo: disk, explained: the rest is unknown, and says what it did not measure" \
+  "Ca. 140 GiB / MinMacs vet ikke hva som tar plassen. Den har ikke målt størrelsen på øyeblikksbilder, låste mapper og slettede filer som fortsatt er åpne." \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" "$nd_snaps; $nd_locks")" | nd_part 'Fortsatt ukjent')"
+check "noonoo: disk, explained: a folder with no size never says one" 0 "$(printf '%s' "$nd_on" | nd_part 'Låste systemmapper' | grep -c GiB)"
+check "noonoo: disk, explained: a list that was cut says how many are missing" "3 of 503 | 500 mapper til er låst, men mangler i denne listen." \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" "$nd_locks; w['lockedCount'] = 503")" | json 'str(len(j["locked"])) + " of " + str(j["lockedCount"]) + " | " + j["sections"][-1]["lines"][-1]')"
+check "noonoo: disk, explained: a walk of an older version is not read as no homes and no snapshots" \
+  "Forrige måling lagret ikke eiere, hjemmemapper og øyeblikksbilder. Neste måling gjør det. | no such part" \
+  "$(nd_case "$nd_full" "$nd_plain" | nd_part 'Hva det kan være') | $(nd_case "$nd_full" "$nd_plain" | nd_part 'Øyeblikksbilder (APFS)')"
+check "noonoo: disk, explained: nothing while Observatory has nothing to say" 0 "$(nd_case "$nd_full" "$(nd_more "$(nd_walk 458 460 460 1 1)" "$nd_locks")" | json 'len(j["sections"])')"
+
+echo "-- the command for Terminal"
+nd_c="$nd/command"; mkdir -p "$nd_c/private/a b" "$nd_c/private/it's \$(touch ran)"
+dd if=/dev/zero of="$nd_c/private/a b/data" bs=1048576 count=2 2>/dev/null
+nd_odd='w["volume"] = '"'$nd_c'"'; lock("/private/a b", "permission", "root", "system"); lock("/private/it\x27s $(touch ran)", "permission", "root", "system"); lock("/private/line\nend", "permission", "root", "system"); lock("/private/hid\u202eden", "permission", "root", "system"); lock("/Users/me/Documents", "fullDisk", "me", "own")'
+nd_got=$(nd_case "$nd_full" "$(nd_more "$nd_blind" "$nd_odd")")
+check "noonoo: disk, command: it measures exactly the folders permissions shut, on one line, with every path one word" \
+  "['sudo', '/usr/bin/du', '-xshc', '--', '/private/a b', \"/private/it's \$(touch ran)\", '|', '/usr/bin/sort', '-h'] 0" \
+  "$(printf '%s' "$nd_got" | python3 -I -c 'import json,shlex,sys; c=json.load(sys.stdin)["command"]; print([w.replace(sys.argv[1], "") for w in shlex.split(c)], c.count("\n"))' "$nd_c")"
+check "noonoo: disk, command: it says that it only reads, and how many of the locked folders it measures" \
+  "Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og måler 2 av 5 låste mapper." "$(printf '%s' "$nd_got" | json 'j["note"]')"
+# Run as this user, on the made-up folders, so what is copied is known to work.
+nd_run=$(printf '%s' "$nd_got" | json 'j["command"].removeprefix("sudo ")')
+check "noonoo: disk, command: it runs, sizes both folders and starts nothing a folder is named after" "3 2.0M total no" \
+  "$( (cd "$nd_c" && /bin/zsh -fc "$nd_run") >"$nd/command.txt" 2>&1; wc -l <"$nd/command.txt" | tr -d ' ') $(tail -1 "$nd/command.txt" | awk '{print $1, $2}') $([ -e "$nd_c/ran" ] && echo ran || echo no)"
+check "noonoo: disk, command: none with no locked folder, nor for one that only lacks the access" "none none" \
+  "$(nd_case "$nd_full" "$(nd_more "$nd_plain" '')" | json 'j["command"]') $(nd_case "$nd_full" "$(nd_more "$nd_blind" 'lock("/Users/me/Documents", "fullDisk", "me", "own")')" | json 'j["command"]')"
+
+echo "-- how old the index is"
+nd_words_of() { nnt index-words "$@" | sed -E 's/[0-9]+\. [a-z]+( [0-9]{4})? kl\. [0-9][0-9]:[0-9][0-9]/TIME/'; }
+check "noonoo: index, fresh, old, never made, updating and not finished each have their words" \
+  "Indeksen ble sist oppdatert TIME. | due 0;Indeksen er gammel, sist oppdatert TIME. | due 1;Indeksen er ikke laget ennå. | due 1;Oppdaterer indeksen … | due 1;Indeksen er gammel, sist oppdatert TIME. Siste forsøk ble ikke ferdig. | due 1;" \
+  "$( (nd_words_of 2 0 0; nd_words_of 200 0 0; nd_words_of - 0 0; nd_words_of 200 1 0; nd_words_of 200 0 1) | tr '\n' ';')"
+check "noonoo: index, a scan is due after a day, and after one dated ahead of the clock" "due 0 due 1 due 1" \
+  "$(for n in 23 25 -2; do nnt index-words $n 0 0 | sed 's/.*| //'; done | paste -sd' ' -)"
+check "noonoo: index, a date from another year says the year" 1 "$(nnt index-words 9000 0 0 | grep -cE ' 20[0-9]{2} kl\.')"
+
 echo "-- the walk behind it"
 nd_r="$nd/root"
 mkdir -p "$nd_r/Applications/Game" "$nd_r/Users/me/Documents" "$nd_r/Users/me/code" "$nd_r$nd_cleaner"
@@ -170,6 +264,35 @@ check "noonoo: disk, the walk left every file in place" yes \
   "$([ -f "$nd_r$nd_cleaner/old" ] && [ -f "$nd_r/Users/me/code/clone" ] && [ -f "$nd_r/Users/me/Documents/report" ] && echo yes || echo no)"
 rm -rf "$nd_r$nd_cleaner"
 check "noonoo: disk, no dirs_cleaner, no word of it" 0 "$(nnt disk-walk "$nd_r" /Users/me 1 60 | grep -c dirs_cleaner)"
+
+# More locked folders than the list keeps, met before the home folders of two other people.
+nd_many="$nd/many"; mkdir -p "$nd_many/Users/me" "$nd_many/Users/kari" "$nd_many/Users/ola/inside" "$nd_many/Users/Shared"
+printf 'x%.0s' {1..5000} >"$nd_many/Users/kari/file"
+python3 -I - "$nd_many" 230 <<'PY'
+import os, sys
+for n in range(int(sys.argv[2])): os.makedirs(f"{sys.argv[1]}/Library/l{n:03}", mode=0)
+PY
+chmod 000 "$nd_many/Users/ola"
+nd_got=$(nnt disk-walk "$nd_many" /Users/me 1 60)
+nd_who=$(id -un)
+check "noonoo: disk, with 231 locked folders every one is listed" "231 231 0" "$(printf '%s' "$nd_got" | json 'str(j["lockedCount"]) + " " + str(len(j["locked"])) + " " + str(j["lockedMissing"])')"
+check "noonoo: disk, each has its owner, and the groups count them all" "True system=230 homes=1" \
+  "$(printf '%s' "$nd_got" | json 'str(all(x["owner"] == "'"$nd_who"'" and x["why"] == "permission" for x in j["locked"])) + " system=" + str(j["lockedGroups"]["system"]["count"]) + " homes=" + str(j["lockedGroups"]["homes"]["count"])')"
+python3 -I - "$nd_many" 600 <<'PY'
+import os, sys
+for n in range(230, int(sys.argv[2])): os.makedirs(f"{sys.argv[1]}/Library/l{n:03}", mode=0)
+PY
+nd_got=$(nnt disk-walk "$nd_many" /Users/me 1 60)
+check "noonoo: disk, with 601 the list is cut, and says how many are missing" "601 True" \
+  "$(printf '%s' "$nd_got" | json 'str(j["lockedCount"]) + " " + str(0 < j["lockedMissing"] == 601 - len(j["locked"]))')"
+nd_homes='str([(h["path"], h["owner"] == "'"$nd_who"'", h.get("why"), h.get("bytes", 0) > 0) for h in j["homes"]])'
+nd_both="[('/Users/kari', True, None, True), ('/Users/ola', True, 'permission', False)]"
+check "noonoo: disk, and no home folder drops out of it, readable or shut" "$nd_both True" \
+  "$(printf '%s' "$nd_got" | json "$nd_homes"' + " " + str("/Users/ola" in [x["path"] for x in j["locked"]])')"
+check "noonoo: disk, nor when the walk has no time left" "['/Users/kari', '/Users/ola'] False" \
+  "$(nnt disk-walk "$nd_many" /Users/me 1 0 | json 'str([h["path"] for h in j["homes"]]) + " " + str(j["complete"])')"
+chmod 700 "$nd_many/Users/ola"
+python3 -I -c 'import os,sys; [os.chmod(e.path, 0o700) for e in os.scandir(sys.argv[1])]' "$nd_many/Library"
 
 # One path longer than macOS takes, and one folder deeper than the walk goes. Neither stops the walk.
 python3 -I - "$nd/deep" <<'PY'
@@ -217,6 +340,13 @@ if [ -n "$nd_dev" ]; then
   check "noonoo: disk, on a real volume what is measured is what it says is used, within 5 MB" "whole True True" \
     "$(printf '%s' "$nd_a" | json 'j["state"] + " " + str(j["adds"]) + " " + str(abs(j["used"] - j["measured"]) < 5 * 1048576)')"
   [ "$nd_other" = yes ] && check "noonoo: disk, the other volume's 60 MB is told apart, never hidden" True "$(printf '%s' "$nd_a" | json 'j["others"] >= 60 * 1048576')"
+  nd_snap() { json 'str([(v["path"].rsplit("/", 1)[-1], v["walked"], v["names"]) for v in sorted(j["snapshots"], key=lambda v: v["path"])])'; }
+  check "noonoo: disk, a volume with no snapshot says none, asked of macOS itself" "[('mount', True, [])]" "$(printf '%s' "$nd_a" | nd_snap)"
+  [ "$nd_other" = yes ] && check "noonoo: disk, snapshots belong to the volume that has them, and one of another disk is left out" \
+    "[('mount', True, ['com.apple.os.update-A']), ('mount2', False, ['b', 'c'])]" \
+    "$(NN_DISK_SNAPSHOTS='{"mount": ["com.apple.os.update-A"], "mount2": ["b", "c"], "/": ["other-disk"], "Data": ["other-disk"]}' nnt disk-walk "$nd_at" /Users/me 1 60 | nd_snap)"
+  check "noonoo: disk, and one that cannot be read is not none" "[('mount', True, None)]" \
+    "$(NN_DISK_SNAPSHOTS='{"mount": null}' nnt disk-walk "$nd_at" /Users/me 1 60 | nd_snap)"
   chmod 000 "$nd_at/private/var/dirs_cleaner"
   nd_b=$(nnt disk-walk "$nd_at" /Users/me 1 60)
   chmod 700 "$nd_at/private/var/dirs_cleaner"

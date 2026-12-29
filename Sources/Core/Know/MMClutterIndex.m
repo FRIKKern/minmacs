@@ -42,8 +42,8 @@ static BOOL FindCheckouts(MMClutterCatalog *c) {
         usleep(20000);
     }
     if (index.worktrees.count) return YES;
-    // A walk that failed and a Mac with no checkouts look alike. Rows found inside projects say there were some.
-    for (MMClutterItem *i in c.items) if (i.kind.names.count) return NO;
+    // Roots that could not be read and a Mac with no checkouts look alike. Build output that is still there tells them apart.
+    for (MMClutterItem *i in c.items) if (i.kind.names.count && access(i.path.fileSystemRepresentation, F_OK) == 0) return NO;
     return YES;
 }
 
