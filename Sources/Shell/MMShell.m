@@ -8,6 +8,7 @@
 #endif
 #import "Core/MMCore.h"
 #import "Core/MMPace.h"
+#import "Core/Know/MMClutterIndex.h"
 #import "Core/Know/MMDiskAccount.h"
 #import "CLI/MMCLI.h"
 #import "CLI/MMRouter.h"
@@ -391,6 +392,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         MMLogOpenOffMain();
         MMPaceStart();
         MMDiskAccountStart();   // reads names and sizes only, at background priority, and first after 5 minutes
+        MMClutterIndexStart();  // MMCoreStart's clutter timer never runs here, so without this the index stays as it was
         MMExpertItem *one = [MMExpertItem new];
         one.shell = self;
         self.items = [NSMutableArray arrayWithObject:one];
@@ -585,6 +587,12 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
         MMDiskAccount *disk = MMDiskAccount.published;
         [view showDisk:disk.observatoryLine why:disk.observatoryWhy
              freeBytes:disk ? @(disk.reading.free) : nil needsFullDiskAccess:feed.needsFullDiskAccess];
+        NSArray *sections = disk.observatorySections;
+        [view showExplanation:sections command:sections.count ? disk.diagnosticCommand : nil note:disk.diagnosticNote];
+        BOOL updating = MMClutterIndex.updating;
+        NSString *index = [MMClutterIndex wordsFor:MMClutterIndex.updatedAt updating:updating failed:MMClutterIndex.failed
+                                             unread:MMClutterIndex.unread now:NSDate.date];
+        [view showIndex:MMDiskAccount.measuring ? [index stringByAppendingString:@" Disken måles på nytt."] : index updating:updating];
     }
     // A closed menu has no ticking age label. Expire the whole sample,
     // including the pressure symbol, even when the writer dies silently.
@@ -614,6 +622,24 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     }];
 }
 
+/// The person's press: the index and the disk are both measured again. Reads only.
+- (void)refreshObservatoryIndex {
+    MMClutterIndexRefresh();
+    if (!MMDiskAccount.measuring) MMDiskAccountMeasureNow();
+    [self displayObservatory];
+}
+
+- (NSPasteboard *)commandPasteboard { return NSPasteboard.generalPasteboard; }
+
+/// Only the text is copied. MinMacs never runs it.
+- (BOOL)copyDiagnosticCommand:(NSString *)command {
+    NSPasteboard *board = self.commandPasteboard;
+    [board clearContents];
+    return [board setString:command forType:NSPasteboardTypeString];
+}
+
+- (void)observatoryBecameActive:(NSNotification *)note { [self.observatoryFeed refreshAccess]; }
+
 - (void)toggleQuiet:(id)sender {
     (void)sender;
     [self.observatoryFeed requestQuiet:!self.observatoryFeed.quiet];
@@ -642,6 +668,10 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
     self.observatoryWindow.observatory.onFullDiskAccess = ^{
         [MMPermsController.shared.actor openPane:MMPermPaneURL(MMPermFullDisk, nil)];
     };
+    self.observatoryWindow.observatory.onRefreshIndex = ^{ [weak refreshObservatoryIndex]; };
+    self.observatoryWindow.observatory.onCopyCommand = ^BOOL(NSString *command) { return [weak copyDiagnosticCommand:command]; };
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(observatoryBecameActive:)
+                                               name:NSApplicationDidBecomeActiveNotification object:nil];
     self.observatoryWindow.window.delegate = self;
     self.observatoryWindow.observatory.onQuiet = ^(BOOL quiet) { [weak.observatoryFeed requestQuiet:quiet]; };
     feed.open = YES;
@@ -674,6 +704,7 @@ NSDictionary *MMStartupTimes(void) { return [gStartup copy] ?: @{}; }
 
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object != self.observatoryWindow.window) return;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidBecomeActiveNotification object:nil];
     self.observatoryFeed.open = NO;
     [self.observatoryTimer invalidate];
     self.observatoryTimer = nil;

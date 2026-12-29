@@ -40,6 +40,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)showDisk:(nullable NSString *)line why:(nullable NSString *)why
        freeBytes:(nullable NSNumber *)freeBytes needsFullDiskAccess:(BOOL)denied;
 
+/// Each cause of the space the disk line speaks of, apart: [{title, lines}], first in the list. command is offered for
+/// copying and never run here, and note is shown once it is copied. Empty and nil take both away.
+- (void)showExplanation:(NSArray<NSDictionary *> *)sections command:(nullable NSString *)command note:(nullable NSString *)note;
+/// Puts the command where the person can paste it. NO when that failed.
+@property (nonatomic, copy, nullable) BOOL (^onCopyCommand)(NSString *command);
+
+/// When the index was last updated, with the button that updates it. The button waits while an update runs.
+@property (nonatomic, copy, nullable) void (^onRefreshIndex)(void);
+- (void)showIndex:(NSString *)words updating:(BOOL)updating;
+
 /// Supply the same clocks and optional matching inventory as MMObservatoryHUD.
 /// A rejected snapshot returns NO and replaces the visible card with unavailable.
 - (BOOL)presentData:(NSData *)data now:(uint64_t)now monotonicSec:(uint64_t)mono

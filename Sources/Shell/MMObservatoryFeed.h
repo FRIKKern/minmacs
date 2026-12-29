@@ -20,6 +20,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)review:(nullable NSString *)identifier undo:(BOOL)undo
        confirm:(BOOL (^)(NSString *title, NSString *text))confirm;
 - (void)refresh;
+/// Reads Full Disk Access again, past the minute a refresh may reuse it: the person comes back from System Settings.
+- (void)refreshAccess;
 - (void)requestQuiet:(BOOL)quiet;
 @end
 

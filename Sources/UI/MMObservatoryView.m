@@ -95,7 +95,7 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     [lines addObject:[NSString stringWithFormat:@"Kan frigjøres · %@", MMDisplayMiB(disk[@"reclaimMiB"], YES)]];
     NSString *when = seconds >= UINT64_MAX - age ? @"Ukjent alder" :
         [NSString stringWithFormat:@"%llu s siden", seconds + age];
-    [lines addObject:[NSString stringWithFormat:@"Diskindeks · %@%@", when,
+    [lines addObject:[NSString stringWithFormat:@"Anslaget målt · %@%@", when,
                       freshness.estimateStale ? @" · Må oppdateres" : @""]];
     if (available) {
         NSDictionary *owners = @{@"t3db": @"T3", @"claude": @"Claude", @"codex": @"Codex"};
@@ -136,26 +136,81 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
 
 @end
 
+/// The list, read by keyboard too: it takes focus, shows it, and the arrows and page keys scroll it.
+@interface MMObservatoryText : NSTextView
+@end
+
+@implementation MMObservatoryText
+
+- (BOOL)becomeFirstResponder { [self showFocus]; return [super becomeFirstResponder]; }
+- (BOOL)resignFirstResponder { [self showFocus]; return [super resignFirstResponder]; }
+- (void)showFocus {
+    NSView *stage = self.enclosingScrollView.superview;
+    stage.needsDisplay = YES;
+}
+
+- (void)scrollTo:(CGFloat)y {
+    NSClipView *clip = self.enclosingScrollView.contentView;
+    CGFloat most = MAX(0, NSHeight(self.frame) - NSHeight(clip.bounds));
+    [clip scrollToPoint:NSMakePoint(0, MIN(MAX(0, y), most))];
+    [self.enclosingScrollView reflectScrolledClipView:clip];
+}
+- (void)scrollBy:(CGFloat)dy { [self scrollTo:NSMinY(self.enclosingScrollView.contentView.bounds) + dy]; }
+- (CGFloat)page { return MAX(16, NSHeight(self.enclosingScrollView.contentView.bounds) - 32); }
+
+- (void)moveUp:(id)sender { [self scrollBy:-16]; }
+- (void)moveDown:(id)sender { [self scrollBy:16]; }
+// AppKit may send these for the arrows in a text view that cannot be edited.
+- (void)scrollLineUp:(id)sender { [self scrollBy:-16]; }
+- (void)scrollLineDown:(id)sender { [self scrollBy:16]; }
+- (void)pageUp:(id)sender { [self scrollBy:-self.page]; }
+- (void)pageDown:(id)sender { [self scrollBy:self.page]; }
+- (void)scrollPageUp:(id)sender { [self scrollBy:-self.page]; }
+- (void)scrollPageDown:(id)sender { [self scrollBy:self.page]; }
+- (void)moveToBeginningOfDocument:(id)sender { [self scrollTo:0]; }
+- (void)moveToEndOfDocument:(id)sender { [self scrollTo:CGFLOAT_MAX]; }
+- (void)scrollToBeginningOfDocument:(id)sender { [self scrollTo:0]; }
+- (void)scrollToEndOfDocument:(id)sender { [self scrollTo:CGFLOAT_MAX]; }
+- (void)insertTab:(id)sender { [self.window selectKeyViewFollowingView:self]; }
+- (void)insertBacktab:(id)sender { [self.window selectKeyViewPrecedingView:self]; }
+
+/// Changes only the lines that differ, so the age that counts up each second moves neither the place nor a selection.
+- (void)show:(NSAttributedString *)want {
+    NSString *old = self.string, *new = want.string;
+    if ([old isEqual:new]) return;
+    NSUInteger head = [old commonPrefixWithString:new options:NSLiteralSearch].length, tail = 0;
+    while (head && [old characterAtIndex:head - 1] != '\n') head--;
+    NSUInteger most = MIN(old.length, new.length) - head;
+    while (tail < most && [old characterAtIndex:old.length - tail - 1] == [new characterAtIndex:new.length - tail - 1]) tail++;
+    while (tail && [new characterAtIndex:new.length - tail] != '\n') tail--;
+    [self.textStorage replaceCharactersInRange:NSMakeRange(head, old.length - head - tail)
+                          withAttributedString:[want attributedSubstringFromRange:NSMakeRange(head, new.length - head - tail)]];
+}
+
+@end
+
 @implementation MMObservatoryView {
     MMObservatoryHUD *_hud;
     MMMinnieView *_minnie;
-    NSTextField *_title, *_summary, *_freeSpace, *_disk, *_diskWhy, *_banner, *_rows;
+    NSTextField *_title, *_summary, *_freeSpace, *_disk, *_diskWhy, *_banner, *_index, *_note;
+    MMObservatoryText *_rows;
     NSScrollView *_scroll;
-    NSButton *_accessButton, *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
+    NSArray<NSDictionary *> *_sections;
+    NSString *_command, *_commandNote;
+    NSButton *_accessButton, *_indexButton, *_copyButton, *_reviewButton, *_quietButton, *_singleButton, *_undoButton;
     NSArray<NSDictionary *> *_choices, *_returns;
     NSString *_notice;
     void (^_review)(void);
 }
 
 - (instancetype)initWithHost:(NSString *)host review:(void (^)(void))review {
-    if ((self = [super initWithFrame:NSMakeRect(0, 0, MMHUDZoomSize.width, 400)])) {
+    if ((self = [super initWithFrame:NSMakeRect(0, 0, MMHUDZoomSize.width, 540)])) {
         _review = [review copy];
         _minnie = [[MMMinnieView alloc] initWithFrame:(NSRect){NSZeroPoint, MMMinnieDockSlot.size}];
         _hud = [[MMObservatoryHUD alloc] initWithHost:host minnie:_minnie];
         _title = [NSTextField labelWithString:@""];
         _title.font = [NSFont systemFontOfSize:17 weight:NSFontWeightSemibold];
         _summary = [NSTextField wrappingLabelWithString:@""];
-        _summary.textColor = NSColor.secondaryLabelColor;
         _freeSpace = [NSTextField labelWithString:@""];
         _freeSpace.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _freeSpace.hidden = YES;
@@ -163,23 +218,42 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
         _disk.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
         _diskWhy = [NSTextField wrappingLabelWithString:@""];
         _diskWhy.font = [NSFont systemFontOfSize:12];
-        _diskWhy.textColor = NSColor.secondaryLabelColor;
-        _disk.hidden = _diskWhy.hidden = YES;
+        _index = [NSTextField wrappingLabelWithString:@""];
+        _note = [NSTextField wrappingLabelWithString:@""];
+        _index.font = _note.font = [NSFont systemFontOfSize:12];
+        _disk.hidden = _diskWhy.hidden = _index.hidden = _note.hidden = YES;
         _banner = [NSTextField wrappingLabelWithString:@""];
         _banner.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
 
         // The wire permits 32 rows. Only the list scrolls, keeping notices in view.
-        _rows = [NSTextField wrappingLabelWithString:@""];
-        _rows.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
+        // A text view draws only what is in sight, and the list of locked folders can be hundreds of lines.
+        _rows = [MMObservatoryText textViewUsingTextLayoutManager:NO];
+        _rows.editable = NO;
+        _rows.selectable = YES;
+        _rows.drawsBackground = NO;
+        _rows.textContainerInset = NSZeroSize;
+        _rows.textContainer.lineFragmentPadding = 2;    // in line with the labels above
+        _rows.textContainer.widthTracksTextView = YES;
+        _rows.verticallyResizable = YES;
+        _rows.horizontallyResizable = NO;
+        _rows.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+        _rows.autoresizingMask = NSViewWidthSizable;
+        _rows.accessibilityLabel = @"Detaljer om disken";
         _scroll = [NSScrollView new];
         _scroll.drawsBackground = NO;
         _scroll.hasVerticalScroller = YES;
         _scroll.autohidesScrollers = YES;
         _scroll.documentView = _rows;
-        _accessButton = [NSButton buttonWithTitle:@"Åpne Full disktilgang" target:self action:@selector(openFullDiskAccess:)];
+        _accessButton = [NSButton buttonWithTitle:@"Gi disktilgang …" target:self action:@selector(openFullDiskAccess:)];
         _accessButton.toolTip = @"Åpne Systeminnstillinger → Personvern og sikkerhet → Full disktilgang";
         [_accessButton sizeToFit];
-        _accessButton.hidden = YES;
+        _indexButton = [NSButton buttonWithTitle:@"Oppdater indeks" target:self action:@selector(refreshIndex:)];
+        _indexButton.toolTip = @"Leser på nytt med git, hdiutil og, hvis PostgreSQL går, psql. Skriver MinMacs’ egen indeks og fjerner ingenting. "
+                               @"macOS kan spørre om tilgang til data fra andre apper.";
+        _copyButton = [NSButton buttonWithTitle:@"Kopier kommando" target:self action:@selector(copyCommand:)];
+        _copyButton.toolTip = @"Kopierer en kommando for Terminal som prøver å måle de låste mappene. Den leser bare, og MinMacs kjører den ikke.";
+        for (NSButton *button in @[_indexButton, _copyButton]) [button sizeToFit];
+        _accessButton.hidden = _indexButton.hidden = _copyButton.hidden = YES;
         _reviewButton = [NSButton buttonWithTitle:@"Gå gjennom" target:self action:@selector(review:)];
         [_reviewButton sizeToFit];
         _quietButton = [NSButton checkboxWithTitle:@"Hold ro" target:self action:@selector(changeQuiet:)];
@@ -192,8 +266,8 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
             button.hidden = YES;
             [self addSubview:button];
         }
-        for (NSView *view in @[_minnie, _title, _summary, _banner, _freeSpace, _disk, _diskWhy,
-                               _accessButton, _scroll, _reviewButton, _quietButton])
+        for (NSView *view in @[_minnie, _title, _summary, _banner, _freeSpace, _disk, _diskWhy, _index,
+                               _accessButton, _indexButton, _copyButton, _note, _scroll, _reviewButton, _quietButton])
             [self addSubview:view];
         [self displayCard];
     }
@@ -259,6 +333,43 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     if (!sender.hidden && sender.enabled && self.onFullDiskAccess) self.onFullDiskAccess();
 }
 
+- (void)showExplanation:(NSArray<NSDictionary *> *)sections command:(NSString *)command note:(NSString *)note {
+    BOOL same = _sections == sections || [_sections isEqual:sections] || (!_sections && !sections.count);
+    if (same && (_command == command || [_command isEqual:command])) return;
+    if (!(_command == command || [_command isEqual:command])) [self say:nil];
+    _sections = [sections copy];
+    _command = [command copy];
+    _commandNote = [note copy];
+    _copyButton.hidden = !_command.length;
+    [self applyCard:_card];
+}
+
+- (void)showIndex:(NSString *)words updating:(BOOL)updating {
+    if ([_index.stringValue isEqual:words] && !_indexButton.hidden && _indexButton.enabled == !updating) return;
+    _index.stringValue = words;
+    _index.hidden = _indexButton.hidden = NO;
+    _indexButton.enabled = !updating;
+    self.needsLayout = YES;
+}
+
+- (void)refreshIndex:(NSButton *)sender {
+    if (!sender.hidden && sender.enabled && self.onRefreshIndex) self.onRefreshIndex();
+}
+
+- (void)copyCommand:(NSButton *)sender {
+    if (sender.hidden || !_command.length || !self.onCopyCommand) return;
+    [self say:self.onCopyCommand(_command) ? _commandNote : @"Kommandoen ble ikke kopiert. Prøv igjen."];
+}
+
+/// What a press led to, seen under the buttons and heard by a screen reader.
+- (void)say:(NSString *)note {
+    _note.stringValue = note ?: @"";
+    _note.hidden = !note.length;
+    self.needsLayout = YES;
+    if (note.length) NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
+        @{NSAccessibilityAnnouncementKey: note, NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh)});
+}
+
 - (void)choose:(NSButton *)sender {
     if (!sender.enabled) return;
     BOOL undo = sender == _undoButton;
@@ -293,15 +404,47 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     _summary.stringValue = _card.summary;
     _banner.stringValue = _card.banner;
     _banner.hidden = !_card.banner.length;
-    NSString *lines = [_card.rows componentsJoinedByString:@"\n"];
-    if (_notice.length) lines = [NSString stringWithFormat:@"%@\n\n%@", _notice, lines];
-    if (![_rows.stringValue isEqual:lines]) _rows.stringValue = lines;
+    [_rows show:[self list]];
     _reviewButton.enabled = _card.reviewEnabled;
     // A fresh inventory can have rows but nothing cleanable and no notice.
     NSString *reason = _card.banner.length ? _card.banner : @"Ingenting å gå gjennom";
     if (!_quietButton.hidden && [_card.banner hasPrefix:@"Målt for "]) reason = @"Ingen kontrollert liste å gå gjennom";
     _reviewButton.toolTip = _reviewButton.accessibilityHelp = _card.reviewEnabled ? nil : reason;
     self.needsLayout = YES;
+}
+
+/// The notice, each cause under its own heading, then the card's rows.
+- (NSAttributedString *)list {
+    NSMutableAttributedString *out = [NSMutableAttributedString new];
+    NSMutableParagraphStyle *hang = [NSMutableParagraphStyle new];
+    hang.headIndent = 12;                                   // a long path goes on under itself
+    hang.paragraphSpacing = 2;
+    NSDictionary *row = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular],
+                          NSForegroundColorAttributeName: NSColor.labelColor};
+    NSDictionary *head = @{NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+                           NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: hang};
+    NSDictionary *line = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular],
+                           NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: hang};
+    void (^add)(NSString *, NSDictionary *) = ^(NSString *text, NSDictionary *look) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:look]];
+    };
+    if (_notice.length) add([_notice stringByAppendingString:@"\n\n"], row);
+    for (NSDictionary *section in _sections) {
+        add([section[@"title"] stringByAppendingString:@"\n"], head);
+        add([[section[@"lines"] componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"], line);
+        add(@"\n", row);
+    }
+    add([_card.rows componentsJoinedByString:@"\n"], row);
+    return out;
+}
+
+/// Around the list while the keyboard is in it.
+- (void)drawRect:(NSRect)dirtyRect {
+    if (!_rows || self.window.firstResponder != _rows) return;
+    NSBezierPath *ring = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(_scroll.frame, -4, -4) xRadius:5 yRadius:5];
+    ring.lineWidth = 3;
+    [NSColor.keyboardFocusIndicatorColor setStroke];
+    [ring stroke];
 }
 
 - (void)dealloc {
@@ -325,15 +468,25 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     NSSize summary = [_summary.cell cellSizeForBounds:NSMakeRect(0, 0, textWidth, CGFLOAT_MAX)];
     _summary.frame = NSMakeRect(textX, NSMaxY(_title.frame) + 2, textWidth, ceil(summary.height));
     CGFloat y = MAX(NSMaxY(_minnie.frame), NSMaxY(_summary.frame)) + 12;
-    for (NSTextField *text in @[_banner, _freeSpace, _disk, _diskWhy]) {
+    for (NSTextField *text in @[_banner, _freeSpace, _disk, _diskWhy, _index]) {
         if (text.hidden) continue;
         CGFloat height = ceil([text.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
         text.frame = NSMakeRect(inset, y, width, height);
         y += height + (text == _disk && !_diskWhy.hidden ? 2 : 12);
     }
-    if (!_accessButton.hidden) {
-        _accessButton.frameOrigin = NSMakePoint(inset, y);
-        y = NSMaxY(_accessButton.frame) + 12;
+    CGFloat x = inset, under = y;
+    for (NSButton *action in @[_accessButton, _indexButton, _copyButton]) {
+        if (action.hidden) continue;
+        if (x > inset && x + NSWidth(action.frame) > inset + width) { x = inset; y = under + 6; }
+        action.frameOrigin = NSMakePoint(x, y);
+        x = NSMaxX(action.frame) + 8;
+        under = NSMaxY(action.frame);
+    }
+    if (x > inset) y = under + 12;
+    if (!_note.hidden) {
+        CGFloat height = ceil([_note.cell cellSizeForBounds:NSMakeRect(0, 0, width, CGFLOAT_MAX)].height);
+        _note.frame = NSMakeRect(inset, y, width, height);
+        y += height + 12;
     }
 
     NSSize button = _reviewButton.frame.size;
@@ -347,8 +500,9 @@ static NSString *MMDisplayMiB(id value, BOOL estimate) {
     }
     _scroll.frame = NSMakeRect(inset, y, width, MAX(0, bottom - y - 8));
     CGFloat listWidth = _scroll.contentSize.width;
-    NSSize size = [_rows.cell cellSizeForBounds:NSMakeRect(0, 0, listWidth, CGFLOAT_MAX)];
-    _rows.frame = NSMakeRect(0, 0, listWidth, ceil(size.height));
+    if (NSWidth(_rows.frame) != listWidth) _rows.frameSize = NSMakeSize(listWidth, NSHeight(_rows.frame));
+    _rows.minSize = NSMakeSize(listWidth, 0);
+    [_rows sizeToFit];
 }
 
 @end

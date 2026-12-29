@@ -6,10 +6,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <stdatomic.h>
 #include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <sys/snapshot.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -24,7 +26,7 @@ static const uint64_t kLetGo = 4 * kGB;                      // and a line that 
 static const uint64_t kJump = 20 * kGB;                      // so much since the last walk is measured soon, always
 static const NSTimeInterval kOld = 36 * 3600;
 static const NSTimeInterval kWalkBudget = 60 * 60;           // at background priority, so it may take its time
-static const NSUInteger kMaxLocked = 200;
+static const NSUInteger kMaxLocked = 500;                    // paths kept by name; the rest are counted, and that is said
 static const int kMaxDepth = 128;                             // one open folder a level, and an app may hold 256 files
 
 #pragma mark - The volume's own numbers
@@ -61,6 +63,42 @@ static BOOL ReadNow(MMDiskReading *out) {
 #endif
     NSString *volume = MMDiskAccount.volume;
     return volume && [MMDiskAccount readVolume:volume into:out];
+}
+
+/// "disk3" for /dev/disk3s5 and /dev/disk3s1s1: the APFS container a mounted volume lies in. nil for anything else.
+static NSString *Container(const char *from) {
+    static const char kDisk[] = "/dev/disk";
+    if (strncmp(from, kDisk, sizeof kDisk - 1)) return nil;
+    const char *number = from + sizeof kDisk - 1;
+    size_t digits = strspn(number, "0123456789");
+    return digits && (!number[digits] || number[digits] == 's') ? [NSString stringWithFormat:@"disk%.*s", (int)digits, number] : nil;
+}
+
+NSArray<NSString *> *MMReadSnapshots(NSString *mount) {
+    int fd = open(mount.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return nil;
+    struct attrlist al = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME };
+    static const size_t kBuf = 64 * 1024;
+    char *buf = malloc(kBuf);
+    NSMutableArray *names = [NSMutableArray new];
+    int n = -1;
+    // The kernel keeps the place between two calls on one descriptor. 0 is the end of the list.
+    while (buf && (n = fs_snapshot_list(fd, &al, buf, kBuf, 0)) > 0) {
+        const char *entry = buf;
+        for (int i = 0; i < n; i++) {
+            uint32_t size; memcpy(&size, entry, sizeof size);
+            attribute_set_t got; memcpy(&got, entry + sizeof size, sizeof got);
+            if (got.commonattr & ATTR_CMN_NAME) {
+                const char *at = entry + sizeof size + sizeof got;
+                attrreference_t name; memcpy(&name, at, sizeof name);
+                [names addObject:@(at + name.attr_dataoffset) ?: @"?"];
+            }
+            entry += size;
+        }
+    }
+    free(buf);
+    close(fd);
+    return n == 0 ? names : nil;
 }
 
 #pragma mark - Folders known by name
@@ -122,8 +160,11 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
     char path[PATH_MAX];                         // the folder now, from "/", without the volume's own mount point
     MMIDMap families, inodes;
     NSMutableArray<MMDiskPart *> *parts;
-    NSMutableDictionary<NSString *, NSString *> *locked;     // path: why
+    NSMutableDictionary<NSString *, NSDictionary *> *locked; // path: {path, why, owner}
     NSMutableArray<NSString *> *lockedOrder;
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *groups;   // system, homes or own: {count, <why>, owners}
+    NSMutableArray<NSMutableDictionary *> *homes;            // every other person's home folder: {path, owner, locked, why}
+    NSMutableDictionary<NSNumber *, NSString *> *names;      // uid: name
     NSInteger lockedCount;
     NSMutableArray<NSDictionary *> *skipped;                 // {path, why}
     int beyond;                                              // levels below a path too long to keep
@@ -138,7 +179,8 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
 @implementation MMDiskWalker
 
 - (instancetype)init {
-    if ((self = [super init])) { parts = [NSMutableArray new]; locked = [NSMutableDictionary new]; lockedOrder = [NSMutableArray new]; skipped = [NSMutableArray new]; }
+    if ((self = [super init])) { parts = [NSMutableArray new]; locked = [NSMutableDictionary new]; lockedOrder = [NSMutableArray new]; skipped = [NSMutableArray new];
+        groups = [NSMutableDictionary new]; homes = [NSMutableArray new]; names = [NSMutableDictionary new]; }
     return self;
 }
 
@@ -153,19 +195,73 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
     return incomplete;
 }
 
-- (void)lock:(NSString *)p why:(NSString *)why {
+/// The account name of uid, or its number when this Mac has no such account now, as after one was deleted.
+- (NSString *)nameOf:(uid_t)uid {
+    NSString *name = names[@(uid)];
+    if (name) return name;
+    struct passwd pw, *found = NULL;
+    char buf[4096];
+    name = !getpwuid_r(uid, &pw, buf, sizeof buf, &found) && found ? @(pw.pw_name) : nil;
+    return names[@(uid)] = name.length ? name : [NSString stringWithFormat:@"uid %u", uid];
+}
+
+/// Who owns the entry name in the open folder fd. It reads the entry's own attributes and opens nothing.
+- (NSString *)ownerOf:(const char *)name in:(int)fd {
+    struct stat st;
+    return fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? [self nameOf:st.st_uid] : nil;
+}
+
+- (NSMutableDictionary *)homeHolding:(NSString *)p {
+    for (NSMutableDictionary *h in homes)
+        if ([p isEqualToString:h[@"path"]] || [p hasPrefix:[h[@"path"] stringByAppendingString:@"/"]]) return h;
+    return nil;
+}
+
+/// The list of paths has an end. A home folder is kept past it, and every folder counts in its group either way.
+- (void)lock:(NSString *)p why:(NSString *)why owner:(NSString *)owner {
     if (locked[p]) return;
     lockedCount++;
-    if (lockedOrder.count >= kMaxLocked) return;
-    locked[p] = why;
+    NSMutableDictionary *of = [self homeHolding:p];
+    BOOL whole = [of[@"path"] isEqualToString:p];
+    if (whole) of[@"why"] = why;
+    else if (of) of[@"locked"] = @([of[@"locked"] unsignedLongLongValue] + 1);
+    NSString *group = of ? @"homes" : home && ([p isEqualToString:home] || [p hasPrefix:[home stringByAppendingString:@"/"]]) ? @"own" : @"system";
+    NSMutableDictionary *g = groups[group];
+    if (!g) groups[group] = g = [@{@"owners": [NSMutableDictionary new]} mutableCopy];
+    NSString *who = owner ?: @"?";
+    for (NSString *k in @[@"count", why]) g[k] = @([g[k] unsignedLongLongValue] + 1);
+    g[@"owners"][who] = @([g[@"owners"][who] unsignedLongLongValue] + 1);
+    if (lockedOrder.count >= kMaxLocked && !whole) return;
+    locked[p] = owner ? @{@"path": p, @"why": why, @"owner": owner} : @{@"path": p, @"why": why};
     [lockedOrder addObject:p];
 }
 
 /// A folder that could not be read. One that went away, or whose contents only iCloud holds, holds nothing here.
-- (void)failed:(int)error at:(NSString *)p {
+- (void)failed:(int)error at:(NSString *)p owner:(NSString *)owner {
     if (error == ENOENT || error == ENOTDIR || error == EDEADLK || error == ELOOP || error == EXDEV) return;
     if (error == EMFILE || error == ENFILE || error == ENOMEM) { incomplete = YES; return; }
-    [self lock:p why:error == EPERM && !fullDisk ? @"fullDisk" : @"permission"];
+    [self lock:p why:error == EPERM && !fullDisk ? @"fullDisk" : @"permission" owner:owner];
+}
+
+/// Every home folder but the person's own, listed before the walk, so none depends on how far the walk comes or on how
+/// many locked folders it meets first. A locked one is said here at once.
+- (void)listHomes:(int)root {
+    int fd = [self open:"Users" in:root];
+    if (fd < 0) return;
+    int error = MMSizerEachEntry(fd, ^BOOL(const MMSizerEntry *f) {
+        if (!f->folder || f->mounted || f->dev != self->dev || !strcmp(f->name, "Shared")) return YES;
+        NSString *name = [NSString stringWithUTF8String:f->name], *p = name ? [@"/Users/" stringByAppendingString:name] : nil;
+        if (!p || [p isEqualToString:self->home]) return YES;
+        NSMutableDictionary *h = [@{@"path": p, @"locked": @0} mutableCopy];
+        h[@"owner"] = [self ownerOf:f->name in:fd];
+        [self->homes addObject:h];
+        int sub = [self open:f->name in:fd];
+        if (sub >= 0) close(sub); else { int e = errno; [self failed:e at:p owner:h[@"owner"]]; }
+        return YES;
+    });
+    struct stat st;
+    if (error) [self failed:error at:@"/Users" owner:fstat(fd, &st) == 0 ? [self nameOf:st.st_uid] : nil];
+    close(fd);
 }
 
 /// Folders macOS asks the person about before an app may read them, in any home on this disk.
@@ -241,10 +337,13 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
         else if (depth >= kMaxDepth) [self skip:@(self->path) why:@"deep"];
         else if (!fits || !self.isMount) @autoreleasepool {
             NSString *p = fits && (split || depth < 5) ? @(self->path) : nil;
-            if (p && [self asksAbout:p]) [self lock:p why:@"fullDisk"];
+            if (p && [self asksAbout:p]) [self lock:p why:@"fullDisk" owner:[self ownerOf:f->name in:fd]];
             else {
                 int sub = [self open:f->name in:fd];
-                if (sub < 0) { int e = errno; [self failed:e at:p ?: (@(self->path) ?: @"?")]; }
+                if (sub < 0) {
+                    int e = errno;
+                    [self failed:e at:p ?: (@(self->path) ?: @"?") owner:[self ownerOf:f->name in:fd]];
+                }
                 else {
                     BOOL more = split && p && [self->expanded containsObject:p];
                     self->beyond += !fits;
@@ -257,7 +356,8 @@ static uint64_t *MapAt(MMIDMap *m, uint64_t key, BOOL *added) {
         if (fits) self->path[len] = 0;
         return !self->incomplete;
     });
-    if (error) [self failed:error at:len ? (@(path) ?: @"?") : @"/"];
+    struct stat st;
+    if (error) [self failed:error at:len ? (@(path) ?: @"?") : @"/" owner:fstat(fd, &st) == 0 ? [self nameOf:st.st_uid] : nil];
 }
 
 @end
@@ -281,6 +381,25 @@ static BOOL ReadMounts(MMDiskWalker *w, const char *root) {
     }
     free(m);
     return YES;
+}
+
+/// The local snapshots of the walked volume and of the other volumes in its container, each named by where the volume is
+/// mounted. A volume of another disk is never asked. The walked volume always has a row; another only with something to say.
+static NSArray<NSDictionary *> *Snapshots(NSString *root) {
+    struct statfs own, *m = NULL;
+    NSString *container = statfs(root.fileSystemRepresentation, &own) == 0 ? Container(own.f_mntfromname) : nil;
+    int n = container ? [MMDiskAccount readMounts:&m] : 0;
+    NSMutableArray *out = [NSMutableArray new];
+    for (int i = 0; m && i < n; i++) {
+        NSString *at = @(m[i].f_mntonname);
+        if (!at || strcmp(m[i].f_fstypename, "apfs") || ![Container(m[i].f_mntfromname) isEqualToString:container]) continue;
+        BOOL walked = !strcmp(m[i].f_mntonname, own.f_mntonname);
+        NSArray *names = [MMDiskAccount readSnapshots:at];
+        if (!walked && names && !names.count) continue;
+        [out addObject:@{@"path": at, @"walked": @(walked), @"names": names ?: NSNull.null}];
+    }
+    free(m);
+    return out;
 }
 
 NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeInterval budget, BOOL (^stop)(void)) {
@@ -312,8 +431,12 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
         // The folders known by name first, so a locked one is named even when the walk does not reach it.
         for (NSString *p in [Known().allKeys sortedArrayUsingSelector:@selector(compare:)]) {
             int k = [w open:[p substringFromIndex:1].fileSystemRepresentation in:fd];
-            if (k >= 0) close(k); else { int e = errno; [w failed:e at:p]; }
+            if (k >= 0) close(k); else {
+                int e = errno;
+                [w failed:e at:p owner:[w ownerOf:[p substringFromIndex:1].fileSystemRepresentation in:fd]];
+            }
         }
+        [w listHomes:fd];
         [w walk:fd length:0 depth:0 part:[w partAt:@"/"] split:YES];
         // Without the volume's own number at the end there is nothing to hold the sum against, so there is no result.
         BOOL held = [MMDiskAccount readVolume:root into:&after] && after.used;
@@ -322,10 +445,14 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
             return a->bytes == b->bytes ? [a.path compare:b.path] : a->bytes > b->bytes ? NSOrderedAscending : NSOrderedDescending;
         }];
         for (MMDiskPart *p in w->parts) if (p->bytes) [parts addObject:@{@"path": p.path ?: @"?", @"bytes": @(p->bytes)}];
-        for (NSString *p in w->lockedOrder) [locked addObject:@{@"path": p, @"why": w->locked[p]}];
+        for (NSString *p in w->lockedOrder) [locked addObject:w->locked[p]];
+        for (NSMutableDictionary *h in w->homes)
+            // A walk that stopped at the door measured nothing there, so the home then has no size, not 0.
+            for (MMDiskPart *p in w->parts) if ([p.path isEqualToString:h[@"path"]] && (p->bytes || !w->incomplete)) h[@"bytes"] = @(p->bytes);
         if (held) out = @{@"at": @(NSDate.date.timeIntervalSince1970), @"complete": w->incomplete ? @NO : @YES, @"usedBefore": @(before.used),
                 @"usedAfter": @(after.used), @"measured": @(w->measured), @"files": @(w->files), @"fullDisk": @(fullDisk),
-                @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount), @"skipped": w->skipped};
+                @"parts": parts, @"locked": locked, @"lockedCount": @(w->lockedCount), @"skipped": w->skipped,
+                @"volume": root, @"lockedGroups": w->groups, @"homes": w->homes, @"snapshots": Snapshots(root)};
     }
     if (fd >= 0) close(fd);
     if (cloud >= 0) setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, cloud);
@@ -336,6 +463,12 @@ NSDictionary *MMDiskWalk(NSString *root, NSString *home, BOOL fullDisk, NSTimeIn
 #pragma mark - The account
 
 static uint64_t Num(NSDictionary *d, NSString *k) { return [d[k] isKindOfClass:NSNumber.class] ? [d[k] unsignedLongLongValue] : 0; }
+static NSString *Text(NSDictionary *d, NSString *k) { return [d[k] isKindOfClass:NSString.class] && [d[k] length] ? d[k] : nil; }
+/// The names of one volume's snapshots, or nil when they could not be read.
+static NSArray<NSString *> *Names(NSDictionary *volume) {
+    if (![volume[@"names"] isKindOfClass:NSArray.class]) return nil;
+    return [volume[@"names"] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id x, id _) { return [x isKindOfClass:NSString.class]; }]];
+}
 static uint64_t Whole(uint64_t bytes) { return (bytes + kGB / 2) / kGB; }
 static NSString *GB(uint64_t whole) { return whole ? [NSString stringWithFormat:@"%llu GB", whole] : @"under 1 GB"; }
 static uint64_t Apart(uint64_t a, uint64_t b) { return a > b ? a - b : b - a; }
@@ -359,7 +492,8 @@ static BOOL Listed(id list) {
 static NSDictionary *Usable(id walk, NSDate *now) {
     if (![walk isKindOfClass:NSDictionary.class] || ![walk[@"at"] isKindOfClass:NSNumber.class]) return nil;
     if ([walk[@"at"] doubleValue] > now.timeIntervalSince1970 + 300 || !Num(walk, @"usedBefore") || !Num(walk, @"usedAfter")) return nil;
-    return Listed(walk[@"parts"]) && Listed(walk[@"locked"]) && Listed(walk[@"skipped"]) ? walk : nil;
+    return Listed(walk[@"parts"]) && Listed(walk[@"locked"]) && Listed(walk[@"skipped"]) &&
+           Listed(walk[@"homes"]) && Listed(walk[@"snapshots"]) ? walk : nil;
 }
 
 @implementation MMDiskAccount {
@@ -403,6 +537,7 @@ static NSDictionary *Usable(id walk, NSDate *now) {
     if (a->_headline || a->_nearlyFull) a->_leftWords = [GB(r.free / kGB) stringByAppendingString:@" left"];
     a->_words = [a makeWords];
     [a sayForObservatoryAfter:shown];
+    a->_observatorySections = [a makeSections];
     return a;
 }
 
@@ -417,6 +552,9 @@ static NSDictionary *Usable(id walk, NSDate *now) {
 }
 
 - (NSArray<NSDictionary *> *)locked { return [_walk[@"locked"] isKindOfClass:NSArray.class] ? _walk[@"locked"] : @[]; }
+- (NSArray<NSDictionary *> *)homes { return [_walk[@"homes"] isKindOfClass:NSArray.class] ? _walk[@"homes"] : @[]; }
+- (NSArray<NSDictionary *> *)snapshots { return [_walk[@"snapshots"] isKindOfClass:NSArray.class] ? _walk[@"snapshots"] : @[]; }
+- (uint64_t)lockedMissing { uint64_t n = Num(_walk, @"lockedCount"); return n > self.locked.count ? n - self.locked.count : 0; }
 - (NSArray<NSDictionary *> *)parts { return [_walk[@"parts"] isKindOfClass:NSArray.class] ? _walk[@"parts"] : @[]; }
 
 - (BOOL)cleanerLocked {
@@ -547,6 +685,163 @@ static NSDictionary *Usable(id walk, NSDate *now) {
     }
 }
 
+#pragma mark What the unexplained space can be
+
+static NSString *Counted(uint64_t n, NSString *one, NSString *many) { return [NSString stringWithFormat:@"%llu %@", n, n == 1 ? one : many]; }
+
+/// "2 fra macOS-oppdatering, 1 fra Time Machine". Only the two names macOS documents are told apart.
+static NSString *SnapshotKinds(NSArray<NSString *> *names) {
+    NSUInteger update = 0, machine = 0;
+    for (NSString *n in names) {
+        update += [n hasPrefix:@"com.apple.os.update-"];
+        machine += [n hasPrefix:@"com.apple.TimeMachine."];
+    }
+    NSUInteger rest = names.count - update - machine;
+    NSMutableArray *p = [NSMutableArray new];
+    if (update) [p addObject:[NSString stringWithFormat:@"%lu fra macOS-oppdatering", (unsigned long)update]];
+    if (machine) [p addObject:[NSString stringWithFormat:@"%lu fra Time Machine", (unsigned long)machine]];
+    if (rest) [p addObject:[NSString stringWithFormat:@"%lu fra andre", (unsigned long)rest]];
+    return [p componentsJoinedByString:@", "];
+}
+
+/// "root 20, _example 5", most first.
+static NSString *Owners(NSDictionary *group) {
+    NSDictionary *owners = [group[@"owners"] isKindOfClass:NSDictionary.class] ? group[@"owners"] : @{};
+    NSArray *sorted = [owners.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        uint64_t x = Num(owners, a), y = Num(owners, b);
+        return x == y ? [a compare:b] : x > y ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    NSMutableArray *p = [NSMutableArray new];
+    for (NSString *who in sorted) [p addObject:[NSString stringWithFormat:@"%@ %llu", [who isEqual:@"?"] ? @"ukjent" : who, Num(owners, who)]];
+    return [p componentsJoinedByString:@", "];
+}
+
+/// One group of locked folders: how many, who owns them, and what shuts them. Full Disk Access never opens a folder that
+/// permissions shut, so that is said as it is, whether the access is on or not.
+- (NSArray<NSString *> *)locksOf:(NSString *)name {
+    NSDictionary *all = [_walk[@"lockedGroups"] isKindOfClass:NSDictionary.class] ? _walk[@"lockedGroups"] : @{};
+    NSDictionary *g = [all[name] isKindOfClass:NSDictionary.class] ? all[name] : nil;
+    uint64_t n = Num(g, @"count"), rights = Num(g, @"permission"), access = Num(g, @"fullDisk");
+    if (!n) return @[@"Ingen."];
+    NSMutableArray *out = [@[[Counted(n, @"mappe", @"mapper") stringByAppendingString:@" · størrelsen er ukjent"],
+                             [@"Eier: " stringByAppendingString:Owners(g)]] mutableCopy];
+    BOOL full = [_walk[@"fullDisk"] isEqual:@YES];
+    if (rights) [out addObject:[NSString stringWithFormat:@"Rettighetene stenger %@. Full disktilgang %@.",
+                                access ? [NSString stringWithFormat:@"%llu av dem", rights] : n == 1 ? @"den" : @"dem",
+                                full ? (n == 1 ? @"var på da disken ble målt, og åpner den ikke" : @"var på da disken ble målt, og åpner dem ikke") : @"endrer ikke det"]];
+    if (access) [out addObject:[NSString stringWithFormat:@"%@ ikke lest, fordi MinMacs manglet full disktilgang.", Counted(access, @"mappe ble", @"mapper ble")]];
+    return out;
+}
+
+static NSString *Shut(NSDictionary *x) { return [x[@"why"] isEqual:@"fullDisk"] ? @"mangler full disktilgang" : @"stengt av rettigheter"; }
+
+/// Each cause apart from the others, with no size where none was measured. The first section's numbers add up to what the
+/// volume uses, as rounded. Empty while Observatory has nothing to explain.
+- (NSArray<NSDictionary *> *)makeSections {
+    if (!_walk || !_observatoryLine) return @[];
+    NSMutableArray *out = [NSMutableArray new];
+    void (^section)(NSString *, NSArray *) = ^(NSString *title, NSArray *lines) { [out addObject:@{@"title": title, @"lines": lines}]; };
+
+    uint64_t used = Whole(_reading.used), later = Whole(_notYet), unseen = Whole(_cannotSee);
+    NSMutableArray *sum = [NSMutableArray new];
+    if (_state == MMDiskWhole || _state == MMDiskPartial) {
+        [sum addObject:[NSString stringWithFormat:@"%llu GiB målt", used > later + unseen ? used - later - unseen : 0]];
+        if (later) [sum addObject:[NSString stringWithFormat:@"+ %llu GiB %@", later, _state == MMDiskWhole ? @"kommet til siden målingen" : @"ikke målt ennå"]];
+        if (_state == MMDiskWhole) [sum addObject:[NSString stringWithFormat:@"+ %llu GiB uten forklaring", unseen]];
+        [sum addObject:[NSString stringWithFormat:@"= %llu GiB brukt på datavolumet", used]];
+    } else [sum addObject:[NSString stringWithFormat:@"%llu GiB brukt på datavolumet. Fordelingen er ukjent til disken er målt på nytt.", used]];
+    if (Whole(_reading.others)) [sum addObject:[NSString stringWithFormat:@"Utenom dette bruker macOS, vekselminne og andre volumer %llu GiB av samme disk.", Whole(_reading.others)]];
+    section(@"Slik går tallene opp", sum);
+    if (![_walk[@"homes"] isKindOfClass:NSArray.class]) {
+        section(@"Hva det kan være", @[@"Forrige måling lagret ikke eiere, hjemmemapper og øyeblikksbilder. Neste måling gjør det."]);
+        return out;
+    }
+
+    NSMutableArray *snaps = [NSMutableArray new];
+    BOOL walked = NO, held = NO;
+    for (NSDictionary *v in self.snapshots) {
+        BOOL own = [v[@"walked"] isEqual:@YES];
+        NSArray *names = Names(v);
+        NSString *where = own ? @"Datavolumet" : [v[@"path"] isEqual:@"/"] ? @"macOS-volumet" :
+            [NSString stringWithFormat:@"Volumet %@", [v[@"path"] lastPathComponent]];
+        NSString *line = !names ? @"kunne ikke leses" : !names.count ? @"ingen" : [NSString stringWithFormat:@"%lu · %@", (unsigned long)names.count, SnapshotKinds(names)];
+        if (own) { walked = YES; held = !names || names.count; }
+        line = [NSString stringWithFormat:@"%@: %@%@", where, line, own || !names.count ? @"" : @" · utenfor tallet over"];
+        [snaps insertObject:line atIndex:own ? 0 : snaps.count];
+    }
+    if (!walked) { [snaps insertObject:@"Datavolumet: kunne ikke leses" atIndex:0]; held = YES; }
+    if (held) [snaps addObject:@"Størrelsen er ukjent."];
+    section(@"Øyeblikksbilder (APFS)", snaps);
+
+    NSMutableArray *people = [NSMutableArray new];
+    BOOL whole = [_walk[@"complete"] isEqual:@YES], split = _state == MMDiskWhole || _state == MMDiskPartial;
+    for (NSDictionary *h in self.homes) {
+        uint64_t inside = Num(h, @"locked");
+        NSString *state = h[@"why"] ? [Shut(h) stringByAppendingString:@" · størrelsen er ukjent"] :
+            !h[@"bytes"] ? @"ikke målt ennå" :
+            [NSString stringWithFormat:@"%@ målt%@%@%@", Whole(Num(h, @"bytes")) ? [NSString stringWithFormat:@"%llu GiB", Whole(Num(h, @"bytes"))] : @"under 1 GiB",
+             whole ? @"" : @" så langt", split ? @" · med i tallet over" : @"",
+             inside ? [NSString stringWithFormat:@" · %@ er låst", Counted(inside, @"mappe i den", @"mapper i den")] : @""];
+        [people addObject:[NSString stringWithFormat:@"%@ · eier %@ · %@", h[@"path"], Text(h, @"owner") ?: @"ukjent", state]];
+    }
+    section(@"Hjemmemapper for andre brukere", people.count ? people : @[@"Ingen."]);
+
+    section(@"Låste systemmapper", [self locksOf:@"system"]);
+    NSArray *own = [self locksOf:@"own"];
+    if (own.count > 1) section(@"Låste mapper i din egen hjemmemappe", own);
+
+    if (_state == MMDiskWhole && unseen) {
+        NSMutableArray *may = [NSMutableArray new];
+        if (held) [may addObject:@"øyeblikksbilder"];
+        if (Num(_walk, @"lockedCount")) [may addObject:@"låste mapper"];
+        [may addObject:@"slettede filer som fortsatt er åpne"];
+        NSString *last = may.lastObject;
+        [may removeLastObject];
+        NSString *list = may.count ? [NSString stringWithFormat:@"%@ og %@", [may componentsJoinedByString:@", "], last] : last;
+        section(@"Fortsatt ukjent", @[[NSString stringWithFormat:@"Ca. %llu GiB", unseen],
+            [NSString stringWithFormat:@"MinMacs vet ikke hva som tar plassen. Den har ikke målt størrelsen på %@.", list]]);
+    }
+
+    NSMutableArray *each = [NSMutableArray new];
+    for (NSDictionary *x in self.locked)
+        [each addObject:[NSString stringWithFormat:@"%@ · eier %@ · %@", x[@"path"], Text(x, @"owner") ?: @"ukjent", Shut(x)]];
+    uint64_t missing = self.lockedMissing;
+    if (missing) [each addObject:[NSString stringWithFormat:@"%@ til er låst, men mangler i denne listen.", Counted(missing, @"mappe", @"mapper")]];
+    if (each.count) section([NSString stringWithFormat:@"Alle låste mapper (%llu)", Num(_walk, @"lockedCount")], each);
+    return out;
+}
+
+/// A path as one word for the shell. nil for a path with a control or an invisible character, which could end a paste early
+/// or show something else than what runs, and for one with a backslash, which fish reads inside single quotes too.
+static NSString *Quoted(NSString *p) {
+    if (![p hasPrefix:@"/"] || [p containsString:@"\\"] || [p rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        [p rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return nil;
+    return [NSString stringWithFormat:@"'%@'", [p stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+}
+
+/// The locked folders the command measures: those permissions shut. One behind Full Disk Access is measured once MinMacs has it.
+- (NSArray<NSString *> *)commandPaths {
+    NSString *volume = Text(_walk, @"volume") ?: kDataVolume;
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSDictionary *x in self.locked) {
+        NSString *word = [x[@"why"] isEqual:@"permission"] ? Quoted([volume stringByAppendingString:x[@"path"]]) : nil;
+        if (word) [out addObject:word];
+    }
+    return out;
+}
+
+- (NSString *)diagnosticCommand {
+    NSArray *paths = self.commandPaths;
+    return paths.count ? [NSString stringWithFormat:@"sudo /usr/bin/du -xshc -- %@ | /usr/bin/sort -h", [paths componentsJoinedByString:@" "]] : nil;
+}
+
+- (NSString *)diagnosticNote {
+    uint64_t n = self.commandPaths.count, all = Num(_walk, @"lockedCount");
+    if (!n) return nil;
+    NSString *which = n < all ? [NSString stringWithFormat:@"%llu av %llu låste mapper", n, all] : Counted(n, @"låst mappe", @"låste mapper");
+    return [NSString stringWithFormat:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle %@.", which];
+}
+
 - (NSString *)stateWord {
     return @[@"unmeasured", @"partial", @"moved", @"old", @"whole"][(NSUInteger)_state];
 }
@@ -587,8 +882,19 @@ static NSDictionary *Usable(id walk, NSDate *now) {
     for (NSDictionary *x in self.locked) {
         if (shown++ >= 20) { [out addObject:[NSString stringWithFormat:@"  and %llu more", locked - 20]]; break; }
         NSString *what = MMDiskKnownFolder(x[@"path"]);
-        [out addObject:[NSString stringWithFormat:@"  %@%@%@", x[@"path"], [x[@"why"] isEqual:@"fullDisk"] ? @", needs Full Disk Access" : @", locked",
+        [out addObject:[NSString stringWithFormat:@"  %@%@%@", x[@"path"], [x[@"why"] isEqual:@"fullDisk"] ? @", needs Full Disk Access" :
+                        Text(x, @"owner") ? [@", locked, owned by " stringByAppendingString:Text(x, @"owner")] : @", locked",
                         what ? [@". " stringByAppendingString:what] : @""]];
+    }
+    for (NSDictionary *h in self.homes)
+        [out addObject:[NSString stringWithFormat:@"Home folder %@, owned by %@: %@", h[@"path"], Text(h, @"owner") ?: @"?",
+                        h[@"why"] ? @"locked, size unknown" : !h[@"bytes"] ? @"not measured yet" :
+                        [NSString stringWithFormat:@"%.1f GB measured%@, %llu locked inside", Num(h, @"bytes") / (double)kGB,
+                         [_walk[@"complete"] isEqual:@YES] ? @"" : @" so far", Num(h, @"locked")]]];
+    for (NSDictionary *v in self.snapshots) {
+        NSArray *names = Names(v);
+        [out addObject:[NSString stringWithFormat:@"Snapshots on %@: %@", v[@"path"], !names ? @"cannot be read" :
+                        names.count ? [NSString stringWithFormat:@"%lu, size unknown. %@", (unsigned long)names.count, [names componentsJoinedByString:@", "]] : @"none"]];
     }
     for (NSDictionary *x in [_walk[@"skipped"] isKindOfClass:NSArray.class] ? _walk[@"skipped"] : @[])
         [out addObject:[NSString stringWithFormat:@"  %@, not measured: %@", x[@"path"], [x[@"why"] isEqual:@"mounts"] ? @"other disks are mounted there" : @"it lies too deep"]];
@@ -600,7 +906,8 @@ static NSDictionary *Usable(id walk, NSDate *now) {
     NSMutableDictionary *j = [@{@"state": self.stateWord, @"usedBytes": @(_reading.used), @"measuredBytes": @(_measured), @"notMeasuredYetBytes": @(_notYet),
         @"cannotSeeBytes": _state == MMDiskWhole ? @(_cannotSee) : NSNull.null, @"otherVolumesBytes": @(_reading.others), @"freeBytes": @(_reading.free),
         @"totalBytes": @(_reading.total), @"nearlyFull": @(_nearlyFull), @"headline": _headlineSentence ?: NSNull.null, @"words": _words ?: NSNull.null,
-        @"parts": self.parts, @"locked": self.locked, @"lockedCount": @(Num(_walk, @"lockedCount")),
+        @"parts": self.parts, @"locked": self.locked, @"lockedCount": @(Num(_walk, @"lockedCount")), @"lockedMissing": @(self.lockedMissing),
+        @"homes": self.homes, @"snapshots": self.snapshots,
         @"skipped": [_walk[@"skipped"] isKindOfClass:NSArray.class] ? _walk[@"skipped"] : @[]} mutableCopy];
     if (_walk) { j[@"measuredAt"] = _walk[@"at"]; j[@"fullDiskAccess"] = _walk[@"fullDisk"] ?: @NO; }
     return j;
@@ -618,7 +925,7 @@ static MMDiskAccount *gCurrent;
 static NSDictionary *gWalk;
 static dispatch_source_t gTimer;
 static uint64_t gTried;                                       // when the last walk of this run ended, on the queue only
-static atomic_bool gStop, gAsked;
+static atomic_bool gStop, gAsked, gWalking;
 
 static MMStateFile *File(void) { return [MMStateFile fileNamed:@"disk-account" expert:@"core"]; }
 
@@ -630,8 +937,10 @@ static MMStateFile *File(void) { return [MMStateFile fileNamed:@"disk-account" e
 }
 
 + (MMDiskAccount *)published { @synchronized (MMDiskAccount.class) { return gCurrent; } }
++ (BOOL)measuring { return atomic_load(&gAsked) || atomic_load(&gWalking); }
 + (NSTimeInterval)every { return 300; }
 + (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out { return MMReadDisk(path, out); }
++ (NSArray<NSString *> *)readSnapshots:(NSString *)mount { return MMReadSnapshots(mount); }
 + (int)readMounts:(struct statfs **)out { return getmntinfo_r_np(out, MNT_NOWAIT); }
 + (NSString *)volume {
     return [NSProcessInfo.processInfo.environment[@"MINMACS_HOME"] length] ? nil : kDataVolume;
@@ -659,6 +968,7 @@ static BOOL Due(MMDiskReading r, BOOL full, uint64_t *row) {
     MMDiskAccount *a = [MMDiskAccount accountOf:gWalk reading:r now:NSDate.date];
     if (a.state == MMDiskUnmeasured) return YES;                      // none, or none that can be used, so gWalk is one below
     if (full && ![gWalk[@"fullDisk"] isEqual:@YES]) return YES;      // Full Disk Access came on since
+    if (!gWalk[@"homes"]) return YES;                                // from a version that kept no homes, owners or snapshots
     *row = a.nextRow;
     return a->_age >= a.nextWalkAfter;
 }
@@ -669,12 +979,14 @@ static void Tick(void) {
     if (!gWalk) gWalk = [File() read];
     Publish(r);
     NSString *volume = MMDiskAccount.volume, *home = NSHomeDirectory();
-    if (!volume) return;                                             // a test home with no disk of its own
+    if (!volume) { atomic_store(&gAsked, false); return; }           // a test home with no disk of its own
     if ([home hasPrefix:[volume stringByAppendingString:@"/"]]) home = [home substringFromIndex:volume.length];
     BOOL full = MMPermFullDiskQuick() > 0;
     uint64_t row;
     if (!Due(r, full, &row)) return;
+    atomic_store(&gWalking, true);
     NSDictionary *walk = MMDiskWalk(volume, home, full, kWalkBudget, ^BOOL { return atomic_load(&gStop); });
+    atomic_store(&gWalking, false);
     gTried = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (!walk || atomic_load(&gStop)) return;
     NSMutableDictionary *kept = [walk mutableCopy];
