@@ -106,6 +106,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
     if ((self = [super initWithWindow:window])) {
         window.title = @"Quiet Observatory";
         window.releasedWhenClosed = NO;
+        window.autorecalculatesKeyViewLoop = YES;      // the buttons come and go with what they are for
         window.animationBehavior = NSWindowAnimationBehaviorNone;
         _observatory = [[MMObservatoryView alloc] initWithHost:host review:review];
         NSSize minimum = _observatory.frame.size;
