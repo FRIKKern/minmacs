@@ -30,7 +30,9 @@ static dispatch_queue_t Queue(void) { return MMQueue(@"core", @"clutter", QOS_CL
 
 /// From the walk's own file, so it holds after a restart too. A cold `clutter scan` keeps it in the same place.
 static NSUInteger SavedUnread(void) {
-    id disk = [[MMStateFile fileNamed:@"repo-scan" expert:@"workforest"] read];
+    // By its path, not MMStateFile, which would make the workforest folder. A start of the app only looks.
+    NSData *d = [NSData dataWithContentsOfFile:[MMSupportDir() stringByAppendingPathComponent:@"workforest/repo-scan.json"]];
+    id disk = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
     id roots = [disk isKindOfClass:NSDictionary.class] ? disk[@"unreadableCLI"] : nil;
     return [roots isKindOfClass:NSArray.class] ? [roots count] : 0;
 }

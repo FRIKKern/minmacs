@@ -65,6 +65,7 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   rd_age() { python3 -I -c 'import json,sys; p=sys.argv[1]; j=json.load(open(p)); j["scanned"] = {k: t - 8 * 86400 for k, t in j["scanned"].items()}; json.dump(j, open(p, "w"))' "$rd_index"; }
   rm -f "$rd_index"
   RD_WORKER_FAILS=1 rd_irun broken
+  unset RD_WORKER_FAILS                                  # /bin/sh keeps a variable set before a function call
   check "released: when the walk for checkouts fails, no index is made, and it is not called updated" \
     "0 | Indeksen er ikke laget ennå. Siste forsøk ble ikke ferdig. | none" "$rd_r | $(rd_time after broken) | $(rd_has)"
   rd_irun index
@@ -91,6 +92,7 @@ if [ "$rd_r" = 0 ] && assert_browser_allowed; then
   rd_age; mkdir -p "$rd_user/empty"
   rd_run_roots=$rd_user/empty
   rd_irun lost
+  unset MINMACS_CLUTTER_ROOT MINMACS_CLUTTER_ROWS        # set by rd_irun, and kept by /bin/sh as above
   rd_run_roots=
   check "released: a press that cannot find the checkouts leaves the index as it was, and says so" \
     "0 | Indeksen er gammel, sist oppdatert TIME. Siste forsøk ble ikke ferdig. | 1 8" "$rd_r | $(rd_time after lost) | $(rd_has)"
