@@ -962,7 +962,11 @@ static void Publish(MMDiskReading r) {
 /// row: how many walks in a row, this one counted, came early because the one before no longer held.
 static BOOL Due(MMDiskReading r, BOOL full, uint64_t *row) {
     *row = 0;
-    if (atomic_exchange(&gAsked, false)) return YES;
+    if (atomic_load(&gAsked)) {
+        atomic_store(&gWalking, true);                                // before gAsked goes, so measuring never says NO in between
+        atomic_store(&gAsked, false);
+        return YES;
+    }
     // A walk that gave no result is not tried again at once either.
     if (gTried && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - gTried < 1800 * NSEC_PER_SEC) return NO;
     MMDiskAccount *a = [MMDiskAccount accountOf:gWalk reading:r now:NSDate.date];

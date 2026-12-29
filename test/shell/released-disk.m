@@ -110,6 +110,13 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     // A project folder that cannot be read is a notice, and a notice is a log row.
     if ([mode isEqualToString:@"shut"]) Swap(MMLog.class, @selector(append:rid:expert:subject:state:body:), ^int64_t(id me) { return 0; });
     else Never(MMLog.class, @selector(append:rid:expert:subject:state:body:));
+    // The test volume and index are so small that both could be done before the press has put its words up. While held, the
+    // walk and the scan a press starts stand still, so what is read is what the press says.
+    static _Atomic(BOOL) held = NO;
+    void (^stand)(void) = ^{ while (held) usleep(1000); };
+    Class indexMeta = object_getClass(MMClutterIndex.class);
+    IMP scans = method_getImplementation(class_getInstanceMethod(indexMeta, @selector(scan)));
+    Swap(indexMeta, @selector(scan), ^BOOL(id me) { stand(); return ((BOOL (*)(id, SEL))scans)(me, @selector(scan)); });
     __block int walks = 0;
     Class walker = NSClassFromString(@"MMDiskWalker");
     SEL walk = NSSelectorFromString(@"walk:length:depth:part:split:");
@@ -118,6 +125,7 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     Swap(walker, walk, ^(id me, int fd, size_t len, int depth, id part, BOOL split) {
         if (!depth) { walks++; if (NSThread.isMainThread || qos_class_self() > QOS_CLASS_UTILITY) _exit(102); }
         if (quits && depth) _exit(0);
+        if (!depth) stand();
         ((void (*)(id, SEL, int, size_t, int, id, BOOL))was)(me, walk, fd, len, depth, part, split);
     });
 
@@ -173,9 +181,11 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     }
     if ([@[@"index", @"lost", @"broken", @"shut"] containsObject:mode]) {
         printf("before %s\n", index.stringValue.UTF8String);
+        held = YES;
         [update performClick:nil];
         printf("pressed enabled=%d %s\n", update.enabled, index.stringValue.UTF8String);
         [update performClick:nil];                        // a second press while it runs starts nothing more
+        held = NO;
         if (!Until(60, ^BOOL { return update.enabled && !MMDiskAccount.measuring && ![index.stringValue containsString:@"Disken"]; })) return 116;
         printf("after %s\n", index.stringValue.UTF8String);
     }
