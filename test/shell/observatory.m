@@ -358,7 +358,7 @@ int MMCheckObservatory(void) {
     assert(view.card.underPressure && [view.card.summary containsString:@"CPU 18 %"]);
     assert([view.card.summary containsString:@"Ledig 18 GiB"]);
     NSString *text = [view.card.rows componentsJoinedByString:@"\n"];
-    assert([text containsString:@"Kan frigjøres · ca. 6 GiB"] && [text containsString:@"Diskindeks · 18"]);
+    assert([text containsString:@"Kan frigjøres · ca. 6 GiB"] && [text containsString:@"Anslaget målt · 18"]);
     assert([text containsString:@"T3 · Vekst 3 MiB/døgn"] && ![text containsString:@"Claude · Vekst"]);
     assert([text containsString:@"Beholdes"] && [text containsString:@"Frigivelse ikke verifisert"]);
     NSButton *review = [view valueForKey:@"reviewButton"], *quiet = [view valueForKey:@"quietButton"];

@@ -210,6 +210,17 @@ static BOOL MMWriteQuiet(int dir, BOOL quiet) {
     });
 }
 
+- (void)refreshAccess {
+    if (!_open) return;
+    dispatch_async(_queue, ^{
+        BOOL denied = MMPermFullDiskFresh() == 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_needsFullDiskAccess = denied;
+            if (self->_open && self.onChange) self.onChange();
+        });
+    });
+}
+
 - (NSArray *)treesForState:(MMHUDState *)state {
     return MMObservatoryTrees(_root, state);
 }
