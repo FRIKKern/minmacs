@@ -52,7 +52,7 @@ static void checkPulseAges(void) {
         MMObservatoryHUDCard *card = [[MMObservatoryHUDCard alloc] initWithPulse:pulse state:nil age:age kept:@[]];
         NSString *rows = [card.rows componentsJoinedByString:@"\n"];
         CHECK([rows containsString:@"Kan frigjøres · ca. 6 GiB"]);
-        NSString *when = [NSString stringWithFormat:@"Diskindeks · %llu s siden", 884 + age];
+        NSString *when = [NSString stringWithFormat:@"Anslaget målt · %llu s siden", 884 + age];
         CHECK([rows containsString:when] && [rows containsString:@"Må oppdateres"] == (age >= 16));
         NSString *elapsed = [NSString stringWithFormat:@"%llu s siden", age];
         CHECK([card.banner containsString:elapsed]);

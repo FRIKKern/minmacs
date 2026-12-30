@@ -931,18 +931,46 @@ static void RenderShell(NSString *out, NSDictionary<NSString *, NSAppearance *> 
           [NSString stringWithFormat:@"%@ against %@", cardHeights(hover), cardHeights(menus[@"shell-locohost-menu"])]);
 }
 
-/// Observatory at a small size, with and without a current measurement and full disk access. The panel
+/// The disk explained as -[MMDiskAccount observatorySections] says it, on made-up numbers, people and folders. The render
+/// links no Core, so the words are copied; test/noonoo/disk.sh checks the real ones.
+static NSArray<NSDictionary *> *ExplainedDisk(BOOL full) {
+    NSString *shut = full ? @"Rettighetene stenger dem. Full disktilgang var på da disken ble målt, og åpner dem ikke."
+                          : @"Rettighetene stenger dem. Full disktilgang endrer ikke det.";
+    NSMutableArray *out = [@[
+        @{@"title": @"Slik går tallene opp", @"lines": @[@"320 GiB målt", @"+ 140 GiB uten forklaring", @"= 460 GiB brukt på datavolumet",
+            @"Utenom dette bruker macOS, vekselminne og andre volumer 14 GiB av samme disk."]},
+        @{@"title": @"Øyeblikksbilder (APFS)", @"lines": @[@"Datavolumet: 2 · 1 fra macOS-oppdatering, 1 fra Time Machine",
+            @"macOS-volumet: 1 · 1 fra macOS-oppdatering · utenfor tallet over", @"Størrelsen er ukjent."]},
+        @{@"title": @"Hjemmemapper for andre brukere", @"lines": @[@"/Users/kari · eier kari · 12 GiB målt · med i tallet over",
+            @"/Users/ola · eier ola · stengt av rettigheter · størrelsen er ukjent"]},
+        @{@"title": @"Låste systemmapper", @"lines": @[@"4 mapper · størrelsen er ukjent", @"Eier: root 3, _example 1", shut]},
+    ] mutableCopy];
+    if (!full) [out addObject:@{@"title": @"Låste mapper i din egen hjemmemappe", @"lines": @[@"1 mappe · størrelsen er ukjent", @"Eier: me 1",
+        @"1 mappe ble ikke lest, fordi MinMacs manglet full disktilgang."]}];
+    [out addObject:@{@"title": @"Fortsatt ukjent", @"lines": @[@"Ca. 140 GiB",
+        @"MinMacs vet ikke hva som tar plassen. Den har ikke målt størrelsen på øyeblikksbilder, låste mapper og slettede filer som fortsatt er åpne."]}];
+    NSMutableArray *each = [@[@"/Users/ola · eier ola · stengt av rettigheter", @"/private/var/audit-example · eier root · stengt av rettigheter",
+        @"/private/var/db/example-index/a-folder-with-a-long-name · eier _example · stengt av rettigheter",
+        @"/private/var/db/example-store · eier root · stengt av rettigheter", @"/private/var/dirs_cleaner · eier root · stengt av rettigheter"] mutableCopy];
+    if (!full) [each addObject:@"/Users/me/Documents · eier me · mangler full disktilgang"];
+    [out addObject:@{@"title": [NSString stringWithFormat:@"Alle låste mapper (%lu)", (unsigned long)each.count], @"lines": each}];
+    return out;
+}
+
+/// Observatory at a small size, with and without a current measurement and full disk access, and at its opening size with
+/// the whole explanation of the disk: "explained" with Full Disk Access on, "blind" without. The panel
 /// picks its glass by the system's appearance names, which the loaded appearances here do not have, so each picture gets
 /// the same glass from the same table.
 static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearance *> *appearances, NSMutableArray *unwritten) {
     NSDictionary *pulse = @{@"phase": @"normal", @"cpuPct": @12, @"disk": @{@"freeMiB": @20480, @"reclaimMiB": @2867, @"reclaimAgeSec": @120, @"reclaimDirty": @NO}};
     NSDictionary *modes = @{@"light": @(MMHUDLight), @"dark": @(MMHUDDark), @"contrast-light": @(MMHUDHighContrastLight), @"contrast-dark": @(MMHUDHighContrastDark)};
     NSMutableArray *wrong = [NSMutableArray new];
-    for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm", @"missing", @"stale"]) {
+    for (NSString *mode in @[@"light", @"dark", @"contrast-light", @"contrast-dark"]) for (NSString *what in @[@"unseen", @"calm", @"missing", @"stale", @"explained", @"blind"]) {
         MMObservatoryWindow *host = [[MMObservatoryWindow alloc] initWithHost:@"air" review:^{}];
         MMObservatoryView *view = host.observatory;
         BOOL missing = [what isEqual:@"missing"], stale = [what isEqual:@"stale"];
-        BOOL denied = missing || [what isEqual:@"unseen"];
+        BOOL blind = [what isEqual:@"blind"], explained = blind || [what isEqual:@"explained"];
+        BOOL denied = missing || blind || [what isEqual:@"unseen"];
         uint64_t age = missing ? UINT64_MAX : stale ? 75 : 3;
         [view showStatus:[[MMObservatoryHUDCard alloc] initWithPulse:missing ? nil : pulse state:nil age:age kept:@[]]
                    quiet:NO canToggle:age <= 15];
@@ -950,7 +978,16 @@ static void RenderObservatory(NSString *out, NSDictionary<NSString *, NSAppearan
         [view showDisk:denied ? @"Ca. 140 GiB på denne disken kan ikke MinMacs se" : nil
                    why:denied ? @"MinMacs målte disken uten full disktilgang." : nil
              freeBytes:@(20ull << 30) needsFullDiskAccess:denied];
-        [host.window setContentSize:NSMakeSize(460, 440)];
+        [view showIndex:stale || blind ? @"Indeksen er gammel, sist oppdatert 2. januar kl. 10:00." : @"Indeksen ble sist oppdatert 10. januar kl. 09:30." updating:NO];
+        if (explained) {
+            if (!blind) [view showDisk:@"Ca. 140 GiB på denne disken kan ikke MinMacs se" why:@"5 mapper er låst. Størrelsen er ukjent."
+                             freeBytes:@(20ull << 30) needsFullDiskAccess:NO];
+            [view showExplanation:ExplainedDisk(!blind) command:@"made up"
+                             note:@"Kopiert. Lim inn i Terminal og trykk Retur. Kommandoen leser bare, og prøver å måle 5 låste mapper."];
+            view.onCopyCommand = ^BOOL(NSString *command) { return YES; };       // nothing reaches the clipboard
+            if (!blind) [[view valueForKey:@"copyButton"] performClick:nil];
+        }
+        [host.window setContentSize:NSMakeSize(460, explained ? 1320 : 572)];
         NSView *panel = host.window.contentView;
         [panel layoutSubtreeIfNeeded];
         host.window.contentView = [NSView new];

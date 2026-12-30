@@ -22,6 +22,9 @@
 //                                                 the folders it entered on another volume. NN_DISK_HOOK is a command run once
 //                                                 the walk has begun, or, with NN_DISK_LATE, right before it opens the folder of
 //                                                 that name. NN_DISK_NO=mounts or reading makes that read fail
+//                                                 NN_DISK_SNAPSHOTS is JSON, a list of names or null for each volume, by the
+//                                                 last part of its mount path; volumes it does not name have none
+//   tool index-words <hours old, or -> <updating 0|1> <failed 0|1> [project folders not read]   what Observatory says of the index, and whether a scan is due
 //   tool disk-save <walk JSON>                    keeps a walk as the app does, timed now
 //   tool tail                                     cuts of a tool output tail inside, before and in a flag after an emoji
 // NN_RUNNING_APPS names the bundle ids that count as running, comma separated, for the rows' quitFirst.
@@ -31,6 +34,7 @@
 #import <Cocoa/Cocoa.h>
 #import "Core/MMCore.h"
 #import "Core/Act/MMNotice.h"
+#import "Core/Know/MMClutterIndex.h"
 #import "Core/Senses/MMPermissions.h"
 #import "Experts/NooNoo/MMNooNoo.h"
 #import "CLI/MMArgs.h"
@@ -325,6 +329,8 @@ static int DiskAccount(NSArray<NSString *> *args) {
     j[@"fits"] = MMFitSentences(m.summary, [NSFont systemFontOfSize:12.5], MMMenuWidth - 2 * MMMenuInset, MMMaxSummaryLines);
     j[@"spoken"] = MMNNAccessibility(v);
     j[@"lines"] = a.lines; j[@"next"] = @(a.nextWalkAfter); j[@"row"] = @(a.nextRow); j[@"said"] = [a valueForKey:@"said"];
+    j[@"sections"] = a.observatorySections;
+    j[@"command"] = a.diagnosticCommand ?: @"none"; j[@"note"] = a.diagnosticNote ?: @"none";
     j[@"observatory"] = a.observatoryLine ? [NSString stringWithFormat:@"%@ | %@", a.observatoryLine, a.observatoryWhy] : @"quiet";
     PrintJSON(j);
     return 0;
@@ -357,6 +363,12 @@ static int DiskWalk(NSArray<NSString *> *args) {
     }, &opened);
     if ([Env(@"NN_DISK_NO") isEqualToString:@"mounts"]) Swap(meta, @"readMounts:", ^int(id me, struct statfs **out) { return -1; }, NULL);
     if ([Env(@"NN_DISK_NO") isEqualToString:@"reading"]) Swap(meta, @"readVolume:into:", ^BOOL(id me, NSString *path, MMDiskReading *out) { return NO; }, NULL);
+    NSData *snaps = [Env(@"NN_DISK_SNAPSHOTS") dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *named = snaps ? [NSJSONSerialization JSONObjectWithData:snaps options:0 error:nil] : nil;
+    if (named) Swap(meta, @"readSnapshots:", ^NSArray *(id me, NSString *mount) {
+        id names = named[mount.lastPathComponent] ?: @[];
+        return names == NSNull.null ? nil : names;
+    }, NULL);
     __block BOOL grown = args.count < 6;
     NSDictionary *walk = MMDiskWalk(args[1], args[2], args[3].boolValue, args[4].doubleValue, ^BOOL {
         if (!grown) {
@@ -374,7 +386,8 @@ static int DiskWalk(NSArray<NSString *> *args) {
     MMDiskAccount *a = [MMDiskAccount accountOf:walk reading:r now:NSDate.date];
     NSMutableDictionary *j = [walk mutableCopy];
     j[@"crossed"] = @(crossed); j[@"hooked"] = @(hooked); j[@"used"] = @(r.used); j[@"others"] = @(r.others); j[@"state"] = a.json[@"state"];
-    j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet);
+    j[@"sections"] = a.observatorySections; j[@"lines"] = a.lines;
+    j[@"cannotSee"] = @(a.cannotSee); j[@"notYet"] = @(a.notYet); j[@"lockedMissing"] = @(a.lockedMissing);
     j[@"adds"] = a.measured + a.notYet + a.cannotSee == r.used ? @YES : @NO;
     PrintJSON(j);
     return 0;
@@ -402,6 +415,13 @@ int main(int argc, const char *argv[]) {
         }
         if ([cmd isEqualToString:@"disk-account"] && args.count > 2) return DiskAccount(args);
         if ([cmd isEqualToString:@"disk-walk"] && args.count > 4) return DiskWalk(args);
+        if ([cmd isEqualToString:@"index-words"] && args.count > 3) {
+            NSDate *now = NSDate.date, *updated = [args[1] isEqualToString:@"-"] ? nil : [now dateByAddingTimeInterval:-args[1].doubleValue * 3600];
+            printf("%s | due %d\n", [MMClutterIndex wordsFor:updated updating:args[2].boolValue failed:args[3].boolValue
+                                                      unread:args.count > 4 ? (NSUInteger)args[4].integerValue : 0 now:now].UTF8String,
+                   [MMClutterIndex dueAfter:updated now:now]);
+            return 0;
+        }
         if ([cmd isEqualToString:@"disk-save"] && args.count > 1) {
             NSDictionary *walk = WalkJSON(args[1], 0);
             return [[MMStateFile fileNamed:@"disk-account" expert:@"core"] update:^id(id disk) { return walk; }] ? 0 : 1;

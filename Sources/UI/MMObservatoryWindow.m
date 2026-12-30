@@ -106,6 +106,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
     if ((self = [super initWithWindow:window])) {
         window.title = @"Quiet Observatory";
         window.releasedWhenClosed = NO;
+        window.autorecalculatesKeyViewLoop = YES;      // the buttons come and go with what they are for
         window.animationBehavior = NSWindowAnimationBehaviorNone;
         _observatory = [[MMObservatoryView alloc] initWithHost:host review:review];
         NSSize minimum = _observatory.frame.size;
@@ -113,6 +114,7 @@ static NSData *MMHUDSnapshot(NSString *path) {
         MMObservatoryPanel *panel = [[MMObservatoryPanel alloc] initWithFrame:frame];
         panel.stage = _observatory;
         [panel addSubview:_observatory];
+        window.initialFirstResponder = _observatory;    // no focus ring until Tab is pressed
         window.contentView = panel;
         panel.needsLayout = YES;
         [window center];

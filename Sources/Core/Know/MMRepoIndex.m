@@ -598,6 +598,7 @@ static NSArray<NSString *> *DefaultRoots(NSSet<NSString *> **unverified) {
                                                                     NSDictionary *discoveryErrors, NSError *error) {
         if (!found) {   // the worker failed: keep what was known
             @synchronized (self) { self->_walking = NO; self->_lastWalk = NSDate.date; }
+            [self count:@"walksFailed" by:1];           // first, so whoever waits for walksDone sees it
             [self count:@"walksDone" by:1];
             return;
         }
