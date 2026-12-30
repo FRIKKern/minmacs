@@ -123,6 +123,18 @@ static NSArray<NSString *> *FactLabels(MMCardSpec *c) {
     return t;
 }
 
+/// Why the card of the worktree at path offers Wrap Up or not: the plan the card reads, made again on the same snapshot,
+/// with the reason of each part and the facts those reasons come from. On main, where an untracked config check only
+/// gives its last answer, as for the card. Call it once every count is read, since the probe counts this plan too.
+static NSDictionary *PlanWords(MMSnapshot *s, NSString *path) {
+    MMWFTree *t = MMWFTreeOf(TreeFinding(s, path));
+    MMWrapUpPlan *plan = MMWrapUpPlanFor(t.path, s);
+    NSMutableArray *parts = [NSMutableArray new];
+    for (MMWrapUpPart *p in plan.parts) [parts addObject:[NSString stringWithFormat:@"%@: %@", MMWrapUpStepName(p.step), p.whyNot ?: @"ready"]];
+    return @{@"whyNot": plan.whyNot ?: NSNull.null, @"parts": parts, @"sized": @(t.sized), @"dirty": @(t.dirty),
+             @"untracked": @(t.untracked), @"merged": t.merged ?: @"", @"processes": t.processes ?: @[]};
+}
+
 /// The snapshot the cold CLI builds, made off main, with a review for each expert whose watch acts on a new one.
 static MMSnapshot *Snapshot(BOOL withReviews) {
     __block MMSnapshot *s = nil;
@@ -167,11 +179,17 @@ static int MainChecks(NSString *tree) {
 
     // Drain the bare card's request before counting work for a new snapshot.
     dispatch_sync(MMQueue(@"workforest", @"wrap-preview", QOS_CLASS_USER_INITIATED), ^{});
+    out[@"barePlan"] = PlanWords(bare, tree);
+    // The bare snapshot was the first to read this worktree's size, so it had none and queued the walk in the
+    // background. Wrap Up is kept until that walk ends. In the app the next build offers it. Here the next snapshot is
+    // the one checked, so the walks end first; without this it raced them.
+    [MMTreeDisk.shared waitForWalksForTesting];
     // 2. Preparation links servers. The first hover requests the plan and a later hover reuses it.
     MMSnapshot *s = Snapshot(NO);
     f = TreeFinding(s, tree);
     MMWFTree *t = MMWFTreeOf(f);
-    OffMain(^{ (void)MMWrapUpConfigOnly(t.path, t.head, t.untracked, YES); });
+    __block NSNumber *configOnly = nil;
+    OffMain(^{ configOnly = MMWrapUpConfigOnly(t.path, t.head, t.untracked, YES); });
     MMPolishProbe.shared.plansOnMain = 0; MMPolishProbe.shared.plansOff = 0;
     OffMain(^{ [s prepareFor:MMExperts()]; });
     NSInteger before = MMPolishProbe.shared.plansOff;
@@ -189,6 +207,9 @@ static int MainChecks(NSString *tree) {
                          @"cached": @(updated && [Titles(cached) isEqual:Titles(updated)]),
                          @"plansOnMain": @(MMPolishProbe.shared.plansOnMain), @"plansOff": @(MMPolishProbe.shared.plansOff),
                          @"serverRealpathsOnMain": @(atomic_load(&gMainRealpath)), @"actions": Titles(updated), @"facts": FactLabels(updated)};
+    NSMutableDictionary *why = [PlanWords(s, tree) mutableCopy];
+    why[@"untrackedAreConfig"] = configOnly ?: @"not read";
+    out[@"preparedPlan"] = why;
 
     // 3. Each expert's watch, on main, once per snapshot: it reads the mode and the review interval from what the
     // graph queue prepared, never the prefs file. Every mode is Idle and every interval 0, so nothing wakes or acts.

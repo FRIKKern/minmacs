@@ -73,8 +73,10 @@ check "polish: with nothing prepared, main makes no Wrap Up plan" 0 "$(pm "j['ba
 check "polish: and resolves no server folder" 0 "$(pm "j['bare']['serverRealpathsOnMain']")"
 check "polish: hover requests one deferred plan and reuses it" yes "$(pm "'yes' if j['prepared']['before'] == 0 and j['prepared']['plansOff'] == 1 and j['prepared']['immediate'] and j['prepared']['cached'] else j['prepared']")"
 check "polish: and main still makes none and resolves none" "0 0" "$(pm "'%d %d' % (j['prepared']['plansOnMain'], j['prepared']['serverRealpathsOnMain'])")"
+# When it fails, it says why: the plan's reason, each part's own, and the facts they come from.
 check "polish: the updated card shows Wrap Up and its server" "True True" \
-  "$(pm "'%s %s' % ('Wrap Up…' in j['prepared']['actions'], 'Servers' in j['prepared']['facts'] or 'Server' in j['prepared']['facts'])")"
+  "$(pm "(lambda got: got if got == 'True True' else '%s, because %s' % (got, j['preparedPlan']))('%s %s' % ('Wrap Up…' in j['prepared']['actions'], 'Servers' in j['prepared']['facts'] or 'Server' in j['prepared']['facts']))")"
+printf '  info  the plan on the first snapshot, before any wait for the size: %s\n' "$(pm "j['barePlan']")"
 check "polish: no watch reads the prefs file on main" "0 0 0" \
   "$(pm "' '.join(str(j['watchPrefReadsOnMain'][e]) for e in ('locohost', 'workforest', 'noonoo'))")"
 check "polish: MinMacs's card sorts a running app" yes "$(pm "'yes' if len(j['sorts']) >= 3 else (j['app'], j['sorts'])")"
