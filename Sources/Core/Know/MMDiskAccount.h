@@ -25,12 +25,21 @@ BOOL MMReadDisk(NSString *path, MMDiskReading *out);
 
 /// Walks the volume mounted at root, on root's own device only. home is the home folder relative to root.
 /// {at, complete, usedBefore, usedAfter, measured, files, fullDisk, parts: [{path, bytes}], lockedCount,
-///  locked: [{path, why}], skipped: [{path, why}]}, why being "permission" or "fullDisk", and for skipped "mounts" for
-/// /Volumes or "deep". Paths start at "/", without root. nil when root, its volume's own numbers or the list of
+///  locked: [{path, why, owner}], skipped: [{path, why}], volume, homes, lockedGroups, snapshots}, why being "permission"
+/// or "fullDisk", and for skipped "mounts" for /Volumes or "deep". Paths start at "/", without root.
+/// locked holds the first 500 paths and every locked home folder; lockedCount counts them all.
+/// homes: [{path, owner, bytes, locked, why}], every folder in /Users but the person's own and Shared, listed before the
+/// walk. bytes is what was measured in it, absent when the walk never came there, locked how many folders inside are shut, and why is set when it is shut itself.
+/// lockedGroups: {system, homes, own: {count, permission, fullDisk, owners: {name: count}}}, own being the person's home.
+/// snapshots: [{path, walked, names}], path being where the volume is mounted, and names null when they cannot be read. nil when root, its volume's own numbers or the list of
 /// mounted volumes cannot be read: with no such list no walk starts. It never opens a folder another volume is mounted
 /// on, one mounted during the walk included. Blocks up to budget seconds; stop may end it sooner.
 NSDictionary *_Nullable MMDiskWalk(NSString *root, NSString *_Nullable home, BOOL fullDisk, NSTimeInterval budget,
                                    BOOL (^_Nullable stop)(void));
+
+/// The names of the local snapshots of the volume mounted at mount, as `diskutil apfs listSnapshots` lists them. Reads names
+/// only. APFS gives no size for one. nil when they cannot be read.
+NSArray<NSString *> *_Nullable MMReadSnapshots(NSString *mount);
 
 /// What a folder that is known by name is, in one sentence, or nil.
 NSString *_Nullable MMDiskKnownFolder(NSString *path);
@@ -72,6 +81,17 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 /// The same for Observatory, in its Norwegian and its GiB: one line and one explanation, or nil when the disk is
 /// accounted for to within 5 GiB, what it cannot see and what came since the last walk taken together. What came since the last walk counts as not accounted for. A missing, unfinished or old walk is said as it is, with when it ran.
 @property (readonly, copy, nullable) NSString *observatoryLine, *observatoryWhy;
+/// What the space Observatory's line speaks of can be, each cause apart: [{title, lines}]. First a sum whose numbers add up
+/// to what the volume uses, then snapshots by volume, other people's home folders, locked system folders with their
+/// owners, what is still unknown, and every locked folder. A cause nobody measured has no size. Empty with no line.
+@property (readonly, copy) NSArray<NSDictionary *> *observatorySections;
+/// How many locked folders are counted but not in the list.
+@property (readonly) uint64_t lockedMissing;
+/// A command that measures the folders permissions shut, for the person to run in Terminal. It only reads, and MinMacs
+/// never runs it. nil with no such folder. A path with a control or an invisible character, or a backslash, is left out.
+@property (readonly, copy, nullable) NSString *diagnosticCommand;
+/// What to say once it is copied, with how many of the locked folders it measures.
+@property (readonly, copy, nullable) NSString *diagnosticNote;
 /// The whole account in lines, for `clutter disk`.
 @property (readonly) NSArray<NSString *> *lines;
 @property (readonly) NSDictionary *json;
@@ -87,6 +107,10 @@ typedef NS_ENUM(NSInteger, MMDiskAccountState) {
 + (BOOL)readVolume:(NSString *)path into:(MMDiskReading *)out;
 /// getmntinfo_r_np, as the walk asks it: the count, and a buffer the caller frees.
 + (int)readMounts:(struct statfs *_Nullable *_Nonnull)out;
+/// MMReadSnapshots, as the walk asks it.
++ (nullable NSArray<NSString *> *)readSnapshots:(NSString *)mount;
+/// YES from the moment a walk is asked for until it ended. Any queue.
++ (BOOL)measuring;
 /// Seconds from the start to the first look at whether a walk is due, and between two looks.
 + (NSTimeInterval)every;
 @end
