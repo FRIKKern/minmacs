@@ -1,6 +1,6 @@
 # ===== Core wiring: one support folder, one queue maker, no stand-ins, core.sock and MMCoreStart =====
-# Sourced by test.sh. test/wire/wire.m links all of Sources/Core. Its fixtures live in $MINMACS_HOME: a copy of
-# sleep under a name of this run, a git repo, and the socket and lock in the support folder. It signals only
+# Sourced by test.sh. test/wire/wire.m links all of Sources/Core. Its fixtures live in $MINMACS_HOME: a sleeper built
+# under a name of this run, a git repo, and the socket and lock in the support folder. It signals only
 # the pids it started, and each one goes into procs.
 
 wi_dir="$MINMACS_HOME/wire"
@@ -45,6 +45,12 @@ check "  the real domain does not hold it" nil "$(wj 'j["realDomain"]')"
 check "  the person's prefs file is untouched" "$wi_before" "$(stat -f '%m %z' "$wi_real" 2>/dev/null || echo none)"
 
 echo "-- core.sock, ported from Noo-Noo's server.go:82-160"
+wi_procs_before="$procs"
+# Socket fixtures finish in reverse launch order. Drop each PID as soon as it is reaped (issue #58).
+wi_wait() {
+    wait "$1" 2>/dev/null
+    procs=${procs%" $1"}
+}
 wi_fifo="$wi_dir/serve.in"; rm -f "$wi_fifo"; mkfifo "$wi_fifo"
 "$wi_bin" serve 60 <"$wi_fifo" >"$wi_dir/serve.out" 2>&1 & wi_srv=$!
 procs="$procs $wi_srv"
@@ -67,9 +73,9 @@ check "  a request that is not JSON gets an error" "the request is not a JSON ob
 procs="$procs $wi_quiet"
 sleep 0.3
 check "  a silent peer does not hold up the next request" 5 "$(wi ask '{"verb":"echo","n":5}' | json 'j["reply"]["echo"] if j["reply"] != "none" else "none"')"
-kill "$wi_quiet" 2>/dev/null; wait "$wi_quiet" 2>/dev/null
+kill "$wi_quiet" 2>/dev/null; wi_wait "$wi_quiet"
 exec 7>&-
-wait "$wi_srv" 2>/dev/null
+wi_wait "$wi_srv"
 check "  stop removes core.sock" no "$([ -e "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
 check "  with no app, ask gives no reply" none "$(wi ask '{"verb":"echo"}' | json 'j["reply"]')"
 check "  and the lock is free again" False "$(wi another | json 'j["another"]')"
@@ -77,7 +83,7 @@ check "  and the lock is free again" False "$(wi another | json 'j["another"]')"
 "$wi_bin" serve 30 </dev/zero >"$wi_dir/serve2.out" 2>&1 & wi_srv=$!
 procs="$procs $wi_srv"
 for i in $(seq 1 50); do grep -q serving "$wi_dir/serve2.out" 2>/dev/null && break; sleep 0.1; done
-kill -9 "$wi_srv" 2>/dev/null; wait "$wi_srv" 2>/dev/null
+kill -9 "$wi_srv" 2>/dev/null; wi_wait "$wi_srv"
 check "  a killed server leaves core.sock behind" yes "$([ -S "$MINMACS_HOME/core.sock" ] && echo yes || echo no)"
 mkfifo "$wi_dir/serve3.in" 2>/dev/null
 "$wi_bin" serve 30 <"$wi_dir/serve3.in" >"$wi_dir/serve3.out" 2>&1 & wi_srv=$!
@@ -86,7 +92,8 @@ exec 7>"$wi_dir/serve3.in"
 for i in $(seq 1 50); do grep -q serving "$wi_dir/serve3.out" 2>/dev/null && break; sleep 0.1; done
 check "  the next server replaces the stale socket" "1 $wi_srv" "$(wi ask '{"verb":"echo","n":1}' | json '"%s %s" % (j["reply"]["echo"], j["reply"]["pid"])')"
 exec 7>&-
-wait "$wi_srv" 2>/dev/null
+wi_wait "$wi_srv"
+check "wire: cleanup no longer tracks reaped socket fixtures" "$wi_procs_before" "$procs"
 
 echo "-- MMCoreStart and MMCoreStop"
 wi_sleep="$wi_dir/mmwire-sleep-$$"
