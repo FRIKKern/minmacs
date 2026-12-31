@@ -114,6 +114,7 @@ check "history: --json of a stopped series is stale, with no rate and no time to
   "$(printf '%s' "$hs_out" | json '"%s %s %s %s %s %s %s" % (j["diskTrend"]["stale"], j["diskTrend"]["perDayBytes"], j["diskTrend"]["fullInDays"], j["pace"]["stale"], j["pace"]["measured"], j["pace"]["fillBytesPerHour"], j["pace"]["hoursToLimit"] or None)')"
 check "history: --json of a stopped series dates its newest hour and point 36 hours back" "yes yes" \
   "$(printf '%s' "$hs_out" | json '" ".join("yes" if 36 <= (__import__("time").time() - at) / 3600 < 37.2 else "no" for at in (j["diskTrend"]["newestAt"], j["pace"]["newestAt"]))')"
+check "history: --json of a stopped series says that nothing measures now" False "$(printf '%s' "$hs_out" | json 'j["pace"]["measuring"]')"
 check "history: a fresh series is not stale" "False False" \
   "$(env MINMACS_HOME="$hs/trend" "$BIN" history --days 7 --json 2>/dev/null | json '"%s %s" % (j["diskTrend"]["stale"], j["pace"]["stale"])')"
 env MINMACS_HOME="$hs/home" "$BIN" history --days 9 >/dev/null 2>&1
