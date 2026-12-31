@@ -242,13 +242,14 @@ NSInteger MMRemovalRecoverStaged(void) {
             NSString *trash = MMRemovalTrashStrandedWords(parts);
             BOOL back = NO;
             for (MMUndoRecord *part in parts) if ([MMUndo.shared record:part.rid].state == MMUndoRestored && ![wasBack containsObject:part.rid]) back = YES;
-            // When that is all and nothing went back, the words do not speak of a put-back at all.
-            if (trash && !back && !except.count) [MMUndo.shared finish:parent ok:NO freed:0 error:[@"MinMacs stopped before this Wrap Up ended. " stringByAppendingString:trash]];
-            else {
-                if (trash) [except addObject:trash];
-                [MMUndo.shared finish:parent ok:NO freed:0 error:[NSString stringWithFormat:@"MinMacs stopped before this Wrap Up ended. What it had moved out of the worktree was put back%@",
-                                                                 except.count ? [@", except: " stringByAppendingString:[except componentsJoinedByString:@"; "]] : @""]];
-            }
+            // A failed return of another item must not turn a stop in the Trash into a successful put-back.
+            if (trash) [except addObject:trash];
+            NSString *details = [except componentsJoinedByString:@"; "];
+            NSString *result = details;
+            if (!trash || back)
+                result = [NSString stringWithFormat:@"What it had moved out of the worktree was put back%@",
+                          except.count ? [@", except: " stringByAppendingString:details] : @""];
+            [MMUndo.shared finish:parent ok:NO freed:0 error:[@"MinMacs stopped before this Wrap Up ended. " stringByAppendingString:result]];
         }
         recovered++;
     } @catch (NSException *e) {

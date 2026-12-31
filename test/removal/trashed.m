@@ -156,5 +156,48 @@ static void TrashedByMinMacs(void) {
     [fm removeItemAtPath:mine error:nil];
 }
 
+// Issue #113: leave enough room for the entry at the old path, but too little for its final Trash name in general.
+// A later update must never replace a readable list with one too large to read.
+static void RemovalListLimits(void) {
+    @autoreleasepool {
+        NSString *first = Path(@"list-limit/first"), *next = Path(@"list-limit/next");
+        Write(first, @"FIRST"); Write(next, @"NEXT");
+        MMUndoRecord *r = Begin(@"trash", @"nearly full Trash list");
+        MMRemovalDecision *keep = MMRemovalDecide(MMRemovalClutter, nil, nil);
+        MMRemovalNote(r, keep, nil); MMRemovalAsk(r, @[first, next]);
+        MMRemovalApply(first, keep, r, nil);
+        NSString *to = TrashedTo(r);
+        NSString *pad = [@"" stringByPaddingToLength:(4 << 20) - 4096 withString:@"x" startingAtIndex:0];
+        BOOL wrote = MMRemovalTrashListMark(r.rid, first, to, @{@"pad": pad});
+        NSData *prior = [NSData dataWithContentsOfFile:TrashListOf(r.rid)];
+        NSError *error = nil;
+        BOOL moved = MMRemovalApply(next, keep, r, &error);
+        BOOL marked = MMRemovalTrashListMark(r.rid, first, to, @{@"extra": [@"" stringByPaddingToLength:4096 withString:@"y" startingAtIndex:0]});
+        T(@"trash list limit: refuse the next move and an oversized mark, preserving the first entry",
+          @"yes no yes NEXT no yes", [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@", YN(wrote), YN(moved),
+          YN([error.localizedDescription isEqualToString:MMRemovalTrashListUnwritten]), Read(next), YN(marked),
+          YN([prior isEqualToData:[NSData dataWithContentsOfFile:TrashListOf(r.rid)]])]);
+        MMRemovalDone(r, nil);
+        Done(r);
+        NSString *problem = [MMUndo.shared restore:r.rid];
+        T(@"trash list limit: the first item still comes back", @"nil FIRST NEXT",
+          [NSString stringWithFormat:@"%@ %@ %@", Or(problem), Read(first), Read(next)]);
+    }
+    @autoreleasepool {
+        NSString *rid = @"listlimit", *folder = [StagedRoot() stringByAppendingPathComponent:rid];
+        int dir = MMRemovalStagingMake(folder, rid);
+        NSString *path = [folder stringByAppendingPathComponent:@".minmacs-items"];
+        NSString *pad = [@"" stringByPaddingToLength:(16 << 20) - 128 withString:@"x" startingAtIndex:0];
+        NSDictionary *old = @{@"from": @"/old", @"part": rid, @"ino": @1, @"pad": pad};
+        NSData *prior = [NSJSONSerialization dataWithJSONObject:@{@"old": old} options:0 error:nil];
+        BOOL wrote = dir >= 0 && [prior writeToFile:path atomically:YES];
+        BOOL noted = wrote && MMRemovalStagingNoteItem(dir, @"1.next", Path(@"list-limit/next"), rid, @{@"ino": @2});
+        if (dir >= 0) close(dir);
+        T(@"staging list limit: an oversized addition fails and leaves the previous list readable", @"yes no yes",
+          [NSString stringWithFormat:@"%@ %@ %@", YN(wrote), YN(noted), YN([MMRemovalStagingItems(folder)[@"old"] isEqual:old])]);
+        [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+    }
+}
+
 // Issue #113: a stop between the move to the Trash and the record.
 #import "trashstop.m"

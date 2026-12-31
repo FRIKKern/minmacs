@@ -364,6 +364,7 @@ int main(int argc, char **argv) {
         Moved();
         Pipes();
         TrashedByMinMacs();
+        RemovalListLimits();
         TrashStopped();
         TrashListLows();
         TrashReviewed();

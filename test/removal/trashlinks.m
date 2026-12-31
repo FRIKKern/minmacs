@@ -110,9 +110,11 @@ static void TrashLinkedNames(void) {
     Write(a, @"EDITOR SAVED");
     (void)MMRemovalRecoverStaged();
     words = [MMUndo.shared record:wrap].error ?: @"";
-    T(@"trash links, and after a recovery that cannot put the first back: the words name the second in the Trash, and --waiting still lists it",
-      @"yes in-trash yes", [NSString stringWithFormat:@"%@ %@ %@", Has(words, [NSString stringWithFormat:@"it is in the Trash at %@, where no record MinMacs can undo names it", bTo]),
-                            WhyName(WaitingAt(bTo)), YN(Exists(bTo))]);
+    T(@"trash links, neither went back: recovery reports the occupied path and the second Trash name without claiming a restore",
+      @"yes yes no EDITOR SAVED LINKED=1 LINKED=1 in-trash",
+      [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@ %@", Has(words, [@"something already exists at " stringByAppendingString:a]),
+       Has(words, [NSString stringWithFormat:@"it is in the Trash at %@, where no record MinMacs can undo names it", bTo]),
+       Has(words, @"was put back"), Read(a), Read(aTo), Read(bTo), WhyName(WaitingAt(bTo))]);
     unsetenv("MINMACS_STAGE_RECOVER_AFTER");
 }
 
