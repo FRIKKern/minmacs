@@ -110,7 +110,9 @@ BOOL MMGitConfigEveryOK(NSString *section, NSString *sub, NSString *key, NSStrin
 /// does not parse. In environment.c: core.checkstat other than default or minimal in any case, :335; core.commentstring
 /// with no value, empty or with a newline, :464; core.lockfilepid not a bool, :532; attr.tree with no value, :678;
 /// index.maxpathlen not git_parse_ulong's or past INT_MAX, :742. In advice.c:184, advice.<key> not a bool for the keys
-/// 2.39's advice_setting lacks. A value not read as git reads it may be refused.
+/// 2.39's advice_setting lacks. Added by git v2.98.0-rc2: core.usenanosec not a bool, environment.c:575, read where
+/// NO_NSEC is not set, as on macOS, and advice.historyupdaterefs, advice.c:61. A value not read as git reads it may be
+/// refused.
 BOOL MMGitConfigLaterOK(NSString *section, NSString *sub, NSString *key, NSString *value, BOOL lossy) {
     if (sub) return YES;
     const char *v = lossy ? NULL : value.UTF8String;
@@ -118,7 +120,8 @@ BOOL MMGitConfigLaterOK(NSString *section, NSString *sub, NSString *key, NSStrin
         return v && (!strcasecmp(v, "default") || !strcasecmp(v, "minimal"));
     if ([section isEqualToString:@"core"] && [key isEqualToString:@"commentstring"])
         return value.length && ![value containsString:@"\n"];
-    if ([section isEqualToString:@"core"] && [key isEqualToString:@"lockfilepid"]) return !lossy && MMGitConfigBool(value);
+    if ([section isEqualToString:@"core"] && [@[@"lockfilepid", @"usenanosec"] containsObject:key])
+        return !lossy && MMGitConfigBool(value);
     if ([section isEqualToString:@"attr"] && [key isEqualToString:@"tree"]) return value != nil;
     if ([section isEqualToString:@"index"] && [key isEqualToString:@"maxpathlen"]) {
         if (!v || !*v || strchr(v, '-')) return NO;   // git_parse_unsigned
@@ -129,8 +132,8 @@ BOOL MMGitConfigLaterOK(NSString *section, NSString *sub, NSString *key, NSStrin
         return errno != ERANGE && end != v && f && n <= INT_MAX / f;
     }
     if ([section isEqualToString:@"advice"] && [@[@"defaultbranchname", @"diverging", @"fetchremoteheadwarn",
-            @"forcedeletebranch", @"mergeconflict", @"pushrepolookslikeref", @"rebasetodoerror", @"refsyntax",
-            @"sparseindexexpanded", @"submodulemergeconflict", @"worktreeaddorphan"] containsObject:key])
+            @"forcedeletebranch", @"historyupdaterefs", @"mergeconflict", @"pushrepolookslikeref", @"rebasetodoerror",
+            @"refsyntax", @"sparseindexexpanded", @"submodulemergeconflict", @"worktreeaddorphan"] containsObject:key])
         return !lossy && MMGitConfigBool(value);
     return YES;
 }

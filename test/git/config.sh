@@ -196,6 +196,7 @@ cf_later la1 '[core]\n\tcheckStat = Junk\n'; cf_later la2 '[core]\n\tcommentStri
 cf_later la3 '[advice]\n\tdiverging = maybe\n'; cf_later la4 '[attr]\n\ttree\n'
 cf_later la5 '[include]\n\tpath = later.inc\n'; printf '[core]\n\tcheckStat = Junk\n' >"$CFD/main/.git/later.inc"
 cf_later la6 '[extensions]\n\tworktreeConfig = true\n'; printf '[advice]\n\tdiverging = maybe\n' >"$CFD/main/.git/worktrees/wt/config.worktree"
+cf_later la7 '[core]\n\tuseNanosec = maybe\n'; cf_later la8 '[advice]\n\thistoryUpdateRefs = maybe\n'   # git 2.98
 cf_later ev1 '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = true\n\tignorecase = true\n\tprecomposeunicode = true\n\tlogallrefupdates = true\n'
 
 GO=$("$GT" keeps "$CFR")
@@ -312,7 +313,7 @@ cf_row n4 n4 "origin/n4|" "$(cf_live origin/n4)"
 for cf_i in 1 2 3 4 5 6 7 8; do cf_row ir$cf_i ir$cf_i fatal "$cf_unread"; done
 for cf_i in 9 10 11 12 13 14; do cf_row ir$cf_i ir$cf_i "origin/ir$cf_i|[gone]" "origin/ir$cf_i|True|False|git gives back"; done
 cf_row ir15 ir15 "fatal or origin/ir15|[gone]" "$cf_unread"   # INT_MIN: git 2.39 refuses it, 2.50 and later take it
-# git 2.39.5 says gone; 2.56 stops, and so does MinMacs's git status when it is that git.
-for cf_i in 1 2 3 4 5 6; do cf_row la$cf_i la$cf_i "origin/la$cf_i|[gone] or fatal" "$cf_unread or $cf_refused"; done
+# git 2.39.5 says gone; 2.56 stops (2.98 for la7 and la8), and so does MinMacs's git status when it is that git.
+for cf_i in 1 2 3 4 5 6 7 8; do cf_row la$cf_i la$cf_i "origin/la$cf_i|[gone] or fatal" "$cf_unread or $cf_refused"; done
 cf_row ev1 ev1 "origin/ev1|[gone]" "origin/ev1|True|False|git gives back"
 check "config: git is never said to give back a worktree whose upstream git says is live, or that git has none of" "" "$cf_lost"
